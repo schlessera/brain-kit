@@ -31,6 +31,87 @@ import type {
 import type { ReferenceTransport } from "../../src/brain/reference-transport";
 import { referencePoolDouble } from "./reference-pool-double";
 import { fixtureTls } from "../fixtures/fixture-tls";
+import { createReferenceTransport } from "../../src/brain/reference-transport";
+
+const GIT_ENV = {
+  PATH: "/usr/bin:/bin",
+  HOME: "/nonexistent",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+/** One smart-HTTP request answered by the installed `git http-backend`. */
+async function gitHttpBackend(projectRoot: string, request: Request): Promise<Response> {
+  const url = new URL(request.url),
+    body = new Uint8Array(await request.arrayBuffer());
+  const child = Bun.spawn(["/usr/bin/git", "http-backend"], {
+    stdin: body,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...GIT_ENV,
+      GIT_PROJECT_ROOT: projectRoot,
+      GIT_HTTP_EXPORT_ALL: "1",
+      REQUEST_METHOD: request.method,
+      PATH_INFO: url.pathname,
+      QUERY_STRING: url.search.slice(1),
+      CONTENT_TYPE: request.headers.get("content-type") ?? "",
+      CONTENT_LENGTH: String(body.length),
+    },
+  });
+  const [output, stderr, code] = await Promise.all([
+    new Response(child.stdout).arrayBuffer(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (code !== 0) return new Response(stderr, { status: 500 });
+  const bytes = Buffer.from(output),
+    separator = bytes.indexOf("\r\n\r\n"),
+    headers = new Headers();
+  let status = 200;
+  for (const line of bytes.subarray(0, separator).toString().split("\r\n")) {
+    const colon = line.indexOf(":"),
+      name = line.slice(0, colon),
+      value = line.slice(colon + 1).trim();
+    if (name.toLowerCase() === "status") status = Number(value.split(" ")[0]);
+    else headers.append(name, value);
+  }
+  return new Response(bytes.subarray(separator + 4), { status, headers });
+}
+/** The production transport, executing its fixed argv and environment directly.
+ * This proves real Git and TLS composition, not maintenance or native isolation. */
+function realGitTransport(
+  root: string,
+  ca: string,
+  state: { afterBlob: () => Promise<void> },
+): ReferenceTransport {
+  const transport = createReferenceTransport({
+    brainPath: root,
+    run: async (input) => {
+      const child = Bun.spawn([...input.command], {
+        cwd: root,
+        env: { ...input.env, GIT_SSL_CAINFO: ca },
+        stdout: "pipe",
+        stderr: "pipe",
+        signal: input.signal,
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { stdout, stderr, exitCode, killed: child.signalCode !== null };
+    },
+  });
+  const readBlob = transport.readBlob!.bind(transport);
+  return {
+    ...transport,
+    async readBlob(input) {
+      const result = await readBlob(input);
+      await state.afterBlob();
+      return result;
+    },
+  };
+}
 
 export type Cleanup = (() => void | Promise<void>)[];
 export const nativeExpected = {
@@ -67,7 +148,13 @@ export const ownerRule: TrustRule = {
 export async function ownerFixture(
   cleanup: Cleanup,
   worker = false,
-  options: { settings?: { repositoryEnforcement?: true } } = {},
+  options: {
+    settings?: { repositoryEnforcement?: true };
+    /** Serve `https://github.com/<owner>/<repo>.git` from bare repositories under
+     * this directory through the installed `git http-backend`, and read them with
+     * the production transport: no transport or blob-reader stand-in (#3615). */
+    gitProjectRoot?: string;
+  } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "odysseus-owner-resolution-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -114,7 +201,10 @@ export async function ownerFixture(
     afterBlob: async () => {},
     current: true,
   };
-  const tls = fixtureTls(join(root, "tls"), ["api.github.com"]);
+  const tls = fixtureTls(
+    join(root, "tls"),
+    options.gitProjectRoot ? ["github.com", "api.github.com"] : ["api.github.com"],
+  );
   const requests: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -123,6 +213,8 @@ export async function ownerFixture(
     fetch(request) {
       const path = new URL(request.url).pathname;
       requests.push(path);
+      if (options.gitProjectRoot && request.headers.get("host") === "github.com")
+        return gitHttpBackend(options.gitProjectRoot, request);
       if (state.status !== 200) return new Response(null, { status: state.status });
       if (path.startsWith("/users/"))
         return Response.json({
@@ -147,7 +239,7 @@ export async function ownerFixture(
   });
   cleanup.push(() => server.stop(true));
   const bytes = Buffer.from("Odysseus charts Ithaca on 2026-07-12.\n");
-  const transport: ReferenceTransport = {
+  const double: ReferenceTransport = {
     async resolve() {
       return { ok: true, commit, ref: "refs/heads/main" };
     },
@@ -175,6 +267,9 @@ export async function ownerFixture(
       };
     },
   };
+  const transport: ReferenceTransport = options.gitProjectRoot
+    ? realGitTransport(root, tls.ca, state)
+    : double;
   const access = createGitHubReferenceAccess({
     db,
     brain,

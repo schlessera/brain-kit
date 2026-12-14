@@ -1,12 +1,12 @@
 /** Real Git/TLS wire composition. The runner below deliberately does not claim native isolation. */
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { invocationChild } from "../../../scripts/test-invocation-child";
+import { join } from "node:path";
+import { offlineNetworkChild } from "./helpers/offline-network-child";
 import { startEgressProxy } from "../../host-runtime/src/server/egress-proxy";
 import { reserveMaintenanceTemp } from "@schlessera/brain-host-runtime/internal";
 import { createGitHubReferenceAccess } from "../src/brain/github-reference-access";
@@ -18,106 +18,18 @@ import { createPrincipal } from "../src/db/principals";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants";
 import { fixtureTls } from "./fixtures/fixture-tls";
 
-const ROOT = resolve(import.meta.dir, "../../.."),
-  OFFLINE = "BRAIN_TEST_REFERENCE_GIT_PARENT_NET";
+const OFFLINE = "BRAIN_TEST_REFERENCE_GIT_PARENT_NET";
 const NAME =
   "actual Git uses the fixed bounded HTTPS wire for public and private source without external routes";
 
 /** Git HTTPS is outside the fetch preload. The whole command, including mutations, gets a fresh offline namespace. */
-async function offlineChild(): Promise<boolean> {
-  const parentNetwork = process.env[OFFLINE];
-  if (parentNetwork) {
-    const namespace = readlinkSync("/proc/self/ns/net");
-    expect(namespace, "REFERENCE_GIT_HAS_FRESH_OFFLINE_NETWORK").not.toBe(parentNetwork);
-    // An inherited sysfs mount can still describe the parent's interfaces.
-    // Netlink queries describe this process's actual network namespace.
-    const query = (...args: string[]): unknown => {
-      const result = Bun.spawnSync(["ip", "-j", ...args], { stdout: "pipe", stderr: "pipe" });
-      expect(
-        result.exitCode,
-        `REFERENCE_GIT_KERNEL_NETWORK_QUERY_COMPLETES: ${result.stderr.toString()}`,
-      ).toBe(0);
-      return JSON.parse(result.stdout.toString());
-    };
-    const links = query("link", "show") as { ifname: string }[];
-    expect(
-      links.map((link) => link.ifname),
-      "REFERENCE_GIT_HAS_ONLY_LOOPBACK",
-    ).toEqual(["lo"]);
-    const routes = ["-4", "-6"].map((family) => query(family, "route", "show", "table", "main"));
-    for (const route of routes) expect(route, "REFERENCE_GIT_HAS_NO_EXTERNAL_ROUTES").toEqual([]);
-    const capabilities = readFileSync("/proc/self/status", "utf8")
-      .split("\n")
-      .filter((line) => /^Cap(?:Inh|Prm|Eff|Bnd|Amb):/u.test(line));
-    expect(capabilities, "REFERENCE_GIT_CHECKS_ALL_CAPABILITY_SETS").toHaveLength(5);
-    expect(
-      capabilities.every((line) => /^Cap\w+:\s+0+$/u.test(line)),
-      "REFERENCE_GIT_DROPS_ALL_SETUP_CAPABILITIES",
-    ).toBe(true);
-    console.log(
-      "REFERENCE_GIT_OFFLINE_NAMESPACE",
-      JSON.stringify({
-        namespace,
-        interfaces: links.map((link) => link.ifname),
-        routes,
-        capabilities: capabilities.map((line) => line.trim()),
-      }),
-    );
-    return false;
-  }
-  // Git needs loopback only. Unlike browser proof, this needs no dummy device
-  // for navigator.onLine and never loads a kernel module. Empty IPv4/IPv6
-  // routing and the child's capability/interface assertions remain mandatory.
-  const setup = `test "$(readlink /proc/self/ns/net)" != "$${OFFLINE}"
-ip link set dev lo up
-test -z "$(ip -4 route show table main)"
-test -z "$(ip -6 route show table main)"
-exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"`;
-  const child = invocationChild(
-    [
-      "unshare",
-      "--user",
-      "--map-current-user",
-      "--keep-caps",
-      "--net",
-      "sh",
-      "-eu",
-      "-c",
-      setup,
-      "reference-git-offline",
-      process.execPath,
-      join(ROOT, "scripts/test.ts"),
-      "--timeout",
-      "90000",
-      import.meta.path,
-      "-t",
-      NAME,
-    ],
-    { cwd: ROOT, env: { ...process.env, [OFFLINE]: readlinkSync("/proc/self/ns/net") } },
-  );
-  const out = new Response(child.stdout).text(),
-    err = new Response(child.stderr).text();
-  const deadline = setTimeout(() => {
-    void child.stop("SIGTERM");
-  }, 85000);
-  try {
-    await child.ready;
-    const [code, stdout, stderr] = await Promise.all([child.exited, out, err]);
-    expect(code, `REFERENCE_GIT_OFFLINE_CHILD_COMPLETES\n${stdout}\n${stderr}`).toBe(0);
-    expect(stderr, "REFERENCE_GIT_REAL_CHILD_EXECUTED").toMatch(/\b1 pass\b/u);
-    const receipt = stdout
-      .split("\n")
-      .find((line) => line.startsWith("REFERENCE_GIT_OFFLINE_NAMESPACE "));
-    expect(receipt, "REFERENCE_GIT_OFFLINE_NAMESPACE_RECORDED").toBeDefined();
-    console.log(receipt);
-    return true;
-  } finally {
-    clearTimeout(deadline);
-    await child.stop("SIGTERM");
-    await child.finish();
-    await Promise.allSettled([out, err]);
-  }
-}
+const offlineChild = () =>
+  offlineNetworkChild({
+    file: import.meta.path,
+    name: NAME,
+    envName: OFFLINE,
+    label: "REFERENCE_GIT",
+  });
 
 const verifyGitReferences = async () => {
   if (await offlineChild()) return;
