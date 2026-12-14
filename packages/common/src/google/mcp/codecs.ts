@@ -1,3 +1,4 @@
+import { calendarSlotMinutes } from "../calendar-time.js";
 import { z } from "zod";
 import { isRfc3339Timestamp } from "../ids.js";
 
@@ -144,15 +145,12 @@ const slot = z
   .transform((s, ctx) => {
     const start = s.start ? s.start.dateTime : s.startTime;
     const end = s.end ? s.end.dateTime : s.endTime;
-    const minutes = start && end ? (Date.parse(end) - Date.parse(start)) / 60000 : 0;
+    const minutes = start && end ? calendarSlotMinutes(start, end, s.startTime, s.endTime) : null;
     if (
       !start ||
       !end ||
-      !(minutes > 0) ||
-      !Number.isInteger(minutes) ||
+      minutes === null ||
       Boolean(s.start) !== Boolean(s.end) ||
-      (s.startTime && Date.parse(s.startTime) !== Date.parse(start)) ||
-      (s.endTime && Date.parse(s.endTime) !== Date.parse(end)) ||
       (s.durationMinutes !== undefined && s.durationMinutes !== minutes)
     ) {
       ctx.addIssue({ code: "custom", message: "Invalid Calendar slot" });

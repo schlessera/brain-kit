@@ -131,7 +131,12 @@ export function calendarEscalations(
   if (input.visibility === "public" || resulting?.visibility === "public") reasons.push("public");
   if (resulting?.conference) reasons.push("conference");
   if (resulting?.attachments) reasons.push("attachments");
-  if (resulting && resulting.eventType !== "DEFAULT") reasons.push("event_type");
+  if (
+    resulting &&
+    resulting.eventType !== "DEFAULT" &&
+    resulting.eventType !== "EVENT_TYPE_UNSPECIFIED"
+  )
+    reasons.push("event_type");
   return reasons;
 }
 function calendarEffect(input: CalendarEventInput, facts: GoogleCallFacts): GoogleEffectClass {

@@ -1,3 +1,4 @@
+import { calendarRange, calendarSlotMinutes } from "./calendar-time.js";
 import type { McpValue } from "./mcp/tools.js";
 import { z } from "zod";
 import { googleAccountsMatch, parseGoogleAllowListEntry } from "./address.js";
@@ -111,7 +112,7 @@ export const CALENDAR_READ_INPUT = z
     const { target, ...args } = input;
     if (!readFields[target].safeParse(args).success)
       ctx.addIssue({ code: "custom", message: "Wrong fields for this Calendar read" });
-    if (input.start && input.end && !(Date.parse(input.start) < Date.parse(input.end)))
+    if (input.start && input.end && !calendarRange(input.start, input.end))
       ctx.addIssue({ code: "custom", message: "End must follow start" });
   });
 
@@ -157,7 +158,7 @@ export const CALENDAR_EVENT_INPUT = z
         !input.start ||
         !input.end ||
         (input.start.length === 10) !== (input.end.length === 10) ||
-        !(Date.parse(input.start) < Date.parse(input.end))
+        !calendarRange(input.start, input.end)
       )
         invalid("Use an ordered pair of dates or timestamps");
     }
@@ -193,7 +194,7 @@ function interval(from?: EventPoint, to?: EventPoint) {
     !dateOrTime.safeParse(start).success ||
     !dateOrTime.safeParse(end).success ||
     (start.length === 10) !== (end.length === 10) ||
-    !(Date.parse(start) < Date.parse(end))
+    !calendarRange(start, end)
   )
     return null;
   return { start, end, all_day: start.length === 10 };
@@ -287,8 +288,7 @@ const projectedSlot = z
     duration_minutes: z.int().positive(),
   })
   .refine(
-    ({ start, end, duration_minutes }) =>
-      Date.parse(end) - Date.parse(start) === duration_minutes * 60000,
+    ({ start, end, duration_minutes }) => calendarSlotMinutes(start, end) === duration_minutes,
   );
 
 /** SQ11 did not see the documented omissions field, so absence is unknown. */

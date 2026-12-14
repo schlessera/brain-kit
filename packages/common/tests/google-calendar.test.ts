@@ -543,3 +543,99 @@ test("calendar accepts bare mixed-case domains and detects duplicate mailboxes",
     expect(parseGoogleToolCall(write, { ...create, attendees: rejected }).ok).toBe(false);
   }
 });
+
+test("calendar wire ranges use the request zone, never the machine's local offset", () => {
+  for (const [tool, fields] of [
+    ["list_events", {}],
+    ["suggest_time", { attendeeEmails: [guest] }],
+  ] as const) {
+    const valid = (startTime: string, endTime: string, timeZone?: string) =>
+      inputFor(tool).safeParse({ ...fields, startTime, endTime, timeZone }).success;
+    expect(valid("2026-03-29T02:30:00", "2026-03-29T03:00:00", "UTC")).toBe(true);
+    expect(valid("2026-03-29T03:00:00", "2026-03-29T02:30:00", "UTC")).toBe(false);
+    expect(valid("2026-03-29T02:30:00", "2026-03-29T04:30:00", "Europe/Berlin")).toBe(false);
+    expect(valid("2026-07-12T10:00:00", "2026-07-12T07:30:00Z", "Europe/Athens")).toBe(true);
+    expect(valid("2026-07-12T10:00:00", "2026-07-12T07:30:00Z")).toBe(false);
+    expect(valid("2026-07-12T10:00:00", "2026-07-12T11:00:00")).toBe(true);
+  }
+});
+
+test("calendar slot duration and duplicate endpoints agree to the nanosecond", () => {
+  const precise = "2026-07-12T10:00:00.000999999Z";
+  const finish = "2026-07-12T11:00:00.000999999Z";
+  const rounded = "2026-07-12T11:00:00.000000000Z";
+  const slot = { startTime: precise, endTime: finish, durationMinutes: 60 };
+  expect(outputs.suggest_time.safeParse({ timeSlots: [slot] }).success).toBe(true);
+  for (const mismatch of [
+    { ...slot, endTime: rounded },
+    { ...slot, start: { dateTime: precise }, end: { dateTime: rounded } },
+  ]) {
+    expect(outputs.suggest_time.safeParse({ timeSlots: [mismatch] }).success).toBe(false);
+  }
+  expect(
+    outputs.suggest_time.safeParse({
+      timeSlots: [
+        { ...slot, start: { dateTime: precise }, end: { dateTime: finish }, endTime: rounded },
+      ],
+    }).success,
+  ).toBe(false);
+  expect(() =>
+    structuredCalendarSuggestions({
+      timeSlots: [{ start: precise, end: rounded, duration_minutes: 60 }],
+    }),
+  ).toThrow();
+  expect(
+    parseGoogleToolCall(read, {
+      target: "events",
+      calendar: "primary",
+      start: rounded,
+      end: finish,
+    }).ok,
+  ).toBe(true);
+});
+
+test("calendar unspecified event type follows Google's default", () => {
+  expect(
+    calendarEscalations(
+      { ...create, action: "create" },
+      { ...facts, eventType: "EVENT_TYPE_UNSPECIFIED" },
+    ),
+  ).toEqual(["privacy_unverified"]);
+});
+
+test("calendar size refusal names the endpoint that answered", async () => {
+  const fake = fakeMcp({
+    tools: [
+      {
+        name: "get_event",
+        inputSchema: {
+          type: "object",
+          properties: { eventId: { type: "string" }, calendarId: { type: "string" } },
+          required: ["eventId"],
+        },
+      },
+    ],
+    steps: { get_event: [{ data: { ...raw, summary: "raft".repeat(2000) } }] },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      server: "calendar",
+      account: "ithaca",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+      maxResponseBytes: 4000,
+    });
+    expect(await client.execute("calendar.events.get", { eventId: "raft" })).toMatchObject({
+      ok: false,
+      error: {
+        code: "too_large",
+        reason: "output_too_large",
+        message: expect.stringContaining("Calendar"),
+      },
+    });
+    expect(fake.calls).toEqual(["get_event"]);
+  } finally {
+    await fake.stop();
+  }
+});

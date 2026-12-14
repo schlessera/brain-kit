@@ -1,3 +1,4 @@
+import { calendarRange } from "../calendar-time.js";
 import { z } from "zod";
 import { calendarAttendees, calendarQuery } from "../calendar.js";
 import { parseGoogleMailbox } from "../address.js";
@@ -145,8 +146,8 @@ const calendarTools = {
       timeZone,
     })
     .refine(
-      ({ startTime, endTime }) =>
-        !startTime || !endTime || Date.parse(startTime) < Date.parse(endTime),
+      ({ startTime, endTime, timeZone }) =>
+        !startTime || !endTime || calendarRange(startTime, endTime, timeZone),
     ),
   search_events: z.strictObject({
     ...page,
@@ -162,7 +163,7 @@ const calendarTools = {
       timeZone,
       durationMinutes: z.int().min(1).max(1440).optional(),
     })
-    .refine(({ startTime, endTime }) => Date.parse(startTime) < Date.parse(endTime)),
+    .refine(({ startTime, endTime, timeZone }) => calendarRange(startTime, endTime, timeZone)),
 };
 const tools = { ...gmailTools, ...calendarTools };
 export const operations = {

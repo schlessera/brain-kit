@@ -77,8 +77,13 @@ export class Failure extends Error {
     reason: string,
     readonly transient = false,
     readonly facts: McpFailureFacts = {},
+    server?: McpServer,
   ) {
-    super(messages[code]);
+    super(
+      code === "too_large" && server === "calendar"
+        ? "Google Calendar's MCP server answered with more than this host accepts in one response."
+        : messages[code],
+    );
     this.detail = { code, reason, message: this.message };
   }
 }
@@ -96,8 +101,14 @@ export const incompatible = (reason: string, facts?: McpFailureFacts) =>
  * names the call that can still help in its own refusal (`createGmailReads`, `./reads.ts`).
  * `bytes` is what was read when the cap stopped it, or the length it declared (#6059).
  */
-const tooLarge = (bytes: number) =>
-  new Failure("too_large", "output_too_large", false, Number.isSafeInteger(bytes) ? { bytes } : {});
+const tooLarge = (bytes: number, server: McpServer) =>
+  new Failure(
+    "too_large",
+    "output_too_large",
+    false,
+    Number.isSafeInteger(bytes) ? { bytes } : {},
+    server,
+  );
 export const denied = () => new Failure("approval_denied", "approval");
 
 /** Failures of the credential, endpoint or local call, never of an individual target. */
@@ -148,9 +159,9 @@ function invalidToken(challenge: string | null): boolean {
   return false;
 }
 
-async function bodyJson(response: Response, cap: number) {
+async function bodyJson(response: Response, cap: number, server: McpServer) {
   const declared = Number(response.headers.get("content-length"));
-  if (declared > cap) throw tooLarge(declared);
+  if (declared > cap) throw tooLarge(declared, server);
   const reader = response.body?.getReader();
   if (!reader) throw incompatible("empty_body");
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -161,7 +172,7 @@ async function bodyJson(response: Response, cap: number) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > cap) throw tooLarge(size);
+      if (size > cap) throw tooLarge(size, server);
       try {
         parts.push(decoder.decode(value, { stream: true }));
       } catch {
@@ -330,7 +341,7 @@ export function createRequester(connection: McpConnection) {
           answered,
         );
       if (!response.ok) throw incompatible("http_status", answered);
-      const envelope = await bodyJson(response, cap);
+      const envelope = await bodyJson(response, cap, connection.server);
       if (
         !object(envelope) ||
         envelope.jsonrpc !== "2.0" ||
