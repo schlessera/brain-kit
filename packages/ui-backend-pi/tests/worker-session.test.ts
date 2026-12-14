@@ -185,6 +185,21 @@ test("near-bound session with its growth reserve still runs", async () => {
   expect(bytes).toBeGreaterThan(12 * MiB);
   expect(bytes + sessionReserveBytes(bytes)).toBeLessThan(PI_PIPE_MAX_BYTES);
 });
+test("a resumed worker sends the checked transcript without serializing its history twice", async () => {
+  save(MiB);
+  const stringify = spyOn(JSON, "stringify");
+  try {
+    expect(terminal(await turn())).toMatchObject({ outcome: "success" });
+    expect(receivedInit.entries[1].message.content.length).toBe(MiB);
+    const encodings = stringify.mock.calls.filter(([value]) => {
+      const entries = Array.isArray(value) ? value : value?.entries;
+      return Array.isArray(entries) && entries[0]?.id === ID;
+    });
+    expect(encodings.length, "PI_HOST_SERIALIZES_RESUMED_ENTRIES_ONCE").toBe(1);
+  } finally {
+    stringify.mockRestore();
+  }
+});
 for (const bytes of [6 * MiB, 10 * MiB])
   test(`resumed state observation and agent note share the unchanged admission payload (${bytes})`, async () => {
     save(bytes);

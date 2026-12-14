@@ -191,6 +191,9 @@ function isolation(etc: string, masks: string[] = []): string[] {
     "--ro-bind-try",
     "/etc/resolv.conf",
     "/etc/resolv.conf",
+    "--ro-bind-try",
+    "/etc/alternatives",
+    "/etc/alternatives",
     ...masks.flatMap((path) => ["--tmpfs", path]),
     "--proc",
     "/proc",
@@ -216,6 +219,7 @@ test("a run started outside the isolation relaunches inside bwrap and ends with 
     "PRIVATE_ETC_IS_STAGED_SCRATCH_NAMED_AFTER_ITS_LAUNCHER",
   ).toBe(true);
   expect(relaunch!.etcEntries, "PRIVATE_ETC_HOLDS_ONLY_THE_KEPT_FILES").toEqual([
+    "alternatives",
     "brain-measure-claude-isolation",
     "claude-code",
     "group",

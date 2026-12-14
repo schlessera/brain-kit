@@ -137,6 +137,30 @@ export function openAiRequestQuality(req: ImageRequest): string {
 }
 
 /**
+ * The qualities a request may try, in order. Only the unstated default steps
+ * down, one tier per quality rejection (#3782, #3984); a stated quality,
+ * `auto` and `max` included, is sent once and never changed.
+ */
+function openAiQualityTiers(req: ImageRequest): readonly string[] {
+  return req.quality === undefined ? [DEFAULT_OPENAI_QUALITY, "xhigh", "high"] : [req.quality];
+}
+
+/**
+ * Whether a failed response is OpenAI refusing the quality parameter itself:
+ * HTTP 400 whose parsed error names `quality` as its `param`. Anything else,
+ * including a body that is not JSON, is not.
+ */
+function isQualityRejection(res: BoundedResponse): boolean {
+  if (res.status !== 400) return false;
+  try {
+    const body = jsonBody(res) as { error?: { param?: unknown } } | null;
+    return body?.error?.param === "quality";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The complexity an OpenAI request sends: the stated one or the default on a
  * model that takes it, nothing on one that does not. Routing has already
  * refused a stated complexity for such a model.
@@ -308,6 +332,7 @@ async function decode(
   body: OpenAiImageResponse,
   model: string,
   req: ImageRequest,
+  fallbackNote?: string,
 ): Promise<ImageResult> {
   const images = (body.data ?? [])
     .map((d) => d.b64_json)
@@ -319,7 +344,7 @@ async function decode(
   if (images.length === 0) {
     throw new ImageProviderError("OpenAI returned no image data", { retryable: false });
   }
-  const notes: string[] = [];
+  const notes: string[] = fallbackNote ? [fallbackNote] : [];
   if (req.format === "svg") {
     // The API's "static" is a claim; the bytes are checked before anyone
     // writes them (#3784). The call has been paid for either way.
@@ -382,7 +407,8 @@ export const openaiProvider: Provider = {
     const isEdit = (req.references?.length ?? 0) > 0 || !!req.mask;
     const size = openAiRequestSize(req, model);
     // Highest quality and complexity unless the caller said otherwise (#3782).
-    const quality = openAiRequestQuality(req);
+    // An unstated quality steps down a tier when OpenAI rejects it (#3984).
+    const tiers = openAiQualityTiers(req);
     const complexity = openAiRequestComplexity(req, model);
     if (req.references?.some((ref) => ref.mime.startsWith("video/"))) {
       throw new ImageProviderError(
@@ -470,10 +496,28 @@ export const openaiProvider: Provider = {
     // Without the key, the host's metered relay adds it (#1673).
     const send = providerRelayFetch("openai", "OPENAI_API_KEY") ?? fetch;
 
+    // Sends one attempt per quality tier until one is not a quality
+    // rejection; every other field and byte is the same on each attempt.
+    const attempt = async (call: (quality: string) => Promise<BoundedResponse>) => {
+      for (const [i, quality] of tiers.entries()) {
+        const res = await call(quality);
+        if (!res.ok) {
+          if (i < tiers.length - 1 && isQualityRejection(res)) continue;
+          await readError(res, req);
+        }
+        const note =
+          i > 0
+            ? `OpenAI rejected the default quality ${tiers.slice(0, i).join(", then ")}; generated at ${quality}`
+            : undefined;
+        return decode(jsonBody(res) as OpenAiImageResponse, model, req, note);
+      }
+      throw new ImageProviderError("OpenAI: no quality tier to try", { retryable: false });
+    };
+
     if (!isEdit) {
       const payload: Record<string, unknown> = { model, prompt: req.prompt };
       if (size && size !== "auto") payload.size = size;
-      payload.quality = quality;
+      payload.quality = tiers[0];
       if (complexity) payload.complexity = complexity;
       // Alpha needs a format that can carry it; the API's default is png, but
       // be explicit so a caller-set default cannot flatten the transparency.
@@ -486,60 +530,62 @@ export const openaiProvider: Provider = {
       // `transparent` is only legal on models that support it; routing guarantees that.
       if (req.transparent) payload.background = "transparent";
 
-      const res = await providerCall(
-        "OpenAI",
-        send,
-        `${resolveEnv().openaiBaseUrl}/images/generations`,
-        {
+      return attempt((quality) =>
+        providerCall("OpenAI", send, `${resolveEnv().openaiBaseUrl}/images/generations`, {
           method: "POST",
           headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
+          body: JSON.stringify({ ...payload, quality }),
+        }),
       );
-      if (!res.ok) await readError(res, req);
-      return decode(jsonBody(res) as OpenAiImageResponse, model, req);
     }
 
     // Edits are multipart. Reference images repeat as `image[]`; the mask is a
     // PNG whose fully transparent pixels mark what may change, and it applies
     // to the FIRST image only, as does a markup layer.
-    const form = new FormData();
-    form.append("model", model);
-    form.append("prompt", req.prompt);
-    if (size && size !== "auto") form.append("size", size);
-    form.append("quality", quality);
-    if (complexity) form.append("complexity", complexity);
-    if (req.format) form.append("output_format", req.format);
-    else if (req.transparent) form.append("output_format", "png");
-    if (req.transparent) form.append("background", "transparent");
-    if (req.frames !== undefined) form.append("frame_count", String(req.frames));
-    if (req.frameDurationMs !== undefined)
-      form.append("frame_duration_ms", String(req.frameDurationMs));
-    for (const [i, ref] of (req.references ?? []).entries()) {
-      form.append(
-        "image[]",
-        new Blob([ref.data as BlobPart], { type: ref.mime }),
-        ref.label ?? `image-${i}.png`,
-      );
-    }
-    if (req.mask) {
-      form.append("mask", new Blob([req.mask.data as BlobPart], { type: "image/png" }), "mask.png");
-    }
-    // The markup layer annotates the first image; it is never sent with a mask (#3785).
-    if (req.markup) {
-      form.append(
-        "markup",
-        new Blob([req.markup.data as BlobPart], { type: "image/png" }),
-        "markup.png",
-      );
-    }
+    const editForm = (quality: string) => {
+      const form = new FormData();
+      form.append("model", model);
+      form.append("prompt", req.prompt);
+      if (size && size !== "auto") form.append("size", size);
+      form.append("quality", quality);
+      if (complexity) form.append("complexity", complexity);
+      if (req.format) form.append("output_format", req.format);
+      else if (req.transparent) form.append("output_format", "png");
+      if (req.transparent) form.append("background", "transparent");
+      if (req.frames !== undefined) form.append("frame_count", String(req.frames));
+      if (req.frameDurationMs !== undefined)
+        form.append("frame_duration_ms", String(req.frameDurationMs));
+      for (const [i, ref] of (req.references ?? []).entries()) {
+        form.append(
+          "image[]",
+          new Blob([ref.data as BlobPart], { type: ref.mime }),
+          ref.label ?? `image-${i}.png`,
+        );
+      }
+      if (req.mask) {
+        form.append(
+          "mask",
+          new Blob([req.mask.data as BlobPart], { type: "image/png" }),
+          "mask.png",
+        );
+      }
+      // The markup layer annotates the first image; it is never sent with a mask (#3785).
+      if (req.markup) {
+        form.append(
+          "markup",
+          new Blob([req.markup.data as BlobPart], { type: "image/png" }),
+          "markup.png",
+        );
+      }
+      return form;
+    };
 
-    const res = await providerCall("OpenAI", send, `${resolveEnv().openaiBaseUrl}/images/edits`, {
-      method: "POST",
-      headers,
-      body: form,
-    });
-    if (!res.ok) await readError(res, req);
-    return decode(jsonBody(res) as OpenAiImageResponse, model, req);
+    return attempt((quality) =>
+      providerCall("OpenAI", send, `${resolveEnv().openaiBaseUrl}/images/edits`, {
+        method: "POST",
+        headers,
+        body: editForm(quality),
+      }),
+    );
   },
 };

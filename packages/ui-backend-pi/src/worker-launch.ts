@@ -231,10 +231,10 @@ interface PiWorkerAdmission {
   /** The relayed turn's model, lent to the host web executor (#3688); never the worker's to name. */
   webModel: import("@schlessera/brain-ui-sdk/tool-contracts").WebModelAccess | undefined;
   cachedNpmModules: string | undefined;
-  /** The worker's initialization message, without its sandbox note. */
-  init: Record<string, unknown>;
   /** Pre-serialized JSON of `init` from admission size checking, reused at launch (#6081). */
   initJson: string;
+  /** Host-measured size of the resumed entries in a whole transcript frame. */
+  snapshotBytes: number;
   reservation: Reservation;
   admissionObservation: StateRoomObservation;
   identity: WorkerNoteFacts["identity"];
@@ -351,7 +351,8 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     env: workerSessionEnv,
     sessionId,
     resume: Boolean(resumeId),
-    entries,
+  };
+  const state = {
     profileId,
     agentFiles,
     fixedAppend: promptContext?.append(),
@@ -365,8 +366,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     names: { allowance: "turnTemp.allowanceBytes", budget: "turnTemp.budgetBytes" },
   });
   let reservation: Reservation | undefined;
-  let admissionObservation: StateRoomObservation;
-  let initJson: string;
+  let serializedInit: ReturnType<typeof checkSessionSize>;
   let identity: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
   try {
     if (egress && relayedModel) {
@@ -386,7 +386,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
           : {}),
         ...(env.workerSignal ? { signal: env.workerSignal } : {}),
       });
-      Object.assign(init, { relayed: hostInference.worker });
+      Object.assign(state, { relayed: hostInference.worker });
       // The one origin this relay forwards to, whatever the provider folders, and the class of what it
       // sends for the model that runs (#5573): on a resumed session the saved model, not the profile.
       // The host names the turn's Google training recipient from them (#5550). A report that fails
@@ -397,9 +397,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
         /* The host names no recipient. */
       }
     }
-    const serializedInit = checkSessionSize(init);
-    admissionObservation = serializedInit.observation;
-    initJson = serializedInit.json;
+    serializedInit = checkSessionSize(init, entries, state);
     const probed = startupTiming?.start("host_probe");
     const workerHost = await requireWorkerHostAsync(backend.brainPath, {
       restricted,
@@ -434,10 +432,10 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     relayRefusals,
     webModel,
     cachedNpmModules,
-    init,
-    initJson,
+    initJson: serializedInit.json,
+    snapshotBytes: serializedInit.snapshotBytes,
     reservation,
-    admissionObservation,
+    admissionObservation: serializedInit.observation,
     identity,
     hostEnv: {
       workerSandbox,

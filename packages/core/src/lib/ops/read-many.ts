@@ -24,7 +24,7 @@ import { z } from "zod";
 
 import { estimateTokens } from "../chunker.js";
 import {
-  documentScope,
+  createDocumentScopeReader,
   ScopeSectionNotFoundError,
   sectionMatchKey,
   type DocumentScope,
@@ -275,6 +275,12 @@ const stub = (b: ItemBase) => errorItem(b, "budget_exhausted");
 interface Snapshot {
   text: string;
   sha256: string;
+  readScope?: ReturnType<typeof createDocumentScopeReader>;
+}
+
+function snapshotScope(snap: Snapshot, section?: string): DocumentScope {
+  snap.readScope ??= createDocumentScopeReader(snap.text);
+  return snap.readScope(section);
 }
 
 /** Lines with their terminators kept, so a page is an exact slice and pages join back to the scope. */
@@ -419,9 +425,9 @@ function outlineItem(
 function readItem(b: ItemBase, r: ReadManyRequest, snap: Snapshot, budget: number): ReadManyItem {
   if (r.expected_sha256 !== undefined && r.expected_sha256 !== snap.sha256)
     return errorItem(b, "source_changed", snap.sha256);
-  let scope: DocumentScope;
+  let scope: DocumentScope | undefined;
   try {
-    scope = documentScope(snap.text, r.section);
+    if (r.section !== undefined) scope = snapshotScope(snap, r.section);
   } catch (e) {
     if (!(e instanceof ScopeSectionNotFoundError)) throw e;
     const all = e.available;
@@ -453,18 +459,17 @@ function readItem(b: ItemBase, r: ReadManyRequest, snap: Snapshot, budget: numbe
     }
     return shape(kept);
   }
-  if (r.offset !== undefined)
-    return pageItem(b, snap, scope.content, r.offset, r.column ?? 0, budget);
+  const content = scope?.content ?? snap.text;
+  if (r.offset !== undefined) return pageItem(b, snap, content, r.offset, r.column ?? 0, budget);
   const full: ReadManyFullItem = {
     ...b,
     kind: "full",
     sha256: snap.sha256,
-    content: scope.content,
+    content,
   };
-  if (jsonLength(full) <= budget) return full;
-  return (
-    outlineItem(b, snap, scope, r.section, budget) ?? pageItem(b, snap, scope.content, 1, 0, budget)
-  );
+  if (content.length <= budget && jsonLength(full) <= budget) return full;
+  scope ??= snapshotScope(snap);
+  return outlineItem(b, snap, scope, r.section, budget) ?? pageItem(b, snap, content, 1, 0, budget);
 }
 
 async function readSnapshot(
@@ -584,9 +589,13 @@ export async function readMany(
             : readItem(b, r, snap, budget);
       }
     }
-    if (jsonLength(item) > budget) item = stub(b);
+    let size = jsonLength(item);
+    if (size > budget) {
+      item = stub(b);
+      size = stubSizes[i]!;
+    }
     items.push(item);
-    used += jsonLength(item) + commas(i);
+    used += size + commas(i);
   }
   const truncated = items.some(
     (it) =>

@@ -1698,10 +1698,13 @@ export function priceUsage(
   byModel: Record<string, PricedTokens>,
   pricing: RollupPricing,
   route?: PricingRoute,
+  // Live budgets also need each fully priced model for their lower bound.
+  onPricedModel?: (costUsd: number) => void,
 ): { costUsd: number; estimate: boolean } | null {
   let costUsd = 0;
   let estimate = false;
-  for (const [model, tokens] of Object.entries(byModel)) {
+  let complete = true;
+  models: for (const [model, tokens] of Object.entries(byModel)) {
     const classes: Array<[count: number, rate: (r: PricingRates) => number | null]> = [
       [tokens.inputTokens ?? 0, (r) => r.input],
       [tokens.outputTokens ?? 0, (r) => r.output],
@@ -1710,18 +1713,27 @@ export function priceUsage(
     ];
     if (!classes.some(([count]) => count > 0)) continue;
     const rates = pricing.resolve(model, route);
-    if (!rates) return null;
+    let modelCost = 0;
     for (const [count, rateOf] of classes) {
       if (count <= 0) continue;
-      const perToken = rateOf(rates);
-      if (perToken === null) return null;
-      costUsd += count * perToken;
+      const perToken = rates ? rateOf(rates) : null;
+      if (perToken === null) {
+        if (!onPricedModel) return null;
+        complete = false;
+        continue models;
+      }
+      // Preserve class-by-class rounding for the total, and model-by-model
+      // rounding for the lower bound. Never count part of an unpriced model.
+      const cost = count * perToken;
+      costUsd += cost;
+      modelCost += cost;
     }
-    if (rates.estimate) estimate = true;
+    if (Number.isFinite(modelCost)) onPricedModel?.(modelCost);
+    if (rates?.estimate) estimate = true;
   }
   // A non-finite sum (overflowed or poisoned rates) must surface as unknown —
   // once frozen into the rollup it would render as an exact number forever.
-  return Number.isFinite(costUsd) ? { costUsd, estimate } : null;
+  return complete && Number.isFinite(costUsd) ? { costUsd, estimate } : null;
 }
 
 function safeParse(text: string | null): Record<string, unknown> | undefined {
