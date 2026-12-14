@@ -163,9 +163,11 @@ export function createTurnBudget(run: TurnRun): TurnBudget {
         );
         return;
       }
-      const observed = budgets.observe(turn.turnId, usage);
+      let listPrice: number | null = null;
+      const observed = budgets.observe(turn.turnId, usage, (price) => {
+        listPrice = price;
+      });
       if (!observed) return;
-      const listPrice = budgets.listPrice(turn.turnId, usage);
       write(
         observed.then((result) => {
           if (!live()) return;

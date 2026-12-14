@@ -110,6 +110,13 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       ? [...(entries as unknown as Record<string, unknown>[])]
       : undefined;
   let latestEntries: Record<string, unknown>[] = seeded ? [...seeded] : [];
+  // Appends extend the host's saved prefix. A whole snapshot can replace or
+  // reorder it, so only entry identity can exclude previous turns after that.
+  let resumedLength = latestEntries.length;
+  function currentEntries() {
+    const tail = resumedLength ? latestEntries.slice(resumedLength) : latestEntries;
+    return resumedIds.size ? tail.filter((entry) => !resumedIds.has(entry.id)) : tail;
+  }
   /** What each receipt last retained, so an unchanged one is not written again (#4855). */
   const retained = new Map<
     string,
@@ -135,10 +142,9 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     if (autonomous) return;
     // Receipt ownership survives even when no runtime call or snapshot exists.
     // Never synthesize a model call or replace a runtime-written result.
+    const candidates = applications.size ? currentEntries() : [];
     for (const [id, receipt] of applications) {
-      const called = latestEntries.find(
-        (entry) => !resumedIds.has(entry.id) && callsTool(entry, id),
-      );
+      const called = candidates.find((entry) => callsTool(entry, id));
       if (typeof called?.id === "string") receipt.anchor = called.id;
       else if (receipt.anchor === undefined) {
         // Direct effects can precede every native message. Null is an owned
@@ -176,8 +182,8 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     const next = [...latestEntries];
     if (recoverMissing)
       for (const [id, receipt] of applications) {
-        const called = next.some((entry) => !resumedIds.has(entry.id) && callsTool(entry, id));
-        const answered = next.some((entry) => !resumedIds.has(entry.id) && answersTool(entry, id));
+        const called = candidates.some((entry) => callsTool(entry, id));
+        const answered = candidates.some((entry) => answersTool(entry, id));
         if (!called || answered) continue;
         // The installed Pi adapter repairs orphaned calls with "No result provided".
         // Preserve the committed effect instead, only after the runtime has exited.
@@ -267,8 +273,8 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
           (area) => area.name === "scratch" && area.mount.writable,
         ),
       });
-      for (const entry of latestEntries) {
-        if (entry.type !== "message" || resumedIds.has(entry.id)) continue;
+      for (const entry of currentEntries()) {
+        if (entry.type !== "message") continue;
         const message = entry.message as { role?: unknown; content?: unknown } | undefined;
         if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
         for (const [index, part] of (
@@ -298,8 +304,8 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
   }
   function answerText(): string {
     const parts: string[] = [];
-    for (const entry of latestEntries) {
-      if (entry.type !== "message" || resumedIds.has(entry.id)) continue;
+    for (const entry of currentEntries()) {
+      if (entry.type !== "message") continue;
       const message = entry.message as { role?: unknown; content?: unknown } | undefined;
       if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
       parts.push(...textParts(message.content));
@@ -313,6 +319,7 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     },
     set latestEntries(next) {
       latestEntries = next;
+      resumedLength = 0;
     },
     persist,
     answerText,

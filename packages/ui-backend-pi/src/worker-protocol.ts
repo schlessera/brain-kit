@@ -31,17 +31,31 @@ export class SessionTooLargeError extends BackendRequestError {
   }
 }
 
-/** Use the exact UTF-8 wire size, including framing, before launching a worker. */
-export function checkSessionSize(init: unknown): {
+/**
+ * Use the exact UTF-8 wire size, including framing, before launching a worker.
+ * The init object has fields on both sides of the transcript. Encode the array
+ * once in place so the host can also size the snapshot it already holds.
+ */
+export function checkSessionSize(
+  head: { type: string },
+  entries: readonly unknown[] | undefined,
+  state: { agentFiles: Record<string, string> },
+): {
   json: string;
+  snapshotBytes: number;
   observation: StateRoomObservation;
 } {
-  const json = JSON.stringify(init);
+  const history = entries && JSON.stringify(entries);
+  const json = history
+    ? `${JSON.stringify(head).slice(0, -1)},"entries":${history},${JSON.stringify(state).slice(1)}`
+    : JSON.stringify({ ...head, ...state });
   const size = Buffer.byteLength(json) + 1;
   const usedBytes = size + sessionReserveBytes(size);
   if (usedBytes > PI_PIPE_MAX_BYTES) throw new SessionTooLargeError();
   return {
     json,
+    // Replace the two ASCII bytes of [] with the serialized array, keeping the LF.
+    snapshotBytes: history ? snapshotFrameBytes([]) - 2 + Buffer.byteLength(history) : 0,
     observation: { usedBytes, allowanceBytes: PI_PIPE_MAX_BYTES, observedAt: Date.now() },
   };
 }

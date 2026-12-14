@@ -171,13 +171,14 @@ function readRegularFile(fs: typeof import("fs"), file: string): string | null {
 
 /**
  * Scan files for the first `limit + 1` matching lines, in file then line
- * order. Self-contained apart from `read` (its source also runs in a
- * worker), so it builds its own matcher. `unread` lists the files that could
- * not be read.
+ * order. Its source also runs in a worker, so it builds its own matcher.
+ * In-process callers can collect context while this file's lines are live.
+ * `unread` lists the files that could not be read.
  */
 function scanFiles(
   input: { files: string[]; query: string; regex: boolean; limit: number },
   read: (file: string) => string | null,
+  collect?: (hit: ScanHit, lines: string[]) => void,
 ): { hits: ScanHit[]; unread: number[] } {
   const pattern = input.regex ? new RegExp(input.query) : null;
   const hits: ScanHit[] = [];
@@ -188,9 +189,11 @@ function scanFiles(
       unread.push(file);
       continue;
     }
+    if (!pattern && !text.includes(input.query)) continue;
     const lines = text.split("\n");
+    const hasCR = text.includes("\r");
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!.replace(/\r$/, "");
+      const line = hasCR ? lines[i]!.replace(/\r$/, "") : lines[i]!;
       let at: number;
       let length: number;
       if (pattern) {
@@ -203,8 +206,10 @@ function scanFiles(
         if (at === -1) continue;
         length = input.query.length;
       }
-      hits.push([file, i + 1, at, length]);
+      const hit: ScanHit = [file, i + 1, at, length];
+      hits.push(hit);
       if (hits.length > input.limit) return { hits, unread };
+      collect?.(hit, lines);
     }
   }
   return { hits, unread };
@@ -258,7 +263,8 @@ function sliceWhole(text: string, start: number, end: number): string {
 }
 
 /** A line cut to at most `GREP_LINE_CHARS`, keeping the span at `at` in view. */
-function clipLine(line: string, at = 0, length = 0): string {
+function clipLine(raw: string, at = 0, length = 0): string {
+  const line = raw.replace(/\r$/, "");
   if (line.length <= GREP_LINE_CHARS) return line;
   const lead = Math.min(60, Math.max(0, GREP_LINE_CHARS - length));
   const start = Math.max(0, Math.min(at - lead, line.length - GREP_LINE_CHARS));
@@ -333,31 +339,38 @@ async function grep(
       files.push(file);
     }
   }
-  const input = { files, query: opts.query, regex, limit: opts.limit };
-  const scan = regex
-    ? await scanInWorker(input, timeoutMs)
-    : scanFiles(input, (file) => readRegularFile(fs, file));
-  unread += scan.unread.length;
-  const more = scan.hits.length > opts.limit;
   const matches: GrepMatch[] = [];
-  const lines = new Map<number, string[]>();
-  for (const [file, line, at, length] of scan.hits.slice(0, opts.limit)) {
-    let text = lines.get(file);
-    if (!text) {
-      text =
-        readRegularFile(fs, files[file]!)
-          ?.split("\n")
-          .map((l) => l.replace(/\r$/, "")) ?? [];
-      lines.set(file, text);
-    }
+  const collect = ([file, line, at, length]: ScanHit, text: string[]) => {
     const i = line - 1;
-    matches.push({
+    const match = {
       path: paths[file]!,
       line,
       text: clipLine(text[i] ?? "", at, length),
       before: text.slice(Math.max(0, i - GREP_CONTEXT_LINES), i).map((l) => clipLine(l)),
       after: text.slice(i + 1, i + 1 + GREP_CONTEXT_LINES).map((l) => clipLine(l)),
-    });
+    };
+    // Bun's split strings can retain the entire file. Copy just the clipped
+    // result so earlier matching documents can be collected during the scan.
+    matches.push(structuredClone(match));
+  };
+  const input = { files, query: opts.query, regex, limit: opts.limit };
+  const scan = regex
+    ? await scanInWorker(input, timeoutMs)
+    : scanFiles(input, (file) => readRegularFile(fs, file), collect);
+  unread += scan.unread.length;
+  const more = scan.hits.length > opts.limit;
+  if (regex) {
+    // The worker returns positions in file order. Only the current file
+    // needs to stay available while we collect its matches.
+    let current = -1;
+    let lines: string[] = [];
+    for (const hit of scan.hits.slice(0, opts.limit)) {
+      if (hit[0] !== current) {
+        current = hit[0];
+        lines = readRegularFile(fs, files[current]!)?.split("\n") ?? [];
+      }
+      collect(hit, lines);
+    }
   }
   const warnings: string[] = [];
   if (unread > 0)

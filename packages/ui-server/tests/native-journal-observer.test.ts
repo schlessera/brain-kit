@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import {
   mkdtempSync,
   mkdirSync,
@@ -1046,5 +1047,76 @@ test("renamed excluded checkout predecessors remain charged after failed release
     ).toBe(8192);
   } finally {
     await f.close();
+  }
+});
+
+test("the sealed inventory overlaps bounded sibling stats and keeps byte order", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ithaca-inventory-"));
+  const brain = join(root, "brain");
+  mkdirSync(brain);
+  const names = Array.from({ length: 40 }, (_, i) => `raft-${i}.md`).sort();
+  for (const name of names.toReversed()) writeFileSync(join(brain, name), "Athena");
+  const native = createNativeJournalFixture(brain, root);
+  const observer = createNativeJournalObserver(native.manager);
+  const lstat = fs.lstat;
+  let active = 0,
+    peak = 0;
+  const stats = spyOn(fs, "lstat").mockImplementation((async (
+    ...args: Parameters<typeof lstat>
+  ) => {
+    peak = Math.max(peak, ++active);
+    try {
+      return await lstat(...args);
+    } finally {
+      active--;
+    }
+  }) as typeof lstat);
+  try {
+    await observer.initialize();
+    expect([...observer.entries()].map((entry) => entry.path)).toEqual(names);
+    expect(peak, "SIBLING_METADATA_READS_OVERLAP").toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(16);
+    expect(active).toBe(0);
+  } finally {
+    stats.mockRestore();
+    await observer.close();
+    await native.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sibling changes share one open parent only within their sealed checkpoint", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ithaca-changes-"));
+  const brain = join(root, "brain");
+  mkdirSync(join(brain, "notes/voyage"), { recursive: true });
+  const paths = ["notes/voyage/raft.md", "notes/voyage/sail.md"];
+  const native = createNativeJournalFixture(brain, root);
+  const observer = createNativeJournalObserver(native.manager);
+  try {
+    await observer.initialize();
+    const opens = spyOn(fs, "open");
+    try {
+      for (const content of ["Athena", "Odysseus"]) {
+        for (const path of paths) writeFileSync(join(brain, path), content);
+        opens.mockClear();
+        const observation = await observer.observe();
+        expect(
+          observation.changes
+            .filter((change) => paths.includes(change.path))
+            .map((change) => change.after?.bytes),
+        ).toEqual([content.length, content.length]);
+        expect(
+          opens.mock.calls.filter(([path]) => String(path).endsWith("/voyage")),
+          "ONE_PARENT_PER_SEALED_ROOT",
+        ).toHaveLength(1);
+        await observation.commit();
+      }
+    } finally {
+      opens.mockRestore();
+    }
+  } finally {
+    await observer.close();
+    await native.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
