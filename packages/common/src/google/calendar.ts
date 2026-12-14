@@ -1,6 +1,7 @@
 import type { McpValue } from "./mcp/tools.js";
 import { z } from "zod";
-import { parseGoogleMailbox } from "./address.js";
+import { googleAccountsMatch, parseGoogleAllowListEntry } from "./address.js";
+import { NOT_ONE_LINE, UNPAIRED_SURROGATE } from "./encoding.js";
 import { GOOGLE_HOST_CURSOR_PATTERN, isRfc3339Timestamp } from "./ids.js";
 
 export const CALENDAR_TOOL_NAMES = Object.freeze({
@@ -38,21 +39,25 @@ export const calendarHandle = z.union([
   z.string().regex(/^cal_[A-Za-z0-9_-]{22}$/),
 ]);
 export const eventHandle = z.string().regex(/^ev_[A-Za-z0-9_-]{22}$/);
-export const calendarAddress = z.string().refine((value) => {
-  const parsed = parseGoogleMailbox(value);
-  return parsed.ok && parsed.mailbox.display_name === null && parsed.mailbox.address === value;
-}, "Use one bare address");
+function bareAddress(value: string) {
+  const parsed = parseGoogleAllowListEntry(value);
+  return parsed.ok && parsed.entry.kind === "address" ? parsed.entry.address : null;
+}
+export const calendarAddress = z
+  .string()
+  .refine((value) => bareAddress(value) !== null, "Use one bare address");
 export const calendarQuery = z
   .string()
   .min(1)
   .max(CALENDAR_LIMITS.queryBytes)
+  .refine((q) => !NOT_ONE_LINE.test(q) && !UNPAIRED_SURROGATE.test(q))
   .refine(
     (q) => q.trim().length > 0 && new TextEncoder().encode(q).length <= CALENDAR_LIMITS.queryBytes,
   );
-const attendees = z
+export const calendarAttendees = z
   .array(calendarAddress)
   .max(CALENDAR_LIMITS.attendees)
-  .refine((list) => new Set(list).size === list.length);
+  .refine((list) => new Set(list.map(bareAddress)).size === list.length);
 const timestamp = z.iso.datetime({ offset: true }).refine(isRfc3339Timestamp);
 const dateOrTime = z.union([z.iso.date(), timestamp]);
 const scope = z.enum(["instance", "following", "series"]);
@@ -79,7 +84,7 @@ const readFields = {
     }),
     z.strictObject({
       ...range,
-      attendees: z.array(calendarAddress).min(1).max(CALENDAR_LIMITS.attendees),
+      attendees: calendarAttendees.min(1),
       duration_minutes: z.int().min(1).max(1440).optional(),
       view: z.literal("structured").optional(),
     }),
@@ -99,7 +104,7 @@ export const CALENDAR_READ_INPUT = z
     view,
     ...page,
     calendars: z.array(calendar).min(1).max(CALENDAR_LIMITS.calendars).optional(),
-    attendees: attendees.optional(),
+    attendees: calendarAttendees.optional(),
     duration_minutes: z.int().min(1).max(1440).optional(),
   })
   .superRefine((input, ctx) => {
@@ -121,7 +126,7 @@ const changes = {
   location: z.string().max(CALENDAR_LIMITS.location).optional(),
   start: dateOrTime.optional(),
   end: dateOrTime.optional(),
-  attendees: attendees.optional(),
+  attendees: calendarAttendees.optional(),
   visibility: z.enum(["default", "public", "private"]).optional(),
 };
 export const CALENDAR_EVENT_INPUT = z
@@ -212,8 +217,14 @@ const response = z.enum(["accepted", "declined", "tentative", "needsAction"]);
 export function structuredCalendar(handle: string) {
   return { calendar: calendarHandle.parse(handle) };
 }
-export function structuredCalendarEvent(record: EventRecord, calendar: string, handle: string) {
-  const own = record.attendees?.find((person) => person.self === true);
+export function structuredCalendarEvent(
+  record: EventRecord,
+  calendar: string,
+  handle: string,
+  account: string,
+) {
+  // Google marks the holder of this calendar copy as self, including on shared calendars.
+  const own = record.attendees?.find((person) => googleAccountsMatch(account, person.email));
   return {
     ...structuredCalendar(calendar),
     event: eventHandle.parse(handle),
@@ -221,10 +232,28 @@ export function structuredCalendarEvent(record: EventRecord, calendar: string, h
     status: status.safeParse(record.status).data ?? null,
     availability: availability(record),
     recurring: Boolean(record.recurringEventId || record.recurrence?.length),
-    organizer: record.organizer?.self === true,
+    organizer: googleAccountsMatch(account, record.organizer?.email),
     response: response.safeParse(own?.responseStatus).data ?? null,
     attendee_count: record.attendees?.length ?? null,
   };
+}
+
+/** All-day bounds are local dates with an exclusive end. Convert each at
+ * the start of its own day, since a clock change may fall between them. */
+function busyInterval(record: EventRecord, zone?: string) {
+  const times = interval(record.start, record.end);
+  if (!times?.all_day) return times;
+  if (!zone) return null;
+  try {
+    const midnight = (date: string) =>
+      Temporal.PlainDate.from(date).toZonedDateTime(zone).toInstant();
+    const start = midnight(times.start);
+    const end = midnight(times.end);
+    if (Temporal.Instant.compare(start, end) >= 0) return null;
+    return { start: start.toString(), end: end.toString(), all_day: true };
+  } catch {
+    return null;
+  }
 }
 
 /** A page is evidence of busy intervals. A truncated page, an unexpanded
@@ -238,7 +267,7 @@ export function calendarBusyIntervals(page: McpValue<"calendar.events.list">) {
   const intervals = [];
   for (const item of page.events) {
     if (item.status === "cancelled" || availability(item) === "free") continue;
-    const times = interval(item.start, item.end);
+    const times = busyInterval(item, page.timeZone);
     if (
       !times ||
       (item.recurrence?.length && !item.recurringEventId) ||

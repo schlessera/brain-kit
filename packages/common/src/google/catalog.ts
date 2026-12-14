@@ -22,7 +22,7 @@ import {
 } from "./calendar.js";
 import { z } from "zod";
 import { GOOGLE_MAILBOX_MAX_CHARS, parseGoogleMailbox } from "./address.js";
-import { BIDI_CONTROL, BODY_CONTROL } from "./encoding.js";
+import { BIDI_CONTROL, BODY_CONTROL, NOT_ONE_LINE, UNPAIRED_SURROGATE } from "./encoding.js";
 import {
   GMAIL_DRAFT_ID_PATTERN,
   GMAIL_MESSAGE_ID_PATTERN,
@@ -362,11 +362,6 @@ export interface GoogleError {
 }
 
 // ------------------------------------------------------------------ fields
-
-/** C0/C1 controls and the Unicode line and paragraph separators: never in a one-line value. */
-const NOT_ONE_LINE = /[\p{Cc}\u2028\u2029]/u;
-/** With Unicode matching, paired surrogates are astral code points, not Cs. */
-const UNPAIRED_SURROGATE = /\p{Cs}/u;
 
 const oneLine = (max: number) =>
   z

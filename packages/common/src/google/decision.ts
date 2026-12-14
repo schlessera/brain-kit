@@ -817,13 +817,18 @@ function decide(
     if (facts.target_label_ids.some((label) => hidden.includes(label)))
       return refused("hidden_label", detail);
   }
-  if (
-    !beforePreReads &&
-    (operation === "calendar.event.create" || operation === "calendar.event.update")
-  ) {
-    const guests =
-      call.facts?.calendar?.attendees ?? (operation === "calendar.event.create" ? [] : undefined);
-    const self = isStrings(facts.self_addresses) ? facts.self_addresses : [];
+  if (operation === "calendar.event.create" || operation === "calendar.event.update") {
+    // Explicit invitees are known before sending the target id. At that
+    // point only the configured account can possibly satisfy a self entry.
+    const guests = beforePreReads
+      ? []
+      : (call.facts?.calendar?.attendees ??
+        (operation === "calendar.event.create" ? [] : undefined));
+    const self = beforePreReads
+      ? [policy.account]
+      : isStrings(facts.self_addresses)
+        ? facts.self_addresses
+        : [];
     if (
       !isStrings(guests) ||
       !isStrings(policy.calendar?.invite) ||

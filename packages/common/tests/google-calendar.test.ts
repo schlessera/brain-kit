@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { inputFor } from "../src/google/mcp/tools.js";
 import { outputs } from "../src/google/mcp/codecs.js";
 import {
   calendarEscalations,
@@ -10,6 +11,7 @@ import {
   GooglePolicySchema,
   parseGoogleToolCall,
   decideGoogleCall,
+  decideGoogleCallBeforePreReads,
   resolveGooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
 import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
@@ -233,7 +235,7 @@ const raw = {
 test("calendar structured projections omit raw ids, guests, titles and page tokens and preserve unknown coverage", () => {
   const record = outputs.get_event.parse(raw);
   expect(structuredCalendar("primary")).toEqual({ calendar: "primary" });
-  expect(structuredCalendarEvent(record, "primary", event)).toEqual({
+  expect(structuredCalendarEvent(record, "primary", event, guest)).toEqual({
     calendar: "primary",
     event,
     start,
@@ -246,8 +248,8 @@ test("calendar structured projections omit raw ids, guests, titles and page toke
     response: "tentative",
     attendee_count: 1,
   });
-  expect(() => structuredCalendarEvent(record, guest, event)).toThrow();
-  expect(() => structuredCalendarEvent(record, "primary", raw.id)).toThrow();
+  expect(() => structuredCalendarEvent(record, guest, event, guest)).toThrow();
+  expect(() => structuredCalendarEvent(record, "primary", raw.id, guest)).toThrow();
   expect(outputs.list_events.safeParse({ accessRole: "owner" }).success).toBe(false);
   expect(calendarBusyIntervals({ events: [], accessRole: "none" }).complete).toBe(false);
   expect(calendarBusyIntervals({ events: [], accessRole: "owner" })).toEqual({
@@ -417,5 +419,127 @@ test("calendar MCP read tools use the Calendar server and keep a search cursor w
     ]);
   } finally {
     await fake.stop();
+  }
+});
+
+test("calendar event codecs retain conference links only inside the host", () => {
+  const uri = "https://example.com/raft";
+  const conferenceData = { videoEntryPoint: { uri } };
+  for (const codec of [outputs.get_event, outputs.list_events.shape.events.element]) {
+    const record = codec.parse({ ...raw, conferenceData });
+    expect(record.conferenceData).toEqual(conferenceData);
+    expect(JSON.stringify(structuredCalendarEvent(record, "primary", event, guest))).not.toContain(
+      uri,
+    );
+  }
+});
+
+test("calendar RSVP and organizer refer to the connected account on a shared calendar", () => {
+  const account = "odysseus@example.com";
+  const calendar = "cal_AAAAAAAAAAAAAAAAAAAAAA";
+  const shared = outputs.get_event.parse({
+    ...raw,
+    organizer: { email: guest, self: true },
+    attendees: [...raw.attendees, { email: account, responseStatus: "accepted" }],
+  });
+  expect(structuredCalendarEvent(shared, calendar, event, account)).toMatchObject({
+    organizer: false,
+    response: "accepted",
+  });
+  expect(structuredCalendarEvent(shared, calendar, event, guest)).toMatchObject({
+    organizer: true,
+    response: "tentative",
+  });
+  expect(structuredCalendarEvent(shared, calendar, event, "penelope@example.com")).toMatchObject({
+    organizer: false,
+    response: null,
+  });
+});
+
+test("calendar all-day busy times use each calendar's zone and exclusive end", () => {
+  const page = outputs.list_events.parse({
+    accessRole: "owner",
+    events: [{ ...raw, start: { date: "2026-07-12" }, end: { date: "2026-07-13" } }],
+  });
+  expect(calendarBusyIntervals({ ...page, timeZone: "Europe/Athens" })).toEqual({
+    complete: true,
+    intervals: [{ start: "2026-07-11T21:00:00Z", end: "2026-07-12T21:00:00Z", all_day: true }],
+  });
+  expect(calendarBusyIntervals({ ...page, timeZone: "UTC" }).intervals[0]?.start).toBe(
+    "2026-07-12T00:00:00Z",
+  );
+  for (const timeZone of [undefined, guest]) {
+    expect(calendarBusyIntervals({ ...page, timeZone })).toEqual({
+      complete: false,
+      intervals: [],
+    });
+  }
+});
+
+test("calendar explicitly denied invitations stop before a pre-read", () => {
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const update = { action: "update", calendar: "primary", event, scope: "instance", title: "Raft" };
+  for (const input of [update, create]) {
+    const call = {
+      operation: "calendar.event." + input.action,
+      input: { ...input, attendees: [guest] },
+    };
+    expect(decideGoogleCallBeforePreReads(policy, call, principal)?.cause).toBe(
+      "invitee_not_allowed",
+    );
+    expect(
+      decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: [guest] } }, call, principal),
+    ).toBeNull();
+    expect(
+      decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: ["self"] } }, call, principal)
+        ?.cause,
+    ).toBe("invitee_not_allowed");
+    expect(
+      decideGoogleCallBeforePreReads(
+        { ...policy, calendar: { invite: ["self"] } },
+        { ...call, input: { ...input, attendees: [policy.account] } },
+        principal,
+      ),
+    ).toBeNull();
+  }
+  expect(
+    decideGoogleCallBeforePreReads(
+      policy,
+      { operation: "calendar.event.update", input: update },
+      principal,
+    ),
+  ).toBeNull();
+});
+
+test("calendar search is a single line at both boundaries", () => {
+  for (const query of ["raft\ninspection", "raft\u2028inspection", "raft\u0000", "raft\ud800"]) {
+    expect(parseGoogleToolCall(read, { target: "search", query }).ok).toBe(false);
+    expect(inputFor("search_events").safeParse({ query }).success).toBe(false);
+  }
+});
+
+test("calendar accepts bare mixed-case domains and detects duplicate mailboxes", () => {
+  const attendees = ["telemachus@EXAMPLE.COM"];
+  expect(parseGoogleToolCall(write, { ...create, attendees }).ok).toBe(true);
+  expect(parseGoogleToolCall(read, { target: "freebusy", attendees, start, end }).ok).toBe(true);
+  expect(
+    inputFor("suggest_time").safeParse({
+      attendeeEmails: attendees,
+      startTime: start,
+      endTime: end,
+    }).success,
+  ).toBe(true);
+  for (const rejected of [
+    [...attendees, guest],
+    ["<" + guest + ">"],
+    [" " + guest],
+    ["self"],
+    ["*@example.com"],
+  ]) {
+    expect(parseGoogleToolCall(write, { ...create, attendees: rejected }).ok).toBe(false);
   }
 });

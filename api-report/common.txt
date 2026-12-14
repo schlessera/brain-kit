@@ -268,6 +268,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   type GoogleView
   MCP_NOT_DISPATCHED
   calendarAddress
+  calendarAttendees
   calendarBusyIntervals
   calendarEscalations
   calendarHandle

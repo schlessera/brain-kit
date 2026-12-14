@@ -109,7 +109,9 @@ const event = z.object({
   visibility: text.optional(),
   eventType: text.optional(),
   conferenceUrl: text.optional(),
-  conferenceData: z.object({}).optional(),
+  conferenceData: z
+    .object({ videoEntryPoint: z.object({ uri: text.optional() }).optional() })
+    .optional(),
   attachments: z.array(z.object({})).optional(),
 });
 const eventPage = z.object({

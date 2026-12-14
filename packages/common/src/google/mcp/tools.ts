@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { calendarAddress, calendarQuery, CALENDAR_LIMITS } from "../calendar.js";
+import { calendarAttendees, calendarQuery } from "../calendar.js";
 import { parseGoogleMailbox } from "../address.js";
 import {
   GMAIL_DRAFT_INPUT,
@@ -156,7 +156,7 @@ const calendarTools = {
   get_event: z.strictObject({ calendarId, eventId: z.string().min(1) }),
   suggest_time: z
     .strictObject({
-      attendeeEmails: z.array(calendarAddress).min(1).max(CALENDAR_LIMITS.attendees),
+      attendeeEmails: calendarAttendees.min(1),
       startTime: time,
       endTime: time,
       timeZone,
