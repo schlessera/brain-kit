@@ -20,7 +20,8 @@
 // host's managed Claude Code settings reach a CLI process it starts. Without
 // bubblewrap it refuses before it starts any. A case one of whose turns the
 // loopback model never received a request for FAILS: that turn was answered
-// somewhere else, or not at all.
+// somewhere else, or not at all. Each turn has its own loopback address, so a
+// request counts only toward the turn whose CLI sent it.
 //
 // Each case names the property it measures and carries the control that
 // property needs:
@@ -51,7 +52,7 @@ import type {
   SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { inIsolation } from "./claude-runtime-isolation.js";
+import { enterIsolation } from "./claude-runtime-isolation.js";
 import { createMeasurementWorkerFixture } from "./measurement-worker-fixture.js";
 
 import {
@@ -174,52 +175,69 @@ export function resultText(content: unknown): string {
   return "";
 }
 
-/** A loopback Messages API that plays one planned tool call per turn. */
+/**
+ * A loopback Messages API that plays one planned tool call per turn. Each
+ * planned turn gets its own address, kept open until `stop`, so a request
+ * that turn's CLI sends late (a retry, or a request still in flight when the
+ * SDK stopped waiting for the CLI to exit) lands in that turn's log, never in
+ * a later turn's (#6107 F1).
+ */
 export function scriptedModel(): {
-  url: string;
+  /** The address to hand the CLI of the turn planned last. */
+  readonly url: string;
   plan(call: PlannedCall | null): ModelLog;
   stop(): void;
 } {
-  let call: PlannedCall | null = null;
-  let log: ModelLog = freshLog();
-  function freshLog(): ModelLog {
-    return { requests: 0, mainRequests: 0, callSent: false, auth: [], offered: [], deferred: [] };
+  const servers: Array<ReturnType<typeof Bun.serve>> = [];
+  function serveTurn(call: PlannedCall | null): { url: string; log: ModelLog } {
+    const log: ModelLog = {
+      requests: 0,
+      mainRequests: 0,
+      callSent: false,
+      auth: [],
+      offered: [],
+      deferred: [],
+    };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path !== "/v1/messages") return Response.json({});
+        log.requests++;
+        log.auth.push({
+          xApiKey: req.headers.get("x-api-key"),
+          authorization: req.headers.get("authorization"),
+        });
+        const body = (await req.json()) as {
+          tools?: Array<{ name: string; defer_loading?: boolean }>;
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        const tools = body.tools ?? [];
+        const names = tools.map((t) => t.name);
+        if (!call || !names.includes(call.name)) return textReply("ok");
+        log.mainRequests++;
+        log.offered.push(names);
+        log.deferred.push(tools.filter((t) => t.defer_loading).map((t) => t.name));
+        if (log.callSent) return textReply("done");
+        log.callSent = true;
+        return toolReply(call);
+      },
+    });
+    servers.push(server);
+    return { url: `http://127.0.0.1:${server.port}`, log };
   }
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req) {
-      const path = new URL(req.url).pathname;
-      if (path !== "/v1/messages") return Response.json({});
-      log.requests++;
-      log.auth.push({
-        xApiKey: req.headers.get("x-api-key"),
-        authorization: req.headers.get("authorization"),
-      });
-      const body = (await req.json()) as {
-        tools?: Array<{ name: string; defer_loading?: boolean }>;
-        messages?: Array<{ role: string; content: unknown }>;
-      };
-      const tools = body.tools ?? [];
-      const names = tools.map((t) => t.name);
-      if (!call || !names.includes(call.name)) return textReply("ok");
-      log.mainRequests++;
-      log.offered.push(names);
-      log.deferred.push(tools.filter((t) => t.defer_loading).map((t) => t.name));
-      if (log.callSent) return textReply("done");
-      log.callSent = true;
-      return toolReply(call);
-    },
-  });
+  let turn = serveTurn(null);
   return {
-    url: `http://127.0.0.1:${server.port}`,
+    get url() {
+      return turn.url;
+    },
     plan(next) {
-      call = next;
-      log = freshLog();
-      return log;
+      turn = serveTurn(next);
+      return turn.log;
     },
     stop() {
-      server.stop(true);
+      for (const server of servers) server.stop(true);
     },
   };
 }
@@ -1278,8 +1296,6 @@ async function measureRuntime(): Promise<number> {
 }
 
 if (import.meta.main) {
-  process.exitCode = await inIsolation(
-    [process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2)],
-    measureRuntime,
-  );
+  await enterIsolation(import.meta.path);
+  process.exitCode = await measureRuntime();
 }

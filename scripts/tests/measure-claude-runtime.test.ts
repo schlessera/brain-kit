@@ -1,27 +1,60 @@
 /**
- * The Claude runtime measurement measures only in isolation (#6070), proved
- * without starting a process: each test builds an argv, reads a staged
- * directory, or runs the dispatch with a spawn that only records. The one test
- * that runs the real CLI, against a managed setting, is
+ * The keyless Claude measurements measure only in isolation (#6070, #6105,
+ * #6107), proved without starting a process: each test builds an argv, reads
+ * a staged directory or a script's source, serves a loopback model in this
+ * process, or runs the dispatch with a spawn that only records. The tests that
+ * start a process are `measure-claude-isolation-signal.test.ts` (a launcher,
+ * no CLI) and, for the real CLI against a managed setting,
  * `measure-claude-runtime-isolation-runtime.test.ts`.
  */
-import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import {
-  inIsolation,
+  enterIsolation,
   ISOLATION_ENV,
   ISOLATION_MARKER,
   isolatedArgv,
   isolationArgvProblem,
+  isolationEnvironment,
   isolationFault,
+  LAUNCHER_NETNS_ENV,
+  netDevLinks,
   REFUSED,
+  WSL_PROGRAM_FILES,
+  type IsolatedChild,
   type IsolationDeps,
 } from "../measure/claude-runtime-isolation.ts";
-import { caseVerdict, type TurnObservation } from "../measure/measure-claude-runtime.ts";
+import {
+  caseVerdict,
+  scriptedModel,
+  type TurnObservation,
+} from "../measure/measure-claude-runtime.ts";
 
-const COMMAND = ["/opt/bun/bin/bun", "measure-claude-runtime.ts", "--only", "classifier-bypass"];
+const SCRIPT = "/srv/ithaca/scripts/measure/measure-claude-runtime.ts";
+const ARGS = ["--only", "classifier-bypass"];
+const LAUNCHER_NETNS = "net:[4026531840]";
+const OWN_NETNS = "net:[4026532613]";
+const PID = 4242;
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function scratchRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "measure-isolation-unit-"));
+  roots.push(root);
+  return root;
+}
+
+/** What `deps.exit` throws in place of ending the test process. */
+class Exited extends Error {
+  constructor(readonly status: number) {
+    super(`exited ${status}`);
+  }
+}
 
 interface Spawned {
   argv: string[];
@@ -32,31 +65,41 @@ interface Spawned {
   etcEntries: string[];
   managedEntries: string[];
   marker: string;
+  killed: NodeJS.Signals[];
 }
 
 /** A host whose spawn records what it was handed and starts nothing. */
-function host(options: {
-  env?: Record<string, string | undefined>;
-  bwrap?: string | null;
-  marker?: string | null;
-  interfaces?: string[];
-  exit?: number;
-}) {
+function host(
+  options: {
+    env?: Record<string, string | undefined>;
+    bwrap?: string | null;
+    marker?: string | null;
+    netns?: string | null;
+    links?: string[] | null;
+    /** The relaunched child's status; "on-signal" exits 143 only once a signal is forwarded. */
+    exit?: number | "on-signal";
+    programFiles?: boolean;
+    alive?: (pid: number) => boolean;
+  } = {},
+) {
+  const root = scratchRoot();
   const spawned: Spawned[] = [];
   const logs: string[] = [];
-  let measured = 0;
+  const asked: string[] = [];
+  const handlers = new Set<(signal: NodeJS.Signals) => void>();
   const deps: IsolationDeps = {
     view: {
       env: options.env ?? { PATH: "/usr/bin:/bin" },
       marker: () => options.marker ?? null,
-      interfaces: () => options.interfaces ?? ["lo"],
+      netns: () => (options.netns === undefined ? LAUNCHER_NETNS : options.netns),
+      links: () => (options.links === undefined ? ["lo"] : options.links),
     },
     which: (name) =>
       name === "bwrap" ? (options.bwrap === undefined ? "/usr/bin/bwrap" : options.bwrap) : null,
-    spawn(argv, { cwd, env }) {
+    spawn(argv, { cwd, env }): IsolatedChild {
       const bind = argv.indexOf("--ro-bind");
       const etc = bind < 0 ? "" : argv[bind + 1]!;
-      spawned.push({
+      const record: Spawned = {
         argv,
         cwd,
         env,
@@ -64,25 +107,54 @@ function host(options: {
         etcEntries: etc ? readdirSync(etc).sort() : [],
         managedEntries: etc ? readdirSync(`${etc}/claude-code`) : [],
         marker: etc ? readFileSync(`${etc}/${ISOLATION_MARKER}`, "utf8") : "",
-      });
-      return { exited: Promise.resolve(options.exit ?? 0) };
+        killed: [],
+      };
+      spawned.push(record);
+      let settle!: (status: number) => void;
+      const exited = new Promise<number>((resolve) => (settle = resolve));
+      if (options.exit !== "on-signal") settle(options.exit ?? 0);
+      return {
+        exited,
+        kill(signal) {
+          record.killed.push(signal);
+          settle(143);
+        },
+      };
     },
     log: (line) => logs.push(line),
     cwd: () => "/srv/ithaca",
+    command: (script) => ["/opt/bun/bin/bun", script, ...ARGS],
+    exit(status) {
+      throw new Exited(status);
+    },
+    scratchRoot: () => root,
+    pid: PID,
+    alive: options.alive ?? (() => true),
+    onSignal(handler) {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+    exists(path) {
+      asked.push(path);
+      return options.programFiles === true && path === WSL_PROGRAM_FILES;
+    },
   };
-  const measure = async () => {
-    measured++;
-    return 7;
-  };
-  return { deps, spawned, logs, measure, measured: () => measured };
+  /** Runs the entry; "inside" when it returned, the status it ended with otherwise. */
+  async function enter(): Promise<number | "inside"> {
+    try {
+      await enterIsolation(SCRIPT, deps);
+      return "inside";
+    } catch (error) {
+      if (error instanceof Exited) return error.status;
+      throw error;
+    }
+  }
+  return { deps, root, spawned, logs, asked, handlers, enter };
 }
 
-test("a run started outside the isolation relaunches inside bwrap and does not measure", async () => {
-  const run = host({ exit: 3 });
-  const status = await inIsolation(COMMAND, run.measure, run.deps);
-  expect(run.spawned, "HAND_RUN_SPAWNS_ONE_RELAUNCH").toHaveLength(1);
-  const [relaunch] = run.spawned;
-  expect(relaunch!.argv, "RELAUNCH_ARGV_IS_THE_ISOLATION").toEqual([
+/** The isolation's argv for `etc`, `cwd` and this file's command, as the relaunch builds it. */
+function isolation(etc: string, masks: string[] = []): string[] {
+  return [
     "/usr/bin/bwrap",
     "--unshare-net",
     "--die-with-parent",
@@ -90,7 +162,7 @@ test("a run started outside the isolation relaunches inside bwrap and does not m
     "/",
     "/",
     "--ro-bind",
-    relaunch!.etc,
+    etc,
     "/etc",
     "--ro-bind-try",
     "/etc/passwd",
@@ -113,18 +185,30 @@ test("a run started outside the isolation relaunches inside bwrap and does not m
     "--ro-bind-try",
     "/etc/resolv.conf",
     "/etc/resolv.conf",
+    ...masks.flatMap((path) => ["--tmpfs", path]),
     "--proc",
     "/proc",
     "--dev",
     "/dev",
     "--chdir",
     "/srv/ithaca",
+    "--",
     "/opt/bun/bin/bun",
-    "measure-claude-runtime.ts",
-    "--only",
-    "classifier-bypass",
-  ]);
-  expect(relaunch!.etc.startsWith(tmpdir()), "PRIVATE_ETC_IS_STAGED_SCRATCH").toBe(true);
+    SCRIPT,
+    ...ARGS,
+  ];
+}
+
+test("a run started outside the isolation relaunches inside bwrap and ends with that run's status", async () => {
+  const run = host({ exit: 3 });
+  const status = await run.enter();
+  expect(run.spawned, "HAND_RUN_SPAWNS_ONE_RELAUNCH").toHaveLength(1);
+  const [relaunch] = run.spawned;
+  expect(relaunch!.argv, "RELAUNCH_ARGV_IS_THE_ISOLATION").toEqual(isolation(relaunch!.etc));
+  expect(
+    relaunch!.etc.startsWith(join(run.root, `measure-claude-isolation-${PID}-`)),
+    "PRIVATE_ETC_IS_STAGED_SCRATCH_NAMED_AFTER_ITS_LAUNCHER",
+  ).toBe(true);
   expect(relaunch!.etcEntries, "PRIVATE_ETC_HOLDS_ONLY_THE_KEPT_FILES").toEqual([
     "brain-measure-claude-isolation",
     "claude-code",
@@ -140,37 +224,108 @@ test("a run started outside the isolation relaunches inside bwrap and does not m
   expect(relaunch!.env.PATH, "RELAUNCH_KEEPS_THE_ENVIRONMENT").toBe("/usr/bin:/bin");
   expect(relaunch!.env[ISOLATION_ENV], "RELAUNCH_NONCE_IS_THE_MARKER").toBe(relaunch!.marker);
   expect(relaunch!.marker.length, "RELAUNCH_NONCE_IS_NOT_EMPTY").toBeGreaterThan(0);
+  expect(relaunch!.env[LAUNCHER_NETNS_ENV], "RELAUNCH_CARRIES_THE_LAUNCHER_NAMESPACE").toBe(
+    LAUNCHER_NETNS,
+  );
   expect(relaunch!.cwd, "RELAUNCH_RUNS_IN_THE_CALLER_CWD").toBe("/srv/ithaca");
-  expect(status, "RELAUNCH_RETURNS_THE_ISOLATED_STATUS").toBe(3);
-  expect(run.measured(), "HAND_RUN_DOES_NOT_MEASURE").toBe(0);
+  expect(status, "HAND_RUN_ENDS_WITH_THE_ISOLATED_STATUS").toBe(3);
   expect(existsSync(relaunch!.etc), "PRIVATE_ETC_REMOVED_AFTER_THE_RUN").toBe(false);
+  expect(run.handlers.size, "SIGNAL_FORWARDING_ENDS_WITH_THE_RUN").toBe(0);
 });
 
-test("without bwrap the run refuses before it spawns anything", async () => {
+test("a hand run that exits zero inside still ends the launcher, which never measures itself", async () => {
+  const run = host({ exit: 0 });
+  expect(await run.enter(), "HAND_RUN_DOES_NOT_MEASURE").toBe(0);
+});
+
+test("without bwrap the run refuses, naming its script, before it spawns anything", async () => {
   const run = host({ bwrap: null });
-  const status = await inIsolation(COMMAND, run.measure, run.deps);
+  const status = await run.enter();
   expect(run.logs, "NO_BWRAP_SAYS_WHY").toEqual([
-    expect.stringContaining("refusing to measure: bwrap (bubblewrap) is not installed"),
+    expect.stringContaining(
+      "measure-claude-runtime.ts: refusing to measure: bwrap (bubblewrap) is not installed",
+    ),
   ]);
   expect(status, "NO_BWRAP_REFUSES").toBe(REFUSED);
   expect(run.spawned, "NO_BWRAP_SPAWNS_NOTHING").toEqual([]);
-  expect(run.measured(), "NO_BWRAP_DOES_NOT_MEASURE").toBe(0);
+  expect(readdirSync(run.root), "NO_BWRAP_STAGES_NOTHING").toEqual([]);
 });
 
 test("a relaunch whose argv would not isolate is refused before it spawns", async () => {
   // Something else answers to the name: the argv would not start bwrap.
   const run = host({ bwrap: "/usr/local/bin/unsandboxed" });
-  const status = await inIsolation(COMMAND, run.measure, run.deps);
+  const status = await run.enter();
   expect(run.logs, "UNISOLATING_ARGV_SAYS_WHY").toEqual([
     expect.stringContaining("refusing to measure: its command does not start bwrap"),
   ]);
   expect(status, "UNISOLATING_ARGV_REFUSES").toBe(REFUSED);
   expect(run.spawned, "UNISOLATING_ARGV_SPAWNS_NOTHING").toEqual([]);
+  expect(readdirSync(run.root), "UNISOLATING_ARGV_LEAVES_NO_PRIVATE_ETC").toEqual([]);
 });
 
-const BUILT = isolatedArgv("/usr/bin/bwrap", "/tmp/measure-claude-isolation-x/etc", "/", COMMAND);
+test("a launcher that cannot read its own network namespace refuses before it spawns", async () => {
+  const run = host({ netns: null });
+  const status = await run.enter();
+  expect(run.logs, "UNREAD_LAUNCHER_NAMESPACE_SAYS_WHY").toEqual([
+    expect.stringContaining(
+      "refusing to measure: this process cannot read its own network namespace",
+    ),
+  ]);
+  expect(status, "UNREAD_LAUNCHER_NAMESPACE_REFUSES").toBe(REFUSED);
+  expect(run.spawned, "UNREAD_LAUNCHER_NAMESPACE_SPAWNS_NOTHING").toEqual([]);
+});
+
+test("under WSL the Windows-side policy directory's parent is masked inside, and nothing else is asked", async () => {
+  const wsl = host({ programFiles: true });
+  await wsl.enter();
+  expect(wsl.spawned[0]!.argv, "WSL_POLICY_PARENT_IS_MASKED").toEqual(
+    isolation(wsl.spawned[0]!.etc, [WSL_PROGRAM_FILES]),
+  );
+  expect(wsl.asked, "ONLY_THE_PARENT_IS_ASKED").toEqual([WSL_PROGRAM_FILES]);
+  const linux = host({ programFiles: false });
+  await linux.enter();
+  expect(linux.spawned[0]!.argv, "NO_MASK_WITHOUT_THE_WINDOWS_SIDE").toEqual(
+    isolation(linux.spawned[0]!.etc),
+  );
+});
+
+test("a stopping signal is forwarded to the child, and the private /etc goes once it has exited", async () => {
+  const run = host({ exit: "on-signal" });
+  const pending = run.enter();
+  const [relaunch] = run.spawned;
+  expect(existsSync(relaunch!.etc), "PRIVATE_ETC_STAGED_WHILE_THE_CHILD_RUNS").toBe(true);
+  expect(run.handlers.size, "SIGNALS_FORWARDED_WHILE_THE_CHILD_RUNS").toBe(1);
+  for (const handler of run.handlers) handler("SIGTERM");
+  expect(await pending, "SIGNALLED_RUN_ENDS_WITH_THE_CHILD_STATUS").toBe(143);
+  expect(relaunch!.killed, "SIGNAL_FORWARDED_TO_THE_CHILD").toEqual(["SIGTERM"]);
+  expect(existsSync(relaunch!.etc), "PRIVATE_ETC_REMOVED_AFTER_A_SIGNAL").toBe(false);
+  expect(run.handlers.size, "SIGNAL_FORWARDING_ENDS_WITH_THE_RUN").toBe(0);
+});
+
+test("a private /etc a killed launcher left behind is swept by the next run, and no other", async () => {
+  const run = host({ alive: (pid) => pid !== 31 });
+  const dead = join(run.root, "measure-claude-isolation-31-Aa0Zz9");
+  const living = join(run.root, "measure-claude-isolation-32-Bb1Yy8");
+  const own = join(run.root, `measure-claude-isolation-${PID}-Cc2Xx7`);
+  const older = join(run.root, "measure-claude-isolation-Dd3Ww6");
+  const other = join(run.root, "odysseus-provider-history-Ee4Vv5");
+  for (const dir of [dead, living, own, older, other])
+    mkdirSync(join(dir, "etc"), { recursive: true });
+  await run.enter();
+  expect(existsSync(dead), "STALE_PRIVATE_ETC_SWEPT").toBe(false);
+  expect(
+    [living, own, older, other].filter((dir) => !existsSync(dir)),
+    "SWEEP_KEEPS_EVERY_OTHER_DIRECTORY",
+  ).toEqual([]);
+});
+
+const BUILT = isolation("/tmp/measure-claude-isolation-x/etc");
+const PROC = BUILT.indexOf("--proc");
+/** BUILT with `extra` options inserted after the kept host files. */
+const after = (...extra: string[]) => [...BUILT.slice(0, PROC), ...extra, ...BUILT.slice(PROC)];
 test.each([
   ["the built argv", BUILT, null],
+  ["the built argv with the WSL mask", after("--tmpfs", WSL_PROGRAM_FILES), null],
   ["a wrapper ahead of bwrap", ["/usr/bin/env", ...BUILT], "its command does not start bwrap"],
   [
     "no network namespace",
@@ -183,6 +338,11 @@ test.each([
     "its command does not unshare the network",
   ],
   [
+    "the network shared again after it was unshared",
+    ["/usr/bin/bwrap", "--unshare-net", "--share-net", ...BUILT.slice(2)],
+    "its command shares the network again",
+  ],
+  [
     "no private /etc",
     BUILT.map((arg) => (arg === "/etc" ? "/opt/etc" : arg)),
     "its command does not hide this host's /etc",
@@ -192,68 +352,235 @@ test.each([
     BUILT.map((arg) => (arg === "/tmp/measure-claude-isolation-x/etc" ? "/etc/../etc" : arg)),
     "its command does not hide this host's /etc",
   ],
+  [
+    "the host's /etc bound back over the private one",
+    after("--bind", "/etc", "/etc"),
+    "its command mounts /etc other than through its private /etc",
+  ],
+  [
+    "a second read-only /etc after the private one",
+    after("--ro-bind", "/etc", "/etc"),
+    "its command mounts /etc other than through its private /etc",
+  ],
+  [
+    "the host's root bound again after the private /etc",
+    after("--bind", "/", "/"),
+    "its command mounts over / after its private /etc",
+  ],
+  [
+    "the host's managed settings bound back",
+    after("--ro-bind-try", "/etc/claude-code", "/etc/claude-code"),
+    "its command mounts /etc/claude-code other than through its private /etc",
+  ],
+  [
+    "a kept file from somewhere else",
+    after("--ro-bind-try", "/tmp/passwd", "/etc/passwd"),
+    "its command mounts /etc/passwd other than through its private /etc",
+  ],
+  [
+    "a kept file bound back writable",
+    after("--bind", "/etc/hosts", "/etc/hosts"),
+    "its command mounts /etc/hosts other than through its private /etc",
+  ],
+  [
+    "a tmpfs over the private /etc",
+    after("--tmpfs", "/etc"),
+    "its command mounts /etc other than through its private /etc",
+  ],
+  [
+    "an option the isolation does not use",
+    after("--setenv", "ANTHROPIC_BASE_URL", "http://192.0.2.1:9"),
+    "its command passes bwrap an option the isolation does not use (--setenv)",
+  ],
+  [
+    "an option named like an object's own property",
+    after("toString", "--share-net"),
+    "its command passes bwrap an option the isolation does not use (toString)",
+  ],
+  [
+    "a mount at a relative path",
+    after("--tmpfs", "mnt"),
+    "its command mounts at a relative path (--tmpfs)",
+  ],
+  [
+    "no -- before the command",
+    BUILT.filter((arg) => arg !== "--"),
+    "its command does not end its sandbox options with -- before the command",
+  ],
+  [
+    "nothing after --",
+    BUILT.slice(0, BUILT.indexOf("--") + 1),
+    "its command does not end its sandbox options with -- before the command",
+  ],
+  [
+    "an option cut short by --",
+    [...BUILT.slice(0, BUILT.indexOf("--chdir") + 1), ...BUILT.slice(BUILT.indexOf("--"))],
+    "its command ends --chdir without its arguments",
+  ],
 ] as const)("the relaunch guard on %s", (_name, argv, problem) => {
   expect(isolationArgvProblem(argv), "RELAUNCH_GUARD").toBe(problem);
 });
 
+test("the built argv ends its options with -- so the command is never read as one", () => {
+  const argv = isolatedArgv("/usr/bin/bwrap", "/tmp/e", "/", ["--share-net"]);
+  expect(argv.slice(-2), "COMMAND_AFTER_THE_BOUNDARY").toEqual(["--", "--share-net"]);
+  expect(isolationArgvProblem(argv), "BOUNDARY_GUARDS_THE_COMMAND").toBeNull();
+});
+
 const NONCE = "penelope-weaves-7";
+const INSIDE = { [ISOLATION_ENV]: NONCE, [LAUNCHER_NETNS_ENV]: LAUNCHER_NETNS };
 test.each([
-  ["no nonce", {}, NONCE, ["lo"], "this process was not started inside its isolation"],
+  ["no nonce", {}, NONCE, OWN_NETNS, ["lo"], "this process was not started inside its isolation"],
   [
     "no private /etc",
-    { [ISOLATION_ENV]: NONCE },
+    INSIDE,
     null,
+    OWN_NETNS,
     ["lo"],
     "its private /etc is not in place, so this host's managed Claude Code settings could apply",
   ],
   [
     "another run's private /etc",
-    { [ISOLATION_ENV]: NONCE },
+    INSIDE,
     "suitors-feast-3",
+    OWN_NETNS,
     ["lo"],
     "its private /etc is not in place, so this host's managed Claude Code settings could apply",
   ],
   [
-    "a network besides loopback",
+    "its launcher's network namespace",
+    INSIDE,
+    NONCE,
+    LAUNCHER_NETNS,
+    ["lo"],
+    "it shares its launcher's network namespace",
+  ],
+  [
+    "an unreadable network namespace",
+    INSIDE,
+    NONCE,
+    null,
+    ["lo"],
+    "its network namespace cannot be told apart from its launcher's",
+  ],
+  [
+    "no launcher namespace to compare",
     { [ISOLATION_ENV]: NONCE },
     NONCE,
+    OWN_NETNS,
+    ["lo"],
+    "its network namespace cannot be told apart from its launcher's",
+  ],
+  [
+    "an empty launcher namespace",
+    { [ISOLATION_ENV]: NONCE, [LAUNCHER_NETNS_ENV]: "" },
+    NONCE,
+    OWN_NETNS,
+    ["lo"],
+    "its network namespace cannot be told apart from its launcher's",
+  ],
+  ["no network links", INSIDE, NONCE, OWN_NETNS, [], "its network links cannot be read"],
+  ["unreadable network links", INSIDE, NONCE, OWN_NETNS, null, "its network links cannot be read"],
+  [
+    "a network besides loopback",
+    INSIDE,
+    NONCE,
+    OWN_NETNS,
     ["lo", "eth0"],
     "it has a network other than loopback (eth0)",
   ],
-  ["the isolation", { [ISOLATION_ENV]: NONCE }, NONCE, ["lo"], null],
-] as const)("the isolation check with %s", (_name, env, marker, interfaces, fault) => {
+  [
+    "a link with no address",
+    INSIDE,
+    NONCE,
+    OWN_NETNS,
+    ["lo", "tailscale0"],
+    "it has a network other than loopback (tailscale0)",
+  ],
+  ["the isolation", INSIDE, NONCE, OWN_NETNS, ["lo"], null],
+] as const)("the isolation check with %s", (_name, env, marker, netns, links, fault) => {
   expect(
     isolationFault({
       env,
       marker: () => marker,
-      interfaces: () => [...interfaces],
+      netns: () => netns,
+      links: () => (links === null ? null : [...links]),
     }),
     "ISOLATION_CHECK",
   ).toBe(fault);
 });
 
+test("links are read from every row of the namespace's device table, addressed or not", () => {
+  const table = [
+    "Inter-|   Receive                                                |  Transmit",
+    " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets",
+    "    lo:       0       0    0    0    0     0          0         0        0       0",
+    "  eth0:     512       4    0    0    0     0          0         0      512       4",
+    "",
+  ].join("\n");
+  expect(netDevLinks(table), "EVERY_DEVICE_ROW_IS_A_LINK").toEqual(["lo", "eth0"]);
+  expect(netDevLinks(table.split("\n").slice(0, 2).join("\n")), "NO_DEVICE_ROWS_NO_LINKS").toEqual(
+    [],
+  );
+});
+
 test("a process that claims the isolation but cannot show it refuses and does not measure", async () => {
-  const run = host({ env: { [ISOLATION_ENV]: NONCE }, marker: null });
-  const status = await inIsolation(COMMAND, run.measure, run.deps);
+  const run = host({ env: INSIDE, marker: null, netns: OWN_NETNS });
+  const status = await run.enter();
   expect(run.logs, "CLAIMED_ISOLATION_SAYS_WHY").toEqual([
     expect.stringContaining("refusing to measure: its private /etc is not in place"),
   ]);
   expect(status, "CLAIMED_ISOLATION_REFUSES").toBe(REFUSED);
-  expect(run.measured(), "CLAIMED_ISOLATION_DOES_NOT_MEASURE").toBe(0);
   expect(run.spawned, "CLAIMED_ISOLATION_DOES_NOT_RELAUNCH").toEqual([]);
 });
 
-test("a process inside the isolation measures, once, and returns its status", async () => {
-  const run = host({
-    env: { [ISOLATION_ENV]: NONCE },
-    marker: NONCE,
-    interfaces: ["lo"],
-  });
-  const status = await inIsolation(COMMAND, run.measure, run.deps);
-  expect(run.measured(), "INSIDE_MEASURES_ONCE").toBe(1);
-  expect(status, "INSIDE_RETURNS_THE_MEASUREMENT_STATUS").toBe(7);
+test("a process inside the isolation goes on to measure, without relaunching", async () => {
+  const run = host({ env: INSIDE, marker: NONCE, netns: OWN_NETNS, links: ["lo"] });
+  expect(await run.enter(), "INSIDE_GOES_ON").toBe("inside");
   expect(run.spawned, "INSIDE_DOES_NOT_RELAUNCH").toEqual([]);
   expect(run.logs, "INSIDE_REFUSES_NOTHING").toEqual([]);
+});
+
+test("a child started with a cleared environment is handed exactly the isolation's variables", () => {
+  expect(
+    isolationEnvironment({ ...INSIDE, PATH: "/usr/bin", ANTHROPIC_BASE_URL: "x" }),
+    "ISOLATION_VARIABLES_HANDED_ON",
+  ).toEqual([
+    [ISOLATION_ENV, NONCE],
+    [LAUNCHER_NETNS_ENV, LAUNCHER_NETNS],
+  ]);
+  expect(isolationEnvironment({ PATH: "/usr/bin" }), "NOTHING_HANDED_ON_OUTSIDE").toEqual([]);
+});
+
+const READ = { name: "Read", input: { file_path: "ithaca.md" } };
+/** A Messages request, as a turn's CLI would send it to the address it was handed. */
+async function send(address: string): Promise<void> {
+  const response = await fetch(`${address}/v1/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tools: [{ name: "Read" }], messages: [] }),
+  });
+  await response.text();
+}
+
+test("a request a turn's CLI sends after the next turn is planned counts toward its own turn", async () => {
+  const model = scriptedModel();
+  try {
+    const first = model.plan(READ);
+    const firstAddress = model.url;
+    await send(firstAddress);
+    const second = model.plan(READ);
+    // The first turn's CLI retries, or a request of its was still in flight.
+    await send(firstAddress);
+    expect(second.requests, "LATE_REQUEST_IS_NOT_THE_NEXT_TURNS").toBe(0);
+    expect(first.requests, "LATE_REQUEST_COUNTS_FOR_ITS_OWN_TURN").toBe(2);
+    await send(model.url);
+    expect(second.requests, "NEXT_TURN_COUNTS_ITS_OWN_REQUEST").toBe(1);
+    expect(second.callSent, "NEXT_TURN_PLAYS_ITS_OWN_CALL").toBe(true);
+    expect(first.requests, "OWN_REQUEST_IS_NOT_THE_EARLIER_TURNS").toBe(2);
+  } finally {
+    model.stop();
+  }
 });
 
 /** A turn that met every premise, with `loopbackRequests` requests at its loopback model. */
@@ -328,29 +655,51 @@ test("a case whose turns reached the loopback but missed a premise stays inconcl
   expect(judge.calls(), "INCONCLUSIVE_CASE_IS_NOT_JUDGED").toBe(0);
 });
 
-test("the script measures only through the isolation when it is run", () => {
-  // Read, not run: if this wiring broke, running the entry would start the real
-  // CLI outside the isolation, which no test here may do.
+const GATE = "await enterIsolation(import.meta.path);";
+/**
+ * Every keyless script that starts the Claude CLI against a loopback model,
+ * and where its entry is: the module itself, run top to bottom, or its
+ * `import.meta.main` block (#6105).
+ */
+const KEYLESS_ENTRIES = [
+  ["measure-claude-runtime.ts", "main"],
+  ["measure-claude-enforcement.ts", "module"],
+  ["measure-claude-capability.ts", "module"],
+  ["measure-claude-delegation.ts", "module"],
+  ["measure-claude-haiku.ts", "module"],
+  ["capture-turn-surface.ts", "main"],
+  ["measure-claude-usage.ts", "main"],
+  ["check-turn-surface-live-offline.ts", "module"],
+] as const;
+
+/** The statements an entry runs first: the module's own, or its `import.meta.main` block's. */
+function entryStatements(source: ts.SourceFile, kind: "main" | "module"): ts.Statement[] {
+  if (kind === "module") return [...source.statements].filter((s) => !ts.isImportDeclaration(s));
+  const main = source.statements.filter(
+    (s): s is ts.IfStatement =>
+      ts.isIfStatement(s) && s.expression.getText(source) === "import.meta.main",
+  );
+  expect(main, "ONE_ENTRY").toHaveLength(1);
+  const block = main[0]!.thenStatement;
+  return ts.isBlock(block) ? [...block.statements] : [block];
+}
+
+test.each(KEYLESS_ENTRIES)("%s enters its isolation before it runs anything else", (file, kind) => {
+  // Read, not run: if this wiring broke, running the entry would start the
+  // real CLI outside the isolation, which no test here may do.
+  const text = readFileSync(join(import.meta.dir, "../measure", file), "utf8");
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const [first] = entryStatements(source, kind);
+  expect(first?.getText(source), "ENTRY_GOES_THROUGH_THE_ISOLATION").toBe(GATE);
+  expect(text.split("enterIsolation(").length - 1, "ONE_GATE").toBe(1);
+});
+
+test("the runtime measurement starts only from its isolated entry", () => {
   const source = readFileSync(
     join(import.meta.dir, "../measure/measure-claude-runtime.ts"),
     "utf8",
   );
-  expect(source.split("import.meta.main").length - 1, "ONE_ENTRY").toBe(1);
-  expect(
-    source.slice(source.indexOf("if (import.meta.main)")),
-    "ENTRY_GOES_THROUGH_THE_ISOLATION",
-  ).toBe(
-    [
-      "if (import.meta.main) {",
-      "  process.exitCode = await inIsolation(",
-      "    [process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2)],",
-      "    measureRuntime,",
-      "  );",
-      "}",
-      "",
-    ].join("\n"),
-  );
-  // Its definition and the entry above: nothing else starts the measurement.
+  // Its definition and the entry: nothing else starts the measurement.
   expect(source.match(/\bmeasureRuntime\b/g), "MEASUREMENT_STARTS_ONLY_FROM_THE_ENTRY").toEqual([
     "measureRuntime",
     "measureRuntime",

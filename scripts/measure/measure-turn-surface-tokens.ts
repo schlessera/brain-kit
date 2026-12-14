@@ -1,4 +1,8 @@
-/** Count the captured installed-CLI surface; never generate an answer. */
+/**
+ * Count the captured installed-CLI surface; never generate an answer.
+ * Live by design: it asks Anthropic's count_tokens endpoint with an API key, so
+ * it needs the network and runs unisolated, its loopback capture included.
+ */
 import { createHash } from "node:crypto";
 import { captureSurface, SURFACE_MODEL } from "./capture-turn-surface";
 import {

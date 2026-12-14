@@ -1,4 +1,10 @@
-/** Private #587 research entrypoint. Never changes a production router/default. */
+/**
+ * Private #587 research entrypoint. Never changes a production router/default.
+ * Live by design: its CLI entry sends real turns to Anthropic on a subscription
+ * login and asks Typesafe's Jev classifier over the network, so it runs
+ * unisolated. Its keyless offline mode has one entry,
+ * `check-turn-surface-live-offline.ts`, which runs isolated.
+ */
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";

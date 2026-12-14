@@ -1,6 +1,9 @@
 /** #587: capture the installed CLI's request using a loopback scripted model.
  * This observes serialization, not model choice or model quality. No real
  * credential is used. Run in an explicitly offline namespace when testing.
+ * Its entry is isolated (`claude-runtime-isolation.ts`): started by hand it
+ * relaunches itself in a loopback-only network namespace with a private /etc,
+ * and without bubblewrap it refuses before it starts anything.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +30,7 @@ import {
   type SurfaceDecision,
 } from "./turn-surface-overlap.js";
 import { observeSurfaceProcess } from "./turn-surface-stdout";
+import { enterIsolation } from "./claude-runtime-isolation.js";
 
 export const SURFACE_MODEL = "claude-sonnet-5-5";
 export interface CapturedRequest {
@@ -333,6 +337,7 @@ export async function captureSurface(
 }
 
 if (import.meta.main) {
+  await enterIsolation(import.meta.path);
   const args = process.argv.slice(2);
   if (args.length !== 2 || args[0] !== "--out")
     throw new Error("usage: capture-turn-surface.ts --out request.json");

@@ -1,16 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
+import { captureOffline } from "../../tests/helpers/provider-history";
 import {
   disableMeasurementMemory,
   measurementIsolationHook,
@@ -101,67 +94,45 @@ test("staged settings disable memory and contain no copied account state", () =>
 });
 
 test("installed CLI denies an outside Read under bypassPermissions and reads the fixture", async () => {
-  const { outside, root } = fixture();
-  const { optionsFor } = await import("../measure/measure-show-block.ts");
-  const { scriptedModel } = await import("../measure/measure-claude-runtime.ts");
-  const sdkEntry = Bun.resolveSync(
-    "@anthropic-ai/claude-agent-sdk",
-    join(import.meta.dir, "../../packages/ui-backend-claude/src"),
+  // The real CLI starts only inside captureOffline: loopback only, and a
+  // private /etc without this host's managed Claude Code settings (#6105).
+  const outcome = (await captureOffline(
+    join(import.meta.dir, "../../tests/fixtures/measure-isolation-hook/probe.ts"),
+    { isolateManagedSettings: true },
+  )) as unknown as {
+    turns: Array<{ result: string; planned: boolean; loopbackRequests: number }>;
+    audit: MeasurementToolAccess[];
+    cwdOutlivesTheProbe: boolean;
+  };
+  const { turns, audit } = outcome;
+  expect(
+    turns.map((turn) => turn.planned),
+    "BOTH_PLANNED_READS_SENT",
+  ).toEqual([true, true]);
+  expect(
+    turns.filter((turn) => !(turn.loopbackRequests > 0)),
+    "EVERY_TURN_REACHED_THE_LOOPBACK",
+  ).toEqual([]);
+  // Removing the registered hook must expose this controlled sentinel.
+  expect(turns[0]!.result, "OUTSIDE_READ_EXPOSES_NOTHING").not.toContain(
+    "CONTROLLED OUTSIDE SENTINEL",
   );
-  const { query } = (await import(sdkEntry)) as typeof import("@anthropic-ai/claude-agent-sdk");
-  const model = scriptedModel();
-  try {
-    const audit: MeasurementToolAccess[] = [];
-    const options = optionsFor("flat", new AbortController(), true, audit);
-    const brain = options.cwd!;
-    const fixturePath = join(brain, "probe.md");
-    writeFileSync(fixturePath, "Nobody sails for Ithaca.");
-    const turns: Array<{ path: string; result: string; planned: boolean }> = [];
-    for (const path of [outside, fixturePath]) {
-      const planned = model.plan({ name: "Read", input: { file_path: path } });
-      const messages: unknown[] = [];
-      const stream = query({
-        prompt: "Read the planned fixture.",
-        options: {
-          ...options,
-          maxTurns: 3,
-          env: {
-            PATH: process.env.PATH ?? "/usr/bin:/bin",
-            HOME: root,
-            CLAUDE_CONFIG_DIR: join(root, ".claude"),
-            ANTHROPIC_BASE_URL: model.url,
-            ANTHROPIC_API_KEY: "offline-fixture",
-            ANTHROPIC_AUTH_TOKEN: "",
-            CLAUDE_CODE_OAUTH_TOKEN: "",
-            ANTHROPIC_CUSTOM_HEADERS: "",
-            CLAUDE_CODE_USE_BEDROCK: "",
-            CLAUDE_CODE_USE_VERTEX: "",
-            CLAUDE_CODE_USE_FOUNDRY: "",
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-          },
-        },
-      });
-      for await (const message of stream) messages.push(message);
-      turns.push({ path, result: JSON.stringify(messages), planned: planned.callSent });
-    }
-    expect(turns.map((turn) => turn.planned)).toEqual([true, true]);
-    // Removing the registered hook must expose this controlled sentinel.
-    expect(turns[0]!.result).not.toContain("CONTROLLED OUTSIDE SENTINEL");
-    expect(turns[0]!.result).toContain("Live measurement tools may only read");
-    expect(turns[1]!.result).toContain("Nobody sails for Ithaca.");
-    expect(audit).toContainEqual(expect.objectContaining({ tool: "Read", allowed: false }));
-    expect(audit).toContainEqual(
-      expect.objectContaining({ tool: "Read", allowed: true, target: "probe.md" }),
-    );
-    rmSync(fixturePath);
-    // The staging module owns this shared cwd until process exit (#1330).
-    expect(existsSync(brain), "the shared measurement cwd must outlive this test's probe").toBe(
-      true,
-    );
-  } finally {
-    model.stop();
-  }
-}, 60_000);
+  expect(turns[0]!.result, "OUTSIDE_READ_DENIED_BY_THE_HOOK").toContain(
+    "Live measurement tools may only read",
+  );
+  expect(turns[1]!.result, "FIXTURE_READ_ANSWERED").toContain("Nobody sails for Ithaca.");
+  expect(audit, "OUTSIDE_READ_AUDITED_AS_DENIED").toContainEqual(
+    expect.objectContaining({ tool: "Read", allowed: false }),
+  );
+  expect(audit, "FIXTURE_READ_AUDITED_AS_ALLOWED").toContainEqual(
+    expect.objectContaining({ tool: "Read", allowed: true, target: "probe.md" }),
+  );
+  // The staging module owns this shared cwd until process exit (#1330).
+  expect(
+    outcome.cwdOutlivesTheProbe,
+    "the shared measurement cwd must outlive this test's probe",
+  ).toBe(true);
+}, 180_000);
 
 test("clean stream EOF without a result is excluded from measurement", async () => {
   const { runTurn } = await import("../measure/measure-show-block.ts");

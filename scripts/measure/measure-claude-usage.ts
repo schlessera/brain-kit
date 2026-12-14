@@ -1,11 +1,15 @@
 // Keyless installed-runtime measurement for #2025. Only a loopback Messages
 // origin is contacted; isolated HOME/config and synthetic credentials prevent
 // borrowing provider access. This measures CLI accounting, not provider bills.
+// Isolated (`claude-runtime-isolation.ts`): started by hand it relaunches itself in a
+// loopback-only network namespace with a private /etc, and without bubblewrap it
+// refuses before it starts anything.
 // bun scripts/measure/measure-claude-usage.ts [--out report.json]
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CompletedResponseUsage } from "../../packages/ui-backend-claude/src/usage.js";
+import { enterIsolation } from "./claude-runtime-isolation.js";
 
 async function measureClaudeUsage() {
   const entry = Bun.resolveSync(
@@ -122,6 +126,7 @@ async function measureClaudeUsage() {
   }
 }
 if (import.meta.main) {
+  await enterIsolation(import.meta.path);
   const report = JSON.stringify(await measureClaudeUsage(), null, 2);
   const out = process.argv.indexOf("--out");
   if (out >= 0) writeFileSync(process.argv[out + 1]!, `${report}\n`);

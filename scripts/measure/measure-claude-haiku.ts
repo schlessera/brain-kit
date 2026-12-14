@@ -1,5 +1,8 @@
 // #1238: actual bundled runtime, production model assembly, fixture inference.
 // Run inside a network namespace with only loopback. No real credentials.
+// Isolated (`claude-runtime-isolation.ts`): started by hand it relaunches itself in a
+// loopback-only network namespace with a private /etc, and without bubblewrap it
+// refuses before it starts anything.
 import assert from "node:assert/strict";
 import { createMeasurementWorkerFixture } from "./measurement-worker-fixture.js";
 import { createHash } from "node:crypto";
@@ -14,7 +17,9 @@ import {
   selectedSpawn,
 } from "../../packages/ui-backend-claude/src/runtime-probe";
 import { CLEARED_API_CREDENTIALS } from "../../packages/ui-backend-claude/src/subscription";
+import { enterIsolation } from "./claude-runtime-isolation.js";
 
+await enterIsolation(import.meta.path);
 const model = "claude-haiku-5-5";
 const entry = Bun.resolveSync(
   "@anthropic-ai/claude-agent-sdk",

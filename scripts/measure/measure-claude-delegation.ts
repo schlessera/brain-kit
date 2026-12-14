@@ -1,5 +1,8 @@
 // #1213: production enforcement and foreground rewrite inherited by a real subagent.
 // Run with only loopback enabled. All credentials and commands are controlled fixtures.
+// Isolated (`claude-runtime-isolation.ts`): started by hand it relaunches itself in a
+// loopback-only network namespace with a private /etc, and without bubblewrap it
+// refuses before it starts anything.
 import assert from "node:assert/strict";
 import { createMeasurementWorkerFixture } from "./measurement-worker-fixture.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,6 +16,8 @@ import {
 import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/internal";
 import { createWorkerEffectWitness } from "../worker-effect-witness.js";
 import { CLEARED_API_CREDENTIALS } from "../../packages/ui-backend-claude/src/subscription";
+import { enterIsolation } from "./claude-runtime-isolation.js";
+await enterIsolation(import.meta.path);
 const entry = Bun.resolveSync(
   "@anthropic-ai/claude-agent-sdk",
   join(import.meta.dir, "../../packages/ui-backend-claude/src"),

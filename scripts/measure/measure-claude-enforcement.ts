@@ -1,5 +1,7 @@
 // #901: real production wiring, real CLI, scripted loopback inference.
-// Run in the same loopback-only network namespace as measure-claude-runtime.
+// Isolated like measure-claude-runtime (`claude-runtime-isolation.ts`): started
+// by hand it relaunches itself in a loopback-only network namespace with a
+// private /etc, and without bubblewrap it refuses before it starts anything.
 // The query wrapper observes existing handlers and messages; it forwards their
 // inputs and outputs unchanged. It installs no permission decision of its own.
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,11 +16,13 @@ import {
   type InferenceProfile,
 } from "../../packages/ui-backend-claude/src/index";
 import { CLEARED_API_CREDENTIALS } from "../../packages/ui-backend-claude/src/subscription";
+import { enterIsolation } from "./claude-runtime-isolation.js";
 import { resultText, scriptedModel } from "./measure-claude-runtime";
 import { createMeasurementWorkerFixture } from "./measurement-worker-fixture.js";
 import { enterMeasurementRtkView } from "./measurement-rtk-fixture.js";
 import { isStaticNativeElf } from "../../packages/host-runtime/src/server/worker-rtk.js";
 
+await enterIsolation(import.meta.path);
 await enterMeasurementRtkView();
 if (!isStaticNativeElf("/usr/local/bin/rtk"))
   throw new Error("Enforcement fixture requires the installed static native RTK oracle");

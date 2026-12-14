@@ -1,9 +1,14 @@
 // #1213: keyless Sonnet 5.5 native metadata control. Run with loopback only.
+// Isolated (`claude-runtime-isolation.ts`): started by hand it relaunches itself in a
+// loopback-only network namespace with a private /etc, and without bubblewrap it
+// refuses before it starts anything.
 import assert from "node:assert/strict";
 import { CLEARED_API_CREDENTIALS } from "../../packages/ui-backend-claude/src/subscription";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { enterIsolation } from "./claude-runtime-isolation.js";
+await enterIsolation(import.meta.path);
 const entry = Bun.resolveSync(
   "@anthropic-ai/claude-agent-sdk",
   join(import.meta.dir, "../../packages/ui-backend-claude/src"),

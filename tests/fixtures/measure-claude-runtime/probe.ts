@@ -11,10 +11,11 @@ import { relaunchIsolated } from "../../../scripts/measure/claude-runtime-isolat
 const scratch = process.argv[2]!;
 const root = resolve(import.meta.dir, "../../..");
 const out = join(scratch, "report.json");
-const exit = await relaunchIsolated([
+const script = join(root, "scripts/measure/measure-claude-runtime.ts");
+const exit = await relaunchIsolated(script, [
   process.execPath,
   "--no-env-file",
-  join(root, "scripts/measure/measure-claude-runtime.ts"),
+  script,
   "--only",
   "classifier-bypass",
   "--observations",

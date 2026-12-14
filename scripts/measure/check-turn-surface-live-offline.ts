@@ -1,4 +1,10 @@
-/** Explicitly keyless whole-collector control. Run in an offline namespace. */
+/**
+ * Explicitly keyless whole-collector control, and the one entry of
+ * `measure-turn-surface-live.ts`'s offline mode. Isolated
+ * (`claude-runtime-isolation.ts`): started by hand it relaunches itself in a
+ * loopback-only network namespace with a private /etc, and without bubblewrap
+ * it refuses before it starts anything.
+ */
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,6 +14,8 @@ import goldens from "../fixtures/turn-surface-live-cases.json";
 import { captureSurface } from "./capture-turn-surface";
 import { observedSkills } from "./turn-surface-skills";
 import { deferredToolNames } from "./turn-surface-token-groups";
+import { enterIsolation } from "./claude-runtime-isolation.js";
+await enterIsolation(import.meta.path);
 const model = "claude-sonnet-5-5",
   root = resolve(import.meta.dir, "../.."),
   scratch = mkdtempSync(join(tmpdir(), "surface-whole-control-"));
