@@ -20,7 +20,6 @@
  */
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { z } from "zod";
 
 import { estimateTokens } from "../chunker.js";
 import {
@@ -29,82 +28,41 @@ import {
   sectionMatchKey,
   type DocumentScope,
 } from "../document-parts.js";
+import {
+  READ_MANY_DEFAULT_ITEM_CHARS,
+  READ_MANY_DEFAULT_TOTAL_CHARS,
+  READ_MANY_DESCRIPTION,
+  READ_MANY_MAX_CALL_BYTES,
+  READ_MANY_MAX_FILE_BYTES,
+  READ_MANY_MAX_PATH_CHARS,
+  READ_MANY_MAX_REQUESTS,
+  READ_MANY_MAX_SECTION_CHARS,
+  READ_MANY_MAX_TOTAL_CHARS,
+  READ_MANY_MIN_ITEM_CHARS,
+  READ_MANY_MIN_TOTAL_CHARS,
+  readManyInputSchema,
+  readManyInputShape,
+  type ReadManyInput,
+  type ReadManyRequest,
+} from "../read-schemas.js";
 import { safeResolve } from "../safe-path.js";
 
-/** Most requests one call accepts; more is rejected, never clamped. */
-export const READ_MANY_MAX_REQUESTS = 20;
-/** Default, floor and ceiling of the whole serialized result. */
-export const READ_MANY_DEFAULT_TOTAL_CHARS = 24_000;
-export const READ_MANY_MIN_TOTAL_CHARS = 2_000;
-export const READ_MANY_MAX_TOTAL_CHARS = 40_000;
-/** Default and floor of one item's serialized JSON. The default never exceeds `max_total_chars`. */
-export const READ_MANY_DEFAULT_ITEM_CHARS = 8_000;
-export const READ_MANY_MIN_ITEM_CHARS = 512;
-/** Largest file one request reads; a larger one is a `too_large` item. */
-export const READ_MANY_MAX_FILE_BYTES = 4 * 1024 * 1024;
-/** Largest sum of distinct files one call reads; past it, `work_limit` items. */
-export const READ_MANY_MAX_CALL_BYTES = 16 * 1024 * 1024;
-export const READ_MANY_MAX_PATH_CHARS = 1024;
-export const READ_MANY_MAX_SECTION_CHARS = 512;
-
-/**
- * The tool description every surface sends. Descriptive and neutral: it
- * states what the tool does and does not steer an agent toward it, since no
- * real-model trial has measured its use (docs/decisions/bounded-multi-read.md,
- * "Rollout and verification gates"). It enters every provider request of a
- * session that has the tool, so grow it only with that cost in mind.
- */
-export const READ_MANY_DESCRIPTION =
-  `Read up to ${READ_MANY_MAX_REQUESTS} documents or sections by path in one bounded JSON result. The whole result stays ` +
-  `within max_total_chars (default ${READ_MANY_DEFAULT_TOTAL_CHARS}, ${READ_MANY_MIN_TOTAL_CHARS}-${READ_MANY_MAX_TOTAL_CHARS}) and each item within ` +
-  `max_item_chars (default ${READ_MANY_DEFAULT_ITEM_CHARS}), counted as JSON characters with metadata and escaping. Items keep ` +
-  "request order; each is full (the text brain_read returns), outline (frontmatter if it fits, headings with estimated " +
-  "tokens), partial (a page; continue with next.offset and next.column), duplicate (of an earlier item) or error (a code). " +
-  "Pass an item's sha256 as expected_sha256 when continuing, so a changed file is reported instead of mixed.";
-
-/** One request, as every surface accepts it. */
-const readManyRequestSchema = z
-  .object({
-    path: z.string().min(1).max(READ_MANY_MAX_PATH_CHARS).describe("Relative path to the document"),
-    section: z
-      .string()
-      .max(READ_MANY_MAX_SECTION_CHARS)
-      .optional()
-      .describe("Heading text of one section"),
-    offset: z.number().int().min(1).optional().describe("Line to page from (next.offset)"),
-    column: z.number().int().min(0).optional().describe("Column in the offset line (next.column)"),
-    expected_sha256: z
-      .string()
-      .regex(/^[0-9a-f]{64}$/)
-      .optional()
-      .describe("sha256 of an earlier item of this file"),
-  })
-  .strict();
-
-/** The input fields, as the MCP tool registers them. */
-export const readManyInputShape = {
-  requests: z
-    .array(readManyRequestSchema)
-    .min(1)
-    .max(READ_MANY_MAX_REQUESTS)
-    .describe("In priority order"),
-  max_total_chars: z
-    .number()
-    .int()
-    .min(READ_MANY_MIN_TOTAL_CHARS)
-    .max(READ_MANY_MAX_TOTAL_CHARS)
-    .optional(),
-  max_item_chars: z
-    .number()
-    .int()
-    .min(READ_MANY_MIN_ITEM_CHARS)
-    .max(READ_MANY_MAX_TOTAL_CHARS)
-    .optional(),
+export {
+  READ_MANY_DEFAULT_ITEM_CHARS,
+  READ_MANY_DEFAULT_TOTAL_CHARS,
+  READ_MANY_DESCRIPTION,
+  READ_MANY_MAX_CALL_BYTES,
+  READ_MANY_MAX_FILE_BYTES,
+  READ_MANY_MAX_PATH_CHARS,
+  READ_MANY_MAX_REQUESTS,
+  READ_MANY_MAX_SECTION_CHARS,
+  READ_MANY_MAX_TOTAL_CHARS,
+  READ_MANY_MIN_ITEM_CHARS,
+  READ_MANY_MIN_TOTAL_CHARS,
+  readManyInputShape,
+  type ReadManyInput,
+  type ReadManyRequest,
 };
-const readManyInputSchema = z.object(readManyInputShape).strict();
-
-export type ReadManyRequest = z.infer<typeof readManyRequestSchema>;
-export type ReadManyInput = z.infer<typeof readManyInputSchema>;
 
 interface ItemBase {
   index: number;

@@ -21,8 +21,7 @@ import { z } from "zod";
 
 import { initContext } from "./lib/context.js";
 import type { BrainContext } from "./lib/context.js";
-import { openDatabase, loadVecSupport } from "./lib/db.js";
-import { walkLinks } from "./lib/link-walk.js";
+import { openDatabase, loadVecSupport, vecTableExists } from "./lib/db.js";
 import { resolveProviders } from "./lib/registry.js";
 import type { EmbeddingProvider } from "./lib/seams.js";
 import { EMBEDDING_DIMENSIONS } from "./lib/llm-defaults.js";
@@ -34,41 +33,43 @@ import {
   APIFY_OPERATIONS,
   APIFY_TOOL_NAMES,
 } from "@schlessera/brain-apify/internal/catalog";
-import { createStandaloneApify, type StandaloneApify } from "./lib/apify/standalone.js";
-import {
-  cachedStaleness,
-  indexStaleness,
-  staleWarning,
-  type StalenessCache,
-} from "./lib/ops/staleness.js";
-import { coverageNote } from "./lib/context-assembler.js";
-import {
-  contextBriefing,
-  listDocuments,
-  MAX_LIST_LIMIT,
-  pageDocuments,
-  readDocument,
-  searchDocuments,
-} from "./lib/ops/read.js";
-import { readMany } from "./lib/ops/read-many.js";
-import {
-  addDocument,
-  archiveWithReindex,
-  splitTags,
-  updateDocumentFields,
-} from "./lib/ops/write.js";
+import type { StandaloneApify } from "./lib/apify/standalone.js";
+import type { StalenessCache } from "./lib/ops/staleness.js";
+import { MAX_LIST_LIMIT } from "./lib/read-schemas.js";
 import {
   COMPUTE_TOOL_NAMES,
   computeHealthInput,
   computeJobInput,
   computeRequestInput,
-  createComputeDriver,
-  createComputeOps,
   localPrincipal,
-  type ComputeDriver,
-  type ComputeEnvelope,
-  type ComputeOps,
-} from "./lib/ops/compute.js";
+} from "./lib/compute-schemas.js";
+import type { ComputeDriver, ComputeEnvelope, ComputeOps } from "./lib/ops/compute.js";
+
+// Heavy tool runtime modules load on first tool invocation so `brain mcp`
+// reaches `tools/list` without importing parsers, search, indexers or services.
+let readOpsMod: Promise<typeof import("./lib/ops/read.js")> | undefined;
+const loadReadOps = () => (readOpsMod ??= import("./lib/ops/read.js"));
+
+let readManyMod: Promise<typeof import("./lib/ops/read-many.js")> | undefined;
+const loadReadMany = () => (readManyMod ??= import("./lib/ops/read-many.js"));
+
+let writeOpsMod: Promise<typeof import("./lib/ops/write.js")> | undefined;
+const loadWriteOps = () => (writeOpsMod ??= import("./lib/ops/write.js"));
+
+let linkWalkMod: Promise<typeof import("./lib/link-walk.js")> | undefined;
+const loadLinkWalk = () => (linkWalkMod ??= import("./lib/link-walk.js"));
+
+let contextAssemblerMod: Promise<typeof import("./lib/context-assembler.js")> | undefined;
+const loadContextAssembler = () => (contextAssemblerMod ??= import("./lib/context-assembler.js"));
+
+let stalenessMod: Promise<typeof import("./lib/ops/staleness.js")> | undefined;
+const loadStalenessOps = () => (stalenessMod ??= import("./lib/ops/staleness.js"));
+
+let computeMod: Promise<typeof import("./lib/ops/compute.js")> | undefined;
+const loadComputeOps = () => (computeMod ??= import("./lib/ops/compute.js"));
+
+let apifyMod: Promise<typeof import("./lib/apify/standalone.js")> | undefined;
+const loadStandaloneApify = () => (apifyMod ??= import("./lib/apify/standalone.js"));
 
 // Server-side result caps — agents can ask for less, never more. Search and
 // graph clamp a larger value; `brain_list` rejects one (`listLimitSchema`).
@@ -121,14 +122,32 @@ export function serverInstructions(profileName?: string): string {
  * indexed_at, missing from the index, or deleted from disk. Cached for a
  * lifetime that grows with the probe's cost, and never allowed to break a read.
  */
-function stalenessWarning(db: Database, brain: BrainContext): StalenessCache {
-  return cachedStaleness(
-    () => {
-      const { stale } = indexStaleness(db, brain.root, brain.taxonomy);
-      return stale > 0 ? staleWarning(stale) : null;
+function stalenessWarning(
+  db: Database,
+  brain: BrainContext,
+): { read(): Promise<string | null>; reset(): void } {
+  let cache: StalenessCache | null = null;
+  let pending: Promise<StalenessCache> | null = null;
+  return {
+    async read() {
+      if (!cache) {
+        pending ??= loadStalenessOps().then(({ cachedStaleness, indexStaleness, staleWarning }) =>
+          cachedStaleness(
+            () => {
+              const { stale } = indexStaleness(db, brain.root, brain.taxonomy);
+              return stale > 0 ? staleWarning(stale) : null;
+            },
+            () => performance.now(),
+          ),
+        );
+        cache = await pending;
+      }
+      return cache.read();
     },
-    () => performance.now(),
-  );
+    reset() {
+      cache?.reset();
+    },
+  };
 }
 
 /** Everything the core tool wrappers share, resolved once per server. */
@@ -140,7 +159,7 @@ interface CoreTools {
   withheldEmbeddings?: { provider: string; key: string };
   /** Load the vector extension on first use. */
   ensureVec: () => Promise<void>;
-  stale: () => string | null;
+  stale: () => Promise<string | null>;
   /** Called by a write tool that wrote a file, after its index run, so no read serves a warning from before the write. */
   resetStale: () => void;
   /** The invalid-config warning, when the server runs on degraded defaults. */
@@ -178,11 +197,17 @@ const errorResult = (e: unknown) => ({
 });
 
 /** brain_search, brain_context, brain_read, brain_list and brain_graph, in that order. */
-function registerReadTools(server: McpServer, t: CoreTools): void {
-  const definitions = brainReadDefinitions(t.typeList);
+function registerReadTools(
+  server: McpServer,
+  t: CoreTools,
+  definitions: ReturnType<typeof brainReadDefinitions>,
+): void {
   server.registerTool("brain_search", definitions.brain_search, async (params) => {
     try {
-      if (params.mode !== "fts" && params.mode !== "grep") await t.ensureVec();
+      const [{ searchDocuments }] = await Promise.all([
+        loadReadOps(),
+        params.mode !== "fts" && params.mode !== "grep" ? t.ensureVec() : Promise.resolve(),
+      ]);
       const { results, warnings, ...lines } = await searchDocuments(t, {
         query: params.query,
         mode: params.mode,
@@ -202,7 +227,7 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
         upcoming: params.upcoming,
       });
       // Module-load warnings are not part of this tool's answer.
-      const stale = t.stale();
+      const stale = await t.stale();
       return structuredResult({
         results,
         // `matches` or `passages`, from the line modes only (#6026).
@@ -220,7 +245,7 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
 
   server.registerTool("brain_context", definitions.brain_context, async (params) => {
     try {
-      await t.ensureVec();
+      const [{ contextBriefing }] = await Promise.all([loadReadOps(), t.ensureVec()]);
       const briefing = await contextBriefing(t, {
         query: params.query,
         maxTokens: params.max_tokens,
@@ -230,9 +255,10 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
         exclude: params.exclude,
       });
       // A degraded lane or a reranker that did not run is part of the answer.
-      const warnings = t.toolWarnings(...briefing.warnings, t.stale());
+      const warnings = t.toolWarnings(...briefing.warnings, await t.stale());
       // A scoped briefing says what it covers, as a last block and in structuredContent.
       if (briefing.coverage) {
+        const { coverageNote } = await loadContextAssembler();
         return {
           content: [
             ...textContent(briefing.context, warnings),
@@ -252,12 +278,13 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
 
   server.registerTool("brain_read", definitions.brain_read, async (params) => {
     try {
+      const { readDocument } = await loadReadOps();
       const content = readDocument(t.brain.root, {
         path: params.path,
         section: params.section,
         maxTokens: params.max_tokens,
       });
-      return { content: textContent(content, t.toolWarnings(t.stale())) };
+      return { content: textContent(content, t.toolWarnings(await t.stale())) };
     } catch (e) {
       return errorResult(e);
     }
@@ -265,6 +292,7 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
 
   server.registerTool("brain_list", definitions.brain_list, async (params) => {
     try {
+      const { listDocuments, pageDocuments } = await loadReadOps();
       // Any discovery input selects the paged, byte-bounded response; a
       // call without one keeps the legacy listing byte for byte.
       if (
@@ -284,7 +312,7 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
             overview: params.overview,
             cursor: params.cursor,
           },
-          t.toolWarnings(t.stale()),
+          t.toolWarnings(await t.stale()),
         );
         return structuredResult({ ...page });
       }
@@ -295,7 +323,7 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
         relevance: params.relevance,
         limit: params.limit,
       });
-      return structuredResult({ documents, warnings: t.toolWarnings(t.stale()) });
+      return structuredResult({ documents, warnings: t.toolWarnings(await t.stale()) });
     } catch (e) {
       return errorResult(e);
     }
@@ -303,13 +331,14 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
 
   server.registerTool("brain_graph", definitions.brain_graph, async (params) => {
     try {
+      const { walkLinks } = await loadLinkWalk();
       const depth = Math.min(Math.max(1, params.depth), MAX_GRAPH_DEPTH);
       const { edges, nodes } = walkLinks(t.db, {
         path: params.path,
         depth,
         direction: params.direction,
       });
-      return structuredResult({ edges, nodes, warnings: t.toolWarnings(t.stale()) });
+      return structuredResult({ edges, nodes, warnings: t.toolWarnings(await t.stale()) });
     } catch (e) {
       return errorResult(e);
     }
@@ -323,23 +352,24 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
  * bound (docs/decisions/bounded-multi-read.md). The read tools' warnings ride
  * in the envelope, once per call.
  */
-function registerReadManyTool(server: McpServer, t: CoreTools): void {
-  server.registerTool(
-    "brain_read_many",
-    brainReadDefinitions(t.typeList).brain_read_many,
-    async (params, extra) => {
-      try {
-        return jsonText(
-          await readMany(t.brain.root, params, {
-            signal: extra.signal,
-            warnings: t.toolWarnings(t.stale()),
-          }),
-        );
-      } catch (e) {
-        return errorResult(e);
-      }
-    },
-  );
+function registerReadManyTool(
+  server: McpServer,
+  t: CoreTools,
+  definitions: ReturnType<typeof brainReadDefinitions>,
+): void {
+  server.registerTool("brain_read_many", definitions.brain_read_many, async (params, extra) => {
+    try {
+      const [{ readMany }, stale] = await Promise.all([loadReadMany(), t.stale()]);
+      return jsonText(
+        await readMany(t.brain.root, params, {
+          signal: extra.signal,
+          warnings: t.toolWarnings(stale),
+        }),
+      );
+    } catch (e) {
+      return errorResult(e);
+    }
+  });
 }
 
 /** brain_add, brain_update and brain_archive, in that order. Each refuses while the config is invalid. */
@@ -387,6 +417,10 @@ function registerWriteTools(server: McpServer, t: CoreTools): void {
       if (degraded) return degraded;
       const { deps, done } = call();
       try {
+        const [{ addDocument, splitTags }] = await Promise.all([
+          loadWriteOps(),
+          vecTableExists(t.db) ? t.ensureVec() : Promise.resolve(),
+        ]);
         const tags = params.tags ? splitTags(params.tags) : undefined;
         return jsonText(
           await addDocument(deps, {
@@ -440,6 +474,10 @@ function registerWriteTools(server: McpServer, t: CoreTools): void {
       if (degraded) return degraded;
       const { deps, done } = call();
       try {
+        const [{ splitTags, updateDocumentFields }] = await Promise.all([
+          loadWriteOps(),
+          vecTableExists(t.db) ? t.ensureVec() : Promise.resolve(),
+        ]);
         return jsonText(
           await updateDocumentFields(deps, {
             path: params.path,
@@ -476,6 +514,10 @@ function registerWriteTools(server: McpServer, t: CoreTools): void {
       if (degraded) return degraded;
       const { deps, done } = call();
       try {
+        const [{ archiveWithReindex }] = await Promise.all([
+          loadWriteOps(),
+          !params.dry_run && vecTableExists(t.db) ? t.ensureVec() : Promise.resolve(),
+        ]);
         return jsonText(
           await archiveWithReindex(deps, { path: params.path, dryRun: params.dry_run }),
         );
@@ -644,7 +686,10 @@ const APIFY_READ_ONLY = new Set([
  * needs a remembered Actor approval. Discovered Actor schemas are returned as
  * data: choosing an Actor never adds or removes a tool.
  */
-export function registerApifyTools(server: McpServer, apify: () => StandaloneApify): void {
+export function registerApifyTools(
+  server: McpServer,
+  apify: () => StandaloneApify | Promise<StandaloneApify>,
+): void {
   for (const operation of APIFY_OPERATIONS) {
     server.registerTool(
       APIFY_TOOL_NAMES[operation],
@@ -662,7 +707,7 @@ export function registerApifyTools(server: McpServer, apify: () => StandaloneApi
       },
       async (input: unknown, extra: { signal: AbortSignal }) => {
         try {
-          const envelope = await apify().call(operation, input, { signal: extra.signal });
+          const envelope = await (await apify()).call(operation, input, { signal: extra.signal });
           return {
             ...(envelope.ok ? {} : { isError: true }),
             content: [{ type: "text" as const, text: JSON.stringify(envelope) }],
@@ -758,19 +803,65 @@ export async function startMcpServer(
     { name: "brain", version: packageVersion() },
     { instructions: serverInstructions(brain.config?.profile?.name) },
   );
-  registerReadTools(server, tools);
-  registerReadManyTool(server, tools);
+  const readDefinitions = brainReadDefinitions(tools.typeList);
+  registerReadTools(server, tools, readDefinitions);
+  registerReadManyTool(server, tools, readDefinitions);
   registerWriteTools(server, tools);
-  const computeOps = createComputeOps({
-    root: brain.root,
-    config: brain.config,
-    caller: { kind: "mcp", principal: localPrincipal() },
-  });
-  const computeDriver = createComputeDriver(computeOps);
+
+  let computeReady: Promise<{ ops: ComputeOps; driver: ComputeDriver }> | undefined;
+  let computeDriverReal: ComputeDriver | undefined;
+  let computeStopped = false;
+  let computeCaller: ComputeOps["caller"] | undefined;
+  const getComputeCaller = () =>
+    (computeCaller ??= { kind: "mcp", principal: localPrincipal() });
+  const ensureCompute = (): Promise<{ ops: ComputeOps; driver: ComputeDriver }> => {
+    computeReady ??= loadComputeOps().then(({ createComputeDriver, createComputeOps }) => {
+      const ops = createComputeOps({
+        root: brain.root,
+        config: brain.config,
+        caller: getComputeCaller(),
+      });
+      const driver = createComputeDriver(ops);
+      if (computeStopped) driver.stop();
+      computeDriverReal = driver;
+      return { ops, driver };
+    });
+    return computeReady;
+  };
+  const computeOps: ComputeOps = {
+    get caller() {
+      return getComputeCaller();
+    },
+    health: async (input) => (await ensureCompute()).ops.health(input),
+    plan: async (input) => (await ensureCompute()).ops.plan(input),
+    run: async (input, hooks) => (await ensureCompute()).ops.run(input, hooks),
+    status: async (input) => (await ensureCompute()).ops.status(input),
+    cancel: async (input) => (await ensureCompute()).ops.cancel(input),
+    collect: async (input) => (await ensureCompute()).ops.collect(input),
+    abandon: async (input) => (await ensureCompute()).ops.abandon(input),
+    reconcile: async () => (await ensureCompute()).ops.reconcile(),
+  };
+  const computeDriver: ComputeDriver = {
+    track(id) {
+      if (computeStopped) return;
+      computeDriverReal?.track(id);
+    },
+    tracked: () => computeDriverReal?.tracked() ?? [],
+    stop() {
+      computeStopped = true;
+      computeDriverReal?.stop();
+    },
+  };
   registerComputeTools(server, computeOps, computeDriver);
   releaseOnClose(server, computeDriver, db);
-  let apify: StandaloneApify | undefined;
-  registerApifyTools(server, () => (apify ??= createStandaloneApify({ root: brain.root })));
+  let apify: Promise<StandaloneApify> | undefined;
+  registerApifyTools(
+    server,
+    () =>
+      (apify ??= loadStandaloneApify().then(({ createStandaloneApify }) =>
+        createStandaloneApify({ root: brain.root }),
+      )),
+  );
 
   // Core's names are registered first. Module tools are fixed for this
   // process and registered before connect, so no list-changed event is sent.
@@ -795,8 +886,9 @@ export async function startMcpServer(
   );
 
   modulesReady();
+  // Vector support loads lazily on the first vector/context search or vec-enabled
+  // write; keep the `vector` phase marker for startup telemetry consumers.
   const vectorReady = timeMcpStartup("vector");
-  await ensureVec();
   vectorReady();
   const connected = timeMcpStartup("connect");
   const transport = new StdioServerTransport();
