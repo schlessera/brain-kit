@@ -10,12 +10,13 @@ import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 let root: string;
 
 beforeAll(async () => {
   root = makeTempBrain();
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   mkdirSync(join(root, "evals"), { recursive: true });
 });
 
@@ -67,10 +68,14 @@ describe("selectors", () => {
   test("--now pins the run when the header does not", async () => {
     const set = writeSet("due-flag.jsonl", [DUE_NEXT]);
     const early = await evalRun(set, "--now", "2026-07-12");
+    expect(early.code, early.stderr).toBe(0);
     expect(early.out?.per_query?.[0]?.expected).toEqual(["projects/active/raft/status.md"]);
     expect(early.out.meta.now).toBe("2026-07-12T00:00:00.000Z");
     const late = await evalRun(set, "--now", "2026-09-01");
     expect(late.code).toBe(2);
+    expect(late.stdout).toBe("");
+    expect(late.stderr).toContain("1 selector(s) select no document");
+    expect(late.stderr).toContain("due-next:");
   });
 
   test("the header wins over --now, and the ignored flag is reported", async () => {
@@ -108,6 +113,7 @@ describe("selectors", () => {
       expect: { select: { ...reviews.expect.select, after: undefined, order: "desc", take: 1 } },
     };
     const desc = await evalRun(writeSet("reviews-desc.jsonl", [{ now: "2026-07-12" }, latest]));
+    expect(desc.code, desc.stderr).toBe(0);
     expect(desc.out.per_query[0].expected).toEqual(["context/reading-list.md"]);
   });
 
@@ -152,9 +158,10 @@ describe("stale vs current", () => {
   });
 
   test("queries without stale paths report current_first as null", async () => {
-    const { out } = await evalRun(
+    const { out, code } = await evalRun(
       writeSet("plain.jsonl", [{ ...BIO, expected: ["me/basics/short-bio.md"] }]),
     );
+    expect(code).toBe(0);
     expect(out.per_query[0].current_first).toBeNull();
     expect(out.rows.map((r: { class: string | null }) => r.class)).toEqual([
       null,
@@ -193,7 +200,7 @@ describe("now reaches search", () => {
       join(flip, "me", "ferry.md"),
       doc("identity", "Commute", "2026-07-12", "harbour ferry timetable notes"),
     );
-    expect((await runCli(flip, ["index", "--json"])).code).toBe(0);
+    await indexFixture(flip);
     mkdirSync(join(flip, "evals"), { recursive: true });
   });
   afterAll(() => cleanup(flip));
@@ -214,7 +221,10 @@ describe("now reaches search", () => {
         path,
       ]);
       expect(res.code).toBe(0);
-      return JSON.parse(res.stdout).per_query[0].rank;
+      const out = JSON.parse(res.stdout);
+      expect(out.meta.now).toBe(`${now}T00:00:00.000Z`);
+      expect(out.per_query).toHaveLength(1);
+      return out.per_query[0].rank;
     };
     expect(await run("2026-07-12")).toBe(1);
     expect(await run("2028-07-12")).toBe(2);
@@ -235,7 +245,7 @@ describe("selectors over a brain with notes the indexer skips", () => {
       join(messy, "notes", "typo.md"),
       "---\ntitle: Typo\ntype: note\ncreated: 2026-07-01\nupdated: 2026-07-01\ndeadline: 2026-07-32\n---\n\nbody\n",
     );
-    expect((await runCli(messy, ["index", "--json"])).code).toBe(0);
+    await indexFixture(messy);
     mkdirSync(join(messy, "evals"), { recursive: true });
   });
   afterAll(() => cleanup(messy));

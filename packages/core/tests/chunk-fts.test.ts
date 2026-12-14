@@ -15,6 +15,7 @@ import { migrateVecSchema, openDatabase, SCHEMA_VERSION, setMeta } from "../src/
 import { hybridSearch } from "../src/lib/search-engine";
 import type { EmbeddingProvider } from "../src/lib/seams";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const roots: string[] = [];
 afterAll(() => roots.forEach(cleanup));
@@ -57,11 +58,13 @@ const SHORT = doc(
   "Talked with the optician about mirror recoating costs and the queue for the spring.",
 );
 
-function brain(): string {
+async function indexedBrain(): Promise<string> {
   const root = makeTempBrain();
   roots.push(root);
   writeFileSync(join(root, "notes/field-manual.md"), LONG);
   writeFileSync(join(root, "notes/workshop-visit.md"), SHORT);
+  await indexFixture(root);
+  expect(postings(root, "aluminium")).toBe(1);
   return root;
 }
 
@@ -412,8 +415,7 @@ describe("a document found only across its sections, reranked", () => {
 
 describe("full-text search over chunks", () => {
   test("a long document's matching section outranks a short note's passing mention, and gives the snippet", async () => {
-    const root = brain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    const root = await indexedBrain();
     const results = await fts(root, "recoating mirror");
     const paths = results.map((r) => r.path);
     expect(paths.indexOf("notes/field-manual.md")).toBe(0);
@@ -424,8 +426,7 @@ describe("full-text search over chunks", () => {
   }, 120_000);
 
   test("an edit re-indexes the chunk rows: an old section's words stop matching", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     expect((await fts(root, "aluminium")).map((r) => r.path)).toContain("notes/field-manual.md");
 
     writeFileSync(join(root, "notes/field-manual.md"), LONG.replaceAll("aluminium", "coating"));
@@ -437,17 +438,16 @@ describe("full-text search over chunks", () => {
   }, 120_000);
 
   test("deleting a document removes its chunk rows from the index", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     rmSync(join(root, "notes/field-manual.md"));
     expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    expect(postings(root, "aluminium")).toBe(0);
     integrity(root);
     expect((await fts(root, "aluminium")).map((r) => r.path)).toEqual([]);
   }, 120_000);
 
   test("brain index --force rebuilds the chunk index from the markdown", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     // Lose the derived postings; the markdown and the chunk rows stay.
     const db = new Database(join(root, ".brain-index", "brain.db"));
     db.run("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')");
@@ -460,8 +460,7 @@ describe("full-text search over chunks", () => {
   }, 120_000);
 
   test("an index from before schema 13 gains the chunk index on its next writable open, without a reindex", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     const path = join(root, ".brain-index", "brain.db");
     const old = new Database(path);
     for (const trigger of ["chunks_fts_insert", "chunks_fts_delete", "chunks_fts_update"])
