@@ -3797,13 +3797,14 @@ test("host modify over a per-call limit names the messages it counted and the li
     tool: "brain_google_gmail_modify" as const,
     error: { code: "policy_denied" as const, reason: "items_per_call", message, count, limit },
   });
-  // The policy's limit, once the pre-reads resolved the thread to its three messages.
+  // The policy's limit, once the pre-reads resolved the thread to its three messages. The one
+  // thread is over each limit by itself, so the refusal names its message ids (#6085).
   const policy = fixture("allow", { limits: { items_per_call: 2 } });
   grow(policy, 2);
   const limited = await policy.call(archiveHall);
   expect(limited, "HOST_POLICY_LIMIT_NAMES_COUNT").toEqual(
     refusedWith(
-      "This modify covers 3 messages in its threads; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.",
+      "This modify covers 3 messages in its threads; the policy's google.limits.items_per_call allows at most 2 per call. One thread holds 3 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.",
       3,
       2,
     ),
@@ -3815,7 +3816,7 @@ test("host modify over a per-call limit names the messages it counted and the li
   const over = await catalog.call(archiveHall);
   expect(over, "HOST_CATALOG_LIMIT_NAMES_COUNT").toEqual(
     refusedWith(
-      "This modify covers 26 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+      "This modify covers 26 messages in its threads; at most 25 per call. One thread holds 26 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.",
       26,
       25,
     ),
@@ -3850,7 +3851,7 @@ test("host modify and trash under a policy limit below 25 name the policy's limi
     error: {
       code: "policy_denied" as const,
       reason: "items_per_call",
-      message: `This ${tool === "brain_google_gmail_trash" ? "trash" : "modify"} covers at least 12 messages in its threads; the policy's google.limits.items_per_call allows at most 10 per call. Split it. Nothing was changed.`,
+      message: `This ${tool === "brain_google_gmail_trash" ? "trash" : "modify"} covers at least 12 messages in its threads; the policy's google.limits.items_per_call allows at most 10 per call. One thread holds 12 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.`,
       count: 12,
       limit: 10,
     },
@@ -3883,6 +3884,7 @@ test("a host refusal keeps a per-call limit's count and limit, and only as whole
     threads: false,
     floor: false,
     policy: true,
+    thread: null,
   });
   const kept = refusal("brain_google_gmail_trash", over);
   expect(kept, "REFUSAL_KEEPS_COUNT_AND_LIMIT").toEqual({
