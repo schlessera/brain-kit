@@ -1,6 +1,6 @@
 /** Shared scan transactions run unchanged on the FULL write connection. */
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { readProcStat } from "@schlessera/brain-host-runtime/internal/proc-identity";
 import { processAlive } from "../brain/process-identity.js";
 import { isHumanOwner, isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { bucket, type Source } from "./history-model.js";
@@ -35,10 +35,15 @@ export interface SharedScan {
 export function alive(worker: Worker) {
   if (!processAlive(worker.pid, worker.start)) return false;
   try {
-    const text = readFileSync(`/proc/${worker.pid}/stat`, "utf8");
-    return text.slice(text.lastIndexOf(")") + 2).split(" ")[0] !== "Z";
+    // A zombie has exited: only its parent's wait is left (`readProcStat`, #5068). The start is
+    // read again with it, so a PID recycled since `processAlive` is not the leased worker.
+    const stat = readProcStat(worker.pid);
+    if (stat) return stat.state !== "Z" && stat.start === worker.start;
   } catch {
-    // The stat read also fails when the process was reaped after the probe above (#5027):
+    /* an unreadable or malformed stat line says nothing either way */
+  }
+  {
+    // The stat read also finds nothing when the process was reaped after the probe above (#5027):
     // probe again so a vanished worker is dead, and only a missing procfs keeps the live pid.
     try {
       process.kill(worker.pid, 0);

@@ -20,19 +20,52 @@ export function coreReader(brainPath: string, subpath: "storage" | "queries"): s
     throw Error("storage-reader-untrusted");
   return entry;
 }
+/**
+ * The host runtime's `/proc/<pid>/stat` reader (`readProcStat`, #5068), for the
+ * storage reader child's parent guard. Resolved and verified the way
+ * `coreReader` verifies the core reader: the installed package's own
+ * manifest, and an entry inside that package, so the child loads no other
+ * code. The entry is a leaf that imports only `node:fs`.
+ */
+export function procIdentityReader(brainPath?: string): string {
+  const manifestPath = realpathSync(
+    fileURLToPath(import.meta.resolve("@schlessera/brain-host-runtime/package.json")),
+  );
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (manifest.name !== "@schlessera/brain-host-runtime") throw Error("storage-reader-unavailable");
+  const entry = realpathSync(
+    fileURLToPath(import.meta.resolve("@schlessera/brain-host-runtime/internal/proc-identity")),
+  );
+  // A brain that cannot be resolved (missing, under a file, a link loop) is still checked by its
+  // own path, and never stops the server's own stores from being measured.
+  let brain: string | null = null;
+  if (brainPath !== undefined) {
+    try {
+      brain = realpathSync(brainPath);
+    } catch {
+      brain = brainPath;
+    }
+  }
+  if (
+    !inside(dirname(manifestPath), entry) ||
+    (brain !== null && (inside(brain, manifestPath) || inside(brain, entry)))
+  )
+    throw Error("storage-reader-untrusted");
+  return entry;
+}
 /** Concrete lease bookkeeping for the two fixed metadata readers. */
 export interface StorageWorkerLease {
   register(pid: number): void | Promise<void>;
   unregister(pid: number): void | Promise<void>;
 }
-export function storageReaderSource(source: string): string {
+export function storageReaderSource(source: string, brainPath?: string): string {
   const parent = { pid: process.pid, start: processStart(process.pid) };
-  return `import {readFileSync as storageReadParent} from "node:fs";
+  // A parent that is gone, unreadable or malformed ends the child, as an unreadable stat line always has.
+  return `import {readProcStat as storageReadParent} from ${JSON.stringify(procIdentityReader(brainPath))};
 const storageParent=${JSON.stringify(parent)};
 const storageGuard=setInterval(()=>{try {
-  const text=storageReadParent("/proc/"+storageParent.pid+"/stat","utf8");
-  const start=text.slice(text.lastIndexOf(")")+2).split(" ")[19];
-  if(storageParent.start===null || start===storageParent.start)return;
+  const stat=storageReadParent(storageParent.pid);
+  if(stat!==undefined && (storageParent.start===null || stat.start===storageParent.start))return;
 }catch{}process.kill(process.pid,"SIGKILL");},250);storageGuard.unref();
 const storageDeadline=setTimeout(()=>process.kill(process.pid,"SIGKILL"),35000);storageDeadline.unref();
 ${source}`;
@@ -47,7 +80,13 @@ export async function coreMetadata(
 const controller=new AbortController();process.once("SIGTERM",()=>controller.abort());
 console.log(JSON.stringify(await readStorageInventory({...${JSON.stringify({ brainPath, gitRoots })},signal:controller.signal})));`;
   return storageProcess(
-    [process.execPath, "--config=/dev/null", "--no-env-file", "-e", storageReaderSource(source)],
+    [
+      process.execPath,
+      "--config=/dev/null",
+      "--no-env-file",
+      "-e",
+      storageReaderSource(source, brainPath),
+    ],
     { signal, lease },
   );
 }
@@ -116,12 +155,19 @@ export async function serverMetadata(
   signal: AbortSignal,
   entries: number,
   lease?: StorageWorkerLease,
+  brainPath?: string,
 ): Promise<MetadataResult> {
   const source = `import {collectMetadata} from ${JSON.stringify(import.meta.resolve("./metadata.js"))};
 const controller=new AbortController();process.once("SIGTERM",()=>controller.abort());
 console.log(JSON.stringify(await collectMetadata(${JSON.stringify(roots)},{signal:controller.signal,entries:${entries}})));`;
   return (await storageProcess(
-    [process.execPath, "--config=/dev/null", "--no-env-file", "-e", storageReaderSource(source)],
+    [
+      process.execPath,
+      "--config=/dev/null",
+      "--no-env-file",
+      "-e",
+      storageReaderSource(source, brainPath),
+    ],
     { signal, lease },
   )) as MetadataResult;
 }
@@ -137,7 +183,13 @@ export async function storageReferences(
 const feature=createCoreQueryAccess().storage?.();
 console.log(JSON.stringify(feature?.ok?feature.queries.readStorageReferences(${JSON.stringify({ brainPath, path })}):{ok:false}));`;
   return storageProcess(
-    [process.execPath, "--config=/dev/null", "--no-env-file", "-e", storageReaderSource(source)],
+    [
+      process.execPath,
+      "--config=/dev/null",
+      "--no-env-file",
+      "-e",
+      storageReaderSource(source, brainPath),
+    ],
     { signal, bytes: 1024 * 1024 },
   );
 }
