@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { withQueuedCallbacks } from "./queued-callbacks.js";
 import { clearGraphSceneCache, useGraphStore } from "../src/stores/graph-store.js";
 
 /** Route-matching fetch mock; records calls for cache assertions. */
@@ -43,7 +44,9 @@ const MAINTENANCE = {
   staleDays: 180,
 };
 
-const realFetch = globalThis.fetch;
+const realFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
+const fetchScene = useGraphStore.getState().fetchScene;
+const scenes: Promise<void>[] = [];
 
 function resetStore() {
   useGraphStore.setState({
@@ -67,15 +70,26 @@ function resetStore() {
 beforeEach(() => {
   resetStore();
   clearGraphSceneCache();
+  // Setters fire the real action without returning its promise. Keep it so
+  // a stale completion is observed even when it publishes no store update.
+  useGraphStore.setState({
+    fetchScene() {
+      const request = fetchScene();
+      scenes.push(request);
+      return request;
+    },
+  });
 });
 afterEach(() => {
-  globalThis.fetch = realFetch;
+  Object.defineProperty(globalThis, "fetch", realFetch);
+  useGraphStore.setState({ fetchScene });
+  scenes.length = 0;
 });
 
-async function settle() {
-  // Two microtask hops cover the fetch → json → set chain.
-  await new Promise((r) => setTimeout(r, 0));
-  await new Promise((r) => setTimeout(r, 0));
+function nextScene() {
+  const request = scenes.shift();
+  if (!request) throw new Error("The action did not start a graph request");
+  return request;
 }
 
 describe("graph-store", () => {
@@ -104,7 +118,7 @@ describe("graph-store", () => {
 
   test("local mode without a center fetches nothing", async () => {
     const calls = mockFetch({ "/graph/neighborhood": { body: SUBGRAPH } });
-    await useGraphStore.getState().fetchScene();
+    await withQueuedCallbacks(() => useGraphStore.getState().fetchScene());
     expect(calls).toHaveLength(0);
     expect(useGraphStore.getState().dataState).toBe("idle");
   });
@@ -112,7 +126,7 @@ describe("graph-store", () => {
   test("setting a local center fetches the neighborhood", async () => {
     mockFetch({ "/graph/neighborhood": { body: SUBGRAPH } });
     useGraphStore.getState().setLocalParams({ center: "a.md" });
-    await settle();
+    await nextScene();
     const s = useGraphStore.getState();
     expect(s.dataState).toBe("done");
     expect(s.subgraph?.nodes).toHaveLength(2);
@@ -121,7 +135,7 @@ describe("graph-store", () => {
   test("mode switch to maintenance lands findings, not a subgraph", async () => {
     mockFetch({ "/graph/maintenance": { body: MAINTENANCE } });
     useGraphStore.getState().setMode("maintenance");
-    await settle();
+    await nextScene();
     const s = useGraphStore.getState();
     expect(s.findings?.orphans).toHaveLength(1);
     expect(s.subgraph).toBeNull();
@@ -133,10 +147,10 @@ describe("graph-store", () => {
       "/graph/discovery": { body: SUBGRAPH },
     });
     useGraphStore.getState().setMode("clusters");
-    await settle();
+    await nextScene();
     expect(useGraphStore.getState().subgraph).not.toBeNull();
     useGraphStore.getState().setMode("discovery");
-    await settle();
+    await nextScene();
     expect(calls.some((u) => u.includes("/graph/discovery"))).toBe(true);
   });
 
@@ -148,7 +162,7 @@ describe("graph-store", () => {
       },
     });
     useGraphStore.getState().setMode("clusters");
-    await settle();
+    await nextScene();
     const s = useGraphStore.getState();
     expect(s.dataState).toBe("error");
     expect(s.error?.kind).toBe("unavailable");
@@ -160,7 +174,7 @@ describe("graph-store", () => {
       "/graph/clusters": { status: 503, body: { error: "graph_unavailable", reason: "schema" } },
     });
     useGraphStore.getState().setMode("clusters");
-    await settle();
+    await nextScene();
     expect(useGraphStore.getState().error).toEqual({
       kind: "unavailable",
       reason: "schema",
@@ -171,7 +185,7 @@ describe("graph-store", () => {
   test("a failure body with only a reason reads as that reason, with its status kept (#4725)", async () => {
     mockFetch({ "/graph/clusters": { status: 503, body: { reason: "index_missing" } } });
     useGraphStore.getState().setMode("clusters");
-    await settle();
+    await nextScene();
     expect(useGraphStore.getState().error).toEqual({
       kind: "unavailable",
       reason: "not_computed",
@@ -182,13 +196,12 @@ describe("graph-store", () => {
   test("identical scene requests hit the cache", async () => {
     const calls = mockFetch({ "/graph/neighborhood": { body: SUBGRAPH } });
     useGraphStore.getState().setLocalParams({ center: "cache-test.md" });
-    await settle();
+    await nextScene();
     expect(calls).toHaveLength(1);
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
     const first = calls.length;
     // Same params again — served from cache, no second request.
-    await useGraphStore.getState().fetchScene();
-    await settle();
+    await withQueuedCallbacks(() => useGraphStore.getState().fetchScene());
     expect(calls.length).toBe(first);
   });
 
@@ -207,12 +220,13 @@ describe("graph-store", () => {
     }) as typeof fetch;
 
     useGraphStore.getState().setLocalParams({ center: "race.md", depth: 1 });
+    const first = nextScene();
     useGraphStore.getState().setLocalParams({ depth: 2 });
-    await settle();
+    await nextScene();
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
 
     releaseFirst();
-    await settle();
+    await first;
     // The stale depth=1 payload (1 node) must not have replaced the scene.
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
   });
@@ -230,10 +244,11 @@ describe("graph-store", () => {
     }) as typeof fetch;
 
     useGraphStore.getState().setLocalParams({ center: "race2.md", depth: 1 });
+    const first = nextScene();
     useGraphStore.getState().setLocalParams({ depth: 2 });
-    await settle();
+    await nextScene();
     releaseFirst();
-    await settle();
+    await first;
     const s = useGraphStore.getState();
     expect(s.dataState).toBe("done");
     expect(s.error).toBeNull();
@@ -279,14 +294,16 @@ describe("graph-store", () => {
   test("display-only knobs never refetch", async () => {
     const calls = mockFetch({ "/graph/clusters": { body: SUBGRAPH } });
     useGraphStore.getState().setMode("clusters");
-    await settle();
+    await nextScene();
     expect(calls).toHaveLength(1);
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
     const before = calls.length;
-    useGraphStore.getState().setClustersSizeBy("pagerank");
-    useGraphStore.getState().setDiscoveryColorBy("folder");
-    useGraphStore.getState().setMaintenanceFilters({ orphans: false });
-    await settle();
+    await withQueuedCallbacks(() => {
+      useGraphStore.getState().setClustersSizeBy("pagerank");
+      useGraphStore.getState().setDiscoveryColorBy("folder");
+      useGraphStore.getState().setMaintenanceFilters({ orphans: false });
+    });
+    expect(scenes, "display changes do not start a scene load").toHaveLength(0);
     expect(calls.length).toBe(before);
   });
 });

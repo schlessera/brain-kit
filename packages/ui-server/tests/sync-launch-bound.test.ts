@@ -5,7 +5,7 @@
  * 409 with no process running; and a sync whose reader had disconnected left
  * its failure only in the closed stream.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -300,40 +300,56 @@ describe("bounded sync launch (#4257)", () => {
   test("a sync silent past the grace before it exits still delivers the lines it writes at exit", async () => {
     const root = brainRoot();
     const encoder = new TextEncoder();
+    const exit = Promise.withResolvers<number>();
+    const waiting = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    let cancelled = false;
+    const stdout = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(encoder.encode("Pulling Ithaca\n"));
+        },
+        pull(controller) {
+          waiting.resolve(controller);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      // No prefetch. The next pull means the route is waiting for its second line.
+      { highWaterMark: 0 },
+    );
     const app = routes(
       root,
       async (execution) => {
         execution.onExecute?.();
-        let exit!: (code: number) => void;
-        const exited = new Promise<number>((resolve) => {
-          exit = resolve;
-        });
-        return {
-          stdout: new ReadableStream({
-            async start(controller) {
-              controller.enqueue(encoder.encode("Pulling Ithaca\n"));
-              // Silent for longer than the grace, then the process exits just before its last write arrives.
-              await Bun.sleep(80);
-              exit(1);
-              await Bun.sleep(5);
-              controller.enqueue(encoder.encode("error: final refusal after silence\n"));
-              controller.close();
-            },
-          }),
-          stderr: new ReadableStream({
-            start(controller) {
-              controller.close();
-            },
-          }),
-          exited,
-          signalCode: null,
-          kill() {},
-        };
+        return { ...fakeProcess([], 1), stdout, exited: exit.promise };
       },
       { syncOutputGraceMs: 20 },
     );
-    const all = await readFor(await app.request("/brain/sync", { method: "POST" }), 2_000);
-    expect(all.text, "SILENT_SYNC_FINAL_LINE_KEPT").toContain("error: final refusal after silence");
+
+    vi.useFakeTimers();
+    try {
+      const response = await app.request("/brain/sync", { method: "POST" });
+      const reading = readFor(response, 2_000);
+      const controller = await waiting.promise;
+      vi.advanceTimersByTime(80);
+      exit.resolve(1);
+      // Let the route observe exit and evaluate the already pending read.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(5);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(cancelled, "SILENT_SYNC_PIPE_STILL_OPEN").toBe(false);
+      controller.enqueue(encoder.encode("error: final refusal after silence\n"));
+      controller.close();
+      const all = await reading;
+      expect(all.ended).toBe(true);
+      expect(all.text, "SILENT_SYNC_FINAL_LINE_KEPT").toContain(
+        "error: final refusal after silence",
+      );
+      expect(frames(all.text).at(-1)).toMatchObject({ type: "done", success: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a 409 names how long the current sync has held the brain", async () => {

@@ -167,7 +167,7 @@ function completedBuild(
         ? pkg.children.length === 0
         : same(
             pkg.children.map((child) => child.compiler),
-            ["tsc", ...(["ui-react", "ui-kit"].includes(pkg.name) ? ["css"] : [])],
+            ["tsrs", ...(["ui-react", "ui-kit"].includes(pkg.name) ? ["css"] : [])],
           ) &&
           pkg.children.every(
             (child) =>

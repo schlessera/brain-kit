@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { observedBuildContext, observedBuildOutputs } from "./build-repeat-observation.ts";
 
-type Compiler = "tsc" | "css";
+type Compiler = "tsrs" | "css";
 type Child = {
   compiler: Compiler;
   pid: number;

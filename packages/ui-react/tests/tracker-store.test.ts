@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { until } from "../../../tests/helpers/until.js";
 import type {
   ServerMessage,
   SessionRecovery,
@@ -2176,11 +2177,12 @@ describe("recovery (Recovery A)", () => {
 
   test("a read is bounded: its deadline aborts the request and frees live frames", async () => {
     const deadlines: number[] = [];
-    const timeout = AbortSignal.timeout;
-    // Keep the real abort mechanism, accelerate only the clock; pin its configured budget.
+    const timeout = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+    const deadline = new AbortController();
+    // Deliver the timeout only after the request has installed its listener.
     AbortSignal.timeout = (ms) => {
       deadlines.push(ms);
-      return timeout(10);
+      return deadline.signal;
     };
     let signal: AbortSignal | undefined;
     try {
@@ -2201,7 +2203,12 @@ describe("recovery (Recovery A)", () => {
       expect(deadlines).toEqual([10_000]);
       expect(signal).toBeInstanceOf(AbortSignal);
       expect(signal!.aborted).toBe(false);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(r.stores.trackers.getState().reading[A]).toBeDefined();
+      deadline.abort(new DOMException("Read timed out", "TimeoutError"));
+      await until(
+        () => r.stores.trackers.getState().reading[A] === undefined,
+        "the aborted tracker read to settle",
+      );
       expect(signal!.aborted).toBe(true);
       expect(signal!.reason.name).toBe("TimeoutError");
       expect(r.stores.trackers.getState().reading[A]).toBeUndefined();
@@ -2209,7 +2216,7 @@ describe("recovery (Recovery A)", () => {
       frame(r, { type: "text_delta", sessionId: A, turnId: "turn-1", text: "Still rowing." });
       expect(views(r)[0]!.state).toBe("running");
     } finally {
-      AbortSignal.timeout = timeout;
+      Object.defineProperty(AbortSignal, "timeout", timeout);
     }
   });
 

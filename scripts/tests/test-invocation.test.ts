@@ -2,7 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { consumerProbe, invocationFixture } from "../../tests/helpers/test-invocation-fixture";
+import {
+  changeFixtureCompiler,
+  consumerProbe,
+  invocationFixture,
+} from "../../tests/helpers/test-invocation-fixture";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -340,13 +344,13 @@ test("a cancelled nested wrapper build revokes the outer invocation's authority"
     consumerProbe +
       `
 expect(invocationBuild(root,["ithaca"])).toBeDefined();expect(consume()).toBe(1);
-const compiler=readFileSync("node_modules/.bin/tsc","utf8");
-writeFileSync("node_modules/.bin/tsc",'#!'+process.execPath+'\\nimport {mkdirSync,writeFileSync} from "node:fs";mkdirSync("packages/ithaca/dist",{recursive:true});writeFileSync("packages/ithaca/dist/index.js","export const cargo = 2;\\\\n");writeFileSync("tmp/nested-partial","written");await Bun.sleep(30000);');
+const compiler=readFileSync("node_modules/.bin/tsrs","utf8");
+writeFileSync("node_modules/.bin/tsrs",'#!'+process.execPath+'\\nimport {mkdirSync,writeFileSync} from "node:fs";mkdirSync("packages/ithaca/dist",{recursive:true});writeFileSync("packages/ithaca/dist/index.js","export const cargo = 2;\\\\n");writeFileSync("tmp/nested-partial","written");await Bun.sleep(30000);');
 const child=Bun.spawn([process.execPath,"run","test","--internal-full-preparation","nested.test.ts"],{stdout:"pipe",stderr:"pipe"});
 const output=Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text()]);
 const end=Date.now()+10000;while(!require("fs").existsSync("tmp/nested-partial")&&Date.now()<end)await Bun.sleep(10);
 child.kill("SIGTERM");expect(await child.exited,"NESTED_WRAPPER_CANCELLED").not.toBe(0);expect((await output).join("")).not.toContain("NESTED_TESTS_STARTED");
-writeFileSync("node_modules/.bin/tsc",compiler);
+writeFileSync("node_modules/.bin/tsrs",compiler);
 expect(consume(),"CANCELLED_WRITER_LEFT_PARTIAL_OUTPUT").toBe(2);
 await hook();expect(consume(),"CANCELLED_WRITER_OUTPUT_NEVER_SERVED").toBe(1);
 expect(invocationBuild(root,["ithaca"]),"CANCELLED_WRITER_REVOKES_OUTER_AUTHORITY").toBeUndefined();`,
@@ -392,7 +396,7 @@ for (const flag of ["--help", "-h"])
 test.concurrent("fresh standalone invocations consume effective config alias and installed compiler changes", () =>
   withFixture(
     async ({ root, write }) => {
-      const { renameSync, symlinkSync, writeFileSync } = await import("node:fs");
+      const { renameSync, symlinkSync } = await import("node:fs");
       renameSync(join(root, "tsconfig.json"), join(root, "effective.json"));
       symlinkSync("effective.json", join(root, "tsconfig.json"));
       write(
@@ -407,18 +411,12 @@ test.concurrent("fresh standalone invocations consume effective config alias and
         "effective.json",
         readFileSync(join(root, "effective.json"), "utf8").replace("ES2019", "ES2022"),
       );
-      const compiler = join(root, "node_modules/typescript/lib/_tsc.js"),
-        original = readFileSync(compiler, "utf8");
-      const anchor = "function emitNumericOrBigIntLiteral(node) {";
-      expect(original.split(anchor)).toHaveLength(2);
-      writeFileSync(
-        compiler,
-        original.replace(
-          anchor,
-          anchor + '\n    if (node.text === "1") { writeStringLiteral("2"); return; }',
-        ),
-      );
-      result = await run(root, args, { EXPECTED: "2", MODERN: "1" });
+      const restore = changeFixtureCompiler(root);
+      try {
+        result = await run(root, args, { EXPECTED: "2", MODERN: "1" });
+      } finally {
+        restore();
+      }
       expect(result.code, result.output).toBe(0);
       expect(receipts(root)).toHaveLength(2);
     },

@@ -1,9 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "fs";
-import { join, relative, resolve, sep } from "path";
+import { join, resolve } from "path";
 import type { BrainContext } from "./context.js";
 import type { LoadedModule } from "./module-types.js";
-import { estimateTokens } from "./context-assembler.js";
-import { discoverSkills } from "./skills/discover.js";
 import { codeRanges, inRanges } from "./markdown-code.js";
 import { generatedRegionSpan, replaceGeneratedRegion } from "./generated-regions.js";
 import { safeResolve } from "./safe-path.js";
@@ -15,30 +13,6 @@ const FILES = ["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
 function migration(file: string, reason: string): never {
   throw new Error(
     `${file}: ${reason}. No changes made. Explicitly migrate mixed generated sections: keep personal prose outside generated regions and place authoritative module text in module-owned regions after their ownership slots. See docs/modules.md (instruction migration).`,
-  );
-}
-
-/** The hypothetical active cost uses the same discovery precedence and estimator as doctor. */
-export function moduleContextTokens(
-  root: string,
-  modules: LoadedModule[],
-  mod: LoadedModule,
-): number {
-  const active = modules.map((m) => (m === mod ? { ...m, state: "active" as const } : m));
-  const descriptions = discoverSkills({ root, modules: active }).skills.filter((s) => {
-    const dir = mod.manifest.skills ? resolve(mod.dir, mod.manifest.skills) : null;
-    const inside = dir ? relative(dir, s.dir) : "..";
-    return (
-      dir !== null &&
-      s.source === "module" &&
-      inside !== ".." &&
-      !inside.startsWith(".." + sep) &&
-      s.frontmatter["disable-model-invocation"] !== true
-    );
-  });
-  return (
-    estimateTokens(mod.manifest.instructions?.text ?? "") +
-    descriptions.reduce((n, s) => n + estimateTokens(s.description), 0)
   );
 }
 

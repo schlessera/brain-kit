@@ -10,12 +10,12 @@
  *   build config and every config that config extends (read through any
  *   alias), the `package.json` and emitted `.d.ts` files of every package it
  *   references, directly or not, `bun.lock`, the builder's own scripts, and
- *   the compiler actually run: the contents of `node_modules/.bin/tsc` and of
- *   the TypeScript package it resolves to (plus the Tailwind CLI for the
+ *   the compiler actually run: the contents of `node_modules/.bin/tsrs` and of
+ *   its loader, native package and mode (plus the Tailwind CLI for the
  *   packages that compile a stylesheet); other installed packages are
  *   identified by `bun.lock`;
  * - outputs: every file under `dist/` (path, executable bits and contents)
- *   and the `tsc -b` build info (or its absence, for a plain config).
+ *   and the `tsrs -b` build info (or its absence, for a plain config).
  *
  * Every file is read and hashed with xxHash3, a fast non-cryptographic hash:
  * the fingerprint detects change, not tampering. No timestamp is trusted.
@@ -24,6 +24,8 @@
  * package rebuilds.
  */
 import {
+  accessSync,
+  constants,
   existsSync,
   lstatSync,
   readdirSync,
@@ -38,7 +40,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 
 /** The recorded fingerprint, beside `tsconfig.build.tsbuildinfo`, outside the published `dist/`. */
 export const FINGERPRINT_FILE = "tsconfig.build.fingerprint.json";
-const FORMAT = "brain-build-fingerprint/1";
+const FORMAT = "brain-build-fingerprint/2";
 
 /** The builder's own scripts (the closure of scripts/build.ts), as loaded: a change to how packages are built rebuilds them. */
 export const PRODUCER_FILES = [
@@ -211,9 +213,67 @@ export function referenceClosure(root: string, dir: string): string[] {
   return [...found].sort();
 }
 
-/** The compiler actually run: the launcher `bun run tsc` resolves and the TypeScript it loads (and Tailwind's). */
+/** The same arguments drive execution, freshness and repeat observations. */
+export const TSRS_MODE = ["--fast", "false"] as const;
+
+/** Resolve the pinned loader's inputs without running code from the observed workspace. */
+export function tsrsInputs(root: string): {
+  name: string;
+  directory: string;
+  files: string[];
+  binary?: string;
+}[] {
+  const link = join(root, "node_modules/.bin/tsrs");
+  const launcher = realpathSync(link);
+  const directory = realpathSync(join(root, "node_modules/tsrs"));
+  if (lstatSync(link).isSymbolicLink() && launcher !== join(directory, "bin/tsrs"))
+    refuse("launcher resolves outside the workspace tsrs package");
+  // Mirror tsrs/lib/platform.js. If ldd is absent, decline reuse on Linux
+  // rather than guess which of the launcher's fallback probes will win.
+  const suffix =
+    process.platform !== "linux"
+      ? ""
+      : readFileSync("/usr/bin/ldd", "utf8").includes("musl")
+        ? "-musl"
+        : "-gnu";
+  const name = `@tsrs/${process.platform}-${process.arch}${suffix}`;
+  const native = dirname(Bun.resolveSync(`${name}/package.json`, join(directory, "lib")));
+  const binary = process.platform === "win32" ? "tsrs.exe" : "tsrs";
+  for (const executable of [launcher, join(native, binary)]) {
+    accessSync(executable, constants.X_OK);
+    if (!statSync(executable).isFile()) refuse("missing compiler executable");
+  }
+  return [
+    { name: "launcher", directory: dirname(launcher), files: [basename(launcher)] },
+    {
+      name: "tsrs",
+      directory,
+      files: [
+        "package.json",
+        "bin/package.json",
+        "bin/tsrs",
+        "lib/tsrs.js",
+        "lib/getExePath.js",
+        "lib/platform.js",
+      ],
+    },
+    {
+      name,
+      directory: native,
+      binary,
+      files: [
+        "package.json",
+        binary,
+        ...readdirSync(native)
+          .filter((file) => file.endsWith(".d.ts"))
+          .sort(),
+      ],
+    },
+  ];
+}
+
 function compilerLines(root: string, dir: string, memo?: FingerprintMemo): string[] {
-  const key = `${root}\0${STYLESHEET_PACKAGES.has(dir) ? "css" : "tsc"}`;
+  const key = `${root}\0${STYLESHEET_PACKAGES.has(dir) ? "css" : "tsrs"}`;
   const cached = memo?.compilerLines.get(key);
   if (cached) return cached;
   const bin = (name: string) => {
@@ -226,28 +286,26 @@ function compilerLines(root: string, dir: string, memo?: FingerprintMemo): strin
     }
     return `launcher ${name} ${fileHash(real, memo?.sharedFileHashes)}`;
   };
-  const packageFiles = (name: string, files: string[]) => {
-    let directory: string;
-    try {
-      directory = dirname(Bun.resolveSync(`${name}/package.json`, root));
-    } catch {
-      return refuse(`unresolvable ${name}`);
+  const lines = [`mode ${TSRS_MODE.join(" ")}`];
+  try {
+    const tools = tsrsInputs(root);
+    if (STYLESHEET_PACKAGES.has(dir)) {
+      lines.push(bin("tailwindcss"));
+      tools.push({
+        name: "@tailwindcss/cli",
+        directory: dirname(Bun.resolveSync("@tailwindcss/cli/package.json", root)),
+        files: ["package.json", "dist/index.mjs"],
+      });
     }
-    return files.map(
-      (file) =>
-        `compiler ${name}/${file} ${fileHash(join(directory, file), memo?.sharedFileHashes)}`,
-    );
-  };
-  const lines = [
-    bin("tsc"),
-    ...packageFiles("typescript", ["package.json", "bin/tsc", "lib/tsc.js", "lib/_tsc.js"]),
-    ...(STYLESHEET_PACKAGES.has(dir)
-      ? [
-          bin("tailwindcss"),
-          ...packageFiles("@tailwindcss/cli", ["package.json", "dist/index.mjs"]),
-        ]
-      : []),
-  ];
+    for (const { name, directory, files } of tools) {
+      for (const file of files)
+        lines.push(
+          `compiler ${name}/${file} ${fileHash(join(directory, file), memo?.sharedFileHashes)}`,
+        );
+    }
+  } catch {
+    return refuse("unresolvable compiler");
+  }
   memo?.compilerLines.set(key, lines);
   return lines;
 }

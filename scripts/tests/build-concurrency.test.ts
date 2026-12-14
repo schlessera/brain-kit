@@ -33,7 +33,7 @@ function storageFailurePreload(root: string, point?: StorageFailure): string[] {
     `import fs from "node:fs";
 import {mock} from "bun:test";
 let launched=false, blocked=false;
-const spawn=Bun.spawn;Bun.spawn=(...args)=>{const child=spawn(...args);if(Array.isArray(args[0]) && args[0].includes("tsc"))launched=true;return child};
+const spawn=Bun.spawn;Bun.spawn=(...args)=>{const child=spawn(...args);if(Array.isArray(args[0]) && args[0][0]?.endsWith("/.bin/tsrs"))launched=true;return child};
 const write=fs.writeFileSync;mock.module("node:fs",()=>({...fs,writeFileSync:(path,...args)=>{
   if(!blocked && /^build-[0-9]+-[0-9a-f-]{36}-probe[.]json[.]writing$/.test(String(path).split("/").at(-1) ?? "") && (${JSON.stringify(point)}==="startup" || launched)) {
     blocked=true;fs.mkdirSync(path); // Actual EISDIR on the original filesystem write.
@@ -54,7 +54,7 @@ async function compilerDrain(storageFailure?: StorageFailure) {
     mkdirSync(join(root, "scripts"));
     copyScriptClosure(root, ["scripts/build.ts"], BUILD_INPUTS);
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
-    const wrapper = join(root, "node_modules/.bin/tsc");
+    const wrapper = join(root, "node_modules/.bin/tsrs");
     writeFileSync(
       wrapper,
       `#!${process.execPath}
@@ -65,7 +65,7 @@ const args=process.argv.slice(2), directory=dirname(args[args.indexOf("-p")+1]),
 const started=join(${JSON.stringify(root)},name+"-started");
 writeFileSync(started+".writing", String(process.pid));
 renameSync(started+".writing",started);
-const compiler=Bun.spawn([process.execPath,${JSON.stringify(join(repo, "node_modules/typescript/bin/tsc"))},...args],{stdout:"inherit",stderr:"inherit"});
+const compiler=Bun.spawn([${JSON.stringify(join(repo, "node_modules/.bin/tsrs"))},...args],{stdout:"inherit",stderr:"inherit"});
 const code=await compiler.exited;
 const exited=join(${JSON.stringify(root)},name+"-exited");
 writeFileSync(exited+".writing",String(code));
@@ -240,7 +240,7 @@ async function successfulBuild(storageFailure?: StorageFailure) {
     mkdirSync(join(root, "scripts"));
     copyScriptClosure(root, ["scripts/build.ts"], BUILD_INPUTS);
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
-    const wrapper = join(root, "node_modules/.bin/tsc");
+    const wrapper = join(root, "node_modules/.bin/tsrs");
     // The optional dependency holds until a peer has finished and its slot has
     // been refilled. Correct order refills it with the other peer; a consumer
     // started there instead compiles, and fails, before the dependency's output
@@ -262,7 +262,7 @@ if(name==="z-dependency"){
     await Bun.sleep(5);
   }
 }
-const compiler=Bun.spawn([process.execPath,${JSON.stringify(join(repo, "node_modules/typescript/bin/tsc"))},...args],{stdout:"inherit",stderr:"inherit"});
+const compiler=Bun.spawn([${JSON.stringify(join(repo, "node_modules/.bin/tsrs"))},...args],{stdout:"inherit",stderr:"inherit"});
 process.exitCode=await compiler.exited;
 writeFileSync(marker(name,"done"),String(process.exitCode));
 `,
@@ -390,7 +390,7 @@ test("dynamic DAG queue starts a ready dependent without waiting for an unrelate
     mkdirSync(join(root, "scripts"));
     copyScriptClosure(root, ["scripts/build.ts"], BUILD_INPUTS);
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
-    const wrapper = join(root, "node_modules/.bin/tsc");
+    const wrapper = join(root, "node_modules/.bin/tsrs");
     // `slow-root` waits until `fast-child` (which depends only on `fast-root`) has started.
     // A level-barrier scheduler cannot start `fast-child` until `slow-root` finishes, so it
     // would deadlock until the parent exits; the dynamic DAG queue starts `fast-child` as
@@ -409,7 +409,7 @@ if(name==="slow-root"){
     await Bun.sleep(5);
   }
 }
-const compiler=Bun.spawn([process.execPath,${JSON.stringify(join(repo, "node_modules/typescript/bin/tsc"))},...args],{stdout:"inherit",stderr:"inherit"});
+const compiler=Bun.spawn([${JSON.stringify(join(repo, "node_modules/.bin/tsrs"))},...args],{stdout:"inherit",stderr:"inherit"});
 process.exitCode=await compiler.exited;
 writeFileSync(marker(name,"done"),String(process.exitCode));
 `,

@@ -1,7 +1,7 @@
 /**
  * Build-config references follow the manifests (#5257).
  *
- * Every package builds with `tsc -b` against its siblings' emitted `.d.ts`
+ * Every package builds with `tsrs -b` against its siblings' emitted `.d.ts`
  * (docs/decisions/tsc-build-references.md), so a workspace dependency missing
  * from `references` builds against whatever `dist/` happens to be on disk, or
  * fails only when the build order changes. A reference the manifest does not
