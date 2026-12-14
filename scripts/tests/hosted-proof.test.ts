@@ -297,11 +297,14 @@ test("wider matrices run every discovered file exactly once in each hosted caden
       sets.every((files) => files.length > 0),
       `NONEMPTY: ${cadence}`,
     ).toBe(true);
-    const planner = "scripts/tests/unit-test-consumers.test.ts";
-    const probes = "tests/policy-write-boundary.test.ts";
-    const owners = [planner, probes].map((file) => sets.findIndex((files) => files.includes(file)));
-    expect(owners, "BOTH_CPU_HEAVY_SUITES_DISCOVERED").not.toContain(-1);
-    expect(owners[0], `ISOLATE_CONCURRENT_PROBES: ${cadence}`).not.toBe(owners[1]);
+    const contention = [
+      "scripts/tests/unit-test-consumers.test.ts",
+      "tests/policy-write-boundary.test.ts",
+      "packages/ui-server/tests/media-review-flow.test.ts",
+    ];
+    const owners = contention.map((file) => sets.findIndex((files) => files.includes(file)));
+    expect(owners, "CPU_HEAVY_SUITES_DISCOVERED").not.toContain(-1);
+    expect(new Set(owners).size, `ISOLATE_CONCURRENT_PROBES: ${cadence}`).toBe(contention.length);
     // With longest-first placement, removing the last (lightest) file from
     // the heaviest partition cannot leave it heavier than the lightest one.
     const costs: Readonly<Record<string, number>> = hostedCosts.seconds;

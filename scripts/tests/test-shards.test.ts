@@ -21,6 +21,11 @@ test("a contending pair separates in either cost order without changing discover
     ["a", "c"],
     ["b", "d", "e"],
   ]);
+  // A third heavy file may reuse the lightest runner once both have one.
+  expect(balanceTests(files, 2, costs, ["a", "d", "e"])).toEqual([
+    ["a", "e"],
+    ["b", "c", "d"],
+  ]);
   expect(balanceTests(files, 1, costs, ["b", "c"])).toEqual([files]);
   expect(balanceTests(files, 2, costs, ["b", "absent"])).toEqual(balanceTests(files, 2, costs));
 });

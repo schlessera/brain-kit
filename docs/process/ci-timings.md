@@ -328,8 +328,8 @@ bun scripts/refresh-unit-costs.ts <run-id> <attempt>
 For hosted unit placement, append `--hosted-only`. This writes the weights
 and source receipt together in `scripts/unit-hosted-costs.json`. Only
 `unitFiles` in `scripts/ci-proof.ts` uses that table to distribute files
-across jobs. When more than one job runs, the repository import scan and
-the concurrent policy probes take separate runners to avoid competing
+across jobs. The repository import scan, concurrent policy probes and
+media review flows take separate runners when available to avoid competing
 for the same CPUs. This leaves changed-test repetition budgets, local admission
 and the worker queue within a job unchanged.
 

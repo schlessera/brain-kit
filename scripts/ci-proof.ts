@@ -174,11 +174,12 @@ export function unitFiles(plan: CheckPlan, root: string, shard = "1/1"): string[
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index > total)
     throw new Error("Invalid proof shard");
   // Refresh placement independently of the weights that set repetition counts (#6195).
-  // The policy probes can occupy every CPU while the other worker scans
-  // the repository's import graph. Keep them on different hosted runners.
+  // Policy probes can occupy every CPU beside the repository import scan
+  // or concurrent media flows. Run these suites on separate hosted runners.
   return balanceTests(files, total, hostedCosts.seconds, [
     "scripts/tests/unit-test-consumers.test.ts",
     "tests/policy-write-boundary.test.ts",
+    "packages/ui-server/tests/media-review-flow.test.ts",
   ])[index - 1]!;
 }
 
