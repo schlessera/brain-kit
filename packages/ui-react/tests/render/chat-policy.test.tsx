@@ -3265,7 +3265,7 @@ test("with the offer, Accept N sends the turn's inputs as one source_turn decisi
   ]);
 });
 
-test("after Accept N, an input that arrives later in the turn is accepted on its own, and no other Accept is offered while it is in flight", async () => {
+test("after Accept N, an input that arrives later in the turn is accepted on its own, and other Accept buttons stay disabled while it is in flight", async () => {
   transcript();
   const first: Record<string, SafetyRecord> = {};
   for (let i = 0; i < 3; i++) first[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
@@ -3299,7 +3299,9 @@ test("after Accept N, an input that arrives later in the turn is accepted on its
   p.press(accepts()[0]!);
   await flush();
   expect(p.occurrences(), "ONE_IN_FLIGHT").toContain("accepting");
-  expect(accepts(), "NO_OTHER_ACCEPT_WHILE_ONE_IS_IN_FLIGHT").toHaveLength(0);
+  expect(accepts(), "THE_OTHER_ACCEPT_STAYS_VISIBLE").toHaveLength(1);
+  expect(accepts()[0]!.hasAttribute("disabled")).toBe(true);
+  p.press(accepts()[0]!);
   release();
   await flush();
   await flush();
@@ -3361,6 +3363,8 @@ test("focus waits for the read an input's accept asks for, then moves to the nex
     await flush();
     await flush();
     expect(root.stores.safety.getState().status, "THE_ACCEPT_ASKED_FOR_A_READ").toBe("loading");
+    expect(accepts(), "ACCEPT_STAYS_VISIBLE_DURING_REFRESH").toHaveLength(1);
+    expect(accepts()[0]!.hasAttribute("disabled")).toBe(true);
     act(() => root.stores.safety.setState({ status: "ready" }));
     expect(accepts(), "THE_OTHER_INPUT_KEEPS_ITS_ACCEPT").toHaveLength(1);
     expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ACCEPT_AFTER_THE_READ").toBe(

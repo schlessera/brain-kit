@@ -61,6 +61,7 @@ async function disposeView() {
 }
 afterEach(async () => {
   statusBarrier = undefined;
+  prepareBarrier = undefined;
   commitBarrier = undefined;
   await disposeView();
   if (fixture) await commands.safetyServer({ op: "stop", id: fixture.id });
@@ -107,6 +108,7 @@ const defaultMessage: ChatMessage = {
     { kind: "text", text: "Voyage notes retained." },
   ],
 };
+let prepareBarrier: Promise<void> | undefined;
 let commitBarrier: ((result: { status: number; body: unknown }) => Promise<void>) | undefined;
 let statusBarrier:
   | ((body: Record<string, unknown>, result: { status: number; body: unknown }) => Promise<void>)
@@ -162,6 +164,7 @@ async function view(independentSocket = false, message = defaultMessage) {
       })) as unknown as { status: number; body: unknown };
       if (String(url).endsWith("/future/status") && statusBarrier)
         await statusBarrier(JSON.parse(String(init?.body)), result);
+      if (prepareBarrier && String(url).endsWith("/prepare")) await prepareBarrier;
       if (String(url).endsWith("/commit") && commitBarrier) await commitBarrier(result);
       if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       return Response.json(result.body, { status: result.status });
@@ -791,6 +794,48 @@ test("calls under a reused ID and an ID that looks like a repeat keep distinct c
   } finally {
     errors.mockRestore();
   }
+});
+
+test("accepting midway through a long input list keeps actions and scroll position stable", async () => {
+  await scene(1024, "dark");
+  for (let i = 0; i < 24; i++) await patch({ action: "add", id: `voyage_${i}` });
+  await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(27);
+  await openPanel();
+  const view = await openRow("Web fetch");
+  const items = view.querySelectorAll<HTMLElement>("[data-occurrence]");
+  const accept = (i: number) =>
+    items[i]!.querySelector<HTMLButtonElement>("[data-occurrence-accept]")!;
+  const show = (i: number) =>
+    items[i]!.querySelector<HTMLButtonElement>('button[aria-label^="Show"]')!;
+  accept(20).scrollIntoView({ block: "center" });
+  const position = () => [
+    panel()!.scrollTop,
+    show(20).getBoundingClientRect().left,
+    show(21).getBoundingClientRect().left,
+  ];
+  const before = position();
+  expect(before[0]).toBeGreaterThan(0);
+  let release!: () => void;
+  prepareBarrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await userEvent.click(accept(20));
+    await expect.poll(() => items[20]!.dataset.occurrence).toBe("accepting");
+    expect(position()).toEqual(before);
+    expect(accept(21).disabled).toBe(true);
+    expect(items[20]!.querySelector(".bk-action-spinner")).not.toBeNull();
+  } finally {
+    release();
+  }
+  await expect.poll(() => items[20]!.dataset.occurrence).toBe("accepted");
+  await expect.poll(() => accept(21)?.disabled).toBe(false);
+  expect(position()).toEqual(before);
+  accept(21).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => items[21]!.dataset.occurrence).toBe("accepted");
+  await expect.poll(() => document.activeElement === accept(22)).toBe(true);
+  expect(position()).toEqual(before);
 });
 
 test("open delivery, pruning, recorder loss and explicit unavailable evidence remain restrictive", async () => {

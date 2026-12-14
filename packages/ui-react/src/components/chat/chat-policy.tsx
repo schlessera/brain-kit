@@ -1517,23 +1517,32 @@ function HostDetail(p: {
   };
   // One input of a group, from its row. The detail stays open while others
   // are left to review; the last one closes it, as an accept of the row does.
-  const refocus = useRef(false);
+  const refocus = useRef<string | null>(null);
   const acceptOne = (id: string) => {
     if (review.every((i) => i.entry.occurrence.id === id)) p.onCommit(group.key, id, [id]);
-    else refocus.current = true;
+    else refocus.current = id;
     reviewer.current?.accept(id, [id], null);
   };
   const detailNode = useRef<HTMLDivElement>(null);
-  // Once that accept settles and the read it asks for is back, focus moves to
-  // the next input's Accept, or to Back when none is left.
+  // Continue from the accepted input after the read. At the end of the list,
+  // prefer the nearest earlier Accept. A pointer press must never scroll the panel.
   useLayoutEffect(() => {
-    if (!refocus.current || busy || !readable) return;
-    refocus.current = false;
+    const id = refocus.current;
+    if (!id || busy || !readable) return;
+    refocus.current = null;
     const view = detailNode.current?.closest("[data-policy-view]");
-    (
-      view?.querySelector<HTMLElement>("[data-occurrence-accept]:not([disabled])") ??
-      view?.querySelector<HTMLElement>("[data-policy-back]")
-    )?.focus({ preventScroll: false });
+    if (!view) return;
+    const index = inputs.findIndex((i) => i.entry.occurrence.id === id);
+    const rows = [...view.querySelectorAll("[data-occurrence]")];
+    const buttons = rows.map((row) =>
+      row.querySelector<HTMLButtonElement>("[data-occurrence-accept]:not([disabled])"),
+    );
+    const target =
+      buttons.slice(index + 1).find(Boolean) ??
+      buttons.slice(0, index + 1).findLast(Boolean) ??
+      view.querySelector<HTMLElement>("[data-policy-back]");
+    target?.focus({ preventScroll: true });
+    if (target?.matches(":focus-visible")) target.scrollIntoView({ block: "nearest" });
   });
   const refresh = () => {
     if (current) {
@@ -1570,6 +1579,10 @@ function HostDetail(p: {
   // detail would offer an Accept that is not disabled.
   const acceptsOne =
     perInput && !busy && !unsettled && readable && owner && !recordingFailed && !recording;
+  // Keep the action column through the decision and its follow-up read.
+  // The read clears the session temporarily, so only acceptsOne can enable it.
+  const refreshing = fixed && owner && (state.status === "loading" || state.status === "partial");
+  const showAccept = perInput && (acceptsOne || busy || refreshing);
   if (busy) primary = { label: "Accepting…", disabled: true, onPress: () => {} };
   else if (unsettled) {
     reason = {
@@ -1719,8 +1732,9 @@ function HostDetail(p: {
       step,
       onShow: p.canShow(r.turnId) ? () => p.onShow(entry) : undefined,
       accept:
-        perInput && acceptsOne && s === "review" && !committed
+        showAccept && s === "review" && !committed
           ? {
+              disabled: !acceptsOne,
               onPress: () => acceptOne(r.id),
               ariaLabel: `Accept the input from ${dayAndTime(r.observedAt)}`,
             }
