@@ -12,7 +12,10 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { join, resolve } from "node:path";
 import { Hono } from "hono";
 import { GOOGLE_GENERATION_FILE } from "@schlessera/brain-common/internal/google-token";
-import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
+import {
+  openGoogleLedger,
+  type GoogleLedger,
+} from "@schlessera/brain-common/internal/google-ledger";
 import type { GooglePolicy } from "@schlessera/brain-common/internal/google-operations";
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AppEnv } from "../src/app-env.js";
@@ -21,9 +24,11 @@ import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
+
+type HostOptions = Parameters<typeof createGoogleToolsHost>[0];
 import { createGmailWriteFactories } from "../src/google/gmail-writes.js";
 import { createGoogleInverseReader } from "../src/google/undo.js";
-import type { GoogleWriteFactories } from "../src/google/write-engine.js";
+import { SEND_MAY_HAVE_GONE, type GoogleWriteFactories } from "../src/google/write-engine.js";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import { createGoogleDetailRoutes } from "../src/routes/google-details.js";
 import { createGoogleUndoRoutes } from "../src/routes/google-undo.js";
@@ -46,6 +51,7 @@ import {
   ithacaMailbox,
 } from "../../common/tests/support/google-mcp-mailbox.js";
 import { TRAINING_CONFIRMED } from "./fixtures/google-host-fixture.js";
+import { watchdogMs } from "../../../scripts/test-deadlines";
 
 /** The transport's default response cap. */
 const CAP = 8 * 1024 * 1024;
@@ -93,6 +99,12 @@ function fixture(
     wrapState?: (
       state: ReturnType<typeof createGoogleStateWrites>,
     ) => ReturnType<typeof createGoogleStateWrites>;
+    /** Wraps the account's digest and approval ledger, to fail one of its reads (#6112). */
+    wrapLedger?: (ledger: GoogleLedger) => GoogleLedger;
+    /** Host steps the test replaces, to fail one of them (#6112). */
+    host?: Partial<
+      Pick<HostOptions, "covered" | "marked" | "noted" | "audit" | "untrusted" | "training">
+    >;
   } = {},
 ) {
   const db = createUiDb(":memory:");
@@ -107,8 +119,9 @@ function fixture(
   mkdirSync(resolve("tmp"), { recursive: true });
   const root = mkdtempSync(resolve("tmp/google-call-log-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  const ledger = openGoogleLedger(join(root, "approvals.db"));
-  cleanup.push(() => ledger.close());
+  const opened = openGoogleLedger(join(root, "approvals.db"));
+  cleanup.push(() => opened.close());
+  const ledger = options.wrapLedger ? options.wrapLedger(opened) : opened;
   const home = join(root, "google");
   mkdirSync(home, { mode: 0o700 });
   writeFileSync(join(home, ".generation.tmp"), "11111111111111111111111111111111\n", {
@@ -181,6 +194,7 @@ function fixture(
       },
       onInvalidToken: async () => true,
     },
+    ...options.host,
     inverses: createGoogleInverseReader(db),
     writes: {
       brainId: "brain",
@@ -1414,3 +1428,371 @@ test("a failed undo logs the failure's class and the route's one fixed line per 
     for (const value of [...RECOGNISABLE, inverseId!, update!, draftId, "The "])
       expect(line.includes(value), `UNDO_CLASS_NAMES_NOTHING ${value}`).toBe(false);
 });
+
+// #6112 F1: a send whose request Google refused, and which may have gone, answers `outcome_unknown` with the request's
+// reason (`createGmailWriteFactories`). Its line names the status of that request, resolved from the refusal the
+// answer was made from, never from the answer's own code; the answer names none.
+test.each([
+  [401, "revoked"],
+  [503, "transient_http"],
+] as const)(
+  "a send whose request Google answered %i logs that status, which its outcome_unknown refusal does not name (#6112)",
+  async (status, reason) => {
+    const f = fixture();
+    const draftId = f.mailbox.seedDraft({
+      toRecipients: ["penelope@example.com"],
+      subject: "The suitors",
+      plaintextBody: "The suitors are still at the hall.",
+    });
+    f.mailbox.script("send_message", { status });
+    const refused = await f.call({ tool: "brain_google_gmail_send", input: { draft_id: draftId } });
+    expect(refused, `SEND_FACTS_${status}_REFUSED`).toEqual({
+      ok: false,
+      tool: "brain_google_gmail_send",
+      error: { code: "outcome_unknown", reason, message: SEND_MAY_HAVE_GONE },
+    });
+    expect(
+      JSON.stringify(refused).includes(String(status)),
+      `SEND_FACTS_${status}_NOT_ANSWERED`,
+    ).toBe(false);
+    expect(f.mailbox.sent, `SEND_FACTS_${status}_NOTHING_SENT`).toEqual([]);
+    const lines = f.lines();
+    expect(
+      lines.map((line) => [line.body, line.attributes]),
+      `SEND_FACTS_${status}_LOGGED`,
+    ).toEqual([
+      [
+        `Google call refused: brain_google_gmail_send outcome_unknown/${reason}`,
+        {
+          "google.tool": "brain_google_gmail_send",
+          "google.operation": "gmail.draft.send",
+          "google.code": "outcome_unknown",
+          "google.reason": reason,
+          "google.http_status": status,
+        },
+      ],
+    ]);
+    expectNothingRecognisable(lines, `SEND_FACTS_${status}_NAMES_NOTHING`);
+    for (const line of lines)
+      expect(whole(line).includes(draftId), `SEND_FACTS_${status}_NAMES_NO_DRAFT`).toBe(false);
+  },
+);
+
+// #6112 O3: the owner's undo route names what its undo's own request's answer showed, as the body route does (#6073):
+// the 503 a modify's undo met at its write, which leaves its outcome unknown, and the 401 that refused it outright.
+test.each([
+  [503, "outcome_unknown", "undo_outcome_unknown"],
+  [401, "unavailable", "revoked"],
+] as const)(
+  "an undo whose own request Google answered %i logs that status on the route's line, which its answer does not name (#6112)",
+  async (status, code, reason) => {
+    const f = fixture();
+    expect(
+      await f.call({
+        tool: "brain_google_gmail_modify",
+        input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+      }),
+      `UNDO_FACTS_${status}_WRITE`,
+    ).toMatchObject({ ok: true });
+    const inverseId = f.host.undo!.list("ithaca").inverses[0]?.inverseId;
+    expect(typeof inverseId, `UNDO_FACTS_${status}_INVERSE`).toBe("string");
+    f.lines();
+    const sink = createRecordingObservability();
+    const app = new Hono<AppEnv>();
+    app.use("*", async (c, next) => {
+      c.set("principal", { id: "odysseus" } as never);
+      await next();
+    });
+    app.route(
+      "/api",
+      createGoogleUndoRoutes({
+        undo: () => f.host.undo,
+        authorized: () => true,
+        owns: () => true,
+        log: sink.logger("brain"),
+      }),
+    );
+    f.mailbox.script(`update_message_labels ${HALL}`, { status });
+    const response = await app.request("/api/sessions/ithaca/google/inverses/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inverseId }),
+    });
+    const answer = (await response.json()) as Record<string, unknown>;
+    expect([response.status, answer.ok, answer.error], `UNDO_FACTS_${status}_REFUSED`).toEqual([
+      200,
+      false,
+      expect.objectContaining({ code, reason }),
+    ]);
+    // The answer carries a random undo id, which may hold the digits: the status is looked for as a number anywhere,
+    // and as text only in the refusal.
+    const numbers = (value: unknown): unknown[] =>
+      typeof value === "number"
+        ? [value]
+        : value !== null && typeof value === "object"
+          ? Object.values(value).flatMap(numbers)
+          : [];
+    expect(
+      [
+        numbers(answer).includes(status),
+        JSON.stringify(answer.error).includes(String(status)),
+        "facts" in answer,
+      ],
+      `UNDO_FACTS_${status}_NOT_ANSWERED`,
+    ).toEqual([false, false, false]);
+    const lines = sink.logs.records();
+    expect(
+      lines.map((line) => [line.body, line.attributes]),
+      `UNDO_FACTS_${status}_LOGGED`,
+    ).toEqual([
+      [
+        `Google call refused: gmail_undo ${code}/${reason}`,
+        {
+          "google.tool": "gmail_undo",
+          "google.code": code,
+          "google.reason": reason,
+          "google.http_status": status,
+        },
+      ],
+    ]);
+    expect(f.lines(), `UNDO_FACTS_${status}_HOST_LOGS_NOTHING`).toEqual([]);
+    expectNothingRecognisable(lines, `UNDO_FACTS_${status}_NAMES_NOTHING`);
+    for (const line of lines)
+      expect(whole(line).includes(inverseId!), `UNDO_FACTS_${status}_NAMES_NO_UNDO`).toBe(false);
+  },
+);
+
+/** A step of the host's own state or bookkeeping that fails with text naming the mail it was about (#6112). */
+const named = () =>
+  new Error(`The loom of ${HALL} for penelope@example.com (${SNIPPET}) could not be kept`);
+/** A training recipient that changed after the read's result was noted (#6112): its release check withholds it. */
+const RECIPIENT_CHANGED = {
+  code: "unavailable",
+  reason: "training_recipient_changed",
+  message: "The training recipient changed.",
+} as const;
+const READ_HALL: GoogleToolCall = {
+  tool: "brain_google_gmail_read",
+  input: { target: "message", id: HALL, view: "content" },
+};
+const MODIFY_HALL: GoogleToolCall = {
+  tool: "brain_google_gmail_modify",
+  input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+};
+/** A host state that throws `named()` from `step`, every time it is called. */
+const failingState =
+  (...steps: (keyof ReturnType<typeof createGoogleStateWrites>)[]) =>
+  (state: ReturnType<typeof createGoogleStateWrites>) => {
+    const wrapped = { ...state };
+    for (const step of steps)
+      Object.assign(wrapped, {
+        [step]: async () => {
+          throw named();
+        },
+      });
+    return wrapped;
+  };
+
+// #6112 O1: each host and write-engine line for a failed step of the host's own state or bookkeeping names the
+// error's class (`googleFailureClass`), never its text, which can name an id, an address or a snippet; the call's
+// one fixed line follows as before.
+test.each<
+  [
+    string,
+    Parameters<typeof fixture>[0],
+    (f: ReturnType<typeof fixture>) => Promise<unknown>,
+    string[],
+  ]
+>([
+  [
+    "a read's note rule cover",
+    {
+      host: {
+        covered: async () => {
+          throw named();
+        },
+      },
+    },
+    (f) => f.call(READ_HALL),
+    ["Gmail gmail.message.get result's chat not covered by the note rule, result withheld: Error"],
+  ],
+  [
+    "a read's chat mark",
+    {
+      host: {
+        marked: async () => {
+          throw named();
+        },
+      },
+    },
+    (f) => f.call(READ_HALL),
+    ["Gmail gmail.message.get result not marked on its chat, result withheld: Error"],
+  ],
+  [
+    "a content read's taint",
+    {
+      host: {
+        untrusted: async () => {
+          throw new TypeError(named().message);
+        },
+      },
+    },
+    (f) => f.call(READ_HALL),
+    ["Gmail gmail.message.get taint not recorded, content withheld: TypeError"],
+  ],
+  [
+    "a read's note rule record",
+    {
+      host: {
+        noted: async () => {
+          throw named();
+        },
+      },
+    },
+    (f) => f.call(READ_HALL),
+    ["Gmail gmail.message.get result not recorded for the note rule, result withheld: Error"],
+  ],
+  [
+    "a withheld read's note rule take-back",
+    (() => {
+      let noted = false;
+      return {
+        host: {
+          noted: async () => {
+            noted = true;
+            return async () => {
+              throw named();
+            };
+          },
+          training: {
+            ...TRAINING_CONFIRMED,
+            admit: async () => ({
+              ok: true as const,
+              recheck: (stage: "dispatch" | "release") =>
+                stage === "release" && noted ? { ...RECIPIENT_CHANGED } : null,
+            }),
+          },
+        },
+      };
+    })(),
+    (f) => f.call(READ_HALL),
+    [
+      "Gmail result withheld by a changed training recipient, but its note rule record could not be taken back: Error",
+    ],
+  ],
+  [
+    "the call's audit line",
+    {
+      host: {
+        audit: async () => {
+          throw named();
+        },
+      },
+    },
+    (f) => f.call(READ_HALL),
+    ["Gmail call audit not recorded: Error"],
+  ],
+  [
+    "a write's chat record",
+    {
+      host: {
+        covered: async () => {
+          throw named();
+        },
+      },
+    },
+    (f) => f.call(MODIFY_HALL),
+    ["Gmail brain_google_gmail_modify not recorded for its chat: Error"],
+  ],
+  [
+    "a write's decision record",
+    { wrapState: failingState("commitGoogleDecision") },
+    (f) => f.call(MODIFY_HALL),
+    ["Google decision recording failed: Error"],
+  ],
+  [
+    "a write's remembered approvals",
+    {
+      wrapLedger: (ledger) =>
+        new Proxy(ledger, {
+          get: (target, key) => {
+            if (key === "approvals")
+              return () => {
+                throw named();
+              };
+            const value = Reflect.get(target, key) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }),
+    },
+    (f) => f.call(MODIFY_HALL),
+    [
+      'Google standing storage unavailable: {"store":"remembered_approvals","site":"read","errorClass":"Error","message":"Google standing approval storage is unavailable."}',
+    ],
+  ],
+  [
+    "a draft save's reservation",
+    { wrapState: failingState("reserveDraftMutation") },
+    async (f) => {
+      const created = await f.call({
+        tool: "brain_google_gmail_draft",
+        input: { action: "create", to: ["penelope@example.com"], subject: "Ithaca", body: "Home." },
+      });
+      const draftId = (created as { result: { draft_id: string } }).result.draft_id;
+      f.lines();
+      return f.call({
+        tool: "brain_google_gmail_draft",
+        input: { action: "update", draft_id: draftId, body: "The suitors are still at the hall." },
+      });
+    },
+    ["Google draft reservation failed: Error"],
+  ],
+  [
+    "a stopped modify's partial inverse",
+    { wrapState: failingState("narrowInverse") },
+    (f) => {
+      f.mailbox.script(`update_message_labels ${LOOM}`, { status: 403 });
+      return f.call({
+        tool: "brain_google_gmail_modify",
+        input: { message_ids: [HALL, LOOM], remove_label_ids: ["INBOX"] },
+      });
+    },
+    ["Google partial inverse not kept: Error"],
+  ],
+  [
+    "a write's inverse confirmation, its unknown marking and that marking's retry",
+    { wrapState: failingState("confirmInverse", "markInverseUnknown") },
+    (f) => f.call(MODIFY_HALL),
+    [
+      "Google inverse not confirmed: Error",
+      "Google inverse unknown marking failed: Error",
+      "Google inverse unknown marking retry failed: Error",
+    ],
+  ],
+])(
+  "%s that fails logs the error's class, never its text (#6112)",
+  async (_name, options, act, expected) => {
+    const f = fixture({ ...options, report: true });
+    await act(f);
+    // The cleanup's retry runs on its own timer (a second after the failure): its line is waited for, not timed.
+    const lines: CapturedLog[] = [];
+    const deadline = Date.now() + watchdogMs(10_000);
+    const reported = () =>
+      lines
+        .map((line) => String(line.body))
+        .filter((body) => !/^Google (call refused|write failed): /.test(body));
+    // A step the call runs more than once (a decision kept, then its refusal) writes the same line each time.
+    const distinct = () => [...new Set(reported())];
+    for (;;) {
+      lines.push(...f.lines());
+      if (distinct().length >= expected.length || Date.now() > deadline) break;
+      await Bun.sleep(50);
+    }
+    expect(distinct(), `HOST_STATE_FAILURE_CLASS_ONLY ${_name}`).toEqual(expected);
+    expectNothingRecognisable(lines, `HOST_STATE_FAILURE_NAMES_NOTHING ${_name}`);
+    for (const line of lines)
+      expect(whole(line).includes("could not be kept"), `HOST_STATE_FAILURE_NO_TEXT ${_name}`).toBe(
+        false,
+      );
+  },
+);

@@ -238,7 +238,13 @@ import {
 import type { RecipientRoutingRefusal } from "../web-tools/routing.js";
 import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 import type { GoogleCredential } from "./credential.js";
-import { googleFailureClass, logGoogleCall, type GoogleCallLogger } from "./call-log.js";
+import {
+  googleFailureClass,
+  googleRefusalOrigin,
+  logGoogleCall,
+  type GoogleCallLogger,
+  type GoogleFailureAnswered,
+} from "./call-log.js";
 
 // Who a principal is to the Google tools lives apart, so the write worker's chat deletion can ask it too (#5553).
 export { googlePrincipalKind } from "./authority.js";
@@ -431,7 +437,15 @@ interface GoogleToolsHostOptions {
  * What a refused or oversized HTTP answer showed (#6059): Google's status, or the answer's bytes. For a host log line
  * only, never in a value a model or the owner reads.
  */
-type GoogleFailureFacts = NonNullable<Extract<McpResult<unknown>, { ok: false }>["facts"]>;
+type GoogleFailureFacts = NonNullable<ReturnType<GoogleFailureAnswered>>;
+
+/**
+ * The owner's undo's answer (#4217); a refusal with what the HTTP answer of the undo's own request it was made from
+ * showed (#6112), for the route's log line only: the route never answers it.
+ */
+type GoogleUndoRun =
+  | Extract<GoogleUndoResult, { ok: true }>
+  | (Extract<GoogleUndoResult, { ok: false }> & { facts?: GoogleFailureFacts });
 
 type GoogleMessageBodyResult =
   | { ok: true; body: GmailMessageBody }
@@ -573,7 +587,7 @@ export interface GoogleToolsHost {
    */
   undo?: {
     list(sessionId: string): GoogleUndoListing;
-    run(principalId: string, sessionId: string, inverseId: string): Promise<GoogleUndoResult>;
+    run(principalId: string, sessionId: string, inverseId: string): Promise<GoogleUndoRun>;
   };
   /**
    * Closes Google admission on this host (disconnect, #5124): every new call
@@ -974,7 +988,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     report: (message) => report(() => message),
     itemGaps,
   });
-  const shown = (error: unknown) => (error instanceof Error ? error.message : String(error));
   // Write factories reach Google through this host's client, so their pre-reads share its read approvals.
   const write = options.writes
     ? createGoogleWriteEngine(
@@ -1045,11 +1058,31 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   >();
   const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
     createGmailReads(now, labelTtl);
-  /** What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. */
+  /**
+   * What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. A refusal
+   * made from another (`googleRefusalOrigin`, #6112) stands for the request that one does.
+   */
   const factsOf = (
     scope: GoogleCallContext | undefined,
     refusal: GoogleError,
-  ): GoogleFailureFacts | undefined => scope?.failures?.get(failedRead(refusal));
+  ): GoogleFailureFacts | undefined =>
+    scope?.failures?.get(failedRead(googleRefusalOrigin(refusal)));
+  /**
+   * What the failure the call's answer `refusal` stands for showed (#6073, #6112): the request it is or was made from,
+   * found by that refusal's object; otherwise, for a copy, the call's last failed request (`failed`) when the answer
+   * has its code and reason.
+   */
+  const answerFacts = (
+    scope: GoogleCallContext | undefined,
+    refusal: GoogleError,
+  ): GoogleFailureFacts | undefined => {
+    const own = factsOf(scope, refusal);
+    if (own) return own;
+    const failed = scope?.failed;
+    return failed?.code === refusal.code && failed.reason === refusal.reason
+      ? failed.facts
+      : undefined;
+  };
   /** The call's refusal with the facts of the failure it stands for (#6073). */
   const failedWith = (
     scope: GoogleCallContext | undefined,
@@ -1471,7 +1504,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     if (!live(flight) || !(flight.reached || scope?.fetched)) return result;
     const carries = result.ok || "partial" in result || "draft_id" in result;
     const unrecorded = (error: GoogleError, cause: unknown): GoogleToolResult => {
-      report(() => `Gmail ${result.tool} not recorded for its chat: ${shown(cause)}`);
+      report(() => `Gmail ${result.tool} not recorded for its chat: ${googleFailureClass(cause)}`);
       return carries ? refusal(result.tool, { ...error, message: WRITE_UNRECORDED }) : result;
     };
     if (options.covered) {
@@ -1937,7 +1970,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         } catch (error) {
           report(
             () =>
-              `Gmail ${operation} result's chat not covered by the note rule, result withheld: ${shown(error)}`,
+              `Gmail ${operation} result's chat not covered by the note rule, result withheld: ${googleFailureClass(error)}`,
           );
           return refusal(tool, NOT_NOTED);
         }
@@ -1958,7 +1991,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         } catch (error) {
           report(
             () =>
-              `Gmail ${operation} result not marked on its chat, result withheld: ${shown(error)}`,
+              `Gmail ${operation} result not marked on its chat, result withheld: ${googleFailureClass(error)}`,
           );
           return refusal(tool, NOT_MARKED);
         }
@@ -1971,7 +2004,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         try {
           await options.untrusted(turn, { tool, detail: `${operation}${target}` });
         } catch (error) {
-          report(() => `Gmail ${operation} taint not recorded, content withheld: ${shown(error)}`);
+          report(
+            () =>
+              `Gmail ${operation} taint not recorded, content withheld: ${googleFailureClass(error)}`,
+          );
           return refusal(tool, NOT_RECORDED);
         }
         if (!live(flight)) return withheld();
@@ -2011,7 +2047,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     try {
       if (options.audit) await options.audit(scope(), event(), generation);
     } catch (error) {
-      report(() => `Gmail call audit not recorded: ${shown(error)}`);
+      report(() => `Gmail call audit not recorded: ${googleFailureClass(error)}`);
     }
   }
 
@@ -2046,11 +2082,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       /* A failing log never changes the answer. */
     }
     if (!answer.ok && !scope?.logged) {
-      const failed = scope?.failed;
-      const facts =
-        failed?.code === answer.error.code && failed.reason === answer.error.reason
-          ? failed.facts
-          : undefined;
+      const facts = answerFacts(scope, answer.error);
       logGoogleCall(options.log, {
         tool: answer.tool,
         operation,
@@ -2220,7 +2252,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           } catch (error) {
             report(
               () =>
-                `Gmail result withheld by ${why}, but its note rule record could not be taken back: ${shown(error)}`,
+                `Gmail result withheld by ${why}, but its note rule record could not be taken back: ${googleFailureClass(error)}`,
             );
           }
         };
@@ -2239,7 +2271,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           } catch (error) {
             report(
               () =>
-                `Gmail ${operation() ?? delivered.tool} result not recorded for the note rule, result withheld: ${shown(error)}`,
+                `Gmail ${operation() ?? delivered.tool} result not recorded for the note rule, result withheld: ${googleFailureClass(error)}`,
             );
             result = refusal(
               delivered.tool,
@@ -2483,7 +2515,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               principalId: string,
               sessionId: string,
               inverseId: string,
-            ): Promise<GoogleUndoResult> {
+            ): Promise<GoogleUndoRun> {
               // The disconnect fence holds the owner's undo as it does a model's call (#5756): counted before anything
               // is awaited, so a fence raised from here on cancels it and waits for it.
               const flight = enter();
@@ -2495,11 +2527,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 const approvalAudit: GoogleReadApprovalAudit[] = [],
                   audit: Partial<GoogleCallAudit> = {},
                   reads = googleUndoReads();
-                let result: GoogleUndoResult;
+                // What each of the undo's refused HTTP answers showed (#6112), as a call's are (#6073).
+                const undoScope: GoogleCallContext = {
+                  audit: approvalAudit,
+                  undo: reads,
+                  failures: new WeakMap(),
+                };
+                let result: GoogleUndoRun;
                 try {
                   // The fence's signal ends every read, write and wait of the undo.
                   // Once the purge began after the fence took it, the undo writes nothing more to its claim (#5604 item 20).
-                  result = await approvalScope.run({ audit: approvalAudit, undo: reads }, () =>
+                  result = await approvalScope.run(undoScope, () =>
                     undo.undo(
                       principalId,
                       sessionId,
@@ -2525,7 +2563,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                     ...(answered.length ? { reads: answered } : {}),
                   };
                 }
-                const answer = result;
+                // A refusal names what its own request's answer showed (#6112), on the route's line only.
+                const facts = result.ok ? undefined : answerFacts(undoScope, result.error);
+                const answer: GoogleUndoRun = facts && !result.ok ? { ...result, facts } : result;
                 // Fenced while it ran: the owner gets the undo's own answer, and no line is written, since the purge
                 // may already have emptied the store.
                 if (!live(flight)) return answer;

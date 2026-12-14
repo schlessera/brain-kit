@@ -25,19 +25,26 @@ export function createGoogleUndoRoutes(deps: {
   /**
    * The host's `brain` logger (#6059): each refusal the route answers writes one line of its code and reason
    * (`logGoogleCall`, `../google/call-log.ts`), never the chat, the undo or the principal it named. A request with no
-   * principal is the app's authentication answering, not a refusal of the undo, and writes none.
+   * principal is the app's authentication answering, not a refusal of the undo, and writes none. The host's refusal
+   * names what the HTTP answer of the undo's own request showed (`facts`, #6112) on that line only, never in the
+   * route's answer.
    */
   log?: GoogleCallLogger;
 }): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
   const path = "/sessions/:id/google/inverses";
-  /** One fixed line for a refusal the route answers (#6059). */
-  const note = (error: Pick<GoogleError, "code" | "reason">) =>
+  /** One fixed line for a refusal the route answers (#6059), with what its request's answer showed (#6112). */
+  const note = (
+    error: Pick<GoogleError, "code" | "reason">,
+    facts?: { httpStatus?: number; bytes?: number },
+  ) =>
     logGoogleCall(deps.log, {
       tool: UNDO_TOOL,
       operation: null,
       code: error.code,
       reason: error.reason,
+      ...(facts?.httpStatus !== undefined ? { httpStatus: facts.httpStatus } : {}),
+      ...(facts?.bytes !== undefined ? { bytes: facts.bytes } : {}),
     });
   /** The route's own refusal, in its plain words, with its one line. */
   const refuse = (
@@ -100,9 +107,12 @@ export function createGoogleUndoRoutes(deps: {
       if (!deps.owns(principalId, sessionId))
         return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
       const result = await undo.run(principalId, sessionId, parsed.data.inverseId);
-      // The host's refusal is answered in the body, as it always was, and logged as the route's own are.
-      if (!result.ok) note(result.error);
-      return c.json(result);
+      if (result.ok) return c.json(result);
+      // The host's refusal is answered in the body, as it always was, and logged as the route's own are: its facts
+      // go to the line alone (#6112).
+      const { facts, ...answer } = result;
+      note(answer.error, facts);
+      return c.json(answer);
     },
   );
   return routes;
