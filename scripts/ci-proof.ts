@@ -27,7 +27,6 @@ import {
   type BrowserPartition,
   type BrowserPartitionPlan,
 } from "./browser-determinism-plan";
-import { resolveBrowserPin } from "./captures/provenance";
 import { RUNTIME_HOST_PROOFS } from "./proof-shards";
 import { startUnitMemorySampler } from "./unit-memory";
 import { diskSampler, floorProblem } from "./ci-disk";
@@ -509,16 +508,15 @@ if (import.meta.main) {
           ],
           root,
         );
-      // The host/container lease regression deliberately uses --pull=never
-      // under the offline test harness. Prepare its actual pinned image once,
-      // only on the partition that discovers that test, before entering tests.
-      // The browser repetition gate's own container test starts the same image the same way (#4163).
-      if (dockerDrivers && PINNED_IMAGE_TESTS.some((file) => selectedFiles.includes(file))) {
-        if (!Bun.which("docker")) throw new Error("The pinned-container tests require Docker");
-        const { image } = await resolveBrowserPin(root);
+      // Acquire once on a cold runner. Unit and determinism only need the
+      // image for the Docker driver files that use --pull=never.
+      if (
+        !native ||
+        (dockerDrivers && PINNED_IMAGE_TESTS.some((file) => selectedFiles.includes(file)))
+      ) {
         commands.unshift({
-          name: "pinned offline workspace lease container prerequisite",
-          argv: ["docker", "pull", image],
+          name: "pinned browser image prerequisite",
+          argv: [process.execPath, join(root, "scripts/ci-browser-image.ts")],
           env: {},
         });
       }
