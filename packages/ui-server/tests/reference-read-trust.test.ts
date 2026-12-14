@@ -24,6 +24,7 @@ import { createReferenceTools } from "../src/brain/reference-tools";
 import { openTurnBridge, prepareRelayedEgress } from "../src/ws/session-run/backend-entry";
 import * as bridgeModule from "../src/ws/bridge";
 import { spyOn } from "bun:test";
+import { REFERENCE_READ_INPUT_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { TurnRun } from "../src/ws/session-run/types";
 import {
   brain,
@@ -443,7 +444,7 @@ test("the turn's relayed egress hands the collector's recorder to the read tool"
     await f.collector.begin("wired-read", TOOL, input);
     const result = await tools.call(turnId, f.other.id, {
       tool: "reference_read",
-      input,
+      input: REFERENCE_READ_INPUT_SCHEMA.parse(input),
       toolCallId: "wired-read",
     });
     expect(result.ok).toBe(true);
