@@ -59,7 +59,11 @@ all measured on models this module no longer uses for OpenAI. Set
 `--quality` takes `low | medium | high | xhigh | max | auto` and is sent as
 given. It is an OpenAI setting, so stating one routes to OpenAI and a Gemini pin
 with it is refused. Without it, every OpenAI request sends `max`, the highest and most
-expensive tier. `--complexity low | medium | high` sets how much a GPT Image
+expensive tier. If OpenAI rejects that unstated default as a quality error (HTTP
+400 naming the `quality` parameter), the same request is sent again one tier
+lower, `xhigh` and then `high`, and the result's `note` names the tier that was
+used. A stated quality is never changed. This is a fallback for a refused
+parameter, not a claim that any tier is available. `--complexity low | medium | high` sets how much a GPT Image
 2.6 model plans before it renders. It has no separate fee, and without it the
 2.6 models are sent `high`. The 2.5 models and Gemini do not take it, so naming
 it with them is refused. `--thinking minimal | medium | high` sets how long a

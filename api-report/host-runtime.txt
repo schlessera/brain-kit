@@ -270,6 +270,13 @@ export "./internal/native-brain-error" (./src/server/native-brain-manager-error.
   NativeBrainManagerError
   type NativeManagerErrorCode
 
+export "./internal/proc-identity" (./src/server/proc-identity.ts)
+  type ProcStat
+  parseProcStat
+  procChildren
+  procTasks
+  readProcStat
+
 export "./package.json" (./package.json) [asset]
 
 signatures (every public export and the types it is made of)
