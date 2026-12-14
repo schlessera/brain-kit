@@ -1,4 +1,8 @@
-import type { BackendBridge, BrainApplicationPolicy } from "@schlessera/brain-ui-sdk/server";
+import type {
+  AdmissionSafety,
+  BackendBridge,
+  BrainApplicationPolicy,
+} from "@schlessera/brain-ui-sdk/server";
 import type {
   BillingMode,
   PricingRoute,
@@ -171,6 +175,8 @@ export interface BridgeContext {
    * folders the worker masks, with one governance event per refused call (#2690).
    */
   readonly maskGuard: ProviderMaskGuard | undefined;
+  /** Shared live admission safety facade for both bridge context holds and `bridge.admissionSafety` (#6204). */
+  readonly admissionSafety: AdmissionSafety | undefined;
 }
 
 export function createBridgeContext(
@@ -192,15 +198,28 @@ export function createBridgeContext(
     authorization.expiresAt > Date.now() &&
     !turn.cancelled &&
     host.isPrincipalAuthorized(principalId);
+  const current = () => !signal.aborted && principalIsAuthorized();
+  let authorityEpoch = 0n,
+    previousCurrent = current();
   const safety = host.activity?.governanceDb
     ? createEffectiveSafety(host.activity.governanceDb, {
         brain: host.brainPath,
         turnId,
         sessionId: () => turn.sessionId ?? null,
-        policyHash: null,
+        policyHash: options.governance?.policy.hash ?? null,
         writes: host.activity.governanceWrites,
         trust: host.safetyTrust,
-        authority: () => ({ current: principalIsAuthorized(), epoch: "0" }),
+        signal,
+        authority: () => {
+          // Journal/scope holds retain their existing wait semantics; they are
+          // not principal revocation and do not mint a new authority epoch.
+          const nowCurrent = current();
+          if (nowCurrent !== previousCurrent) {
+            authorityEpoch++;
+            previousCurrent = nowCurrent;
+          }
+          return { current: nowCurrent, epoch: String(authorityEpoch) };
+        },
       })
     : undefined;
   const recordingAvailable = () => {
@@ -348,9 +367,10 @@ export function createBridgeContext(
     pauseHold,
     assertAuthority,
     afterHolds,
-    current: () => !signal.aborted && principalIsAuthorized(),
+    current,
     toolName: (name: string) => (backendId === "claude" ? `mcp__brain-ui__${name}` : name),
     maskGuard,
+    admissionSafety: safety,
   };
 }
 

@@ -314,6 +314,15 @@ export function openSqliteWriter(
 }
 
 const readSnapshotDepth = new WeakMap<Database, number>();
+const readSnapshotOpenedTx = new WeakSet<Database>();
+
+/**
+ * True when `db` is currently inside a top-level `readSnapshot` that opened
+ * its own read-only transaction (not nested inside a caller's write transaction).
+ */
+export function inReadOnlySnapshot(db: Database): boolean {
+  return readSnapshotOpenedTx.has(db);
+}
 
 /**
  * Runs a consistent read-only SQLite snapshot and refuses any write attempt
@@ -327,13 +336,14 @@ export function readSnapshot<T>(db: Database, fn: () => T): T {
     exec = db.exec.bind(db),
     transaction = db.transaction.bind(db);
   const depth = readSnapshotDepth.get(db) ?? 0;
-  const run = (): T => {
+  const run = (openedReadTx: boolean): T => {
     const toggle =
       depth === 0 &&
       (query("PRAGMA query_only").get() as { query_only?: number } | null)?.query_only !== 1;
     const before = (query("SELECT total_changes() AS n").get() as { n: number }).n;
     if (toggle) exec("PRAGMA query_only = ON");
     readSnapshotDepth.set(db, depth + 1);
+    if (openedReadTx) readSnapshotOpenedTx.add(db);
     try {
       const value = fn();
       const after = (query("SELECT total_changes() AS n").get() as { n: number }).n;
@@ -342,13 +352,14 @@ export function readSnapshot<T>(db: Database, fn: () => T): T {
       }
       return value;
     } finally {
+      if (openedReadTx) readSnapshotOpenedTx.delete(db);
       if (depth === 0) readSnapshotDepth.delete(db);
       else readSnapshotDepth.set(db, depth);
       if (toggle) exec("PRAGMA query_only = OFF");
     }
   };
-  if (db.inTransaction) return run();
-  return transaction(run).deferred() as T;
+  if (db.inTransaction) return run(false);
+  return transaction(() => run(true)).deferred() as T;
 }
 
 function inlineWriter(db: Database): SqliteWriter {

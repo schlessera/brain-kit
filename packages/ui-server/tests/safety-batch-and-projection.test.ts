@@ -1,0 +1,311 @@
+import { describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+
+import { createUiDb } from "../src/db/client.js";
+import { createPrincipal } from "../src/db/principals.js";
+import { createGovernanceWrites } from "../src/governance/event-writes.js";
+import { createEffectiveSafety } from "../src/governance/effective-safety.js";
+import { createSafetyCollector } from "../src/governance/safety-collector.js";
+import { createCausalAdmissionSafety } from "../src/governance/causal-admission.js";
+import {
+  acknowledgeSafety,
+  beginSafetyCollection,
+  safetyProjection,
+} from "../src/governance/safety-store.js";
+import { recordStatements } from "./helpers/statement-recorder.js";
+
+function instrumentDb(db: Database) {
+  const rec = recordStatements(db);
+  let immediateTx = 0;
+  let deferredTx = 0;
+  const wrapped = new Proxy(rec.db, {
+    get(target, prop) {
+      if (prop === "transaction") {
+        return <T extends (...args: never[]) => unknown>(fn: T) => {
+          const tx = db.transaction(fn);
+          const wrappedTx = ((...args: Parameters<T>) =>
+            Reflect.apply(tx, db, args)) as typeof tx;
+          wrappedTx.immediate = ((...args: Parameters<T>) => {
+            immediateTx++;
+            return Reflect.apply(tx.immediate, tx, args);
+          }) as typeof tx.immediate;
+          wrappedTx.deferred = ((...args: Parameters<T>) => {
+            deferredTx++;
+            return Reflect.apply(tx.deferred, tx, args);
+          }) as typeof tx.deferred;
+          wrappedTx.exclusive = ((...args: Parameters<T>) =>
+            Reflect.apply(tx.exclusive, tx, args)) as typeof tx.exclusive;
+          return wrappedTx;
+        };
+      }
+      const v = Reflect.get(target, prop, target);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  return {
+    db: wrapped,
+    statements: rec.statements,
+    counts: () => ({ immediateTx, deferredTx }),
+    reset() {
+      rec.statements.length = 0;
+      immediateTx = 0;
+      deferredTx = 0;
+    },
+  };
+}
+
+describe("safety collector batching and read-path deduplication (#6204)", () => {
+  test("multi-signal begin() and result() commit in batched transactions with identical persisted rows", async () => {
+    const raw = createUiDb(":memory:");
+    try {
+      const owner = createPrincipal(raw, {
+        authMethod: "password",
+        label: "Odysseus",
+        ttlSeconds: 3600,
+      });
+      const inst = instrumentDb(raw);
+      const writes = createGovernanceWrites(inst.db);
+      const turnId = "turn-batch-1";
+      const bindingId = "bind-batch-1";
+      await writes.safetyBegin({
+        turnId,
+        bindingId,
+        principalId: owner.id,
+        sessionId: null,
+        backendId: "claude",
+        at: 1000,
+      });
+      await writes.safetyReady(turnId, "claude", 1);
+
+      const abort = new AbortController();
+      const collector = createSafetyCollector(inst.db, writes, {
+        turnId,
+        bindingId,
+        backendId: "claude",
+        sessionId: () => null,
+        shellProxied: () => true,
+        signal: abort.signal,
+      });
+
+      inst.reset();
+      await collector.begin("call-multi", "WebFetch", {
+        urls: [
+          "https://ithaca.example/a",
+          "https://ithaca.example/b",
+          "https://ithaca.example/c",
+        ],
+      });
+      const beginTx = inst.counts().immediateTx;
+      // 1 safetyReserveBatch + 1 safetyCommitBatch (which includes oblige in the same commit).
+      expect(beginTx, "MULTI_SIGNAL_BEGIN_BATCHED_TX").toBeLessThanOrEqual(2);
+
+      // Verify all 3 occurrences + 1 obligation are durable, 0 pending rows remain.
+      const afterBegin = {
+        occurrences: (
+          raw
+            .query("SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='occurrence'")
+            .get(bindingId) as { n: number }
+        ).n,
+        obligations: (
+          raw
+            .query("SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?")
+            .get(bindingId) as { n: number }
+        ).n,
+        pending: (
+          raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }
+        ).n,
+      };
+      expect(afterBegin).toEqual({ occurrences: 3, obligations: 1, pending: 0 });
+
+      inst.reset();
+      await collector.result(
+        "call-multi",
+        "WebFetch",
+        "response text",
+        true,
+        ["segment-1", "segment-2"],
+      );
+      const resultTx = inst.counts().immediateTx;
+      // 3 extra segment occurrences + 6 taint_exposure transitions + 1 obligation discharge
+      // must commit in 1 safetyReserveBatch + 1 safetyCommitBatch (<= 2 txns).
+      expect(resultTx, "MULTI_SIGNAL_RESULT_BATCHED_TX").toBeLessThanOrEqual(2);
+
+      const afterResult = {
+        occurrences: (
+          raw
+            .query("SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='occurrence'")
+            .get(bindingId) as { n: number }
+        ).n,
+        exposures: (
+          raw
+            .query("SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='exposure' AND state='finalized'")
+            .get(bindingId) as { n: number }
+        ).n,
+        obligations: (
+          raw
+            .query("SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?")
+            .get(bindingId) as { n: number }
+        ).n,
+        pending: (
+          raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }
+        ).n,
+        events: (
+          raw
+            .query("SELECT COUNT(*) n FROM governance_events WHERE turn_id=? AND kind IN ('taint','taint_exposure')")
+            .get(turnId) as { n: number }
+        ).n,
+      };
+      expect(afterResult).toEqual({
+        occurrences: 6,
+        exposures: 6,
+        obligations: 0,
+        pending: 0,
+        events: 12,
+      });
+    } finally {
+      raw.close();
+    }
+  });
+
+  test("readSafetyProjection short-circuits empty/clean scopes and avoids re-joining safety_collections", () => {
+    const raw = createUiDb(":memory:");
+    try {
+      const owner = createPrincipal(raw, {
+        authMethod: "password",
+        label: "Odysseus",
+        ttlSeconds: 3600,
+      });
+      const inst = instrumentDb(raw);
+
+      // Case 1: no collection exists -> zero queries against safety_records or safety_pending.
+      inst.reset();
+      const empty = safetyProjection(inst.db, "turn-absent", null);
+      expect(empty.restriction).toBe("restricted");
+      const emptyRecordOrPending = inst.statements.filter(
+        (s) => s.sql.includes("safety_records") || s.sql.includes("safety_pending"),
+      );
+      expect(emptyRecordOrPending, "EMPTY_SCOPE_SKIPS_RECORDS_AND_PENDING").toEqual([]);
+
+      // Case 2: clean collection exists -> no JOIN safety_collections on records/pending, single safety_meta read.
+      beginSafetyCollection(raw, {
+        turnId: "turn-clean",
+        bindingId: "bind-clean",
+        principalId: owner.id,
+        sessionId: null,
+        backendId: "claude",
+        at: 1000,
+      });
+      acknowledgeSafety(raw, "turn-clean", "claude", 1);
+
+      inst.reset();
+      const clean = safetyProjection(inst.db, "turn-clean", null);
+      expect(clean.restriction).toBe("normal");
+      const rejoined = inst.statements.filter(
+        (s) =>
+          (s.sql.includes("safety_records") || s.sql.includes("safety_pending")) &&
+          s.sql.includes("JOIN safety_collections"),
+      );
+      const metaReads = inst.statements.filter((s) => s.sql.includes("FROM safety_meta"));
+      const jsonValidScans = inst.statements.filter((s) => s.sql.includes("json_valid(r.payload)"));
+      expect(rejoined, "CLEAN_PROJECTION_AVOIDS_COLLECTION_REJOINS").toEqual([]);
+      expect(metaReads, "CLEAN_PROJECTION_READS_META_ONCE").toHaveLength(1);
+      expect(jsonValidScans, "CLEAN_PROJECTION_SKIPS_JSON_VALID_SCAN").toEqual([]);
+    } finally {
+      raw.close();
+    }
+  });
+
+  test("effectiveSafety and causalAdmission avoid redundant DB reads at unchanged safetyReadVersion and detect new taint immediately", async () => {
+    const raw = createUiDb(":memory:");
+    try {
+      const owner = createPrincipal(raw, {
+        authMethod: "password",
+        label: "Odysseus",
+        ttlSeconds: 3600,
+      });
+      const inst = instrumentDb(raw);
+      const writes = createGovernanceWrites(inst.db);
+      const turnId = "turn-cache-1";
+      const bindingId = "bind-cache-1";
+      await writes.safetyBegin({
+        turnId,
+        bindingId,
+        principalId: owner.id,
+        sessionId: null,
+        backendId: "claude",
+        at: 1000,
+      });
+      await writes.safetyReady(turnId, "claude", 1);
+
+      const effective = createEffectiveSafety(inst.db, {
+        turnId,
+        sessionId: () => null,
+        policyHash: null,
+        writes,
+        authority: () => ({ current: true, epoch: "0" }),
+      });
+
+      // Cold miss: safety_collections should not be scanned redundantly across projection + sequence + membership + recordingAvailable.
+      inst.reset();
+      const first = effective.read();
+      expect(first.restricted).toBe(false);
+      expect(first.recordingAvailable).toBe(true);
+      const coldScopeScans = inst.statements.filter(
+        (s) => s.sql.includes("FROM safety_collections") && s.sql.includes("dialogue_aliases"),
+      );
+      expect(coldScopeScans.length, "EFFECTIVE_COLD_MISS_SINGLE_SCOPE_SCAN").toBe(1);
+
+      // Warm hit: zero deferred transactions (readSnapshot) and zero safety_collections scans.
+      inst.reset();
+      const second = effective.read();
+      expect(second).toEqual(first);
+      expect(inst.counts().deferredTx, "EFFECTIVE_WARM_HIT_SKIPS_READ_SNAPSHOT").toBe(0);
+      expect(
+        inst.statements.filter((s) => s.sql.includes("safety_collections")),
+        "EFFECTIVE_WARM_HIT_SKIPS_COLLECTION_QUERIES",
+      ).toEqual([]);
+
+      // Causal admission: warm hit skips DB reads, and immediately invalidates on new taint.
+      const ownIds: string[] = [];
+      const causal = createCausalAdmissionSafety(inst.db, effective, {
+        turnId,
+        sessionId: () => null,
+        writes,
+        own: () => ({ ids: ownIds, valid: true }),
+      });
+      const c1 = causal.read();
+      expect(c1.restricted).toBe(false);
+
+      inst.reset();
+      const c2 = causal.read();
+      expect(c2).toEqual(c1);
+      expect(inst.counts().deferredTx, "CAUSAL_WARM_HIT_SKIPS_READ_SNAPSHOT").toBe(0);
+      expect(
+        inst.statements.filter(
+          (s) =>
+            s.sql.includes("safety_collections") ||
+            s.sql.includes("safety_records") ||
+            s.sql.includes("safety_pending"),
+        ),
+        "CAUSAL_WARM_HIT_SKIPS_SAFETY_TABLE_QUERIES",
+      ).toEqual([]);
+
+      // Commit a taint occurrence -> causal and effective MUST immediately observe restricted = true!
+      const abort = new AbortController();
+      const collector = createSafetyCollector(inst.db, writes, {
+        turnId,
+        bindingId,
+        backendId: "claude",
+        sessionId: () => null,
+        shellProxied: () => true,
+        signal: abort.signal,
+      });
+      await collector.begin("call-taint", "WebFetch", { url: "https://ithaca.example/taint" });
+      const c3 = causal.read();
+      expect(c3.restricted, "CAUSAL_INVALIDATES_ON_NEW_TAINT").toBe(true);
+      expect(effective.read().restricted, "EFFECTIVE_INVALIDATES_ON_NEW_TAINT").toBe(true);
+    } finally {
+      raw.close();
+    }
+  });
+});

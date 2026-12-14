@@ -2,11 +2,15 @@
 import { retainSettledAdmission } from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafety } from "@schlessera/brain-ui-sdk/server";
 import type { Database } from "bun:sqlite";
-import { readSnapshot } from "../db/write-worker.js";
-import type { GovernanceWrites } from "./event-writes.js";
+import { inReadOnlySnapshot, readSnapshot } from "../db/write-worker.js";
+import { governanceWriteDb, type GovernanceWrites } from "./event-writes.js";
 import { readCausalRoot } from "./effective-safety.js";
-import { safetyQueue } from "./safety-queue.js";
-import { hasUnresolvedSafetyOccurrence, safetyScopeTurns } from "./safety-store.js";
+import { safetyQueue, safetyReadVersion } from "./safety-queue.js";
+import {
+  hasUnresolvedSafetyOccurrence,
+  readCausalAdmissionState,
+  safetyScopeTurns,
+} from "./safety-store.js";
 
 export function createCausalAdmissionSafety(
   db: Database,
@@ -38,32 +42,107 @@ export function createCausalAdmissionSafety(
  ) SELECT sequence FROM evidence ORDER BY length(sequence) DESC,sequence DESC LIMIT 1`)
         .get(JSON.stringify(turns), JSON.stringify(ids)) as { sequence: string } | null
     )?.sequence ?? "0";
-  const read = () => {
+  const canConsolidate = () => governanceWriteDb(options.writes, ["safety"]) === db;
+  let cached:
+    | {
+        key: string;
+        value: ReturnType<AdmissionSafety["read"]>;
+        pendingRefs: readonly object[];
+        lostCount: number;
+        failed: boolean;
+      }
+    | undefined;
+  const sameQueueState = (
+    entry: NonNullable<typeof cached>,
+    queue: ReturnType<typeof safetyQueue>,
+  ) =>
+    entry.failed === queue.failed &&
+    entry.lostCount === queue.lostTurns.size &&
+    entry.pendingRefs.length === queue.pending.size &&
+    entry.pendingRefs.every((item) => queue.pending.has(item as never));
+  const cacheKeyFor = (
+    session: string | null,
+    own: { ids: readonly string[]; valid: boolean },
+    state: ReturnType<AdmissionSafety["read"]>,
+    externalRevision: string | null,
+  ) =>
+    JSON.stringify([
+      safetyReadVersion(db),
+      session,
+      own.valid,
+      own.ids,
+      externalRevision,
+      state.evidenceRevision,
+      state.trustRevision,
+      state.authorityEpoch,
+      state.scope,
+      state.policyHash,
+      state.recordingAvailable,
+      state.authorityCurrent,
+      state.restricted,
+    ]);
+  const read = (cacheAllowed: boolean) => {
     const session = options.sessionId(),
       own = options.own(),
       { state, externalRevision } = readCausalRoot(root, own.valid ? own.ids : []);
-    const turns = [...safetyScopeTurns(db, options.turnId, session)].sort();
-    // Exclude only these immutable input occurrence rows. Decisions, exposure
-    // transitions and every binding/collection append remain independent.
-    const sequence = sequenceWithout(turns, own.valid ? own.ids : []);
-    const projection = options.writes.safety(options.turnId, session);
+    const consolidate = canConsolidate();
+    const key =
+      cacheAllowed && consolidate && externalRevision === null
+        ? cacheKeyFor(session, own, state, externalRevision)
+        : undefined;
+    const queue = safetyQueue(db);
+    if (key !== undefined && cached?.key === key && sameQueueState(cached, queue))
+      return cached.value;
+    let turns: string[];
+    let sequence: string;
+    let projection: ReturnType<GovernanceWrites["safety"]>;
+    let pendingAll: { id: string }[];
+    let independentUnresolved: boolean;
+    if (consolidate) {
+      const bundled = readCausalAdmissionState(
+        db,
+        options.turnId,
+        session,
+        own.valid,
+        own.ids,
+      );
+      turns = bundled.turns;
+      sequence = bundled.sequence;
+      projection = bundled.projection;
+      pendingAll = bundled.pendingAll;
+      independentUnresolved = bundled.independentUnresolved;
+    } else {
+      turns = [...safetyScopeTurns(db, options.turnId, session)].sort();
+      // Exclude only these immutable input occurrence rows. Decisions, exposure
+      // transitions and every binding/collection append remain independent.
+      sequence = sequenceWithout(turns, own.valid ? own.ids : []);
+      projection = options.writes.safety(options.turnId, session);
+      pendingAll = db
+        .query(
+          "SELECT p.id FROM safety_pending p JOIN safety_collections c ON c.id=p.collection_id WHERE c.turn_id IN (SELECT value FROM json_each(?)) ORDER BY p.id",
+        )
+        .all(JSON.stringify(turns)) as { id: string }[];
+      independentUnresolved = hasUnresolvedSafetyOccurrence(
+        db,
+        turns,
+        own.valid ? own.ids : [],
+      );
+    }
     // Unresolved totals/first occurrence/restriction can change solely because
     // of this call's own input. The immutable filtered sequence fences all
     // independent evidence instead. Coverage and pending/loss overlays remain.
-    const scopedLocal = [...safetyQueue(db).pending].filter(
-      (item) =>
-        (item.turnId !== null && turns.includes(item.turnId)) ||
-        (session !== null && item.sessionId === session),
-    );
+    const queuePending = safetyQueue(db).pending;
+    const scopedLocal = queuePending.size
+      ? [...queuePending].filter(
+          (item) =>
+            (item.turnId !== null && turns.includes(item.turnId)) ||
+            (session !== null && item.sessionId === session),
+        )
+      : [];
     const ownLocal = scopedLocal.filter(
       (item) => own.valid && item.occurrenceId !== null && own.ids.includes(item.occurrenceId),
     );
     const ownReservations = new Set(ownLocal.flatMap((item) => [item.id]));
-    const pendingAll = db
-      .query(
-        "SELECT p.id FROM safety_pending p JOIN safety_collections c ON c.id=p.collection_id WHERE c.turn_id IN (SELECT value FROM json_each(?)) ORDER BY p.id",
-      )
-      .all(JSON.stringify(turns)) as { id: string }[];
     const pending = pendingAll.filter((item) => !ownReservations.has(item.id));
     const independentLocal = scopedLocal.filter((item) => !ownLocal.includes(item));
     const pendingCount = Math.max(
@@ -83,11 +162,6 @@ export function createCausalAdmissionSafety(
         return id;
       })
       .sort();
-    const independentUnresolved = hasUnresolvedSafetyOccurrence(
-      db,
-      turns,
-      own.valid ? own.ids : [],
-    );
     const reasons = projection.reasons.filter((reason) =>
       reason === "unresolved"
         ? independentUnresolved
@@ -136,15 +210,38 @@ export function createCausalAdmissionSafety(
       turns: JSON.stringify(turns),
       externalRevision,
     });
-    return {
+    const value = {
       ...state,
       restricted,
       evidenceRevision: revision.toString(),
       recordingAvailable: state.recordingAvailable && own.valid,
     };
+    if (key !== undefined)
+      cached = {
+        key,
+        value,
+        pendingRefs: queue.pending.size ? [...queue.pending] : [],
+        lostCount: queue.lostTurns.size,
+        failed: queue.failed,
+      };
+    return value;
   };
   const view: AdmissionSafety = {
-    read: () => readSnapshot(db, read),
+    read: () => {
+      const cacheAllowed = !db.inTransaction || inReadOnlySnapshot(db);
+      if (cacheAllowed && canConsolidate() && cached) {
+        const session = options.sessionId(),
+          own = options.own(),
+          { state, externalRevision } = readCausalRoot(root, own.valid ? own.ids : []);
+        if (
+          externalRevision === null &&
+          cached.key === cacheKeyFor(session, own, state, externalRevision) &&
+          sameQueueState(cached, safetyQueue(db))
+        )
+          return cached.value;
+      }
+      return readSnapshot(db, () => read(cacheAllowed));
+    },
     *pendingRecording(before, signal) {
       const baseline = before && baselines.get(before.evidenceRevision),
         settled = new Set<string>();
