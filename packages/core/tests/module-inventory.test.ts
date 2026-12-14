@@ -38,9 +38,11 @@ function inventory(root: string, states: Record<string, boolean>) {
 test("module list reads each active skill and package once and sees edits on the next list", async () => {
   const root = makeTempBrain({ empty: true });
   try {
-    inventory(root, { ithaca: true, ogygia: true });
+    inventory(root, { ithaca: true, ogygia: true, aeaea: false, samos: false });
     const first = join(root, "modules/ithaca");
     const path = skill(first, "sail", "Raft");
+    const local = skill(join(root, ".agents"), "chart", "Map");
+    const dormant = skill(join(root, "modules/aeaea"), "row", "Oars");
     const brain = await initContext({ root });
     const reads = spyOn(fs, "readFileSync");
     const log = spyOn(console, "log").mockImplementation(() => {});
@@ -59,9 +61,10 @@ test("module list reads each active skill and package once and sees edits on the
           contextTokens: tokens,
         });
         const count = (file: string) => reads.mock.calls.filter(([p]) => p === file).length;
-        expect([count(path), count(join(first, "package.json"))], "ONE_ACTIVE_INVENTORY").toEqual([
-          1, 1,
-        ]);
+        expect(
+          [count(path), count(local), count(dormant), count(join(first, "package.json"))],
+          "ONE_ACTIVE_INVENTORY",
+        ).toEqual([1, 1, 1, 1]);
       }
     } finally {
       reads.mockRestore();

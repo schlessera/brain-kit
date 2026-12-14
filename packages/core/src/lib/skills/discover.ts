@@ -50,13 +50,49 @@ export function discoverSkills(sources: SkillSources, opts: DiscoverOptions = {}
     byName.set(skill.name, skill);
   }
 
+  applyOverrides(sources, byName, warnings);
+  return { skills: [...byName.values()], warnings };
+}
+
+/**
+ * One module list estimates each dormant module as if activated alone.
+ * Read each directory once and replay the same precedence over those reads.
+ * Core skills cannot shadow a module and never count towards its estimate.
+ */
+export function moduleSkillInventory(sources: SkillSources) {
+  const directories = new Map<string, SkillManifest[]>();
+  const read: typeof readSkillsDir = (dir, source, warnings) => {
+    const key = source + ":" + dir;
+    let skills = directories.get(key);
+    if (!skills) {
+      skills = readSkillsDir(dir, source, warnings);
+      directories.set(key, skills);
+    }
+    return skills;
+  };
+  const select = (activate?: LoadedModule) => {
+    const byName = new Map<string, SkillManifest>();
+    applyOverrides(sources, byName, [], read, activate);
+    return [...byName.values()];
+  };
+  let active: SkillManifest[] | undefined;
+  return (mod: LoadedModule) => (mod.state === "dormant" ? select(mod) : (active ??= select()));
+}
+
+function applyOverrides(
+  sources: SkillSources,
+  byName: Map<string, SkillManifest>,
+  warnings: string[],
+  read = readSkillsDir,
+  activate?: LoadedModule,
+) {
   // Layer 2 — modules in config order (override core; first module wins on a
   // module-vs-module name clash).
   for (const mod of sources.modules) {
-    if (mod.state === "dormant") continue;
+    if (mod.state === "dormant" && mod !== activate) continue;
     if (!mod.manifest.skills) continue;
     const dir = resolve(mod.dir, mod.manifest.skills);
-    for (const skill of readSkillsDir(dir, "module", warnings)) {
+    for (const skill of read(dir, "module", warnings)) {
       const existing = byName.get(skill.name);
       if (existing && existing.source === "module") {
         warnings.push(
@@ -70,11 +106,9 @@ export function discoverSkills(sources: SkillSources, opts: DiscoverOptions = {}
 
   // Layer 3 — repo-local (highest precedence).
   const localDir = join(sources.root, ".agents", "skills");
-  for (const skill of readSkillsDir(localDir, "local", warnings)) {
+  for (const skill of read(localDir, "local", warnings)) {
     byName.set(skill.name, skill);
   }
-
-  return { skills: [...byName.values()], warnings };
 }
 
 function readSkillsDir(

@@ -2,13 +2,13 @@ import { existsSync, readFileSync } from "fs";
 import { join, relative, resolve, sep } from "path";
 
 import { discoverSkills, lintSkills } from "../../lib/skills/index.js";
+import { moduleSkillInventory } from "../../lib/skills/discover.js";
 import type { LintFinding } from "../../lib/skills/index.js";
 import { CORE_COMMAND_NAMES } from "../core-command-names.js";
 import type { CoreCommand, CliContext } from "../types.js";
 import { emit, parseArgs, UsageError } from "../io.js";
 import { estimateTokens } from "../../lib/estimate-tokens.js";
 import type { LoadedModule } from "../../lib/module-types.js";
-import type { SkillManifest } from "../../lib/seams.js";
 import { lintModuleRenderers } from "../../lib/module-renderers.js";
 import { ModuleToolNameError } from "../../lib/module-tool-names.js";
 
@@ -49,22 +49,13 @@ function declaredModulePackages(root: string): string[] {
 }
 
 function moduleList(cli: CliContext): Record<string, unknown> {
-  const { root, modules } = cli.brain;
-  // Active modules share one discovery per list. A dormant module's estimate
-  // must respect skill precedence as if only that module were reactivated.
-  let activeSkills: SkillManifest[] | undefined;
+  const { modules } = cli.brain;
+  const skillsFor = moduleSkillInventory(cli.brain);
   function contextTokens(mod: LoadedModule): number {
     let tokens = estimateTokens(mod.manifest.instructions?.text ?? "");
     if (!mod.manifest.skills) return tokens;
     const dir = resolve(mod.dir, mod.manifest.skills);
-    const skills =
-      mod.state === "dormant"
-        ? discoverSkills({
-            root,
-            modules: modules.map((m) => (m === mod ? { ...m, state: "active" as const } : m)),
-          }).skills
-        : (activeSkills ??= discoverSkills(cli.brain).skills);
-    for (const skill of skills) {
+    for (const skill of skillsFor(mod)) {
       if (skill.source !== "module" || skill.frontmatter["disable-model-invocation"] === true)
         continue;
       const inside = relative(dir, skill.dir);
