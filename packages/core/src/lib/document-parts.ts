@@ -7,6 +7,7 @@ import { frontmatterLength } from "@schlessera/brain-common/internal/frontmatter
 
 import { caseFold } from "./case-fold.js";
 import { estimateTokens } from "./chunker.js";
+import { codeRangesIn } from "./markdown-code.js";
 
 /**
  * Read part of a markdown document: the whole file, one section, or — when the
@@ -117,7 +118,16 @@ export interface TopLevelBlock {
  * its real extent, whatever its fence length or indentation.
  */
 export function topLevelBlocks(body: string): TopLevelBlock[] {
+  return blocksIn(body, parser.parse(body) as MdNode);
+}
+
+/** A folded hit uses the same source for code ownership and section rendering. */
+export function blocksWithCode(body: string) {
   const root = parser.parse(body) as MdNode;
+  return { blocks: blocksIn(body, root), code: codeRangesIn(root) };
+}
+
+function blocksIn(body: string, root: MdNode): TopLevelBlock[] {
   const blocks: TopLevelBlock[] = [];
   for (const node of root.children ?? []) {
     const start = node.position?.start.offset;

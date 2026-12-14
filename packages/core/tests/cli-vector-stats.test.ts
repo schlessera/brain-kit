@@ -15,6 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { cpSync } from "node:fs";
 import { join } from "path";
 
 import { openDatabase } from "../src/lib/db";
@@ -169,8 +170,9 @@ describe("the count is a count, not a swallowed failure", () => {
 
     const reported = (await stats(embedded)).embeddings;
     expect(reported).toBe(CORPUS_VECTORS);
-    expect(swallowedCount(dbPath)).toBe(0);
-    expect(reported).not.toBe(swallowedCount(dbPath));
+    const swallowed = swallowedCount(dbPath);
+    expect(swallowed).toBe(0);
+    expect(reported).not.toBe(swallowed);
   });
 });
 
@@ -194,8 +196,7 @@ function swallowedCount(dbPath: string): number {
  * run sees nothing orphaned. sqlite-vec never reuses a deleted slot, and a
  * random delete rarely empties a whole internal chunk, so the table grows.
  */
-async function churnedBrain(): Promise<string> {
-  const root = makeTempBrain();
+async function churn(root: string): Promise<void> {
   await embedTempBrain(root);
   const db = openDatabase(join(root, ".brain-index", "brain.db"), {
     embeddingDimensions: VEC_DIMENSIONS,
@@ -245,7 +246,6 @@ async function churnedBrain(): Promise<string> {
   } finally {
     db.close();
   }
-  return root;
 }
 
 interface SlotStats {
@@ -279,9 +279,23 @@ const CHUNK_SLOTS = 1024;
 
 describe("vector slots and compaction (#420)", () => {
   const LIVE = CORPUS_VECTORS + 3000;
+  let seed: string;
+  beforeAll(async () => {
+    seed = makeTempBrain();
+    await churn(seed);
+  });
+  afterAll(() => cleanup(seed));
+
+  // Churn once, then copy only after checkpoint and close. Both compaction
+  // commands need their own fragmented table, whichever runs first.
+  function churnedBrain() {
+    const root = makeTempBrain();
+    cpSync(join(seed, ".brain-index"), join(root, ".brain-index"), { recursive: true });
+    return root;
+  }
 
   test("a churned table reports more than twice as many slots as live vectors", async () => {
-    const root = await churnedBrain();
+    const root = churnedBrain();
     try {
       const { vectorSlots } = await slotStats(root);
       expect(vectorSlots.live).toBe(LIVE);
@@ -292,7 +306,7 @@ describe("vector slots and compaction (#420)", () => {
   }, 120_000);
 
   test("brain index --compact reclaims the dead slots and keeps every neighbour", async () => {
-    const root = await churnedBrain();
+    const root = churnedBrain();
     try {
       const before = await slotStats(root);
       const neighbours = await nearest(root);
@@ -317,7 +331,7 @@ describe("vector slots and compaction (#420)", () => {
   }, 120_000);
 
   test("brain maintain compacts a churned table and leaves a fresh one alone", async () => {
-    const churned = await churnedBrain();
+    const churned = churnedBrain();
     const fresh = makeTempBrain();
     try {
       await embedTempBrain(fresh);
@@ -325,12 +339,14 @@ describe("vector slots and compaction (#420)", () => {
       expect(freshBefore.vectorSlots).toEqual({ live: CORPUS_VECTORS, allocated: CHUNK_SLOTS });
 
       const vectorsStep = async (root: string) => {
-        const { stdout } = await runCli(root, ["maintain", "--json"]);
+        const { stdout, code, stderr } = await runCli(root, ["maintain", "--json"]);
+        expect(code, stderr).toBe(0);
         return (JSON.parse(stdout) as Array<{ step: string; result: string }>).find(
           (r) => r.step === "vectors",
         );
       };
 
+      expect((await slotStats(churned)).vectorSlots.allocated!).toBeGreaterThan(2 * LIVE);
       const neighbours = await nearest(churned);
       expect(neighbours.length).toBe(10);
       expect((await vectorsStep(churned))?.result).toStartWith("ok — compacted ");

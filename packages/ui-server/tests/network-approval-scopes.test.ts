@@ -4,7 +4,7 @@
  * persistence, new-class suspension, listing/revoking via HTTP routes, and
  * managed GitHub acquisition isolation.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { until as waitFor } from "../../../tests/helpers/until.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -1475,7 +1475,19 @@ describe("network approval scopes (#3595)", () => {
   });
 
   test("syncNetworkGrants skips reads without capable subscribers, reads once per change, scopes safety notifications, and prunes empty grants (#5131)", async () => {
-    const h = await openScopeHarness();
+    // Capture the callback installed for this host's actual timer, then
+    // drive it explicitly so it cannot race the scoped notification below.
+    const scheduled = spyOn(globalThis, "setInterval");
+    const { h, sweep } = await openScopeHarness()
+      .then((h) => {
+        const timer = (
+          h.host as unknown as { authorizationExpiryTimer: ReturnType<typeof setInterval> }
+        ).authorizationExpiryTimer;
+        const index = scheduled.mock.results.findIndex((r) => r.value === timer);
+        clearInterval(timer);
+        return { h, sweep: scheduled.mock.calls[index] };
+      })
+      .finally(() => scheduled.mockRestore());
     const tA = await h.openTurn({
       turnId: "t-5131-a",
       sessionId: "session-5131-a",
@@ -1507,6 +1519,10 @@ describe("network approval scopes (#3595)", () => {
       await h.approve(h.cards()[1]!, "origin");
       expect((await reqB).status).toBe(200);
 
+      // A response can arrive before its final safety records commit. Drain
+      // both requests before counting notifications for a different write.
+      await Promise.all([tA.egress.settled(), tB.egress.settled()]);
+
       // Disconnect all capable clients (attach only a non-capable socket).
       h.host.clients.closeAll(1000, "test");
       const incapableWs = { send() {} };
@@ -1529,10 +1545,12 @@ describe("network approval scopes (#3595)", () => {
       // 1. With zero capable subscribers, neither timer sweep nor notifySafetyChanged queries SQLite.
       internalHost.syncNetworkGrants();
       notifySafetyChanged(h.db);
-      await Bun.sleep(1_150);
+      expect(sweep?.[1], "AUTHORIZATION_SWEEP_REGISTERED").toBe(1_000);
+      const tick = sweep![0] as () => void;
+      tick();
       expect(reads, "NO_GRANT_READS_WITHOUT_CAPABLE_SUBSCRIBER").toEqual([]);
 
-      // 2. Re-attach a capable subscriber; a scoped taint on session A reads session A once (not twice) and does not touch session B.
+      // 2. A capable subscriber receives scoped changes without reading the other session.
       const capableFrames: ServerMessage[] = [];
       const capableWs = {
         send(text: string) {
@@ -1542,18 +1560,23 @@ describe("network approval scopes (#3595)", () => {
       h.host.clients.add(capableWs as never, h.principal.id);
       h.host.clients.setCapabilities(capableWs as never, { networkGrants: true });
 
+      // Positive control: the same tick now reaches both tracked sessions.
       reads.length = 0;
-      // Step 2 awaits a write, and on a slow runner the host's 1 s sweep (AUTHORIZATION_EXPIRY_SWEEP_MS), which
-      // syncs every tracked session, can tick inside that window and read session B (#5997). Stopping the sweep
-      // here leaves every read in the window to the scoped notification, so a notification that lost its scope
-      // still fails; step 1 above already counted the sweep's reads.
-      clearInterval(
-        (h.host as unknown as { authorizationExpiryTimer: ReturnType<typeof setInterval> })
-          .authorizationExpiryTimer,
-      );
+      tick();
+      expect(reads.toSorted(), "CAPABLE_SWEEP_READS_EACH_SESSION_ONCE").toEqual([
+        "session-5131-a",
+        "session-5131-b",
+      ]);
+      // Each write can notify on reservation and again on commit. Check
+      // one notification in isolation before exercising the full write.
+      reads.length = 0;
+      notifySafetyChanged(h.db, "session-5131-a");
+      expect(reads, "SCOPED_NOTIFY_READS_CHANGED_SESSION_ONCE").toEqual(["session-5131-a"]);
+      reads.length = 0;
+      capableFrames.length = 0;
       await h.addTaint("t-5131-a", "session-5131-a", "staged_share");
       await h.writer.idle();
-      // Scoped safety notifications must not read unrelated session B, and changing session A must read once per sync (not double-read via broadcastNetworkGrants).
+      // Every notification from the write must stay scoped to session A.
       expect(
         reads.filter((id) => id === "session-5131-b"),
         "SCOPED_NOTIFY_SKIPS_UNRELATED_SESSION",

@@ -9,7 +9,7 @@
  * named exclusion. Tracked JavaScript is held to the checkJs project the same
  * way (#4672, #5065).
  */
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { join, relative } from "node:path";
 import ts from "typescript";
 import { PARTITIONS } from "../scripts/typecheck";
@@ -41,11 +41,27 @@ function typecheckProjects(): string[] {
 }
 const readProject = (path: string) =>
   ts.readConfigFile(join(ROOT, path), ts.sys.readFile).config as { include?: string[] };
+// The tracked tree is read-only throughout the suite. A changed project gets
+// a fresh expansion, so another project can still cover any overlapping file.
+const projects = new Map<string, Set<string>>();
+let sources: string[];
+let javascript: string[];
+beforeAll(() => {
+  sources = trackedSources();
+  javascript = trackedJs();
+  for (const path of typecheckProjects()) {
+    projects.set(path, includedFiles(ROOT, readProject(path), join(ROOT, path, "..")));
+  }
+});
+
 function typecheckedFiles(override?: { path: string; config: unknown }): Set<string> {
   const files = new Set<string>();
-  for (const path of typecheckProjects()) {
-    const config = override?.path === path ? override.config : readProject(path);
-    for (const file of includedFiles(ROOT, config, join(ROOT, path, ".."))) files.add(file);
+  for (const [path, original] of projects) {
+    const selected =
+      override?.path === path
+        ? includedFiles(ROOT, override.config, join(ROOT, path, ".."))
+        : original;
+    for (const file of selected) files.add(file);
   }
   return files;
 }
@@ -126,10 +142,10 @@ function trackedJs(): string[] {
 
 describe("typecheck coverage", () => {
   test("every tracked .ts and .tsx file is in a typecheck project's include patterns or a named exclusion", () => {
-    const tracked = trackedSources();
+    const tracked = sources;
     expect(tracked.length).toBeGreaterThan(1000);
     expect(
-      typecheckProjects().filter((path) => path.startsWith("packages/")).length,
+      [...projects.keys()].filter((path) => path.startsWith("packages/")).length,
       "ONE_CHECK_PROJECT_PER_PACKAGE",
     ).toBeGreaterThan(20);
     const { uncovered, stale } = coverage(tracked, typecheckedFiles(), EXCLUSIONS);
@@ -145,12 +161,13 @@ describe("typecheck coverage", () => {
       include: config.include!.filter((pattern) => pattern !== "../evals/**/*.ts"),
     };
     const { uncovered } = coverage(
-      trackedSources(),
+      sources,
       typecheckedFiles({ path, config: without }),
       EXCLUSIONS,
     );
-    expect(uncovered.length).toBeGreaterThan(0);
-    expect(uncovered.every((file) => file.startsWith("evals/"))).toBe(true);
+    const evals = sources.filter((file) => file.startsWith("evals/"));
+    expect(evals.length).toBeGreaterThan(0);
+    expect(uncovered).toEqual(evals);
   });
 
   test("an exclusion with no tracked source file under it is stale", () => {
@@ -175,7 +192,7 @@ describe("typecheck coverage", () => {
   });
 
   test("every tracked JavaScript file is in the checkJs project or a named exclusion", () => {
-    const tracked = trackedJs();
+    const tracked = javascript;
     expect(tracked.length).toBeGreaterThan(20);
     expect(tracked, "FIXTURE_MJS_ENUMERATED").toContain(
       "tests/fixtures/browser-determinism/vitest.config.mjs",
@@ -191,7 +208,7 @@ describe("typecheck coverage", () => {
       ...config,
       include: config.include.filter((file) => file !== "host-admission.mjs"),
     };
-    expect(jsCoverage(trackedJs(), checkJsFiles(without), JS_EXCLUSIONS).unchecked).toEqual([
+    expect(jsCoverage(javascript, checkJsFiles(without), JS_EXCLUSIONS).unchecked).toEqual([
       "scripts/host-admission.mjs",
     ]);
     const fixtures = {
@@ -201,7 +218,7 @@ describe("typecheck coverage", () => {
       ),
     };
     expect(
-      jsCoverage(trackedJs(), checkJsFiles(fixtures), JS_EXCLUSIONS).unchecked,
+      jsCoverage(javascript, checkJsFiles(fixtures), JS_EXCLUSIONS).unchecked,
       "FIXTURE_UNCOVERED_WHEN_DROPPED",
     ).toEqual([
       "tests/fixtures/browser-determinism/landing-racy.repeat.js",
