@@ -36,6 +36,25 @@ function topLevel(node: ts.Node): string {
   const declared = ts.isVariableStatement(at) ? at.declarationList.declarations[0] : undefined;
   return declared && ts.isIdentifier(declared.name) ? declared.name.text : "<module>";
 }
+/** A string used as a property key, including destructuring and erased
+ * TypeScript wrappers. A literal elsewhere is only data. */
+function propertyKey(literal: ts.StringLiteralLike): boolean {
+  let key: ts.Node = literal;
+  while (
+    ts.isParenthesizedExpression(key.parent) ||
+    ts.isAssertionExpression(key.parent) ||
+    ts.isNonNullExpression(key.parent) ||
+    ts.isSatisfiesExpression(key.parent)
+  )
+    key = key.parent;
+  if (ts.isComputedPropertyName(key.parent)) key = key.parent;
+  const owner = key.parent;
+  return (
+    (ts.isElementAccessExpression(owner) && owner.argumentExpression === key) ||
+    (ts.isBindingElement(owner) && owner.propertyName === key) ||
+    (ts.isPropertyAssignment(owner) && owner.name === key)
+  );
+}
 /**
  * Each place in `file`'s code that names one of `names`, by its top-level
  * declaration (#5612 item 82): a call, whatever its spacing or line breaks,
@@ -65,9 +84,7 @@ function references(
       return;
     if (
       (ts.isIdentifier(node) && watched.has(node.text)) ||
-      (ts.isElementAccessExpression(node) &&
-        ts.isStringLiteralLike(node.argumentExpression) &&
-        watched.has(node.argumentExpression.text))
+      (ts.isStringLiteralLike(node) && watched.has(node.text) && propertyKey(node))
     )
       found.push(node);
     ts.forEachChild(node, visit);
@@ -450,6 +467,10 @@ describe("launch sites (#4301 A6)", () => {
         fixture("class Voyage extends baseFor(workerBootstrap(input)) {}"),
         fixture("interface Chart extends workerBootstrap {}"),
         fixture(
+          'function row() { const { "workerBootstrap": start } = runtime; return start(input); }',
+        ),
+        fixture('function dock() { return runtime[("workerBootstrap" as const)](input); }'),
+        fixture(
           'import { workerBootstrap as start } from "./launcher"; function depart() { return start(input); }',
         ),
         fixture(
@@ -457,7 +478,14 @@ describe("launch sites (#4301 A6)", () => {
         ),
       ]),
       "BOOTSTRAP_CALLER_SYNTAX",
-    ).toEqual(["ithaca.ts:sail", "ithaca.ts:land", "ithaca.ts:Voyage", "ithaca.ts:depart"]);
+    ).toEqual([
+      "ithaca.ts:sail",
+      "ithaca.ts:land",
+      "ithaca.ts:Voyage",
+      "ithaca.ts:row",
+      "ithaca.ts:dock",
+      "ithaca.ts:depart",
+    ]);
     expect(callers("workerCommand", files), "WORKER_COMMAND_CALLERS").toEqual([
       "packages/host-runtime/src/server/worker-launcher.ts:workerBootstrap",
     ]);
@@ -588,6 +616,11 @@ describe("launch sites (#4301 A6)", () => {
         aliased: added("return sail(input);", "launchAgentWorkerAsync as sail"),
         namespaced: added("return runtime.launchAgentWorkerAsync(input);"),
         computed: added('return runtime["launchAgentWorkerAsync"](input);'),
+        wrapped: added('return runtime[("launchAgentWorkerAsync" as const)](input);'),
+        binding: added('const { "launchAgentWorkerAsync": sail } = runtime; return sail(input);'),
+        computedBinding: added(
+          'const { ["launchAgentWorkerAsync" as const]: sail } = runtime; return sail(input);',
+        ),
         handedOn: added("const sail = launchAgentWorkerAsync;\n  return sail(input);"),
       },
       "UNCLASSIFIED_CALLERS_FOUND_HOWEVER_WRITTEN",
@@ -599,6 +632,9 @@ describe("launch sites (#4301 A6)", () => {
       aliased: [`${ithaca}:sailHome`],
       namespaced: [`${ithaca}:sailHome`],
       computed: [`${ithaca}:sailHome`],
+      wrapped: [`${ithaca}:sailHome`],
+      binding: [`${ithaca}:sailHome`],
+      computedBinding: [`${ithaca}:sailHome`],
       handedOn: [`${ithaca}:sailHome`],
     });
     expect(
