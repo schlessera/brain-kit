@@ -6342,7 +6342,7 @@ for (const at of ["confirmation", "answer"] as const)
 
 for (const at of ["confirmation", "answer"] as const)
   test(`host send whose hold begins ${at === "confirmation" ? "as Google asks to confirm it" : "as its allowed answer waits to leave"} and outlasts the bound refuses brain_busy: the answer never leaves, nothing is sent again, its reservation is released, and approved again it sends once (#6074)`, async () => {
-    const f = heldAtConfirmation("send_message", at, { holdWaitMs: 200 });
+    const f = heldAtConfirmation("send_message", at, { holdWaitMs: 1000 });
     const draftId = f.mailbox.seedDraft(SEND_FIELDS);
     f.mailbox.script("send_message", { result: prompt() });
     expect(
