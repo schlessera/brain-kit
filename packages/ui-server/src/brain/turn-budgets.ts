@@ -687,17 +687,14 @@ export function createTurnBudgets(
   ): MeasuredUsage => {
     const tokens = tokensOf(usage);
     const models = usage.perModel ?? {};
-    const entries = Object.entries(models);
-    const priced = entries.length ? priceUsage(models, turn.pricing, turn.route) : null;
-    // Validate every model even when priced. Only mixed usage can have a
-    // known lower bound without a price for the whole report.
+    const counts = Object.values(models);
+    for (const model of counts) tokensOf(model);
     let partialCost: number | null = null;
-    for (const [model, counts] of entries) {
-      const count = tokensOf(counts);
-      if (priced || entries.length === 1 || !count) continue;
-      const price = priceUsage({ [model]: counts }, turn.pricing, turn.route);
-      if (price) partialCost = (partialCost ?? 0) + price.costUsd;
-    }
+    const priced = counts.length
+      ? priceUsage(models, turn.pricing, turn.route, (cost) => {
+          partialCost = (partialCost ?? 0) + cost;
+        })
+      : null;
     return {
       tokens,
       cost: priced?.costUsd ?? null,
