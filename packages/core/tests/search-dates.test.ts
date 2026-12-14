@@ -38,6 +38,8 @@ const DOCS: Record<string, Doc> = {
   // Malformed dates survive indexing as strings. SQLite alone would read
   // 2026-02-30 as March 2 and "now" as the current time.
   "notes/lantern-garbled.md": { updated: '"not-a-date"', deadline: '"someday"' },
+  // Positive control for the day SQLite would assign to February 30.
+  "notes/lantern-march.md": { updated: "2026-03-02", deadline: "2026-03-02" },
   "notes/lantern-rollover.md": { updated: '"2026-02-30"', deadline: '"2026-02-30"' },
   "notes/lantern-now.md": { updated: '"now"', deadline: '"now"' },
   "notes/lantern-midnight.md": { updated: '"2026-08-10T24:00:00"', deadline: '"2026-08-10T"' },
@@ -70,6 +72,7 @@ const DOCS: Record<string, Doc> = {
 let root: string;
 
 beforeAll(async () => {
+  searches.clear();
   root = makeTempBrain();
   mkdirSync(join(root, "notes"), { recursive: true });
   for (const [path, { updated, deadline, body }] of Object.entries(DOCS)) {
@@ -101,11 +104,24 @@ beforeAll(async () => {
 
 afterAll(() => cleanup(root));
 
-async function search(...args: string[]): Promise<string[]> {
+// This suite indexes once and never edits the corpus. Run each distinct CLI
+// invocation once, sharing only its immutable result across boundary checks.
+const searches = new Map<string, readonly string[]>();
+async function search(...args: string[]): Promise<readonly string[]> {
   const limit = args.includes("--limit") ? [] : ["--limit", "50"];
-  const { stdout, stderr, code } = await runCli(root, ["search", ...args, ...limit, "--json"]);
+  const argv = ["search", ...args, ...limit, "--json"];
+  const key = JSON.stringify(argv);
+  const cached = searches.get(key);
+  if (cached) return cached;
+  const { stdout, stderr, code } = await runCli(root, argv);
   if (code !== 0) throw new Error(`exit ${code}: ${stderr}`);
-  return (JSON.parse(stdout).results as { path: string }[]).map((r) => r.path);
+  const paths = Object.freeze(
+    (JSON.parse(stdout).results as { path: string }[]).map((r) => r.path),
+  );
+  // Every query here includes a valid match, even the exclusion cases.
+  expect(paths.length, key).toBeGreaterThan(0);
+  searches.set(key, paths);
+  return paths;
 }
 
 // Each bound runs through the full-text lane (a query) and the filter-only
@@ -134,9 +150,9 @@ for (const [lane, query] of [
       });
     }
     test("a deadline filter excludes documents without a deadline", async () => {
-      expect(await search(...query, "--deadline-to", "2099-12-31")).not.toContain(
-        "notes/lantern-timed.md",
-      );
+      const paths = await search(...query, "--deadline-to", "2099-12-31");
+      expect(paths).toContain("notes/lantern-b.md");
+      expect(paths).not.toContain("notes/lantern-timed.md");
     });
     test("--sort deadline orders earliest first", async () => {
       const paths = await search(
@@ -227,6 +243,7 @@ describe("stored dates are compared as UTC days", () => {
         "--sort",
         "deadline",
       );
+      expect(paths).toContain("notes/lantern-far.md");
       expect(paths.indexOf(path)).toBeGreaterThan(paths.indexOf("notes/lantern-far.md"));
     });
   }
