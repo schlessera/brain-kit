@@ -54,7 +54,7 @@ describe("Google catalog", () => {
     });
   });
 
-  test("the six tools are named brain_google_gmail_<verb> and each has a schema", () => {
+  test("the nine Google tools each have a schema", () => {
     expect(GOOGLE_TOOL_NAMES).toEqual([
       "brain_google_gmail_search",
       "brain_google_gmail_read",
@@ -62,6 +62,9 @@ describe("Google catalog", () => {
       "brain_google_gmail_trash",
       "brain_google_gmail_draft",
       "brain_google_gmail_send",
+      "brain_google_calendar_read",
+      "brain_google_calendar_event",
+      "brain_google_calendar_respond",
     ]);
     expect(Object.keys(GOOGLE_INPUT_SCHEMAS).sort()).toEqual([...GOOGLE_TOOL_NAMES].sort());
   });
@@ -74,6 +77,19 @@ describe("Google catalog", () => {
     [GMAIL_TOOL_NAMES.trash]: { thread_ids: [THREAD] },
     [GMAIL_TOOL_NAMES.draft]: { action: "update", draft_id: DRAFT, body: "Unweave it tonight." },
     [GMAIL_TOOL_NAMES.send]: { draft_id: DRAFT },
+    brain_google_calendar_read: { target: "calendars" },
+    brain_google_calendar_event: {
+      action: "delete",
+      calendar: "primary",
+      event: "ev_AAAAAAAAAAAAAAAAAAAAAA",
+      scope: "instance",
+    },
+    brain_google_calendar_respond: {
+      calendar: "primary",
+      event: "ev_AAAAAAAAAAAAAAAAAAAAAA",
+      scope: "instance",
+      response: "accepted",
+    },
   };
   for (const tool of GOOGLE_TOOL_NAMES) {
     test(`${tool} is strict: a valid input passes and the same input with an unknown key is refused`, () => {

@@ -26,6 +26,8 @@ describe("@schlessera/brain-common/internal/google-operations is pure", () => {
   test("it has the files of the module", () => {
     expect(files.map((file) => relative(MODULE, file)).sort()).toEqual([
       "address.ts",
+      "calendar-time.ts",
+      "calendar.ts",
       "catalog.ts",
       "classify.ts",
       "credential-error.ts",

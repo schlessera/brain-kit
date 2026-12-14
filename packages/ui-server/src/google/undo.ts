@@ -663,7 +663,7 @@ export interface GoogleUndoReads {
 /** One approval an undo answered: its audit entry, the id the read named, and whether Allow once was chosen. */
 interface GoogleUndoAnswer {
   entry: GoogleReadApprovalAudit;
-  tool: McpApproval["tool"];
+  tool: GoogleUndoAnsweredRead["tool"];
   target: string | null;
   chosen: boolean;
 }
@@ -753,10 +753,15 @@ export function answerUndoRead(
     reason: null,
   };
   audit.push(entry);
+  const tool = googleUndoReadsSchema.element.shape.tool.safeParse(request.tool);
+  if (!tool.success) {
+    entry.reason = "not_undo_target";
+    return null;
+  }
   // Shown to the owner with the id the read named (#5774), whatever the answer.
   const answer: GoogleUndoAnswer = {
     entry,
-    tool: request.tool,
+    tool: tool.data,
     target: readTarget(request),
     chosen: false,
   };

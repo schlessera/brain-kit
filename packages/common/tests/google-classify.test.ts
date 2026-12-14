@@ -41,7 +41,63 @@ interface Row {
   expected: GoogleEffectClass;
 }
 
+const target = { calendar: "primary", event: "ev_AAAAAAAAAAAAAAAAAAAAAA", scope: "instance" };
+const times = { start: "2026-07-12T10:00:00+03:00", end: "2026-07-12T11:00:00+03:00" };
 const rows: Row[] = [
+  {
+    name: "calendar list",
+    operation: "calendar.calendars.list",
+    input: { target: "calendars" },
+    expected: "read",
+  },
+  {
+    name: "calendar agenda",
+    operation: "calendar.events.list",
+    input: { target: "events", calendar: "primary", ...times },
+    expected: "read",
+  },
+  {
+    name: "calendar search",
+    operation: "calendar.events.search",
+    input: { target: "search", query: "raft" },
+    expected: "read",
+  },
+  {
+    name: "calendar event",
+    operation: "calendar.events.get",
+    input: { target: "event", calendar: "primary", event: target.event },
+    expected: "read",
+  },
+  {
+    name: "calendar availability",
+    operation: "calendar.freebusy",
+    input: { target: "freebusy", calendars: ["primary"], ...times },
+    expected: "read",
+  },
+  {
+    name: "calendar create requires a card even without guests",
+    operation: "calendar.event.create",
+    input: { action: "create", calendar: "primary", title: "Raft", ...times },
+    expected: "irreversible",
+  },
+  {
+    name: "calendar update requires a card",
+    operation: "calendar.event.update",
+    input: { ...target, action: "update", title: "Raft" },
+    expected: "irreversible",
+  },
+  {
+    name: "calendar deletion",
+    operation: "calendar.event.delete",
+    input: { ...target, action: "delete" },
+    expected: "irreversible",
+  },
+  {
+    name: "calendar reply",
+    operation: "calendar.event.respond",
+    input: { ...target, response: "declined" },
+    expected: "irreversible",
+  },
   // Reads stay reads.
   {
     name: "search is a read",
@@ -305,7 +361,7 @@ const rows: Row[] = [
     expected: "irreversible",
   },
   {
-    name: "a calendar operation not yet in the catalog is irreversible",
+    name: "an invalid calendar input is irreversible",
     operation: "calendar.events.list",
     input: {},
     expected: "irreversible",

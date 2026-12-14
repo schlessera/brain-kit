@@ -1,0 +1,83 @@
+/** Google expects named IANA zones, never offsets or date-time strings. */
+function formatter(zone: string) {
+  if (!/^[A-Za-z][A-Za-z0-9_+./-]{0,127}$/.test(zone)) throw new RangeError();
+  return new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" });
+}
+
+function offsetAt(zone: Intl.DateTimeFormat, at: number) {
+  const name = zone.formatToParts(at).find((part) => part.type === "timeZoneName")?.value;
+  if (name === "GMT") return 0;
+  const match = name?.match(/^GMT([+-])(\d\d):(\d\d)(?::(\d\d))?$/);
+  if (!match) throw new RangeError();
+  return (
+    (match[1] === "-" ? -1 : 1) *
+    (Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] ?? 0)) *
+    1000
+  );
+}
+
+/** Find each offset either side of a possible transition, then round-trip
+ * the proposed instant through the zone. Refuse missing and ambiguous times.
+ * The minimum supported Bun lacks Temporal. */
+function localMillis(wall: number, zone: Intl.DateTimeFormat) {
+  const day = 86400000;
+  const offsets = new Set([
+    offsetAt(zone, wall - day),
+    offsetAt(zone, wall),
+    offsetAt(zone, wall + day),
+  ]);
+  const valid = [...offsets].filter((offset) => offsetAt(zone, wall - offset) === offset);
+  if (valid.length !== 1) throw new RangeError();
+  return wall - valid[0]!;
+}
+
+export function calendarMidnight(date: string, zone: string) {
+  const at = localMillis(Date.parse(date + "T00:00:00Z"), formatter(zone));
+  return new Date(at).toISOString().replace(".000Z", "Z");
+}
+
+const offset = /(?:Z|[+-]\d{2}:\d{2})$/;
+/** Parse whole seconds separately so all nine fractional digits survive.
+ * Without a zone or offset the caller can only compare two wall times. */
+function nanos(value: string, zone?: Intl.DateTimeFormat) {
+  const fraction = value.match(/\.(\d+)/)?.[1] ?? "";
+  if (fraction.length > 9) throw new RangeError();
+  const whole = value.replace(/\.\d+/, "");
+  const absolute = offset.test(whole);
+  const ms = Date.parse(absolute ? whole : whole + "Z");
+  const at = absolute || !zone ? ms : localMillis(ms, zone);
+  return BigInt(at) * 1000000n + BigInt(fraction.padEnd(9, "0"));
+}
+
+export function calendarRange(start?: string, end?: string, zone?: string): boolean {
+  try {
+    const named = zone === undefined ? undefined : formatter(zone);
+    if (start?.length === 10 && end?.length === 10) return start < end;
+    if (!named && start && end && offset.test(start) !== offset.test(end)) return false;
+    const from = start === undefined ? undefined : nanos(start, named);
+    const to = end === undefined ? undefined : nanos(end, named);
+    return from === undefined || to === undefined || from < to;
+  } catch {
+    return false;
+  }
+}
+
+/** Slot lengths are positive whole minutes. Preserve all nine fractional digits
+ * when checking the deprecated endpoints against the nested ones. */
+export function calendarSlotMinutes(
+  start: string,
+  end: string,
+  flatStart?: string,
+  flatEnd?: string,
+): number | null {
+  try {
+    const from = nanos(start);
+    const to = nanos(end);
+    if ((flatStart && from !== nanos(flatStart)) || (flatEnd && to !== nanos(flatEnd))) return null;
+    const elapsed = to - from;
+    const minute = 60_000_000_000n;
+    return elapsed > 0n && elapsed % minute === 0n ? Number(elapsed / minute) : null;
+  } catch {
+    return null;
+  }
+}

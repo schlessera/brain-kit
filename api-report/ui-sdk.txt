@@ -12389,6 +12389,15 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>;
     }, z.core.$strict>, z.ZodObject<{
         operations: z.ZodRecord<z.ZodEnum<{
+            "calendar.calendars.list": "calendar.calendars.list";
+            "calendar.event.create": "calendar.event.create";
+            "calendar.event.delete": "calendar.event.delete";
+            "calendar.event.respond": "calendar.event.respond";
+            "calendar.event.update": "calendar.event.update";
+            "calendar.events.get": "calendar.events.get";
+            "calendar.events.list": "calendar.events.list";
+            "calendar.events.search": "calendar.events.search";
+            "calendar.freebusy": "calendar.freebusy";
             "gmail.draft.get": "gmail.draft.get";
             "gmail.draft.save": "gmail.draft.save";
             "gmail.draft.send": "gmail.draft.send";
@@ -13675,7 +13684,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>, ToolContract<"brain_google_gmail_send", z.ZodObject<{
         draft_id: z.ZodString;
     }, z.core.$strict>>];
-  GOOGLE_TOOL_NAMES (packages/common/src/google/catalog.ts)
+  GOOGLE_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_TOOL_NAMES: readonly GoogleToolName[];
   GOOGLE_TRAINING_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_TRAINING_ANSWER_SCHEMA: z.ZodObject<{
@@ -14335,7 +14344,7 @@ signatures (every public export and the types it is made of)
     };
   GoogleToolError (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolError = z.infer<typeof GOOGLE_ERROR_SCHEMA>;
-  GoogleToolName (packages/common/src/google/catalog.ts)
+  GoogleToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolName = GmailToolName;
   GoogleToolResult (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolResult = {
@@ -20703,7 +20712,7 @@ signatures (every public export and the types it is made of)
     const isGmailLabelId: (value: unknown) => value is string;
   isGmailReadToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     const isGmailReadToolName: (name: string) => name is GmailReadToolName;
-  isGoogleToolName (packages/common/src/google/catalog.ts)
+  isGoogleToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     const isGoogleToolName: (value: unknown) => value is GoogleToolName;
   isOutputSpeed (packages/ui-sdk/src/protocol.ts)
     export function isOutputSpeed(v: unknown): v is OutputSpeed;

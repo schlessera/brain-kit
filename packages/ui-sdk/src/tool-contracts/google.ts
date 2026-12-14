@@ -47,7 +47,6 @@ import {
   GOOGLE_ERROR_CODES,
   GOOGLE_CLASS_MODES,
   GOOGLE_HOST_CURSOR_PATTERN,
-  GOOGLE_TOOL_NAMES,
   GMAIL_WEB_LINK_MAX,
   isGmailWebLink,
   GooglePolicySchema,
@@ -75,9 +74,7 @@ export {
   GMAIL_TOOL_NAMES,
   GMAIL_TRASH_INPUT,
   GOOGLE_ERROR_CODES,
-  GOOGLE_TOOL_NAMES,
   GOOGLE_VIEWS,
-  isGoogleToolName,
   // Settings › Google (#4218): the policy schema's own rules, so a control refuses what the schema would.
   GOOGLE_CLASS_MODES,
   GOOGLE_POLICY_BOUNDS,
@@ -95,7 +92,6 @@ export type {
   GmailToolName,
   GmailTrashInput,
   GoogleErrorCode,
-  GoogleToolName,
   GoogleView,
 } from "@schlessera/brain-common/internal/google-operations";
 
@@ -379,6 +375,13 @@ export const GOOGLE_ERROR_SCHEMA = z.strictObject({
 });
 export type GoogleToolError = z.infer<typeof GOOGLE_ERROR_SCHEMA>;
 
+// This roster contains only registered tools. #4222 registers Calendar on both backends.
+export type GoogleToolName = GmailToolName;
+export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = Object.freeze(
+  Object.values(GMAIL_TOOL_NAMES),
+);
+export const isGoogleToolName = (value: unknown): value is GoogleToolName =>
+  typeof value === "string" && (GOOGLE_TOOL_NAMES as readonly string[]).includes(value);
 const GMAIL_TOOL_NAME_LIST = GOOGLE_TOOL_NAMES as readonly GmailToolName[] as [
   GmailToolName,
   ...GmailToolName[],

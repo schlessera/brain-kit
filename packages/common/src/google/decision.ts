@@ -41,6 +41,7 @@
  * refuse, an unknown routing verdict is unproven, an unknown posture or
  * principal refuses. Nothing unknown ever admits.
  */
+import { calendarAttendees } from "./calendar.js";
 import { matchGoogleAllowList } from "./address.js";
 import {
   escalateGoogleEffect,
@@ -64,6 +65,7 @@ import {
   effectiveGoogleMode,
   GOOGLE_POLICY_BOUNDS,
   isGoogleAccountAddress,
+  GooglePolicySchema,
   type GoogleModeSource,
   type GooglePolicy,
   type GooglePolicyMode,
@@ -187,6 +189,7 @@ export const GOOGLE_REFUSAL_CAUSES = [
   "no_recipients",
   "too_many_recipients",
   "recipient_not_allowed",
+  "invitee_not_allowed",
   // 7. limits
   "item_count_unknown",
   "items_per_call",
@@ -340,6 +343,11 @@ const REFUSALS: Record<
     message: () =>
       "This draft has more recipients than the policy's google.gmail.max_recipients allows; the draft was not sent.",
   },
+  invitee_not_allowed: {
+    code: "policy_denied",
+    message: () =>
+      "The resulting guest list is unknown or contains an address outside google.calendar.invite.",
+  },
   recipient_not_allowed: {
     code: "policy_denied",
     message: () =>
@@ -409,7 +417,7 @@ const REFUSALS: Record<
  */
 export const GOOGLE_NOT_FOUND_MESSAGE = "No such Gmail thread, message or draft was found.";
 
-const SERVICE_NAMES: Record<string, string> = { gmail: "Gmail" };
+const SERVICE_NAMES: Record<string, string> = { gmail: "Gmail", calendar: "Google Calendar" };
 const serviceName = (detail: GoogleDecisionDetail): string =>
   (detail.operation && SERVICE_NAMES[GOOGLE_OPERATION_SPECS[detail.operation].service]) ??
   "This Google service";
@@ -434,6 +442,7 @@ const STEP: Record<GoogleRefusalCause, GoogleDecisionStep> = {
   no_recipients: 6,
   too_many_recipients: 6,
   recipient_not_allowed: 6,
+  invitee_not_allowed: 6,
   item_count_unknown: 7,
   items_per_call: 7,
   autonomous_turn: 9,
@@ -551,7 +560,8 @@ const oneOf = <T extends string>(values: readonly T[], value: unknown): value is
  */
 function readable(policy: unknown): policy is GooglePolicy {
   if (!isRecord(policy)) return false;
-  const { enabled, account, services, modes, operations, gmail, standalone, limits } = policy;
+  const { enabled, account, services, modes, operations, gmail, calendar, standalone, limits } =
+    policy;
   return (
     typeof enabled === "boolean" &&
     (account === null || isGoogleAccountAddress(account)) &&
@@ -560,6 +570,9 @@ function readable(policy: unknown): policy is GooglePolicy {
     isRecord(modes) &&
     isRecord(operations) &&
     Object.keys(operations).every(isGoogleOperation) &&
+    isRecord(calendar) &&
+    isStrings(calendar.invite) &&
+    GooglePolicySchema.shape.calendar.safeParse(calendar).success &&
     isRecord(gmail) &&
     isStrings(gmail.send_to) &&
     isCount(gmail.max_recipients, GOOGLE_POLICY_BOUNDS.maxRecipients) &&
@@ -610,8 +623,9 @@ function entitiesOf(operation: GoogleOperation, input: Record<string, unknown>):
   }
 }
 
-/** Whether a call names a thread, message or draft that `hidden_labels` can hide. A search's hits are filtered by the host instead. */
+/** Whether a call names an existing target to read. A search's hits are filtered by the host instead. */
 function hasTarget(operation: GoogleOperation, input: Record<string, unknown>): boolean {
+  if (operation === "calendar.event.create") return false;
   if (operation === "gmail.search" || operation === "gmail.labels.list") return false;
   if (operation === "gmail.draft.save") {
     const draft = input as GmailDraftInput;
@@ -799,10 +813,38 @@ function decide(
   // (its recipients included) is revealed before it reads as missing. Only
   // the pre-reads can give them.
   const hidden = policy.gmail.hidden_labels;
-  if (!beforePreReads && hidden.length > 0 && hasTarget(operation, input)) {
+  if (
+    spec.service === "gmail" &&
+    !beforePreReads &&
+    hidden.length > 0 &&
+    hasTarget(operation, input)
+  ) {
     if (!isStrings(facts.target_label_ids)) return refused("target_labels_unknown", detail);
     if (facts.target_label_ids.some((label) => hidden.includes(label)))
       return refused("hidden_label", detail);
+  }
+  if (operation === "calendar.event.create" || operation === "calendar.event.update") {
+    // Explicit invitees are known before sending the target id. At that
+    // point only the configured account can possibly satisfy a self entry.
+    const guests = beforePreReads
+      ? []
+      : (call.facts?.calendar?.attendees ??
+        (operation === "calendar.event.create" ? [] : undefined));
+    const self = beforePreReads
+      ? [policy.account]
+      : isStrings(facts.self_addresses)
+        ? facts.self_addresses
+        : [];
+    if (
+      !isStrings(guests) ||
+      !calendarAttendees.safeParse(guests).success ||
+      matchGoogleAllowList(
+        [...new Set([...guests, ...(isStrings(input.attendees) ? input.attendees : [])])],
+        policy.calendar.invite,
+        self,
+      ).some((match) => match.entry === null)
+    )
+      return refused("invitee_not_allowed", detail);
   }
   if (beforePreReads && operation === "gmail.draft.send") {
     // No recipients the pre-read finds can pass these: an empty allow-list,

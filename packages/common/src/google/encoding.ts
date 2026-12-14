@@ -130,3 +130,8 @@ export function decodeEncodedWords(text: string): string | null {
   out += text.slice(last);
   return out;
 }
+
+/** C0/C1 controls and the Unicode line and paragraph separators: never in a one-line value. */
+export const NOT_ONE_LINE = /[\p{Cc}\u2028\u2029]/u;
+/** With Unicode matching, paired surrogates are astral code points, not Cs. */
+export const UNPAIRED_SURROGATE = /\p{Cs}/u;

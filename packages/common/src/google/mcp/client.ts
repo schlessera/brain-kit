@@ -461,6 +461,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     }
     const idField = {
       get_thread: "threadId",
+      get_event: "eventId",
       get_message: "messageId",
       get_draft: "draftId",
     } as const;
@@ -673,11 +674,13 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       const outcome = await result(() =>
         accountCall(options.account, "read", signal, async () => {
           if (
-            options.server !== "gmail" ||
             typeof operation !== "string" ||
             !Object.hasOwn(operations, operation) ||
+            !mcpAllowedTools(options.server).includes(operations[operation]) ||
             (owner !== undefined &&
-              (typeof owner !== "string" || !Object.hasOwn(operations, owner)))
+              (typeof owner !== "string" ||
+                !Object.hasOwn(operations, owner) ||
+                !mcpAllowedTools(options.server).includes(operations[owner])))
           )
             throw new Failure("invalid_input", "unlisted_operation");
           const tool = operations[operation];

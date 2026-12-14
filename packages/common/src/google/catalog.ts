@@ -3,14 +3,26 @@
  * them, each operation's base effect class and approval entity, the strict
  * input schemas every front door validates against, limits and error codes.
  *
- * v1 holds the Gmail operations. Calendar (#4221), and later Contacts and
+ * The catalog holds Gmail and Calendar (#4221). Later Contacts and
  * Tasks (plan §13), join by adding their ids to {@link GOOGLE_OPERATIONS},
  * their tools to {@link GOOGLE_TOOL_NAMES}, a spec per operation and a schema
  * per tool; nothing here assumes Gmail is the only service.
  */
+import {
+  CALENDAR_TOOL_NAMES,
+  CALENDAR_OPERATIONS,
+  CALENDAR_EVENT_INPUT,
+  CALENDAR_READ_INPUT,
+  CALENDAR_RESPOND_INPUT,
+  calendarReadOperations,
+  type CalendarReadInput,
+  type CalendarEventInput,
+  type CalendarToolName,
+  type CalendarOperation,
+} from "./calendar.js";
 import { z } from "zod";
 import { GOOGLE_MAILBOX_MAX_CHARS, parseGoogleMailbox } from "./address.js";
-import { BIDI_CONTROL, BODY_CONTROL } from "./encoding.js";
+import { BIDI_CONTROL, BODY_CONTROL, NOT_ONE_LINE, UNPAIRED_SURROGATE } from "./encoding.js";
 import {
   GMAIL_DRAFT_ID_PATTERN,
   GMAIL_MESSAGE_ID_PATTERN,
@@ -20,7 +32,7 @@ import {
 } from "./ids.js";
 
 /** The services with operations in the catalog. */
-export const GOOGLE_SERVICES = ["gmail"] as const;
+export const GOOGLE_SERVICES = ["gmail", "calendar"] as const;
 export type GoogleService = (typeof GOOGLE_SERVICES)[number];
 
 /**
@@ -56,8 +68,8 @@ export const GMAIL_OPERATIONS = [
 export type GmailOperation = (typeof GMAIL_OPERATIONS)[number];
 
 /** Every operation id, `<service>.<verb>`. "Per-tool approval" in policy and the ledger is per operation id. */
-export const GOOGLE_OPERATIONS = [...GMAIL_OPERATIONS] as const;
-export type GoogleOperation = GmailOperation;
+export const GOOGLE_OPERATIONS = [...GMAIL_OPERATIONS, ...CALENDAR_OPERATIONS] as const;
+export type GoogleOperation = GmailOperation | CalendarOperation;
 
 export const isGoogleOperation = (value: unknown): value is GoogleOperation =>
   typeof value === "string" && (GOOGLE_OPERATIONS as readonly string[]).includes(value);
@@ -73,10 +85,11 @@ export const GMAIL_TOOL_NAMES = Object.freeze({
 export type GmailToolName = (typeof GMAIL_TOOL_NAMES)[keyof typeof GMAIL_TOOL_NAMES];
 
 /** Every tool, in roster order. Each is `brain_google_<service>_<verb>`. */
-export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = Object.freeze(
-  Object.values(GMAIL_TOOL_NAMES),
-);
-export type GoogleToolName = GmailToolName;
+export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = Object.freeze([
+  ...Object.values(GMAIL_TOOL_NAMES),
+  ...Object.values(CALENDAR_TOOL_NAMES),
+]);
+export type GoogleToolName = GmailToolName | CalendarToolName;
 
 export const isGoogleToolName = (value: unknown): value is GoogleToolName =>
   typeof value === "string" && (GOOGLE_TOOL_NAMES as readonly string[]).includes(value);
@@ -103,6 +116,60 @@ export interface GoogleOperationSpec {
 
 export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOperationSpec>> =
   Object.freeze({
+    "calendar.calendars.list": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.read,
+      base: "read",
+      entity: "none",
+    },
+    "calendar.events.list": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.read,
+      base: "read",
+      entity: "none",
+    },
+    "calendar.events.search": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.read,
+      base: "read",
+      entity: "none",
+    },
+    "calendar.events.get": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.read,
+      base: "read",
+      entity: "none",
+    },
+    "calendar.freebusy": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.read,
+      base: "read",
+      entity: "none",
+    },
+    "calendar.event.create": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.event,
+      base: "reversible",
+      entity: "none",
+    },
+    "calendar.event.update": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.event,
+      base: "reversible",
+      entity: "none",
+    },
+    "calendar.event.delete": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.event,
+      base: "irreversible",
+      entity: "none",
+    },
+    "calendar.event.respond": {
+      service: "calendar",
+      tool: CALENDAR_TOOL_NAMES.respond,
+      base: "irreversible",
+      entity: "none",
+    },
     "gmail.search": {
       service: "gmail",
       tool: GMAIL_TOOL_NAMES.search,
@@ -295,11 +362,6 @@ export interface GoogleError {
 }
 
 // ------------------------------------------------------------------ fields
-
-/** C0/C1 controls and the Unicode line and paragraph separators: never in a one-line value. */
-const NOT_ONE_LINE = /[\p{Cc}\u2028\u2029]/u;
-/** With Unicode matching, paired surrogates are astral code points, not Cs. */
-const UNPAIRED_SURROGATE = /\p{Cs}/u;
 
 const oneLine = (max: number) =>
   z
@@ -579,6 +641,9 @@ export const GMAIL_SEND_INPUT = z.strictObject({ draft_id: draftId });
 
 /** Each tool's strict input. The host's own checks (policy, hidden labels, pre-reads) apply after these. */
 export const GOOGLE_INPUT_SCHEMAS = Object.freeze({
+  [CALENDAR_TOOL_NAMES.read]: CALENDAR_READ_INPUT,
+  [CALENDAR_TOOL_NAMES.event]: CALENDAR_EVENT_INPUT,
+  [CALENDAR_TOOL_NAMES.respond]: CALENDAR_RESPOND_INPUT,
   [GMAIL_TOOL_NAMES.search]: GMAIL_SEARCH_INPUT,
   [GMAIL_TOOL_NAMES.read]: GMAIL_READ_INPUT,
   [GMAIL_TOOL_NAMES.modify]: GMAIL_MODIFY_INPUT,
@@ -608,6 +673,12 @@ export function googleOperationOf<T extends GoogleToolName>(
   input: GoogleToolInput<T>,
 ): GoogleOperation {
   switch (tool) {
+    case CALENDAR_TOOL_NAMES.read:
+      return calendarReadOperations[(input as CalendarReadInput).target];
+    case CALENDAR_TOOL_NAMES.event:
+      return `calendar.event.${(input as CalendarEventInput).action}`;
+    case CALENDAR_TOOL_NAMES.respond:
+      return "calendar.event.respond";
     case GMAIL_TOOL_NAMES.search:
       return "gmail.search";
     case GMAIL_TOOL_NAMES.read:

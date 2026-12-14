@@ -1,0 +1,769 @@
+import { expect, test } from "bun:test";
+import { inputFor } from "../src/google/mcp/tools.js";
+import { outputs } from "../src/google/mcp/codecs.js";
+import {
+  calendarEscalations,
+  classifyGoogleCall,
+  structuredCalendar,
+  structuredCalendarEvent,
+  calendarBusyIntervals,
+  structuredCalendarSuggestions,
+  GooglePolicySchema,
+  parseGoogleToolCall,
+  decideGoogleCall,
+  decideGoogleCallBeforePreReads,
+  resolveGooglePolicy,
+} from "@schlessera/brain-common/internal/google-operations";
+import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
+import { fakeMcp, type Listed } from "./support/google-mcp.js";
+
+const start = "2026-07-12T10:00:00+03:00";
+const end = "2026-07-12T11:00:00+03:00";
+const guest = "telemachus@example.com";
+const event = "ev_AAAAAAAAAAAAAAAAAAAAAA";
+const create = { action: "create", calendar: "primary", title: "Inspect the raft", start, end };
+const read = "brain_google_calendar_read";
+const write = "brain_google_calendar_event";
+const principal = {
+  principal: "owner",
+  posture: "interactive",
+  card_available: true,
+  routing: "allowed",
+  tainted: false,
+} as const;
+
+test("calendar policy accepts the service and applies the invite list before the card", () => {
+  const block = {
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+    calendar: { invite: [guest] },
+  };
+  expect(GooglePolicySchema.safeParse(block).success).toBe(true);
+  const policy = resolveGooglePolicy(GooglePolicySchema.parse(block));
+  const request = { operation: "calendar.event.create", input: { ...create, attendees: [guest] } };
+  expect(decideGoogleCall(policy, request, principal)).toMatchObject({
+    outcome: "needs_card",
+    effect: "irreversible",
+    offers: { allow_always: false, allow_for_session: false },
+  });
+  expect(
+    decideGoogleCall({ ...policy, calendar: { invite: [] } }, request, principal),
+  ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
+});
+
+test("calendar read accepts only opaque handles and restricts search to primary", () => {
+  const search = { target: "search", query: "raft" };
+  expect(parseGoogleToolCall(read, search)).toMatchObject({
+    ok: true,
+    call: { operation: "calendar.events.search" },
+  });
+  expect(parseGoogleToolCall(read, { ...search, calendar: "cal_AAAAAAAAAAAAAAAAAAAAAA" }).ok).toBe(
+    false,
+  );
+  expect(parseGoogleToolCall(read, { target: "event", calendar: "primary", event }).ok).toBe(true);
+  expect(parseGoogleToolCall(read, { target: "event", calendar: guest, event }).ok).toBe(false);
+});
+
+test("calendar MCP lists calendars without admitting Gmail calls on the Calendar server", async () => {
+  const fake = fakeMcp({
+    tools: [
+      {
+        name: "list_calendars",
+        inputSchema: {
+          type: "object",
+          properties: { pageSize: { type: "integer" }, pageToken: { type: "string" } },
+        },
+      },
+    ],
+    steps: { list_calendars: [{ data: { calendars: [{ id: guest }] } }] },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      server: "calendar",
+      account: "ithaca",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    });
+    expect(await client.execute("calendar.calendars.list", {})).toEqual({
+      ok: true,
+      value: { calendars: [{ id: guest }] },
+    });
+    expect(await client.execute("gmail.labels.list", {})).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input" },
+    });
+    expect(fake.calls).toEqual(["list_calendars"]);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("calendar event inputs require precise targets, explicit recurrence scope and bare addresses", () => {
+  const update = { action: "update", calendar: "primary", event, title: "Raft", scope: "instance" };
+  for (const valid of [
+    update,
+    create,
+    { ...create, attendees: [guest] },
+    { ...create, start: "2026-07-12", end: "2026-07-13" },
+  ]) {
+    expect(parseGoogleToolCall(write, valid).ok).toBe(true);
+  }
+  for (const invalid of [
+    { ...update, scope: undefined },
+    { ...update, event: guest },
+    { ...update, action: "delete" },
+    { ...create, start: end },
+    { ...create, start: "2026-07-12T10:00+03:00" },
+    { ...create, attendees: [{ email: guest }] },
+    { ...create, attendees: ["Telemachus <" + guest + ">"] },
+    { ...create, attendees: [guest, guest] },
+    { ...create, end: "2026-07-12" },
+  ]) {
+    expect(parseGoogleToolCall(write, invalid).ok).toBe(false);
+  }
+  expect(
+    parseGoogleToolCall("brain_google_calendar_respond", {
+      event,
+      calendar: "primary",
+      response: "accepted",
+    }).ok,
+  ).toBe(false);
+  for (const invalid of [
+    { target: "freebusy", start, end, calendars: ["primary"], view: "content" },
+    { target: "search", query: "λ".repeat(5121) },
+    { target: "events", calendar: "primary", start: end, end: start },
+    { target: "event", calendar: "primary", event: "raft" },
+  ]) {
+    expect(parseGoogleToolCall(read, invalid).ok).toBe(false);
+  }
+});
+
+const facts = {
+  attendees: [],
+  visibility: "default",
+  eventType: "DEFAULT",
+  attachments: false,
+  conference: false,
+  changed: false,
+};
+test("calendar update classifies the resulting event, always escalating even when the guest list is empty", () => {
+  const update = {
+    action: "update",
+    event,
+    calendar: "primary",
+    scope: "instance",
+    title: "Raft",
+  } as const;
+  for (const [patch, reason] of [
+    [{ attendees: [guest] }, "attendees"],
+    [{ visibility: "public" }, "public"],
+    [{ conference: true }, "conference"],
+    [{ attachments: true }, "attachments"],
+    [{ eventType: "BIRTHDAY" }, "event_type"],
+    [{ changed: true }, "changed"],
+  ] as const) {
+    const result = { ...facts, ...patch };
+    expect(calendarEscalations(update, result)).toEqual(["privacy_unverified", reason]);
+    expect(classifyGoogleCall("calendar.event.update", update, { calendar: result })).toBe(
+      "irreversible",
+    );
+  }
+  expect(calendarEscalations({ ...update, scope: "following" }, facts)).toEqual([
+    "privacy_unverified",
+    "recurrence",
+  ]);
+  expect(calendarEscalations({ ...update, scope: "series" }, facts)).toContain("recurrence");
+  expect(
+    calendarEscalations({ ...update, attendees: [] }, { ...facts, attendees: [guest] }),
+  ).toEqual(["privacy_unverified", "attendees"]);
+  expect(calendarEscalations(update, { ...facts, attendees: [guest], account: guest })).toEqual([
+    "privacy_unverified",
+  ]);
+  expect(
+    calendarEscalations({ ...update, visibility: "private" }, { ...facts, visibility: "public" }),
+  ).toContain("public");
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["gmail", "calendar"],
+    gmail: { hidden_labels: ["INBOX"] },
+    modes: { reversible: "allow" },
+  });
+  const call = { operation: "calendar.event.update", input: update };
+  expect(decideGoogleCall(policy, call, principal)).toMatchObject({
+    outcome: "refused",
+    cause: "invitee_not_allowed",
+  });
+  expect(
+    decideGoogleCall(policy, { ...call, facts: { calendar: facts } }, principal),
+  ).toMatchObject({ outcome: "needs_card" });
+  expect(
+    decideGoogleCall(
+      policy,
+      { ...call, facts: { calendar: { ...facts, attendees: [guest] } } },
+      principal,
+    ),
+  ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
+  expect(
+    decideGoogleCall(
+      policy,
+      { operation: "calendar.events.get", input: { target: "event", event, calendar: "primary" } },
+      principal,
+    ),
+  ).toMatchObject({ outcome: "admitted" });
+});
+
+const raw = {
+  id: "raft",
+  summary: "Raft inspection",
+  attendees: [{ email: guest, self: true, responseStatus: "tentative" }],
+  start: { dateTime: start },
+  end: { dateTime: end },
+  status: "confirmed",
+  attachments: [{ fileUrl: "https://example.com" }],
+  availability: "AVAILABILITY_BUSY",
+  eventType: "DEFAULT",
+  guestPermissions: {},
+  label: {},
+  overrideReminders: [],
+  taskId: "mast",
+  useDefaultReminders: true,
+  workingLocationProperties: {},
+};
+test("calendar structured projections omit raw ids, guests, titles and page tokens and preserve unknown coverage", () => {
+  const record = outputs.get_event.parse(raw);
+  expect(structuredCalendar("primary")).toEqual({ calendar: "primary" });
+  expect(structuredCalendarEvent(record, "primary", event, guest)).toEqual({
+    calendar: "primary",
+    event,
+    start,
+    end,
+    all_day: false,
+    recurring: false,
+    status: "confirmed",
+    availability: "busy",
+    organizer: false,
+    response: "tentative",
+    attendee_count: 1,
+  });
+  expect(() => structuredCalendarEvent(record, guest, event, guest)).toThrow();
+  expect(() => structuredCalendarEvent(record, "primary", raw.id, guest)).toThrow();
+  expect(outputs.list_events.safeParse({ accessRole: "owner" }).success).toBe(false);
+  expect(calendarBusyIntervals({ events: [], accessRole: "none" }).complete).toBe(false);
+  expect(calendarBusyIntervals({ events: [], accessRole: "owner" })).toEqual({
+    intervals: [],
+    complete: true,
+  });
+  const page = outputs.list_events.parse({
+    accessRole: "owner",
+    events: [raw, { ...raw, status: "cancelled" }, { ...raw, availability: "AVAILABILITY_FREE" }],
+    nextPageToken: "raw-token",
+  });
+  expect(calendarBusyIntervals(page)).toEqual({
+    intervals: [{ start, end, all_day: false }],
+    complete: false,
+  });
+  expect(calendarBusyIntervals({ ...page, nextPageToken: undefined }).complete).toBe(true);
+  expect(calendarBusyIntervals({ events: [{ id: "sail" }] })).toEqual({
+    intervals: [],
+    complete: false,
+  });
+});
+
+test("calendar slot projection accepts both time shapes and strips extra fields even without omittedAttendees", () => {
+  for (const slot of [
+    { start: { dateTime: start }, end: { dateTime: end } },
+    { startTime: start, endTime: end, durationMinutes: 60 },
+  ]) {
+    const result = outputs.suggest_time.parse({
+      timeSlots: [{ ...slot, title: "Raft", email: guest }],
+    });
+    expect(() =>
+      structuredCalendarSuggestions({ timeSlots: [{ start: guest, end, duration_minutes: 60 }] }),
+    ).toThrow();
+    const extra = { ...result.timeSlots[0]!, title: "Raft", email: guest };
+    expect(structuredCalendarSuggestions({ ...result, timeSlots: [extra] })).toEqual({
+      slots: [{ start, end, duration_minutes: 60 }],
+      omitted_count: null,
+    });
+    expect(structuredCalendarSuggestions({ ...result, omittedAttendees: [guest] })).toEqual({
+      slots: [{ start, end, duration_minutes: 60 }],
+      omitted_count: 1,
+    });
+  }
+  for (const bad of [
+    { startTime: end, endTime: start },
+    { startTime: start, endTime: end, durationMinutes: 15 },
+    { startTime: "tomorrow", endTime: end },
+    { startTime: "2026-07-12T10:00:00.0000000000+03:00", endTime: end },
+    { startTime: "2026-07-12T10:00+03:00", endTime: end },
+    { start: { dateTime: start }, end: { dateTime: start } },
+  ]) {
+    expect(outputs.suggest_time.safeParse({ timeSlots: [bad] }).success).toBe(false);
+  }
+});
+
+test("calendar MCP read tools use the Calendar server and keep a search cursor with its query", async () => {
+  const string = { type: "string" },
+    integer = { type: "integer" },
+    page = { pageSize: integer, pageToken: string };
+  const tools: Listed[] = [
+    {
+      name: "list_events",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...page,
+          calendarId: string,
+          startTime: string,
+          endTime: string,
+          timeZone: string,
+        },
+      },
+    },
+    {
+      name: "search_events",
+      inputSchema: { type: "object", properties: { ...page, query: string }, required: ["query"] },
+    },
+    {
+      name: "get_event",
+      inputSchema: {
+        type: "object",
+        properties: { calendarId: string, eventId: string },
+        required: ["eventId"],
+      },
+    },
+    {
+      name: "suggest_time",
+      inputSchema: {
+        type: "object",
+        properties: {
+          attendeeEmails: { type: "array", items: string },
+          startTime: string,
+          endTime: string,
+          timeZone: string,
+          durationMinutes: integer,
+        },
+        required: ["attendeeEmails", "startTime", "endTime"],
+      },
+    },
+  ];
+  const fake = fakeMcp({
+    tools,
+    steps: {
+      list_events: [{ data: { events: [raw] } }],
+      search_events: [
+        { data: { events: [raw], nextPageToken: "page2" } },
+        { data: { events: [] } },
+      ],
+      get_event: [{ data: raw }, { data: { ...raw, id: "wrong" } }],
+      suggest_time: [{ data: { timeSlots: [{ startTime: start, endTime: end }] } }],
+    },
+  });
+  try {
+    const options = {
+      account: "ithaca",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    };
+    const client = createGoogleMcpClient({ ...options, server: "calendar" });
+    const gmail = createGoogleMcpClient({ ...options, server: "gmail" });
+    expect(await gmail.execute("calendar.events.get", { eventId: "raft" })).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input" },
+    });
+    expect(fake.requests).toHaveLength(0);
+    expect(
+      await client.execute("calendar.events.search", { query: "raft", calendarId: guest } as never),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input", reason: "arguments" },
+    });
+    expect(await client.execute("calendar.events.list", { calendarId: guest })).toMatchObject({
+      ok: true,
+      value: { events: [{ id: "raft" }] },
+    });
+    expect(await client.execute("calendar.events.search", { query: "raft" })).toMatchObject({
+      ok: true,
+      value: { nextPageToken: "page2" },
+    });
+    expect(
+      await client.execute("calendar.events.search", { query: "raft", pageToken: "page2" }),
+    ).toMatchObject({ ok: true, value: { events: [] } });
+    expect(fake.requests.at(-1)?.params.arguments).toEqual({ query: "raft", pageToken: "page2" });
+    expect(await client.execute("calendar.events.get", { eventId: "raft" })).toMatchObject({
+      ok: true,
+      value: { id: "raft" },
+    });
+    expect(await client.execute("calendar.events.get", { eventId: "raft" })).toMatchObject({
+      ok: false,
+      error: { code: "transport_incompatible", reason: "result_id" },
+    });
+    expect(
+      await client.execute("calendar.freebusy", {
+        attendeeEmails: [guest],
+        startTime: start,
+        endTime: end,
+      }),
+    ).toMatchObject({ ok: true, value: { timeSlots: [{ start, end, duration_minutes: 60 }] } });
+    expect(fake.calls).toEqual([
+      "list_events",
+      "search_events",
+      "search_events",
+      "get_event",
+      "get_event",
+      "suggest_time",
+    ]);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("calendar event codecs retain conference links only inside the host", () => {
+  const uri = "https://example.com/raft";
+  const conferenceData = { videoEntryPoint: { uri } };
+  for (const codec of [outputs.get_event, outputs.list_events.shape.events.element]) {
+    const record = codec.parse({ ...raw, conferenceData });
+    expect(record.conferenceData).toEqual(conferenceData);
+    expect(JSON.stringify(structuredCalendarEvent(record, "primary", event, guest))).not.toContain(
+      uri,
+    );
+  }
+});
+
+test("calendar RSVP and organizer refer to the connected account on a shared calendar", () => {
+  const account = "odysseus@example.com";
+  const calendar = "cal_AAAAAAAAAAAAAAAAAAAAAA";
+  const shared = outputs.get_event.parse({
+    ...raw,
+    organizer: { email: guest, self: true },
+    attendees: [...raw.attendees, { email: account, responseStatus: "accepted" }],
+  });
+  expect(structuredCalendarEvent(shared, calendar, event, account)).toMatchObject({
+    organizer: false,
+    response: "accepted",
+  });
+  expect(structuredCalendarEvent(shared, calendar, event, guest)).toMatchObject({
+    organizer: true,
+    response: "tentative",
+  });
+  expect(structuredCalendarEvent(shared, calendar, event, "penelope@example.com")).toMatchObject({
+    organizer: false,
+    response: null,
+  });
+});
+
+test("calendar all-day busy times use each calendar's zone and exclusive end", () => {
+  const page = outputs.list_events.parse({
+    accessRole: "owner",
+    events: [{ ...raw, start: { date: "2026-07-12" }, end: { date: "2026-07-13" } }],
+  });
+  expect(calendarBusyIntervals({ ...page, timeZone: "Europe/Athens" })).toEqual({
+    complete: true,
+    intervals: [{ start: "2026-07-11T21:00:00Z", end: "2026-07-12T21:00:00Z", all_day: true }],
+  });
+  expect(calendarBusyIntervals({ ...page, timeZone: "UTC" }).intervals[0]?.start).toBe(
+    "2026-07-12T00:00:00Z",
+  );
+  for (const timeZone of [undefined, guest]) {
+    expect(calendarBusyIntervals({ ...page, timeZone })).toEqual({
+      complete: false,
+      intervals: [],
+    });
+  }
+});
+
+test("calendar explicitly denied invitations stop before a pre-read", () => {
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const update = { action: "update", calendar: "primary", event, scope: "instance", title: "Raft" };
+  for (const input of [update, create]) {
+    const call = {
+      operation: "calendar.event." + input.action,
+      input: { ...input, attendees: [guest] },
+    };
+    expect(decideGoogleCallBeforePreReads(policy, call, principal)?.cause).toBe(
+      "invitee_not_allowed",
+    );
+    expect(
+      decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: [guest] } }, call, principal),
+    ).toBeNull();
+    expect(
+      decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: ["self"] } }, call, principal)
+        ?.cause,
+    ).toBe("invitee_not_allowed");
+    expect(
+      decideGoogleCallBeforePreReads(
+        { ...policy, calendar: { invite: ["self"] } },
+        { ...call, input: { ...input, attendees: [policy.account] } },
+        principal,
+      ),
+    ).toBeNull();
+  }
+  expect(
+    decideGoogleCallBeforePreReads(
+      policy,
+      { operation: "calendar.event.update", input: update },
+      principal,
+    ),
+  ).toBeNull();
+});
+
+test("calendar search is a single line at both boundaries", () => {
+  for (const query of ["raft\ninspection", "raft\u2028inspection", "raft\u0000", "raft\ud800"]) {
+    expect(parseGoogleToolCall(read, { target: "search", query }).ok).toBe(false);
+    expect(inputFor("search_events").safeParse({ query }).success).toBe(false);
+  }
+});
+
+test("calendar accepts bare mixed-case domains and detects duplicate mailboxes", () => {
+  const attendees = ["telemachus@EXAMPLE.COM"];
+  expect(parseGoogleToolCall(write, { ...create, attendees }).ok).toBe(true);
+  expect(parseGoogleToolCall(read, { target: "freebusy", attendees, start, end }).ok).toBe(true);
+  expect(
+    inputFor("suggest_time").safeParse({
+      attendeeEmails: attendees,
+      startTime: start,
+      endTime: end,
+    }).success,
+  ).toBe(true);
+  for (const rejected of [
+    [...attendees, guest],
+    ["<" + guest + ">"],
+    [" " + guest],
+    ["self"],
+    ["*@example.com"],
+  ]) {
+    expect(parseGoogleToolCall(write, { ...create, attendees: rejected }).ok).toBe(false);
+  }
+});
+
+test("calendar wire ranges use the request zone, never the machine's local offset", () => {
+  for (const [tool, fields] of [
+    ["list_events", {}],
+    ["suggest_time", { attendeeEmails: [guest] }],
+  ] as const) {
+    const valid = (startTime: string, endTime: string, timeZone?: string) =>
+      inputFor(tool).safeParse({ ...fields, startTime, endTime, timeZone }).success;
+    expect(valid("2026-03-29T02:30:00", "2026-03-29T03:00:00", "UTC")).toBe(true);
+    expect(valid("2026-03-29T03:00:00", "2026-03-29T02:30:00", "UTC")).toBe(false);
+    expect(valid("2026-03-29T02:30:00", "2026-03-29T04:30:00", "Europe/Berlin")).toBe(false);
+    expect(valid("2026-07-12T10:00:00", "2026-07-12T07:30:00Z", "Europe/Athens")).toBe(true);
+    expect(valid("2026-07-12T10:00:00", "2026-07-12T07:30:00Z")).toBe(false);
+    expect(valid("2026-07-12T10:00:00", "2026-07-12T11:00:00")).toBe(true);
+  }
+});
+
+test("calendar slot duration and duplicate endpoints agree to the nanosecond", () => {
+  const precise = "2026-07-12T10:00:00.000999999Z";
+  const finish = "2026-07-12T11:00:00.000999999Z";
+  const rounded = "2026-07-12T11:00:00.000000000Z";
+  const slot = { startTime: precise, endTime: finish, durationMinutes: 60 };
+  expect(outputs.suggest_time.safeParse({ timeSlots: [slot] }).success).toBe(true);
+  for (const mismatch of [
+    { ...slot, endTime: rounded },
+    { ...slot, start: { dateTime: precise }, end: { dateTime: rounded } },
+  ]) {
+    expect(outputs.suggest_time.safeParse({ timeSlots: [mismatch] }).success).toBe(false);
+  }
+  expect(
+    outputs.suggest_time.safeParse({
+      timeSlots: [
+        { ...slot, start: { dateTime: precise }, end: { dateTime: finish }, endTime: rounded },
+      ],
+    }).success,
+  ).toBe(false);
+  expect(() =>
+    structuredCalendarSuggestions({
+      timeSlots: [{ start: precise, end: rounded, duration_minutes: 60 }],
+    }),
+  ).toThrow();
+  expect(
+    parseGoogleToolCall(read, {
+      target: "events",
+      calendar: "primary",
+      start: rounded,
+      end: finish,
+    }).ok,
+  ).toBe(true);
+});
+
+test("calendar unspecified event type follows Google's default", () => {
+  expect(
+    calendarEscalations(
+      { ...create, action: "create" },
+      { ...facts, eventType: "EVENT_TYPE_UNSPECIFIED" },
+    ),
+  ).toEqual(["privacy_unverified"]);
+});
+
+test("calendar size refusal names the endpoint that answered", async () => {
+  const fake = fakeMcp({
+    tools: [
+      {
+        name: "get_event",
+        inputSchema: {
+          type: "object",
+          properties: { eventId: { type: "string" }, calendarId: { type: "string" } },
+          required: ["eventId"],
+        },
+      },
+    ],
+    steps: { get_event: [{ data: { ...raw, summary: "raft".repeat(2000) } }] },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      server: "calendar",
+      account: "ithaca",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+      maxResponseBytes: 4000,
+    });
+    expect(await client.execute("calendar.events.get", { eventId: "raft" })).toMatchObject({
+      ok: false,
+      error: {
+        code: "too_large",
+        reason: "output_too_large",
+        message: expect.stringContaining("Calendar"),
+      },
+    });
+    expect(fake.calls).toEqual(["get_event"]);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("calendar one-sided bounds validate the supplied local time independently", () => {
+  const list = inputFor("list_events");
+  for (const bound of ["startTime", "endTime"]) {
+    for (const local of ["2026-03-29T02:30:00", "2026-10-25T02:30:00"]) {
+      expect(list.safeParse({ [bound]: local, timeZone: "Europe/Berlin" }).success).toBe(false);
+      expect(list.safeParse({ [bound]: local, timeZone: "UTC" }).success).toBe(true);
+    }
+    expect(list.safeParse({ [bound]: start }).success).toBe(true);
+  }
+  expect(list.safeParse({}).success).toBe(true);
+});
+
+test("calendar zones must be named zones on both wire input and all-day output", () => {
+  const events = [{ id: "raft", start: { date: "2026-07-12" }, end: { date: "2026-07-13" } }];
+  for (const timeZone of ["2026-07-12T10:00-17:00", "-17:00", "Ithaca/Raft", "", guest]) {
+    expect(calendarBusyIntervals({ events, timeZone, accessRole: "owner" })).toEqual({
+      complete: false,
+      intervals: [],
+    });
+    expect(inputFor("list_events").safeParse({ timeZone }).success).toBe(false);
+    expect(
+      inputFor("suggest_time").safeParse({
+        attendeeEmails: [guest],
+        startTime: start,
+        endTime: end,
+        timeZone,
+      }).success,
+    ).toBe(false);
+  }
+});
+
+test("calendar free series cannot establish availability without the occurrences", () => {
+  const page = outputs.list_events.parse({
+    accessRole: "owner",
+    events: [{ ...raw, availability: "AVAILABILITY_FREE", recurrence: ["RRULE:FREQ=DAILY"] }],
+  });
+  expect(calendarBusyIntervals(page)).toEqual({ complete: false, intervals: [] });
+});
+
+test("calendar resulting guests must be bare, unique and within the tool limit", () => {
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+    calendar: { invite: ["*@example.com"] },
+  });
+  const input = { action: "update", calendar: "primary", event, scope: "instance", title: "Raft" };
+  for (const attendees of [
+    ["Telemachus <" + guest + ">"],
+    ["<" + guest + ">"],
+    [guest, "telemachus@EXAMPLE.COM"],
+    Array.from({ length: 51 }, (_, index) => "crew" + index + "@example.com"),
+  ]) {
+    expect(
+      decideGoogleCall(
+        policy,
+        { operation: "calendar.event.update", input, facts: { calendar: { ...facts, attendees } } },
+        principal,
+      ),
+    ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
+  }
+});
+
+test("calendar conference evidence includes all documented entry points without access codes", () => {
+  for (const conferenceData of [
+    { sipEntryPoint: { uri: "sip:raft@example.com" } },
+    { phoneEntryPoints: [{ phoneNumber: "raft" }] },
+    { moreDetailsEntryPoint: { uri: "https://example.com/raft" } },
+  ]) {
+    const record = outputs.get_event.parse({ ...raw, conferenceData });
+    expect(record.conferenceData).toEqual(conferenceData);
+    expect(structuredCalendarEvent(record, "primary", event, guest)).not.toHaveProperty(
+      "conferenceData",
+    );
+  }
+  expect(
+    outputs.get_event.parse({
+      ...raw,
+      conferenceData: {
+        sipEntryPoint: { uri: "sip:raft@example.com", codes: [{ value: "raft" }] },
+      },
+    }).conferenceData,
+  ).toEqual({ sipEntryPoint: { uri: "sip:raft@example.com" } });
+});
+
+test("calendar read codecs reject inconsistent event intervals on every path", () => {
+  for (const [from, to] of [
+    [raw.end, raw.start],
+    [raw.start, raw.start],
+    [raw.start, { date: "2026-07-13" }],
+    [{ date: "2026-07-12" }, raw.end],
+    [{ date: "2026-07-13" }, { date: "2026-07-12" }],
+  ]) {
+    const invalid = { ...raw, start: from, end: to };
+    expect(outputs.get_event.safeParse(invalid).success).toBe(false);
+    for (const codec of [outputs.list_events, outputs.search_events]) {
+      expect(codec.safeParse({ events: [invalid] }).success).toBe(false);
+    }
+  }
+  expect(outputs.get_event.safeParse({ id: "raft", status: "cancelled" }).success).toBe(true);
+});
+
+test("calendar reads refuse malformed resolved invitation policy", () => {
+  const block = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const call = {
+    operation: "calendar.events.list",
+    input: { target: "events", calendar: "primary", start, end },
+  };
+  expect(decideGoogleCall(block, call, principal).outcome).toBe("admitted");
+  for (const calendar of [
+    undefined,
+    null,
+    {},
+    { invite: 3 },
+    { invite: [false] },
+    { invite: ["*"] },
+  ]) {
+    expect(decideGoogleCall({ ...block, calendar } as never, call, principal)).toMatchObject({
+      outcome: "refused",
+      cause: "policy_invalid",
+    });
+  }
+});

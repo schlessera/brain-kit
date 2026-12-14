@@ -117,3 +117,25 @@ export const GOOGLE_HOST_CURSOR_PREFIX = "gc_";
 export const GOOGLE_HOST_CURSOR_PATTERN = /^gc_[A-Za-z0-9_-]{16,64}$/;
 export const isGoogleHostCursor = (value: unknown): value is string =>
   text(value) && GOOGLE_HOST_CURSOR_PATTERN.test(value);
+
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
+
+/** An RFC 3339 date-time with a real calendar date, upper-case `T` and `Z`, and no leap second. */
+export function isRfc3339Timestamp(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = RFC3339.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+  if (day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return false;
+  if (match[8] !== "Z" && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
+  return true;
+}
