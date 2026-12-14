@@ -12,7 +12,7 @@ import {
  * holds the Google credential, decides every call under the turn's frozen
  * policy and records the session's taint before a content view returns.
  * Registered as full strict objects (the SDK's raw-shape helper strips extra
- * keys), all nine in the contract's fixed order and always loaded (D44). A
+ * keys), six or nine in the session's fixed order and always loaded (D44). A
  * missing host handler, credential, policy block or connected account is an
  * executable refusal, never a schema removal, so the roster stays fixed
  * whatever the host's configuration or the turn's posture.
@@ -21,8 +21,10 @@ export function registerGoogleTools(
   server: ReturnType<typeof createSdkMcpServer>["instance"],
   bridge: Pick<BackendBridge, "google">,
   observe?: (name: string, description: string, schema: z.ZodObject) => void,
+  calendarTools = true,
 ) {
   for (const contract of GOOGLE_TOOL_CONTRACTS) {
+    if (!calendarTools && contract.name.startsWith("brain_google_calendar_")) continue;
     // One definition feeds both the observed roster and the registration.
     const definition = {
       description: contract.description,

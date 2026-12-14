@@ -41,11 +41,12 @@ interface OwnedTurn {
  */
 interface Snapshot {
   append?: string;
+  calendarTools?: true;
   delivered: SessionPromptFacts;
   turns: Record<string, OwnedTurn>;
   [carried: string]: unknown;
 }
-const OWN_KEYS = new Set(["append", "delivered", "turns"]);
+const OWN_KEYS = new Set(["append", "delivered", "turns", "calendarTools"]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Refuse redirected ancestors, including a storage root aliased into the brain. */
@@ -121,10 +122,20 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     append(): string | undefined {
       return read().append;
     },
-    retainAppend(candidate: string, initialFacts: SessionPromptFacts = {}): string {
+    // Keep the roster choice beside the first append. Never infer it from prompt text:
+    // a custom brief can omit every tool, and policy changes cannot alter a session's tools.
+    calendarTools(): boolean {
+      return read().calendarTools === true;
+    },
+    retainAppend(
+      candidate: string,
+      initialFacts: SessionPromptFacts = {},
+      calendarTools = false,
+    ): string {
       const state = read();
       if (state.append === undefined) {
         state.append = candidate;
+        if (calendarTools) state.calendarTools = true;
         state.delivered = { ...initialFacts };
         write(state);
       }

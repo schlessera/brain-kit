@@ -135,7 +135,7 @@ const GOOGLE_TOOLS = [
   "brain_google_calendar_event",
   "brain_google_calendar_respond",
 ];
-test("Claude lists the host Gmail and Calendar tools on every request and the fixed system names them", () => {
+test("Claude lists all nine Google tools throughout sessions opened with the current roster", () => {
   for (const [name, capture] of Object.entries(captures))
     for (const exchange of main(capture)) {
       const names = (body(exchange).tools as { name: string }[]).map((tool) => tool.name);

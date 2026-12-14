@@ -1895,7 +1895,9 @@ keeps its earlier append. No wire shape changes.
 
 ## Host Calendar tools (additive, 0.46.0, #4222)
 
-Both interactive backends register three more tools after the six Gmail tools.
+For new interactive sessions, both backends register three more tools after the
+six Gmail tools. Sessions opened before Calendar keep the six Google tools
+on resume, even when the owner enables Calendar.
 They use the same name prefix, admission, approval relay and strict
 `{ ok, tool, result }` or `{ ok: false, tool, error }` envelope as Gmail.
 A new session's brief names them. A retained system append keeps its bytes.

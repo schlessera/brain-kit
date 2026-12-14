@@ -224,6 +224,8 @@ export async function readCalendar(
     );
     if (!response.ok) return response.error;
     if (response.value.id !== record.eventId) return missing;
+    // A later card uses this successful read, even if the listing had no display item.
+    ctx.remember({ ...record, item: itemOf(response.value), refresh: true });
     const event = structuredCalendarEvent(response.value, calendar, record.handle, account);
     return fit((scale) =>
       view === "structured"

@@ -66,6 +66,7 @@ const calendarRecord = z
     calendarId: z.string().min(1).max(2048),
     eventId: z.string().min(1).max(2048).nullable(),
     item: GOOGLE_READ_APPROVAL_ITEM_SCHEMA.nullable(),
+    refresh: z.literal(true).optional(),
   })
   .refine((row) => row.handle.startsWith("ev_") === (row.eventId !== null));
 export type CalendarRecord = z.infer<typeof calendarRecord>;
@@ -211,18 +212,18 @@ export function setup(db: Database) {
         const insert = db.query(
           "INSERT INTO google_calendar_handles (session_id,principal_id,brain_id,account_identity,handle,calendar_id,event_id,item_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         );
-        for (const row of rows)
-          insert.run(
-            c.sessionId,
-            c.principalId,
-            c.brainId,
-            c.accountIdentity,
-            row.handle,
-            row.calendarId,
-            row.eventId,
-            row.item ? JSON.stringify(row.item) : null,
-            now,
-          );
+        // An event may have appeared on several pages. Keep every surviving alias in this
+        // chat current, without bringing back a handle purged or evicted during get_event.
+        const refresh = db.query(
+          `UPDATE google_calendar_handles SET item_json=? WHERE ${where} AND calendar_id=? AND event_id=?`,
+        );
+        const owner = [c.sessionId, c.principalId, c.brainId, c.accountIdentity] as const;
+        for (const row of rows) {
+          const item = row.item ? JSON.stringify(row.item) : null;
+          if (row.eventId) refresh.run(item, ...owner, row.calendarId, row.eventId);
+          if (!row.refresh)
+            insert.run(...owner, row.handle, row.calendarId, row.eventId, item, now);
+        }
         db.query(
           "DELETE FROM google_calendar_handles WHERE rowid IN (SELECT rowid FROM google_calendar_handles WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
         ).run(c.sessionId, GOOGLE_READ_ITEM_LIMITS.perSession);

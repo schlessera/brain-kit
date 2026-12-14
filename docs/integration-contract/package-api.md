@@ -1435,6 +1435,9 @@ The tool contracts export `CALENDAR_TOOL_NAMES`, `CALENDAR_READ_CONTRACT`,
 `CalendarEventInput`, `CalendarReadPayload` and `CALENDAR_READ_PAYLOAD_SCHEMA`.
 `GoogleToolsBrief` accepts optional `calendar: { read, event, respond }`
 with the three visible tool names. Omitting it preserves the Gmail brief.
+On the experimental `sessionPromptContext` store, `retainAppend` takes a third
+optional boolean for Calendar roster membership. It defaults to false. Only
+the first append sets the choice, and `calendarTools()` reads it on resume.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 

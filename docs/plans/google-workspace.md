@@ -776,14 +776,14 @@ above that line and did not change with the transport.
 
 ## 9. What the model and the user see
 
-**Tools.** Nine tools, in every interactive roster on both backends, as the GitHub
-tools are: always present, always loaded, deciding availability at call time.
+**Tools.** Nine tools in new interactive sessions on both backends. They are
+always loaded and decide availability at call time.
 G1b registers the six Gmail tools, reserving their write slots for the MCP
 implementations in #4213 and #4214. Implementing writes must preserve those
 schemas and roster entries. C1 registers the three Calendar tools. So the roster changes twice, not at every
-landing. Sessions retained from before a change see the new tools on their next
-turn, as happened when the GitHub tools shipped; their retained append keeps its
-earlier bytes. Every interactive session pays the schemas and the brief line from
+landing. C1 pins Calendar membership with the first system append. Sessions
+retained from before Calendar keep the six Gmail tools and their original
+append on resume (#4222). Every interactive session pays the schemas and the brief line from
 G1b on, whether or not its brain enables Google, so descriptions stay short and
 G1b's landing records the measured schema token cost. The fixed system brief
 gains one line naming the tools, saying that `curl`, WebFetch and shell commands

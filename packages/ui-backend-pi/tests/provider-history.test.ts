@@ -136,14 +136,15 @@ const GOOGLE_TOOLS = [
   "brain_google_calendar_event",
   "brain_google_calendar_respond",
 ];
-test("Pi lists the host Gmail and Calendar tools on every request and the fixed system names them", () => {
+test("Pi keeps the original six Google tools on older chats and all nine on new chats", () => {
   for (const [name, capture] of Object.entries(captures))
     for (const exchange of main(capture)) {
       const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
+      const legacy = name === "retained" || name === "retained_read";
       expect(
-        GOOGLE_TOOLS.filter((tool) => !names.includes(tool)),
-        `GMAIL_TOOLS_IN_EVERY_REQUEST ${name}`,
-      ).toEqual([]);
+        names.filter((tool) => tool.startsWith("brain_google_")).sort(),
+        `CALENDAR_RETAINED_ROSTER ${name}`,
+      ).toEqual((legacy ? GOOGLE_TOOLS.slice(0, 6) : [...GOOGLE_TOOLS]).sort());
     }
   for (const name of ["control", "repository", "promotion", "datatree"])
     for (const exchange of main(captures[name]!)) {

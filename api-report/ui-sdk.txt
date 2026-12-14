@@ -24509,11 +24509,12 @@ signatures (every public export and the types it is made of)
     export function sessionPromptContext(root: string, brainPath: string, sessionId: string): {
         acknowledge(id: string, providerId?: string, observedWire?: string): void;
         append(): string | undefined;
+        calendarTools(): boolean;
         prepare(original: string, facts: SessionPromptFacts): {
             id: string;
             text: string;
         };
-        retainAppend(candidate: string, initialFacts?: SessionPromptFacts): string;
+        retainAppend(candidate: string, initialFacts?: SessionPromptFacts, calendarTools?: boolean): string;
         retained(keys: readonly string[], update: (values: Record<string, unknown>) => Record<string, unknown> | undefined): void;
         userText(providerId: string, wire: string): string;
         userTexts(): (providerId: string, wire: string) => string;

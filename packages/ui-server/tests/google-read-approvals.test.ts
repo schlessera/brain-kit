@@ -5351,10 +5351,17 @@ test("calendar event approvals use only this chat's saved title and start, never
   expect(h.cards.at(-1)?.input).toMatchObject({
     item: { known: true, subject: event.summary, allDayStart: "2026-07-12", date: null },
   });
+  event.summary = "The council at Ithaca";
+  event.start.date = "2026-07-14";
+  event.end.date = "2026-07-15";
   // An older row without its display record can still identify the event to Google.
   h.db.run("UPDATE google_calendar_handles SET item_json=NULL");
   expect(await read()).toMatchObject({ ok: true });
   expect(h.cards.at(-1)?.input).toMatchObject({ item: { known: false, reason: "not_returned" } });
+  expect(await read()).toMatchObject({ ok: true });
+  expect(h.cards.at(-1)?.input, "CALENDAR_REFETCH_REFRESHES_ITEM").toMatchObject({
+    item: { known: true, subject: event.summary, allDayStart: "2026-07-14", date: null },
+  });
   expect(h.fake.calls).toEqual([
     "list_events",
     "list_events",
@@ -5362,10 +5369,12 @@ test("calendar event approvals use only this chat's saved title and start, never
     "get_event",
     "get_event",
     "get_event",
+    "get_event",
+    "get_event",
   ]);
   h.state.status.connectedAt = "2026-07-12T10:00:00Z";
   expect(await read()).toMatchObject({ ok: false, error: { code: "not_found" } });
-  expect(h.fake.calls).toHaveLength(6);
+  expect(h.fake.calls).toHaveLength(8);
 });
 
 test("calendar content is bounded after escaping and a failed handle write releases nothing", async () => {

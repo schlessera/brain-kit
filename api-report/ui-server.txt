@@ -3125,6 +3125,7 @@ signatures (every public export and the types it is made of)
                 unavailable: "unavailable";
             }>;
         }, z.core.$strict>], "known">>;
+        refresh: z.ZodOptional<z.ZodLiteral<true>>;
     }, z.core.$strict>;
   calendarScope (packages/ui-server/src/google/read-grants.ts)
     const calendarScope: z.ZodObject<{

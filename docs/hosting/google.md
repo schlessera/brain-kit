@@ -6,7 +6,8 @@ A hosted turn reads and changes the owner's Gmail through six host tools:
 `brain_google_gmail_send` and `brain_google_gmail_trash`. The host holds the
 credential and calls Google's Workspace MCP servers itself. Workers never get a
 Google credential, the token file or its key, so nothing a turn runs in its
-shell can act as you on Google. With `calendar` in `google.services`,
+shell can act as you on Google. Start a new chat to use Calendar after an
+upgrade. Existing chats keep their original tools. With `calendar` in `google.services`,
 `brain_google_calendar_read` can list calendars and events, search the primary
 calendar, read one event and check availability. The event and response
 tools refuse changes in C1. A Calendar read needs the same owner and model
@@ -23,7 +24,8 @@ for the same read. A missing scope blocks that read before any request.
 Structured results use chat-specific handles. Only content views expose
 third-party text to the model. The host keeps the underlying identifiers
 and bounded event titles and start times in the UI database for the chat's
-approval cards. Deleting a chat clears its handles. Disconnect clears them
+approval cards. Reading an event again refreshes its title and start for
+later cards in that chat. Deleting a chat clears its handles. Disconnect clears them
 even for chats you keep. Partial coverage cannot establish free time.
 See [Calendar tools](../integration-contract/mcp.md#host-calendar-tools-additive-0460-4222).
 

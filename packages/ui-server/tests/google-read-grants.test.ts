@@ -177,6 +177,10 @@ test("google read grants, Calendar handles and answered dialog are scrubbed by c
     ).toBeNull();
   const other = { ...binding, sessionId: "aeaea" };
   await h.store.saveCalendarHandles(other, [entry], AT);
+  const updated = { ...entry.item, subject: "The assembly at Ithaca" };
+  await h.store.saveCalendarHandles(binding, [{ ...entry, item: updated, refresh: true }], AT + 1);
+  expect(h.store.calendarHandle(binding, handle)?.item).toEqual(updated);
+  expect(h.store.calendarHandle(other, handle)).toEqual(entry);
   await h.store.recordItems("voyage", [LOOM_ITEM], AT);
   await h.store.recordItems("aeaea", [LOOM_ITEM], AT);
   await h.store.markItemGap("voyage", AT, "record_failed", "SQLiteError");
@@ -215,6 +219,7 @@ test("google read grants, Calendar handles and answered dialog are scrubbed by c
   expect(() => h.store.calendarHandle(binding, handle)).toThrow();
   await expect(h.store.saveCalendarHandles(binding, [entry], AT + 1)).rejects.toThrow();
   await createGoogleDisconnectStore(h.db).purge("google_calendar_handles", ["aeaea"]);
+  await h.store.saveCalendarHandles(other, [{ ...entry, item: updated, refresh: true }], AT + 2);
   expect(h.store.calendarHandle(other, handle)).toBeNull();
   expect(items(h.db), "GOOGLE_ITEMS_SCRUBBED").toEqual([{ session_id: "aeaea" }]);
   expect(

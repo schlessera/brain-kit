@@ -148,6 +148,7 @@ export interface BrainToolDeps {
     web?: boolean;
     github?: boolean;
     google?: boolean;
+    calendarTools?: boolean;
   };
 }
 
