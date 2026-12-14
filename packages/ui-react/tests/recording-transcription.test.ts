@@ -488,10 +488,11 @@ test("a deletion queued during status recovery is drained without another connec
     const method = init?.method ?? "GET";
     methods.push(method);
     if (method === "GET") {
+      if (!_url.includes(other)) return Response.json(done);
       started = true;
       await gate;
-      // The discarded recording has no remote receipt.
-      return _url.includes(other) ? new Response("{}", { status: 404 }) : Response.json(done);
+      // The host completed the recording while the local copy was discarded.
+      return Response.json({ ...done, recordingId: other });
     }
     return Response.json({ status: "consumed" });
   };
@@ -506,7 +507,8 @@ test("a deletion queued during status recovery is drained without another connec
   } finally {
     release();
   }
-  await f.settled();
+  // Applying that late receipt fails. The queued deletion must still run in cleanup.
+  await expect(f.settled()).rejects.toThrow("The transcription does not match this recording");
   expect(methods, "queued deletion drains after the active recovery completes").toContain("DELETE");
   expect(f.data.has(`recording:tombstone:${other}`)).toBe(false);
 });
