@@ -1105,7 +1105,7 @@ export function ChatPage() {
                       // discs' band, not under the chat policy disc at the top-left
                       // (D59). Only these: a margin on every control would move
                       // the destination press's scroll off the latest turn.
-                      className="mx-auto max-w-3xl divide-y divide-border/20 [&_[data-transcript-trigger]]:scroll-mt-14"
+                      className="mx-auto max-w-3xl [&_[data-transcript-trigger]]:scroll-mt-14"
                     >
                       {dialogueNotice && (
                         <p role="status" className="py-3 text-sm">
