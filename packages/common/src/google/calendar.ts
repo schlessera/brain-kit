@@ -1,4 +1,4 @@
-import { calendarRange, calendarSlotMinutes, calendarZone } from "./calendar-time.js";
+import { calendarRange, calendarSlotMinutes, calendarMidnight } from "./calendar-time.js";
 import type { McpValue } from "./mcp/tools.js";
 import { z } from "zod";
 import { googleAccountsMatch, parseGoogleAllowListEntry } from "./address.js";
@@ -244,14 +244,13 @@ export function structuredCalendarEvent(
 function busyInterval(record: EventRecord, zone?: string) {
   const times = interval(record.start, record.end);
   if (!times?.all_day) return times;
-  if (!zone || !calendarZone(zone)) return null;
+  if (!zone) return null;
   try {
-    const midnight = (date: string) =>
-      Temporal.PlainDate.from(date).toZonedDateTime(zone).toInstant();
-    const start = midnight(times.start);
-    const end = midnight(times.end);
-    if (Temporal.Instant.compare(start, end) >= 0) return null;
-    return { start: start.toString(), end: end.toString(), all_day: true };
+    const start = calendarMidnight(times.start, zone);
+    const end = calendarMidnight(times.end, zone);
+    if (!timestamp.safeParse(start).success || !timestamp.safeParse(end).success || start >= end)
+      return null;
+    return { start, end, all_day: true };
   } catch {
     return null;
   }

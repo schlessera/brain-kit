@@ -678,3 +678,49 @@ test("calendar free series cannot establish availability without the occurrences
   });
   expect(calendarBusyIntervals(page)).toEqual({ complete: false, intervals: [] });
 });
+
+test("calendar resulting guests must be bare, unique and within the tool limit", () => {
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+    calendar: { invite: ["*@example.com"] },
+  });
+  const input = { action: "update", calendar: "primary", event, scope: "instance", title: "Raft" };
+  for (const attendees of [
+    ["Telemachus <" + guest + ">"],
+    ["<" + guest + ">"],
+    [guest, "telemachus@EXAMPLE.COM"],
+    Array.from({ length: 51 }, (_, index) => "crew" + index + "@example.com"),
+  ]) {
+    expect(
+      decideGoogleCall(
+        policy,
+        { operation: "calendar.event.update", input, facts: { calendar: { ...facts, attendees } } },
+        principal,
+      ),
+    ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
+  }
+});
+
+test("calendar conference evidence includes all documented entry points without access codes", () => {
+  for (const conferenceData of [
+    { sipEntryPoint: { uri: "sip:raft@example.com" } },
+    { phoneEntryPoints: [{ phoneNumber: "raft" }] },
+    { moreDetailsEntryPoint: { uri: "https://example.com/raft" } },
+  ]) {
+    const record = outputs.get_event.parse({ ...raw, conferenceData });
+    expect(record.conferenceData).toEqual(conferenceData);
+    expect(structuredCalendarEvent(record, "primary", event, guest)).not.toHaveProperty(
+      "conferenceData",
+    );
+  }
+  expect(
+    outputs.get_event.parse({
+      ...raw,
+      conferenceData: {
+        sipEntryPoint: { uri: "sip:raft@example.com", codes: [{ value: "raft" }] },
+      },
+    }).conferenceData,
+  ).toEqual({ sipEntryPoint: { uri: "sip:raft@example.com" } });
+});

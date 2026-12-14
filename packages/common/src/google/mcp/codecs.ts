@@ -91,6 +91,7 @@ const person = z.object({
   self: z.boolean().optional(),
   responseStatus: text.optional(),
 });
+const conferenceEntry = z.object({ uri: text.optional() });
 const event = z.object({
   id: text.min(1),
   status: text.optional(),
@@ -111,7 +112,12 @@ const event = z.object({
   eventType: text.optional(),
   conferenceUrl: text.optional(),
   conferenceData: z
-    .object({ videoEntryPoint: z.object({ uri: text.optional() }).optional() })
+    .object({
+      videoEntryPoint: conferenceEntry.optional(),
+      sipEntryPoint: conferenceEntry.optional(),
+      moreDetailsEntryPoint: conferenceEntry.optional(),
+      phoneEntryPoints: z.array(z.object({ phoneNumber: text.optional() })).optional(),
+    })
     .optional(),
   attachments: z.array(z.object({})).optional(),
 });

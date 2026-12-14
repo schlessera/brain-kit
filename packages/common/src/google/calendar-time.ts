@@ -1,38 +1,62 @@
-/** Temporal also accepts offsets or a full date-time as a zone. Calendar
- * specifies IANA names, including UTC and names such as Etc/GMT+3. */
-export function calendarZone(zone: string): boolean {
-  if (!/^[A-Za-z][A-Za-z0-9_+./-]{0,127}$/.test(zone)) return false;
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: zone });
-    return true;
-  } catch {
-    return false;
-  }
+/** Google expects named IANA zones, never offsets or date-time strings. */
+function formatter(zone: string) {
+  if (!/^[A-Za-z][A-Za-z0-9_+./-]{0,127}$/.test(zone)) throw new RangeError();
+  return new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" });
 }
 
-/** Offset timestamps are instants. Local MCP arguments without a zone are
- * wall times in Google's account zone, never in the host machine's zone. */
+function offsetAt(zone: Intl.DateTimeFormat, at: number) {
+  const name = zone.formatToParts(at).find((part) => part.type === "timeZoneName")?.value;
+  if (name === "GMT") return 0;
+  const match = name?.match(/^GMT([+-])(\d\d):(\d\d)(?::(\d\d))?$/);
+  if (!match) throw new RangeError();
+  return (
+    (match[1] === "-" ? -1 : 1) *
+    (Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] ?? 0)) *
+    1000
+  );
+}
+
+/** Find each offset either side of a possible transition, then round-trip
+ * the proposed instant through the zone. Refuse missing and ambiguous times.
+ * The minimum supported Bun lacks Temporal. */
+function localMillis(wall: number, zone: Intl.DateTimeFormat) {
+  const day = 86400000;
+  const offsets = new Set([
+    offsetAt(zone, wall - day),
+    offsetAt(zone, wall),
+    offsetAt(zone, wall + day),
+  ]);
+  const valid = [...offsets].filter((offset) => offsetAt(zone, wall - offset) === offset);
+  if (valid.length !== 1) throw new RangeError();
+  return wall - valid[0]!;
+}
+
+export function calendarMidnight(date: string, zone: string) {
+  const at = localMillis(Date.parse(date + "T00:00:00Z"), formatter(zone));
+  return new Date(at).toISOString().replace(".000Z", "Z");
+}
+
 const offset = /(?:Z|[+-]\d{2}:\d{2})$/;
+/** Parse whole seconds separately so all nine fractional digits survive.
+ * Without a zone or offset the caller can only compare two wall times. */
+function nanos(value: string, zone?: Intl.DateTimeFormat) {
+  const fraction = value.match(/\.(\d+)/)?.[1] ?? "";
+  if (fraction.length > 9) throw new RangeError();
+  const whole = value.replace(/\.\d+/, "");
+  const absolute = offset.test(whole);
+  const ms = Date.parse(absolute ? whole : whole + "Z");
+  const at = absolute || !zone ? ms : localMillis(ms, zone);
+  return BigInt(at) * 1000000n + BigInt(fraction.padEnd(9, "0"));
+}
+
 export function calendarRange(start?: string, end?: string, zone?: string): boolean {
   try {
-    if (zone !== undefined && !calendarZone(zone)) return false;
-    if (start?.length === 10 && end?.length === 10)
-      return Temporal.PlainDate.compare(start, end) < 0;
-    function bound(value: string) {
-      if (offset.test(value)) return Temporal.Instant.from(value);
-      const local = Temporal.PlainDateTime.from(value);
-      return zone ? local.toZonedDateTime(zone, { disambiguation: "reject" }).toInstant() : local;
-    }
-    const from = start === undefined ? undefined : bound(start);
-    const to = end === undefined ? undefined : bound(end);
-    if (!from || !to) return true;
-    if (from instanceof Temporal.PlainDateTime && to instanceof Temporal.PlainDateTime)
-      return Temporal.PlainDateTime.compare(from, to) < 0;
-    return (
-      from instanceof Temporal.Instant &&
-      to instanceof Temporal.Instant &&
-      Temporal.Instant.compare(from, to) < 0
-    );
+    const named = zone === undefined ? undefined : formatter(zone);
+    if (start?.length === 10 && end?.length === 10) return start < end;
+    if (!named && start && end && offset.test(start) !== offset.test(end)) return false;
+    const from = start === undefined ? undefined : nanos(start, named);
+    const to = end === undefined ? undefined : nanos(end, named);
+    return from === undefined || to === undefined || from < to;
   } catch {
     return false;
   }
@@ -47,12 +71,12 @@ export function calendarSlotMinutes(
   flatEnd?: string,
 ): number | null {
   try {
-    const from = Temporal.Instant.from(start);
-    const to = Temporal.Instant.from(end);
-    if ((flatStart && !from.equals(flatStart)) || (flatEnd && !to.equals(flatEnd))) return null;
-    const nanos = to.epochNanoseconds - from.epochNanoseconds;
+    const from = nanos(start);
+    const to = nanos(end);
+    if ((flatStart && from !== nanos(flatStart)) || (flatEnd && to !== nanos(flatEnd))) return null;
+    const elapsed = to - from;
     const minute = 60_000_000_000n;
-    return nanos > 0n && nanos % minute === 0n ? Number(nanos / minute) : null;
+    return elapsed > 0n && elapsed % minute === 0n ? Number(elapsed / minute) : null;
   } catch {
     return null;
   }

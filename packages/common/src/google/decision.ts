@@ -41,6 +41,7 @@
  * refuse, an unknown routing verdict is unproven, an unknown posture or
  * principal refuses. Nothing unknown ever admits.
  */
+import { calendarAttendees } from "./calendar.js";
 import { matchGoogleAllowList } from "./address.js";
 import {
   escalateGoogleEffect,
@@ -831,6 +832,7 @@ function decide(
         : [];
     if (
       !isStrings(guests) ||
+      !calendarAttendees.safeParse(guests).success ||
       !isStrings(policy.calendar?.invite) ||
       matchGoogleAllowList(
         [...new Set([...guests, ...(isStrings(input.attendees) ? input.attendees : [])])],
