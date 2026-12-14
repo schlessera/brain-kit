@@ -79,6 +79,10 @@ afterEach(() => {
  * the note rule up front, in its refusals' words. Everything else stays byte-identical.
  * #6028's review re-records only that bullet's shell reach in the same four modes: it
  * names no file outside the brain. Everything else stays byte-identical.
+ * #6085 re-records only the schema digest and the Gmail bullet's refusal line in the same
+ * four modes: the modify and trash descriptions route a longer thread through its message
+ * ids, and both they and the bullet split an items_per_call refusal. Everything else stays
+ * byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

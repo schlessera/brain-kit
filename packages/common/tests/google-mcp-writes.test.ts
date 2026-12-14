@@ -1197,10 +1197,11 @@ test("a modify whose threads pass 25 messages names the messages it counted and 
     const id = `19a0c3d2e4f5${(0x1000 + i).toString(16)}`;
     s.mailbox.messages.set(id, { id, threadId: HALL, labelIds: ["INBOX"] });
   }
+  // The hall's thread is over the limit by itself, so the refusal names its message ids, not a split (#6085).
   const over = (covers: string, count: number) => ({
     code: "policy_denied",
     reason: "items_per_call",
-    message: `This modify covers ${covers} messages in its threads; at most 25 per call. Split it. Nothing was changed.`,
+    message: `This modify covers ${covers} messages in its threads; at most 25 per call. One thread holds 26 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.`,
     count,
     limit: 25,
   });
@@ -1231,10 +1232,11 @@ test("a modify under a policy limit below 25 stops reading threads at it and nam
   };
   grow(HALL, 0x1000, 11);
   grow(LOOM, 0x2000, 17);
-  const over = (covers: string, count: number, limit: number) => ({
+  // A thread over the limit by itself is named with its message ids; several together split (#6085).
+  const over = (covers: string, count: number, limit: number, thread?: number) => ({
     code: "policy_denied",
     reason: "items_per_call",
-    message: `This modify covers ${covers} messages in its threads; the policy's google.limits.items_per_call allows at most ${limit} per call. Split it. Nothing was changed.`,
+    message: `This modify covers ${covers} messages in its threads; the policy's google.limits.items_per_call allows at most ${limit} per call. ${thread === undefined ? "Split it." : `One thread holds ${thread} messages; act on its messages by id from a read, only those the change applies to.`} Nothing was changed.`,
     count,
     limit,
   });
@@ -1250,13 +1252,17 @@ test("a modify under a policy limit below 25 stops reading threads at it and nam
     s.fake.requests.filter((request) => request.params.name === name).length;
   // The first thread passes the policy's 10: refused there, naming 10, with the loom's thread and every message unread.
   expect(await archive(10, [HALL, LOOM]), "MODIFY_POLICY_LIMIT_FIRST").toEqual(
-    over("at least 12", 12, 10),
+    over("at least 12", 12, 10, 12),
   );
   expect([reads("get_thread"), reads("get_message")], "MODIFY_POLICY_LIMIT_STOPS_READS").toEqual([
     1, 0,
   ]);
   // One thread, every message counted: an exact count, under 25 yet over the policy's limit.
-  expect(await archive(10, [LOOM]), "MODIFY_POLICY_LIMIT_EXACT").toEqual(over("18", 18, 10));
+  expect(await archive(10, [LOOM]), "MODIFY_POLICY_LIMIT_EXACT").toEqual(over("18", 18, 10, 18));
+  // Neither thread is over 18 by itself, the loom's exactly at it: only together are they over, so the call splits.
+  expect(await archive(18, [HALL, LOOM]), "MODIFY_SEVERAL_THREADS_SPLIT").toEqual(
+    over("30", 30, 18),
+  );
   // At the policy's limit the thread still resolves.
   expect(await archive(12, [HALL]), "MODIFY_POLICY_LIMIT_AT_LIMIT").toBe(12);
   expect(s.writes()).toHaveLength(0);

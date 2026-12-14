@@ -3,6 +3,7 @@ import {
   decideGoogleCall,
   decideGoogleCallBeforePreReads,
   GOOGLE_NOT_FOUND_MESSAGE,
+  gmailItemsPerCallError,
   resolveGooglePolicy,
   type GoogleDecision,
   type GoogleDecisionCall,
@@ -992,6 +993,7 @@ describe("limits", () => {
       ),
     );
     // A thread target counts every message the pre-reads found in its threads.
+    // One thread over the limit by itself cannot be split as a thread: the refusal names its message ids (#6085).
     const threads: GoogleDecisionCall = {
       operation: "gmail.modify",
       input: { thread_ids: [THREAD], remove_label_ids: ["INBOX"] },
@@ -999,6 +1001,21 @@ describe("limits", () => {
     expect(
       refusal(decideGoogleCall(allow({ items_per_call: 3 }), threads, facts({ items: 4 }))),
       "POLICY_LIMIT_NAMES_THREAD_MESSAGES",
+    ).toEqual(
+      limited(
+        4,
+        3,
+        "This modify covers 4 messages in its threads; the policy's google.limits.items_per_call allows at most 3 per call. One thread holds 4 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.",
+      ),
+    );
+    // Several thread targets over the limit together, none known to be over it alone, still split.
+    const several: GoogleDecisionCall = {
+      operation: "gmail.modify",
+      input: { thread_ids: [THREAD, M1], remove_label_ids: ["INBOX"] },
+    };
+    expect(
+      refusal(decideGoogleCall(allow({ items_per_call: 3 }), several, facts({ items: 4 }))),
+      "POLICY_LIMIT_SEVERAL_THREADS_SPLIT",
     ).toEqual(
       limited(
         4,
@@ -1014,6 +1031,44 @@ describe("limits", () => {
         0,
         "This modify covers at least 1 message in its threads; the policy's google.limits.items_per_call allows none. Nothing was changed.",
       ),
+    );
+  });
+
+  test("a per-call refusal names a thread's message ids only when that thread alone is over a limit above none (#6085)", () => {
+    const over = (count: number, limit: number, thread: number | null, floor = false) =>
+      gmailItemsPerCallError("gmail.trash", count, limit, {
+        threads: thread !== null,
+        floor,
+        policy: false,
+        thread,
+      });
+    // A floor count whose first thread is already over the limit by itself.
+    expect(over(30, 25, 30, true), "ITEMS_PER_CALL_FLOOR_THREAD_ROUTE").toEqual({
+      code: "policy_denied",
+      reason: "items_per_call",
+      message:
+        "This trash covers at least 30 messages in its threads; at most 25 per call. One thread holds 30 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.",
+      count: 30,
+      limit: 25,
+    });
+    // A thread of exactly the limit fits one call by itself: the call splits.
+    expect(over(26, 25, 25).message, "ITEMS_PER_CALL_THREAD_AT_LIMIT_SPLITS").toBe(
+      "This trash covers 26 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+    );
+    // Message ids count no thread, and a limit of none suggests no way through.
+    expect(over(26, 25, null).message, "ITEMS_PER_CALL_IDS_SPLIT").toBe(
+      "This trash covers 26 messages; at most 25 per call. Split it. Nothing was changed.",
+    );
+    expect(
+      gmailItemsPerCallError("gmail.trash", 3, 0, {
+        threads: true,
+        floor: false,
+        policy: true,
+        thread: 3,
+      }).message,
+      "ITEMS_PER_CALL_NONE_NO_ROUTE",
+    ).toBe(
+      "This trash covers 3 messages in its threads; the policy's google.limits.items_per_call allows none. Nothing was changed.",
     );
   });
 });

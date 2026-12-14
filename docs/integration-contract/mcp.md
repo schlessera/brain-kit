@@ -3235,30 +3235,45 @@ inverse recorded before the fence stays as it was, for the purge.
   covers at most 25 messages (`GMAIL_LIMITS.idsPerCall`), a thread counting
   every message in it, and at most the policy's `limits.items_per_call`. Both
   tools' descriptions say so before any call, built from the catalog's
-  constant: `At most 25 messages per call; a thread counts as all its
-  messages (message_count in search results).` More than 25 `message_ids`
+  constant, with the way through for a thread over the limit by itself, which
+  cannot be split as a thread (#6085): `At most 25 messages per call; a thread
+  counts as all its messages (message_count in search results). A longer
+  thread: its message ids from a read, only those the change applies
+  to.` Their refusal line, unlike the draft's and the send's, splits on this
+  refusal instead of stopping: `On an unavailable or policy_denied error, tell
+  the user and stop, except items_per_call: split the call; only brain_busy may
+  be called again, once.` More than 25 `message_ids`
   or `thread_ids` are refused earlier by the input schema, as
   `invalid_input/schema`. Past that, either limit refuses
   `policy_denied/items_per_call`, and the error adds `count`, the messages
   counted, and `limit`, the limit met, both whole numbers
   (`gmailItemsPerCallError`, `packages/common/src/google/decision.ts`). The
-  catalog's limit says `This modify covers 26 messages in its threads; at
-  most 25 per call. Split it. Nothing was changed.`; the policy's says `This
-  trash covers 3 messages; the policy's google.limits.items_per_call allows at
-  most 2 per call. Split it. Nothing was changed.`, or `allows none.` with no
-  split under a limit of 0. A thread target is counted as it is read: the
+  catalog's limit, met by two threads of 13 messages, says `This modify covers
+  26 messages in its threads; at most 25 per call. Split it. Nothing was
+  changed.`; the policy's says `This trash covers 3 messages; the policy's
+  google.limits.items_per_call allows at most 2 per call. Split it. Nothing
+  was changed.`, or `allows none.` with no split under a limit of 0. When the
+  thread target the count stopped at is over the limit by itself, the message
+  names its message ids instead of a split, with the same `count`, `limit`
+  and reason, whether or not the count is a floor (#6085): one thread of 26
+  messages says `This modify covers 26 messages in its threads; at most 25 per
+  call. One thread holds 26 messages; act on its messages by id from
+  gmail.read, only those the change applies to. Nothing was changed.` A call
+  over the limit only because of several targets, none over it alone, keeps
+  `Split it.` A thread target is counted as it is read: the
   lower of the two limits refuses at the first thread that passes it, before
   the rest or any message are read, and names that limit, in the policy's
   words when the policy's is the lower (#6053, `prepareGmailModify` and
   `prepareGmailTrash`, `packages/common/src/google/mcp/writes.ts`). Under an
   `items_per_call` of 10, threads of 12 and 18 messages first refuse as `This
   modify covers at least 12 messages in its threads; the policy's
-  google.limits.items_per_call allows at most 10 per call. Split it. Nothing
-  was changed.`, never naming 25. Before the pre-reads the policy's limit
-  counts each thread as one message. Such a count is the fewest messages the
-  call covers, which the message gives as `at least 12 messages`. The
-  host's refusal envelope keeps an error's `count` and `limit` when they are
-  whole numbers (`refusal`, `packages/ui-server/src/google/host.ts`).
+  google.limits.items_per_call allows at most 10 per call. One thread holds 12
+  messages; act on its messages by id from a read, only those the change
+  applies to. Nothing was changed.`, never naming 25. Before the pre-reads the
+  policy's limit counts each thread as one message. Such a count is the fewest
+  messages the call covers, which the message gives as `at least 12 messages`.
+  The host's refusal envelope keeps an error's `count` and `limit` when they
+  are whole numbers (`refusal`, `packages/ui-server/src/google/host.ts`).
 - **Inverse lifetime and settlement (#5577).** No write is stored as
   resolved while its outcome is not. Host start, before writes are ready and
   before it prunes, settles as `unknown` every write a stopped host left: a

@@ -47,8 +47,8 @@ test("the brief names the host Gmail tools under the backend's visible names, th
     expect(text.replace(/\s+/g, " "), "GOOGLE_BRIEF_STRUCTURED_UNTAINTED").toContain(
       "ask for view structured when ids, labels and dates are enough to act on, which keeps this session untainted, and content only to read what was written.",
     );
-    expect(text, "GOOGLE_BRIEF_REFUSALS").toContain(
-      "If these tools answer unavailable, policy_denied or approval_denied, report\n  what they said and stop.",
+    expect(text.replace(/\s+/g, " "), "GOOGLE_BRIEF_REFUSALS").toContain(
+      "If these tools answer unavailable, policy_denied or approval_denied, report what they said and stop, except a policy_denied for items_per_call, which asks for a smaller call. brain_busy alone may be called again, once.",
     );
     expect(text, "GOOGLE_BRIEF_READ_APPROVAL").toContain(
       "A read may wait for the owner's approval.",
