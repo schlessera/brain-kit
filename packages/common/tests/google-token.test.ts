@@ -1513,6 +1513,7 @@ describe("google token: the session", () => {
       ).toEqual({
         ok: false,
         error: expect.objectContaining({ code: "unavailable", reason: "revoked" }),
+        facts: { httpStatus: 401 },
       });
       expect(tokens.revoked()).toBe(true);
       const after = revokedFake.requests.length;

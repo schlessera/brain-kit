@@ -2720,6 +2720,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
         owns: (id, sessionId) =>
           ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
+        log: brainLog,
       }),
     );
     app.route(
