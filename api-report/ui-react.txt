@@ -1790,7 +1790,17 @@ signatures (every public export and the types it is made of)
                 expiresAt: number;
                 includesFutureRepositories: boolean;
                 proposed: string;
-                repositoryIdentity: null;
+                repositoryIdentity: null | {
+                    ownerId: string;
+                    private: boolean;
+                    selector: {
+                        host: "github.com";
+                        kind: "github_repository";
+                        owner: string;
+                        repository: string;
+                        repositoryId: string;
+                    };
+                };
                 reviewId: string;
                 reviewedBytesHash: string;
             };
@@ -2562,7 +2572,17 @@ signatures (every public export and the types it is made of)
                 expiresAt: number;
                 includesFutureRepositories: boolean;
                 proposed: string;
-                repositoryIdentity: null;
+                repositoryIdentity: null | {
+                    ownerId: string;
+                    private: boolean;
+                    selector: {
+                        host: "github.com";
+                        kind: "github_repository";
+                        owner: string;
+                        repository: string;
+                        repositoryId: string;
+                    };
+                };
                 reviewId: string;
                 reviewedBytesHash: string;
             };
@@ -3931,7 +3951,17 @@ signatures (every public export and the types it is made of)
                 expiresAt: number;
                 includesFutureRepositories: boolean;
                 proposed: string;
-                repositoryIdentity: null;
+                repositoryIdentity: null | {
+                    ownerId: string;
+                    private: boolean;
+                    selector: {
+                        host: "github.com";
+                        kind: "github_repository";
+                        owner: string;
+                        repository: string;
+                        repositoryId: string;
+                    };
+                };
                 reviewId: string;
                 reviewedBytesHash: string;
             };
@@ -4703,7 +4733,17 @@ signatures (every public export and the types it is made of)
                 expiresAt: number;
                 includesFutureRepositories: boolean;
                 proposed: string;
-                repositoryIdentity: null;
+                repositoryIdentity: null | {
+                    ownerId: string;
+                    private: boolean;
+                    selector: {
+                        host: "github.com";
+                        kind: "github_repository";
+                        owner: string;
+                        repository: string;
+                        repositoryId: string;
+                    };
+                };
                 reviewId: string;
                 reviewedBytesHash: string;
             };

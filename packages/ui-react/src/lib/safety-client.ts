@@ -15,7 +15,8 @@ export function createSafetyClient(
   let connected = false,
     admissions = false,
     nonDelivery = false,
-    attribution = false;
+    attribution = false,
+    repositories = false;
   function disconnected(): void {
     connected = false;
     requestId = null;
@@ -41,6 +42,7 @@ export function createSafetyClient(
       ...(admissions ? { includeAdmissions: true as const } : {}),
       ...(nonDelivery ? { includeNonDelivery: true as const } : {}),
       ...(attribution ? { includeAttribution: true as const } : {}),
+      ...(repositories ? { includeRepositoryProvenance: true as const } : {}),
     });
   }
   function selected(): void {
@@ -85,6 +87,8 @@ export function createSafetyClient(
         // The host decides attribution (#4513); the client never infers it.
         attribution = msg.capabilities?.sessionSafetyAttribution === true;
         admissions = msg.capabilities?.sessionSafetyAdmissionEvidence === true;
+        // Repository read provenance only from a host that sends it (#3615).
+        repositories = msg.capabilities?.sessionSafetyRepositoryProvenance === true;
         const future =
           msg.capabilities?.sessionSafetyFutureRules === true &&
           msg.safetyCapabilities?.review === true;
@@ -103,6 +107,10 @@ export function createSafetyClient(
               hostRules,
               domainRules,
               hostReview,
+              // A repository rule from one verified read, only with live owner review (#3615).
+              repositoryFutureRules:
+                msg.safetyCapabilities.review === true &&
+                msg.capabilities?.sessionSafetyRepositoryRules === true,
               // One host's "Save rule" binds the per-host decision: never without its offer (#5985).
               hostFutureRules:
                 future && !!hostReview && msg.capabilities?.sessionSafetyHostFutureRules === true,
@@ -148,6 +156,7 @@ export function createSafetyClient(
             ...(admissions ? { includeAdmissions: true as const } : {}),
             ...(nonDelivery ? { includeNonDelivery: true as const } : {}),
             ...(attribution ? { includeAttribution: true as const } : {}),
+            ...(repositories ? { includeRepositoryProvenance: true as const } : {}),
           });
         else {
           awaitingPage = false;

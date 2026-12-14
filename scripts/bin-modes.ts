@@ -1,6 +1,6 @@
 // A manifest `bin` target must be executable in the built workspace, not only
 // in an installed tarball: `bun install` links node_modules/.bin/<name> to the
-// workspace's dist file, and `tsc` writes that file 0644. Package managers set
+// workspace's dist file, and tsrs writes that file 0644. Package managers set
 // the mode when they install a tarball, so a published package is unaffected;
 // a local `bun run build` left every spawn of the linked bin failing with
 // EACCES (#1536). The targets come from the manifests, so a new bin needs no

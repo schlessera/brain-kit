@@ -20,6 +20,9 @@ type SafetyClientCapabilities = SafetyCapabilities & {
   hostReview?: SafetyHostReviewOffer | null;
   /** `server_hello.capabilities.sessionSafetyHostFutureRules`: one host's "Save rule" (#5985). */
   hostFutureRules?: boolean;
+  /** `server_hello.capabilities.sessionSafetyRepositoryRules`: "Trust this repository"
+   * from one verified immutable read (#3615). */
+  repositoryFutureRules?: boolean;
 };
 export interface SafetyState {
   supported: boolean;

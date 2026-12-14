@@ -46,7 +46,12 @@ import { turnToolIndex } from "./turn-tool-index.js";
 import { getToolLabel } from "./tool-views.js";
 import { registerBuiltinRenderers } from "./renderers/index.js";
 import type { ToolCall } from "../../stores/chat-store.js";
-import { RuleScreen, useHostRules, type HostRule } from "./chat-policy-rules.js";
+import {
+  RepositoryRuleScreen,
+  RuleScreen,
+  useHostRules,
+  type HostRule,
+} from "./chat-policy-rules.js";
 import {
   dayAndTime,
   groupMeta,
@@ -559,6 +564,8 @@ type Report = (targetScope: string, key: string, value: ReviewOutcome | null) =>
 const EMPTY_OUTCOMES: Outcomes = {};
 
 /** An inner view: a row's detail, the long-form restriction rules, or the chat's limits. */
+/** A repository rule's outcome key: one input's own save, never a host (#3615). */
+const REPOSITORY_RULE = "repository-rule:";
 type PolicyView =
   | { kind: "detail"; key: string }
   /** A host's rule screen, with the inputs its detail drew that can be accepted. */
@@ -622,7 +629,7 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       // A rule saved from the panel, likewise (#5987).
       if (
         value?.stage === "committed" &&
-        key.startsWith("rule:") &&
+        (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) &&
         targetScope === scopeNow.current
       )
         say("Rule saved");
@@ -753,6 +760,11 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
     view?.kind === "detail" || view?.kind === "rule"
       ? groups.find((g) => g.key === view.key)
       : undefined;
+  // The repository of the one read a repository rule screen was opened for (#3615).
+  const viewRead =
+    view?.kind === "rule" && viewGroup && !viewGroup.host
+      ? repositoryReadOf(viewGroup.inputs.find((i) => i.entry.occurrence.id === view.ids[0])?.entry)
+      : null;
   // A row that no longer exists (another chat, a sign-out) has no detail.
   if ((view?.kind === "detail" || view?.kind === "rule") && !viewGroup) setView(null);
 
@@ -841,7 +853,10 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   // A save settles on the rule screen: a saved rule returns to its row, now a
   // receipt; a rule not confirmed says so on its row until Check reads it.
   const ruleOutcomes = Object.entries(outcomeMap)
-    .filter(([key, o]) => key.startsWith("rule:") && o.stage !== "pending")
+    .filter(
+      ([key, o]) =>
+        (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) && o.stage !== "pending",
+    )
     .map(([key, o]) => `${key}\0${o.stage}`)
     .join("\n");
   const seenRules = useRef("");
@@ -852,6 +867,14 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
     for (const line of ruleOutcomes ? ruleOutcomes.split("\n") : []) {
       if (before.has(line)) continue;
       const [key, stage] = line.split("\0") as [string, string];
+      // A repository save closes its own screen once committed; its screen says
+      // when it is not confirmed. It never reads a host's rule status.
+      if (key.startsWith(REPOSITORY_RULE)) {
+        const id = key.slice(REPOSITORY_RULE.length);
+        if (stage === "committed")
+          setView((v) => (v?.kind === "rule" && v.ids[0] === id ? null : v));
+        continue;
+      }
       const host = key.slice("rule:".length);
       if (stage === "committed") {
         hostRules.check(host);
@@ -1198,6 +1221,20 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
         onBack={() => setView({ kind: "detail", key: viewGroup.key })}
         live={liveIn === "view" ? live : null}
       />
+    ) : view?.kind === "rule" && viewGroup && viewRead ? (
+      <RepositoryRuleScreen
+        key={`${scope}:rule:${viewGroup.key}`}
+        scope={scope}
+        occurrenceId={view.ids[0]}
+        repository={repositoryName(viewRead)}
+        others={Math.max(0, counts.review + counts.blocked - 1)}
+        outcome={outcomeMap[`${REPOSITORY_RULE}${view.ids[0]}`] ?? null}
+        stays={!!facts.structural || facts.state === "unknown"}
+        report={reportRule}
+        backLabel={sourceOf(viewGroup.inputs[0]!.entry)}
+        onBack={() => setView({ kind: "detail", key: viewGroup.key })}
+        live={liveIn === "view" ? live : null}
+      />
     ) : view?.kind === "exact" ? (
       <PolicyInnerView backLabel="Chat policy" onBack={() => setView(null)}>
         {liveIn === "view" && live}
@@ -1297,6 +1334,22 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   );
 }
 
+type RepositoryRead = Extract<SafetyEvidence["occurrence"]["provenance"], { kind: "github_read" }>;
+/** The repository of one immutable read, as its verified record names it (#3615). */
+function repositoryName(p: RepositoryRead) {
+  return `github.com/${p.repository.owner}/${p.repository.repository}`;
+}
+/** One immutable repository read: its repository and the commit the host read (#3615). */
+function repositoryRead(p: RepositoryRead) {
+  return `${repositoryName(p)} @ ${p.commit.slice(0, 12)}`;
+}
+/** One immutable repository read, by its own verified record (#3615), in any row. */
+function repositoryReadOf(entry: SafetyEvidence | undefined) {
+  const r = entry?.occurrence;
+  return r?.detector === "tool_file_input" && r.provenance?.kind === "github_read"
+    ? r.provenance
+    : null;
+}
 /** A row's source in words; a search result says where its matches came from (#6025). */
 function sourceOf(entry: SafetyEvidence) {
   const r = entry.occurrence;
@@ -1312,7 +1365,9 @@ function describe(entry: SafetyEvidence, toolName: string | null | undefined) {
       ? `${r.provenance.origin.scheme}://${formatAuthority(r.provenance.origin)}`
       : r.provenance?.kind === "tunnel_authority"
         ? formatAuthority(r.provenance.authority)
-        : null;
+        : r.provenance?.kind === "github_read"
+          ? repositoryRead(r.provenance)
+          : null;
   const action = toolName
     ? ["Grep", "grep", "Glob"].includes(toolName)
       ? `Local search (${toolName})`
@@ -1560,6 +1615,11 @@ function HostDetail(p: {
   // A host's own rule screen, where the host offers "Save rule" (#5987); any
   // other row, or a host without the offer, links to Trusted sources.
   const rules = !!group.host && state.capabilities?.hostFutureRules === true && owner && readable;
+  // "Trust this repository" (#3615) for the one immutable read this detail
+  // would accept: a row of its own, or the selected input of a turn's group.
+  const repository = !group.host ? repositoryReadOf(single?.entry) : null;
+  const repositoryRule =
+    !!repository && state.capabilities?.repositoryFutureRules === true && owner && readable;
   const acceptable =
     review.length && !recording && !recordingFailed && review.length <= (offer?.maxInputs ?? 0)
       ? reviewIds
@@ -1567,10 +1627,10 @@ function HostDetail(p: {
   const always: PolicyDetailAction = {
     label: "Always allow…",
     look: "rule",
-    ariaLabel: `Always allow ${group.host}…`,
-    onPress: () => p.onRule(acceptable),
+    ariaLabel: `Always allow ${repository ? repositoryName(repository) : group.host}…`,
+    onPress: () => p.onRule(repositoryRule ? [single!.entry.occurrence.id] : acceptable),
   };
-  const link = rules ? always : trusted;
+  const link = rules || repositoryRule ? always : trusted;
 
   let reason: PolicyDetailReason | undefined,
     primary: PolicyDetailAction | undefined,

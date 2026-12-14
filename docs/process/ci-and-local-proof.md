@@ -70,6 +70,44 @@ Verify any suspected package edits against the lockfile's archive integrity;
 never normalize unknown bytes or modes to force a pass. Leave shared caches and
 other checkouts alone.
 
+## Compiler diagnosis and rollback
+
+Run these commands at the workspace root to identify the native compiler and
+its upstream revision, check the JavaScript API version and locate a failing
+strict project.
+
+```sh
+node_modules/.bin/tsrs --version
+node -p 'require("typescript").version'
+bun run typecheck --extendedDiagnostics
+```
+
+The build, strict check and packed type probes invoke the local launcher with
+`--fast false` and clear inherited `TSRS_*` overrides. If the launcher or its
+platform package is missing, check that Node is on `PATH` and run
+`bun install --frozen-lockfile` on the target platform with optional dependencies
+enabled. Keep the installation inside the checkout so isolated workers and
+the pinned browser and capture containers can resolve it. For suspect installed
+files, follow the [private install procedure](diagnostic-installs.md).
+
+Strict checks regenerate package declarations under
+`node_modules/.cache/brain-typecheck/` before checking the seven partitions.
+They do not consume `dist/`. The diagnostic log identifies each child and its
+peak RSS in bytes. Peaks can occur at different times. For total peak memory,
+measure the concurrent process tree. CI's `BRAIN_COMPILER_RUNTIME` describes
+Node before the check. The 3 GiB V8 heap limit applies only to the Node
+launcher. Native tsrs memory is uncapped by that setting.
+
+For a stale build, run `bun run build --force` and repeat the failing probe.
+To roll back the compiler, restore the previous build and fingerprint code,
+strict runner, consumer probes and matching manifests and lockfile together
+in a clean checkout. Reinstall with `bun install --frozen-lockfile`, then run
+`bun run clean`, `bun run build --force`, `bun run typecheck` and
+`bun scripts/ci-pack.ts` to check the rebuilt tarballs.
+Discard earlier workspace build archives and generate new ones from the
+restored revision. Swapping the binary alone leaves the wrong flags and
+fingerprint inputs in place.
+
 ## Test harness isolation and experiment tier
 
 Tests that exercise only a measurement or eval harness live under

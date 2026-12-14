@@ -16,13 +16,22 @@ export function createSessionSafetyRoutes(
       Buffer.byteLength(c.req.url) > 8192 ||
       Object.keys(c.req.query()).some(
         (k) =>
-          !["cursor", "limit", "entries", "admissions", "nonDelivery", "attribution"].includes(k),
+          ![
+            "cursor",
+            "limit",
+            "entries",
+            "admissions",
+            "nonDelivery",
+            "attribution",
+            "repositories",
+          ].includes(k),
       ) ||
       Object.values(c.req.queries()).some((values) => values.length !== 1) ||
       (c.req.query("entries") !== undefined && c.req.query("entries") !== "1") ||
       (c.req.query("admissions") !== undefined && c.req.query("admissions") !== "1") ||
       (c.req.query("nonDelivery") !== undefined && c.req.query("nonDelivery") !== "1") ||
-      (c.req.query("attribution") !== undefined && c.req.query("attribution") !== "1")
+      (c.req.query("attribution") !== undefined && c.req.query("attribution") !== "1") ||
+      (c.req.query("repositories") !== undefined && c.req.query("repositories") !== "1")
     )
       return c.json({ version: 1, reason: "unavailable" }, 400);
     const target = { sessionId: c.req.param("id") },
@@ -44,6 +53,7 @@ export function createSessionSafetyRoutes(
         c.req.query("admissions") === "1",
         c.req.query("nonDelivery") === "1",
         c.req.query("attribution") === "1",
+        c.req.query("repositories") === "1",
       );
       if (!valid(principal)) return c.json({ version: 1, reason: "unauthorized" }, 401);
       history.delivery(principal, page.identity, page.snapshotId);
