@@ -97,7 +97,7 @@ export const READ_MANY_DESCRIPTION =
   "Pass an item's sha256 as expected_sha256 when continuing, so a changed file is reported instead of mixed.";
 
 /** One request, as every surface accepts it. */
-export const readManyRequestSchema = z
+const readManyRequestSchema = z
   .object({
     path: z.string().min(1).max(READ_MANY_MAX_PATH_CHARS).describe("Relative path to the document"),
     section: z

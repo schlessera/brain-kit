@@ -125,8 +125,7 @@ async function loadModuleTools(
   );
   const tools: Array<{ name: string; tool: ModuleTool }> = [];
   for (const { name, result } of inspected) {
-    if (!result.tool)
-      throw new Error(result.problems.map((problem) => problem.message).join("; "));
+    if (!result.tool) throw new Error(result.problems.map((problem) => problem.message).join("; "));
     tools.push({ name, tool: result.tool });
   }
   return tools;

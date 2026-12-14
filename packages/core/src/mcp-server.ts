@@ -812,8 +812,7 @@ export async function startMcpServer(
   let computeDriverReal: ComputeDriver | undefined;
   let computeStopped = false;
   let computeCaller: ComputeOps["caller"] | undefined;
-  const getComputeCaller = () =>
-    (computeCaller ??= { kind: "mcp", principal: localPrincipal() });
+  const getComputeCaller = () => (computeCaller ??= { kind: "mcp", principal: localPrincipal() });
   const ensureCompute = (): Promise<{ ops: ComputeOps; driver: ComputeDriver }> => {
     computeReady ??= loadComputeOps().then(({ createComputeDriver, createComputeOps }) => {
       const ops = createComputeOps({

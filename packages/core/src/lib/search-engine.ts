@@ -1199,9 +1199,13 @@ function extractFirstHighlightedLine(marked: string | null | undefined): string 
 }
 
 /**
- * Batched version of {@link chunkMatchLine} for already-resolved chunk rowids
- * (#6201): runs a single `chunks_fts` highlight query bounded by `rowid IN (...)`
- * instead of scanning `chunks_fts` once per hit.
+ * Where in each chunk the query first matches, as the full-text lane reads it:
+ * the chunk's content line holding the first highlighted term, trimmed. Omitted
+ * when the query matches only the chunk's heading, or not at all, or when the
+ * chunk index cannot answer (no chunk table, a query with no word, a failure).
+ * `brain context` uses it to tell which source section of a chunk the chunker
+ * folded together holds the match, running a single `chunks_fts` highlight query
+ * bounded by `rowid IN (...)` instead of scanning `chunks_fts` once per hit (#6201).
  */
 export function chunkMatchLinesByIds(
   db: Database,
@@ -1232,40 +1236,6 @@ export function chunkMatchLinesByIds(
     return new Map();
   }
   return result;
-}
-
-/**
- * Where in one chunk the query first matches, as the full-text lane reads it:
- * the chunk's content line holding the first highlighted term, trimmed. Null
- * when the query matches only the chunk's heading, or not at all, or when the
- * chunk index cannot answer (no chunk table, a query with no word, a failure).
- * `brain context` uses it to tell which source section of a chunk the chunker
- * folded together holds the match.
- */
-export function chunkMatchLine(
-  db: Database,
-  query: string,
-  path: string,
-  chunkIndex: number,
-): string | null {
-  if (!hasLexicalTerm(query) || !indexShape(db).chunksFts) return null;
-  try {
-    const row = db.transaction(() => {
-      const match = sanitizeFtsQuery(query, ftsIsEnglish(indexShape(db).ftsTokenizer));
-      return db
-        .prepare(
-          `SELECT highlight(chunks_fts, 1, char(1), char(2)) AS marked
-           FROM chunks_fts
-           JOIN chunks c ON c.id = chunks_fts.rowid
-           JOIN documents d ON d.id = c.document_id
-           WHERE chunks_fts MATCH ? AND d.path = ? AND c.chunk_index = ?`,
-        )
-        .get(match, path, chunkIndex) as { marked: string } | null;
-    })();
-    return extractFirstHighlightedLine(row?.marked);
-  } catch {
-    return null;
-  }
 }
 
 /**

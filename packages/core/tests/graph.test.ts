@@ -411,7 +411,9 @@ describe("precompute", () => {
 
       let hashScans = 0;
       db.prepare = ((...args: Parameters<typeof prepare>) => {
-        if (args[0] === "SELECT source_id, target, target_id FROM links ORDER BY source_id, target") {
+        if (
+          args[0] === "SELECT source_id, target, target_id FROM links ORDER BY source_id, target"
+        ) {
           hashScans++;
         }
         return prepare.apply(db, args);

@@ -53,8 +53,10 @@ export function linkWalk(
     if (batch.length === 0) break;
 
     const batchJson = JSON.stringify(batch);
-    let outBySource: Map<string, Array<{ source: string; target: string; resolved: number }>> | null =
-      null;
+    let outBySource: Map<
+      string,
+      Array<{ source: string; target: string; resolved: number }>
+    > | null = null;
     if (outgoingStmt) {
       outBySource = new Map();
       // A target_id whose document is gone reads as unresolved, with

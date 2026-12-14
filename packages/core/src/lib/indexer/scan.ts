@@ -229,10 +229,7 @@ function mayHoldMultiLineAlias(lines: readonly string[], storedKeys: ReadonlySet
  * fresh build reads them; a file that is gone or no longer parses leaves the
  * lines, for the run that reads it next.
  */
-function storedAliasKeys(
-  run: IndexRun,
-  row: CorpusRow,
-): { keys: string[]; fromDisk: boolean } {
+function storedAliasKeys(run: IndexRun, row: CorpusRow): { keys: string[]; fromDisk: boolean } {
   const lines = (row.aliases ?? "").split("\n");
   if (row.name_keys !== null && mayHoldMultiLineAlias(lines, new Set(row.name_keys.split("\n")))) {
     try {

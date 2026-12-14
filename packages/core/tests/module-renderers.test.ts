@@ -235,7 +235,10 @@ test("loadModules validates multi-renderer modules without reading discarded ver
 
     // Dormant module: loadModules validates ownership once; collectModuleRenderers skips reading package.json.
     pkgReads = 0;
-    const dormant = await loadModules({ modules: { "./modules/figures": { enabled: false } } }, root);
+    const dormant = await loadModules(
+      { modules: { "./modules/figures": { enabled: false } } },
+      root,
+    );
     expect(pkgReads).toBe(1);
     pkgReads = 0;
     expect(collectModuleRenderers(dormant)).toEqual([]);
@@ -275,9 +278,9 @@ test("loadModules validates multi-renderer modules without reading discarded ver
       return realRead(...args);
     }) as typeof fs.readFileSync);
     try {
-      await expect(
-        loadModules({ modules: { "./modules/invalid": {} } }, root),
-      ).rejects.toThrow("reserved");
+      await expect(loadModules({ modules: { "./modules/invalid": {} } }, root)).rejects.toThrow(
+        "reserved",
+      );
       expect(invalidReads).toBe(1);
     } finally {
       invalidSpy.mockRestore();

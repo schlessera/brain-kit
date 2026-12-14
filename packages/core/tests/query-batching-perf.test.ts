@@ -139,11 +139,7 @@ test("literal grep resolves files lazily and stops at limit+1 without statting e
     const openSpy = spyOn(fs, "openSync");
     const statSpy = spyOn(fs, "statSync");
     try {
-      const res = await lineSearch(
-        db,
-        { query: "Ithaca", mode: "grep", limit: 3 },
-        { root },
-      );
+      const res = await lineSearch(db, { query: "Ithaca", mode: "grep", limit: 3 }, { root });
       expect(res.mode).toBe("grep");
       if (res.mode === "grep") {
         expect(res.matches).toHaveLength(3);

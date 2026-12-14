@@ -385,9 +385,7 @@ async function grep(
     matches.push(structuredClone(match));
   };
   const input = { files, query: opts.query, regex, limit: opts.limit };
-  const scan = regex
-    ? await scanInWorker(input, timeoutMs)
-    : scanFiles(input, readFile, collect);
+  const scan = regex ? await scanInWorker(input, timeoutMs) : scanFiles(input, readFile, collect);
   unread += scan.unread.length;
   const more = scan.hits.length > opts.limit;
   if (regex) {
