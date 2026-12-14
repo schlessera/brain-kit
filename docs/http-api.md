@@ -2862,8 +2862,11 @@ and again inside the publication observation window. Browser IDs cannot
 self-verify; unknown or changed identity withholds the write. Approved owner
 boundaries derive from this operation's durable publication proof and are not
 inferred from matching policy bytes. Owner-scope review explicitly covers
-future repositories currently in that namespace. Repository runtime trust remains
-unavailable; origin/tunnel capabilities are independently advertised.
+future repositories currently in that namespace. `capabilities.repositoryRules`
+is true only on a host whose immutable reads apply saved repository and owner
+rules and whose native owner root is qualified; there, a published repository
+or owner rule's receipt reports `committed` and `enforced` ([repository rules](decisions/repository-rules-immutable-reads.md));
+origin/tunnel capabilities are independently advertised.
 Removal/readback remain available for existing rules. Revision exhaustion refuses
 before protected publication. No historical trigger is resolved by these routes.
 
@@ -2888,7 +2891,9 @@ password-mode owner, exact Origin, JSON and session-generation fences.
 reviewed policy bytes and the original single-verdict request; with
 `future.scope: "host"` the rule names that input's host on any port instead,
 and with `future.scope: "domain"` the domain the host computes for it from the
-shipped Public Suffix List. `commit` requires
+shipped Public Suffix List. With `future.scope: "repository"` it binds one
+finalized immutable repository read and saves an incoming-only rule for the
+repository its own verified record names (#3615). `commit` requires
 the request ID, review ID and reviewed-bytes hash; publication proof precedes
 any verdict. `status` is a read-only POST accepting version, session and
 occurrence ID, not a GET endpoint. It returns retained operation completion,

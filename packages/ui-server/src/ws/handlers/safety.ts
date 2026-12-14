@@ -21,6 +21,7 @@ export const handleSafetyRead: ClientMessageHandler<"safety_read"> = async (
       msg.includeAdmissions === true,
       msg.includeNonDelivery === true,
       msg.includeAttribution === true,
+      msg.includeRepositoryProvenance === true,
     );
     host.safetyHistory.delivery(connection.principal, page.identity, page.snapshotId);
     if (live()) host.sendMessage(ws, { type: "safety_history", requestId: msg.requestId, page });

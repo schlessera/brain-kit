@@ -1,4 +1,5 @@
 import type {
+  SafetyFuturePrepared,
   SafetyHostFuturePrepared,
   SafetyHostFutureResult,
   SafetyHostFutureScopeResult,
@@ -453,6 +454,144 @@ export function RuleScreen(p: {
             setCommitted(true);
             setPrepared(null);
             void reviewer.current?.commitHostRule();
+          },
+        }}
+      />
+    </PolicyInnerView>
+  );
+}
+
+/**
+ * "Trust this repository" from one immutable repository read (#3615): the
+ * host names the repository from that input's own verified read, verifies its
+ * identity again at review, saves an incoming-only rule and accepts only this
+ * input. Owner-wide trust stays in Settings, so this never widens to an owner.
+ */
+export function RepositoryRuleScreen(p: {
+  scope: string;
+  /** The input whose verified read names the repository; the only one accepted. */
+  occurrenceId: string;
+  /** `github.com/<owner>/<repository>`, as the input's record names it. */
+  repository: string;
+  /** Inputs to review in the chat beyond this one. */
+  others: number;
+  /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
+  stays: boolean;
+  outcome: SafetyReviewProgress | null;
+  report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
+  onBack(): void;
+  backLabel: string;
+  live: ReactNode;
+}) {
+  const root = useBrainUiRoot(),
+    state = useStore(root.stores.safety);
+  const [prepared, setPrepared] = useState<SafetyFuturePrepared | null>(null);
+  const [committed, setCommitted] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
+  // Never under `rule:`, which names a host's rule (#3615).
+  const key = `repository-rule:${p.occurrenceId}`;
+  const { report, scope: reportScope } = p;
+  useEffect(() => {
+    let unmounted = false,
+      busy = false;
+    const r = createSafetyReviewer(root, (value) => {
+      busy = value.stage === "pending";
+      report(reportScope, key, value);
+      if (unmounted && !busy) r.dispose();
+    });
+    reviewer.current = r;
+    return () => {
+      unmounted = true;
+      reviewer.current = null;
+      if (!busy) r.dispose();
+    };
+  }, [root, report, reportScope, key]);
+  useEffect(() => {
+    if (committed || state.status !== "ready") return;
+    let current = true;
+    setPrepared(null);
+    void reviewer.current?.prepareFuture(p.occurrenceId, false, "repository").then((value) => {
+      if (current) setPrepared(value ?? null);
+    });
+    return () => {
+      current = false;
+    };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- prepared again only for new evidence or a retry.
+  }, [p.occurrenceId, state.revision, state.status, retry]);
+  // The repository the host verified at review, never the row's own words.
+  const verified = prepared?.review.repositoryIdentity?.selector;
+  const target = verified ? `github.com/${verified.owner}/${verified.repository}` : p.repository;
+  const ready = !!prepared && !committed;
+  const saving = p.outcome?.stage === "pending" && committed;
+  const failed = !committed && !prepared && p.outcome?.stage === "refused";
+  const settled = p.outcome && p.outcome.stage !== "pending" && p.outcome.stage !== "review";
+  const effects: PolicyRuleEffect[] = prepared
+    ? [
+        { will: true, text: "Accept this input in this chat" },
+        {
+          will: true,
+          text: `Trust ${target} in every future chat: its immutable reads only, by its stable identity`,
+        },
+        { will: false, text: "Not trust its worktrees, forks, pull requests or owner" },
+        ...(p.others > 0 || p.stays
+          ? [
+              {
+                will: false,
+                text:
+                  p.others > 0
+                    ? `Not lift this chat's restriction (${p.others} ${p.others === 1 ? "other" : "others"})`
+                    : "Not lift this chat's restriction",
+              },
+            ]
+          : []),
+      ]
+    : [{ will: true, text: "Preparing what this rule will do…" }];
+  return (
+    <PolicyInnerView backLabel={p.backLabel} onBack={p.onBack}>
+      {p.live}
+      <PolicyRuleScreen
+        scopes={[
+          {
+            value: "repository",
+            label: target,
+            sublabel: "this repository, by its stable identity",
+            tag: "recommended",
+          },
+        ]}
+        value="repository"
+        onScope={() => {}}
+        switches={[
+          {
+            label: "Trust what it sends back",
+            description: "Its immutable reads are accepted as they arrive.",
+            on: true,
+            disabled: true,
+            onChange: () => {},
+          },
+        ]}
+        effects={failed ? [{ will: false, text: p.outcome!.message }] : effects}
+        notConfirmed={
+          settled && p.outcome!.stage !== "committed" && committed ? p.outcome!.message : undefined
+        }
+        save={{
+          label: saving
+            ? "Saving rule…"
+            : failed
+              ? "Prepare again"
+              : !ready
+                ? "Preparing…"
+                : "Save rule",
+          disabled: (!ready && !failed) || saving,
+          onPress: () => {
+            if (failed) {
+              setRetry((n) => n + 1);
+              return;
+            }
+            if (!ready) return;
+            setCommitted(true);
+            setPrepared(null);
+            void reviewer.current?.commitFuture();
           },
         }}
       />

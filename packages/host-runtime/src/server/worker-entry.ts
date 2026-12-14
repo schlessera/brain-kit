@@ -53,7 +53,7 @@ try {
   // Only a maintenance launch carries a reservation; every other launch loads
   // none of the reservation ledger.
   if (config.maintenanceReservation)
-    (await import("./maintenance-temp-budget.js")).attachMaintenanceTemp(
+    (await import("./maintenance-temp-ledger.js")).attachMaintenanceTemp(
       config.maintenanceReservation,
     );
   // Join the worker's own cgroup (#1660) before any worker process exists, so

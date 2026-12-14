@@ -276,8 +276,19 @@ finally:
 
 /** Separate trusted client has no inherited provider environment or mount handles. */
 export const WORKER_IDENTITY_CLIENT = String.raw`
-import socket, sys
-connection = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+import sys
+# CPython's socket wrapper inherits all four operations from _socket. Avoid
+# building the enums for each request. Select the API before opening a socket
+# so a failed exchange can never be retried through the fallback.
+try:
+    if sys.implementation.name != 'cpython':
+        raise ImportError
+    from _socket import AF_UNIX, SOCK_SEQPACKET, socket
+    if not all(callable(getattr(socket, name, None)) for name in ('settimeout', 'connect', 'send', 'recv')):
+        raise ImportError
+except ImportError:
+    from socket import AF_UNIX, SOCK_SEQPACKET, socket
+connection = socket(AF_UNIX, SOCK_SEQPACKET)
 connection.settimeout(6)
 connection.connect(sys.argv[1])
 connection.send(sys.argv[2].encode())

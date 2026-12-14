@@ -20,6 +20,7 @@ import type { TurnRecorder } from "../../activity/recorder.js";
 import type { prepareTurnEgress } from "../../brain/turn-egress.js";
 import type { GovernedTurnHold } from "../../brain/governed-turn.js";
 import type { ReferenceWorktreeGeneration } from "../../brain/reference-worktrees.js";
+import type { ReferenceInputRecorder } from "../../governance/safety-collector.js";
 import type { WsHost } from "../host.js";
 import type { AuthorizationContext, HostWork, QueuedFollowUp, RunningTurn } from "../turns.js";
 import type { RunBilling } from "./billing.js";
@@ -114,6 +115,9 @@ interface TurnHeld {
   worktreeGeneration?: ReferenceWorktreeGeneration;
   referenceViews: { public: string; private: string } | null;
   referenceTurn: boolean;
+  /** This turn's own collector's recorder for immutable read input (#3615),
+   * held apart from the bridge, which a proxy may wrap. */
+  referenceInput?: ReferenceInputRecorder;
   turnEgress?: TurnEgress;
   providerRelay?: ProviderRelay;
   /**

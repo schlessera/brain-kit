@@ -220,6 +220,9 @@ export function createTrustSettings(options: {
   ownerRoot?: Readonly<ReferenceOwnerRoot>;
   /** The composed host has installed the origin admission and stream fences. */
   originEnforcement?: true;
+  /** The composed host's immutable reads record their input with repository
+   * rules applied (#3615). Without it, repository rules are not enforced. */
+  repositoryEnforcement?: true;
   github?: ReturnType<typeof createTrustGitHubIdentity>;
   now?: () => number;
   /** Host-only: the background recovery's lock wait bound. */
@@ -241,6 +244,10 @@ export function createTrustSettings(options: {
   const capabilities = {
     ...TRUST_RUNTIME_CAPABILITIES,
     repositoryIdentity: !!options.github,
+    /** Saved repository and owner rules apply to immutable reads (#3615). */
+    // Owner resolution needs the qualified native root as well (#3615).
+    repositoryRules:
+      options.repositoryEnforcement === true && !!options.github && !!options.ownerRoot,
     originRules: options.originEnforcement === true,
     /** The origin admission enforces host-on-any-port rules too (#5980). */
     hostRules: options.originEnforcement === true,
@@ -742,6 +749,9 @@ export function createTrustSettings(options: {
       capabilities.originRules &&
       capabilities.recipientRules &&
       capabilities.domainRules,
+    /** Whether this host can prepare a repository rule and enforce it on immutable reads (#3615). */
+    repositoryRulesAvailable: () =>
+      preparationAvailable() && capabilities.repositoryRules && capabilities.repositoryIdentity,
     /** The list a domain rule is computed from and re-checked against. */
     suffixList: suffixes,
     /** Stop the policy watch and the recovery retry timer; no later read starts either again. */
@@ -919,6 +929,10 @@ export function createTrustSettings(options: {
       raw: unknown,
       signal?: AbortSignal,
       safetyReview?: Payload["safetyReview"] | (() => Promise<Payload["safetyReview"]>),
+      /** Host-only: the stable owner the reviewed input itself was read from (#3615).
+       * A repository whose fresh identity names another owner refuses before any
+       * operation or verdict is prepared. Never a browser field. */
+      expect?: { githubOwnerId: string },
     ) {
       const auth = authority(principal),
         input = TrustPrepareSchema.parse(raw);
@@ -1003,6 +1017,8 @@ export function createTrustSettings(options: {
           } catch {
             throw new TrustSettingsError("repository_identity_unavailable", 503);
           }
+          if (expect && githubIdentity.ownerId !== expect.githubOwnerId)
+            throw new TrustSettingsError("repository_identity_changed", 409);
         }
         if (
           Buffer.byteLength(JSON.stringify({ base, proposed, diff: exactDiff(base, proposed) })) >
@@ -1247,14 +1263,19 @@ export function createTrustSettings(options: {
             if (latest.policyHash === payload.proposedHash)
               receipt.publishedTrustRevision = latest.revision;
             const changedRule = payload.rule ?? p.rules.find((rule) => rule.id === receipt.ruleId);
+            const kind = changedRule?.selector.kind;
+            // Each selector is enforced by its own admission: origins by the
+            // proxy, repositories and owners by immutable reads (#3615).
             const supported =
-              options.originEnforcement === true &&
               !latest.error &&
               latest.policyHash === payload.proposedHash &&
-              (changedRule?.selector.kind === "web_origin" ||
-                changedRule?.selector.kind === "tunnel_authority" ||
-                changedRule?.selector.kind === "host" ||
-                changedRule?.selector.kind === "domain");
+              (kind === "github_repository" || kind === "github_owner"
+                ? capabilities.repositoryRules
+                : options.originEnforcement === true &&
+                  (kind === "web_origin" ||
+                    kind === "tunnel_authority" ||
+                    kind === "host" ||
+                    kind === "domain"));
             receipt.enforcement = supported ? "enforced" : "unavailable";
             receipt.stage = supported ? "committed" : "partial";
             receipt.reason = supported ? null : "policy_saved_runtime_enforcement_unavailable";

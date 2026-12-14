@@ -51,11 +51,20 @@ describe("worker bootstraps load no protocol, safety schema or zod", () => {
     }
   });
 
-  test("the module that defines attachMaintenanceTemp loads no protocol, safety schema or zod", async () => {
-    const result = await imported(`${HOST}server/maintenance-temp-budget.ts`);
+  test("maintenance attachment loads the ledger without server admission or backend code", async () => {
+    // Follow the bootstrap's actual import, including a regression to a wider entry point.
+    const entry = readFileSync(`${cwd}/${HOST}server/worker-entry.ts`, "utf8");
+    const target = entry.match(/import\("([^"]+)"\)\)\.attachMaintenanceTemp/)?.[1];
+    expect(target).toBeDefined();
+    const file = Bun.resolveSync(target!, `${cwd}/${HOST}server`);
+    const result = await imported(relative(realpathSync(cwd), file));
     expect(result.code).toBe(0);
-    expect(result.modules).toContain(`${HOST}server/maintenance-temp-budget.ts`);
-    for (const file of ["protocol.ts", "schemas.ts", "safety.ts"])
+    expect(result.modules).toContain(`${HOST}server/proc-identity.ts`);
+    for (const name of ["worker-state-budget", "worker-state-limits", "maintenance-temp-budget"])
+      expect(result.modules, "MAINTENANCE_ATTACHMENT_IMPORTS").not.toContain(
+        `${HOST}server/${name}.ts`,
+      );
+    for (const file of ["protocol.ts", "schemas.ts", "safety.ts", "server/backend.ts"])
       expect(result.modules).not.toContain(`${SDK}${file}`);
     expect(zod(result.modules)).toEqual([]);
   });

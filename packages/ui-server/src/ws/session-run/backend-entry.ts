@@ -24,7 +24,10 @@ import {
   inferenceBudgetLimits,
   remainingTurnBudgetUsd,
 } from "../../brain/turn-budgets.js";
-import { createSafetyCollector } from "../../governance/safety-collector.js";
+import {
+  createSafetyCollector,
+  referenceInputRecorder,
+} from "../../governance/safety-collector.js";
 import { sessionTaint } from "../../governance/session-taint.js";
 import { withChatFiles } from "../../attachments/context.js";
 import {
@@ -272,7 +275,7 @@ export async function openTurnBridge(
       policyHash: governedHold?.policy.hash ?? null,
       at: Date.now(),
     });
-    bridge.inputSafety = createSafetyCollector(safetyDb, safetyWrites, {
+    const collector = createSafetyCollector(safetyDb, safetyWrites, {
       bindingId,
       turnId: turn.turnId,
       backendId: backend.id,
@@ -325,6 +328,8 @@ export async function openTurnBridge(
         : {}),
       referenceReads: host.referenceTools,
     });
+    bridge.inputSafety = collector;
+    held.referenceInput = referenceInputRecorder(collector);
   }
   // A failed update is already on each application's Activity record,
   // and its paths stay queued for the next reader; the turn still ends.
@@ -721,9 +726,13 @@ export async function prepareRelayedEgress(
       };
     return null;
   };
-  if (held.referenceTurn)
-    host.referenceTools?.attachEgress(turn.turnId, turn.principalId!, {
+  // The read service records an immutable read's input itself, with its
+  // verified provenance, before returning a byte (#3615).
+  const referenceInput = held.referenceTurn ? held.referenceInput : undefined;
+  if (held.referenceTurn && host.referenceTools) {
+    host.referenceTools.attachEgress(turn.turnId, turn.principalId!, {
       egress,
+      ...(referenceInput ? { recordInput: referenceInput.record } : {}),
       *pendingRecording(callerSignal) {
         let refusal;
         try {
@@ -747,6 +756,8 @@ export async function prepareRelayedEgress(
         }
       },
     });
+    referenceInput?.enable();
+  }
   held.providerRelay = startProviderRelay({
     egress,
     ...(host.cliProviderOrigins ? { origins: host.cliProviderOrigins } : {}),
