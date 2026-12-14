@@ -22,7 +22,7 @@ import {
   type createNativeBrainManagerClient,
   type NativePoolRecord,
 } from "@schlessera/brain-host-runtime/internal";
-import { processAlive, SELF } from "./process-identity.js";
+import { processLiveness, SELF } from "./process-identity.js";
 import { openSqliteWriter, type SqliteWriter } from "../db/write-worker.js";
 import * as nativeLeaseStore from "./native-lease-store.js";
 
@@ -278,7 +278,7 @@ export async function createNativeBrainLeaseManager(
       ? false
       : lease.owner_pid_namespace !== pidNamespace
         ? null
-        : processAlive(lease.owner_pid, lease.owner_start);
+        : processLiveness(lease.owner_pid, lease.owner_start);
   const mine = (lease: Lease) =>
     lease.owner_pid === SELF.pid &&
     lease.owner_start === SELF.start &&

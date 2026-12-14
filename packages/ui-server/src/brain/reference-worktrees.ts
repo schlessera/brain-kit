@@ -31,7 +31,7 @@ import {
   type NativePoolCheckpoint,
   type NativePoolRecord,
 } from "@schlessera/brain-host-runtime/internal";
-import { processAlive, SELF } from "./process-identity.js";
+import { processAlive, processLiveness, SELF } from "./process-identity.js";
 import { ReferenceSourceError, type ReferenceSources } from "./reference-source.js";
 import { ReferenceTransportError } from "./reference-transport.js";
 import type { ReferenceAcquisitionContext } from "./reference-acquisition.js";
@@ -366,7 +366,7 @@ export function createReferenceWorktrees(options: {
     if (row.owner_boot !== owner.boot) return false;
     if (row.owner_pid_namespace !== owner.pidNamespace) return null;
     if (row.owner_pid === owner.pid && row.owner_start === owner.start) return running.has(row.id);
-    return processAlive(row.owner_pid, row.owner_start);
+    return processLiveness(row.owner_pid, row.owner_start);
   }
   function holderState(row: WorktreeRow): boolean | null {
     if (!row.holder) return false;
