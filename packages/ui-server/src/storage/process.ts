@@ -146,12 +146,19 @@ export async function serverMetadata(
   signal: AbortSignal,
   entries: number,
   lease?: StorageWorkerLease,
+  brainPath?: string,
 ): Promise<MetadataResult> {
   const source = `import {collectMetadata} from ${JSON.stringify(import.meta.resolve("./metadata.js"))};
 const controller=new AbortController();process.once("SIGTERM",()=>controller.abort());
 console.log(JSON.stringify(await collectMetadata(${JSON.stringify(roots)},{signal:controller.signal,entries:${entries}})));`;
   return (await storageProcess(
-    [process.execPath, "--config=/dev/null", "--no-env-file", "-e", storageReaderSource(source)],
+    [
+      process.execPath,
+      "--config=/dev/null",
+      "--no-env-file",
+      "-e",
+      storageReaderSource(source, brainPath),
+    ],
     { signal, lease },
   )) as MetadataResult;
 }

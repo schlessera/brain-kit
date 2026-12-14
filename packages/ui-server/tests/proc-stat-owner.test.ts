@@ -6,7 +6,7 @@
  * the line itself again.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,7 +86,12 @@ test("the owner entry is refused when it resolves inside the brain", () => {
   expect(() => procIdentityReader(brain), "OWNER_INSIDE_THE_BRAIN_IS_REFUSED").toThrow(
     "storage-reader-untrusted",
   );
-  expect(procIdentityReader(mkdtempSync(join(tmpdir(), "ithaca-brain-")))).toBe(owner);
+  const elsewhere = mkdtempSync(join(tmpdir(), "ithaca-brain-"));
+  try {
+    expect(procIdentityReader(elsewhere)).toBe(owner);
+  } finally {
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
 });
 
 test("processAlive treats a malformed stat line as another process, and only an unreadable one as the same", () => {
