@@ -1,13 +1,14 @@
 import { existsSync, readFileSync } from "fs";
-import { join, resolve } from "path";
+import { join, relative, resolve, sep } from "path";
 
 import { discoverSkills, lintSkills } from "../../lib/skills/index.js";
 import type { LintFinding } from "../../lib/skills/index.js";
 import { CORE_COMMAND_NAMES } from "../core-command-names.js";
 import type { CoreCommand, CliContext } from "../types.js";
 import { emit, parseArgs, UsageError } from "../io.js";
-import { moduleContextTokens } from "../../lib/module-instructions.js";
-import { lintModuleTools } from "../../lib/module-tool-lint.js";
+import { estimateTokens } from "../../lib/estimate-tokens.js";
+import type { LoadedModule } from "../../lib/module-types.js";
+import type { SkillManifest } from "../../lib/seams.js";
 import { lintModuleRenderers } from "../../lib/module-renderers.js";
 import { ModuleToolNameError } from "../../lib/module-tool-names.js";
 
@@ -48,24 +49,52 @@ function declaredModulePackages(root: string): string[] {
 }
 
 function moduleList(cli: CliContext): Record<string, unknown> {
-  const enabledKeys = new Set(cli.brain.modules.map((m) => m.key));
-  const enabled = cli.brain.modules.map((m) => ({
-    name: m.manifest.name,
-    key: m.key,
-    description: pkgInfo(m.dir).description ?? null,
-    version: pkgInfo(m.dir).version ?? null,
-    renderers: m.manifest.renderers ?? {},
-    types: Object.keys(m.manifest.taxonomy?.types ?? {}),
-    commands: Object.keys(m.manifest.commands ?? {}),
-    tools: Object.keys(m.manifest.tools ?? {}).map((local) => `${m.manifest.name}_${local}`),
-    cron: m.state === "dormant" ? [] : (m.manifest.cron ?? []),
-    repositories: [...(m.repositories ?? [])],
-    state: m.state ?? "active",
-    contextTokens: moduleContextTokens(cli.brain.root, cli.brain.modules, m),
-    settings: Boolean(m.declaration?.configSchema),
-    canBeDormant: m.manifest.canBeDormant ?? true,
-    dormancyReason: m.manifest.dormancyReason ?? null,
-  }));
+  const { root, modules } = cli.brain;
+  // Active modules share one discovery per list. A dormant module's estimate
+  // must respect skill precedence as if only that module were reactivated.
+  let activeSkills: SkillManifest[] | undefined;
+  function contextTokens(mod: LoadedModule): number {
+    let tokens = estimateTokens(mod.manifest.instructions?.text ?? "");
+    if (!mod.manifest.skills) return tokens;
+    const dir = resolve(mod.dir, mod.manifest.skills);
+    const skills =
+      mod.state === "dormant"
+        ? discoverSkills({
+            root,
+            modules: modules.map((m) => (m === mod ? { ...m, state: "active" as const } : m)),
+          }).skills
+        : (activeSkills ??= discoverSkills(cli.brain).skills);
+    for (const skill of skills) {
+      if (skill.source !== "module" || skill.frontmatter["disable-model-invocation"] === true)
+        continue;
+      const inside = relative(dir, skill.dir);
+      if (inside !== ".." && !inside.startsWith(".." + sep))
+        tokens += estimateTokens(skill.description);
+    }
+    return tokens;
+  }
+
+  const enabledKeys = new Set(modules.map((m) => m.key));
+  const enabled = modules.map((m) => {
+    const pkg = pkgInfo(m.dir);
+    return {
+      name: m.manifest.name,
+      key: m.key,
+      description: pkg.description ?? null,
+      version: pkg.version ?? null,
+      renderers: m.manifest.renderers ?? {},
+      types: Object.keys(m.manifest.taxonomy?.types ?? {}),
+      commands: Object.keys(m.manifest.commands ?? {}),
+      tools: Object.keys(m.manifest.tools ?? {}).map((local) => `${m.manifest.name}_${local}`),
+      cron: m.state === "dormant" ? [] : (m.manifest.cron ?? []),
+      repositories: [...(m.repositories ?? [])],
+      state: m.state ?? "active",
+      contextTokens: contextTokens(m),
+      settings: Boolean(m.declaration?.configSchema),
+      canBeDormant: m.manifest.canBeDormant ?? true,
+      dormancyReason: m.manifest.dormancyReason ?? null,
+    };
+  });
 
   const available = declaredModulePackages(cli.brain.root)
     .filter((key) => !enabledKeys.has(key))
@@ -185,6 +214,7 @@ async function moduleLint(cli: CliContext, name: string): Promise<{ findings: Li
   const moduleSkills = skills.filter((s) => s.source === "module");
   findings.push(...lintSkills(moduleSkills));
   for (const w of warnings) add("error", "skill-frontmatter", w);
+  const { lintModuleTools } = await import("../../lib/module-tool-lint.js");
   findings.push(...(await lintModuleTools(mod)));
   findings.push(...(await lintModuleRenderers(mod)));
 
