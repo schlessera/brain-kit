@@ -196,6 +196,11 @@ export const VALUE_FLAGS = new Set([
   "subject",
   "body",
   "body-offset",
+  "calendar",
+  "attendees",
+  "duration-minutes",
+  "start",
+  "end",
 ]);
 
 const KNOWN_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...VALUE_FLAGS]);

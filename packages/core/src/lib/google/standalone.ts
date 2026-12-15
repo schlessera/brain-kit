@@ -21,6 +21,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
+  calendarReadOperations,
   decideGoogleCall,
   googleAccountsMatch,
   googleOperationOf,
@@ -99,6 +100,13 @@ import {
   type GoogleTerminal,
 } from "./approval.js";
 
+import {
+  calendarBriefing,
+  standaloneCalendar,
+  type CliCalendarInput,
+  type CliCalendarOperation,
+} from "./calendar.js";
+
 export type GoogleReadCommand =
   | "gmail.search"
   | "gmail.thread.get"
@@ -114,6 +122,7 @@ type GoogleCliOperation =
   | "revoke"
   | "writes"
   | GoogleReadCommand
+  | CliCalendarOperation
   | GoogleWriteCommand;
 export type GoogleEnvelope =
   | { ok: true; operation: GoogleCliOperation; data: unknown }
@@ -288,6 +297,8 @@ export interface GoogleInspection {
   onInvalidToken(signal?: AbortSignal): Promise<boolean>;
 }
 export interface StandaloneGoogle {
+  calendar(input: CliCalendarInput): Promise<GoogleEnvelope>;
+  briefing(now: number): ReturnType<typeof calendarBriefing>;
   write(operation: GoogleWriteCommand, input: unknown): Promise<GoogleEnvelope>;
   status(): Promise<GoogleEnvelope>;
   /** @internal Status's answer, and token access bound to the connection it judged (#5604). */
@@ -382,13 +393,6 @@ const connectionOf = (record: GoogleTokenRecord) =>
     record.account.subject ?? null,
     record.connectedAt,
   ]);
-/**
- * A token session's `bound` for a command admitted under `connection` (#5340): a token goes out only while the token
- * file holds that connection, so a reconnect since the command's admission refuses `connection_changed`.
- */
-const sameConnection = (connection: string) => (record: GoogleTokenRecord) =>
-  connectionOf(record) === connection;
-
 /**
  * Disconnect's purge of the account's standalone inverses (#5128), every one when the account is unknown, under
  * the write mutex, so a write that holds it finishes before its row goes. The mutex comes first: the ledger's first
@@ -535,7 +539,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         ? "not_enabled"
         : policy.account === null
           ? "no_account"
-          : !policy.services.includes("gmail")
+          : !policy.services.length
             ? "service_not_enabled"
             : !home.ok
               ? home.reason
@@ -594,16 +598,18 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         standalone_reversible: policy.standalone.reversible,
       },
     };
-    return { data, record };
+    return { data, record, policy };
   }
   /**
    * The token `inspect` judges available, read again on every load: the token file first, then every record that
    * restricts it. With `connection`, only that connection's (#5604): a reconnect since is `connection_changed`.
    */
-  const available = async (connection?: string) => {
+  const available = async (connection?: string, services?: string[]) => {
     const { data, record } = await inspect();
     if (data.state !== "available" || !record)
       return { ok: false as const, reason: data.reason ?? "token_missing" };
+    if (services?.some((service) => !data.policy.services.includes(service)))
+      return { ok: false as const, reason: "service_not_enabled" };
     if (connection !== undefined && connectionOf(record) !== connection)
       return { ok: false as const, reason: "connection_changed" };
     return { ok: true as const, record };
@@ -637,7 +643,59 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
    * Held weakly, so an inspection its caller dropped is collected with its tokens instead of staying here.
    */
   const inspections = new Set<WeakRef<ReturnType<typeof tokenSession>>>();
+  // A grant can cover both services even after the policy drops one. Bind
+  // each read request, including an approval retry, to the admission policy and
+  // connection. A reconnect of the same account is a new connection too.
+  function admittedRead(connection: string, policy: GooglePolicy) {
+    return (next: GoogleTokenRecord) => {
+      const check = checkGovernancePolicy(options.root);
+      return (
+        connectionOf(next) === connection &&
+        check.ok &&
+        JSON.stringify(check.effective.google) === JSON.stringify(policy)
+      );
+    };
+  }
+  function calendarConnection(record: GoogleTokenRecord, policy: GooglePolicy) {
+    const bound = admittedRead(connectionOf(record), policy);
+    const client = createGoogleMcpClient({
+      account: policy.account!,
+      server: "calendar",
+      fetch: options.fetch,
+      accessToken: (signal) => session.accessToken(signal, undefined, undefined, bound),
+      onInvalidToken: (signal) => session.onInvalidToken(signal, undefined, bound),
+      approve: googleApproval(options.terminal === undefined ? googleTerminal : options.terminal),
+    });
+    return { client, account: policy.account!, policy, facts: FACTS };
+  }
   return {
+    async calendar(input) {
+      const { data, record, policy } = await inspect();
+      if (data.state !== "available" || !record)
+        return refusal(
+          calendarReadOperations[input.target],
+          data.reason ?? "token_missing",
+          "The Google credential is unavailable. Run brain google status for the reason.",
+        );
+      return standaloneCalendar(
+        input,
+        calendarConnection(record, policy),
+        { secret: key!, brain: googleBrainId(options.root), connection: connectionOf(record) },
+        printedGoogleJson,
+      );
+    },
+    async briefing(now) {
+      const check = checkGovernancePolicy(options.root);
+      if (
+        !check.ok ||
+        !check.effective.google.enabled ||
+        !check.effective.google.services.includes("calendar")
+      )
+        return;
+      const { data, record, policy } = await inspect();
+      if (data.state !== "available" || !record || !policy.services.includes("calendar")) return;
+      return calendarBriefing(now, calendarConnection(record, policy));
+    },
     /**
      * The reversible writes (#4213): `gmail.modify` and a draft create, card-less
      * under `google.standalone.reversible: allow`, with the inverse committed in
@@ -730,7 +788,17 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         );
       const account = data.account.email.toLowerCase();
       // The check under the lock below covers the wait for the lock; this covers every token after it (#5340).
-      const admitted = sameConnection(connection);
+      // Writes already recheck the full policy at dispatch and report
+      // policy_changed with any partial progress. Keep the token guard here
+      // limited to the original connection and continued Gmail access.
+      const admitted = (next: GoogleTokenRecord) => {
+        const current = load();
+        return (
+          connectionOf(next) === connection &&
+          current.check.ok &&
+          current.policy.services.includes("gmail")
+        );
+      };
       const client = createGoogleMcpClient({
         account: policy.account!,
         server: "gmail",
@@ -1077,7 +1145,9 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       const { data, record } = await inspect();
       const judged = data.state === "available" && record ? connectionOf(record) : null;
       const tokens = tokenSession(async () =>
-        judged === null ? { ok: false, reason: data.reason ?? "token_missing" } : available(judged),
+        judged === null
+          ? { ok: false, reason: data.reason ?? "token_missing" }
+          : available(judged, data.policy.services),
       );
       for (const held of inspections) if (held.deref() === undefined) inspections.delete(held);
       inspections.add(new WeakRef(tokens));
@@ -1417,7 +1487,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         );
       // Every request runs with a token of the connection this read was admitted under, a search's hit reads
       // included: a reconnect since refuses the read `connection_changed`, before any request to Google (#5340).
-      const admitted = sameConnection(connectionOf(record));
+      const admitted = admittedRead(connectionOf(record), policy);
       // This read's own thread listing answers its page's message reads of the messages it returned (#6038).
       const listed = new Set<string>();
       const transport = googleThreadListing(

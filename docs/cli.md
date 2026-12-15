@@ -160,7 +160,7 @@ when its artifact is null.
 | `registry` ⚖ | Regenerate the registry table of every `_index.md` with a `registry:` frontmatter block, from its children's frontmatter, between `<!-- brain:generated:registry -->` markers | `--check` writes nothing and lists stale indexes (exit 1), and is the only form that runs in an uninitialized directory; an index or child that cannot be read or parsed is reported under `invalid` and left as it is; `updated` is bumped only on a file whose table changed; `{indexes, written, stale, invalid}` |
 | `maintain` | Routine maintenance sequence: registry tables (as `brain registry`), incremental index, vector compaction (only when fewer than half the vector slots are live), audit snapshot (the same counts as `brain audit`, module hygiene checks included, with its must-fix and informational totals), stats recording (0.40.0+), tag report (counts only), git packing, scratch prune | exit 2 if any step failed (the tag report never fails it), and then stderr's last line names each failed step and the start of its result (`brain maintain: FAILED step(s): git (fatal: …)`, at most about 1,000 characters), so a scheduler that keeps only stderr's tail still records which step failed; the hosting container runs it daily. The git step runs git's non-destructive `loose-objects`, `incremental-repack` and `pack-refs` maintenance tasks when the brain is a git work tree (git's own gc counts loose objects, not bytes, so a content repo's large blobs can stay loose indefinitely); it never deletes a ref or expires a reflog; `--no-git` skips it. A brain with no chat server has no other periodic pass, so schedule it (cron) or the scratch area is pruned only when something writes into it |
 | `scratch clean\|prune` | Empty the scratch area (`.brain/scratch/`), or prune unlinked files to 7 days and 1 GB, preserving retained conversation links | `{action, removed: [{path, bytes, reason}], failed: [{path, reason}], bytes, files}`; exit 2 when a file could not be removed; `prune` also reports `{pinned: {files, bytes}, overageBytes, pinError?}` and accepts `--pins-file <path>`; all prune callers honor managed pin data under `.brain/`. Missing/corrupt managed pins suspend deletion (exit 2); pinned overage is reported. `clean` explicitly removes pinned files too. `render`, `image`, `okf export` and the UI's mask tool prune after writing there, and the chat server prunes hourly |
-| `briefing` ⚖ | Mechanical daily briefing: deadlines, reviews due, silent edits | no LLM involved; the `/whatsup` skill layers interpretation on top. Opens with a `> **Warning:**` line for each `brain audit` finding about the focus document (review overdue, over its `canonicalPolicy` budget, past-dated lines). Overdue Reviews lists the 5 oldest, then `… and N more (brain audit)`; `--limit-reviews <n>` changes the cap. **Upkeep** always shows the current audit must-fix count (errors plus warnings, including enabled module checks; informational TODO/VERIFY findings do not count). When `context/hygiene/last-run.md` or `open.md` exists, it also gives the last content-hygiene run, its age (`(overdue)` past 10 days) and the number of open entries |
+| `briefing` ⚖ | Mechanical daily briefing: deadlines, reviews due, silent edits | Explicit `--json` returns `{ text, calendar? }` with today’s primary calendar when enabled and available. Remove that flag to keep local text, including in a pipe. No LLM is involved. the `/whatsup` skill layers interpretation on top. Opens with a `> **Warning:**` line for each `brain audit` finding about the focus document (review overdue, over its `canonicalPolicy` budget, past-dated lines). Overdue Reviews lists the 5 oldest, then `… and N more (brain audit)`; `--limit-reviews <n>` changes the cap. **Upkeep** always shows the current audit must-fix count (errors plus warnings, including enabled module checks; informational TODO/VERIFY findings do not count). When `context/hygiene/last-run.md` or `open.md` exists, it also gives the last content-hygiene run, its age (`(overdue)` past 10 days) and the number of open entries |
 
 ## Graph
 
@@ -402,7 +402,7 @@ approval can be reused across sessions, subject to current policy and budgets.
 
 ## Google
 
-`brain google` connects one Google account and reads Gmail through the same
+`brain google` connects one Google account and reads Gmail and Calendar through the same
 policy, hidden-label checks and projections as the hosted tools. Under the
 policy's `google.standalone.reversible: allow` it also archives, marks, stars
 and labels messages and creates plain-text drafts, card-less, with each
@@ -415,10 +415,13 @@ draft write is on its way is not held off.
 | Command | Behavior |
 |---|---|
 | `google status [--catalog]` | Local policy, home and token-file checks, connected identity and granted scopes, and whether they hold the Gmail write scope; warns on broader scopes; reports a definite revocation's cause. `--catalog` also lists each Google MCP server's live tools and names, without descriptions, the ones brain-kit calls that are missing or no longer accept its input and the ones it does not call; it calls no tool and sends nothing while the credential is unavailable |
-| `google connect [address] [--credentials FILE] [--remote [--auth-url URL]] [--write]` | OAuth PKCE connect, read-only; `--write` also asks for the Gmail write scope every Gmail write needs |
+| `google connect [address] [--credentials FILE] [--remote [--auth-url URL]] [--write]` | OAuth PKCE connect, read-only by default. With Gmail, `--write` adds its write scope |
 | `google disconnect [--yes]` | Revokes the grant at Google and deletes the home's Google files and the account's undo records in `BRAIN_GOOGLE_LEDGER`, after confirmation; refuses a host home |
 | `google approvals` / `revoke <approval-id>` | Lists this brain's remembered Google approvals in `BRAIN_GOOGLE_LEDGER`, reading the ledger read-only and listing nothing when its file does not exist, or revokes one by id; neither opens the credential home, and both refuse when `BRAIN_GOOGLE_LEDGER` is unset |
 | `google writes` | Lists the standalone writes `BRAIN_GOOGLE_LEDGER` keeps for this brain: each one's state, and why and when one whose record could not be read was set aside, an unreadable row, one with an empty id or account included, listed as unreadable; reads only the ledger, read-only, lists nothing when the ledger's file does not exist, and refuses when `BRAIN_GOOGLE_LEDGER` is unset |
+| `google calendar calendars` | Lists calendar handles. Add `--view content` for titles, descriptions and time zones |
+| `google calendar events --start S --end E [--calendar HANDLE]` | Lists events, defaulting to the primary calendar. Add `--view content` for titles and other untrusted text |
+| `google calendar freebusy --start S --end E` | Structured busy intervals for `primary` or `--calendar HANDLE,…`. Use `--attendees ADDR,…` instead for suggested slots with optional `--duration-minutes N` |
 | `google gmail search <query…>` | One page of threads; accepts `--view structured\|content` and `--limit` (default 10, maximum 25) |
 | `google gmail read thread\|message\|draft <id>` | Reads one target; accepts `--view structured\|content`. A thread returns its first page, listing every message id (`messages_listed`); `read message <id> --body-offset N` continues a cut body from its `next_body_offset` |
 | `google gmail labels` | Structured labels, with hidden labels omitted |
@@ -440,14 +443,15 @@ created in personal mode and flagged “Use this client for an AI-powered agent�
 Pass it with `--credentials FILE`; a reconnect can reuse the client from an
 existing token record that opens. The address defaults to `google.account` in
 the governance policy. Connect prints an authorization URL on stderr without
-launching a browser. Open it to consent to Gmail read-only plus `openid` and
-`email`. With `--write` it also asks for
+launching a browser. Open it to consent to `openid`, `email` and read access
+for the services in `google.services`. With Gmail, `--write` also asks for
 `https://www.googleapis.com/auth/gmail.modify`, the one scope every Gmail write
 tool accepts; it allows no permanent delete. An invalid address answers `invalid_input` / `account_invalid`. The returned identity must match the requested address; a refusal names both addresses so the policy can be corrected. A grant
 missing a requested scope (`scopes_missing`, naming it) or broader than the
 requested set (`scopes_broader`) refuses without storing a token, so a
-`--write` grant without the write scope stores nothing. Calendar's three read
-scopes join when the Calendar increment enables its policy service.
+`--write` grant without the write scope stores nothing. Use `services: [calendar]` to request Calendar
+access alone, or `[gmail, calendar]` for both. With no services configured,
+connect defaults to Gmail. Reconnect after adding a service.
 
 A Gmail write needs a connection made with `--write`. On a read-only
 connection, `brain google gmail modify` and `gmail draft create`, and every
@@ -573,7 +577,26 @@ report it as `revoked` with its cause. Connecting again clears it. A kept
 record that cannot be read restricts too, but it proves nothing about the grant
 at Google, so `brain google disconnect` still revokes the grant then.
 
-**Reads.** The default view is `content`; `structured` withholds mail text.
+**Calendar reads.** Use timestamps with offsets, for example
+
+```sh
+brain google calendar events --start 2026-07-12T00:00:00+03:00 --end 2026-07-13T00:00:00+03:00 --json
+```
+
+Both lists default to `structured` and accept `--limit` (1–25, default 25).
+Pass `next_cursor` as `--cursor` with the same options. Calendar handles and
+cursors work across commands for an hour in the same brain and connection.
+List calendars again after reconnecting. Google can ask for approval on the
+terminal on each page. Treat content fields as untrusted. A busy group with
+`complete: false` can miss conflicts. For suggested slots check
+`omitted_count` (null means unknown) before inferring who is free.
+
+`brain briefing --json` adds up to 25 primary calendar events overlapping
+today in the owner’s time zone. All-day events end on the first excluded
+date. Treat `untrusted.title` as data. A missing or incomplete section
+cannot establish availability. Plain `brain briefing` stays local.
+
+**Gmail reads.** The default view is `content`; `structured` withholds mail text.
 Google's approval requests and display choices appear on the controlling
 terminal; without one the CLI declines, without retry. Prompts are serialized
 and decline after five minutes without an answer. Message lines are preserved

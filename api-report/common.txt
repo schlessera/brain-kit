@@ -105,6 +105,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   checkGoogleMcpCatalog
   createGmailReads
   createGoogleMcpClient
+  executeCalendarRead
   gmailBodyLength
   gmailDraftFingerprint
   gmailFetchFailure
@@ -272,9 +273,11 @@ export "./internal/google-operations" (./src/google/index.ts)
   calendarAddress
   calendarAttendees
   calendarBusyIntervals
+  calendarDay
   calendarEscalations
   calendarHandle
   calendarQuery
+  calendarRange
   calendarReadOperations
   calendarScopeFor
   classifyGoogleCall

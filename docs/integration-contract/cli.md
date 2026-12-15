@@ -6,8 +6,8 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
 ## Google commands (additive, 0.46.0, #4208)
 
 `brain google status [--catalog]`, `connect [address] [--credentials FILE]
-[--remote [--auth-url URL]] [--write]`, `disconnect [--yes]` and
-`gmail search|read|labels` return
+[--remote [--auth-url URL]] [--write]`, `disconnect [--yes]`,
+`gmail search|read|labels` and `calendar calendars|events|freebusy` return
 `{ ok: true, operation, data }` or
 `{ ok: false, operation, error: { code, reason, message } }` with `--json`, and
 exit `0` or `1`; `disconnect` exits `1` unless its `data.status` is `complete`. A Gmail write's refusal may add `partial` (a modify that
@@ -42,7 +42,7 @@ disconnect, policy }`:
   `https://www.googleapis.com/auth/userinfo.email` compare as the same scope.
   `missing` compares `granted` with the reads' `required` set and makes reads
   unavailable. `broader` compares it with what `connect --write` asks for, so
-  the Gmail write scope is never broader, and produces a warning. `write`
+  the Gmail write scope is broader only for Calendar alone, and produces a warning. `write`
   (#5518) is `true` when `granted` holds
   `https://www.googleapis.com/auth/gmail.modify`, `false` when it does not,
   and `null` when `granted` is `null`.
@@ -81,8 +81,7 @@ configuration, and without `--catalog` it never contacts Google.
 
 `status --catalog` (additive, #5604) also compares the live tool list of each
 Google MCP server the policy turns on with the tools brain-kit calls, and adds
-`catalog` to the data, keyed by server (`gmail`, and `calendar` when the
-policy turns it on); `{}` when the policy turns none on. Without the flag the
+`catalog` to the data, keyed by enabled server (`gmail`, `calendar` or both); `{}` when the policy turns none on. Without the flag the
 data has no `catalog` key. Each server's entry is `{ state, reason, missing,
 incompatible, unlisted }`:
 
@@ -120,9 +119,11 @@ token sealed with the selected key in the selected home (`connectGoogleOAuth`,
 `packages/core/src/lib/google/oauth.ts`).
 It succeeds with `{ account, scopes, home, connectedAt }`, where
 `account` is the verified address and `scopes` is the granted set. It requests
-Gmail read-only, `openid` and `email`, and only the planned Calendar read scopes
-when that service is enabled. Since #5518, `--write` requests the same scopes
-plus `https://www.googleapis.com/auth/gmail.modify`, the one scope every v1
+`openid` and `email` plus the read scopes of each enabled service. Calendar
+uses `calendar.calendarlist.readonly`, `calendar.events.freebusy` and
+`calendar.events.readonly` under `https://www.googleapis.com/auth/`. Gmail
+uses `gmail.readonly` and is the default when no service is configured.
+With Gmail, `--write` also requests `https://www.googleapis.com/auth/gmail.modify`, the one scope every v1
 Gmail write tool accepts. Scopes missing from the requested set
 (`scopes_missing`, whose message names them) or beyond it (`scopes_broader`),
 invalid ID-token claims or another address refuse without storing a token. A
@@ -204,7 +205,7 @@ minutes and are single-use on success or refusal (`pending_missing`,
 `pending_expired`, `pending_invalid`, `state_mismatch`). No code, token,
 verifier or client secret is returned.
 
-Read operations are `gmail.search`, `gmail.thread.get`, `gmail.message.get`,
+Gmail read operations are `gmail.search`, `gmail.thread.get`, `gmail.message.get`,
 `gmail.draft.get` and `gmail.labels.list`. They go through Google's hosted
 Gmail MCP server, as the host's reads do (`createStandaloneGoogle`,
 `packages/core/src/lib/google/standalone.ts`). Their data uses the host's read
@@ -252,6 +253,48 @@ five minutes without an answer. Policy refusals use `policy_denied`;
 missing credentials use `unavailable`; unreadable MCP shapes use
 `transport_incompatible`, and an answer over the response cap `too_large`.
 Standalone has no session taint.
+
+**Calendar reads (additive, 0.46.0, #4223).** The commands use Google's Calendar
+MCP server and the [host read projections](mcp.md#reading-calendar). All
+default to structured output. Only `--view content` adds `untrusted` text.
+Ranges require `--start` and `--end` as ordered RFC 3339 timestamps with
+offsets. The default calendar is `primary`.
+
+| Command | Operation | Success data |
+| --- | --- | --- |
+| `calendar calendars` | `calendar.calendars.list` | `{ kind: "calendars", view, calendars, next_cursor }` |
+| `calendar events` with a range and optional `--calendar HANDLE` | `calendar.events.list` | `{ kind: "events", view, events, next_cursor }` |
+| `calendar freebusy` with a range and optional `--calendar HANDLE,…` | `calendar.freebusy` | `{ kind: "busy", view: "structured", groups }` with at most 25 calendars. Each group carries its own `complete` flag. Missing access, unexpanded recurrences, unresolved intervals or another page can leave gaps unknown. |
+| `calendar freebusy` with a range, `--attendees ADDR,…` and optional `--duration-minutes N` | `calendar.freebusy` | `{ kind: "suggestions", view: "structured", slots, omitted_count, truncated }` for up to 50 distinct bare addresses and 1–1,440 minutes. A null count means unknown coverage. |
+
+Both lists take `--limit` (1–25, default 25) and `--cursor`. A null
+`next_cursor` ends the list. Reuse a cursor with the same operation, range,
+calendar handle, view and limit. Secondary calendar handles and cursors are
+opaque encrypted CLI values scoped to this brain and connection for one hour.
+They require no running host or stored lookup table. Raw ids, chat handles,
+expired values and mismatched cursors fail input validation. Event handles
+identify rows only. No CLI command accepts an event handle. The 40,000-character
+printed budget applies to each read. A changed Google policy or connection
+stops further requests under the previous admission. Every Calendar approval
+goes to the controlling terminal, including on subsequent pages. Without an
+answer the call fails with no automatic approval.
+
+**Briefing (breaking, 0.46.0, #4223).** Only an explicit `brain briefing --json`
+before the option terminator returns `{ text, calendar? }`. Previously it
+printed plain text. Remove the flag to keep the original output, including
+in a pipe. The local briefing in `text` excludes the final newline added by
+the command. Only the explicit JSON form can contact Google.
+
+`calendar` is `{ date, time_zone, complete, events }`. The day runs between
+local midnights in the primary calendar's IANA zone. Each overlapping event
+has `{ start, end, all_day, untrusted: { title, truncated } }`. All-day dates
+have exclusive ends. Timed events have RFC 3339 timestamps. A missing title
+is null. The command checks up to ten calendar pages for the primary zone
+and reads one event page (up to 25 entries). Cancelled events are excluded.
+A partial page or uncertain coverage gives `complete: false`. Disabled or
+disconnected Calendar, missing scopes, a refusal, an unresolved zone or a
+failed read omit the section and preserve the local result. Neither an
+absent section nor incomplete coverage establishes free time.
 
 `disconnect` (since 0.46.0, #5124) revokes the stored grant at Google's OAuth
 revocation endpoint, then removes the token file and every other Google file
@@ -1072,7 +1115,7 @@ resumption. The host must retain a successful complete export at least every
 | `brain context "q" --max-tokens N` | assembled markdown context (text). Repeatable `--include <path>` and `--exclude <path>` (additive, 0.45.0, #3644) scope every lane and add a `### Coverage` note after the context; see [Scoped context](mcp.md#scoped-context-additive-0450-3644). `--max-tokens` is a whole number of `1` or more, default `4000`; anything else (`abc`, `0`, `1.5`, or no value) is a usage error (exit `1`) and no query runs. **Breaking in 0.45.0 (#1352):** it used to be read with `parseInt`, so `10abc` meant 10 and `abc` reached the assembler as `NaN` |
 | `brain read <path> [--section <heading>] [--max-tokens N]` | the document text; the flags behave as `brain_read`'s `section` and `max_tokens`, and an unknown section exits `1` (flags additive in 0.38.0) |
 | `brain read-many <path>... [--max-total-chars N] [--max-item-chars N] --json` | Additive in 0.45.0 (#3642). The `brain_read_many` envelope `{ "items", "truncated", "max_total_chars", "max_item_chars", "warnings" }`, printed as compact JSON so its length is the size the caps count; `warnings` is `[]`. `--input <file.json>` or `--stdin` takes the MCP input object instead (`requests` with `section`, `offset`, `column` and `expected_sha256`, plus the caps), and then the cap flags are refused. An absolute argument inside the brain is taken as brain-relative, as `brain read` takes it. Invalid input (no request or more than 20, a cap out of range or not an integer literal, two input forms, unreadable or malformed JSON) is a usage error: exit `1`, a message on stderr, nothing on stdout, nothing read. Item errors are items, exit `0`. Items, codes and caps: [Bounded multi-read](mcp.md#bounded-multi-read-additive-0450-3642) |
-| `brain briefing` | briefing text (mechanical: deadlines, reviews due, silent edits — no LLM). `--limit` (recently active documents) is a whole number of `1` or more, default `15`; anything else (`abc`, `0`, `1.5`, or no value) is a usage error (exit `1`). **Breaking in 0.45.0 (#1352):** a malformed `--limit` used to fall back to 15 silently, and `10abc` meant 10 |
+| `brain briefing` | **Breaking in 0.46.0 (#4223)** Explicit `--json` returns `{ text, calendar? }` [as described above](#google-commands-additive-0460-4208). Without it, plain or piped output stays briefing text (mechanical: deadlines, reviews due, silent edits — no LLM). `--limit` (recently active documents) is a whole number of `1` or more, default `15`; anything else (`abc`, `0`, `1.5`, or no value) is a usage error (exit `1`). **Breaking in 0.45.0 (#1352):** a malformed `--limit` used to fall back to 15 silently, and `10abc` meant 10 |
 | `brain index [--force] [--embeddings] --json` | `{ "total", "added", "updated", "deleted", "unchanged", "chunks", "embeddings", "assets", "graphMs", "graphNodes" }`, all numbers, each counting this run only. See [`brain index` counters](#brain-index-counters). Incremental by default, `--force` = full rebuild, `--incremental` accepted as no-op |
 | `brain index --forget-cache <path> --json` | `{ "path", "forgotten" }` — `forgotten` is the number of sidecar lines removed for that document or asset (for an asset, every line for its bytes, whatever the title). Runs no index pass; the next `--embeddings` run regenerates what was forgotten. A path not in the index is a usage error (additive in 0.38.0) |
 | `brain index --compact --json` | `{ "compacted", "before": { "live", "allocated" }, "after": { "live", "allocated" } }` — rebuilds `vec_chunks` from its live rows and runs `VACUUM`, reclaiming the slots deleted vectors leave behind; `before`/`after` have the shape of `brain stats` `size.db.vectorSlots`. `compacted` is `false` only when there is no vector table. Makes no provider call and runs no index pass (additive in 0.38.0) |

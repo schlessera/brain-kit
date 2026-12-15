@@ -36,53 +36,7 @@ export function ithacaMail(): Record<string, Step> {
   };
 }
 
-export function calendarCatalog(): Listed[] {
-  const string = { type: "string" },
-    integer = { type: "integer" },
-    page = { pageSize: integer, pageToken: string };
-  return [
-    { name: "list_calendars", inputSchema: { type: "object", properties: page } },
-    {
-      name: "list_events",
-      inputSchema: {
-        type: "object",
-        properties: {
-          ...page,
-          calendarId: string,
-          startTime: string,
-          endTime: string,
-          timeZone: string,
-        },
-      },
-    },
-    {
-      name: "search_events",
-      inputSchema: { type: "object", properties: { ...page, query: string }, required: ["query"] },
-    },
-    {
-      name: "get_event",
-      inputSchema: {
-        type: "object",
-        properties: { calendarId: string, eventId: string },
-        required: ["eventId"],
-      },
-    },
-    {
-      name: "suggest_time",
-      inputSchema: {
-        type: "object",
-        properties: {
-          attendeeEmails: { type: "array", items: string },
-          startTime: string,
-          endTime: string,
-          timeZone: string,
-          durationMinutes: integer,
-        },
-        required: ["attendeeEmails", "startTime", "endTime"],
-      },
-    },
-  ];
-}
+export { calendarCatalog } from "../../../common/tests/support/google-mcp.js";
 
 export function createIthacaMcp(overrides: Record<string, Step | Step[]> = {}, onCall?: (name: string) => void, tools?: Listed[]) {
   const mail = { ...ithacaMail(), ...overrides };

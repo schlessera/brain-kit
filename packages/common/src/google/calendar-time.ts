@@ -81,3 +81,18 @@ export function calendarSlotMinutes(
     return null;
   }
 }
+
+/** Find today's wall date from the owner's zone. Advance the date on the
+ * calendar before converting either midnight, even on a 23- or 25-hour day. */
+export function calendarDay(now: number, zone: string) {
+  const local = new Date(now + offsetAt(formatter(zone), now));
+  const date = local.toISOString().slice(0, 10);
+  local.setUTCDate(local.getUTCDate() + 1);
+  const tomorrow = local.toISOString().slice(0, 10);
+  return {
+    date,
+    tomorrow,
+    start: calendarMidnight(date, zone),
+    end: calendarMidnight(tomorrow, zone),
+  };
+}
