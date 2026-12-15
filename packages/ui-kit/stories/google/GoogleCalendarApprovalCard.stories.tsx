@@ -129,6 +129,9 @@ export const LinkInDescription = meta.story({
     await userEvent.click(canvasElement.querySelector("summary")!);
     await userEvent.click(canvasElement.querySelector<HTMLElement>("[data-untrusted-link]")!);
     await expect(document.querySelector("[data-untrusted-gate-address]")).toHaveTextContent(link);
+    await expect(document.querySelector("[data-untrusted-gate]")).toHaveTextContent(
+      "in this draft",
+    );
     await userEvent.keyboard("{Escape}");
     await expect(args.onAllow).not.toHaveBeenCalled();
     await expect(args.onDeny).not.toHaveBeenCalled();

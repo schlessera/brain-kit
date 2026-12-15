@@ -44,6 +44,11 @@ for (const [name, story] of Object.entries(stories)) {
           expect(card.querySelector("[data-calendar-audience]")?.textContent).toContain(
             "sharing can’t be verified",
           );
+          const calendar = card.querySelector(
+            "[data-kit-approval-card] > :first-child bdi[data-untrusted-field]",
+          )!;
+          expect(getComputedStyle(calendar).whiteSpace).toBe("pre-wrap");
+          expect(getComputedStyle(calendar).unicodeBidi).toBe("isolate");
           if (name === "HiddenCharacters") {
             expect(card.querySelector('[data-hidden-char="‹U+000D›"]')).toBeTruthy();
           }

@@ -166,7 +166,7 @@ test("Calendar approval reveals controls in display labels, event text and guest
   });
   expect(card.textContent, "CALENDAR_VISIBLE_INVISIBLES").not.toContain("\u200b");
   expect(card.textContent?.match(/‹U\+200B›/g)).toHaveLength(6);
-  expect(card.querySelectorAll("[data-untrusted-field] [data-hidden-char]").length).toBe(5);
+  expect(card.querySelectorAll("[data-untrusted-field] [data-hidden-char]").length).toBe(6);
 });
 test("Calendar RSVP summary identifies the organizer, replying account and visible comment", () => {
   const body = render({ ...respond, response: "declined", comment: "At dawn\u200b." });
@@ -198,4 +198,45 @@ test("Calendar approval distinguishes a trailing carriage return from the curren
   const reply = render({ ...respond, previousComment: "At dawn", comment: "At dawn\r" });
   expect(reply.querySelector("[data-calendar-audience]")?.textContent).toContain("‹U+000D›");
   expect(reply.querySelector("[data-calendar-change=Comment]")?.textContent).toContain("‹U+000D›");
+});
+test("Calendar link previews preserve Markdown block boundaries after a fenced block", () => {
+  const description = [
+    "```",
+    "East",
+    "```",
+    "",
+    "[Directions](https://ithaca.example/bearings)",
+  ].join("\n");
+  const body = render({ ...create, after: { ...event, description } });
+  expect(
+    body.querySelector("[data-untrusted-link]")?.textContent ?? "",
+    "CALENDAR_MULTILINE_LINK",
+  ).toContain("Directions");
+  expect(body.querySelectorAll("[data-hidden-char]").length).toBe(4);
+  expect(body.querySelector("a")).toBeNull();
+});
+test("Calendar link previews distinguish proposed prose from existing event text", () => {
+  const description = "[Directions](https://ithaca.example/bearings)";
+  const before = { ...event, description };
+  const after = { ...event, description: description + "." };
+  for (const card of [
+    { ...create, after },
+    { ...update, before, after },
+    { ...respond, previousComment: description, comment: after.description },
+  ]) {
+    const previews = render(card).querySelectorAll(".bk-gca-links");
+    expect(previews[previews.length - 1]?.textContent, "CALENDAR_DRAFT").toContain(
+      "Brain's draft · not sent",
+    );
+    if (card.operation !== "calendar.event.create")
+      expect(previews[0]?.textContent).toContain("Written on Google Calendar");
+  }
+  expect(render({ ...cancel, before }).textContent).not.toContain("Brain's draft");
+});
+test("Calendar names preserve spacing and isolate control characters in the approval header", () => {
+  const body = render({ ...create, calendar: "Ithaca  crew\r" });
+  const label = body.querySelector(
+    "[data-kit-approval-card] > :first-child bdi[data-untrusted-field]",
+  );
+  expect(label?.textContent ?? "", "CALENDAR_LABEL").toContain("Ithaca  crew‹U+000D›");
 });

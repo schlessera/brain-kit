@@ -1,9 +1,9 @@
-import { ApprovalCard } from "../decisions/ApprovalCard.js";
+import { ApprovalCardFrame } from "../decisions/ApprovalCard.js";
 import { UntrustedText } from "../evidence/UntrustedText.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
 import { GOOGLE_TAINT_BANNER, googleBadge } from "./mail-approval.js";
-import { Segments } from "./shared.js";
+import { Segments, spoken } from "./shared.js";
 import { scanInvisibles } from "./reveal-invisibles.js";
 
 function Field({ text }: { text: string }) {
@@ -12,12 +12,6 @@ function Field({ text }: { text: string }) {
       <Segments segments={scanInvisibles(text, undefined, true)} />
     </bdi>
   );
-}
-
-function displayText(text: string) {
-  return scanInvisibles(text, undefined, true)
-    .map((part) => (part.kind === "text" ? part.text : part.marker))
-    .join("");
 }
 
 export interface CalendarApprovalFields {
@@ -219,7 +213,15 @@ function Audience({ card: p, count }: { card: GoogleCalendarApprovalCardProps; c
 
 // Preserve the literal approved text, including Markdown punctuation and
 // spacing. A link preview never replaces the exact field being approved.
-function Value({ text, prose = false }: { text: string | null; prose?: boolean }) {
+function Value({
+  text,
+  prose = false,
+  proposed = false,
+}: {
+  text: string | null;
+  prose?: boolean;
+  proposed?: boolean;
+}) {
   if (text === null || text === "") return <em>{text === null ? "Not provided" : "Empty"}</em>;
   return (
     <>
@@ -227,7 +229,13 @@ function Value({ text, prose = false }: { text: string | null; prose?: boolean }
       {prose && text.includes("](") && (
         <details className="bk-gca-links">
           <summary>Review links</summary>
-          <UntrustedText source="Google Calendar" text={displayText(text)} />
+          {/* Preserve line boundaries for Markdown. The literal above shows every control. */}
+          <UntrustedText
+            source="Google Calendar"
+            text={spoken(text)}
+            caption={proposed ? "Brain's draft · not sent" : undefined}
+            sourcePhrase={proposed ? "in this draft" : undefined}
+          />
         </details>
       )}
     </>
@@ -257,7 +265,7 @@ function Change({
       <dd>
         <span>Now</span>
         <div>
-          <Value text={after} prose={prose} />
+          <Value text={after} prose={prose} proposed />
         </div>
       </dd>
     </div>
@@ -267,9 +275,11 @@ function Change({
 function EventFields({
   event,
   keys = fields,
+  proposed = false,
 }: {
   event: CalendarApprovalFields;
   keys?: typeof fields;
+  proposed?: boolean;
 }) {
   return (
     <dl>
@@ -277,7 +287,7 @@ function EventFields({
         <div className="bk-gca-field" key={key}>
           <dt>{labels[key]}</dt>
           <dd>
-            <Value text={event[key]} prose={key === "description"} />
+            <Value text={event[key]} prose={key === "description"} proposed={proposed} />
           </dd>
         </div>
       ))}
@@ -327,7 +337,10 @@ function Body({ card: p }: { card: GoogleCalendarApprovalCardProps }) {
           <Change name="Comment" before={p.previousComment} after={p.comment ?? null} prose />
         </dl>
       )}
-      <EventFields event={p.operation === "calendar.event.create" ? p.after : p.before} />
+      <EventFields
+        event={p.operation === "calendar.event.create" ? p.after : p.before}
+        proposed={p.operation === "calendar.event.create"}
+      />
     </>
   );
 }
@@ -339,9 +352,9 @@ export function GoogleCalendarApprovalCard(p: GoogleCalendarApprovalCardProps) {
   const compensation = "compensation" in p && p.compensation;
   return (
     <div className="bk-gca" data-google-calendar-approval={p.operation}>
-      <ApprovalCard
+      <ApprovalCardFrame
         tool={words.head}
-        target={displayText(p.calendar)}
+        target={<Field text={p.calendar} />}
         toolIcon="calendar"
         badge={googleBadge("irreversible", false)}
         diff=""
@@ -385,7 +398,7 @@ export function GoogleCalendarApprovalCard(p: GoogleCalendarApprovalCardProps) {
           )}
           <Body card={p} />
         </div>
-      </ApprovalCard>
+      </ApprovalCardFrame>
     </div>
   );
 }
