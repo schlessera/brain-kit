@@ -9,18 +9,20 @@
  * The copy keeps the pinned corpus counts elsewhere untouched.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
 
 interface Doc {
   updated: string;
   deadline?: string;
   body?: string;
+  tag?: string;
 }
 
 // updated: 08-09 / 08-10 / 08-11 around 2026-08-10; deadline: 10-09 / 10-10 /
@@ -54,8 +56,23 @@ const DOCS: Record<string, Doc> = {
   // was updated later (the filter-only tie-break).
   "notes/tick-a.md": { updated: "2026-08-02", deadline: '"2026-12-05T09:00:00.900Z"' },
   "notes/tick-b.md": { updated: "2026-08-01", deadline: '"2026-12-05T09:00:00.100Z"' },
-  "notes/lantern-far.md": { updated: "2026-08-01", deadline: "2099-01-01" },
+  "notes/lantern-far.md": { updated: "2026-08-03", deadline: "2099-01-01" },
   "notes/lantern-past.md": { updated: "2026-08-01", deadline: "2000-01-01" },
+  // The stronger match is later by update time, but the two deadlines
+  // are the same instant. The third note has no usable sort key.
+  "notes/oarlock-west.md": {
+    tag: "rowing",
+    updated: '"2026-07-11T23:30:00-02:00"',
+    deadline: '"2026-07-12T02:00:00+02:00"',
+    body: "oarlock oarlock oarlock",
+  },
+  "notes/oarlock-east.md": {
+    tag: "rowing",
+    updated: '"2026-07-12T00:30:00Z"',
+    deadline: "2026-07-12",
+    body: "oarlock",
+  },
+  "notes/oarlock-draft.md": { tag: "rowing", updated: '"someday"', body: "oarlock oarlock" },
   // Text-match strength falls from beacon-u to beacon-3, while the deadline
   // gets earlier and the update newer. beacon-u has no deadline and the
   // oldest update.
@@ -75,18 +92,18 @@ beforeAll(async () => {
   searches.clear();
   root = makeTempBrain();
   mkdirSync(join(root, "notes"), { recursive: true });
-  for (const [path, { updated, deadline, body }] of Object.entries(DOCS)) {
+  for (const [path, { updated, deadline, body, tag }] of Object.entries(DOCS)) {
     // A beacon note's title leaves out "beacon": its match strength is its body's alone.
-    const title = path.includes("beacon")
-      ? `Signal ${path.replace("beacon", "signal")}`
-      : `Lantern ${path}`;
+    const title =
+      tag ??
+      (path.includes("beacon") ? `Signal ${path.replace("beacon", "signal")}` : `Lantern ${path}`);
     const lines = [
       "---",
       "type: note",
       `title: "${title}"`,
       "created: 2026-01-01",
       `updated: ${updated}`,
-      "tags: [t]",
+      `tags: [${tag ?? "t"}]`,
     ];
     if (deadline) lines.push(`deadline: ${deadline}`);
     lines.push(
@@ -99,7 +116,8 @@ beforeAll(async () => {
     writeFileSync(join(root, path), lines.join("\n"));
   }
   const idx = await runCli(root, ["index", "--json"]);
-  expect(idx.code).toBe(0);
+  expect(idx.code, idx.stderr).toBe(0);
+  expect(JSON.parse(idx.stdout).added).toBeGreaterThanOrEqual(Object.keys(DOCS).length);
 });
 
 afterAll(() => cleanup(root));
@@ -113,16 +131,72 @@ async function search(...args: string[]): Promise<readonly string[]> {
   const key = JSON.stringify(argv);
   const cached = searches.get(key);
   if (cached) return cached;
-  const { stdout, stderr, code } = await runCli(root, argv);
+  const { stdout, stderr, code } = await runCliInProcess(root, argv);
   if (code !== 0) throw new Error(`exit ${code}: ${stderr}`);
-  const paths = Object.freeze(
-    (JSON.parse(stdout).results as { path: string }[]).map((r) => r.path),
-  );
+  const { results, warnings } = JSON.parse(stdout);
+  expect(warnings, key).toEqual([]);
+  const paths: readonly string[] = Object.freeze(results.map((r: { path: string }) => r.path));
   // Every query here includes a valid match, even the exclusion cases.
   expect(paths.length, key).toBeGreaterThan(0);
   searches.set(key, paths);
   return paths;
 }
+
+// Keep the real process boundary for both search lanes. The remaining
+// permutations run serially against the same indexed, unchanged brain.
+test("the bin combines all four date bounds and respects explicit upcoming options", async () => {
+  // Dropping one bound admits tick-b, lantern-c, lantern-a or lantern-far,
+  // respectively. Each of the two matches sits on two inclusive boundaries.
+  const bounds = await runCli(root, [
+    "search",
+    "--updated-since",
+    "2026-08-02",
+    "--updated-before",
+    "2026-08-10",
+    "--deadline-from",
+    "2026-10-10",
+    "--deadline-to",
+    "2026-12-05",
+    "--sort",
+    "deadline",
+    "--json",
+  ]);
+  expect(bounds.code, bounds.stderr).toBe(0);
+  expect(JSON.parse(bounds.stdout).results).toMatchObject([
+    { path: "notes/lantern-b.md", updated: "2026-08-10", deadline: "2026-10-10" },
+    { path: "notes/tick-a.md", updated: "2026-08-02", deadline: "2026-12-05T09:00:00.900Z" },
+  ]);
+
+  const ranked = await runCli(root, [
+    "search",
+    "beacon",
+    "--mode",
+    "fts",
+    "--rerank",
+    "none",
+    "--upcoming",
+    "--deadline-from",
+    "2026-12-01",
+    "--sort",
+    "score",
+    "--json",
+  ]);
+  expect(ranked.code, ranked.stderr).toBe(0);
+  expect(JSON.parse(ranked.stdout).results.map((r: { path: string }) => r.path)).toEqual([
+    "notes/beacon-1.md",
+    "notes/beacon-2.md",
+    "notes/beacon-3.md",
+  ]);
+});
+
+test.serial("invalid date flags name the option and leave stdout empty", async () => {
+  for (const flag of ["--updated-since", "--updated-before", "--deadline-from", "--deadline-to"]) {
+    const run = await runCliInProcess(root, ["search", "lantern", flag, "2026-02-29", "--json"]);
+    expect(run.code, flag).toBe(1);
+    expect(run.stdout, flag).toBe("");
+    expect(run.stderr).toContain(`${flag} needs a date written YYYY-MM-DD`);
+  }
+});
 
 // Each bound runs through the full-text lane (a query) and the filter-only
 // lane (no query), which build their SQL separately.
@@ -130,7 +204,7 @@ for (const [lane, query] of [
   ["full-text", ["lantern", "--mode", "fts"]],
   ["filter-only", []],
 ] as const) {
-  describe(`${lane} lane`, () => {
+  describe.serial(`${lane} lane`, () => {
     // One immutable result owns all boundaries for its exact lane/flag query.
     for (const [flag, date, included, excluded] of [
       ["--updated-since", "2026-08-10", ["notes/lantern-b.md"], "notes/lantern-a.md"],
@@ -169,7 +243,7 @@ for (const [lane, query] of [
   });
 }
 
-describe("stored dates are compared as UTC days", () => {
+describe.serial("stored dates are compared as UTC days", () => {
   test("an offset timestamp late on the previous UTC day is excluded by --updated-since", async () => {
     expect(await search("lantern", "--mode", "fts", "--updated-since", "2026-08-10")).not.toContain(
       "notes/lantern-east.md",
@@ -248,6 +322,35 @@ describe("stored dates are compared as UTC days", () => {
     });
   }
 
+  test("filter-only sorts normalize offset updates and put missing dates last", async () => {
+    const updated = await search("--tag", "rowing", "--sort", "updated");
+    expect(updated).toEqual([
+      "notes/oarlock-west.md",
+      "notes/oarlock-east.md",
+      "notes/oarlock-draft.md",
+    ]);
+    const byDeadline = await search("--tag", "rowing", "--sort", "deadline");
+    expect(byDeadline.at(-1)).toBe("notes/oarlock-draft.md");
+    expect(byDeadline.slice(0, 2).sort()).toEqual([
+      "notes/oarlock-east.md",
+      "notes/oarlock-west.md",
+    ]);
+  });
+
+  test("equal deadline instants preserve score order ahead of the undated result", async () => {
+    const args = ["oarlock", "--mode", "fts", "--rerank", "none"];
+    expect(await search(...args)).toEqual([
+      "notes/oarlock-west.md",
+      "notes/oarlock-draft.md",
+      "notes/oarlock-east.md",
+    ]);
+    expect(await search(...args, "--sort", "deadline")).toEqual([
+      "notes/oarlock-west.md",
+      "notes/oarlock-east.md",
+      "notes/oarlock-draft.md",
+    ]);
+  });
+
   test("--sort updated orders two updates within one second", async () => {
     const paths = await search("flare", "--mode", "fts", "--rerank", "none", "--sort", "updated");
     expect(paths).toEqual(["notes/flare-late.md", "notes/flare-early.md"]);
@@ -277,7 +380,7 @@ describe("stored dates are compared as UTC days", () => {
   });
 });
 
-describe("sorting a query's results", () => {
+describe.serial("sorting a query's results", () => {
   // Reranking off, so the base order is the text-match score alone.
   const beacon = (...args: string[]) =>
     search("beacon", "--mode", "fts", "--rerank", "none", ...args);
@@ -320,10 +423,33 @@ describe("sorting a query's results", () => {
   });
 
   test("--upcoming keeps future deadlines only, earliest first", async () => {
-    const paths = await search("lantern", "--mode", "fts", "--upcoming");
-    expect(paths).toContain("notes/lantern-far.md");
-    expect(paths).not.toContain("notes/lantern-past.md");
-    expect(paths.at(-1)).toBe("notes/lantern-far.md");
+    setSystemTime(new Date("2026-07-12T12:00:00Z"));
+    try {
+      const paths = await search("lantern", "--mode", "fts", "--upcoming");
+      expect(paths).toEqual([
+        "notes/lantern-a.md",
+        "notes/lantern-b.md",
+        "notes/lantern-c.md",
+        "notes/tick-b.md",
+        "notes/tick-a.md",
+        "notes/lantern-far.md",
+      ]);
+      const today = await search("oarlock", "--mode", "fts", "--rerank", "none", "--upcoming");
+      expect(today).toEqual(["notes/oarlock-west.md", "notes/oarlock-east.md"]);
+      const past = await search(
+        "lantern",
+        "--mode",
+        "fts",
+        "--upcoming",
+        "--deadline-from",
+        "2000-01-01",
+        "--deadline-to",
+        "2000-01-01",
+      );
+      expect(past).toEqual(["notes/lantern-past.md"]);
+    } finally {
+      setSystemTime();
+    }
   });
 });
 
@@ -354,6 +480,34 @@ describe("brain_search", () => {
     const res = await call({ updated_since: "2026-08-10", deadline_to: "2026-10-10" });
     expect(res.isError).toBeFalsy();
     expect(paths(res)).toEqual(["notes/lantern-b.md"]);
+  });
+
+  test("combines updated_before with deadline_from, including both boundaries", async () => {
+    const res = await call({ updated_before: "2026-08-10", deadline_from: "2026-10-10" });
+    expect(res.isError).toBeFalsy();
+    expect(paths(res).sort()).toEqual([
+      "notes/lantern-b.md",
+      "notes/lantern-far.md",
+      "notes/tick-a.md",
+      "notes/tick-b.md",
+    ]);
+  });
+
+  test("explicit deadline and score order override upcoming defaults", async () => {
+    const past = await call({
+      upcoming: true,
+      deadline_from: "2000-01-01",
+      deadline_to: "2000-01-01",
+    });
+    expect(paths(past)).toEqual(["notes/lantern-past.md"]);
+    const ranked = await call({
+      query: "beacon",
+      rerank: "none",
+      upcoming: true,
+      deadline_from: "2026-12-01",
+      sort: "score",
+    });
+    expect(paths(ranked)).toEqual(["notes/beacon-1.md", "notes/beacon-2.md", "notes/beacon-3.md"]);
   });
 
   test("applies the deadline sort against score order", async () => {
