@@ -35,6 +35,7 @@ describe("@schlessera/brain-common/internal/google-operations is pure", () => {
       "encoding.ts",
       "ids.ts",
       "index.ts",
+      "json-evidence.ts",
       "policy.ts",
       "pre-request.ts",
       "projection.ts",
