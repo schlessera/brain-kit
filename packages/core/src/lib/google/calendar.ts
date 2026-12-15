@@ -202,7 +202,7 @@ export async function calendarBriefing(
     const other = calendarDay(now, page.timeZone);
     if (other.date !== date || other.start !== start || other.end !== end) return;
   }
-  let { complete } = calendarBusyIntervals({ ...page, timeZone: zone });
+  let { complete } = calendarBusyIntervals({ ...page, timeZone: zone }, { start, end });
   const events = [];
   for (const item of page.events) {
     if (item.status === "cancelled") continue;

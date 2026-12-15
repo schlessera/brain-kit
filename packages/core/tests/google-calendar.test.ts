@@ -191,6 +191,55 @@ test("Calendar briefing keeps local text when Google reports no event access", a
   expect(fake.calls).toEqual(["list_calendars", "list_events"]);
 });
 
+test("Calendar suggestions must fit the requested window and minimum before release", async () => {
+  const full = { startTime: start, endTime: end };
+  const invalid = [
+    { startTime: start, endTime: "2026-07-12T08:15:00Z" },
+    { startTime: "2026-07-12T07:59:59.999999999Z", endTime: "2026-07-12T08:29:59.999999999Z" },
+    { startTime: "2026-07-12T08:30:00.000000001Z", endTime: "2026-07-12T09:00:00.000000001Z" },
+  ];
+  install({
+    steps: {
+      suggest_time: [
+        ...invalid.map((slot) => ({ data: { timeSlots: [full, slot] } })),
+        { data: { timeSlots: [full] } },
+      ],
+    },
+  });
+  const args = ["freebusy", ...range, "--attendees", secondary, "--duration-minutes", "30"];
+  for (let i = 0; i < invalid.length; i++) {
+    const result = await calendar(args, 1);
+    expect(result.error).toMatchObject({
+      code: "transport_incompatible",
+      reason: "unexpected_shape",
+    });
+    expect(result).not.toHaveProperty("data");
+  }
+  expect((await calendar(args)).data.slots).toEqual([{ start, end, duration_minutes: 60 }]);
+});
+
+test("Calendar busy groups retain overlapping evidence but reject disjoint coverage", async () => {
+  const before = "2026-07-12T07:00:00Z";
+  const after = "2026-07-12T10:00:00Z";
+  const overlap = { ...event, start: { dateTime: before }, end: { dateTime: after } };
+  const disjoint = [
+    { ...event, start: { dateTime: before }, end: { dateTime: start } },
+    { ...event, start: { dateTime: end }, end: { dateTime: after } },
+  ];
+  install({
+    steps: {
+      list_events: disjoint.map((item) => ({
+        data: { events: [overlap, item], accessRole: "owner" },
+      })),
+    },
+  });
+  for (let i = 0; i < disjoint.length; i++) {
+    const group = (await calendar(["freebusy", ...range])).data.groups[0];
+    expect(group.complete).toBe(false);
+    expect(group.intervals).toEqual([{ start: before, end: after, all_day: false }]);
+  }
+});
+
 test("Calendar freebusy never turns partial pages or omitted attendees into free time", async () => {
   install({
     steps: {

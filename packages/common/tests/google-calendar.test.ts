@@ -671,6 +671,23 @@ test("calendar zones must be named zones on both wire input and all-day output",
   }
 });
 
+test("calendar unknown availability or status proves neither a conflict nor a free gap", () => {
+  for (const change of [
+    { availability: "unknown" },
+    { availability: undefined, transparency: "unknown" },
+    { status: "unknown" },
+  ]) {
+    const page = outputs.list_events.parse({
+      events: [raw, { ...raw, ...change }],
+      accessRole: "owner",
+    });
+    expect(calendarBusyIntervals(page)).toEqual({
+      complete: false,
+      intervals: [{ start, end, all_day: false }],
+    });
+  }
+});
+
 test("calendar free series cannot establish availability without the occurrences", () => {
   const page = outputs.list_events.parse({
     accessRole: "owner",

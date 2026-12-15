@@ -270,7 +270,10 @@ offsets. The default calendar is `primary`.
 
 An event list with insufficient or unrecognized access, or an empty
 page without an access role, returns `unavailable`. In that case the
-JSON briefing omits its optional Calendar section.
+JSON briefing omits its optional Calendar section. Free/busy groups omit
+disjoint or uncertain busy intervals and mark coverage incomplete. Suggested
+slots must fit the window and meet the minimum duration (default 30 minutes).
+A contradictory suggestion returns `transport_incompatible`.
 
 Both lists take `--limit` (1–25, default 25) and `--cursor`. A null
 `next_cursor` ends the list. Reuse a cursor with the same operation, range,

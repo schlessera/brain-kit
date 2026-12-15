@@ -5625,6 +5625,56 @@ test("calendar content is bounded after escaping and a failed handle write relea
   });
 });
 
+test("calendar host checks availability against the call before returning it to the model", async () => {
+  const start = "2026-07-12T08:00:00Z";
+  const end = "2026-07-12T09:00:00Z";
+  const h = harness({
+    calendar: true,
+    edit: (mail) => {
+      mail.list_events = {
+        data: {
+          accessRole: "owner",
+          events: [
+            { id: "raft", start: { dateTime: end }, end: { dateTime: "2026-07-12T10:00:00Z" } },
+            {
+              id: "loom",
+              start: { dateTime: start },
+              end: { dateTime: end },
+              availability: "unknown",
+            },
+          ],
+        },
+      };
+      mail.suggest_time = {
+        data: { timeSlots: [{ startTime: start, endTime: "2026-07-12T08:15:00Z" }] },
+      };
+    },
+  });
+  h.state.status.scopes = ["https://www.googleapis.com/auth/calendar.readonly"];
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const turn = h.turn({ policy: () => policy });
+  const tool = "brain_google_calendar_read";
+  const input = { target: "freebusy", start, end } as const;
+  const busy = await h.tools.call(turn, { tool, input: { ...input, calendars: ["primary"] } });
+  expect(busy).toMatchObject({
+    ok: true,
+    result: { kind: "busy", groups: [{ intervals: [], complete: false }] },
+  });
+  const attendees = ["penelope@example.com"];
+  const refused = await h.tools.call(turn, { tool, input: { ...input, attendees } });
+  expect(refused).toMatchObject({ ok: false, error: { code: "transport_incompatible" } });
+  expect(refused).not.toHaveProperty("result");
+  const shorter = await h.tools.call(turn, {
+    tool,
+    input: { ...input, attendees, duration_minutes: 15 },
+  });
+  expect(shorter).toMatchObject({ ok: true, result: { slots: [{ duration_minutes: 15 }] } });
+});
+
 test("calendar busy asks for each calendar and never uses a remote group title or implies inaccessible time is free", async () => {
   const h = harness({
     calendar: true,

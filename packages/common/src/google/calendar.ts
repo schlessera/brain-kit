@@ -289,7 +289,10 @@ export function readableEventPage(page: McpValue<"calendar.events.list">) {
 
 /** A page is evidence of busy intervals. A truncated page, an unexpanded
  * recurrence or unresolved times cannot establish that the gaps are free. */
-export function calendarBusyIntervals(page: McpValue<"calendar.events.list">) {
+export function calendarBusyIntervals(
+  page: McpValue<"calendar.events.list">,
+  window?: { start: string; end: string },
+) {
   let complete =
     page.nextPageToken === undefined &&
     (page.accessRole === "freeBusyReader" || eventReaderRoles.includes(page.accessRole ?? ""));
@@ -297,12 +300,25 @@ export function calendarBusyIntervals(page: McpValue<"calendar.events.list">) {
   for (const item of page.events) {
     // Exceptions may be busy even if the series itself is free.
     if (item.recurrence?.length) complete = false;
-    if (item.status !== undefined && !status.safeParse(item.status).success) complete = false;
+    if (item.status === "cancelled") continue;
     const state = availability(item);
-    if (item.status === "cancelled" || state === "free") continue;
+    if (state === null || (item.status !== undefined && !status.safeParse(item.status).success)) {
+      complete = false;
+      continue;
+    }
+    if (state === "free") continue;
     const times = busyInterval(item, page.timeZone);
-    if (!times || state === null) complete = false;
-    if (times) intervals.push(times);
+    // Keep an overlapping event's original bounds. A wholly disjoint row
+    // calls the page's coverage into question, even for an owner.
+    if (
+      !times ||
+      (window &&
+        (!calendarRange(times.start, window.end) || !calendarRange(window.start, times.end)))
+    ) {
+      complete = false;
+      continue;
+    }
+    intervals.push(times);
   }
   return { intervals, complete };
 }

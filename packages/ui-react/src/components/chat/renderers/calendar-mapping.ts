@@ -249,7 +249,7 @@ export function checkedAvailability(
         from < start ||
         to > end ||
         to - from !== BigInt(slot.duration_minutes) * minute ||
-        (input.duration_minutes !== undefined && slot.duration_minutes < input.duration_minutes)
+        slot.duration_minutes < (input.duration_minutes ?? 30)
       )
         return null;
     }

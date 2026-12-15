@@ -3,6 +3,7 @@ import {
   CALENDAR_LIMITS,
   GMAIL_RESULT_CHARS,
   calendarBusyIntervals,
+  calendarRange,
   googleAccountsMatch,
   readableEventPage,
   structuredCalendar,
@@ -115,6 +116,22 @@ export async function executeCalendarRead(input: CalendarReadInput, ctx: Calenda
       );
       if (!response.ok) return response.error;
       const { slots, omitted_count } = structuredCalendarSuggestions(response.value);
+      // The codec checks the slot itself. Only this call knows the requested
+      // bounds and minimum. Check every slot before truncating the result.
+      if (
+        slots.some(
+          (slot) =>
+            calendarRange(slot.start, range.startTime) ||
+            calendarRange(range.endTime, slot.end) ||
+            slot.duration_minutes < (input.duration_minutes ?? 30),
+        )
+      )
+        return {
+          code: "transport_incompatible",
+          reason: "unexpected_shape",
+          message:
+            "Google returned a suggestion outside the requested window or below the minimum duration.",
+        } satisfies GoogleError;
       return fit(() => ({
         kind: "suggestions",
         view: "structured",
@@ -140,7 +157,10 @@ export async function executeCalendarRead(input: CalendarReadInput, ctx: Calenda
         "calendar.freebusy",
       );
       if (!response.ok) return response.error;
-      const { intervals, complete } = calendarBusyIntervals(response.value);
+      const { intervals, complete } = calendarBusyIntervals(response.value, {
+        start: range.startTime,
+        end: range.endTime,
+      });
       const maximum = Math.floor(250 / calendars.length);
       groups.push({
         calendar: ctx.calendar(calendar),

@@ -1954,9 +1954,14 @@ A busy group has `calendar`, optional `label` (only the host's
 `Primary calendar`), `intervals` (`start`, `end`, `all_day`) and `complete`.
 Use a numbered fallback when the label is absent. The host derives one
 page per calendar. Partial coverage, unresolved recurrences or times and
-unknown access never establish that gaps are free. Suggestions carry only
-`start`, `end` and `duration_minutes` per slot, at most 25 slots. A slot
-can exceed the requested minimum. A null omission count means Google did
+unknown access never establish that gaps are free. A busy interval must
+overlap the requested window. Disjoint intervals and events with unknown
+status or availability are omitted and make that group incomplete.
+
+Suggestions carry only `start`, `end` and `duration_minutes` per slot, at
+most 25 slots. A slot can exceed the requested minimum (default 30 minutes).
+A slot below the minimum or outside the window refuses the response with
+`transport_incompatible`. A null omission count means Google did
 not report coverage. A positive count means at least one attendee was
 omitted. Neither proves availability for the whole group.
 

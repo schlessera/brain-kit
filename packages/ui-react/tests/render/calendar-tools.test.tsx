@@ -258,6 +258,15 @@ test("suggestions can exceed the requested minimum on display and copy", () => {
   expect(JSON.parse(copy).slots).toEqual([...suggestions.slots, longer]);
 });
 
+test("suggestions default to a 30-minute minimum unless the request overrides it", () => {
+  const slot = { start: bearing.start, end: "2026-07-12T11:15:00+02:00", duration_minutes: 15 };
+  const record = output({ ...suggestions, slots: [slot] });
+  expect(draw(suggestionInput, record).copy).toContain("Cannot display");
+  const explicit = draw({ ...suggestionInput, duration_minutes: 15 }, record);
+  expect(explicit.html).toContain("15 min");
+  expect(JSON.parse(explicit.copy).slots).toEqual([slot]);
+});
+
 test("suggestions must fit the window and minimum duration on display and copy", () => {
   const request = {
     ...suggestionInput,
