@@ -342,11 +342,13 @@ export function setup(db: Database) {
           const required =
             event.kind === "google_reversible_action" &&
             ["allowed", "approved"].includes(event.payload.decision);
-          const draftSnapshot =
+          const approvedSnapshot =
             event.kind === "outward_action" &&
             event.payload.decision === "approved" &&
-            event.payload.google?.operation === "gmail.draft.save";
-          if ((required && !inverse) || (inverse && !required && !draftSnapshot))
+            ["gmail.draft.save", "calendar.event.create", "calendar.event.update"].includes(
+              event.payload.google?.operation ?? "",
+            );
+          if ((required && !inverse) || (inverse && !required && !approvedSnapshot))
             throw new Error("Google decision inverse mismatch");
           if (
             inverse &&
@@ -799,6 +801,11 @@ export function setup(db: Database) {
           // running undo settles its own row first (#4217), and so does a write still in flight: on a
           // running host a prepared row is that write's, since start-up settled every one a stopped
           // process left (#5128).
+          // An unresolved Calendar effect stays visible, but its event text
+          // can never be used for compensation and expires with the snapshot.
+          db.query(
+            "UPDATE google_inverses SET snapshot=NULL WHERE operation IN ('calendar.event.create','calendar.event.update') AND state='unknown' AND snapshot IS NOT NULL AND expires_at<=?",
+          ).run(now);
           return db
             .query(
               "DELETE FROM google_inverses WHERE expires_at<=? AND state NOT IN ('unknown','undoing','prepared')",

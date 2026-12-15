@@ -1574,6 +1574,22 @@ describe("google availability probe", () => {
     expect(token.calls, "NO_REFRESH_AFTER_DISCONNECT").toHaveLength(3);
   });
 
+  test("calendar write scope is checked on token load before access or refresh", async () => {
+    const f = layout();
+    await connect(f.home);
+    const token = endpoint(granted("ya29.odysseus"));
+    const { google } = credential(f.home, f.homeLayout, { fetch: token.fetch });
+    const account = "odysseus@example.com";
+    const required = "https://www.googleapis.com/auth/calendar.events";
+    expect(
+      await failureOf(google.accessToken(signal(), account, undefined, () => true, required)),
+    ).toBe("connection_changed");
+    expect(await failureOf(google.onInvalidToken(signal(), account, () => true, required))).toBe(
+      "connection_changed",
+    );
+    expect(token.calls).toHaveLength(0);
+  });
+
   test("google: a token goes out only while the token file holds the connection its caller was admitted under, checked before any refresh (#5340)", async () => {
     const f = layout();
     await connect(f.home);

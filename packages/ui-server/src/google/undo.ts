@@ -55,6 +55,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { compensationOf } from "./calendar-compensation.js";
 import {
   GMAIL_UNDO_CONFIRMATION_DECLINED,
   gmailHiddenLabels,
@@ -107,11 +108,13 @@ const GOOGLE_UNDO_REASONS = [
   "snapshot_not_restorable",
   "nothing_to_undo",
   "record_unreadable",
+  "separate_approval",
 ] as const;
 type GoogleUndoReason = (typeof GOOGLE_UNDO_REASONS)[number];
 
 /** One recorded inverse of this chat, for the owner's journal. */
 interface GoogleUndoEntry {
+  compensation?: boolean;
   inverseId: string;
   /** The write it reverses: the journal row's `callId`. */
   callId: string;
@@ -182,6 +185,8 @@ interface InverseRow {
   account_identity: string;
   operation: string;
   state: string;
+  principal_id: string;
+  precondition_json: string;
   inverse_json: string;
   snapshot: Uint8Array | null;
   created_at: number;
@@ -191,7 +196,7 @@ interface InverseRow {
 }
 
 const COLUMNS =
-  "inverse_id,call_id,turn_id,account_identity,operation,state,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
+  "inverse_id,call_id,turn_id,account_identity,operation,state,principal_id,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
@@ -355,6 +360,10 @@ function availability(
     case "prepared":
       return { reason: "write_in_progress" };
     case "confirmed": {
+      if (row.operation.startsWith("calendar.")) {
+        if (row.expires_at <= now) return { reason: "expired" };
+        return { reason: compensationOf(row) ? "separate_approval" : "record_unreadable" };
+      }
       const target = targetOf(row);
       // A permanent reason says more than expiry does.
       if ("reason" in target) return target;
@@ -403,7 +412,9 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
     messageIds,
     draftIds,
     unnamedDraft,
-    count: messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
+    count: row.operation.startsWith("calendar.")
+      ? 1
+      : messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
     ...(row.set_aside_reason !== null && row.set_aside_at !== null
       ? { setAside: { reason: row.set_aside_reason, at: row.set_aside_at } }
       : {}),
@@ -458,6 +469,10 @@ const REASON_ERRORS: Record<GoogleUndoReason, GoogleError> = {
   nothing_to_undo: refusal(
     "nothing_to_undo",
     "This change changed nothing in Gmail, so there is nothing to undo. Nothing was changed.",
+  ),
+  separate_approval: refusal(
+    "separate_approval",
+    "Request a separate Calendar change and approve its exact card.",
   ),
   record_unreadable: refusal(
     "record_unreadable",
@@ -1005,6 +1020,9 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
           operation: row.operation,
           createdAt: row.created_at,
           expiresAt: row.expires_at,
+          ...(row.operation.startsWith("calendar.")
+            ? { compensation: "reason" in verdict && verdict.reason === "separate_approval" }
+            : {}),
           undo:
             "reason" in verdict
               ? { available: false, reason: verdict.reason }

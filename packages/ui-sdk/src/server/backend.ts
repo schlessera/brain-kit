@@ -1399,5 +1399,5 @@ export type GooglePermissionRequest = Omit<PermissionRequest, "kind" | "input"> 
   kind: "google";
   input:
     | import("../tool-contracts/google.js").GooglePermissionInput
-    | import("../tool-contracts/google.js").GoogleMailApproval;
+    | import("../tool-contracts/google.js").GoogleWriteApproval;
 };

@@ -15,7 +15,7 @@ import {
   resolveGooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
 import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
-import { fakeMcp, type Listed } from "./support/google-mcp.js";
+import { calendarCatalog, fakeMcp, type Listed } from "./support/google-mcp.js";
 
 const start = "2026-07-12T10:00:00+03:00";
 const end = "2026-07-12T11:00:00+03:00";
@@ -814,5 +814,126 @@ test("calendar reads refuse malformed resolved invitation policy", () => {
       outcome: "refused",
       cause: "policy_invalid",
     });
+  }
+});
+
+test("calendar MCP writes pin the service, explicit notification level, complete snapshot and single dispatch", async () => {
+  const raw = { id: "raft", organizer: { email: guest, id: "one" }, summary: "Inspect the raft" };
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      create_event: [{ data: raw }],
+      get_event: [{ data: { ...raw, organizer: { email: guest, id: "two" } } }],
+      update_event: [{ data: {} }],
+    },
+  });
+  try {
+    const options = {
+      account: "ithaca",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    };
+    const client = createGoogleMcpClient({ ...options, server: "calendar" });
+    const gmail = createGoogleMcpClient({ ...options, server: "gmail" });
+    const args = {
+      summary: raw.summary,
+      startTime: start,
+      endTime: end,
+      allDay: false,
+      notificationLevel: "NONE",
+    } as const;
+    const signal = new AbortController().signal;
+    const hooks = {
+      admit: () => null,
+      confirm: () => null,
+      answer: () => null,
+      unsent: () => {},
+      unanswered: () => {},
+    };
+    expect(await gmail.write("create_event", args, signal, hooks)).toMatchObject({
+      ok: false,
+      dispatched: false,
+    });
+    expect(
+      await client.write(
+        "create_event",
+        { ...args, notificationLevel: undefined } as never,
+        signal,
+        hooks,
+      ),
+    ).toMatchObject({ ok: false, dispatched: false });
+    expect(
+      await client.write(
+        "update_event",
+        { ...args, eventId: "raft", addedAttendees: [{}] } as never,
+        signal,
+        hooks,
+      ),
+    ).toMatchObject({ ok: false, dispatched: false });
+    expect(fake.requests).toHaveLength(0);
+    const answer = await client.write("create_event", args, signal, hooks);
+    expect(answer.ok, "CALENDAR_WRITE_CODEC").toBe(true);
+    const reread = await client.execute("calendar.events.get", { eventId: "raft" });
+    if (!answer.ok || !reread.ok) throw Error("missing snapshot");
+    expect(answer.value.snapshot).not.toEqual(reread.value.snapshot);
+    expect(
+      await client.write(
+        "update_event",
+        { summary: "Repair", eventId: "raft", notificationLevel: "NONE" },
+        signal,
+        hooks,
+      ),
+    ).toMatchObject({ ok: false, dispatched: true, error: { code: "outcome_unknown" } });
+    expect(fake.calls).toEqual(["create_event", "get_event", "update_event"]);
+  } finally {
+    fake.stop();
+  }
+});
+
+test("calendar never admits an irreversible create from standing or session approval", () => {
+  const operation = "calendar.event.create";
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+    operations: { [operation]: "allow" },
+  });
+  const approval = { operation, entity: "action" } as const;
+  for (const tainted of [false, true])
+    for (const extra of [
+      { remembered_approvals: [approval] },
+      { session_allowances: [{ ...approval, remaining_items: 10 }] },
+    ]) {
+      const facts = { ...principal, ...extra, tainted, items: 1 };
+      expect(decideGoogleCall(policy, { operation, input: create }, facts)).toMatchObject({
+        outcome: "needs_card",
+        effect: "irreversible",
+      });
+      expect(
+        decideGoogleCall(policy, { operation, input: create }, { ...facts, card_available: false })
+          .outcome,
+      ).toBe("refused");
+    }
+});
+test("calendar write codecs require matching inclusive start and exclusive end shapes", () => {
+  const args = {
+    summary: create.title,
+    notificationLevel: "NONE",
+    allDay: true,
+    startTime: "2026-07-12",
+    endTime: "2026-07-13",
+  };
+  const codec = inputFor("create_event");
+  expect(codec.safeParse(args).success).toBe(true);
+  for (const patch of [
+    { allDay: false },
+    { endTime: args.startTime },
+    { endTime: end },
+    { startTime: "2026-07-12T08:00Z", endTime: end, allDay: false },
+    { notificationLevel: "ALL" },
+    { attendeeEmails: [guest] },
+  ]) {
+    expect(codec.safeParse({ ...args, ...patch }).success).toBe(false);
   }
 });

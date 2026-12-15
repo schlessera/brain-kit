@@ -150,6 +150,7 @@ export interface JournalGoogleAction {
  * unreadable record).
  */
 export type GoogleUndoReason =
+  | "separate_approval"
   | "undo_running"
   | "undone"
   | "undone_partly"
@@ -194,6 +195,8 @@ export interface GoogleUndoAnsweredRead {
  * word here, never `JournalGoogleAction.undoAvailable`.
  */
 export interface GoogleUndoEntry {
+  /** Calendar only. Opens a separate approval, never direct Undo. */
+  compensation?: boolean;
   inverseId: string;
   callId: string;
   turnId: string;

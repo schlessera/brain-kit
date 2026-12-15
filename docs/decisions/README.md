@@ -88,6 +88,7 @@ somebody already learn the hard way?*
 | [sqlite-write-worker.md](sqlite-write-worker.md) | Why journal, Activity and native-lease commits run at `synchronous=FULL` on a per-database write worker thread, in submission order, while the event loop awaits them. |
 | [cost-tracking.md](cost-tracking.md) | List price versus effective cost, and why unknown cost is never rendered as zero. |
 | [apify-capability.md](apify-capability.md) | Explicit Apify activation and discovery consent, pinned upstream evidence, and the selected bounded execution contract. |
+| [calendar-write-approval.md](calendar-write-approval.md) | Why each Calendar change needs its own approval, how full event comparisons limit stale edits and why compensation requires a new card. |
 | [google-workspace.md](google-workspace.md) | Why Gmail and Google Calendar reach hosted turns only through governed host tools over Google's Workspace MCP servers: per-call effect classes, structured reads that do not taint, session allowances, the G5/G6 amendment, standalone limits, integration-branch delivery, Google's data rules and its read approvals. |
 | [google-standing-approvals.md](google-standing-approvals.md) | Private shared Google approval storage and session-allowance continuity through safety changes. |
 | [external-compute.md](external-compute.md) | Why external compute is a public `ComputeProvider` seam with explicit provider instances, host-owned job lifecycle, finite leases, unknown-cost admission and Boat as a separate first package. |

@@ -1,0 +1,390 @@
+/** The journal can request another irreversible change. A preview is never
+ * admission. Only a separate, one-use echo of that preview can reach Google. */
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { storedRecord } from "@schlessera/brain-common/internal/google-ledger";
+import {
+  calendarHandle,
+  eventHandle,
+  decideGoogleCall,
+  type GoogleError,
+} from "@schlessera/brain-common/internal/google-operations";
+import type { GoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
+import {
+  CALENDAR_CHANGE_FIELDS,
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA,
+  GOOGLE_APPROVAL_CARD_BYTES,
+  type GoogleCalendarApproval,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  calendarTarget,
+  eventPatch,
+  eventFingerprint,
+  noGuestFields,
+  exactConfirmation,
+  uncertainEvent,
+} from "./calendar-writes.js";
+import type { GoogleInverseReader } from "./undo.js";
+import type { GoogleCallAudit } from "./host.js";
+import {
+  googleWriteConfirmations,
+  GOOGLE_UNDO_LOCK_WAIT_MS,
+  type GoogleWriteOptions,
+} from "./write-engine.js";
+
+const id = z.string().min(1).max(2048);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const recordSchema = z.strictObject({
+  detailsHash: digest,
+  kind: z.enum(["calendar.remove", "calendar.restore"]),
+  calendar: id,
+  eventId: id.nullable(),
+  binding: digest,
+  result: z.strictObject({ id, fingerprint: digest }),
+});
+const fieldsSchema = z.strictObject({
+  before: CALENDAR_CHANGE_FIELDS.nullable(),
+  after: CALENDAR_CHANGE_FIELDS,
+  calendar: calendarHandle,
+  event: eventHandle,
+});
+type Row = NonNullable<ReturnType<GoogleInverseReader["row"]>>;
+export function compensationOf(row: Row) {
+  if (
+    row.state !== "confirmed" ||
+    !row.snapshot ||
+    !Number.isSafeInteger(row.created_at) ||
+    !Number.isSafeInteger(row.expires_at) ||
+    row.created_at >= row.expires_at ||
+    row.expires_at - row.created_at > 604800000
+  )
+    return null;
+  try {
+    const record = recordSchema.parse(storedRecord(row.inverse_json));
+    const pre = z
+      .strictObject({ snapshot: digest.nullable(), binding: digest })
+      .parse(storedRecord(row.precondition_json));
+    if (
+      pre.binding !== record.binding ||
+      (pre.snapshot === null) !== (record.kind === "calendar.remove") ||
+      createHash("sha256").update(row.snapshot).digest("hex") !== record.detailsHash
+    )
+      return null;
+    const fields = fieldsSchema.parse(
+      storedRecord(new TextDecoder("utf-8", { fatal: true }).decode(row.snapshot)),
+    );
+    const remove = record.kind === "calendar.remove";
+    if (
+      (remove ? "calendar.event.create" : "calendar.event.update") !== row.operation ||
+      remove !== (fields.before === null) ||
+      (remove ? record.eventId !== null : record.eventId !== record.result.id) ||
+      (record.calendar === "primary") !== (fields.calendar === "primary")
+    )
+      return null;
+    const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse({
+      operation: remove ? "calendar.event.delete" : "calendar.event.update",
+      effect: "irreversible",
+      tainted: true,
+      entities: [],
+      offers: { allow_always: false, allow_for_session: false },
+      payload: {
+        account: row.account_identity,
+        calendar: record.calendar,
+        eventId: record.result.id,
+        compensation: true,
+        scope: "instance",
+        notification: "none",
+        privacy: "unverified",
+        attendees: [],
+        before: fields.after,
+        after: fields.before,
+        snapshot: record.result.fingerprint,
+      },
+    });
+    if (new TextEncoder().encode(JSON.stringify(card)).length > GOOGLE_APPROVAL_CARD_BYTES)
+      return null;
+    return { card, record, fields };
+  } catch {
+    return null;
+  }
+}
+
+const target = { inverseId: z.string().min(1).max(128) };
+export const compensationRequest = z.union([
+  z.strictObject(target),
+  z.strictObject({
+    ...target,
+    approvalId: z.uuid(),
+    channel: z.literal("card"),
+    card: GOOGLE_CALENDAR_APPROVAL_SCHEMA,
+  }),
+]);
+type Request = z.infer<typeof compensationRequest>;
+type Answer =
+  | { ok: true; card: GoogleCalendarApproval; approvalId: string }
+  | { ok: true; operation: string }
+  | { ok: false; error: GoogleError };
+const stopped: GoogleError = {
+  code: "policy_denied",
+  reason: "compensation_unavailable",
+  message: "This Calendar change is unavailable or its approval expired. Nothing was changed.",
+};
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+interface Options {
+  writes: GoogleWriteOptions;
+  inverses: GoogleInverseReader;
+  now(): number;
+  lock(account: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<() => void>;
+  open(
+    account: string,
+    current: () => boolean,
+  ): Promise<{ client: GoogleMcpClient; binding: string } | null>;
+  dispatched(sent: boolean): void;
+}
+export function createCalendarCompensation(options: Options) {
+  const { writes, now } = options;
+  // Keep only digests, never card content. A restart invalidates all previews.
+  const pending = new Map<string, { key: string; expires: number }>();
+  return async function compensate(
+    principal: string,
+    sessionId: string,
+    request: Request,
+    current: () => boolean,
+    signal: AbortSignal,
+    audit: Partial<GoogleCallAudit>,
+  ): Promise<Answer> {
+    const fail = (error: GoogleError = stopped): Answer => ({ ok: false, error });
+    const { inverseId } = request;
+    const row = options.inverses.row(sessionId, writes.brainId, inverseId);
+    if (
+      !row ||
+      row.principal_id !== principal ||
+      row.created_at > now() ||
+      row.expires_at <= now() ||
+      !writes.ready() ||
+      !current()
+    )
+      return fail();
+    const target = compensationOf(row);
+    if (!target) return fail();
+    const { card, record, fields } = target;
+    const { operation } = card;
+    const account = row.account_identity;
+    const policyHash = writes.currentPolicyHash();
+    const policy = writes.currentPolicy();
+    const input = {
+      calendar: fields.calendar,
+      event: fields.event,
+      scope: "instance",
+      notification: "none",
+      ...(fields.before ? { action: "update", ...fields.before } : { action: "delete" }),
+    };
+    const decision = decideGoogleCall(
+      policy,
+      {
+        operation,
+        input,
+        facts: {
+          calendar: {
+            account,
+            attendees: [],
+            visibility: fields.after.visibility,
+            conference: false,
+            attachments: false,
+            eventType: "DEFAULT",
+            changed: false,
+          },
+        },
+      },
+      {
+        principal: "owner",
+        posture: "interactive",
+        tainted: true,
+        card_available: true,
+        routing: "allowed",
+        items: 1,
+        self_addresses: [account],
+        turn_reversible_items: 0,
+        remembered_approvals: [],
+        session_allowances: [],
+      },
+    );
+    if (decision.outcome !== "needs_card" || !policy?.account) return fail();
+    const alias = policy.account;
+    const key = hash([principal, sessionId, inverseId, policyHash, record.binding, card]);
+    const valid = () =>
+      !signal.aborted &&
+      current() &&
+      row.expires_at > now() &&
+      writes.ready() &&
+      policyHash === writes.currentPolicyHash();
+    if (!("approvalId" in request)) {
+      const identity = await writes.resolveAccount(alias, "calendar");
+      if (!identity.ok || identity.value !== account || !valid()) return fail();
+      const opened = await options.open(account, valid);
+      if (!opened || opened.binding !== record.binding) return fail();
+      for (const [id, item] of pending) if (item.expires <= now()) pending.delete(id);
+      if (pending.size >= 256 || !valid()) return fail();
+      const approvalId = randomUUID();
+      pending.set(approvalId, { key, expires: now() + 300000 });
+      return { ok: true, card, approvalId };
+    }
+    const ticket = pending.get(request.approvalId);
+    pending.delete(request.approvalId);
+    if (
+      !ticket ||
+      ticket.key !== key ||
+      ticket.expires <= now() ||
+      !isDeepStrictEqual(request.card, card)
+    )
+      return fail();
+    const callId = randomUUID();
+    Object.assign(audit, {
+      callId,
+      operation,
+      effect: "irreversible",
+      target: row.call_id,
+      admission: null,
+      decision: "approved",
+    });
+    const check = (): GoogleError | null => (valid() && ticket.expires > now() ? null : stopped);
+    const unlock = await options.lock(account, { signal, timeoutMs: GOOGLE_UNDO_LOCK_WAIT_MS });
+    let claimed = false,
+      sent = false,
+      done = false;
+    const dispatch = async (): Promise<Answer> => {
+      if (check()) return fail();
+      const identity = await writes.resolveAccount(alias, "calendar");
+      if (!identity.ok) return fail(identity.error);
+      if (identity.value !== account || check()) return fail();
+      const opened = await options.open(account, () => !check());
+      if (!opened || opened.binding !== record.binding || check()) return fail();
+      const { client } = opened;
+      const fresh = options.inverses.row(sessionId, writes.brainId, inverseId);
+      if (!fresh || !isDeepStrictEqual(row, fresh) || check()) return fail();
+      claimed = await writes.state.claimInverseUndo(sessionId, inverseId, callId);
+      if (!claimed || check()) return fail();
+      const eventId = record.result.id;
+      const read = await client.execute(
+        "calendar.events.get",
+        { ...calendarTarget(record.calendar), eventId },
+        signal,
+      );
+      if (!read.ok) return fail(read.error);
+      if (
+        read.value.id !== eventId ||
+        eventFingerprint(read.value) !== record.result.fingerprint ||
+        !isDeepStrictEqual(noGuestFields(read.value, account), fields.after)
+      )
+        return fail({ ...stopped, reason: "event_changed" });
+      const latest = await writes.resolveAccount(alias, "calendar");
+      if (!latest.ok || latest.value !== account || check()) return fail();
+      const receipt = await writes.state.commitGoogleDecision(
+        {
+          sessionId,
+          turnId: row.turn_id,
+          actor: "user",
+          model: null,
+          profile: null,
+          kind: "outward_action",
+          payload: {
+            tool: "brain_google_calendar_event",
+            action: "google_write",
+            input: JSON.stringify({ operation, compensation: true }),
+            inputTruncated: false,
+            target: row.call_id,
+            historyRewrite: false,
+            tainted: true,
+            decision: "approved",
+            rule: null,
+            google: { callId, operation, effect: "irreversible" },
+          },
+        },
+        null,
+      );
+      if (!Number.isSafeInteger(receipt.eventId) || receipt.inverseId !== null || check())
+        return fail();
+      Object.assign(audit, { decisionEventId: receipt.eventId, admission: "card" });
+      await writes.state.markUndoDispatching(sessionId, inverseId, callId);
+      const hooks = {
+        admit: () => {
+          const failure = check();
+          if (!failure) {
+            sent = true;
+            options.dispatched(true);
+          }
+          return failure;
+        },
+        ...googleWriteConfirmations({
+          state: () => ({ admission: "card", card: { answer: "allow", edited: false } }),
+          audit,
+          current: check,
+        }),
+      };
+      const answer = await (() => {
+        if (fields.before) {
+          const args = eventPatch(record.calendar, eventId, fields.after, fields.before);
+          return client.write(
+            "update_event",
+            args,
+            signal,
+            exactConfirmation(hooks, "update_event", args),
+          );
+        }
+        const args = {
+          ...calendarTarget(record.calendar),
+          eventId,
+          notificationLevel: "NONE" as const,
+        };
+        return client.write(
+          "delete_event",
+          args,
+          signal,
+          exactConfirmation(hooks, "delete_event", args),
+        );
+      })();
+      if (!answer.ok) {
+        sent =
+          answer.dispatched &&
+          answer.error.code !== "forbidden" &&
+          answer.error.code !== "unavailable";
+        options.dispatched(sent);
+        return fail(sent ? uncertainEvent : answer.error);
+      }
+      done =
+        answer.value.id === eventId &&
+        (fields.before
+          ? isDeepStrictEqual(noGuestFields(answer.value, account), fields.before)
+          : answer.value.status === "cancelled");
+      return done ? { ok: true, operation } : fail(uncertainEvent);
+    };
+    try {
+      const result = await dispatch().catch(() => fail(sent ? uncertainEvent : stopped));
+      if (claimed) {
+        if (!sent) await writes.state.releaseInverseUndo(sessionId, inverseId, callId);
+        else
+          await writes.state.settleInverseUndo(sessionId, inverseId, callId, {
+            outcome: done ? "done" : "unknown",
+            restored: [],
+            unchanged: [],
+            unknown: [],
+            partial: false,
+          });
+      }
+      return result;
+    } catch {
+      // A lost settlement receipt keeps the durable dispatch marker. Never
+      // turn an attempted change into a pre-dispatch failure or resend it.
+      return fail(sent ? uncertainEvent : stopped);
+    } finally {
+      unlock();
+    }
+  };
+}
+export type CalendarCompensate = (
+  principal: string,
+  session: string,
+  request: Request,
+  owns: () => boolean,
+) => Promise<Answer>;

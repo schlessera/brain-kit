@@ -100,14 +100,23 @@ test("catalog check: a list that cannot be read fails with the transport's reaso
   });
 });
 
-test("catalog check: Calendar reports missing reads and unlisted Gmail tools separately", async () => {
+test("catalog check: Calendar reports missing reads and writes and unlisted Gmail tools separately", async () => {
   expect(
     await check({ tools: tools().slice(0, 2) }, "calendar").result,
     "MCP_CATALOG_CHECK_CALENDAR",
   ).toEqual({
     ok: true,
     value: {
-      missing: ["get_event", "list_calendars", "list_events", "search_events", "suggest_time"],
+      missing: [
+        "create_event",
+        "delete_event",
+        "get_event",
+        "list_calendars",
+        "list_events",
+        "search_events",
+        "suggest_time",
+        "update_event",
+      ],
       incompatible: [],
       unlisted: ["get_thread", "search_threads"],
     },

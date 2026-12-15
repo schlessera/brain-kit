@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { GoogleError } from "../catalog.js";
-import { outputs, type McpSearchPage } from "./codecs.js";
+import { canonicalJson, outputs, type McpSearchPage } from "./codecs.js";
 import { accountCall, Limit } from "./concurrency.js";
 import {
   AdmissionRefusal,
@@ -226,6 +226,14 @@ const approvalForm = z.object({
       }),
     }),
   }),
+});
+// A Calendar answer may only continue the original request. Refuse any
+// additional instructions or alternative arguments, including nested fields
+// that the general approval form would otherwise discard.
+const calendarConfirmation = approvalForm.extend({
+  resultType: z.literal("input_required"),
+  content: z.array(z.never()).optional(),
+  isError: z.literal(false).optional(),
 });
 const complete = z.object({
   resultType: z.literal("complete").optional(),
@@ -526,7 +534,12 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       state.dispatched = false;
       const form = approvalForm.safeParse(reply);
       const unreadable = new Failure("approval_denied", "confirmation_unreadable").detail;
-      if (!form.success || reply.isError === true) {
+      const calendar = options.server === "calendar" ? calendarConfirmation.safeParse(reply) : null;
+      if (
+        !form.success ||
+        reply.isError === true ||
+        (calendar && (!calendar.success || canonicalJson(calendar.data) !== canonicalJson(reply)))
+      ) {
         unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
         throw new AdmissionRefusal(unreadable);
       }
@@ -704,7 +717,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       const state = { dispatched: false };
       try {
         const value = await accountCall(options.account, "write", signal, async () => {
-          if (options.server !== "gmail" || !isMcpWriteTool(tool))
+          if (!isMcpWriteTool(tool) || !mcpAllowedTools(options.server).includes(tool))
             throw new Failure("invalid_input", "unlisted_operation");
           const args = inputFor(tool).safeParse(input);
           if (!args.success) throw new Failure("invalid_input", "arguments");

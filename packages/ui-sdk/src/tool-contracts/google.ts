@@ -29,6 +29,8 @@ import { z } from "zod";
 import {
   CALENDAR_LIMITS,
   calendarHandle,
+  calendarRange,
+  calendarAddress,
   eventHandle,
   type CalendarToolName,
   GMAIL_BODY_OVERLAP_CHARS,
@@ -595,7 +597,16 @@ const sendSuccess = z.strictObject({
     thread_id: threadId.nullable(),
   }),
 });
+const calendarEventSuccess = z.strictObject({
+  ok: z.literal(true),
+  tool: z.literal(CALENDAR_TOOL_NAMES.event),
+  operation: z.enum(["calendar.event.create", "calendar.event.update"]),
+  effect: z.literal("irreversible"),
+  admission: z.literal("card"),
+  result: z.strictObject({ calendar: calendarHandle, event: eventHandle }),
+});
 export const GOOGLE_WRITE_SUCCESS_SCHEMA = z.union([
+  calendarEventSuccess,
   modifySuccess,
   trashSuccess,
   draftSaveSuccess,
@@ -609,7 +620,7 @@ export const GOOGLE_RESULT_SCHEMAS = {
     success(CALENDAR_TOOL_NAMES.read, CALENDAR_READ_PAYLOAD_SCHEMA),
     refusal,
   ]),
-  [CALENDAR_TOOL_NAMES.event]: refusal,
+  [CALENDAR_TOOL_NAMES.event]: z.union([calendarEventSuccess, refusal]),
   [CALENDAR_TOOL_NAMES.respond]: refusal,
   [GMAIL_TOOL_NAMES.search]: z.union([
     success(GMAIL_TOOL_NAMES.search, GMAIL_SEARCH_PAYLOAD_SCHEMA),
@@ -752,8 +763,8 @@ export const CALENDAR_READ_CONTRACT = defineToolContract({
 export const CALENDAR_EVENT_CONTRACT = defineToolContract({
   name: CALENDAR_TOOL_NAMES.event,
   input: CALENDAR_EVENT_INPUT,
-  description: `Create, update or delete a Google Calendar event by handle. Calendar changes are unavailable. ${refusals}`,
-  brief: (name) => `- Calendar event changes with \`${name}\` are unavailable.`,
+  description: `Create or update a no-guest Calendar event. Use primary or returned handles, explicit offsets or dates with exclusive end, and instance scope for an edit. Requires owner approval. Deletion is unavailable. ${refusals}`,
+  brief: (name) => `- Request a no-guest Calendar change with \`${name}\` for owner approval.`,
 });
 export const CALENDAR_RESPOND_CONTRACT = defineToolContract({
   name: CALENDAR_TOOL_NAMES.respond,
@@ -989,6 +1000,71 @@ export const GOOGLE_MAIL_APPROVAL_SCHEMA = z
     }
   });
 export type GoogleMailApproval = z.infer<typeof GOOGLE_MAIL_APPROVAL_SCHEMA>;
+
+/** Exact before/after fields. Only the owner sees Google's text, always as data. */
+export const CALENDAR_CHANGE_FIELDS = z
+  .strictObject({
+    title: z
+      .string()
+      .min(1)
+      .max(CALENDAR_LIMITS.title)
+      .refine((t) => !!t.trim()),
+    description: z.string().max(CALENDAR_LIMITS.description),
+    location: z.string().max(CALENDAR_LIMITS.location),
+    start: calendarTime,
+    end: calendarTime,
+    visibility: z.enum(["default", "private"]),
+  })
+  .refine(
+    (row) =>
+      (row.start.length === 10) === (row.end.length === 10) && calendarRange(row.start, row.end),
+  );
+export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
+  .strictObject({
+    operation: z.enum(["calendar.event.create", "calendar.event.update", "calendar.event.delete"]),
+    effect: z.literal("irreversible"),
+    tainted: z.boolean(),
+    entities: z.array(z.string()).max(0),
+    offers: z.strictObject({ allow_always: z.literal(false), allow_for_session: z.literal(false) }),
+    payload: z.strictObject({
+      account: calendarAddress,
+      calendar: z.string().min(1).max(2048),
+      eventId: z.string().min(1).max(2048).nullable(),
+      compensation: z.boolean(),
+      scope: z.literal("instance").nullable(),
+      notification: z.literal("none"),
+      privacy: z.literal("unverified"),
+      attendees: z.array(calendarAddress).max(0),
+      before: CALENDAR_CHANGE_FIELDS.nullable(),
+      after: CALENDAR_CHANGE_FIELDS.nullable(),
+      snapshot: fingerprint.nullable(),
+    }),
+  })
+  .refine(({ operation, payload: p }) => {
+    const create = operation === "calendar.event.create",
+      remove = operation === "calendar.event.delete";
+    return (
+      (p.before === null) === create &&
+      (p.after === null) === remove &&
+      (p.eventId === null) === create &&
+      (p.snapshot === null) === create &&
+      (p.scope === null) === create &&
+      !(create && p.compensation) &&
+      (!remove || p.compensation) &&
+      (!p.before ||
+        !p.after ||
+        Object.keys(p.before).some(
+          (key) =>
+            p.before![key as keyof typeof p.before] !== p.after![key as keyof typeof p.after],
+        ))
+    );
+  });
+export type GoogleCalendarApproval = z.infer<typeof GOOGLE_CALENDAR_APPROVAL_SCHEMA>;
+export const GOOGLE_WRITE_APPROVAL_SCHEMA = z.union([
+  GOOGLE_MAIL_APPROVAL_SCHEMA,
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA,
+]);
+export type GoogleWriteApproval = z.infer<typeof GOOGLE_WRITE_APPROVAL_SCHEMA>;
 
 /**
  * Display-only Google dialog limits. `choices` is a number of choices; the

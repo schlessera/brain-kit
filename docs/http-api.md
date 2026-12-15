@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 236 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 237 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -196,7 +196,8 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/sessions/:id/google/allowances/revoke` | I | Revoke every entity granted on one card in one owned chat | Google approval management (#4212); current chat owner only, matches this principal's session and card. |
 | GET | `/api/sessions/:id/google/read-grants` | I | List the live Google read grants of one owned chat | Google read approvals (#4207); current Google owner who owns the chat, `private, no-store`, never creates authority ([section](integration-contract/http.md#google-read-grants-additive-4207)). |
 | POST | `/api/sessions/:id/google/read-grants/end` | I | End one Google read grant of one owned chat | Google read approvals (#4207); same owner rule, strict JSON `{ id }`, matches only this session, principal, brain and grant id. |
-| GET | `/api/sessions/:id/google/inverses` | I | List one owned chat's recorded Gmail inverses, with each one's undo availability, and every change whose outcome is unknown | Gmail undo (#4217); current Google owner who owns the chat, `private, no-store`, read-only ([section](#gmail-undo-internal-4217)). |
+| GET | `/api/sessions/:id/google/inverses` | I | List one owned chat's recorded Google changes, with Gmail undo or Calendar compensation availability, and every change whose outcome is unknown | Gmail undo (#4217); current Google owner who owns the chat, `private, no-store`, read-only ([section](#gmail-undo-internal-4217)). |
+| POST | `/api/sessions/:id/google/inverses/compensation` | I | Preview or separately approve a Calendar change for one journal entry | Current owner of the chat, private and no-store. Only an exact card answer can dispatch ([contract](integration-contract/http.md#calendar-compensation-additive-4226)). |
 | POST | `/api/sessions/:id/google/inverses/undo` | I | Undo one reversible Gmail write of one owned chat | Gmail undo (#4217); same owner rule, strict JSON `{ inverseId }`; an owner action, so no approval card and no training gate; held by the disconnect fence, refusing `disconnected` while Google is disconnected (#5756) ([section](#gmail-undo-internal-4217)). |
 | GET | `/api/google/training-confirmations` | I | List the owner's "does not train on my data" confirmations | Google training warning (#5127); current Google owner, `private, no-store`; only `POST …/confirm` creates one, a voice provider's, from Settings (#4218) ([section](integration-contract/http.md#google-training-confirmations-additive-5127)). |
 | POST | `/api/google/training-confirmations/withdraw` | I | Withdraw one training confirmation | Google training warning (#5127); same owner rule, strict JSON `{ id }`, matches only this brain; applies to the next Google call and to the next model request of a chat that holds Google results (#5547). A Google disconnect deletes every confirmation for the disconnected account (#5547). |
@@ -269,7 +270,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 236 declared endpoints are mounted regardless of backend, renderer or
+All 237 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -2930,6 +2931,14 @@ absent or foreign grant returns false without exposing its existence.
 These display/management responses never become provider history.
 
 Google allowance listing is read-only: it filters invalid or unrestricted sessions without deleting stored grants. Its taint signal includes the same pending and lost-in-scope state as engine admission.
+
+### Calendar compensation (internal, #4226)
+
+The [journal contract](integration-contract/http.md#calendar-compensation-additive-4226)
+defines the two requests. The server checks the owner and live chat for both.
+The approved request records a new irreversible action and its own
+`google_call` metadata. It references the original call without putting
+event text in the audit.
 
 ### Gmail undo (internal, #4217)
 

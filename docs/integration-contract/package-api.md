@@ -1433,6 +1433,12 @@ The tool contracts export `CALENDAR_TOOL_NAMES`, `CALENDAR_READ_CONTRACT`,
 `CALENDAR_EVENT_CONTRACT`, `CALENDAR_RESPOND_CONTRACT`, the corresponding
 `CALENDAR_*_INPUT` schemas, `CalendarToolName`, `CalendarReadInput`,
 `CalendarEventInput`, `CalendarReadPayload` and `CALENDAR_READ_PAYLOAD_SCHEMA`.
+Since #4226 the event result includes approved creates and edits. The same
+entry point exports `CALENDAR_CHANGE_FIELDS`, `GoogleCalendarApproval`,
+`GOOGLE_CALENDAR_APPROVAL_SCHEMA` and the combined `GoogleWriteApproval` and
+`GOOGLE_WRITE_APPROVAL_SCHEMA` for [permission requests](wire.md#calendar-write-approval-additive-4226).
+`GoogleUndoEntry` adds optional `compensation` and `GoogleUndoReason` includes
+`separate_approval` for [Calendar entries](http.md#calendar-compensation-additive-4226).
 `GoogleToolsBrief` accepts optional `calendar: { read, event, respond }`
 with the three visible tool names. Omitting it preserves the Gmail brief.
 On the experimental `sessionPromptContext` store, `retainAppend` takes a third

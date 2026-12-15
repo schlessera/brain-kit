@@ -197,6 +197,29 @@ export function calendarCatalog(): Listed[] {
     integer = { type: "integer" },
     page = { pageSize: integer, pageToken: string };
   return [
+    ...(["create_event", "update_event", "delete_event"] as const).map((name) => ({
+      name,
+      inputSchema: {
+        type: "object",
+        properties: {
+          calendarId: string,
+          notificationLevel: { type: "string", enum: ["NONE", "ALL", "EXTERNAL_ONLY"] },
+          ...(name === "create_event" ? {} : { eventId: string }),
+          ...(name === "delete_event"
+            ? {}
+            : {
+                summary: string,
+                startTime: string,
+                endTime: string,
+                allDay: { type: "boolean" },
+                description: string,
+                location: string,
+                visibility: string,
+              }),
+        },
+        required: name === "create_event" ? ["summary", "startTime", "endTime"] : ["eventId"],
+      },
+    })),
     { name: "list_calendars", inputSchema: { type: "object", properties: page } },
     {
       name: "list_events",

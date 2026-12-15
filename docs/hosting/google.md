@@ -9,8 +9,14 @@ Google credential, the token file or its key, so nothing a turn runs in its
 shell can act as you on Google. Start a new chat to use Calendar after an
 upgrade. Existing chats keep their original tools. With `calendar` in `google.services`,
 `brain_google_calendar_read` can list calendars and events, search the primary
-calendar, read one event and check availability. The event and response
-tools refuse changes in C1. A Calendar read needs the same owner and model
+calendar, read one event and check availability. With `brain google connect --write`,
+`brain_google_calendar_event` can create or edit a no-guest event.
+The host cannot verify who else can see your calendar. Review every
+change on its own card. The host checks the entire event after approval,
+but a change from another client could still race the final request.
+If the outcome is uncertain, check Calendar before trying again. An
+eligible journal entry can propose a [separate change](../decisions/calendar-write-approval.md)
+to remove the new event or restore edited fields for seven days. A Calendar read needs the same owner and model
 recipient confirmation as a mail read. Google may ask for approval on each
 page and for each calendar used to derive busy intervals.
 
@@ -341,18 +347,19 @@ grants fewer or more (`googleConnectScopes`,
 | `https://www.googleapis.com/auth/calendar.events.readonly` | Calendar | Event reads and busy intervals. |
 | `https://www.googleapis.com/auth/calendar.events.freebusy` | Calendar | Suggested slots for attendees. |
 | `openid`, `email` | always | Naming the connected account, so the host can tell a reconnect to another account. |
+| `https://www.googleapis.com/auth/calendar.events` | Calendar with `--write` | Hosted event changes. Check `scopes.calendarWrite` in `brain google status --json`. |
 | `https://www.googleapis.com/auth/gmail.modify` | Gmail or default with `--write` | Every Gmail write: labels, drafts, send and trash. It allows no permanent delete. |
 
 Connect never asks for `gmail.settings.basic`, so the grant never reaches
 filters, forwarding or delegates.
 
 **What the host token can and cannot do.** The host calls ten tools of Google's
-Gmail MCP server and five reads on the Calendar server, each with a strict input schema (`readCatalog`,
+Gmail MCP server and five reads and three writes on the Calendar server, each with a strict input schema (`readCatalog`,
 `packages/common/src/google/mcp/tools.ts`): the reads `search_threads`,
 `get_thread`, `get_message`, `get_draft` and `list_labels`, and the writes
 `update_message_labels`, `create_draft`, `update_draft`, `send_message` and
 `trash_message`. Calendar uses `list_calendars`, `list_events`, `search_events`,
-`get_event` and `suggest_time`. The policy, Google's own approval requests and brain-kit's
+`get_event`, `suggest_time`, `create_event`, `update_event` and `delete_event` (compensation only). The policy, Google's own approval requests and brain-kit's
 cards decide each call. The token itself is not limited to those tools: Google
 honours it for whatever the granted scopes allow. Whoever gets the token file
 and its key off the host can use the scopes directly, outside the policy and

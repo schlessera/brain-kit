@@ -20,6 +20,7 @@
  * apart, the original's text as read; the read-back must start with the
  * composed body, and the fingerprint covers whatever Google stored.
  */
+import { canonicalJson } from "./codecs.js";
 import { parseGoogleMailbox, type GoogleMailbox } from "../address.js";
 import {
   GMAIL_LIMITS,
@@ -996,19 +997,6 @@ async function prepareUpdate(
 /** A draft `send_message` cannot carry exactly as the card would show it: refused before any card, nothing sent. */
 const unsendable = (reason: string, message: string): never =>
   fail("draft_not_displayable", reason, message);
-
-/** Sorted-key JSON: the one serialization a send's digest and size are taken over. */
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item) =>
-    item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
-            a < b ? -1 : a > b ? 1 : 0,
-          ),
-        )
-      : item,
-  );
-}
 
 interface GmailSendPayload {
   /** The draft the fields were read from. It is never sent by id, and it stays in Drafts after the send. */

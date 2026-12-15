@@ -1970,7 +1970,7 @@ A slot below the minimum or outside the window refuses the response with
 not report coverage. A positive count means at least one attendee was
 omitted. Neither proves availability for the whole group.
 
-### Reserved Calendar changes
+### Calendar changes (additive, 0.46.0, #4226)
 
 `brain_google_calendar_event` takes `action` (`create`, `update` or `delete`)
 and `calendar`. Create needs `title`, `start` and `end`. Update and delete
@@ -1979,7 +1979,30 @@ needs changes. The editable fields are title, description, location, a
 start/end pair, attendees and visibility. `brain_google_calendar_respond`
 takes `calendar`, `event`, `scope`, `response` (`accepted`, `declined` or
 `tentative`) and optional `comment`. Both accept optional `notification`
-(`none`, `external_only` or `all`). Both refuse `unavailable` in C1.
+(`none`, `external_only` or `all`). Direct deletion and RSVP currently refuse
+`unavailable`. Create and update support a no-guest event with default or
+private visibility, notification `none` (sent explicitly as `NONE`), and
+`instance` for a non-recurring edit. Supply RFC 3339 offsets or two dates
+with an exclusive end. The host refuses time changes that would lose the
+original named time zone. Unsupported recurrence, guest changes, special
+event types, attachments and conferencing refuse before dispatch.
+
+The owner needs the `calendar.events` scope. Missing write access refuses
+`unavailable/write_scope_missing` before preparation. Each change needs an
+[exact card](wire.md#calendar-write-approval-additive-4226). Each edit needs
+a readable, confirmed event with matching organizer and explicit audience
+evidence. The locked re-read must match the full approved event, including
+fields outside the display. Changes to the snapshot refuse
+`prepared_changed` or a more specific refusal when the target is no longer
+eligible. An outside editor can still race dispatch.
+
+Success is `{ ok: true, tool: "brain_google_calendar_event", operation,
+effect: "irreversible", admission: "card", result: { calendar, event } }`
+with operation `calendar.event.create` or `calendar.event.update` and only
+chat handles in the result. A lost or unverifiable reply returns
+`outcome_unknown` and must be checked before another request. The host
+never retries a write. The MCP write shapes have offline reference coverage
+only.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 

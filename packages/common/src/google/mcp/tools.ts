@@ -1,6 +1,6 @@
 import { calendarRange } from "../calendar-time.js";
 import { z } from "zod";
-import { calendarAttendees, calendarQuery } from "../calendar.js";
+import { CALENDAR_LIMITS, calendarAttendees, calendarQuery } from "../calendar.js";
 import { parseGoogleMailbox } from "../address.js";
 import {
   GMAIL_DRAFT_INPUT,
@@ -13,6 +13,7 @@ import {
   GMAIL_MESSAGE_ID_PATTERN,
   GMAIL_THREAD_ID_PATTERN,
   isGmailLabelId,
+  isRfc3339Timestamp,
 } from "../ids.js";
 import type { outputs } from "./codecs.js";
 
@@ -135,7 +136,67 @@ const page = {
 const calendarId = z.string().min(1).optional();
 const time = z.iso.datetime({ offset: true, local: true });
 const timeZone = z.string().min(1).max(128).optional();
+// Every write explicitly suppresses notifications. Omission defaults to ALL.
+const eventTarget = { calendarId, notificationLevel: z.literal("NONE") };
+const eventFields = {
+  description: z.string().max(CALENDAR_LIMITS.description).optional(),
+  location: z.string().max(CALENDAR_LIMITS.location).optional(),
+  visibility: z.enum(["default", "private"]).optional(),
+};
+const eventTitle = z
+  .string()
+  .min(1)
+  .max(CALENDAR_LIMITS.title)
+  .refine((s) => s.trim().length > 0);
+const eventTime = z
+  .string()
+  .refine((value) => z.iso.date().safeParse(value).success || isRfc3339Timestamp(value));
+function validTimes({
+  startTime: start,
+  endTime: end,
+  allDay,
+}: {
+  startTime?: string;
+  endTime?: string;
+  allDay?: boolean;
+}) {
+  if (start === undefined && end === undefined) return allDay === undefined;
+  return (
+    !!start &&
+    !!end &&
+    allDay === (start.length === 10) &&
+    (end.length === 10) === allDay &&
+    calendarRange(start, end)
+  );
+}
 const calendarTools = {
+  create_event: z
+    .strictObject({
+      ...eventTarget,
+      ...eventFields,
+      summary: eventTitle,
+      startTime: eventTime,
+      endTime: eventTime,
+      allDay: z.boolean(),
+    })
+    .refine(validTimes),
+  update_event: z
+    .strictObject({
+      ...eventTarget,
+      ...eventFields,
+      eventId: z.string().min(1),
+      summary: eventTitle.optional(),
+      startTime: eventTime.optional(),
+      endTime: eventTime.optional(),
+      allDay: z.boolean().optional(),
+    })
+    .refine(validTimes)
+    .refine((args) =>
+      [args.summary, args.description, args.location, args.visibility, args.startTime].some(
+        (value) => value !== undefined,
+      ),
+    ),
+  delete_event: z.strictObject({ ...eventTarget, eventId: z.string().min(1) }),
   list_calendars: z.strictObject(page),
   list_events: z
     .strictObject({
@@ -184,8 +245,11 @@ export type McpValue<O extends McpReadOperation> = z.output<
   (typeof outputs)[(typeof operations)[O]]
 >;
 export const inputFor = <T extends Tool>(tool: T) => tools[tool];
-/** The write tools on the allow-list: the reversible Gmail writes (#4213), the send and trash (#4214). */
+/** Only write tools may use the single-dispatch path. */
 const MCP_WRITE_TOOLS = [
+  "create_event",
+  "update_event",
+  "delete_event",
   "update_message_labels",
   "create_draft",
   "update_draft",

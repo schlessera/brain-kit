@@ -25,9 +25,9 @@ import {
 
 import {
   GOOGLE_APPROVAL_CARD_BYTES,
-  GOOGLE_MAIL_APPROVAL_SCHEMA,
+  GOOGLE_WRITE_APPROVAL_SCHEMA,
   GOOGLE_WRITE_SUCCESS_SCHEMA,
-  type GoogleMailApproval,
+  type GoogleWriteApproval,
   type GoogleToolCall,
   type GoogleToolResult,
   type GoogleWriteSuccess,
@@ -125,7 +125,7 @@ export function googleWriteOutcomeUnknown(operation: string, reason: string): Go
 type State = ReturnType<typeof createGoogleStateWrites>;
 /** Why a turn cannot apply a Google change now (`GoogleWriteTurn.standing`, #6027). */
 export type GoogleWriteStanding = "current" | "ended" | "revoked" | "held" | "unrecorded";
-type Operation = GoogleMailApproval["operation"];
+type Operation = GoogleWriteApproval["operation"];
 type WriteCall = Extract<GoogleToolCall, { tool: GoogleWriteSuccess["tool"] }>;
 export interface GoogleWriteTurn {
   /** Set on one call's fenced view of the turn's surface: that surface (#5756). */
@@ -172,7 +172,7 @@ export interface PreparedGoogleWrite {
   input: WriteCall["input"];
   facts: Pick<GoogleDecisionFacts, "items" | "recipients" | "self_addresses" | "target_label_ids">;
   classificationFacts: GoogleCallFacts;
-  card: GoogleMailApproval;
+  card: GoogleWriteApproval;
   inverse?: Omit<
     GoogleInversePrepared,
     | "sessionId"
@@ -227,6 +227,7 @@ interface GoogleWriteHooks {
 }
 /** What a factory reaches Google through: the account's MCP client, opened by the host. */
 interface GoogleWriteIo {
+  calendar?: (account: string) => Promise<import("./calendar-writes.js").CalendarWriteContext>;
   transport(
     account: string,
   ): Promise<{ ok: true; client: GoogleMcpClient } | { ok: false; error: GoogleError }>;
@@ -251,10 +252,11 @@ export interface GoogleWriteOptions {
    * The identity a write runs as, read before any pre-read or card, again
    * before the re-preparation after a card, and again before dispatch. The
    * host's (`GoogleCredential.resolveAccount`) refuses a connection without
-   * the Gmail write scope (#5518).
+   * the service’s write scope.
    */
   resolveAccount(
     alias: string,
+    service?: "gmail" | "calendar",
   ): Promise<{ ok: true; value: string } | { ok: false; error: GoogleError }>;
   /** Full governance hash, not merely the Google block. */
   currentPolicyHash(): string;
@@ -266,6 +268,7 @@ export interface GoogleWriteOptions {
   preparedWrites?: GoogleWriteFactories;
   /** The host's MCP client for an account (`./host.ts`); without it, a factory's transport is unavailable. */
   transport?: GoogleWriteIo["transport"];
+  calendar?: GoogleWriteIo["calendar"];
 }
 
 /** Sorted JSON, identical echoes compare equal regardless of key order. */
@@ -409,7 +412,7 @@ const withdrawn = error(
 );
 const writesUnavailable = error(
   "writes_unavailable",
-  "This Gmail change is not available on this host. Nothing was changed.",
+  "This Google change is not available on this host. Nothing was changed.",
   "transport_incompatible",
 );
 const noTransport = error(
@@ -628,7 +631,9 @@ export function createGoogleWriteEngine(
     const factory = options.preparedWrites?.[operation];
     if (!factory) return refuse(writesUnavailable);
     if (!options.ready()) return refuse(stateUnavailable);
+    const service = operation.startsWith("calendar.") ? "calendar" : "gmail";
     const io: GoogleWriteIo = {
+      calendar: options.calendar,
       transport: (account) =>
         options.transport
           ? options.transport(account)
@@ -659,7 +664,7 @@ export function createGoogleWriteEngine(
     const sessionId = turn.sessionId();
     if (!sessionId) return refuse(recordingUnavailable);
     let prepared: PreparedGoogleWrite | undefined, decision: GoogleDecision | undefined;
-    let card: GoogleMailApproval | undefined,
+    let card: GoogleWriteApproval | undefined,
       admission: GoogleWriteSuccess["admission"] = "card";
     let before: AdmissionSafetySnapshot, pinned: AdmissionSafetySnapshot | undefined;
     try {
@@ -928,7 +933,8 @@ export function createGoogleWriteEngine(
           : operation;
       inverseId =
         accepted &&
-        (effect === "reversible" || (operation === "gmail.draft.save" && prepared?.inverse))
+        (effect === "reversible" ||
+          ((operation === "gmail.draft.save" || service === "calendar") && prepared?.inverse))
           ? randomUUID()
           : null;
       Object.assign(audit, {
@@ -1135,7 +1141,7 @@ export function createGoogleWriteEngine(
       while (step === "again");
       if (step) return await refused(step);
       releaseAlias = await aliasLock.acquire(alias, { signal: ctx.signal });
-      const identity = await options.resolveAccount(alias);
+      const identity = await options.resolveAccount(alias, service);
       if (!identity.ok) return await refused(identity.error);
       account = identity.value;
       resolved = true;
@@ -1228,7 +1234,7 @@ export function createGoogleWriteEngine(
         const rereads =
           decision.outcome === "needs_card" ? beforePreReads(routed ?? "allowed") : null;
         if (rereads) return await refused(rereads.error);
-        card = GOOGLE_MAIL_APPROVAL_SCHEMA.parse({
+        card = GOOGLE_WRITE_APPROVAL_SCHEMA.parse({
           ...prepared.card,
           operation,
           effect: decision.effect,
@@ -1320,8 +1326,9 @@ export function createGoogleWriteEngine(
         if (lockLost) return await refused(lockLost);
         const edited =
           answer.behavior === "allow" &&
-          answer.updatedInput !== undefined &&
-          canonical(answer.updatedInput) !== canonical(card);
+          (answer.updatedInput === undefined
+            ? service === "calendar"
+            : canonical(answer.updatedInput) !== canonical(card));
         shownCard = { answer: answer.behavior === "allow" ? "allow" : "deny", edited };
         // A card the host withdrew because safety or authority changed while it was open (#6043): the owner declined
         // nothing. A turn that ended or lost its authority meanwhile says so; otherwise the chat's safety changed.
@@ -1374,7 +1381,7 @@ export function createGoogleWriteEngine(
           if (draft && !sendLocked && options.isDraftLocked(account, draft, hostEpoch, now()))
             return await refused(writeError("draft_locked", "draft_locked"));
           // The connection may have lost the write scope, or changed, while the card was open: read it again before any further read.
-          const rescoped = await options.resolveAccount(alias);
+          const rescoped = await options.resolveAccount(alias, service);
           if (!rescoped.ok) return await refused(rescoped.error);
           if (rescoped.value !== account)
             return await refused(
@@ -1465,7 +1472,7 @@ export function createGoogleWriteEngine(
         }
       }
       // Re-read under the account lock before keeping any standing choice.
-      const latestIdentity = await options.resolveAccount(alias);
+      const latestIdentity = await options.resolveAccount(alias, service);
       if (!latestIdentity.ok) return await withdraw(latestIdentity.error);
       if (latestIdentity.value !== account)
         return await withdraw(
@@ -1499,7 +1506,7 @@ export function createGoogleWriteEngine(
       }
       // Session grants await the writer; close that wait with another identity read.
       if (grant === "session") {
-        const confirmed = await options.resolveAccount(alias);
+        const confirmed = await options.resolveAccount(alias, service);
         if (!confirmed.ok || confirmed.value !== account) {
           const finishWithdrawal = options.allowances.withdraw(cardId);
           await cleanup("Google changed-account session grant withdrawal", async () => {
@@ -1739,7 +1746,7 @@ export function createGoogleWriteEngine(
         // A draft write Google refused outright cannot have happened, so nothing can need its inverse (#5604 B item 7):
         // withdrawn, it no longer stands in front of the draft's last confirmed fingerprint. Anything else keeps it.
         const refusedOutright =
-          operation === "gmail.draft.save" &&
+          (operation === "gmail.draft.save" || service === "calendar") &&
           !known &&
           !ambiguous &&
           googleRefusedOutright(outcome.error);
@@ -1827,7 +1834,15 @@ export function createGoogleWriteEngine(
                 error: unrecordedChange,
                 draft_id: draftId,
               }
-            : refuse(unrecordedChange);
+            : refuse(
+                service === "calendar"
+                  ? {
+                      ...unrecordedChange,
+                      message:
+                        "Calendar made this change, but its journal record could not be confirmed. Do not repeat it.",
+                    }
+                  : unrecordedChange,
+              );
         }
       }
       return result;

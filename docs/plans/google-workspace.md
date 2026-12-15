@@ -281,7 +281,7 @@ cannot reach another tool.
 | Operation | Tool | Base | Escalates to irreversible when | Approval entity |
 | --- | --- | --- | --- | --- |
 | `calendar.calendars.list`, `calendar.events.list`, `.search`, `.get`, `calendar.freebusy` | `brain_google_calendar_read` | read | — | — |
-| `calendar.event.create`, `calendar.event.update` | `brain_google_calendar_event` | reversible | the resulting event has any attendee other than the account; the calendar is not verified private; `visibility: public`; a conference link; an attachment; an event type other than `default`; the edit reaches beyond one instance of a recurring series; for an update, the event changed since brain-kit last recorded it | the calendar |
+| `calendar.event.create`, `calendar.event.update` | `brain_google_calendar_event` | reversible | the resulting event has any attendee other than the account; the calendar is not verified private; `visibility: public`; a conference link; an attachment; an event type other than `default`; the edit reaches beyond one instance of a recurring series; for an update, the event changed since brain-kit last recorded it | none |
 | `calendar.event.delete` | `brain_google_calendar_event` | irreversible | — | — |
 | `calendar.event.respond` | `brain_google_calendar_respond` | irreversible | — | — |
 
@@ -311,7 +311,10 @@ cannot reach another tool.
   guests appears on their calendars whether or not they are emailed. The card
   shows the notification choice; the default is `none`.
 - **After the card**, the host re-reads the event under the account's write lock
-  and refuses if its etag changed, for update, delete and respond alike.
+  and compares the entire approved snapshot for update, delete and respond.
+  Missing or changed evidence stops the call. Google offers no conditional
+  write, so an external edit can still race dispatch. See the
+  [Calendar ruling](../decisions/calendar-write-approval.md).
 
 ## 5. Policy
 
@@ -585,9 +588,7 @@ and a precondition before it runs:
 | --- | --- | --- | --- |
 | Draft create or reply | delete that draft (`prepareCreate`, `packages/common/src/google/mcp/writes.ts`, records it). It waits for a delete path: Google's Gmail MCP server has no draft-delete tool, so until one exists undo refuses and says why (#4217) | fingerprint unchanged | recorded with writes; runs once a delete path exists |
 | Modify | the opposite label delta on exactly the messages that changed | each still carries the post-change labels | with writes |
-| Event create | delete that event | etag unchanged | only once a calendar can be verified private; until then every calendar write is irreversible (§4) |
 | Draft update | restore the previous snapshot | fingerprint equals the post-write fingerprint | with undo |
-| Event update | patch back the snapshot fields | etag unchanged | as for event create, then with undo |
 | Trash | `untrash_message`, then re-add the labels the pre-read saw, if proven (`update_message_labels` cannot remove TRASH) | still in trash | only after a live proof on a disposable account; until then trash is irreversible |
 
 The journal lists every Google call with its effect class; irreversible calls
@@ -595,6 +596,12 @@ are receipts, as GitHub writes are. **Undo** is a separate, last delivery: an
 owner action from the journal that runs the recorded inverse through the same
 transport, checks its precondition, explains what changed when it fails, and is
 recorded itself. Writes do not wait for it.
+
+A confirmed Calendar create or edit may offer a separate compensating change
+to delete the new event or restore the changed fields. Each requires a new
+owner card, current policy checks and a full comparison with the recorded
+post-write event under lock. No notification can be recalled. Deletion and
+RSVP never offer compensation.
 
 Snapshots hold mail bodies and event details. Everything keyed by a session
 (inverses and their snapshots, session allowances, send locks, calendar
@@ -848,7 +855,7 @@ than asked.
 
 **Journal.** Every Google call with its effect class. Irreversible calls sit with
 the outward receipts; reversible calls show Undo while the inverse is live, and
-so does an escalated draft update's receipt (#4217). Session allowances and read grants are listed on the session.
+so does an escalated draft update's receipt (#4217). Eligible Calendar receipts open a new approval (§7). Session allowances and read grants are listed on the session.
 
 **Settings.** Calendar ([#4220](https://github.com/schlessera/brain-kit/issues/4220))
 extends Settings › Google, whose routes the
@@ -900,7 +907,8 @@ flow itself (#4208):
   reach.
 - **Scopes.** Connect requests the [read scopes](../hosting/google.md#the-policy)
   for enabled services, defaulting to Gmail with no services configured.
-  With Gmail, `--write` adds `gmail.modify`. Calendar alone asks for no mail
+  With Gmail, `--write` adds `gmail.modify`. With Calendar, it adds
+  `calendar.events`. Calendar alone asks for no mail
   access. A grant missing a requested scope or including more is refused.
 - **Identity.** Connect requests `openid` and `email` and stores the identity
   from the validated ID token with the token. Each home holds one account.
@@ -1171,7 +1179,7 @@ Keyless, offline and deterministic.
   refused; locks cleared at start; a race between a pending send card and a model
   `draft.save`.
 - **Calendar.** Update classified on the resulting event; explicit recurrence
-  scope; every calendar write asking; etag change after the card refusing;
+  scope; every calendar write asking; any event change after the card refusing;
   handles resolving only within their session.
 - **Hidden labels.** Search, get, modify, trash, reply and quote on a hidden
   thread or message, each refused.

@@ -84,6 +84,7 @@ import { createGoogleStateWrites, isDraftSendLocked } from "./google/state-write
 import { initializeGoogleWrites } from "./google/startup.js";
 import { createGoogleHostLease } from "./google/host-lease.js";
 import { createGoogleToolsHost, googlePrincipalKind } from "./google/host.js";
+import { calendarWriteFactories } from "./google/calendar-writes.js";
 import { createGmailWriteFactories } from "./google/gmail-writes.js";
 import { governancePolicyReaderFor } from "./brain/governance-policy.js";
 import { createGoogleReadGrants } from "./google/read-grants.js";
@@ -1840,7 +1841,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         hostEpoch: googleEpoch,
         ledger: openCurrentGoogleLedger,
         allowances: googleAllowances,
-        resolveAccount: (account) => google.resolveAccount(account),
+        resolveAccount: (account, service) => google.resolveAccount(account, service),
         currentPolicyHash: googlePolicyHash,
         state: googleState,
         ready: googleStartup.ready,
@@ -1848,9 +1849,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         isDraftLocked: (account, draft, epoch, now) =>
           isDraftSendLocked(db, googleBrain, account, draft, epoch, now),
         // Every Gmail write runs over Google's MCP write tools; a send's digest goes through the ledger (#4214).
-        preparedWrites:
-          options.googlePreparedWrites ??
-          createGmailWriteFactories({ db, brainId: googleBrain, ledger: openCurrentGoogleLedger }),
+        preparedWrites: options.googlePreparedWrites ?? {
+          ...calendarWriteFactories,
+          ...createGmailWriteFactories({
+            db,
+            brainId: googleBrain,
+            ledger: openCurrentGoogleLedger,
+          }),
+        },
       },
       inverses: createGoogleInverseReader(db),
       readApprovals: googleReadStorage,

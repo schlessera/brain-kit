@@ -2391,7 +2391,7 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, compensation?, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
 | `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change>, reads? }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
@@ -2507,6 +2507,27 @@ never sent is withheld (`undo` with `withheld: true`, a null `choice` and why
 it did not leave) under
 [the rule for an answer that never left](mcp.md#host-gmail-tools-additive-0460-4207):
 an approval's and a confirmation's since #5599.
+
+## Calendar compensation (additive, #4226)
+
+The same owner, chat, JSON origin and private response rules apply.
+Calendar entries never offer direct Undo. A confirmed, eligible create or
+edit can have `compensation: true` and `undo.reason: "separate_approval"`
+for seven days. Unknown Calendar changes count as one per entry, with
+no mail ids. Use `POST /api/sessions/:id/google/inverses/compensation`
+in two steps.
+
+1. Send `{ inverseId }` for `{ ok: true, approvalId, card }`. This previews
+   the proposed removal or field restoration without dispatching it.
+2. After the owner approves, send `{ inverseId, approvalId, channel: "card",
+   card }` with the exact [card](wire.md#calendar-write-approval-additive-4226).
+   The single-use approval expires in five minutes or on host restart.
+   Success returns `{ ok: true, operation }`.
+
+Malformed input returns 400. A refused step returns `{ ok: false, error }`
+with the Google error shape. The host rechecks ownership, policy, account,
+connection and the recorded post-write event under the account lock.
+An uncertain dispatch consumes the entry. No notification can be recalled.
 
 <a id="google-disconnect"></a>
 
@@ -2844,7 +2865,10 @@ is 401, any other principal is 403, and a failure is a scoped 503
   operation also satisfies its read requirement. Settings prefers an exact
   grant. Otherwise it lists the first covering grant under its own name,
   once even if it supplies several permissions, with `needed: true`.
-  Only an uncovered read requirement produces a missing scope row.
+  Only an uncovered read requirement produces a missing read scope row.
+  Calendar also needs an explicit `calendar.events` grant if any Calendar
+  write is permitted by the irreversible mode and operation overrides.
+  The account's `write` and `policyWrites` fields remain Gmail-specific.
   Gmail independently needs
   the mail read and identity scopes, and Gmail's write scope when
   some write operation's mode is not `deny` (`policyWrites`); `null` when the

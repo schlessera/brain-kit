@@ -1,4 +1,4 @@
-import { GOOGLE_MAIL_APPROVAL_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { GOOGLE_WRITE_APPROVAL_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ServerMessage, ServerToolApprovalRequest } from "@schlessera/brain-ui-sdk/protocol";
 import type { PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 import type { RunningTurn } from "./turns.js";
@@ -43,7 +43,7 @@ export function approvalRequestFrame(
   req: PermissionRequest,
   hasGrantStore: boolean,
 ): ServerToolApprovalRequest {
-  const google = req.kind === "google" ? GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(req.input) : null;
+  const google = req.kind === "google" ? GOOGLE_WRITE_APPROVAL_SCHEMA.safeParse(req.input) : null;
   const googleRememberable =
     google?.success && (google.data.offers.allow_always || google.data.offers.allow_for_session);
   return {

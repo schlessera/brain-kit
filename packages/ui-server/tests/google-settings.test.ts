@@ -1518,7 +1518,11 @@ for (const combined of [true, false])
     });
     const read = await s.read();
     expect(read.account.scopes?.filter((row) => row.scope.startsWith(prefix))).toEqual(
-      scopes.map((scope, index) => ({ scope, needed: true, granted: index < 2 })),
+      [...scopes, prefix + "events"].map((scope, index) => ({
+        scope,
+        needed: true,
+        granted: index < 2,
+      })),
     );
     expect(read.account.scopes?.some((row) => row.scope === READ && row.needed)).toBe(combined);
     await until(() => !s.endpoints.checking(), "Calendar endpoint discovery");
@@ -1531,7 +1535,7 @@ for (const combined of [true, false])
     expect(loop.calls).toEqual([]);
   });
 
-test("Calendar Settings reports actual broader grants once and only flags uncovered access", async () => {
+test("calendar Settings reports actual broader grants once and only flags uncovered access", async () => {
   writeFileSync(path, POLICY.replace("[gmail]", "[calendar]"));
   const prefix = "https://www.googleapis.com/auth/calendar";
   const list = prefix + ".calendarlist.readonly";
@@ -1545,8 +1549,9 @@ test("Calendar Settings reports actual broader grants once and only flags uncove
     return (await s.read()).account.scopes?.filter((row) => row.scope.startsWith(prefix));
   }
   const used = (scope: string) => ({ scope, granted: true, needed: true });
+  const missingWrite = { scope: prefix + ".events", granted: false, needed: true };
   for (const grant of [prefix, prefix + ".readonly"])
-    expect(await rows(grant), "CALENDAR_ACTUAL_GRANT").toEqual([used(grant)]);
+    expect(await rows(grant), "CALENDAR_ACTUAL_GRANT").toEqual([used(grant), missingWrite]);
   expect(await rows(prefix + ".events")).toEqual([
     { scope: list, granted: false, needed: true },
     used(prefix + ".events"),
@@ -1555,11 +1560,13 @@ test("Calendar Settings reports actual broader grants once and only flags uncove
     used(prefix + ".calendarlist"),
     used(events),
     used(prefix + ".freebusy"),
+    missingWrite,
   ]);
   expect(await rows(prefix + ".readonly", list, events, slots)).toEqual([
     used(list),
     used(events),
     used(slots),
+    missingWrite,
     { scope: prefix + ".readonly", granted: true, needed: false },
   ]);
 });
