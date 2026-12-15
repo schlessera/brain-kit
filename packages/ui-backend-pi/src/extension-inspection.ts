@@ -1,9 +1,26 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import {
   DefaultPackageManager,
   SettingsManager,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { BackendRequestError, type AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import {
+  discoversPiExtensions as discoversPiExtensionsRule,
+  PI_EXTENSIONS_ENV,
+} from "./extension-policy.js";
+
+export { PI_EXTENSIONS_ENV };
+
+/**
+ * Whether a backend option set loads Pi extensions (#3658): only an explicit
+ * `true`. Every path that decides it (backend, worker entry, execution proof)
+ * reads this one rule.
+ */
+export function discoversPiExtensions(options: { loadExtensions?: boolean }): boolean {
+  return discoversPiExtensionsRule(options);
+}
 
 /**
  * One extension resource Pi's loader would load with discovery on (#3658).
@@ -34,11 +51,68 @@ export type PiExtensionInspection =
  * An inspection failure is reported, never treated as "no extensions": a
  * caller that must fail closed refuses on it.
  */
+const EXTENSION_INSPECTION_CACHE_MAX = 32;
+const cleanInspectionCache = new Map<string, string>();
+
+function statStamp(path: string): string | null {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.mode}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : null;
+  }
+}
+
+function emptyDirOrMissing(path: string, stamp: string): boolean {
+  if (stamp === "missing") return true;
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function settingsDeclareNoExtensionsOrPackages(path: string, stamp: string): boolean {
+  if (stamp === "missing") return true;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const pkgs = parsed.packages;
+    const exts = parsed.extensions;
+    return (
+      (pkgs === undefined || (Array.isArray(pkgs) && pkgs.length === 0)) &&
+      (exts === undefined || (Array.isArray(exts) && exts.length === 0))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function cleanInspectionFingerprint(brainPath: string, agentDir: string): string | null {
+  const globalSettings = join(agentDir, "settings.json");
+  const projectSettings = join(brainPath, ".pi", "settings.json");
+  const globalExtDir = join(agentDir, "extensions");
+  const projectExtDir = join(brainPath, ".pi", "extensions");
+  const s1 = statStamp(globalSettings);
+  const s2 = statStamp(projectSettings);
+  const s3 = statStamp(globalExtDir);
+  const s4 = statStamp(projectExtDir);
+  if (!s1 || !s2 || !s3 || !s4) return null;
+  return `${s1}|${s2}|${s3}|${s4}`;
+}
+
 export async function inspectPiExtensions(
   brainPath: string,
   agentDir: string = getAgentDir(),
 ): Promise<PiExtensionInspection> {
+  let cacheKey: string | undefined;
   try {
+    cacheKey = `${brainPath}\0${agentDir}`;
+    const fingerprint = cleanInspectionFingerprint(brainPath, agentDir);
+    if (fingerprint !== null && cleanInspectionCache.get(cacheKey) === fingerprint) {
+      return { ok: true, findings: [] };
+    }
     const settingsManager = SettingsManager.create(brainPath, agentDir);
     const missing: PiExtensionFinding[] = [];
     const resolved = await new DefaultPackageManager({
@@ -56,8 +130,33 @@ export async function inspectPiExtensions(
         source: resource.metadata.source,
         scope: resource.metadata.scope,
       }));
-    return { ok: true, findings: [...findings, ...missing] };
+    const allFindings = [...findings, ...missing];
+    if (allFindings.length === 0 && fingerprint !== null) {
+      const globalSettings = join(agentDir, "settings.json");
+      const projectSettings = join(brainPath, ".pi", "settings.json");
+      const globalExtDir = join(agentDir, "extensions");
+      const projectExtDir = join(brainPath, ".pi", "extensions");
+      const [s1, s2, s3, s4] = fingerprint.split("|") as [string, string, string, string];
+      if (
+        settingsDeclareNoExtensionsOrPackages(globalSettings, s1) &&
+        settingsDeclareNoExtensionsOrPackages(projectSettings, s2) &&
+        emptyDirOrMissing(globalExtDir, s3) &&
+        emptyDirOrMissing(projectExtDir, s4) &&
+        cleanInspectionFingerprint(brainPath, agentDir) === fingerprint
+      ) {
+        if (cleanInspectionCache.size >= EXTENSION_INSPECTION_CACHE_MAX) {
+          cleanInspectionCache.clear();
+        }
+        cleanInspectionCache.set(cacheKey, fingerprint);
+      } else {
+        cleanInspectionCache.delete(cacheKey);
+      }
+    } else {
+      cleanInspectionCache.delete(cacheKey);
+    }
+    return { ok: true, findings: allFindings };
   } catch (error) {
+    if (cacheKey) cleanInspectionCache.delete(cacheKey);
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -72,18 +171,6 @@ export function describePiExtensionFindings(inspection: PiExtensionInspection): 
     )
     .join(", ");
 }
-
-/**
- * Whether a backend option set loads Pi extensions (#3658): only an explicit
- * `true`. Every path that decides it (backend, worker entry, execution proof)
- * reads this one rule.
- */
-export function discoversPiExtensions(options: { loadExtensions?: boolean }): boolean {
-  return options.loadExtensions === true;
-}
-
-/** The hosted setting that turns extension discovery back on (#3658). */
-export const PI_EXTENSIONS_ENV = "BRAIN_UI_PI_EXTENSIONS";
 
 /**
  * What makes Pi's first managed turn fail in this configuration, if anything

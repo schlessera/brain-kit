@@ -37,6 +37,10 @@ export interface PiWorkerReceipts {
   readonly applications: Map<string, PiApplicationReceipt>;
   /** The worker's latest reported transcript. */
   latestEntries: Record<string, unknown>[];
+  /** Length of the held transcript without exposing the mutable array. */
+  readonly entryCount?: number;
+  /** Extends the held transcript in place so pure-append persistence avoids O(N) prefix copies (#6301). */
+  appendEntries?(added: readonly Record<string, unknown>[]): void;
   /** Saves the receipts and the latest transcript; `recoverMissing` answers orphaned committed calls. */
   persist(recoverMissing?: boolean): void;
   /** The answer text of this turn's new assistant entries, as the worker has reported them. */
@@ -110,9 +114,16 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       ? [...(entries as unknown as Record<string, unknown>[])]
       : undefined;
   let latestEntries: Record<string, unknown>[] = seeded ? [...seeded] : [];
+  let latestHasMessage = latestEntries.some((entry) => entry.type === "message");
   // Appends extend the host's saved prefix. A whole snapshot can replace or
   // reorder it, so only entry identity can exclude previous turns after that.
   let resumedLength = latestEntries.length;
+  // When `pureAppendLength !== undefined`, the first `pureAppendLength` entries
+  // of `latestEntries` are guaranteed identical to the on-disk prefix (`saved.bytes`)
+  // because all mutations since the last save went through `appendEntries`.
+  let pureAppendLength: number | undefined =
+    seeded && resumedBytes !== undefined ? seeded.length : undefined;
+  let pureAppendSafe = pureAppendLength !== undefined;
   function currentEntries() {
     const tail = resumedLength ? latestEntries.slice(resumedLength) : latestEntries;
     return resumedIds.size ? tail.filter((entry) => !resumedIds.has(entry.id)) : tail;
@@ -134,8 +145,10 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
    * It can differ from `latestEntries`: it includes a recovered result.
    * Undefined until the first save (when not seeded), and after a failed one.
    */
-  let saved: { entries: readonly unknown[]; bytes: number } | undefined =
-    seeded && resumedBytes !== undefined ? { entries: seeded, bytes: resumedBytes } : undefined;
+  let saved: { entries: unknown[]; bytes: number } | undefined =
+    seeded && resumedBytes !== undefined
+      ? { entries: [...seeded], bytes: resumedBytes }
+      : undefined;
   /** Recovered results by call id: a later recovery reuses the same entry. */
   const recovered = new Map<string, Record<string, unknown>>();
   function persist(recoverMissing = false): void {
@@ -178,7 +191,31 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       // Recorded only once written: a failed write is attempted again next time.
       retained.set(id, { receipt, anchor: receipt.anchor, output, isError });
     }
-    if (!latestEntries.some((entry) => entry.type === "message")) return;
+    if (!latestHasMessage) {
+      if (!latestEntries.some((entry) => entry.type === "message")) return;
+      latestHasMessage = true;
+    }
+    const held = saved;
+    if (
+      !recoverMissing &&
+      held &&
+      pureAppendSafe &&
+      pureAppendLength !== undefined &&
+      held.entries.length === pureAppendLength &&
+      latestEntries.length >= pureAppendLength
+    ) {
+      if (latestEntries.length === pureAppendLength) return;
+      const added = latestEntries.slice(pureAppendLength);
+      const bytes = appendPiSession(sessionDir, sessionId, held.bytes, added);
+      if (bytes !== undefined) {
+        for (const entry of added) held.entries.push(entry);
+        saved = { entries: held.entries, bytes };
+        pureAppendLength = latestEntries.length;
+        return;
+      }
+      pureAppendLength = undefined;
+      pureAppendSafe = false;
+    }
     const next = [...latestEntries];
     if (recoverMissing)
       for (const [id, receipt] of applications) {
@@ -212,7 +249,6 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       }
     // The file grows by lines only while the list extends what it holds;
     // anything else rewrites it whole, as before (#4856).
-    const held = saved;
     if (
       held &&
       held.entries.length <= next.length &&
@@ -227,6 +263,8 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       );
       if (bytes !== undefined) {
         saved = { entries: next, bytes };
+        pureAppendLength = next.length === latestEntries.length ? latestEntries.length : undefined;
+        pureAppendSafe = pureAppendLength !== undefined;
         return;
       }
     } else if (
@@ -240,7 +278,13 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       return;
     }
     saved = undefined; // A failed rewrite leaves the file unknown: the next save rewrites it.
+    pureAppendLength = undefined;
+    pureAppendSafe = false;
     saved = { entries: next, bytes: savePiSession(sessionDir, sessionId, next) };
+    if (next.length === latestEntries.length) {
+      pureAppendLength = latestEntries.length;
+      pureAppendSafe = true;
+    }
   }
 
   /**
@@ -315,11 +359,27 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
   return {
     applications,
     get latestEntries() {
+      // Exposing the mutable array disables the pure-append shortcut until the
+      // next verified persist() so arbitrary external element mutations cannot
+      // bypass prefix identity verification.
+      pureAppendSafe = false;
       return latestEntries;
     },
     set latestEntries(next) {
       latestEntries = next;
+      latestHasMessage = next.some((entry) => entry.type === "message");
       resumedLength = 0;
+      pureAppendLength = undefined;
+      pureAppendSafe = false;
+    },
+    get entryCount() {
+      return latestEntries.length;
+    },
+    appendEntries(added) {
+      for (const entry of added) {
+        latestEntries.push(entry);
+        if (!latestHasMessage && entry.type === "message") latestHasMessage = true;
+      }
     },
     persist,
     answerText,

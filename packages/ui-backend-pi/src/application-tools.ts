@@ -23,10 +23,36 @@ import { textResult, type BrainToolKit } from "./tool-kit.js";
 
 type ApplicationSchema = (typeof brainApplicationInput.options)[number];
 
+interface LazyLegacyTool {
+  label: string;
+  create(): ToolDefinition;
+}
+
+type LegacyToolSource = readonly ToolDefinition[] | Readonly<Record<string, LazyLegacyTool>>;
+
+const applicationParametersCache = new WeakMap<ApplicationSchema, ToolDefinition["parameters"]>();
+
+function applicationParameters(schema: ApplicationSchema): ToolDefinition["parameters"] {
+  const cached = applicationParametersCache.get(schema);
+  if (cached) return cached;
+  const shape = (schema as z.ZodObject).omit({ operation: true });
+  // Existing pi inputs gain an optional base; a preceding read in this
+  // same turn supplies it when absent. No read receipt crosses turns.
+  const parameters =
+    "expectedBaseHash" in shape.shape
+      ? shape.extend({
+          expectedBaseHash: brainApplicationInput.options[0].shape.expectedBaseHash.optional(),
+        })
+      : shape;
+  const converted = toPiParameters(parameters);
+  applicationParametersCache.set(schema, converted);
+  return converted;
+}
+
 /** The routed application tools, in schema order; a direct-write roster keeps its own write and edit. */
 export function routedApplicationTools(
   kit: BrainToolKit,
-  tools: readonly ToolDefinition[],
+  tools: LegacyToolSource,
 ): ToolDefinition[] {
   const { deps } = kit;
   return brainApplicationInput.options
@@ -40,29 +66,26 @@ export function routedApplicationTools(
 export function routedApplicationTool(
   kit: BrainToolKit,
   schema: ApplicationSchema,
-  tools: readonly ToolDefinition[],
+  tools: LegacyToolSource,
 ): ToolDefinition {
   const { turn, bases } = kit;
   const operation = schema.shape.operation.value;
   const name = BRAIN_APPLICATION_TOOLS[operation];
-  const legacy = tools.find((t) => t.name === name);
-  const shape = (schema as z.ZodObject).omit({ operation: true });
-  // Existing pi inputs gain an optional base; a preceding read in this
-  // same turn supplies it when absent. No read receipt crosses turns.
-  const parameters =
-    "expectedBaseHash" in shape.shape
-      ? shape.extend({
-          expectedBaseHash: brainApplicationInput.options[0].shape.expectedBaseHash.optional(),
-        })
-      : shape;
+  const eagerLegacy = Array.isArray(tools) ? tools.find((t) => t.name === name) : undefined;
+  const lazyLegacy = Array.isArray(tools)
+    ? undefined
+    : (tools as Readonly<Record<string, LazyLegacyTool>>)[name];
+  let resolvedLegacy: ToolDefinition | undefined = eagerLegacy;
+  const getLegacy = () => (resolvedLegacy ??= lazyLegacy?.create());
   return {
     name,
-    label: legacy?.label ?? "Apply staged changes",
+    label: eagerLegacy?.label ?? lazyLegacy?.label ?? "Apply staged changes",
     description: BRAIN_APPLICATION_DESCRIPTIONS[operation],
-    parameters: toPiParameters(parameters),
+    parameters: applicationParameters(schema),
     async execute(id: string, params: Record<string, unknown>, signal, onUpdate, ctx) {
       const bridge = turn.bridge;
       if (!bridge?.applyBrain) {
+        const legacy = getLegacy();
         if (!legacy)
           throw new Error("No authoritative server application route is available for this turn.");
         return legacy.execute(id, params, signal, onUpdate, ctx);

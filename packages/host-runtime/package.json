@@ -53,6 +53,11 @@
       "bun": "./src/server/proc-identity.ts",
       "types": "./dist/server/proc-identity.d.ts",
       "default": "./dist/server/proc-identity.js"
+    },
+    "./internal/worker-runtime": {
+      "bun": "./src/worker-runtime.ts",
+      "types": "./dist/worker-runtime.d.ts",
+      "default": "./dist/worker-runtime.js"
     }
   },
   "files": [
