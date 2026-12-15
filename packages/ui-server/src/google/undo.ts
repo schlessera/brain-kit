@@ -185,7 +185,6 @@ interface InverseRow {
   account_identity: string;
   operation: string;
   state: string;
-  principal_id: string;
   precondition_json: string;
   inverse_json: string;
   snapshot: Uint8Array | null;
@@ -196,7 +195,7 @@ interface InverseRow {
 }
 
 const COLUMNS =
-  "inverse_id,call_id,turn_id,account_identity,operation,state,principal_id,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
+  "inverse_id,call_id,turn_id,account_identity,operation,state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
@@ -217,11 +216,11 @@ export function createGoogleInverseReader(db: Database) {
       fingerprint: string,
     ) {
       const row = db
-        .query(`SELECT inverse_json,state FROM google_inverses
+        .query(`SELECT inverse_json,state,operation FROM google_inverses
         WHERE brain_id=? AND account_identity=? AND operation IN ('calendar.event.create','calendar.event.update')
         AND CASE WHEN json_valid(inverse_json) THEN
           json_extract(inverse_json,'$.calendar') IN (?,?) AND
-          coalesce(json_extract(inverse_json,'$.result.id'),json_extract(inverse_json,'$.eventId'))=?
+          (json_extract(inverse_json,'$.result.id')=? OR json_extract(inverse_json,'$.eventId')=?)
         ELSE 0 END
         ORDER BY decision_event_id DESC LIMIT 1`)
         .get(
@@ -230,15 +229,26 @@ export function createGoogleInverseReader(db: Database) {
           calendar,
           calendar === "primary" ? account : calendar === account ? "primary" : calendar,
           eventId,
-        ) as { inverse_json: string; state: string } | null;
+          eventId,
+        ) as Pick<InverseRow, "inverse_json" | "state" | "operation"> | null;
       if (!row) return false;
       const record = storedRecord(row.inverse_json);
+      // An update names its target twice. Match either id above so a
+      // contradiction cannot hide the latest write behind an older one.
+      const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
+      const create = row.operation === "calendar.event.create";
+      if (
+        !record ||
+        record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
+        record.eventId !== (create ? null : eventId) ||
+        result?.id !== eventId
+      )
+        return true;
       if (row.state === "undone") {
-        const undo = record?.undo as { calendarFingerprint?: unknown } | undefined;
+        const undo = record.undo as { calendarFingerprint?: unknown } | undefined;
         return undo?.calendarFingerprint !== fingerprint;
       }
-      const result = record?.result as { fingerprint?: unknown } | undefined;
-      return row.state !== "confirmed" || result?.fingerprint !== fingerprint;
+      return row.state !== "confirmed" || result.fingerprint !== fingerprint;
     },
     /** The newest `limit` + 1, and every unknown one. */
     rows: (sessionId: string, brainId: string, limit: number) => ({

@@ -2269,7 +2269,7 @@ for (const backend of ["pi", "claude"] as const)
 
 test("calendar journal requires a separate exact owner card, rechecks the full event and consumes one compensation", async () => {
   const changed = { ...savedAssembly, organizer: { ...savedAssembly.organizer, id: "changed" } };
-  const { fake } = await hostedTurn(
+  const { fake, audit } = await hostedTurn(
     "pi",
     async (call) => {
       expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
@@ -2333,6 +2333,18 @@ test("calendar journal requires a separate exact owner card, rechecks the full e
         expect(await request("/compensation", exact)).toMatchObject({ ok: false });
       },
     },
+  );
+  expect(
+    audit.map((e) => e.payload),
+    "CALENDAR_COMPENSATION_AUDIT",
+  ).toContainEqual(
+    expect.objectContaining({
+      operation: "calendar.event.delete",
+      decision: "approved",
+      admission: null,
+      decisionEventId: expect.any(Number),
+      outcome: "returned",
+    }),
   );
   expect(fake.calls).toEqual(["create_event", "get_event", "get_event", "delete_event"]);
   expect(fake.callsOf("delete_event")[0]?.params.arguments).toEqual({
@@ -2704,6 +2716,16 @@ test("calendar journal restores only the approved edit and rejects corrupted, ex
           );
         expect(changed(undo.calendarFingerprint)).toBe(false);
         expect(changed(result.fingerprint)).toBe(true);
+        for (const field of ["eventId", "result.id"]) {
+          seedServingDb(app.db, (db) =>
+            db
+              .query("UPDATE google_inverses SET inverse_json=json_set(?, ?, 'other')")
+              .run(restored.inverse_json, "$." + field),
+          );
+          expect(changed(undo.calendarFingerprint), "CALENDAR_CONFLICTING_TARGET " + field).toBe(
+            true,
+          );
+        }
       },
     },
   );
@@ -2767,7 +2789,7 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
 
 for (const condition of ["policy", "connection", "lost reply"] as const)
   test(`calendar journal rechecks ${condition} and never dispatches twice`, async () => {
-    const { fake } = await hostedTurn(
+    const { fake, audit } = await hostedTurn(
       "pi",
       async (call) => {
         expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
@@ -2818,6 +2840,20 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
         },
       },
     );
+    if (condition === "lost reply")
+      expect(
+        audit.map((e) => e.payload),
+        "CALENDAR_UNCERTAIN_AUDIT",
+      ).toContainEqual(
+        expect.objectContaining({
+          operation: "calendar.event.delete",
+          decision: "approved",
+          admission: null,
+          decisionEventId: expect.any(Number),
+          outcome: "refused",
+          code: "outcome_unknown",
+        }),
+      );
     expect(fake.calls).toEqual(
       condition === "lost reply" ? ["create_event", "get_event", "delete_event"] : ["create_event"],
     );
@@ -3052,3 +3088,40 @@ test("calendar read-only sessions retain the original event tool bytes in both b
     await server.instance.close();
   }
 });
+
+test("calendar journal accepts a new login by the chat owner only with its own separate approval", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: savedAssembly },
+        delete_event: { data: { id: assembly.id, status: "cancelled" } },
+      },
+      answer: approveCalendar,
+      async inspect(app, _reload, _frames, principal) {
+        const first = await calendarJournal(app, principal);
+        const next = seedServingDb(app.db, (db) =>
+          createPrincipal(db, { authMethod: "password", label: "Odysseus", ttlSeconds: 60 }),
+        );
+        const second = await calendarJournal(app, next);
+        const { inverseId } = ((await first()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const ticket = async (request: typeof first) => {
+          const preview = await request(path, { inverseId });
+          expect(preview, "CALENDAR_OWNER_RELOGIN").toMatchObject({ ok: true });
+          return { inverseId, channel: "card", approvalId: preview.approvalId, card: preview.card };
+        };
+        expect(await second()).toMatchObject({ inverses: [{ compensation: true }] });
+        expect(await second(path, await ticket(first))).toMatchObject({ ok: false });
+        expect(await second(path, await ticket(second))).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
+}, 60_000);

@@ -2521,7 +2521,9 @@ in two steps.
    the proposed removal or field restoration without dispatching it.
 2. After the owner approves, send `{ inverseId, approvalId, channel: "card",
    card }` with the exact [card](wire.md#calendar-write-approval-additive-4226).
-   The single-use approval expires in five minutes or on host restart.
+   The single-use approval belongs to the login that requested the preview.
+   After signing in again, the chat owner can request a fresh preview.
+   Approval expires in five minutes or on host restart.
    Success returns `{ ok: true, operation }`.
 
 Malformed input returns 400. A refused step returns `{ ok: false, error }`

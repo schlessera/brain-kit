@@ -159,14 +159,7 @@ export function createCalendarCompensation(options: Options) {
     const fail = (error: GoogleError = stopped): Answer => ({ ok: false, error });
     const { inverseId } = request;
     const row = options.inverses.row(sessionId, writes.brainId, inverseId);
-    if (
-      !row ||
-      row.principal_id !== principal ||
-      row.created_at > now() ||
-      row.expires_at <= now() ||
-      !writes.ready() ||
-      !current()
-    )
+    if (!row || row.created_at > now() || row.expires_at <= now() || !writes.ready() || !current())
       return fail();
     const target = compensationOf(row);
     if (!target) return fail();
@@ -311,7 +304,7 @@ export function createCalendarCompensation(options: Options) {
       );
       if (!Number.isSafeInteger(receipt.eventId) || receipt.inverseId !== null || check())
         return fail();
-      Object.assign(audit, { decisionEventId: receipt.eventId, admission: "card" });
+      audit.decisionEventId = receipt.eventId;
       await writes.state.markUndoDispatching(sessionId, inverseId, callId);
       const hooks = {
         admit: () => {
