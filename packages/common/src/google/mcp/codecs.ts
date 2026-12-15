@@ -147,6 +147,13 @@ export function canonicalJson(value: unknown): string {
   );
 }
 
+export async function sha256(text: string): Promise<string> {
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+  );
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 // Keep the full input for locked comparisons, even fields the read projection
 // does not understand. Never take a snapshot supplied by a tool as evidence.
 const capturedEvent = z.unknown().transform((raw, ctx) => {

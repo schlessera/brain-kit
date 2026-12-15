@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { GoogleError } from "../catalog.js";
-import { canonicalJson, outputs, type McpSearchPage } from "./codecs.js";
+import { canonicalJson, sha256, outputs, type McpSearchPage } from "./codecs.js";
 import { accountCall, Limit } from "./concurrency.js";
 import {
   AdmissionRefusal,
@@ -162,10 +162,13 @@ export interface McpWriteHooks {
    */
   held?(failure: GoogleError): Promise<GoogleError | null>;
 }
+interface WriteState {
+  dispatched: boolean;
+  /** Host-only evidence of a possible change. Never a successful result. */
+  unverifiedEvent?: { id: string; fingerprint: string };
+}
 /** A write's answer. `dispatched` is false only when Google cannot have executed it. */
-type McpWriteResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: GoogleError; dispatched: boolean };
+type McpWriteResult<T> = { ok: true; value: T } | ({ ok: false; error: GoogleError } & WriteState);
 export interface GoogleMcpClient {
   /**
    * Discover the catalog now. The first execute also discovers it if needed.
@@ -515,7 +518,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     args: Record<string, unknown>,
     signal: AbortSignal,
     hooks: McpWriteHooks,
-    state: { dispatched: boolean },
+    state: WriteState,
   ) {
     const headers = (await discover(signal)).get(tool);
     if (!headers) throw incompatible("catalog_mismatch");
@@ -640,7 +643,20 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
         reply.isError === true ? "tool_error" : "unexpected_shape",
       );
     const data = outputs[tool].safeParse(envelope.data.structuredContent);
-    if (!data.success) throw new Failure("outcome_unknown", "unexpected_shape");
+    if (!data.success) {
+      // The envelope and raw JSON passed the ambiguity checks. An invalid
+      // event interval must not erase the identity of a possible change.
+      const raw = envelope.data.structuredContent;
+      if (
+        (tool === "create_event" || tool === "update_event") &&
+        typeof raw.id === "string" &&
+        raw.id.length > 0 &&
+        raw.id.length <= 2048
+      ) {
+        state.unverifiedEvent = { id: raw.id, fingerprint: await sha256(canonicalJson(raw)) };
+      }
+      throw new Failure("outcome_unknown", "unexpected_shape");
+    }
     return data.data as McpWriteValue<T>;
   }
 
@@ -738,7 +754,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       signal: AbortSignal,
       hooks: McpWriteHooks,
     ): Promise<McpWriteResult<McpWriteValue<T>>> {
-      const state = { dispatched: false };
+      const state: WriteState = { dispatched: false };
       try {
         const value = await accountCall(options.account, "write", signal, async () => {
           if (!isMcpWriteTool(tool) || !mcpAllowedTools(options.server).includes(tool))
@@ -755,7 +771,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
             : state.dispatched
               ? new Failure("outcome_unknown", "unexpected_shape").detail
               : incompatible("unexpected_shape").detail;
-        return { ok: false, error: detail, dispatched: state.dispatched };
+        return { ok: false, error: detail, ...state };
       }
     },
   };

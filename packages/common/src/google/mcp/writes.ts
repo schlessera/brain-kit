@@ -20,7 +20,7 @@
  * apart, the original's text as read; the read-back must start with the
  * composed body, and the fingerprint covers whatever Google stored.
  */
-import { canonicalJson } from "./codecs.js";
+import { canonicalJson, sha256 } from "./codecs.js";
 import { parseGoogleMailbox, type GoogleMailbox } from "../address.js";
 import {
   GMAIL_LIMITS,
@@ -244,13 +244,6 @@ const UNRECORDED: GoogleError = {
     "Google write state is unavailable, so this change stopped before its next message. The partial result lists what changed.",
 };
 const sorted = (values: readonly string[]) => [...new Set(values)].sort();
-
-async function sha256(text: string): Promise<string> {
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
-  );
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 
 /** A draft body's length in Unicode code points: the unit `GMAIL_LIMITS.draftBodyChars` and the tool schema count (#4920). */
 export function gmailBodyLength(text: string): number {

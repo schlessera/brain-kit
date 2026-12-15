@@ -169,7 +169,10 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     refuse("event_unavailable");
   const { input } = call;
   if (
-    input.attendees?.length ||
+    (input.attendees?.length &&
+      (input.action !== "update" ||
+        input.attendees.length !== 1 ||
+        !googleAccountsMatch(account, input.attendees[0]))) ||
     input.visibility === "public" ||
     (input.notification && input.notification !== "none") ||
     (input.scope && input.scope !== "instance")
@@ -197,6 +200,10 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     if (!read.ok) throw new GooglePreparationError(read.error);
     if (read.value.id !== eventId) refuse("event_handle");
     before = noGuestFields(read.value, account, calendar);
+    // Both lists contain only the connected account or nobody. An exact
+    // echo is a no-op. No attendee field is sent in the patch.
+    if (input.attendees && input.attendees.length !== read.value.attendees?.length)
+      refuse("event_ineligible");
     namedZone = read.value.start?.timeZone !== undefined || read.value.end?.timeZone !== undefined;
     snapshot = eventFingerprint(read.value);
   }
@@ -295,6 +302,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         return {
           ok: false,
           error: answer.error,
+          ...(answer.unverifiedEvent ? { unverifiedEvent: answer.unverifiedEvent } : {}),
           ...(!answer.dispatched ? { notDispatched: true as const } : {}),
         };
       const saved = answer.value;

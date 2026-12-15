@@ -1992,7 +1992,10 @@ The owner needs the `calendar.events` scope. Missing write access refuses
 [exact card](wire.md#calendar-write-approval-additive-4226). Each edit needs
 a readable, confirmed event with explicit audience evidence. The organizer
 must match the selected calendar ID, or the account for the primary calendar.
-Only the account itself counts as a self attendee. If the journal has a prior
+Only the account itself counts as a self attendee. An edit may repeat
+an unchanged, policy-allowed self attendee. The patch omits that field.
+Adding or removing the self attendee is a membership change and refuses.
+If the journal has a prior
 write for that event, a mismatch with its last recorded state refuses this
 no-guest path before the card.
 The locked re-read must match the full approved event, including
@@ -2025,7 +2028,8 @@ never retries a write. A definite refusal such as HTTP 400 or 422
 or a missing endpoint (`transport_incompatible/http_404`) leaves no uncertain
 change. A new request requires fresh approval. If local confirmation fails
 or the returned event does not match the approval, a readable journal entry
-keeps the returned event ID and fingerprint when available. They block
+keeps the returned event ID and fingerprint when available. This includes
+an unambiguous event with an invalid time interval. They block
 edits and compensation without granting a handle or confirming success.
 A Google approval form can continue only the exact
 request with `ALLOW_ONCE`. The host declines extra instructions, free-form

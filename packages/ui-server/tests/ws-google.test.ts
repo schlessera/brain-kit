@@ -3883,7 +3883,7 @@ const assemblyOffset = {
   start: { dateTime: "2026-07-12T11:00:00+03:00" },
   end: { dateTime: "2026-07-12T12:00:00+03:00" },
 };
-for (const mismatch of ["nanosecond drift", "missing organizer"] as const)
+for (const mismatch of ["nanosecond drift", "missing organizer", "invalid interval"] as const)
   test(`calendar verified create accepts equivalent offsets and guards the returned target after ${mismatch}`, async () => {
     const input = {
       ...createAssembly,
@@ -3913,7 +3913,9 @@ for (const mismatch of ["nanosecond drift", "missing organizer"] as const)
               data:
                 mismatch === "nanosecond drift"
                   ? savedAssembly
-                  : { ...saved, organizer: undefined },
+                  : mismatch === "missing organizer"
+                    ? { ...saved, organizer: undefined }
+                    : { ...saved, end: { dateTime: "2026-07-12T07:00:00Z" } },
             },
           ],
           get_event: { data: saved },
@@ -3947,6 +3949,59 @@ for (const mismatch of ["nanosecond drift", "missing organizer"] as const)
     );
     expect(fake.calls).toEqual(["create_event", "create_event"]);
   }, 60000);
+
+test("calendar edit accepts an unchanged self attendee without modifying membership", async () => {
+  const account = savedAssembly.organizer.email;
+  const event = { ...savedAssembly, attendees: [{ email: account, self: true }] };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const handle = (list.result!.events as { event: string }[])[0]!.event;
+      const edit = {
+        action: "update",
+        calendar: "primary",
+        scope: "instance",
+        event: handle,
+        title: "Assembly in the hall",
+      };
+      expect(
+        await call(calendarEvent, { ...edit, attendees: [] }),
+        "CALENDAR_SELF_REMOVAL",
+      ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+      expect(
+        await call(calendarEvent, { ...edit, attendees: [account] }),
+        "CALENDAR_SELF_ADDITION",
+      ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+      expect(
+        await call(calendarEvent, { ...edit, attendees: [account] }),
+        "CALENDAR_SELF_ECHO",
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy + "\n  calendar: {invite: [self]}",
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [event] } },
+        get_event: [event, savedAssembly, event, event].map((data) => ({ data })),
+        update_event: { data: { ...event, summary: "Assembly in the hall" } },
+      },
+    },
+  );
+  expect(cards).toHaveLength(1);
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
+    { eventId: assembly.id, summary: "Assembly in the hall", notificationLevel: "NONE" },
+  ]);
+}, 60000);
 
 test("calendar verified edit and restoration accept equivalent display zones while locked snapshots stay exact", async () => {
   const changed = { ...savedAssembly, location: "Hall" };
