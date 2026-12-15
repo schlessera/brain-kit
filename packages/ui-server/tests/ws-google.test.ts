@@ -3152,6 +3152,31 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
               });
             }
             seedServingDb(app.db, (db) => db.run("UPDATE google_inverses SET state='unknown'"));
+            // The target digest of a create covers the calendar alone.
+            // Combine it with the event ID if the calendar field is damaged.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.calendar','loom@example.com')",
+              ),
+            );
+            expect(changed(assembly.id, "0".repeat(64)), "CALENDAR_LOST_DELETE_CALENDAR").toBe(
+              true,
+            );
+            expect(changed("unrelated", "0".repeat(64))).toBe(false);
+            expect(
+              reader.calendarChanged(
+                row.brain_id,
+                row.account_identity,
+                "hall@example.com",
+                assembly.id,
+                "0".repeat(64),
+              ),
+            ).toBe(false);
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.calendar','primary')",
+              ),
+            );
             // The original create had no target id before dispatch. The
             // verified snapshot still identifies the event after a lost delete.
             seedServingDb(app.db, (db) =>

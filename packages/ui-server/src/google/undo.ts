@@ -231,10 +231,13 @@ export function createGoogleInverseReader(db: Database) {
       // full result fingerprint can still identify an unresolved change.
       // Check the compensation's own reply as well as the original result.
       const target = calendarTargetDigest(account, calendar, eventId);
+      // A create has no event ID yet. Its target digest identifies only
+      // the calendar, so it needs an independent event ID match below.
+      const createTarget = calendarTargetDigest(account, calendar, null);
       type Evidence = Pick<
         InverseRow,
         "inverse_json" | "precondition_json" | "state" | "operation"
-      > & { decision_event_id: number; digest_match: number };
+      > & { decision_event_id: number; digest_match: number; create_calendar_match: number };
       const rows = db
         .query<Evidence, string[]>(`WITH journal AS (
           SELECT inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id
@@ -258,6 +261,9 @@ export function createGoogleInverseReader(db: Database) {
               EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?)
             ELSE 0 END
           ) ELSE 0 END) AS digest_match,
+          CASE WHEN json_valid(precondition_json) THEN EXISTS (
+            SELECT 1 FROM json_each(precondition_json) WHERE key='target' AND value=?
+          ) ELSE 0 END AS create_calendar_match,
           ${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE (field.key='eventId' AND field.value=?)
@@ -267,7 +273,7 @@ export function createGoogleInverseReader(db: Database) {
           ) ELSE 0 END AS id_match
           FROM journal
         ) SELECT * FROM candidates WHERE digest_match OR id_match`)
-        .all(brainId, account, target, fingerprint, fingerprint, eventId, eventId);
+        .all(brainId, account, target, fingerprint, fingerprint, createTarget, eventId, eventId);
       // A compensation changes the original row in place. Its own decision
       // orders that effect. An unknown or in-flight change has no safe order.
       let latest = 0;
@@ -280,7 +286,7 @@ export function createGoogleInverseReader(db: Database) {
         const id = record?.calendar;
         if (typeof id !== "string" || !id.trim() || id.length > 2048) return true;
         if (calendarJournalKey(id) !== key) {
-          if (row.digest_match) return true;
+          if (row.digest_match || row.create_calendar_match) return true;
           continue;
         }
         if (row.state !== "confirmed" && row.state !== "undone") return true;
