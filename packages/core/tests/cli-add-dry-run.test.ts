@@ -46,5 +46,6 @@ test("brain add --dry-run is refused as unsupported and writes nothing", async (
 
   expect(tree(root), "ADD_DRY_RUN_WROTE").toEqual(before);
   expect(result.code, result.stdout + result.stderr).toBe(1);
+  expect(result.stdout).toBe("");
   expect(result.stderr).toContain("brain add has no --dry-run");
 });

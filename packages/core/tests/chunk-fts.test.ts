@@ -15,6 +15,7 @@ import { migrateVecSchema, openDatabase, SCHEMA_VERSION, setMeta } from "../src/
 import { hybridSearch } from "../src/lib/search-engine";
 import type { EmbeddingProvider } from "../src/lib/seams";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
 import { indexFixture } from "./index-fixture";
 
 const roots: string[] = [];
@@ -68,10 +69,16 @@ async function indexedBrain(): Promise<string> {
   return root;
 }
 
-async function fts(root: string, query: string): Promise<Array<{ path: string; snippet: string }>> {
-  const r = await runCli(root, ["search", query, "--mode", "fts", "--limit", "20", "--json"]);
+async function fts(
+  root: string,
+  query: string,
+  run = runCliInProcess,
+): Promise<Array<{ path: string; snippet: string }>> {
+  const r = await run(root, ["search", query, "--mode", "fts", "--limit", "20", "--json"]);
   expect(r.code, r.stderr).toBe(0);
-  return JSON.parse(r.stdout).results;
+  const { results, warnings } = JSON.parse(r.stdout);
+  expect(warnings).toEqual([]);
+  return results;
 }
 
 /** How many chunks the chunk index finds for `word`: its postings, not the rows behind them. */
@@ -118,6 +125,12 @@ describe("the chunk full-text table follows chunks", () => {
       placeholder: 0,
       description: 1,
     });
+    db.run("UPDATE chunks SET heading = 'Ithaca' WHERE id = 1");
+    expect(count("Ithaca")).toBe(1);
+    db.run("UPDATE chunks SET heading = 'Troy' WHERE id = 1");
+    expect(count("Ithaca")).toBe(0);
+    expect(count("Troy")).toBe(1);
+    expect(count("description")).toBe(1);
     db.run("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('integrity-check', 1)");
     db.close();
   });
@@ -151,12 +164,13 @@ describe("a document found only across its sections", () => {
       const { results } = await hybridSearch(db, {
         query: "the who",
         mode: "fts",
+        now: new Date("2026-07-12T12:00:00Z"),
         ...(rerank ? { rerank } : {}),
       });
-      expect({ rerank, paths: results.map((r) => r.path) }).toEqual({
-        rerank,
-        paths: ["notes/one-place.md", "notes/split.md"],
-      });
+      expect(
+        results.map((r) => r.path),
+        rerank ?? "default",
+      ).toEqual(["notes/one-place.md", "notes/split.md"]);
     }
     db.close();
   });
@@ -197,12 +211,14 @@ function handBuilt() {
       meta.title ?? "",
       body,
     ]);
-    chunks.forEach((text, i) =>
-      db.run(
-        "INSERT INTO chunks(document_id,chunk_index,heading,content,token_estimate) VALUES (?,?,'',?,1)",
-        [docId, i, text],
+    db.transaction(() =>
+      chunks.forEach((text, i) =>
+        db.run(
+          "INSERT INTO chunks(document_id,chunk_index,heading,content,token_estimate) VALUES (?,?,'',?,1)",
+          [docId, i, text],
+        ),
       ),
-    );
+    )();
   };
   return { db, add };
 }
@@ -253,6 +269,46 @@ describe("the chunk lane picks each document's best chunk before the limit", () 
   });
 });
 
+test("matching chunks are scoped by document and ordered by score with ties in source order", async () => {
+  const { db, add } = handBuilt();
+  add("notes/voyage.md", [
+    "no match",
+    "the beacon at dusk",
+    "beacon beacon beacon",
+    "the beacon at dawn",
+  ]);
+  // Equal length, one occurrence each. The heading carries more weight.
+  add("notes/harbour.md", ["a single beacon", "at dawn"]);
+  db.run(
+    "UPDATE chunks SET heading = 'Beacon' WHERE document_id = (SELECT id FROM documents WHERE path = 'notes/harbour.md') AND chunk_index = 1",
+  );
+  const { results, warnings } = await hybridSearch(db, {
+    query: "beacon",
+    mode: "fts",
+    rerank: "none",
+    chunks: true,
+  });
+  db.close();
+  expect(warnings).toEqual([]);
+  const voyage = results.find((r) => r.path === "notes/voyage.md")!.chunks!;
+  expect(voyage.map((c) => c.chunk_index)).toEqual([2, 1, 3]);
+  expect(voyage.map((c) => c.content)).toEqual([
+    "beacon beacon beacon",
+    "the beacon at dusk",
+    "the beacon at dawn",
+  ]);
+  expect(voyage[0]!.score).toBeGreaterThan(voyage[1]!.score);
+  expect(voyage[1]!.score).toBeGreaterThan(0);
+  expect(voyage[1]!.score).toBe(voyage[2]!.score);
+  const harbour = results.find((r) => r.path === "notes/harbour.md")!.chunks!;
+  expect(harbour).toHaveLength(2);
+  expect(harbour).toMatchObject([
+    { path: "notes/harbour.md", chunk_index: 1, heading: "Beacon", content: "at dawn" },
+    { path: "notes/harbour.md", chunk_index: 0, content: "a single beacon" },
+  ]);
+  expect(harbour[0]!.score).toBeGreaterThan(harbour[1]!.score);
+});
+
 describe("a full-text search reads one snapshot", () => {
   test("a rebuild committing between its queries leaves the result whole", async () => {
     const dir = mkdtempSync(join(tmpdir(), "brain-chunk-snapshot-"));
@@ -273,7 +329,7 @@ describe("a full-text search reads one snapshot", () => {
 
     const reader = openDatabase(path, { readonly: true });
     // Between the chunk lane's pick and the snippet lookup, another run
-    // rewrites the document's chunks: same text, new ids, as --force does.
+    // replaces the chunk. Both versions match, but their snippets differ.
     const prepare = reader.prepare.bind(reader);
     let rebuilt = false;
     reader.prepare = ((sql: string) => {
@@ -282,7 +338,7 @@ describe("a full-text search reads one snapshot", () => {
         writer.run("DELETE FROM chunks WHERE document_id = 1");
         writer.run(
           "INSERT INTO chunks(document_id,chunk_index,heading,content,token_estimate) VALUES (1,0,'',?,1)",
-          [TEXT],
+          ["the harbour pilot lights the beacon"],
         );
       }
       return prepare(sql);
@@ -293,38 +349,35 @@ describe("a full-text search reads one snapshot", () => {
       mode: "fts",
       rerank: "none",
     });
+    const fresh = await hybridSearch(reader, { query: "beacon", mode: "fts", rerank: "none" });
     reader.close();
     writer.close();
     expect(rebuilt).toBe(true); // the premise: the rebuild did land mid-search
     expect(warnings).toEqual([]);
-    expect(results.map((r) => ({ path: r.path, snippet: r.snippet }))).toEqual([
-      { path: "notes/coast.md", snippet: expect.stringContaining(">>>beacon<<<") },
+    expect(results).toHaveLength(1);
+    expect(results).toMatchObject([
+      {
+        path: "notes/coast.md",
+        snippet: expect.stringContaining("keeper logs every >>>beacon<<<"),
+      },
+    ]);
+    expect(fresh.warnings).toEqual([]);
+    expect(fresh.results).toHaveLength(1);
+    expect(fresh.results).toMatchObject([
+      { path: "notes/coast.md", snippet: "the harbour pilot lights the >>>beacon<<<" },
     ]);
   });
 });
 
 describe("a document found only across its sections, reranked", () => {
   test("stays after one found in one place, whatever their lifecycle factors", async () => {
-    const { db, add } = handBuilt();
-    // Everything the reranker weighs against it: historical, draft, generated, old.
-    add("notes/one-place.md", [`the band called the who ${filler(60)}`], {
-      relevance: "historical",
-      status: "draft",
-      updated: "2000-01-01",
-      generatedFrom: "tools/export",
-    });
-    // Everything in its favour, but its two words sit in different chunks.
-    add("notes/split.md", [`the ${filler(60)}`, `who ${filler(60)}`], {
-      relevance: "primary",
-      updated: "2026-06-30",
-    });
-    const now = new Date("2026-07-01T00:00:00Z");
+    const db = await lifecyclePair("none");
     for (const rerank of ["none", "heuristic"] as const) {
       const { results } = await hybridSearch(db, { query: "the who", mode: "fts", rerank, now });
-      expect({ rerank, paths: results.map((r) => r.path) }).toEqual({
+      expect(
+        results.map((r) => r.path),
         rerank,
-        paths: ["notes/one-place.md", "notes/split.md"],
-      });
+      ).toEqual(["notes/one-place.md", "notes/split.md"]);
     }
     db.close();
   });
@@ -375,32 +428,40 @@ describe("a document found only across its sections, reranked", () => {
     },
   });
   const now = new Date("2026-07-01T00:00:00Z");
-  const hybridOrder = async (db: Database, embeddings?: EmbeddingProvider) =>
-    (await hybridSearch(db, { query: "the who", mode: "hybrid", now }, { embeddings })).results.map(
-      (r) => r.path,
+  const hybrid = (db: Database, embeddings?: EmbeddingProvider) =>
+    hybridSearch(
+      db,
+      { query: "the who", mode: "hybrid", rerank: "heuristic", now },
+      { embeddings },
     );
 
   test("stays after it in hybrid degraded to full text: no extension, no provider, no vectors, a failed provider", async () => {
     const cases: Array<[string, () => Promise<{ db: Database; embeddings?: EmbeddingProvider }>]> =
       [
-        ["no extension", async () => ({ db: await lifecyclePair("none"), embeddings: provider() })],
-        ["no provider", async () => ({ db: await lifecyclePair("empty") })],
+        [
+          "sqlite-vec extension not loaded",
+          async () => ({ db: await lifecyclePair("none"), embeddings: provider() }),
+        ],
+        ["no embedding provider configured", async () => ({ db: await lifecyclePair("empty") })],
         [
           "no stored vectors",
           async () => ({ db: await lifecyclePair("empty"), embeddings: provider() }),
         ],
         [
-          "a failed provider",
+          "embedding service down",
           async () => ({ db: await lifecyclePair("one-place"), embeddings: provider(true) }),
         ],
       ];
     for (const [name, make] of cases) {
       const { db, embeddings } = await make();
-      expect({ name, paths: await hybridOrder(db, embeddings) }).toEqual({
-        name,
-        paths: ["notes/one-place.md", "notes/split.md"],
-      });
+      const { results, warnings } = await hybrid(db, embeddings);
       db.close();
+      expect(warnings, name).toEqual([expect.stringContaining(name)]);
+      expect(warnings[0], name).toContain("results are FTS-only");
+      expect(
+        results.map((r) => r.path),
+        name,
+      ).toEqual(["notes/one-place.md", "notes/split.md"]);
     }
   });
 
@@ -408,88 +469,128 @@ describe("a document found only across its sections, reranked", () => {
     const db = await lifecyclePair("split");
     // The vector lane finds only the split document; fused with the lifecycle
     // factors, it comes first, tier or not.
-    expect(await hybridOrder(db, provider())).toEqual(["notes/split.md", "notes/one-place.md"]);
+    const { results, warnings } = await hybrid(db, provider());
     db.close();
+    expect(warnings).toEqual([]);
+    expect(results.map((r) => r.path)).toEqual(["notes/split.md", "notes/one-place.md"]);
+    expect(results[0]?.snippet).toMatch(/>>>(the|who)<<</);
   });
 });
 
 describe("full-text search over chunks", () => {
-  test("a long document's matching section outranks a short note's passing mention, and gives the snippet", async () => {
-    const root = await indexedBrain();
-    const results = await fts(root, "recoating mirror");
-    const paths = results.map((r) => r.path);
-    expect(paths.indexOf("notes/field-manual.md")).toBe(0);
-    expect(paths).toContain("notes/workshop-visit.md");
-    const snippet = results[0]!.snippet;
-    expect(snippet).toContain(">>>recoating<<<");
-    expect(snippet).not.toContain("Routine field note");
-  }, 120_000);
+  test.serial(
+    "a long document's matching section outranks a short note's passing mention, and gives the snippet",
+    async () => {
+      const root = await indexedBrain();
+      const results = await fts(root, "recoating mirror", runCli);
+      expect(results[0]).not.toHaveProperty("chunks");
+      const paths = results.map((r) => r.path);
+      expect(paths.indexOf("notes/field-manual.md")).toBe(0);
+      expect(paths).toContain("notes/workshop-visit.md");
+      const snippet = results[0]!.snippet;
+      expect(snippet).toContain(">>>recoating<<<");
+      expect(snippet).not.toContain("Routine field note");
+    },
+    120_000,
+  );
 
-  test("an edit re-indexes the chunk rows: an old section's words stop matching", async () => {
-    const root = await indexedBrain();
-    expect((await fts(root, "aluminium")).map((r) => r.path)).toContain("notes/field-manual.md");
+  test.serial(
+    "an edit re-indexes the chunk rows: an old section's words stop matching",
+    async () => {
+      const root = await indexedBrain();
+      expect((await fts(root, "aluminium")).map((r) => r.path)).toContain("notes/field-manual.md");
 
-    writeFileSync(join(root, "notes/field-manual.md"), LONG.replaceAll("aluminium", "coating"));
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-    expect((await fts(root, "aluminium")).map((r) => r.path)).not.toContain(
-      "notes/field-manual.md",
-    );
-    integrity(root);
-  }, 120_000);
+      writeFileSync(join(root, "notes/field-manual.md"), LONG.replaceAll("aluminium", "coating"));
+      expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+      expect((await fts(root, "aluminium")).map((r) => r.path)).not.toContain(
+        "notes/field-manual.md",
+      );
+      integrity(root);
+    },
+    120_000,
+  );
 
-  test("deleting a document removes its chunk rows from the index", async () => {
-    const root = await indexedBrain();
-    rmSync(join(root, "notes/field-manual.md"));
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-    expect(postings(root, "aluminium")).toBe(0);
-    integrity(root);
-    expect((await fts(root, "aluminium")).map((r) => r.path)).toEqual([]);
-  }, 120_000);
+  test.serial(
+    "deleting a document removes its chunk rows from the index",
+    async () => {
+      const root = await indexedBrain();
+      rmSync(join(root, "notes/field-manual.md"));
+      expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+      expect(postings(root, "aluminium")).toBe(0);
+      integrity(root);
+      expect((await fts(root, "aluminium")).map((r) => r.path)).toEqual([]);
+    },
+    120_000,
+  );
 
-  test("brain index --force rebuilds the chunk index from the markdown", async () => {
-    const root = await indexedBrain();
-    // Lose the derived postings; the markdown and the chunk rows stay.
-    const db = new Database(join(root, ".brain-index", "brain.db"));
-    db.run("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')");
-    db.close();
-    expect(postings(root, "aluminium")).toBe(0); // the precondition
-    expect((await runCli(root, ["index", "--force", "--json"])).code).toBe(0);
-    expect(postings(root, "aluminium")).toBe(1);
-    integrity(root);
-    expect((await fts(root, "aluminium")).map((r) => r.path)).toEqual(["notes/field-manual.md"]);
-  }, 120_000);
+  test.serial(
+    "brain index --force rebuilds the chunk index from the markdown",
+    async () => {
+      const root = await indexedBrain();
+      // Lose the derived postings; the markdown and the chunk rows stay.
+      const db = new Database(join(root, ".brain-index", "brain.db"));
+      db.run("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')");
+      db.close();
+      expect(postings(root, "aluminium")).toBe(0); // the precondition
+      expect((await runCli(root, ["index", "--force", "--json"])).code).toBe(0);
+      expect(postings(root, "aluminium")).toBe(1);
+      integrity(root);
+      expect((await fts(root, "aluminium")).map((r) => r.path)).toEqual(["notes/field-manual.md"]);
+    },
+    120_000,
+  );
 
-  test("an index from before schema 13 gains the chunk index on its next writable open, without a reindex", async () => {
-    const root = await indexedBrain();
-    const path = join(root, ".brain-index", "brain.db");
-    const old = new Database(path);
-    for (const trigger of ["chunks_fts_insert", "chunks_fts_delete", "chunks_fts_update"])
-      old.run(`DROP TRIGGER ${trigger}`);
-    old.run("DROP TABLE chunks_fts");
-    old.run("UPDATE index_metadata SET value = '12' WHERE key = 'schema_version'");
-    old.close();
+  test.serial(
+    "an index from before schema 13 gains the chunk index on its next writable open, without a reindex",
+    async () => {
+      const root = await indexedBrain();
+      const path = join(root, ".brain-index", "brain.db");
+      const old = new Database(path);
+      for (const trigger of ["chunks_fts_insert", "chunks_fts_delete", "chunks_fts_update"])
+        old.run(`DROP TRIGGER ${trigger}`);
+      old.run("DROP TABLE chunks_fts");
+      old.run("UPDATE index_metadata SET value = '12' WHERE key = 'schema_version'");
+      old.close();
 
-    // Read-only, it is searched as before: whole documents.
-    const readonly = openDatabase(path, { readonly: true });
-    const before = await hybridSearch(readonly, {
-      query: "aluminium",
-      mode: "fts",
-      rerank: "none",
-    });
-    readonly.close();
-    expect(before.results.map((r) => r.path)).toEqual(["notes/field-manual.md"]);
-    expect(before.warnings).toEqual([]);
+      // Read-only, it is searched as before: whole documents.
+      const readonly = openDatabase(path, { readonly: true });
+      const before = await hybridSearch(readonly, {
+        query: "aluminium",
+        mode: "fts",
+        rerank: "none",
+        chunks: true,
+      });
+      readonly.close();
+      expect(before.results.map((r) => r.path)).toEqual(["notes/field-manual.md"]);
+      expect(before.warnings).toEqual([]);
+      expect(before.results[0]?.chunks).toEqual([]);
 
-    const db = openDatabase(path);
-    const version = db
-      .prepare("SELECT value FROM index_metadata WHERE key = 'schema_version'")
-      .get() as { value: string };
-    const rows = db
-      .prepare("SELECT COUNT(*) AS n FROM chunks_fts WHERE chunks_fts MATCH 'aluminium'")
-      .get() as { n: number };
-    db.close();
-    expect(Number(version.value)).toBe(SCHEMA_VERSION);
-    expect(rows.n).toBe(1);
-    integrity(root);
-  }, 120_000);
+      const db = openDatabase(path);
+      const version = db
+        .prepare("SELECT value FROM index_metadata WHERE key = 'schema_version'")
+        .get() as { value: string };
+      const rows = db
+        .prepare("SELECT COUNT(*) AS n FROM chunks_fts WHERE chunks_fts MATCH 'aluminium'")
+        .get() as { n: number };
+      const migrated = await hybridSearch(db, {
+        query: "aluminium",
+        mode: "fts",
+        rerank: "none",
+        chunks: true,
+      });
+      db.close();
+      expect(migrated.warnings).toEqual([]);
+      expect(migrated.results[0]?.chunks).toMatchObject([
+        {
+          path: "notes/field-manual.md",
+          heading: "Recoating",
+          content: expect.stringContaining("aluminium turns milky"),
+        },
+      ]);
+      expect(Number(version.value)).toBe(SCHEMA_VERSION);
+      expect(rows.n).toBe(1);
+      integrity(root);
+    },
+    120_000,
+  );
 });
