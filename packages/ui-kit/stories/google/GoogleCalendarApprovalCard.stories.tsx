@@ -112,7 +112,7 @@ export const HiddenCharacters = meta.story({
     after: {
       ...event,
       title: "Check the\u202ebearing",
-      location: "Ramla\u200b Bay",
+      location: "Ramla\u200b Bay\r",
       description: "Keep\u2066 watch.",
     },
     guests: [{ address: "penelope\u200b@ithaca.example" }],

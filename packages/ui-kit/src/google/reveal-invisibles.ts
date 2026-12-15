@@ -228,7 +228,11 @@ export function invisibleSegments(text: string): InvisibleSegment[] {
 }
 
 /** `invisibleSegments`, counting its reads of the input in `meter` (module-level: the linear-work proof's entry). */
-export function scanInvisibles(text: string, meter?: ScanMeter): InvisibleSegment[] {
+export function scanInvisibles(
+  text: string,
+  meter?: ScanMeter,
+  showControls = false,
+): InvisibleSegment[] {
   const chars = Array.from(text);
   const n = chars.length;
   const codes = chars.map((ch) => ch.codePointAt(0)!);
@@ -258,7 +262,9 @@ export function scanInvisibles(text: string, meter?: ScanMeter): InvisibleSegmen
     const code = at(i)!;
     if (code === BLACK_FLAG && i > flagUntil) flagUntil = flagEnd(i);
     if (i > flagUntil || code === BLACK_FLAG) {
-      if (isHidden(code)) {
+      // Approval fields can differ only by a trailing carriage return.
+      // Other Google surfaces preserve ordinary whitespace as before.
+      if (isHidden(code) || (showControls && SHOWN_CONTROLS.has(code))) {
         let spelling = false;
         if (isSelector(code)) spelling = selects(at(i - 1), code, at(i + 1));
         else if (code === ZWJ || code === ZWNJ) {

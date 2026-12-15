@@ -109,7 +109,10 @@ test("Calendar changes show exact fields with Was and Now, and collapse only the
   ).toEqual([
     ["Was" + event.when, "Now" + update.after.when],
     ["Was" + event.location, "NowEmpty"],
-    ["Was" + event.description, "NowA  bearing\nfrom the bay"],
+    [
+      "Was" + event.description,
+      "NowA  bearing‹U+000A› hidden character: control character from the bay",
+    ],
     ["Wasdefault", "Nowpublic"],
   ]);
   expect(card.querySelector("details")?.hasAttribute("open")).toBe(false);
@@ -164,4 +167,35 @@ test("Calendar approval reveals controls in display labels, event text and guest
   expect(card.textContent, "CALENDAR_VISIBLE_INVISIBLES").not.toContain("\u200b");
   expect(card.textContent?.match(/‹U\+200B›/g)).toHaveLength(6);
   expect(card.querySelectorAll("[data-untrusted-field] [data-hidden-char]").length).toBe(5);
+});
+test("Calendar RSVP summary identifies the organizer, replying account and visible comment", () => {
+  const body = render({ ...respond, response: "declined", comment: "At dawn\u200b." });
+  const line = body.querySelector("[data-calendar-audience]")!.textContent;
+  for (const part of [guest, owner, "Declined", "At dawn", "‹U+200B›"])
+    expect(line, "CALENDAR_REPLY_SUMMARY").toContain(part);
+});
+test("Calendar invitation cues agree when adding a first guest to a new or existing event", () => {
+  for (const notification of ["none", "all", "external_only"] as const) {
+    const first = render({
+      ...update,
+      after: event,
+      notification,
+      guests: [{ address: guest, change: "added" }],
+    });
+    const fresh = render({ ...invitation, notification, guests: [{ address: guest }] });
+    const action = "[data-kit-approval-actions] [role=button]";
+    expect(first.querySelector(action)?.textContent, "CALENDAR_FIRST_GUEST").toBe(
+      fresh.querySelector(action)?.textContent,
+    );
+  }
+});
+test("Calendar approval distinguishes a trailing carriage return from the current value", () => {
+  const body = render({
+    ...update,
+    after: { ...event, location: event.location + "\r", description: event.description + "\r" },
+  });
+  expect(body.querySelectorAll('[data-hidden-char="‹U+000D›"]').length, "CALENDAR_RETURN").toBe(2);
+  const reply = render({ ...respond, previousComment: "At dawn", comment: "At dawn\r" });
+  expect(reply.querySelector("[data-calendar-audience]")?.textContent).toContain("‹U+000D›");
+  expect(reply.querySelector("[data-calendar-change=Comment]")?.textContent).toContain("‹U+000D›");
 });

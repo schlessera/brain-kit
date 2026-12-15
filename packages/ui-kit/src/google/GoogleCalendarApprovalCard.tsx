@@ -3,7 +3,22 @@ import { UntrustedText } from "../evidence/UntrustedText.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
 import { GOOGLE_TAINT_BANNER, googleBadge } from "./mail-approval.js";
-import { Field, spoken } from "./shared.js";
+import { Segments } from "./shared.js";
+import { scanInvisibles } from "./reveal-invisibles.js";
+
+function Field({ text }: { text: string }) {
+  return (
+    <bdi data-untrusted-field="" className="bk-gca-literal">
+      <Segments segments={scanInvisibles(text, undefined, true)} />
+    </bdi>
+  );
+}
+
+function displayText(text: string) {
+  return scanInvisibles(text, undefined, true)
+    .map((part) => (part.kind === "text" ? part.text : part.marker))
+    .join("");
+}
 
 export interface CalendarApprovalFields {
   title: string;
@@ -74,15 +89,16 @@ const fields = Object.keys(labels) as (keyof CalendarApprovalFields)[];
 
 function wording(p: GoogleCalendarApprovalCardProps, count: number) {
   const guests = count === 1 ? "1 guest" : count + " guests";
+  const invite =
+    p.notification === "none"
+      ? "Add to " + count + (count === 1 ? " calendar" : " calendars")
+      : "Invite " + count;
   switch (p.operation) {
     case "calendar.event.create":
       return count
         ? {
             head: "Send invitation",
-            allow:
-              p.notification === "none"
-                ? "Add to " + count + (count === 1 ? " calendar" : " calendars")
-                : "Invite " + count,
+            allow: invite,
             deny: "Don’t invite",
             risk: "Guests can see the event even without email.",
           }
@@ -103,7 +119,7 @@ function wording(p: GoogleCalendarApprovalCardProps, count: number) {
       if (count && p.guests.every((g) => g.change === "added"))
         return {
           head: "Send invitation",
-          allow: "Invite " + count,
+          allow: invite,
           deny: "Don’t invite",
           risk: "This adds guests to an existing event.",
         };
@@ -151,8 +167,16 @@ function Audience({ card: p, count }: { card: GoogleCalendarApprovalCardProps; c
         <strong>
           {p.operation === "calendar.event.respond" ? (
             <>
-              The organizer <Field text={p.organizer} /> will see “{statuses[p.response]}”. {guests}{" "}
-              on the event.
+              The organizer <Field text={p.organizer} /> will see “{statuses[p.response]}” from{" "}
+              <Field text={p.account} />
+              {p.comment && (
+                <>
+                  {" "}
+                  with the comment “<Field text={p.comment} />”
+                </>
+              )}
+              {" · "}
+              {guests} on the event.
             </>
           ) : p.operation === "calendar.event.delete" && count ? (
             <>{guests} will see the cancellation.</>
@@ -199,11 +223,11 @@ function Value({ text, prose = false }: { text: string | null; prose?: boolean }
   if (text === null || text === "") return <em>{text === null ? "Not provided" : "Empty"}</em>;
   return (
     <>
-      <Field text={text} className="bk-gca-literal" />
+      <Field text={text} />
       {prose && text.includes("](") && (
         <details className="bk-gca-links">
           <summary>Review links</summary>
-          <UntrustedText source="Google Calendar" text={spoken(text)} />
+          <UntrustedText source="Google Calendar" text={displayText(text)} />
         </details>
       )}
     </>
@@ -317,7 +341,7 @@ export function GoogleCalendarApprovalCard(p: GoogleCalendarApprovalCardProps) {
     <div className="bk-gca" data-google-calendar-approval={p.operation}>
       <ApprovalCard
         tool={words.head}
-        target={spoken(p.calendar)}
+        target={displayText(p.calendar)}
         toolIcon="calendar"
         badge={googleBadge("irreversible", false)}
         diff=""

@@ -44,6 +44,12 @@ for (const [name, story] of Object.entries(stories)) {
           expect(card.querySelector("[data-calendar-audience]")?.textContent).toContain(
             "sharing can’t be verified",
           );
+          if (name === "HiddenCharacters") {
+            expect(card.querySelector('[data-hidden-char="‹U+000D›"]')).toBeTruthy();
+          }
+          if (name === "FirstGuest") {
+            expect(buttons[0]?.textContent).toContain("Add to 1 calendar");
+          }
           await expect(card).toMatchScreenshot(id, {
             comparatorOptions: { threshold: 0.01, allowedMismatchedPixelRatio: 0.001 },
           });
