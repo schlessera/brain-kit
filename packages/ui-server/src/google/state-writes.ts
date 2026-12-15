@@ -801,6 +801,35 @@ export function setup(db: Database) {
             .run(sessionId, inverseId).changes;
         })
         .immediate(),
+    // A failed settlement may leave only the original target visible.
+    // Preserve the returned target separately before releasing the account
+    // lock. Never overwrite the original create receipt or an ambiguous field.
+    retainCalendarTarget: (
+      sessionId: string,
+      inverseId: string,
+      target: string,
+      callId: string | null,
+    ) =>
+      db
+        .transaction(() => {
+          id.parse(sessionId);
+          id.parse(inverseId);
+          inverseResultSchema.shape.returnedTarget.unwrap().parse(target);
+          const row = db
+            .query(
+              "SELECT precondition_json,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state=?",
+            )
+            .get(sessionId, inverseId, callId === null ? "prepared" : "undoing") as {
+            precondition_json: string;
+            inverse_json: string;
+          } | null;
+          if (!row || (callId !== null && claimOf(row.inverse_json)?.call_id !== callId)) return;
+          const precondition = storedRecord(row.precondition_json);
+          if (!precondition || "unsettledTarget" in precondition) return;
+          db.query(`UPDATE google_inverses SET precondition_json=json_set(precondition_json,'$.unsettledTarget',?)
+          WHERE session_id=? AND inverse_id=?`).run(target, sessionId, inverseId);
+        })
+        .immediate(),
     // Downgrade only: it cannot resurrect a retired chat's rows, so its retry never loops on one.
     // A prepared modify keeps only the inverse of the calls it recorded (#5520), and of every message
     // `confirmed` names: Google confirmed it changed, though its own record may be missing (#5592).
@@ -1089,7 +1118,43 @@ export function setup(db: Database) {
 export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hostEpoch?: string) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = hostEpoch ?? null;
+  // Even the independent digest write can fail. Keep the affected event
+  // unavailable on this host until the local retry commits or the row goes.
+  const pending = new Map<string, { sessionId: string; inverseId: string; target: string }>();
+  const settle = async (
+    sessionId: string,
+    inverseId: string,
+    target: string | undefined,
+    callId: string | null,
+    commit: () => Promise<void>,
+  ) => {
+    if (!target) return commit();
+    const key = JSON.stringify([sessionId, inverseId]);
+    pending.set(key, { sessionId, inverseId, target });
+    try {
+      await commit();
+      pending.delete(key);
+    } catch (cause) {
+      // Preserve the settlement error for the normal local retry policy.
+      await call("retainCalendarTarget", sessionId, inverseId, target, callId).catch(() => {});
+      throw cause;
+    }
+  };
   return {
+    calendarTargetPending(target: string) {
+      for (const [key, entry] of pending) {
+        if (entry.target !== target) continue;
+        if (
+          db
+            .query("SELECT 1 FROM google_inverses WHERE session_id=? AND inverse_id=?")
+            .get(entry.sessionId, entry.inverseId)
+        )
+          return true;
+        pending.delete(key);
+      }
+      return false;
+    },
+    clearCalendarTargets: () => pending.clear(),
     /**
      * Whether a send card holds `draftId` against this host's draft write now, read synchronously on this connection
      * (`isDraftSendLocked`): a draft undo checks it as its request leaves and as it answers Google (#5604 item 63).
@@ -1133,7 +1198,14 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
       inverseId: string,
       confirmed?: readonly string[] | GoogleInverseResult,
       partial?: Record<string, unknown>,
-    ) => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
+    ) =>
+      settle(
+        sessionId,
+        inverseId,
+        confirmed && "returnedTarget" in confirmed ? confirmed.returnedTarget : undefined,
+        null,
+        () => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
+      ),
     markInverseUnverified: (
       sessionId: string,
       inverseId: string,
@@ -1152,7 +1224,10 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
       inverseId: string,
       callId: string,
       outcome: GoogleUndoSettlement,
-    ) => call("settleInverseUndo", sessionId, inverseId, callId, outcome),
+    ) =>
+      settle(sessionId, inverseId, outcome.calendarTarget, callId, () =>
+        call("settleInverseUndo", sessionId, inverseId, callId, outcome),
+      ),
   };
 }
 

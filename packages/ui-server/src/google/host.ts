@@ -192,6 +192,7 @@ import type { GoogleTrainingCause, GoogleTrainingGate } from "./training.js";
 import { createItemGaps, itemsOf, mailSeen, seeMail, type GoogleMailSeen } from "./read-items.js";
 import { notePrintsOf, writeNotePrintsOf, type GoogleNotePrints } from "./note-rule.js";
 import { createCalendarCompensation, type CalendarCompensate } from "./calendar-compensation.js";
+import { calendarTargetDigest } from "./calendar-writes.js";
 import { readCalendar } from "./calendar-reads.js";
 import type { CalendarRecord, CalendarScope } from "./read-grants.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -1072,6 +1073,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               client: opened.transport,
               binding,
               changed(calendarId, eventId, fingerprint) {
+                if (
+                  options.writes!.state.calendarTargetPending(
+                    calendarTargetDigest(account, calendarId, eventId),
+                  )
+                )
+                  return true;
                 return (
                   options.inverses?.calendarChanged(
                     storage.brainId,
@@ -2407,6 +2414,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     close: () => {
       write?.close();
       undo?.close();
+      options.writes?.state.clearCalendarTargets();
     },
     async call(given, call) {
       // Availability is first: a host without write state has no write path.
@@ -2859,6 +2867,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     },
 
     purge() {
+      options.writes?.state.clearCalendarTargets();
       clients.clear();
       observeConnection(null);
       cursors.clear();

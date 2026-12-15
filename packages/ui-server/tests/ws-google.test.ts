@@ -3511,6 +3511,123 @@ for (const grant of [false, true])
     expect(fake.callsOf("get_event")).toHaveLength(grant ? 4 : 3);
   }, 60000);
 
+for (const flow of ["update", "delete"] as const)
+  for (const failure of ["settlement", "all writes"] as const)
+    test(`calendar keeps the returned target blocked during ${flow} recovery after failure of ${failure}`, async () => {
+      const other = { ...savedAssembly, id: "other-assembly" };
+      const { fake } = await hostedTurn(
+        "pi",
+        async (call, _bridge, app) => {
+          const created = await call(calendarEvent, createAssembly);
+          const first = created.result!.event as string;
+          const second = await call(calendarEvent, createAssembly);
+          expect(second).toMatchObject({ ok: true });
+          const from = flow === "update" ? "prepared" : "undoing";
+          seedServingDb(app.db, (db) =>
+            db.run(
+              `CREATE TRIGGER refuse_cleanup BEFORE UPDATE ON google_inverses WHEN OLD.state='${from}' AND ${failure === "settlement" ? "NEW.state='unknown'" : "(NEW.state='unknown' OR NEW.precondition_json<>OLD.precondition_json)"} BEGIN SELECT RAISE(ABORT,'Loom busy'); END`,
+            ),
+          );
+          if (flow === "update") {
+            expect(
+              await call(calendarEvent, {
+                action: "update",
+                calendar: "primary",
+                scope: "instance",
+                event: first,
+                location: "Hall",
+              }),
+            ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+            expect(
+              await call(calendarEvent, {
+                action: "update",
+                calendar: "primary",
+                scope: "instance",
+                event: second.result!.event as string,
+                location: "Hall",
+              }),
+              "CALENDAR_PENDING_EDIT",
+            ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+          }
+        },
+        {
+          calendarScopes: calendarWrites,
+          policy: writePolicy,
+          answer: approveCalendar,
+          scenario: {
+            create_event: [savedAssembly, other].map((data) => ({ data })),
+            get_event: (flow === "delete"
+              ? [savedAssembly, other]
+              : [savedAssembly, savedAssembly, other, other]
+            ).map((data) => ({ data })),
+            update_event: { data: other },
+            delete_event: [
+              { data: { id: other.id, status: "cancelled" } },
+              { data: { id: other.id, status: "cancelled" } },
+            ],
+          },
+          async inspect(app, _reload, _frames, principal) {
+            const request = await calendarJournal(app, principal);
+            const entries = (await request()).inverses as { inverseId: string }[];
+            const remove = async (index: number) => {
+              const { inverseId } = entries[index]!;
+              const preview = await request("/compensation", { inverseId });
+              expect(preview).toMatchObject({ ok: true });
+              return request("/compensation", {
+                inverseId,
+                channel: "card",
+                approvalId: preview.approvalId,
+                card: preview.card,
+              });
+            };
+            if (flow === "delete")
+              expect(await remove(0)).toMatchObject({
+                ok: false,
+                error: { code: "outcome_unknown" },
+              });
+            const count = () =>
+              (
+                app.db
+                  .query(
+                    "SELECT COUNT(*) AS n FROM google_inverses WHERE state IN ('undoing','prepared')",
+                  )
+                  .get() as { n: number }
+              ).n;
+            expect(count()).toBe(1);
+            expect(await remove(1), "CALENDAR_PENDING_RETURNED_TARGET").toMatchObject({
+              ok: false,
+              error: { reason: "event_changed" },
+            });
+            const { createGoogleInverseReader } = await import("../src/google/undo.js");
+            const row = app.db
+              .query(
+                "SELECT brain_id,account_identity,json_extract(inverse_json,'$.result.fingerprint') AS fingerprint FROM google_inverses WHERE state='confirmed' ORDER BY decision_event_id DESC LIMIT 1",
+              )
+              .get() as { brain_id: string; account_identity: string; fingerprint: string };
+            const blocked = () =>
+              createGoogleInverseReader(app.db).calendarChanged(
+                row.brain_id,
+                row.account_identity,
+                "primary",
+                other.id,
+                row.fingerprint,
+              );
+            if (failure === "settlement")
+              expect(blocked(), "CALENDAR_DURABLE_RETURNED_TARGET").toBe(true);
+            seedServingDb(app.db, (db) => db.run("DROP TRIGGER refuse_cleanup"));
+            await until(() => count() === 0, "CALENDAR_SETTLEMENT_RECOVERY");
+            expect(blocked()).toBe(true);
+            expect(await remove(1)).toMatchObject({
+              ok: false,
+              error: { reason: "event_changed" },
+            });
+          },
+        },
+      );
+      expect(fake.callsOf("delete_event")).toHaveLength(flow === "delete" ? 1 : 0);
+      expect(fake.callsOf("update_event")).toHaveLength(flow === "update" ? 1 : 0);
+    }, 60000);
+
 for (const sent of [false, true])
   test(`calendar retries only local journal cleanup after a transient storage failure (sent=${sent})`, async () => {
     const { fake } = await hostedTurn(

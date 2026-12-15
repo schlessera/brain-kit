@@ -326,6 +326,9 @@ export function createCalendarCompensation(options: Options) {
       // when Google would return this older snapshot unchanged.
       const eventId = record.result.id;
       if (
+        writes.state.calendarTargetPending(
+          calendarTargetDigest(account, record.calendar, eventId),
+        ) ||
         options.inverses.calendarChanged(
           writes.brainId,
           account,

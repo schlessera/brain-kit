@@ -2559,6 +2559,10 @@ fingerprint can also identify an uncertain compensating deletion if the
 create receipt lost its event ID. If the compensation reply names a
 different event, both targets remain blocked. The journal keeps the
 returned identifier and fingerprint as evidence of the uncertainty.
+If local settlement fails, the host blocks the returned event during
+recovery and tries to save its target digest separately. If storage refuses
+both writes, only the running host has that additional evidence until
+the local retry succeeds.
 A definite HTTP refusal, including 400, 404, 422 or 429, consumes the
 approval but leaves the entry eligible for a fresh preview. A timeout
 or server error after dispatch still leaves the outcome uncertain.

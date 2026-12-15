@@ -252,7 +252,7 @@ export function createGoogleInverseReader(db: Database) {
           SELECT *,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
             SELECT 1 FROM json_each(precondition_json)
-            WHERE (key IN ('target','returnedTarget') AND value=?) OR (account_match AND key='snapshot' AND value=?)
+            WHERE (key IN ('target','returnedTarget','unsettledTarget') AND value=?) OR (account_match AND key='snapshot' AND value=?)
           ) ELSE 0 END
           OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN
           -- A confirmed write with conflicting IDs names every candidate
