@@ -15,10 +15,12 @@ import {
   utimesSync,
   writeFileSync,
 } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 
 import { ignoreScratch, SCRATCH_MAX_BYTES } from "../src/lib/scratch";
 import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { hygieneCliClock } from "./hygiene-clock";
 import { git, gitResult } from "./git-fixture";
 
 let root: string;
@@ -29,7 +31,8 @@ const CLI_TIMEOUT_MS = 120_000;
 beforeEach(() => {
   // A git repository with no ignore line for scratch: an existing brain from
   // before the scratch area existed.
-  root = makeTempBrain();
+  root = makeTempBrain({ empty: true });
+  writeFileSync(join(root, "brain.config.json"), "{}");
   mkdirSync(join(root, "notes"), { recursive: true });
   writeFileSync(join(root, "notes/trip.md"), "# Trip\n");
   git(root, "init", "-q");
@@ -45,26 +48,57 @@ const ignored = () => expect(ignoreScratch(root)).toBe(true);
 const scratchFiles = () =>
   existsSync(join(root, ".brain/scratch")) ? readdirSync(join(root, ".brain/scratch")) : [];
 
+// Exercise ordinary variants through the real CLI entry point. Keep child
+// processes for stdin, exits, the fixed clock and cross-command workflows.
+function render(input: string, ...args: string[]) {
+  return runCliInProcess(root, ["render", input, "--format", "html", ...args, "--json"]);
+}
+
+function renderedHtml(stdout: string, input: string, title: string | null, heading: string) {
+  const report = JSON.parse(stdout);
+  expect(report).toMatchObject({
+    input,
+    format: "html",
+    pages: null,
+    title,
+    allowHosts: [],
+    warnings: [],
+  });
+  const html = readFileSync(join(root, report.output), "utf8");
+  expect(html).toContain(`<h1>${heading}</h1>`);
+  expect(report.bytes).toBe(Buffer.byteLength(html));
+  return report.output as string;
+}
+
+async function doctor(fix = false) {
+  const result = await runCli(root, ["doctor", ...(fix ? ["--fix"] : []), "--json"]);
+  expect(result.code, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout) as {
+    checks: { id: string; status: string }[];
+    fixesApplied?: string[];
+  };
+  expect(report.checks.filter((c) => c.id === "scratch").map((c) => c.status)).toEqual([
+    fix ? "pass" : "warn",
+  ]);
+  return report.fixesApplied;
+}
+
 describe("render into the scratch area", () => {
   test("refuses while scratch is not gitignored, and names the fix", async () => {
     const res = await runCli(root, ["render", "notes/trip.md", "--format", "html", "--scratch"]);
     expect(res.code).toBe(1);
-    expect(res.stderr + res.stdout).toContain("brain doctor --fix");
+    expect(res.stderr).toContain("brain doctor --fix");
+    expect(res.stdout).toBe("");
     expect(scratchFiles()).toEqual([]);
   });
 
   test(
     "brain doctor --fix makes it writable, and the render lands there, uncommittable",
     async () => {
-      const doctor = await runCli(root, ["doctor", "--fix", "--json"]);
-      const report = JSON.parse(doctor.stdout) as {
-        checks: { id: string; status: string }[];
-        fixesApplied: string[];
-      };
-      expect(report.fixesApplied).toContain("scratch");
-      expect(report.checks.find((c) => c.id === "scratch")?.status).toBe("pass");
-      expect(readFileSync(join(root, ".gitignore"), "utf8")).toContain(".brain/scratch/");
-
+      expect(await doctor(true)).toContain("scratch");
+      const ignore = readFileSync(join(root, ".gitignore"), "utf8");
+      expect(ignore).toStartWith("node_modules\n");
+      expect(ignore).toContain(".brain/scratch/");
       const res = await runCli(root, [
         "render",
         "notes/trip.md",
@@ -74,9 +108,8 @@ describe("render into the scratch area", () => {
         "--json",
       ]);
       expect(res.code).toBe(0);
-      const out = JSON.parse(res.stdout) as { output: string };
-      expect(out.output).toMatch(/^\.brain\/scratch\/trip-\d{8}T\d{9}Z-[0-9a-f]{6}\.html$/);
-      expect(readFileSync(join(root, out.output), "utf8")).toContain("<h1>Trip</h1>");
+      const output = renderedHtml(res.stdout, "notes/trip.md", "notes/trip.md", "Trip");
+      expect(output).toMatch(/^\.brain\/scratch\/trip-\d{8}T\d{9}Z-[0-9a-f]{6}\.html$/);
       // Nothing in scratch is something git would commit.
       git(root, "add", "-A");
       const staged = git(root, "diff", "--cached", "--name-only");
@@ -93,10 +126,17 @@ describe("render into the scratch area", () => {
       mkdirSync(join(root, ".brain/scratch"), { recursive: true });
       const stale = join(root, ".brain/scratch/stale.pdf");
       writeFileSync(stale, "old");
-      const t = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
-      utimesSync(stale, t, t);
-      const res = await runCli(root, ["render", "notes/trip.md", "--format", "html", "--scratch"]);
-      expect(res.code).toBe(0);
+      const old = new Date("2026-07-04T12:00:00Z");
+      utimesSync(stale, old, old);
+      const clock = makeTempBrain({ empty: true });
+      const res = await hygieneCliClock(clock)(
+        root,
+        ["render", "notes/trip.md", "--format", "html", "--scratch", "--json"],
+        "2026-07-12T12:00:00Z",
+      ).finally(() => cleanup(clock));
+      expect(res.code, res.stderr).toBe(0);
+      const output = renderedHtml(res.stdout, "notes/trip.md", "notes/trip.md", "Trip");
+      expect(output).toMatch(/^\.brain\/scratch\/trip-20260712T120000000Z-[0-9a-f]{6}\.html$/);
       expect(existsSync(stale)).toBe(false);
       expect(scratchFiles().filter((f) => f.startsWith("trip-"))).toHaveLength(1);
     },
@@ -112,22 +152,22 @@ describe("render into the scratch area", () => {
       writeFileSync(join(root, "notes/a/report.md"), "# Report A\n");
       writeFileSync(join(root, "notes/b/report.md"), "# Report B\n");
       const outputs: string[] = [];
-      for (const input of ["notes/a/report.md", "notes/b/report.md", "notes/a/report.md"]) {
-        const res = await runCli(root, [
-          "render",
-          input,
-          "--format",
-          "html",
-          "--scratch",
-          "--json",
-        ]);
-        expect(res.code).toBe(0);
-        outputs.push((JSON.parse(res.stdout) as { output: string }).output);
+      for (const [input, heading] of [
+        ["notes/a/report.md", "Report A"],
+        ["notes/b/report.md", "Report B"],
+        ["notes/a/report.md", "Report A"],
+      ]) {
+        const res = await render(input, "--scratch");
+        expect(res.code, res.stderr).toBe(0);
+        const output = renderedHtml(res.stdout, input, input, heading);
+        expect(output).toMatch(/^\.brain\/scratch\/report-\d{8}T\d{9}Z-[0-9a-f]{6}\.html$/);
+        outputs.push(output);
       }
       expect(new Set(outputs).size).toBe(3);
+      // Check the earlier outputs again after the last write.
       expect(readFileSync(join(root, outputs[0]), "utf8")).toContain("<h1>Report A</h1>");
       expect(readFileSync(join(root, outputs[1]), "utf8")).toContain("<h1>Report B</h1>");
-      expect(readFileSync(join(root, outputs[2]), "utf8")).toContain("<h1>Report A</h1>");
+      expect(scratchFiles().sort()).toEqual(outputs.map((path) => basename(path)).sort());
     },
     CLI_TIMEOUT_MS,
   );
@@ -142,7 +182,7 @@ describe("render into the scratch area", () => {
       // A link takes the scratch directory's place.
       rmSync(join(root, ".brain/scratch"), { recursive: true, force: true });
       symlinkSync(join("..", "notes"), join(root, ".brain/scratch"));
-      const res = await runCli(root, ["render", "notes/trip.md", "--format", "html", "--scratch"]);
+      const res = await render("notes/trip.md", "--scratch");
       expect(res.code).toBe(1);
       expect(res.stderr + res.stdout).toContain("redirected by a symlink");
       expect(readdirSync(join(root, "notes")).filter((f) => f.endsWith(".html"))).toEqual([]);
@@ -158,14 +198,17 @@ describe("render into the scratch area", () => {
         env: keylessEnv(root),
         stdout: "pipe",
         stderr: "pipe",
-        stdin: "pipe",
+        stdin: new TextEncoder().encode("# From stdin\n"),
       });
-      proc.stdin.write("# From stdin\n");
-      await proc.stdin.end();
-      expect(await proc.exited).toBe(0);
-      const out = JSON.parse(await new Response(proc.stdout).text()) as { output: string };
-      expect(out.output).toMatch(/^\.brain\/scratch\/render-.*\.html$/);
-      expect(readFileSync(join(root, out.output), "utf8")).toContain("<h1>From stdin</h1>");
+      const [code, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      expect(code, stderr).toBe(0);
+      expect(stderr).toBe("");
+      const output = renderedHtml(stdout, "(stdin)", null, "From stdin");
+      expect(output).toMatch(/^\.brain\/scratch\/render-\d{8}T\d{9}Z-[0-9a-f]{6}\.html$/);
     },
     CLI_TIMEOUT_MS,
   );
@@ -173,27 +216,17 @@ describe("render into the scratch area", () => {
   test(
     "an explicit --out into scratch is held to the same rule, and once ignored is the caller's to overwrite",
     async () => {
-      const res = await runCli(root, [
-        "render",
-        "notes/trip.md",
-        "--format",
-        "html",
-        "--out",
-        ".brain/scratch/x.html",
-      ]);
+      const target = ".brain/scratch/x.html";
+      const res = await render("notes/trip.md", "--out", target);
       expect(res.code).toBe(1);
-      expect(res.stderr + res.stdout).toContain("brain doctor --fix");
+      expect(res.stderr).toContain("brain doctor --fix");
+      expect(scratchFiles()).toEqual([]);
       ignored();
-      for (let i = 0; i < 2; i++) {
-        const again = await runCli(root, [
-          "render",
-          "notes/trip.md",
-          "--format",
-          "html",
-          "--out",
-          ".brain/scratch/x.html",
-        ]);
-        expect(again.code).toBe(0);
+      for (const heading of ["Trip", "Return to Ithaca"]) {
+        writeFileSync(join(root, "notes/trip.md"), `# ${heading}\n`);
+        const again = await render("notes/trip.md", "--out", target);
+        expect(again.code, again.stderr).toBe(0);
+        expect(renderedHtml(again.stdout, "notes/trip.md", "notes/trip.md", heading)).toBe(target);
       }
       expect(scratchFiles()).toEqual(["x.html"]);
     },
@@ -204,27 +237,15 @@ describe("render into the scratch area", () => {
     "a rule that excludes the files but not the directory is refused, and doctor --fix repairs it",
     async () => {
       writeFileSync(join(root, ".gitignore"), ".brain/scratch/*\n!.brain/scratch/exposed.html\n");
-      const res = await runCli(root, [
-        "render",
-        "notes/trip.md",
-        "--format",
-        "html",
-        "--out",
-        ".brain/scratch/exposed.html",
-      ]);
+      const target = ".brain/scratch/exposed.html";
+      const res = await render("notes/trip.md", "--out", target);
       expect(res.code).toBe(1);
-      expect(res.stderr + res.stdout).toContain("not gitignored as a directory");
+      expect(res.stderr).toContain("not gitignored as a directory");
       expect(scratchFiles()).toEqual([]);
-      await runCli(root, ["doctor", "--fix"]);
-      const again = await runCli(root, [
-        "render",
-        "notes/trip.md",
-        "--format",
-        "html",
-        "--out",
-        ".brain/scratch/exposed.html",
-      ]);
-      expect(again.code).toBe(0);
+      expect(await doctor(true)).toContain("scratch");
+      const again = await render("notes/trip.md", "--out", target);
+      expect(again.code, again.stderr).toBe(0);
+      expect(renderedHtml(again.stdout, "notes/trip.md", "notes/trip.md", "Trip")).toBe(target);
       expect(
         gitResult(root, "check-ignore", "-q", "--no-index", "--", ".brain/scratch/exposed.html")
           .code,
@@ -272,34 +293,36 @@ describe("render into the scratch area", () => {
       // the size policy to the still-unlinked output and reports the overage.
       const prune = await runCli(root, ["scratch", "prune", "--json"]);
       expect(prune.code).toBe(0);
-      const report = JSON.parse(prune.stdout) as {
-        removed: { path: string; reason: string }[];
-        pinned: { files: number };
-        overageBytes: number;
-      };
-      expect(report.removed).toEqual([
-        expect.objectContaining({ path: out.output, reason: "size" }),
-      ]);
-      expect(report).toMatchObject({ pinned: { files: 1 }, overageBytes: 1 });
+      expect(JSON.parse(prune.stdout)).toEqual({
+        action: "prune",
+        removed: [{ path: out.output, bytes: out.bytes, reason: "size" }],
+        failed: [],
+        files: 1,
+        bytes: SCRATCH_MAX_BYTES + 1,
+        pinned: { files: 1, bytes: SCRATCH_MAX_BYTES + 1 },
+        overageBytes: 1,
+      });
       expect(existsSync(join(root, out.output))).toBe(false);
       expect(existsSync(pinned)).toBe(true);
 
       // Linked by a retained answer, a later output survives an ordinary prune.
-      const again = await runCli(root, [
-        "render",
-        "notes/trip.md",
-        "--format",
-        "html",
-        "--scratch",
-        "--json",
-      ]);
-      expect(again.code).toBe(0);
-      const kept = (JSON.parse(again.stdout) as { output: string }).output;
-      expect(existsSync(join(root, kept))).toBe(true);
+      const again = await render("notes/trip.md", "--scratch");
+      expect(again.code, again.stderr).toBe(0);
+      const kept = renderedHtml(again.stdout, "notes/trip.md", "notes/trip.md", "Trip");
       pins([".brain/scratch/voyage-log.bin", kept]);
       const pinnedPrune = await runCli(root, ["scratch", "prune", "--json"]);
       expect(pinnedPrune.code).toBe(0);
-      expect(JSON.parse(pinnedPrune.stdout)).toMatchObject({ removed: [], pinned: { files: 2 } });
+      const keptBytes = statSync(join(root, kept)).size;
+      const bytes = SCRATCH_MAX_BYTES + 1 + keptBytes;
+      expect(JSON.parse(pinnedPrune.stdout)).toEqual({
+        action: "prune",
+        removed: [],
+        failed: [],
+        files: 2,
+        bytes,
+        pinned: { files: 2, bytes },
+        overageBytes: keptBytes + 1,
+      });
       expect(existsSync(join(root, kept))).toBe(true);
     },
     CLI_TIMEOUT_MS,
@@ -327,14 +350,14 @@ describe("brain doctor", () => {
   test(
     "reports the scratch check, and --fix is idempotent",
     async () => {
-      const before = JSON.parse((await runCli(root, ["doctor", "--json"])).stdout) as {
-        checks: { id: string; status: string }[];
-      };
-      expect(before.checks.find((c) => c.id === "scratch")?.status).toBe("warn");
-      await runCli(root, ["doctor", "--fix"]);
-      await runCli(root, ["doctor", "--fix"]);
+      await doctor();
+      expect(await doctor(true)).toContain("scratch");
       const ignore = readFileSync(join(root, ".gitignore"), "utf8");
       expect(ignore.split("\n").filter((l) => l === ".brain/scratch/")).toHaveLength(1);
+      const second = await doctor(true);
+      expect(second).toEqual(expect.any(Array));
+      expect(second).not.toContain("scratch");
+      expect(readFileSync(join(root, ".gitignore"), "utf8")).toBe(ignore);
     },
     CLI_TIMEOUT_MS,
   );
