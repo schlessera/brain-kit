@@ -564,6 +564,11 @@ test("Calendar scope calculation includes only the three planned read scopes", (
   expect(googleConnectScopes(["gmail", "calendar"], true), "CONNECT_SCOPES_WRITE").toEqual([
     ...googleReadScopes(["gmail", "calendar"]),
     WRITE_SCOPE,
+    "https://www.googleapis.com/auth/calendar.events",
+  ]);
+  expect(googleConnectScopes(["calendar"], true)).toEqual([
+    ...googleReadScopes(["calendar"]),
+    "https://www.googleapis.com/auth/calendar.events",
   ]);
 });
 
@@ -1851,7 +1856,11 @@ for (const services of [["calendar"], ["gmail", "calendar"]]) {
     const scopes = googleReadScopes(["gmail", "calendar"]).filter(
       (scope) => services.includes("gmail") || !scope.includes("gmail"),
     );
-    const grant = services.includes("gmail") ? [...scopes, WRITE_SCOPE] : scopes;
+    const grant = [
+      ...scopes,
+      ...(services.includes("gmail") ? [WRITE_SCOPE] : []),
+      "https://www.googleapis.com/auth/calendar.events",
+    ];
     const h = harness({ write: true, body: { scope: grant.join(" ") } });
     googlePolicy(h.root, "", undefined, services);
     const result = await h.run();
@@ -1862,7 +1871,13 @@ for (const services of [["calendar"], ["gmail", "calendar"]]) {
       data: {
         state: "available",
         policy: { services },
-        scopes: { required: scopes, missing: [], broader: [], write: services.includes("gmail") },
+        scopes: {
+          required: scopes,
+          missing: [],
+          broader: [],
+          calendarWrite: true,
+          write: services.includes("gmail"),
+        },
       },
     });
     expect(googleReadScopes([])).toEqual(GOOGLE_TEST_SCOPES);

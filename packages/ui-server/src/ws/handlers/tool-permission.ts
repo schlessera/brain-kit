@@ -1,6 +1,6 @@
 import { approvalSession } from "../../google/calendar-card.js";
 import {
-  GOOGLE_MAIL_APPROVAL_SCHEMA,
+  GOOGLE_WRITE_APPROVAL_SCHEMA,
   GOOGLE_NOTE_BODY_ANSWER_SCHEMA,
   GOOGLE_NOTE_BODY_SCHEMA,
   GOOGLE_READ_APPROVAL_SCHEMA,
@@ -154,7 +154,7 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
     const note = GOOGLE_NOTE_BODY_SCHEMA.safeParse(pending.request.input).success;
     const card = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.request.input);
     const answer = GOOGLE_READ_ANSWER_SCHEMA.safeParse(msg.updatedInput);
-    const mail = GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(pending.request.input);
+    const write = GOOGLE_WRITE_APPROVAL_SCHEMA.safeParse(pending.request.input);
     // Route from the host's pending shape; a client's answer cannot select a kind.
     const valid =
       training || note
@@ -167,7 +167,9 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
           ? answer.success &&
             card.data.choices.includes(answer.data.choice) &&
             (!msg.forSession || (answer.data.choice === "ALLOW_ONCE" && card.data.sessionGrant))
-          : mail.success && !answer.success;
+          : write.success &&
+            !answer.success &&
+            (!write.data.operation.startsWith("calendar.") || msg.channel === "card");
     if (!valid) {
       replyResolution(ctx, msg.toolUseId, msg.turnId);
       redeliverApproval(ctx.host, ctx.ws, pending);

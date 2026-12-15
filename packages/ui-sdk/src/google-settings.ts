@@ -186,9 +186,9 @@ export interface GoogleDisconnectResultRead {
   home: { removed: string[]; failed: Array<{ name: string; code: string }> };
   stores: Array<{ store: string; outcome: "purged" | "failed" }>;
   /**
-   * The Gmail writes the disconnect cancelled after a request of theirs may
+   * The Google writes the disconnect cancelled after a request of theirs may
    * have reached Google that still ran when the purge began (#5756): whether
-   * Gmail made each is unknown, and none keeps an audit line. A count.
+   * Google made each is unknown, and none keeps an audit line. A count.
    */
   unrecordedWrites: number;
   chats: {

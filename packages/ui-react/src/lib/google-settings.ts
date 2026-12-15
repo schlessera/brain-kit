@@ -344,7 +344,7 @@ export function previewView(
   };
 }
 
-/** What confirm answered, as the flow draws it, with the cancelled Gmail writes whose outcome is unknown (#5599 item 35). */
+/** What confirm answered, as the flow draws it, with the cancelled Google writes whose outcome is unknown (#5599 item 35). */
 export function answerView(read: GoogleDisconnectResultRead): GoogleDisconnectAnswer {
   return {
     status: read.status,

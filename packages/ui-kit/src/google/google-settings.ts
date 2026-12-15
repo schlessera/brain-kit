@@ -381,8 +381,8 @@ export interface GoogleDisconnectAnswer {
   home: { removed: readonly string[]; failed: readonly { name: string; code: string }[] };
   stores: readonly { store: string; outcome: "purged" | "failed" }[];
   /**
-   * The Gmail writes the disconnect cancelled that may have reached Google
-   * and still ran when the purge began (#5756; #5599 item 35): whether Gmail
+   * The Google writes the disconnect cancelled that may have reached Google
+   * and still ran when the purge began (#5756; #5599 item 35): whether Google
    * made each is unknown, and none keeps an audit line. Absent reads as none.
    */
   unrecordedWrites?: number;

@@ -1946,3 +1946,148 @@ test("google narrowing refuses a record that reads two ways or none as the recor
     "NARROWING_UNREADABLE_CODED",
   ).toEqual(["record_unreadable", "record_unreadable", "record_unreadable", "no code"]);
 });
+
+test("calendar recovery names interrupted writes and compensating changes alongside Gmail", async () => {
+  const f = fixture();
+  for (const id of ["mail", "create", "restore"])
+    await inverseWith(f, id, "gmail.draft.save", null);
+  f.db
+    .query("UPDATE google_inverses SET operation='calendar.event.create' WHERE inverse_id='create'")
+    .run();
+  f.db
+    .query(
+      "UPDATE google_inverses SET operation='calendar.event.update',state='undoing' WHERE inverse_id='restore'",
+    )
+    .run();
+  storeRecord(f.db, "create", '{"id":1,"id":2}');
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(f.state, (message) => log.push(message));
+  cleanups.push(() => startup.close());
+  expect(log, "CALENDAR_RECOVERY_SERVICE").toEqual([
+    "Google writes: host start settled 1 interrupted Gmail write and 1 interrupted Calendar write and 1 interrupted Calendar compensating change as unknown.",
+    "Google writes: interrupted Calendar write create has an unreadable record; it was settled unknown with its record kept as stored.",
+    "Google writes: interrupted Calendar compensating change restore has an unreadable record; it was settled unknown with its record kept as stored.",
+  ]);
+});
+
+test("calendar recovery preserves conflicting operation evidence without reporting Gmail", async () => {
+  const f = fixture();
+  await inverseWith(f, "edit", "gmail.draft.save", null);
+  const inverse = JSON.stringify({
+    kind: "calendar.restore",
+    calendar: "primary",
+    eventId: "raft",
+  });
+  storeRecord(f.db, "edit", inverse);
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(f.state, (message) => log.push(message));
+  cleanups.push(() => startup.close());
+  expect(log.join(" "), "CALENDAR_RECOVERY_CONFLICT").toContain("interrupted Calendar write");
+  expect(log.join(" ")).not.toContain("Gmail");
+  expect(
+    f.db
+      .query("SELECT operation,state,inverse_json FROM google_inverses WHERE inverse_id='edit'")
+      .get(),
+  ).toEqual({
+    operation: "gmail.draft.save",
+    state: "unknown",
+    inverse_json: inverse,
+  });
+});
+
+test("calendar expiry removes the event text even when the operation is unreadable", async () => {
+  const { db, state, event, inverse } = fixture();
+  await state.commitGoogleDecision(event, inverse);
+  db.query("UPDATE google_inverses SET operation=x'00ff',state='unknown',inverse_json=?").run(
+    JSON.stringify({ kind: "calendar.restore", calendar: "primary", eventId: "raft" }),
+  );
+  await state.pruneExpiredInverses(inverse.expiresAt - 1);
+  expect(db.query("SELECT snapshot FROM google_inverses").get()).toEqual({
+    snapshot: inverse.snapshot,
+  });
+  await state.pruneExpiredInverses(inverse.expiresAt);
+  expect(
+    db.query("SELECT state,snapshot FROM google_inverses").get(),
+    "CALENDAR_DAMAGED_EXPIRY",
+  ).toEqual({ state: "unknown", snapshot: null });
+});
+
+for (const damaged of ["confirmed", "undone"])
+  test(`calendar expiry preserves uncertain compensation evidence under conflicting ${damaged} state`, async () => {
+    const { db, state, event, inverse } = fixture();
+    await state.commitGoogleDecision(event, inverse);
+    const record = JSON.stringify({
+      kind: "calendar.restore",
+      calendar: "primary",
+      eventId: "raft",
+      undo: { outcome: "unknown" },
+    });
+    db.query(
+      "UPDATE google_inverses SET state=?,operation='calendar.event.update',inverse_json=?",
+    ).run(damaged, record);
+    expect(
+      await state.claimInverseUndo("ithaca", inverse.inverseId, "retry"),
+      "CALENDAR_CONFLICTING_CLAIM",
+    ).toBe(false);
+    expect(await state.inverseState("ithaca", inverse.inverseId)).toBe("unknown");
+    await state.pruneExpiredInverses(inverse.expiresAt);
+    expect(
+      db.query("SELECT inverse_json,snapshot FROM google_inverses").get(),
+      "CALENDAR_CONFLICTING_EXPIRY",
+    ).toEqual({ inverse_json: record, snapshot: null });
+  });
+
+for (const damage of [
+  "duplicate inverse",
+  "malformed inverse",
+  "duplicate precondition",
+  "malformed precondition",
+]) {
+  test(`calendar unknown create keeps independent target evidence with a ${damage}`, async () => {
+    const { db, state, event, inverse } = fixture();
+    const { calendarTargetDigest } = await import("../src/google/calendar-writes.js");
+    const { createGoogleInverseReader } = await import("../src/google/undo.js");
+    const digest = (eventId: string | null) =>
+      calendarTargetDigest(inverse.accountIdentity, "primary", eventId);
+    const original = JSON.stringify({
+      kind: "calendar.remove",
+      calendar: "primary",
+      eventId: null,
+    });
+    const pre = JSON.stringify({ target: digest(null), binding: "b".repeat(64), snapshot: null });
+    const bad = damage.startsWith("duplicate") ? '{"key":"first","key":"last"}' : '{"key":';
+    const badInverse = damage.endsWith("inverse");
+    await state.commitGoogleDecision(event, inverse);
+    db.exec("PRAGMA ignore_check_constraints=ON");
+    try {
+      db.query(
+        "UPDATE google_inverses SET operation='calendar.event.create',inverse_json=?,precondition_json=?",
+      ).run(badInverse ? bad : original, badInverse ? pre : bad);
+    } finally {
+      db.exec("PRAGMA ignore_check_constraints=OFF");
+    }
+    await state.markInverseUnknown("ithaca", inverse.inverseId, {
+      id: "raft",
+      fingerprint: "a".repeat(64),
+      returnedTarget: digest("raft"),
+    });
+    const row = db
+      .query("SELECT state,inverse_json,precondition_json FROM google_inverses")
+      .get() as { state: string; inverse_json: string; precondition_json: string };
+    expect(row.state).toBe("unknown");
+    expect(badInverse ? row.inverse_json : row.precondition_json, "CALENDAR_KEEP_DAMAGED").toBe(
+      bad,
+    );
+    const reader = createGoogleInverseReader(db);
+    const changed = (id: string) =>
+      reader.calendarChanged(
+        inverse.brainId,
+        inverse.accountIdentity,
+        "primary",
+        id,
+        "0".repeat(64),
+      );
+    expect(changed("raft"), "CALENDAR_INDEPENDENT_TARGET").toBe(true);
+    expect(changed("other")).toBe(false);
+  });
+}

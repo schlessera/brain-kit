@@ -373,7 +373,16 @@ test("start answers the allow-listed tools the catalog lacks, in allow-list orde
   expect(await calendar.client.start(), "the Gmail catalog supplies no Calendar tools").toEqual({
     ok: true,
     value: {
-      missing: ["list_calendars", "list_events", "search_events", "get_event", "suggest_time"],
+      missing: [
+        "create_event",
+        "update_event",
+        "delete_event",
+        "list_calendars",
+        "list_events",
+        "search_events",
+        "get_event",
+        "suggest_time",
+      ],
     },
   });
   expect(fake.calls, "only the catalog was listed").toEqual([]);

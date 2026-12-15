@@ -25,9 +25,9 @@ import {
 
 import {
   GOOGLE_APPROVAL_CARD_BYTES,
-  GOOGLE_MAIL_APPROVAL_SCHEMA,
+  GOOGLE_WRITE_APPROVAL_SCHEMA,
   GOOGLE_WRITE_SUCCESS_SCHEMA,
-  type GoogleMailApproval,
+  type GoogleWriteApproval,
   type GoogleToolCall,
   type GoogleToolResult,
   type GoogleWriteSuccess,
@@ -125,7 +125,7 @@ export function googleWriteOutcomeUnknown(operation: string, reason: string): Go
 type State = ReturnType<typeof createGoogleStateWrites>;
 /** Why a turn cannot apply a Google change now (`GoogleWriteTurn.standing`, #6027). */
 export type GoogleWriteStanding = "current" | "ended" | "revoked" | "held" | "unrecorded";
-type Operation = GoogleMailApproval["operation"];
+type Operation = GoogleWriteApproval["operation"];
 type WriteCall = Extract<GoogleToolCall, { tool: GoogleWriteSuccess["tool"] }>;
 export interface GoogleWriteTurn {
   /** Set on one call's fenced view of the turn's surface: that surface (#5756). */
@@ -172,7 +172,7 @@ export interface PreparedGoogleWrite {
   input: WriteCall["input"];
   facts: Pick<GoogleDecisionFacts, "items" | "recipients" | "self_addresses" | "target_label_ids">;
   classificationFacts: GoogleCallFacts;
-  card: GoogleMailApproval;
+  card: GoogleWriteApproval;
   inverse?: Omit<
     GoogleInversePrepared,
     | "sessionId"
@@ -190,7 +190,13 @@ export interface PreparedGoogleWrite {
     finalAdmission: () => GoogleError | null,
     hooks?: GoogleWriteHooks,
   ): Promise<
-    | { ok: true; result: GoogleWriteSuccess["result"]; inverseResult?: GoogleInverseResult }
+    | {
+        ok: true;
+        result: GoogleWriteSuccess["result"];
+        inverseResult?: GoogleInverseResult;
+        /** Publish the chat handle only after recording the verified effect. */
+        saveHandle?: () => Promise<void>;
+      }
     | {
         ok: false;
         error: GoogleError;
@@ -199,6 +205,8 @@ export interface PreparedGoogleWrite {
         partial?: { result: GmailModifyPartial; inverse?: Record<string, unknown> };
         /** A draft Google answered with that could not be verified: kept as a known target, never executable. */
         unverified?: { id: string };
+        /** A returned event can identify an uncertain change even if the approved fields do not match. */
+        unverifiedEvent?: GoogleInverseResult;
       }
   >;
 }
@@ -227,6 +235,10 @@ interface GoogleWriteHooks {
 }
 /** What a factory reaches Google through: the account's MCP client, opened by the host. */
 interface GoogleWriteIo {
+  calendar?: (
+    identity: string,
+    mailbox: string,
+  ) => Promise<import("./calendar-writes.js").CalendarWriteContext>;
   transport(
     account: string,
   ): Promise<{ ok: true; client: GoogleMcpClient } | { ok: false; error: GoogleError }>;
@@ -251,10 +263,11 @@ export interface GoogleWriteOptions {
    * The identity a write runs as, read before any pre-read or card, again
    * before the re-preparation after a card, and again before dispatch. The
    * host's (`GoogleCredential.resolveAccount`) refuses a connection without
-   * the Gmail write scope (#5518).
+   * the service’s write scope.
    */
   resolveAccount(
     alias: string,
+    service?: "gmail" | "calendar",
   ): Promise<{ ok: true; value: string } | { ok: false; error: GoogleError }>;
   /** Full governance hash, not merely the Google block. */
   currentPolicyHash(): string;
@@ -266,6 +279,7 @@ export interface GoogleWriteOptions {
   preparedWrites?: GoogleWriteFactories;
   /** The host's MCP client for an account (`./host.ts`); without it, a factory's transport is unavailable. */
   transport?: GoogleWriteIo["transport"];
+  calendar?: GoogleWriteIo["calendar"];
 }
 
 /** Sorted JSON, identical echoes compare equal regardless of key order. */
@@ -294,6 +308,11 @@ const recordingUnavailable = error(
 const unrecordedChange = error(
   "recording_unavailable",
   "Gmail made this change, but its undo record could not be kept. Do not repeat it.",
+  "unavailable",
+);
+export const CALENDAR_HANDLE_NOT_SAVED = error(
+  "calendar_handle_not_saved",
+  "Calendar made this change, but the chat could not save its event reference. Do not repeat the change. Read the event again for a new reference.",
   "unavailable",
 );
 const stateUnavailable = error(
@@ -387,10 +406,17 @@ const unsentCancellation = (failure: GoogleError) =>
  * (`createRequester`, `packages/common/src/google/mcp/request.ts`) classes a 403 as `forbidden` and a 401, a
  * rejected or revoked token included, as `unavailable`, and once a request has passed its admission it answers
  * `unavailable` for nothing else. A cancellation that lands meanwhile makes it `outcome_unknown` instead. Every
- * other failure after dispatch, a timeout, a lost connection, a 5xx and anything unclassified, may have run.
+ * timeout, lost connection, 5xx and unclassified failure after dispatch may have run.
  */
 const googleRefusedOutright = (failure: GoogleError) =>
   failure.code === "forbidden" || failure.code === "unavailable";
+// The requester reports refused statuses separately from timeouts, 5xx
+// and malformed successful replies, which can still mean a change ran.
+export const calendarRefusedOutright = (failure: GoogleError) =>
+  googleRefusedOutright(failure) ||
+  (failure.code === "rate_limited" && failure.reason === "http_429") ||
+  (failure.code === "transport_incompatible" &&
+    (failure.reason === "http_404" || failure.reason === "http_status"));
 const changed = error(
   "policy_changed",
   "The Google policy changed during this turn. Nothing was changed; the current policy applies from the next message.",
@@ -409,7 +435,7 @@ const withdrawn = error(
 );
 const writesUnavailable = error(
   "writes_unavailable",
-  "This Gmail change is not available on this host. Nothing was changed.",
+  "This Google change is not available on this host. Nothing was changed.",
   "transport_incompatible",
 );
 const noTransport = error(
@@ -628,7 +654,9 @@ export function createGoogleWriteEngine(
     const factory = options.preparedWrites?.[operation];
     if (!factory) return refuse(writesUnavailable);
     if (!options.ready()) return refuse(stateUnavailable);
+    const service = operation.startsWith("calendar.") ? "calendar" : "gmail";
     const io: GoogleWriteIo = {
+      calendar: options.calendar,
       transport: (account) =>
         options.transport
           ? options.transport(account)
@@ -659,7 +687,7 @@ export function createGoogleWriteEngine(
     const sessionId = turn.sessionId();
     if (!sessionId) return refuse(recordingUnavailable);
     let prepared: PreparedGoogleWrite | undefined, decision: GoogleDecision | undefined;
-    let card: GoogleMailApproval | undefined,
+    let card: GoogleWriteApproval | undefined,
       admission: GoogleWriteSuccess["admission"] = "card";
     let before: AdmissionSafetySnapshot, pinned: AdmissionSafetySnapshot | undefined;
     try {
@@ -928,7 +956,8 @@ export function createGoogleWriteEngine(
           : operation;
       inverseId =
         accepted &&
-        (effect === "reversible" || (operation === "gmail.draft.save" && prepared?.inverse))
+        (effect === "reversible" ||
+          ((operation === "gmail.draft.save" || service === "calendar") && prepared?.inverse))
           ? randomUUID()
           : null;
       Object.assign(audit, {
@@ -1135,7 +1164,7 @@ export function createGoogleWriteEngine(
       while (step === "again");
       if (step) return await refused(step);
       releaseAlias = await aliasLock.acquire(alias, { signal: ctx.signal });
-      const identity = await options.resolveAccount(alias);
+      const identity = await options.resolveAccount(alias, service);
       if (!identity.ok) return await refused(identity.error);
       account = identity.value;
       resolved = true;
@@ -1228,7 +1257,7 @@ export function createGoogleWriteEngine(
         const rereads =
           decision.outcome === "needs_card" ? beforePreReads(routed ?? "allowed") : null;
         if (rereads) return await refused(rereads.error);
-        card = GOOGLE_MAIL_APPROVAL_SCHEMA.parse({
+        card = GOOGLE_WRITE_APPROVAL_SCHEMA.parse({
           ...prepared.card,
           operation,
           effect: decision.effect,
@@ -1320,8 +1349,9 @@ export function createGoogleWriteEngine(
         if (lockLost) return await refused(lockLost);
         const edited =
           answer.behavior === "allow" &&
-          answer.updatedInput !== undefined &&
-          canonical(answer.updatedInput) !== canonical(card);
+          (answer.updatedInput === undefined
+            ? service === "calendar"
+            : canonical(answer.updatedInput) !== canonical(card));
         shownCard = { answer: answer.behavior === "allow" ? "allow" : "deny", edited };
         // A card the host withdrew because safety or authority changed while it was open (#6043): the owner declined
         // nothing. A turn that ended or lost its authority meanwhile says so; otherwise the chat's safety changed.
@@ -1374,7 +1404,7 @@ export function createGoogleWriteEngine(
           if (draft && !sendLocked && options.isDraftLocked(account, draft, hostEpoch, now()))
             return await refused(writeError("draft_locked", "draft_locked"));
           // The connection may have lost the write scope, or changed, while the card was open: read it again before any further read.
-          const rescoped = await options.resolveAccount(alias);
+          const rescoped = await options.resolveAccount(alias, service);
           if (!rescoped.ok) return await refused(rescoped.error);
           if (rescoped.value !== account)
             return await refused(
@@ -1465,7 +1495,7 @@ export function createGoogleWriteEngine(
         }
       }
       // Re-read under the account lock before keeping any standing choice.
-      const latestIdentity = await options.resolveAccount(alias);
+      const latestIdentity = await options.resolveAccount(alias, service);
       if (!latestIdentity.ok) return await withdraw(latestIdentity.error);
       if (latestIdentity.value !== account)
         return await withdraw(
@@ -1499,7 +1529,7 @@ export function createGoogleWriteEngine(
       }
       // Session grants await the writer; close that wait with another identity read.
       if (grant === "session") {
-        const confirmed = await options.resolveAccount(alias);
+        const confirmed = await options.resolveAccount(alias, service);
         if (!confirmed.ok || confirmed.value !== account) {
           const finishWithdrawal = options.allowances.withdraw(cardId);
           await cleanup("Google changed-account session grant withdrawal", async () => {
@@ -1732,17 +1762,20 @@ export function createGoogleWriteEngine(
       if (!outcome.ok) {
         // A draft Google answered with but could not be verified stays a known target, never executable.
         const known = operation === "gmail.draft.save" ? outcome.unverified : undefined;
+        const event = service === "calendar" ? outcome.unverifiedEvent : undefined;
         const ambiguous =
           outcome.error.code === "outcome_unknown" ||
           outcome.error.code === "upstream_error" ||
           ctx.signal.aborted;
-        // A draft write Google refused outright cannot have happened, so nothing can need its inverse (#5604 B item 7):
-        // withdrawn, it no longer stands in front of the draft's last confirmed fingerprint. Anything else keeps it.
+        // An outright refusal cannot supersede the last confirmed draft
+        // or Calendar event fingerprint (#5604 B item 7).
         const refusedOutright =
-          operation === "gmail.draft.save" &&
           !known &&
+          !event &&
           !ambiguous &&
-          googleRefusedOutright(outcome.error);
+          (service === "calendar"
+            ? calendarRefusedOutright(outcome.error)
+            : operation === "gmail.draft.save" && googleRefusedOutright(outcome.error));
         if (inverseId) {
           const id = inverseId;
           // The withdrawal only deletes, so the fence does not stop it (#5604 B Q2); a mark is not written once fenced.
@@ -1755,7 +1788,7 @@ export function createGoogleWriteEngine(
               : unlessFenced(() =>
                   known
                     ? options.state.markInverseUnverified(sessionId, id, known.id)
-                    : options.state.markInverseUnknown(sessionId, id),
+                    : options.state.markInverseUnknown(sessionId, id, event),
                 ),
           );
         }
@@ -1784,6 +1817,17 @@ export function createGoogleWriteEngine(
         result: outcome.result,
         ...(standingChoiceNotKept ? { standingChoice: "not_kept" } : {}),
       });
+      const { saveHandle } = outcome;
+      const deliver = async () => {
+        if (saveHandle && !fenced()) {
+          try {
+            await saveHandle();
+          } catch {
+            return refuse({ ...CALENDAR_HANDLE_NOT_SAVED });
+          }
+        }
+        return result;
+      };
       // A call the fence took confirms nothing (#5604 B item 19); the host answers it.
       if (inverseId && !fenced()) {
         const id = inverseId;
@@ -1801,16 +1845,21 @@ export function createGoogleWriteEngine(
                 () => false,
               )
           )
-            return result;
+            return await deliver();
           // A write that sent nothing (a modify whose messages already held the change) withdraws as before.
           if (!dispatched) throw cause;
           // Google confirmed the change; only its undo record failed, which is no ambiguity about the write (#5577).
           // The record stays, never executable, with what Google confirmed: every changed message, the last one's
-          // record included if that failed too (#5592), or the draft's id.
+          // record included if that failed too (#5592), the draft's id or the verified Calendar result.
           report(`Google inverse not confirmed: ${googleFailureClass(cause)}`);
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
-          const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];
+          const changed =
+            service === "calendar"
+              ? outcome.inverseResult
+              : result.operation === "gmail.modify"
+                ? result.result.message_ids
+                : [];
           // A draft's record confirmed with another result leaves `confirmed` too (#5604 item 35); only its own stays.
           await cleanup(
             "Google inverse unknown marking",
@@ -1827,10 +1876,18 @@ export function createGoogleWriteEngine(
                 error: unrecordedChange,
                 draft_id: draftId,
               }
-            : refuse(unrecordedChange);
+            : refuse(
+                service === "calendar"
+                  ? {
+                      ...unrecordedChange,
+                      message:
+                        "Calendar made this change, but its journal record could not be confirmed. Do not repeat it.",
+                    }
+                  : unrecordedChange,
+              );
         }
       }
-      return result;
+      return await deliver();
     } catch (cause) {
       // The fixed line only (#6013): a thrown message can name an id, a subject or an address.
       logGoogleCall(

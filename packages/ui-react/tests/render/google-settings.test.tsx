@@ -1494,7 +1494,7 @@ describe("disconnect", () => {
     ).toEqual(["Tries again to delete 1 chat an earlier disconnect started."]);
   });
 
-  test("cancelled Gmail writes that may have reached Google are drawn under what didn't finish (#5599 item 35)", async () => {
+  test("cancelled Google writes that may have reached Google are drawn under what didn't finish (#5599 item 35)", async () => {
     answer("POST /api/google/disconnect", () => ({ body: { ...RESULT, unrecordedWrites: 2 } }));
     const s = mount();
     await flush();
@@ -1507,11 +1507,11 @@ describe("disconnect", () => {
       ),
       "GOOGLE_DISCONNECT_UNRECORDED_WRITES_DRAWN",
     ).toEqual([
-      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+      "Google may have received 2 changes before disconnect. Their outcomes are unknown. No audit entries were kept.",
     ]);
   });
 
-  test("cancelled Gmail writes are drawn under what didn't finish when Google didn't take the revocation (#5599 item 46)", async () => {
+  test("cancelled Google writes are drawn under what didn't finish when Google didn't take the revocation (#5599 item 46)", async () => {
     answer("POST /api/google/disconnect", () => ({
       body: {
         ...RESULT,
@@ -1539,7 +1539,7 @@ describe("disconnect", () => {
       ),
       "GOOGLE_DISCONNECT_UNRECORDED_WRITES_REVOCATION_FAILED_DRAWN",
     ).toEqual([
-      "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line.",
+      "Google may have received 1 change before disconnect. Its outcome is unknown. No audit entry was kept.",
     ]);
   });
 

@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   CALENDAR_READ_SCOPES,
+  CALENDAR_WRITE_SCOPE,
   googleAccountsMatch,
   isGoogleAccountAddress,
 } from "@schlessera/brain-common/internal/google-operations";
@@ -115,6 +116,7 @@ export function googleConnectScopes(services: readonly string[], write: boolean)
   return [
     ...googleReadScopes(services),
     ...(write && wantsGmail(services) ? [GOOGLE_GMAIL_WRITE_SCOPE] : []),
+    ...(write && services.includes("calendar") ? [CALENDAR_WRITE_SCOPE] : []),
   ];
 }
 const scopeName = (scope: string) =>

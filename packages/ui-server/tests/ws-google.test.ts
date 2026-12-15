@@ -29,12 +29,14 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { googleBrainId } from "@schlessera/brain-common/internal/google-ledger";
+import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import * as sdk from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import * as hostModule from "../src/google/host.js";
+import * as writeEngine from "../src/google/write-engine.js";
 import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config";
 import { until } from "../../../tests/helpers/until";
@@ -61,6 +63,8 @@ import {
   seedGoogleToken,
   ithacaPolicy,
 } from "./fixtures/google-host-fixture.js";
+import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
+import { createGoogleAllowances, setup as setupAllowances } from "../src/google/allowances.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -205,10 +209,16 @@ async function registeredCalendarCalls(
 
 async function hostedTurn(
   backendId: "pi" | "claude",
-  script: (call: Call, bridge: BackendBridge) => Promise<void>,
+  script: (
+    call: Call,
+    bridge: BackendBridge,
+    app: Awaited<ReturnType<typeof createApp>>,
+    brain: string,
+  ) => Promise<void>,
   options: {
     scenario?: Record<string, Step | Step[]>;
     calendarScopes?: string[];
+    connectedEmail?: string;
     answer?: (frame: ServerMessage, resend: () => void) => ClientMessage | undefined;
     policy?: string;
     principal?: "owner" | "agent";
@@ -254,14 +264,22 @@ async function hostedTurn(
     options.calendarScopes ? calendarCatalog() : undefined,
   );
   cleanups.push(() => fake.stop());
-  const names = ["BRAIN_UI_GOOGLE_HOME", "BRAIN_UI_GOOGLE_TOKEN_KEY"] as const;
+  const names = [
+    "BRAIN_UI_GOOGLE_HOME",
+    "BRAIN_UI_GOOGLE_TOKEN_KEY",
+    "BRAIN_GOOGLE_LEDGER",
+  ] as const;
   const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   for (const name of names) delete process.env[name];
   Object.assign(process.env, {
     BRAIN_UI_GOOGLE_HOME: googleHome(),
     BRAIN_UI_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
   });
-  await seedGoogleToken(process.env.BRAIN_UI_GOOGLE_HOME!, options.calendarScopes);
+  await seedGoogleToken(
+    process.env.BRAIN_UI_GOOGLE_HOME!,
+    options.calendarScopes,
+    options.connectedEmail,
+  );
   let finished = false,
     scriptError: unknown,
     sequence = 0;
@@ -299,7 +317,7 @@ async function hostedTurn(
           await safety.result(id, visible, answer.text, true);
           return JSON.parse(answer.text) as Result;
         };
-        await script(call, bridge);
+        await script(call, bridge, app, brain);
       } catch (error) {
         scriptError = error;
         throw error;
@@ -372,7 +390,7 @@ async function hostedTurn(
             googleBrainId(brain),
             googleTrainingRecipientKey(RECIPIENTS[backendId]),
             JSON.stringify(RECIPIENTS[backendId]),
-            "odysseus@example.com",
+            options.connectedEmail ?? "odysseus@example.com",
             owner.id,
             Date.now(),
           ),
@@ -2174,3 +2192,3093 @@ for (const [label, options, reason] of [
     expect(results[0]).toMatchObject({ ok: false, error: { reason } });
     expect(outcome.fake.requests).toEqual([]);
   });
+
+const calendarEvent = "brain_google_calendar_event";
+const calendarWrites = [...calendarScopes, "https://www.googleapis.com/auth/calendar.events"];
+const writePolicy =
+  calendarPolicy + "\n  operations: {calendar.event.create: allow, calendar.event.update: allow}";
+const createAssembly = {
+  calendar: "primary",
+  action: "create",
+  title: assembly.summary,
+  ...windowAtIthaca,
+};
+const savedAssembly = {
+  ...assembly,
+  updated: "2026-07-12T07:00:00Z",
+  organizer: { email: "odysseus@example.com" },
+  attendees: [],
+  eventType: "DEFAULT",
+  status: "confirmed",
+  visibility: "default",
+};
+for (const backend of ["pi", "claude"] as const)
+  test(`calendar ${backend} creates and edits only on exact irreversible cards under allow`, async () => {
+    const cards: unknown[] = [],
+      results: Result[] = [];
+    const { fake } = await hostedTurn(
+      backend,
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        results.push(created);
+        if (created.ok)
+          results.push(
+            await call(calendarEvent, {
+              action: "update",
+              calendar: "primary",
+              event: created.result!.event,
+              scope: "instance",
+              location: "Hall",
+            }),
+          );
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [{ data: savedAssembly }, { data: savedAssembly }],
+          update_event: { data: { ...savedAssembly, location: "Hall" } },
+        },
+        answer(frame) {
+          if (frame.type !== "tool_approval_request") return;
+          cards.push(frame.input);
+          return {
+            type: "tool_approval",
+            toolUseId: frame.toolUseId,
+            turnId: frame.turnId,
+            channel: "card",
+            updatedInput: frame.input,
+          };
+        },
+      },
+    );
+    expect(results, "CALENDAR_APPROVED").toMatchObject([
+      {
+        ok: true,
+        effect: "irreversible",
+        admission: "card",
+        result: { event: expect.stringMatching(/^ev_/) },
+      },
+      { ok: true, effect: "irreversible", admission: "card" },
+    ]);
+    expect(JSON.stringify(results)).not.toContain(assembly.id);
+    expect(cards).toMatchObject(
+      ["create", "update"].map((action) => ({
+        operation: "calendar.event." + action,
+        offers: { allow_always: false, allow_for_session: false },
+        payload: { notification: "none", after: { title: assembly.summary } },
+      })),
+    );
+    expect(fake.calls).toEqual(["create_event", "get_event", "get_event", "update_event"]);
+    expect(fake.callsOf("create_event")[0]?.params.arguments).toEqual({
+      summary: assembly.summary,
+      startTime: windowAtIthaca.start,
+      endTime: windowAtIthaca.end,
+      allDay: false,
+      notificationLevel: "NONE",
+    });
+    expect(fake.callsOf("update_event")[0]?.params.arguments).toEqual({
+      eventId: assembly.id,
+      location: "Hall",
+      notificationLevel: "NONE",
+    });
+  }, 60_000);
+
+test("calendar keeps primary separate from a secondary ID matching only the folded account", async () => {
+  const email = "Odysseus@example.com";
+  const primary = { ...savedAssembly, organizer: { email } };
+  const secondary = savedAssembly;
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, { target: "calendars" });
+      const calendars = list.result!.calendars as { calendar: string }[];
+      expect(calendars[0]!.calendar).toBe("primary");
+      const calendar = calendars[1]!.calendar;
+      expect(calendar).toMatch(/^cal_/);
+      const edit = async (target: string) => {
+        const events = await call(calendarRead, {
+          target: "events",
+          calendar: target,
+          ...windowAtIthaca,
+        });
+        const event = (events.result!.events as { event: string }[])[0]!.event;
+        return call(calendarEvent, {
+          action: "update",
+          calendar: target,
+          event,
+          scope: "instance",
+          location: "Hall",
+        });
+      };
+      expect(await edit("primary")).toMatchObject({
+        ok: false,
+        error: { code: "outcome_unknown" },
+      });
+      expect(await edit(calendar), "CALENDAR_DISTINCT_PRIMARY").toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      connectedEmail: email,
+      policy: writePolicy.replace("odysseus@example.com", email),
+      answer: approveCalendar,
+      scenario: {
+        list_calendars: { data: { calendars: [{ id: email }, { id: secondary.organizer.email }] } },
+        list_events: [primary, secondary].map((event) => ({ data: { events: [event] } })),
+        get_event: [primary, primary, secondary, secondary].map((data) => ({ data })),
+        update_event: [{ status: 503 }, { data: { ...secondary, location: "Hall" } }],
+      },
+    },
+  );
+  const calls = fake.callsOf("update_event").map((c) => c.params.arguments);
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).not.toHaveProperty("calendarId");
+  expect(calls[1]).toHaveProperty("calendarId", secondary.organizer.email);
+}, 60000);
+
+test("calendar removal rechecks the approved audience against the locked read", async () => {
+  const saved = { ...savedAssembly, attendees: [savedAssembly.organizer] };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: saved },
+        get_event: { data: saved },
+        delete_event: { data: { id: saved.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        expect(await request(path, { inverseId })).toMatchObject({
+          ok: true,
+          card: { payload: { attendees: [saved.organizer.email] } },
+        });
+        // Damage only the cached membership, keeping the correct full event digest.
+        seedServingDb(app.db, (db) =>
+          db.run(
+            "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result.calendarSelfAttendee',json('false'))",
+          ),
+        );
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({ ok: true, card: { payload: { attendees: [] } } });
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+          "CALENDAR_DELETE_AUDIENCE",
+        ).toMatchObject({ ok: false, error: { reason: "event_changed" } });
+      },
+    },
+  );
+  expect(fake.callsOf("delete_event")).toHaveLength(0);
+}, 60000);
+
+test("calendar can narrow public visibility without offering a public restoration", async () => {
+  const original = { ...savedAssembly, visibility: "public" };
+  const edited = { ...original, visibility: "private" };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const events = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const event = (events.result!.events as { event: string }[])[0]!.event;
+      const target = { action: "update", calendar: "primary", scope: "instance", event };
+      expect(await call(calendarEvent, { ...target, location: "Hall" })).toMatchObject({
+        ok: false,
+      });
+      expect(
+        await call(calendarEvent, { ...target, visibility: "private" }),
+        "CALENDAR_NARROW_PUBLIC",
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [original] } },
+        get_event: [original, original, original].map((data) => ({ data })),
+        update_event: { data: edited },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const listing = await request();
+        expect(listing.inverses).toMatchObject([
+          { compensation: false, undo: { reason: "snapshot_not_restorable" } },
+        ]);
+        const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+        expect(await request("/compensation", { inverseId })).toMatchObject({ ok: false });
+      },
+    },
+  );
+  expect(cards).toMatchObject([
+    { payload: { before: { visibility: "public" }, after: { visibility: "private" } } },
+  ]);
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
+    { eventId: original.id, visibility: "private", notificationLevel: "NONE" },
+  ]);
+}, 60000);
+
+test("calendar preserves the verified local part across writes and journal compensation", async () => {
+  const email = "Odysseus@example.com";
+  const original = {
+    ...savedAssembly,
+    organizer: { email, id: "owner" },
+    attendees: [{ email, id: "owner", responseStatus: "accepted" }],
+  };
+  const edited = { ...original, location: "Hall" };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created, "CALENDAR_MAILBOX_CREATE").toMatchObject({ ok: true });
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          event: created.result!.event,
+          scope: "instance",
+          location: "Hall",
+          attendees: [email],
+        }),
+        "CALENDAR_MAILBOX_UPDATE",
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      connectedEmail: email,
+      policy: writePolicy.replace("odysseus@example.com", email) + "\n  calendar: {invite: [self]}",
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        create_event: { data: original },
+        get_event: [original, original, edited, original].map((data) => ({ data })),
+        update_event: [{ data: edited }, { data: original }],
+        delete_event: {
+          data: {
+            ...original,
+            organizer: { email },
+            attendees: [{ email }],
+            status: "cancelled",
+            updated: "2026-07-12T08:00:00Z",
+          },
+        },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        expect(app.db.query("SELECT DISTINCT account_identity FROM google_inverses").all()).toEqual(
+          [{ account_identity: email.toLowerCase() }],
+        );
+        const request = await calendarJournal(app, principal);
+        const entries = (await request()).inverses as { inverseId: string }[];
+        expect(entries).toHaveLength(2);
+        for (const { inverseId } of entries.reverse()) {
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview, "CALENDAR_MAILBOX_PREVIEW").toMatchObject({
+            ok: true,
+            card: { payload: { account: email, attendees: [email] } },
+          });
+          expect(
+            await request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            }),
+          ).toMatchObject({ ok: true });
+        }
+      },
+    },
+  );
+  expect(cards).toMatchObject([{ payload: { account: email } }, { payload: { account: email } }]);
+  expect(fake.callsOf("delete_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar journal requires a separate exact owner card, rechecks the full event and consumes one compensation", async () => {
+  const changed = { ...savedAssembly, organizer: { ...savedAssembly.organizer, id: "changed" } };
+  const { fake, audit } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [{ data: changed }, { data: savedAssembly }],
+        delete_event: { data: { id: assembly.id, status: "cancelled" } },
+      },
+      answer(frame) {
+        if (frame.type !== "tool_approval_request") return;
+        return {
+          type: "tool_approval",
+          toolUseId: frame.toolUseId,
+          turnId: frame.turnId,
+          channel: "card",
+          updatedInput: frame.input,
+        };
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const listing = await request();
+        expect(listing, "CALENDAR_COMPENSATION_LIST").toMatchObject({
+          inverses: [
+            { operation: "calendar.event.create", undo: { available: false }, compensation: true },
+          ],
+        });
+        const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+        expect(await request("/undo", { inverseId })).toMatchObject({
+          ok: false,
+          error: { reason: "separate_approval" },
+        });
+        const review = async () => {
+          const preview = await request("/compensation", { inverseId });
+          expect(preview).toMatchObject({
+            ok: true,
+            card: {
+              operation: "calendar.event.delete",
+              effect: "irreversible",
+              payload: { compensation: true, before: { title: assembly.summary }, after: null },
+            },
+          });
+          return { inverseId, channel: "card", approvalId: preview.approvalId, card: preview.card };
+        };
+        const edited = await review();
+        expect(
+          await request("/compensation", {
+            ...edited,
+            card: { ...(edited.card as object), tainted: false },
+          }),
+        ).toMatchObject({ ok: false });
+        expect(await request("/compensation", await review())).toMatchObject({
+          ok: false,
+          error: { reason: "event_changed" },
+        });
+        const exact = await review();
+        expect(await request("/compensation", exact)).toMatchObject({
+          ok: true,
+          operation: "calendar.event.delete",
+        });
+        expect(await request("/compensation", exact)).toMatchObject({ ok: false });
+      },
+    },
+  );
+  expect(
+    audit.map((e) => e.payload),
+    "CALENDAR_DIRECT_UNDO_AUDIT",
+  ).toContainEqual(
+    expect.objectContaining({
+      operation: "calendar.event.create",
+      reason: "separate_approval",
+      effect: "irreversible",
+    }),
+  );
+  expect(
+    audit.map((e) => e.payload),
+    "CALENDAR_COMPENSATION_AUDIT",
+  ).toContainEqual(
+    expect.objectContaining({
+      operation: "calendar.event.delete",
+      decision: "approved",
+      admission: null,
+      decisionEventId: expect.any(Number),
+      outcome: "returned",
+    }),
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event", "get_event", "delete_event"]);
+  expect(fake.callsOf("delete_event")[0]?.params.arguments).toEqual({
+    eventId: assembly.id,
+    notificationLevel: "NONE",
+  });
+}, 60_000);
+
+function approveCalendar(frame: ServerMessage): ClientMessage | undefined {
+  if (frame.type === "tool_approval_request")
+    return {
+      type: "tool_approval",
+      toolUseId: frame.toolUseId,
+      turnId: frame.turnId,
+      channel: "card",
+      updatedInput: frame.input,
+    };
+}
+test("calendar updates refuse drift beyond the timestamp, a new audience and incomplete evidence before dispatch", async () => {
+  const results: Result[] = [],
+    cards: unknown[] = [];
+  const changes = [
+    { creator: { id: "another" } },
+    { attendees: [{ email: "penelope@example.com", self: true }] },
+    { attendees: undefined },
+    { attendeesOmitted: true },
+    { organizer: undefined },
+    { updated: undefined },
+    { recurrence: ["RRULE:FREQ=DAILY"] },
+    { eventType: "WORKING_LOCATION" },
+    { conferenceUrl: "https://example.com" },
+    { attachments: [{ fileUrl: "https://example.com" }] },
+    { status: "cancelled" },
+    { id: "another" },
+    { visibility: "public" },
+    { attendees: [{ email: savedAssembly.organizer.email, additionalGuests: 1 }] },
+  ];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const event = (list.result!.events as { event: string }[])[0]!.event;
+      const input = {
+        action: "update",
+        calendar: "primary",
+        event,
+        scope: "instance",
+        location: "Hall",
+      };
+      for (const _ of changes) results.push(await call(calendarEvent, input));
+      for (const extra of [
+        { scope: "following" },
+        { scope: "series" },
+        { notification: "all" },
+        { attendees: ["penelope@example.com"] },
+        { event: "ev_AAAAAAAAAAAAAAAAAAAAAA" },
+      ])
+        results.push(await call(calendarEvent, { ...input, ...extra }));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        list_events: { data: { events: [savedAssembly] } },
+        get_event: changes.flatMap((change) => [
+          { data: savedAssembly },
+          { data: { ...savedAssembly, ...change } },
+        ]),
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(fake.callsOf("update_event"), "CALENDAR_LOCKED_REREAD").toEqual([]);
+  expect(results[0]).toMatchObject({ ok: false, error: { reason: "prepared_changed" } });
+  expect(results.every((r) => !r.ok)).toBe(true);
+  expect(cards).toHaveLength(changes.length);
+  expect(fake.callsOf("get_event")).toHaveLength(2 * changes.length);
+}, 60_000);
+
+test("calendar write scope cannot be supplied by a Gmail grant", async () => {
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      results.push(await call(calendarEvent, createAssembly));
+    },
+    {
+      calendarScopes: [...calendarScopes, "https://www.googleapis.com/auth/gmail.modify"],
+      policy: writePolicy,
+      answer: approveCalendar,
+    },
+  );
+  expect(results).toMatchObject([{ ok: false, error: { reason: "write_scope_missing" } }]);
+  expect(fake.requests).toEqual([]);
+}, 60_000);
+
+test("calendar refuses an edited card, standing choices, voice and a missing echo", async () => {
+  const results: Result[] = [];
+  let count = 0;
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      for (let i = 0; i < 5; i++) results.push(await call(calendarEvent, createAssembly));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: { create_event: { data: savedAssembly } },
+      answer(frame) {
+        if (frame.type !== "tool_approval_request") return;
+        const allow = approveCalendar(frame)!;
+        if (allow.type !== "tool_approval") throw Error("Expected approval");
+        switch (++count) {
+          case 1:
+            return { ...allow, updatedInput: { ...frame.input, tainted: true } };
+          case 2:
+            return { ...allow, always: true };
+          case 3:
+            return { ...allow, forSession: true };
+          case 4:
+            return { ...allow, channel: "voice" };
+          case 6:
+            return { ...allow, updatedInput: undefined };
+          default:
+            return {
+              type: "tool_denial",
+              toolUseId: frame.toolUseId,
+              turnId: frame.turnId,
+              message: "Keep weaving",
+            };
+        }
+      },
+    },
+  );
+  expect(fake.calls, "CALENDAR_REQUIRE_ECHO").toEqual([]);
+  expect(results.every((r) => !r.ok)).toBe(true);
+  expect(results.slice(0, 3)).toMatchObject(
+    ["edited", "standing_choice_unavailable", "standing_choice_unavailable"].map((reason) => ({
+      error: { reason },
+    })),
+  );
+  expect(count).toBeGreaterThanOrEqual(6);
+}, 60_000);
+
+test("calendar tainted creates still require the exact card and never retry a lost reply", async () => {
+  const cards: unknown[] = [],
+    results: Result[] = [];
+  const { fake, audit } = await hostedTurn(
+    "pi",
+    async (call) => {
+      results.push(
+        await call(calendarRead, {
+          target: "events",
+          calendar: "primary",
+          view: "content",
+          ...windowAtIthaca,
+        }),
+      );
+      results.push(await call(calendarEvent, createAssembly));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        list_events: { data: { events: [savedAssembly] } },
+        create_event: { status: 503 },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      async inspect(app, _reload, _frames, principal) {
+        expect(app.db.query("SELECT operation,state FROM google_inverses").all()).toEqual([
+          { operation: "calendar.event.create", state: "unknown" },
+        ]);
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        expect(await request("/undo", { inverseId }), "CALENDAR_UNKNOWN_WRITE_UNDO").toMatchObject({
+          ok: false,
+          error: { reason: "outcome_unknown", message: expect.stringContaining("Check Calendar") },
+        });
+      },
+    },
+  );
+  expect(results).toMatchObject([{ ok: true }, { ok: false, error: { code: "outcome_unknown" } }]);
+  expect(cards).toMatchObject([
+    {
+      tainted: true,
+      effect: "irreversible",
+      offers: { allow_always: false, allow_for_session: false },
+    },
+  ]);
+  expect(
+    audit.map((e) => e.payload),
+    "CALENDAR_UNKNOWN_WRITE_AUDIT",
+  ).toContainEqual(
+    expect.objectContaining({
+      operation: "calendar.event.create",
+      reason: "outcome_unknown",
+      effect: "irreversible",
+    }),
+  );
+  expect(fake.calls).toEqual(["list_events", "create_event"]);
+}, 60_000);
+
+function calendarConfirmation() {
+  const exact = prompt();
+  const params = exact.inputRequests.approval_choice.params;
+  Reflect.deleteProperty(params, "message");
+  Reflect.deleteProperty(params.requestedSchema.properties.approval_choice, "title");
+  return exact;
+}
+
+test("calendar declines a different Google confirmation and answers the exact one once", async () => {
+  const exact = calendarConfirmation();
+  const conflicting = structuredClone(exact);
+  conflicting.inputRequests.approval_choice.params.message = "Delete the assembly?";
+  const titled = structuredClone(exact);
+  titled.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.title =
+    "Delete the assembly?";
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      for (let i = 0; i < 4; i++) results.push(await call(calendarEvent, createAssembly));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: [
+          { result: { ...exact, arguments: { summary: "Changed" } } },
+          { result: conflicting },
+          { result: titled },
+          { result: exact },
+          { data: savedAssembly },
+        ],
+      },
+      answer: approveCalendar,
+    },
+  );
+  expect(results, "CALENDAR_CONFIRMATION_BOUND").toMatchObject([
+    { ok: false, error: { code: "approval_denied" } },
+    { ok: false, error: { code: "approval_denied" } },
+    { ok: false, error: { code: "approval_denied" } },
+    { ok: true },
+  ]);
+  const calls = fake.callsOf("create_event");
+  expect(calls.map((c) => c.params.requestState)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    exact.requestState,
+  ]);
+  expect(calls[4]?.params.arguments).toEqual(calls[3]?.params.arguments);
+  expect(calls[4]?.params.inputResponses).toMatchObject({
+    approval_choice: { content: { approval_choice: "ALLOW_ONCE" } },
+  });
+}, 60_000);
+
+async function calendarJournal(
+  app: Awaited<ReturnType<typeof createApp>>,
+  principal: ReturnType<typeof createPrincipal>,
+) {
+  const cookie = (
+    await generateSignedCookie("brain_ui_session", principal.id, COOKIE_SECRET)
+  ).split(";")[0]!;
+  const path = `http://127.0.0.1/api/sessions/${SESSION}/google/inverses`;
+  return async function request(extra = "", body?: object) {
+    const response = await app.fetch(
+      new Request(path + extra, {
+        method: body ? "POST" : "GET",
+        headers: {
+          cookie,
+          "content-type": "application/json",
+          origin: "http://127.0.0.1",
+          host: "127.0.0.1",
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
+    return response.json() as Promise<Record<string, unknown>>;
+  };
+}
+
+test("calendar journal restores only the approved edit and rejects corrupted, expired and replayed records", async () => {
+  const edited = { ...savedAssembly, location: "Hall" };
+  const { fake } = await hostedTurn(
+    "claude",
+    async (call) => {
+      const list = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const event = (list.result!.events as { event: string }[])[0]!.event;
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          event,
+          scope: "instance",
+          location: "Hall",
+        }),
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        list_events: { data: { events: [savedAssembly] } },
+        get_event: [{ data: savedAssembly }, { data: savedAssembly }, { data: edited }],
+        update_event: [{ data: edited }, { data: savedAssembly }],
+      },
+      answer: approveCalendar,
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({
+          ok: true,
+          card: {
+            operation: "calendar.event.update",
+            payload: { before: { location: "Hall" }, after: { location: "" }, compensation: true },
+          },
+        });
+        const exact = {
+          inverseId,
+          channel: "card",
+          approvalId: preview.approvalId,
+          card: preview.card,
+        };
+        expect(await request(path, { ...exact, channel: "voice" })).toHaveProperty("error");
+        const row = app.db
+          .query("SELECT precondition_json,expires_at,snapshot FROM google_inverses")
+          .get() as { precondition_json: string; expires_at: number; snapshot: Uint8Array };
+        const change = (pre: string, expiry: number, bytes: Uint8Array) =>
+          seedServingDb(app.db, (db) =>
+            db
+              .query("UPDATE google_inverses SET precondition_json=?,expires_at=?,snapshot=?")
+              .run(pre, expiry, bytes),
+          );
+        for (const [pre, expiry, bytes] of [
+          ["{}", row.expires_at, row.snapshot],
+          [
+            JSON.stringify({ ...JSON.parse(row.precondition_json), target: "0".repeat(64) }),
+            row.expires_at,
+            row.snapshot,
+          ],
+          [row.precondition_json, Date.now() - 1, row.snapshot],
+          [
+            row.precondition_json,
+            row.expires_at,
+            new TextEncoder().encode(
+              new TextDecoder().decode(row.snapshot).replace("Ithaca", "Changed"),
+            ),
+          ],
+        ] as const) {
+          change(pre, expiry, bytes);
+          expect(await request(path, { inverseId })).toMatchObject({ ok: false });
+        }
+        change(row.precondition_json, row.expires_at, row.snapshot);
+        expect(await request(path, exact)).toMatchObject({
+          ok: true,
+          operation: "calendar.event.update",
+        });
+        expect(await request(path, exact)).toMatchObject({ ok: false });
+        expect(app.db.query("SELECT state,snapshot FROM google_inverses").get()).toEqual({
+          state: "undone",
+          snapshot: null,
+        });
+        const restored = app.db
+          .query("SELECT brain_id,account_identity,inverse_json FROM google_inverses")
+          .get() as { brain_id: string; account_identity: string; inverse_json: string };
+        const { result, undo } = JSON.parse(restored.inverse_json);
+        expect(undo.calendarFingerprint, "CALENDAR_RESTORED_FINGERPRINT").toMatch(/^[a-f0-9]{64}$/);
+        const { createGoogleInverseReader } = await import("../src/google/undo.js");
+        const reader = createGoogleInverseReader(app.db);
+        const changed = (hash: string) =>
+          reader.calendarChanged(
+            restored.brain_id,
+            restored.account_identity,
+            "primary",
+            assembly.id,
+            hash,
+          );
+        expect(changed(undo.calendarFingerprint)).toBe(false);
+        expect(changed(result.fingerprint)).toBe(true);
+        for (const field of ["eventId", "result.id"]) {
+          seedServingDb(app.db, (db) =>
+            db
+              .query("UPDATE google_inverses SET inverse_json=json_set(?, ?, 'other')")
+              .run(restored.inverse_json, "$." + field),
+          );
+          expect(changed(undo.calendarFingerprint), "CALENDAR_CONFLICTING_TARGET " + field).toBe(
+            true,
+          );
+        }
+      },
+    },
+  );
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
+    ["Hall", ""].map((location) => ({ eventId: assembly.id, notificationLevel: "NONE", location })),
+  );
+}, 60_000);
+
+test("calendar refuses uncertain initial evidence before offering the edit", async () => {
+  const cards: unknown[] = [],
+    results: Result[] = [];
+  const unknown = [
+    { attendees: undefined },
+    { attendees: [savedAssembly.organizer, savedAssembly.organizer] },
+    { attendees: [{ email: "penelope@example.com", self: true }] },
+    { attendeesOmitted: true },
+    { attendees: [{ email: "Odysseus <odysseus@example.com>" }] },
+    { organizer: { email: "Odysseus <odysseus@example.com>" } },
+    { organizer: undefined },
+    { updated: undefined },
+    { eventType: undefined },
+    { eventType: "UNKNOWN" },
+    { eventType: "FOCUS_TIME" },
+    { recurringEventId: "series" },
+    { start: { ...savedAssembly.start, timeZone: "Europe/Athens" } },
+  ];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const event = (list.result!.events as { event: string }[])[0]!.event;
+      for (const _ of unknown)
+        results.push(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            event,
+            scope: "instance",
+            start: "2026-07-12T10:00:00Z",
+            end: "2026-07-12T11:00:00Z",
+          }),
+        );
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy + "\n  calendar: {invite: [self]}",
+      scenario: {
+        list_events: { data: { events: [savedAssembly] } },
+        get_event: unknown.map((change) => ({ data: { ...savedAssembly, ...change } })),
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards, "CALENDAR_AUDIENCE_EVIDENCE").toEqual([]);
+  expect(results.every((result) => !result.ok)).toBe(true);
+  expect(fake.callsOf("get_event")).toHaveLength(unknown.length);
+  expect(fake.callsOf("update_event")).toHaveLength(0);
+}, 60_000);
+
+test("calendar consumes a rejected approval before a policy can change back", async () => {
+  let file: string;
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call, _bridge, _app, brain) => {
+      file = resolve(brain, "context/policies/governance.md");
+      expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: savedAssembly },
+        delete_event: { data: { id: savedAssembly.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const review = async () => {
+          const preview = await request(path, { inverseId });
+          expect(preview.ok).toBe(true);
+          return { inverseId, channel: "card", approvalId: preview.approvalId, card: preview.card };
+        };
+        const approval = await review();
+        const original = await Bun.file(file).text();
+        await writeFile(
+          file,
+          original.replace("create: allow", "create: allow, calendar.event.delete: deny"),
+        );
+        expect(await request(path, approval)).toMatchObject({ ok: false });
+        await writeFile(file, original);
+        expect(await request(path, approval), "CALENDAR_REFUSED_REPLAY").toMatchObject({
+          ok: false,
+        });
+        expect(await request(path, await review())).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.callsOf("delete_event")).toHaveLength(1);
+}, 60000);
+
+for (const condition of ["policy", "connection", "lost reply"] as const)
+  test(`calendar journal rechecks ${condition} and never dispatches twice`, async () => {
+    const { fake, audit } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy:
+          condition === "policy"
+            ? writePolicy.replace("create: allow", "create: allow, calendar.event.delete: deny")
+            : writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: { data: savedAssembly },
+          delete_event: { status: 503 },
+        },
+        answer: approveCalendar,
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          if (condition === "policy") {
+            expect(preview).toMatchObject({ ok: false });
+            return;
+          }
+          expect(preview).toMatchObject({ ok: true });
+          if (condition === "connection")
+            await writeFile(
+              resolve(process.env.BRAIN_UI_GOOGLE_HOME!, "connection-generation"),
+              "22222222222222222222222222222222\n",
+            );
+          const exact = {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          };
+          const answer = await request(path, exact);
+          expect(answer).toMatchObject({ ok: false });
+          if (condition === "lost reply") {
+            expect(answer.error).toMatchObject({ code: "outcome_unknown" });
+            expect(await request()).toMatchObject({
+              inverses: [{ compensation: false }],
+              unknown: { count: 1, changes: [{ cause: "undo", count: 1 }] },
+            });
+            expect(
+              await request("/undo", { inverseId }),
+              "CALENDAR_UNKNOWN_COMPENSATION_UNDO",
+            ).toMatchObject({
+              ok: false,
+              error: {
+                reason: "undo_outcome_unknown",
+                message: expect.stringContaining("Check Calendar"),
+              },
+            });
+            const row = app.db
+              .query(
+                "SELECT brain_id,account_identity,json_extract(inverse_json,'$.result.fingerprint') AS fingerprint FROM google_inverses",
+              )
+              .get() as { brain_id: string; account_identity: string; fingerprint: string };
+            const { createGoogleInverseReader } = await import("../src/google/undo.js");
+            const reader = createGoogleInverseReader(app.db);
+            const changed = (id: string, fingerprint: string) =>
+              reader.calendarChanged(
+                row.brain_id,
+                row.account_identity,
+                "primary",
+                id,
+                fingerprint,
+              );
+            // Damage only the state. Neither it nor a matching original
+            // fingerprint can turn an uncertain removal into a safe edit.
+            for (const state of ["confirmed", "undone"]) {
+              seedServingDb(app.db, (db) =>
+                db.query("UPDATE google_inverses SET state=?").run(state),
+              );
+              expect(
+                changed(assembly.id, row.fingerprint),
+                "CALENDAR_CONFLICTING_STATE " + state,
+              ).toBe(true);
+              expect(changed("unrelated", "0".repeat(64))).toBe(false);
+              expect(await request()).toMatchObject({
+                inverses: [{ compensation: false, undo: { reason: "undo_outcome_unknown" } }],
+                unknown: { count: 1, changes: [{ cause: "undo" }] },
+              });
+            }
+            seedServingDb(app.db, (db) => db.run("UPDATE google_inverses SET state='unknown'"));
+            const { precondition_json } = app.db
+              .query("SELECT precondition_json FROM google_inverses")
+              .get() as { precondition_json: string };
+            // The target digest of a create covers the calendar alone.
+            // Combine it with the event ID if the calendar field is damaged.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET precondition_json=json_remove(precondition_json,'$.returnedTarget'), inverse_json=json_set(inverse_json,'$.calendar','loom@example.com')",
+              ),
+            );
+            expect(changed(assembly.id, "0".repeat(64)), "CALENDAR_LOST_DELETE_CALENDAR").toBe(
+              true,
+            );
+            expect(changed("unrelated", "0".repeat(64))).toBe(false);
+            expect(
+              reader.calendarChanged(
+                row.brain_id,
+                row.account_identity,
+                "hall@example.com",
+                assembly.id,
+                "0".repeat(64),
+              ),
+            ).toBe(false);
+            seedServingDb(app.db, (db) =>
+              db
+                .query(
+                  "UPDATE google_inverses SET precondition_json=?,inverse_json=json_set(inverse_json,'$.calendar','primary')",
+                )
+                .run(precondition_json),
+            );
+            // The original create had no target id before dispatch. The
+            // verified snapshot still identifies the event after a lost delete.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.result.id')",
+              ),
+            );
+            expect(changed(assembly.id, "0".repeat(64)), "CALENDAR_LOST_DELETE_TARGET").toBe(true);
+            expect(changed("unrelated", "0".repeat(64))).toBe(false);
+            // Without the independent result digest the original snapshot
+            // can still establish a possible match.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET precondition_json=json_remove(precondition_json,'$.returnedTarget')",
+              ),
+            );
+            expect(changed(assembly.id, row.fingerprint), "CALENDAR_LOST_DELETE_SNAPSHOT").toBe(
+              true,
+            );
+            expect(changed("unrelated", "0".repeat(64))).toBe(false);
+          }
+          expect(await request(path, exact)).toMatchObject({ ok: false });
+        },
+      },
+    );
+    if (condition === "lost reply")
+      expect(
+        audit.map((e) => e.payload),
+        "CALENDAR_UNCERTAIN_AUDIT",
+      ).toContainEqual(
+        expect.objectContaining({
+          operation: "calendar.event.delete",
+          decision: "approved",
+          admission: null,
+          decisionEventId: expect.any(Number),
+          outcome: "refused",
+          code: "outcome_unknown",
+        }),
+      );
+    expect(fake.calls).toEqual(
+      condition === "lost reply" ? ["create_event", "get_event", "delete_event"] : ["create_event"],
+    );
+  }, 60_000);
+
+for (const reply of ["edit", "deletion", "edit error", "deletion confirmation"] as const)
+  test(`calendar uncertain compensating ${reply} blocks both conflicting targets`, async () => {
+    const restore = reply.startsWith("edit");
+    const edited = { ...savedAssembly, location: "Hall" };
+    const other = "loom-event-id";
+    const restored = { ...savedAssembly, id: other };
+    const deleted = { id: other, status: "cancelled" };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        if (restore)
+          expect(
+            await call(calendarEvent, {
+              action: "update",
+              calendar: "primary",
+              scope: "instance",
+              event: created.result!.event,
+              location: "Hall",
+            }),
+          ).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [savedAssembly, savedAssembly, edited].map((data) => ({ data })),
+          update_event: [
+            { data: edited },
+            reply === "edit error"
+              ? { result: { isError: true, structuredContent: restored } }
+              : { data: { ...restored, end: { dateTime: "2026-07-12T07:00:00Z" } } },
+          ],
+          delete_event:
+            reply === "deletion confirmation"
+              ? { result: { ...calendarConfirmation(), structuredContent: deleted } }
+              : { data: deleted },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[]).at(-1)!;
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview.ok).toBe(true);
+          expect(
+            await request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            }),
+          ).toMatchObject({
+            ok: false,
+            error: { code: "outcome_unknown" },
+          });
+          expect((await request()).unknown).toMatchObject({
+            count: 1,
+            changes: [{ cause: "undo" }],
+          });
+          const row = app.db
+            .query(
+              "SELECT brain_id,account_identity,inverse_json FROM google_inverses WHERE state='unknown'",
+            )
+            .get() as { brain_id: string; account_identity: string; inverse_json: string };
+          const { createGoogleInverseReader } = await import("../src/google/undo.js");
+          const reader = createGoogleInverseReader(app.db);
+          const changed = (target: string, hash = "a".repeat(64)) =>
+            reader.calendarChanged(row.brain_id, row.account_identity, "primary", target, hash);
+          expect(changed(assembly.id)).toBe(true);
+          expect(changed(other), "CALENDAR_COMPENSATION_RETURNED_TARGET").toBe(true);
+          expect(changed("unrelated")).toBe(false);
+          const undo = JSON.parse(row.inverse_json).undo;
+          expect(undo.calendarFingerprint).toMatch(/^[a-f0-9]{64}$/);
+          seedServingDb(app.db, (db) =>
+            db.run(
+              "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.undo.calendarEventId') WHERE state='unknown'",
+            ),
+          );
+          expect(changed(other), "CALENDAR_COMPENSATION_RETURNED_DIGEST").toBe(true);
+          seedServingDb(app.db, (db) =>
+            db.run(
+              "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.undo.calendarTarget') WHERE state='unknown'",
+            ),
+          );
+          expect(
+            changed(other, undo.calendarFingerprint),
+            "CALENDAR_COMPENSATION_RETURNED_SNAPSHOT",
+          ).toBe(true);
+        },
+      },
+    );
+    expect(fake.callsOf(restore ? "update_event" : "delete_event")).toHaveLength(restore ? 2 : 1);
+  }, 60000);
+
+test("calendar warns about a confirmed change when the session moves before release", async () => {
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      results.push(await call(calendarEvent, createAssembly));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: { create_event: { data: savedAssembly } },
+      prepare(app) {
+        const tools = app.wsHost.googleTools!;
+        const invoke = tools.call.bind(tools);
+        const confirmed = app.db.query("SELECT 1 FROM google_inverses WHERE state='confirmed'");
+        const spy = spyOn(tools, "call").mockImplementation((turn, call) =>
+          invoke(
+            {
+              ...turn,
+              sessionId: () => (confirmed.get() ? null : turn.sessionId()),
+            },
+            call,
+          ),
+        );
+        cleanups.push(() => {
+          spy.mockRestore();
+        });
+      },
+      answer(frame) {
+        if (frame.type !== "tool_approval_request") return;
+        return {
+          type: "tool_approval",
+          toolUseId: frame.toolUseId,
+          turnId: frame.turnId,
+          channel: "card",
+          updatedInput: frame.input,
+        };
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event"]);
+  expect(results, "CALENDAR_WITHHELD_AFTER_WRITE").toEqual([
+    {
+      ok: false,
+      tool: calendarEvent,
+      error: {
+        code: "recording_unavailable",
+        reason: "chat_not_marked",
+        message: expect.stringContaining("Check Calendar before trying again"),
+      },
+    },
+  ]);
+}, 60_000);
+
+test("calendar detects a stable external change since the preceding recorded write", async () => {
+  const changed = { ...savedAssembly, colorId: "2" };
+  let cards = 0;
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      results.push(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+      );
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: changed },
+        update_event: { data: { ...changed, location: "Hall" } },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards++;
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards, "CALENDAR_RECORDED_DRIFT").toBe(1);
+  expect(results[0]).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+  expect(fake.calls).toEqual(["create_event", "get_event"]);
+}, 60000);
+
+for (const grant of [false, true, "conflict"] as const)
+  test(`calendar compensation read uses only a separate matching session grant (${grant})`, async () => {
+    const permitted = grant === true;
+    const reread = prompt();
+    if (grant === "conflict")
+      Object.assign(reread.inputRequests.approval_choice.params, {
+        arguments: { eventId: "loom" },
+      });
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        expect(
+          (
+            await call(calendarRead, {
+              target: "event",
+              calendar: "primary",
+              event: created.result!.event,
+            })
+          ).ok,
+        ).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [
+            { result: prompt() },
+            { data: savedAssembly },
+            { result: reread },
+            { data: savedAssembly },
+          ],
+          delete_event: { data: { id: assembly.id, status: "cancelled" } },
+        },
+        answer(frame) {
+          if (frame.type !== "tool_approval_request") return;
+          if (frame.input.operation !== "calendar.events.get") return approveCalendar(frame);
+          return {
+            type: "tool_approval",
+            toolUseId: frame.toolUseId,
+            turnId: frame.turnId,
+            channel: "card",
+            forSession: grant !== false,
+            updatedInput: { choice: "ALLOW_ONCE" },
+          };
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = await request("/compensation", { inverseId });
+          const answer = await request("/compensation", {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          expect(answer, "CALENDAR_COMPENSATION_READ_GRANT").toMatchObject({ ok: permitted });
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(permitted ? 1 : 0);
+    expect(fake.callsOf("get_event")).toHaveLength(permitted ? 4 : 3);
+  }, 60000);
+
+for (const conflict of [false, true])
+  test(`calendar accepts a repeated read approval only for the exact edit target (conflict ${conflict})`, async () => {
+    const results: Result[] = [];
+    let approvals = 0;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        results.push(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            scope: "instance",
+            event: created.result!.event,
+            location: "Hall",
+          }),
+        );
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [
+            { result: prompt() },
+            { data: savedAssembly },
+            { result: conflict ? { ...prompt(), arguments: { eventId: "loom" } } : prompt() },
+            { data: savedAssembly },
+          ],
+          update_event: { data: { ...savedAssembly, location: "Hall" } },
+        },
+        answer(frame) {
+          if (frame.type !== "tool_approval_request") return;
+          if (frame.input.operation !== "calendar.events.get") return approveCalendar(frame);
+          approvals++;
+          return {
+            type: "tool_approval",
+            toolUseId: frame.toolUseId,
+            turnId: frame.turnId,
+            channel: "card",
+            updatedInput: { choice: "ALLOW_ONCE" },
+          };
+        },
+      },
+    );
+    expect(approvals).toBe(1);
+    expect(results[0], "CALENDAR_LOCKED_PROMPT_TARGET").toMatchObject(
+      conflict ? { ok: false, error: { code: "approval_denied" } } : { ok: true },
+    );
+    expect(fake.callsOf("get_event")).toHaveLength(conflict ? 3 : 4);
+    expect(fake.callsOf("update_event")).toHaveLength(conflict ? 0 : 1);
+  }, 60000);
+for (const flow of ["update", "delete"] as const)
+  for (const failure of ["settlement", "all writes"] as const)
+    test(`calendar keeps the returned target blocked during ${flow} recovery after failure of ${failure}`, async () => {
+      const other = { ...savedAssembly, id: "other-assembly" };
+      const { fake } = await hostedTurn(
+        "pi",
+        async (call, _bridge, app) => {
+          const created = await call(calendarEvent, createAssembly);
+          const first = created.result!.event as string;
+          const second = await call(calendarEvent, createAssembly);
+          expect(second).toMatchObject({ ok: true });
+          const from = flow === "update" ? "prepared" : "undoing";
+          seedServingDb(app.db, (db) =>
+            db.run(
+              `CREATE TRIGGER refuse_cleanup BEFORE UPDATE ON google_inverses WHEN OLD.state='${from}' AND ${failure === "settlement" ? "NEW.state='unknown'" : "(NEW.state='unknown' OR NEW.precondition_json<>OLD.precondition_json)"} BEGIN SELECT RAISE(ABORT,'Loom busy'); END`,
+            ),
+          );
+          if (flow === "update") {
+            expect(
+              await call(calendarEvent, {
+                action: "update",
+                calendar: "primary",
+                scope: "instance",
+                event: first,
+                location: "Hall",
+              }),
+            ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+            expect(
+              await call(calendarEvent, {
+                action: "update",
+                calendar: "primary",
+                scope: "instance",
+                event: second.result!.event as string,
+                location: "Hall",
+              }),
+              "CALENDAR_PENDING_EDIT",
+            ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+          }
+        },
+        {
+          calendarScopes: calendarWrites,
+          policy: writePolicy,
+          answer: approveCalendar,
+          scenario: {
+            create_event: [savedAssembly, other].map((data) => ({ data })),
+            get_event: (flow === "delete"
+              ? [savedAssembly, other]
+              : [savedAssembly, savedAssembly, other, other]
+            ).map((data) => ({ data })),
+            update_event: { data: other },
+            delete_event: [
+              { data: { id: other.id, status: "cancelled" } },
+              { data: { id: other.id, status: "cancelled" } },
+            ],
+          },
+          async inspect(app, _reload, _frames, principal) {
+            const request = await calendarJournal(app, principal);
+            const entries = (await request()).inverses as { inverseId: string }[];
+            const remove = async (index: number) => {
+              const { inverseId } = entries[index]!;
+              const preview = await request("/compensation", { inverseId });
+              expect(preview).toMatchObject({ ok: true });
+              return request("/compensation", {
+                inverseId,
+                channel: "card",
+                approvalId: preview.approvalId,
+                card: preview.card,
+              });
+            };
+            if (flow === "delete")
+              expect(await remove(0)).toMatchObject({
+                ok: false,
+                error: { code: "outcome_unknown" },
+              });
+            const count = () =>
+              (
+                app.db
+                  .query(
+                    "SELECT COUNT(*) AS n FROM google_inverses WHERE state IN ('undoing','prepared')",
+                  )
+                  .get() as { n: number }
+              ).n;
+            expect(count()).toBe(1);
+            expect(await remove(1), "CALENDAR_PENDING_RETURNED_TARGET").toMatchObject({
+              ok: false,
+              error: { reason: "event_changed" },
+            });
+            const { createGoogleInverseReader } = await import("../src/google/undo.js");
+            const row = app.db
+              .query(
+                "SELECT brain_id,account_identity,json_extract(inverse_json,'$.result.fingerprint') AS fingerprint FROM google_inverses WHERE state='confirmed' ORDER BY decision_event_id DESC LIMIT 1",
+              )
+              .get() as { brain_id: string; account_identity: string; fingerprint: string };
+            const blocked = () =>
+              createGoogleInverseReader(app.db).calendarChanged(
+                row.brain_id,
+                row.account_identity,
+                "primary",
+                other.id,
+                row.fingerprint,
+              );
+            if (failure === "settlement")
+              expect(blocked(), "CALENDAR_DURABLE_RETURNED_TARGET").toBe(true);
+            seedServingDb(app.db, (db) => db.run("DROP TRIGGER refuse_cleanup"));
+            await until(() => count() === 0, "CALENDAR_SETTLEMENT_RECOVERY");
+            expect(blocked()).toBe(true);
+            expect(await remove(1)).toMatchObject({
+              ok: false,
+              error: { reason: "event_changed" },
+            });
+          },
+        },
+      );
+      expect(fake.callsOf("delete_event")).toHaveLength(flow === "delete" ? 1 : 0);
+      expect(fake.callsOf("update_event")).toHaveLength(flow === "update" ? 1 : 0);
+    }, 60000);
+
+for (const sent of [false, true])
+  test(`calendar retries only local journal cleanup after a transient storage failure (sent=${sent})`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: { data: sent ? savedAssembly : { ...savedAssembly, colorId: "4" } },
+          delete_event: { status: 503 },
+        },
+        answer: approveCalendar,
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = await request("/compensation", { inverseId });
+          seedServingDb(app.db, (db) =>
+            db.run(
+              "CREATE TRIGGER refuse_cleanup BEFORE UPDATE ON google_inverses WHEN OLD.state='undoing' AND NEW.state!='undoing' BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
+            ),
+          );
+          const answer = await request("/compensation", {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          expect(answer).toMatchObject({ ok: false });
+          const row = () =>
+            app.db.query("SELECT state FROM google_inverses").get() as { state: string };
+          expect(row().state).toBe("undoing");
+          seedServingDb(app.db, (db) => db.run("DROP TRIGGER refuse_cleanup"));
+          await until(() => row().state !== "undoing", "CALENDAR_LOCAL_RECOVERY");
+          expect(row().state).toBe(sent ? "unknown" : "confirmed");
+          expect(await request()).toMatchObject({ unknown: { count: sent ? 1 : 0 } });
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(sent ? 1 : 0);
+  }, 60000);
+
+test("calendar read-only sessions retain the original event tool bytes in both backends", async () => {
+  const { createPiBridgeTools } = await import("../../ui-backend-pi/src/bridge-tools.js");
+  const { createTurnContext } = await import("../../ui-backend-pi/src/turn-context.js");
+  const { createBrainUiMcpServer } = await import("../../ui-backend-claude/src/ask-user-tool.js");
+  const original =
+    "Create, update or delete a Google Calendar event by handle. Calendar changes are unavailable. On an unavailable or policy_denied error, tell the user and stop.";
+  const pi = createPiBridgeTools({
+    brainPath: ROOT,
+    turn: createTurnContext(),
+    capabilities: { google: true, calendarTools: "reads" },
+  });
+  let roster: unknown[] = [];
+  const server = createBrainUiMcpServer({
+    google: {},
+    calendarTools: "reads",
+    stableRoster: true,
+    brainPath: ROOT,
+    observeTools: (tools) => {
+      roster = tools;
+    },
+  });
+  try {
+    expect(pi.find((t) => t.name === calendarEvent)?.description, "CALENDAR_RETAINED_PI").toBe(
+      original,
+    );
+    expect(roster, "CALENDAR_RETAINED_CLAUDE").toContainEqual(
+      expect.objectContaining({ description: original }),
+    );
+  } finally {
+    await server.instance.close();
+  }
+});
+
+test("calendar journal accepts a new login by the chat owner only with its own separate approval", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: savedAssembly },
+        delete_event: { data: { id: assembly.id, status: "cancelled" } },
+      },
+      answer: approveCalendar,
+      async inspect(app, _reload, _frames, principal) {
+        const first = await calendarJournal(app, principal);
+        const next = seedServingDb(app.db, (db) =>
+          createPrincipal(db, { authMethod: "password", label: "Odysseus", ttlSeconds: 60 }),
+        );
+        const second = await calendarJournal(app, next);
+        const { inverseId } = ((await first()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const ticket = async (request: typeof first) => {
+          const preview = await request(path, { inverseId });
+          expect(preview, "CALENDAR_OWNER_RELOGIN").toMatchObject({ ok: true });
+          return { inverseId, channel: "card", approvalId: preview.approvalId, card: preview.card };
+        };
+        expect(await second()).toMatchObject({ inverses: [{ compensation: true }] });
+        expect(await second(path, await ticket(first))).toMatchObject({ ok: false });
+        expect(await second(path, await ticket(second))).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
+}, 60_000);
+
+test("calendar journal refuses an older create after an uncertain edit even when the event still looks unchanged", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+      ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: Array.from({ length: 3 }, () => ({ data: savedAssembly })),
+        update_event: { status: 503 },
+        delete_event: { data: { id: assembly.id, status: "cancelled" } },
+      },
+      answer: approveCalendar,
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = app.db
+          .query(
+            "SELECT inverse_id AS inverseId FROM google_inverses WHERE operation='calendar.event.create'",
+          )
+          .get() as { inverseId: string };
+        const row = app.db
+          .query(
+            "SELECT inverse_id,brain_id,account_identity,inverse_json,precondition_json FROM google_inverses WHERE state='unknown'",
+          )
+          .get() as {
+          inverse_id: string;
+          brain_id: string;
+          account_identity: string;
+          inverse_json: string;
+          precondition_json: string;
+        };
+        const original = JSON.parse(row.inverse_json);
+        const pre = JSON.parse(row.precondition_json);
+        const { createGoogleInverseReader } = await import("../src/google/undo.js");
+        const reader = createGoogleInverseReader(app.db);
+        const changed = (target: string, hash: string) =>
+          reader.calendarChanged(row.brain_id, row.account_identity, "primary", target, hash);
+        for (const identity of ["", "loom@example.com"]) {
+          seedServingDb(app.db, (db) =>
+            db
+              .query("UPDATE google_inverses SET account_identity=? WHERE state='unknown'")
+              .run(identity),
+          );
+          expect(changed(assembly.id, pre.snapshot), "CALENDAR_ACCOUNT_EVIDENCE").toBe(true);
+          expect(changed("unrelated", "b".repeat(64))).toBe(false);
+          expect(
+            reader.calendarChanged(
+              row.brain_id,
+              "hall@example.com",
+              "primary",
+              assembly.id,
+              pre.snapshot,
+            ),
+          ).toBe(false);
+        }
+        seedServingDb(app.db, (db) =>
+          db
+            .query("UPDATE google_inverses SET account_identity=? WHERE state='unknown'")
+            .run(row.account_identity),
+        );
+        for (const [operation, inverse, precondition = row.precondition_json] of [
+          ...["primary", undefined, null, "", 42].map(
+            (calendar) =>
+              ["calendar.event.update", JSON.stringify({ ...original, calendar })] as const,
+          ),
+          ["gmail.draft.save", row.inverse_json, "{}"],
+          [new Uint8Array([0, 255]), row.inverse_json],
+          ["unknown", row.inverse_json],
+          ["gmail.modify", "{}", row.precondition_json],
+          ["calendar.event.update", JSON.stringify({ ...original, eventId: undefined })],
+          ["calendar.event.update", JSON.stringify({ ...original, eventId: "other" })],
+          ["calendar.event.update", JSON.stringify({ ...original, calendar: "other" })],
+          ["calendar.event.update", "{}"],
+          [
+            "calendar.event.update",
+            "{}",
+            JSON.stringify({ snapshot: pre.snapshot, binding: pre.binding }),
+          ],
+        ] as const) {
+          seedServingDb(app.db, (db) =>
+            db
+              .query(
+                "UPDATE google_inverses SET operation=?,inverse_json=?,precondition_json=? WHERE state='unknown'",
+              )
+              .run(operation, inverse, precondition),
+          );
+          expect(changed("unrelated", "a".repeat(64))).toBe(false);
+          const reported = operation === "calendar.event.update" ? operation : "calendar.unknown";
+          const change = {
+            inverseId: row.inverse_id,
+            operation: reported,
+            count: 1,
+            messageIds: [],
+            draftIds: [],
+          };
+          const listing = await request();
+          expect(listing.unknown, "CALENDAR_UNCERTAIN_COUNT " + String(operation)).toMatchObject({
+            count: 1,
+            changes: [change],
+          });
+          expect(listing.inverses).toContainEqual(
+            expect.objectContaining({
+              inverseId: row.inverse_id,
+              operation: reported,
+              compensation: false,
+              undo: { available: false, reason: "outcome_unknown" },
+            }),
+          );
+          expect(
+            await request("/undo", { inverseId: row.inverse_id }),
+            "CALENDAR_UNCERTAIN_GUIDANCE",
+          ).toMatchObject({
+            ok: false,
+            error: {
+              reason: "outcome_unknown",
+              message: expect.stringContaining("Check Calendar"),
+            },
+            mayHaveChanged: change,
+          });
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview).toMatchObject({ ok: true });
+          const answer = await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          expect(
+            answer,
+            "CALENDAR_NEWER_UNCERTAIN " + String(operation) + " " + inverse,
+          ).toMatchObject({
+            ok: false,
+            error: { reason: "event_changed" },
+          });
+        }
+        expect(
+          app.db.query("SELECT state FROM google_inverses ORDER BY decision_event_id").all(),
+        ).toEqual([{ state: "confirmed" }, { state: "unknown" }]);
+        // Eviction of a session handle and a later change to the live event
+        // must not erase the identity of an uncertain edit.
+        seedServingDb(app.db, (db) => {
+          db.query("DELETE FROM google_calendar_handles").run();
+          db.query("DELETE FROM google_inverses WHERE state='confirmed'").run();
+          db.query("UPDATE google_inverses SET inverse_json='{}',precondition_json=?").run(
+            row.precondition_json,
+          );
+        });
+        expect(changed(assembly.id, "b".repeat(64)), "CALENDAR_RETAINED_TARGET").toBe(true);
+        expect(changed("unrelated", "b".repeat(64))).toBe(false);
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event", "get_event", "update_event"]);
+}, 60_000);
+
+test("calendar detects duplicate target keys even when the first value names another event", async () => {
+  await hostedTurn(
+    "pi",
+    async (call) => {
+      expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: { create_event: { data: savedAssembly } },
+      answer: approveCalendar,
+      async inspect(app) {
+        const row = app.db
+          .query("SELECT brain_id,account_identity,inverse_json FROM google_inverses")
+          .get() as { brain_id: string; account_identity: string; inverse_json: string };
+        const { createGoogleInverseReader } = await import("../src/google/undo.js");
+        const reader = createGoogleInverseReader(app.db);
+        const changed = (target: string) =>
+          reader.calendarChanged(
+            row.brain_id,
+            row.account_identity,
+            "primary",
+            target,
+            JSON.parse(row.inverse_json).result.fingerprint,
+          );
+        expect(changed(assembly.id)).toBe(false);
+        for (const [key, value] of [
+          ["id", '"other"'],
+          ["result", '{"id":"other"}'],
+          ["calendar", '"other"'],
+        ]) {
+          const json = row.inverse_json.replace(
+            '"' + key + '":',
+            '"' + key + '":' + value + ',"' + key + '":',
+          );
+          expect(json).not.toEqual(row.inverse_json);
+          seedServingDb(app.db, (db) =>
+            db.query("UPDATE google_inverses SET inverse_json=?").run(json),
+          );
+          expect(changed(assembly.id), "CALENDAR_DUPLICATE_TARGET " + key).toBe(true);
+          expect(changed("unrelated")).toBe(false);
+        }
+      },
+    },
+  );
+}, 60_000);
+
+for (const tainted of [false, true])
+  test(`calendar create still requires one exact card with a stored ${tainted ? "session allowance" : "remembered approval"}`, async () => {
+    const cards: unknown[] = [];
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call, _bridge, app, brain) => {
+        const { principal_id, brain_id, account } = app.db
+          .query("SELECT principal_id,brain_id,account FROM google_training_confirmations")
+          .get() as { principal_id: string; brain_id: string; account: string };
+        const operation = "calendar.event.create";
+        // Calendar exposes no standing choice. Seed a matching operation in
+        // the actual store as if a previous release had allowed one.
+        if (tainted) {
+          expect(
+            (
+              await call(calendarRead, {
+                target: "events",
+                calendar: "primary",
+                view: "content",
+                ...windowAtIthaca,
+              })
+            ).ok,
+          ).toBe(true);
+          const { host_epoch } = app.db
+            .query("SELECT host_epoch FROM google_host_leases")
+            .get() as { host_epoch: string };
+          const context = {
+            principalId: principal_id,
+            brainId: brain_id,
+            accountIdentity: account,
+            sessionId: SESSION,
+            hostEpoch: host_epoch,
+            policyHash: governancePolicyReaderFor(brain).load().hash!,
+            tainted,
+            authorized: true,
+            now: Date.now(),
+          };
+          seedServingDb(app.db, (db) =>
+            setupAllowances(db).grant(context, operation, ["action"], "prior-card"),
+          );
+          expect(createGoogleAllowances(app.db).read(context)).toMatchObject([
+            { operation, remaining_items: 100 },
+          ]);
+        } else {
+          const scope = { principal_id, brain_id, account_identity: account };
+          const ledger = openGoogleLedger(app.db.filename + ".google-ledger.sqlite");
+          ledger.remember(scope, operation, ["action"], Date.now());
+          expect(ledger.approvals(scope)).toMatchObject([{ operation }]);
+          ledger.close();
+        }
+        expect(
+          await call(calendarEvent, createAssembly),
+          "CALENDAR_STORED_AUTHORITY",
+        ).toMatchObject({ ok: true, admission: "card", effect: "irreversible" });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy.replace("create: allow", "create: ask"),
+        scenario: {
+          list_events: { data: { events: [savedAssembly] } },
+          create_event: { data: savedAssembly },
+        },
+        answer(frame) {
+          if (frame.type === "tool_approval_request") cards.push(frame.input);
+          return approveCalendar(frame);
+        },
+      },
+    );
+    expect(cards, "CALENDAR_STORED_CARD").toMatchObject([
+      {
+        operation: "calendar.event.create",
+        tainted,
+        offers: { allow_always: false, allow_for_session: false },
+        payload: { after: { title: assembly.summary } },
+      },
+    ]);
+    expect(fake.callsOf("create_event")).toHaveLength(1);
+  }, 60_000);
+
+for (const fault of ["busy", "disconnect", "purge", "audit"] as const)
+  test(`calendar journal accounts for a compensation interrupted by ${fault}`, async () => {
+    const held = Promise.withResolvers<void>();
+    if (fault === "busy") {
+      const make = writeEngine.createGoogleWriteEngine;
+      const spy = spyOn(writeEngine, "createGoogleWriteEngine").mockImplementation((...args) => {
+        const engine = make(...args);
+        engine.accountLock = async () => {
+          throw new Error("account lock timed out");
+        };
+        return engine;
+      });
+      cleanups.push(() => spy.mockRestore());
+    }
+    let fencedDuringAudit: Promise<void> | undefined;
+    if (fault === "audit") {
+      const make = hostModule.createGoogleToolsHost;
+      const spy = spyOn(hostModule, "createGoogleToolsHost").mockImplementation((options) => {
+        const tools = make({
+          ...options,
+          async audit(scope, line, generation) {
+            await options.audit!(scope, line, generation);
+            if (line.operation === "calendar.event.delete") fencedDuringAudit = tools.fence();
+          },
+        });
+        return tools;
+      });
+      cleanups.push(() => spy.mockRestore());
+    }
+    let count = 0;
+    let calls: ReturnType<typeof createIthacaMcp>;
+    const { fake, audit } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: { data: savedAssembly },
+          delete_event: { data: { id: assembly.id, status: "cancelled" }, wait: held.promise },
+        },
+        prepare(_app, mcp) {
+          calls = mcp;
+        },
+        answer: approveCalendar,
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = await request("/compensation", { inverseId });
+          expect(preview.ok).toBe(true);
+          const pending = request("/compensation", {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          if (fault === "busy") {
+            expect(await pending, "CALENDAR_BUSY_REFUSED").toMatchObject({
+              ok: false,
+              error: { code: "unavailable", reason: "account_busy" },
+            });
+            expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
+              state: "confirmed",
+            });
+            return;
+          }
+          const tools = app.wsHost.googleTools!;
+          if (fault === "audit") {
+            held.resolve();
+            const answer = await pending;
+            expect(fencedDuringAudit).toBeDefined();
+            await fencedDuringAudit;
+            count = tools.purge().unrecordedWrites;
+            expect(answer, "CALENDAR_COMPENSATION_AUDIT_FENCE").toMatchObject({
+              ok: false,
+              error: { code: "outcome_unknown", reason: "cancelled" },
+            });
+            return;
+          }
+          try {
+            await until(
+              () => calls.callsOf("delete_event").length === 1,
+              "the pending Calendar compensation",
+            );
+            const fenced = tools.fence();
+            // Simulate the drain deadline expiring while the change still runs.
+            if (fault === "purge") count = tools.purge().unrecordedWrites;
+            held.resolve();
+            await fenced;
+            if (fault === "disconnect") count = tools.purge().unrecordedWrites;
+            expect(await pending, "CALENDAR_DISCONNECT_REFUSED").toMatchObject({
+              ok: false,
+              error: { code: "outcome_unknown" },
+            });
+          } finally {
+            held.resolve();
+          }
+        },
+      },
+    );
+    const lines = audit
+      .map((e) => e.payload)
+      .filter((e) => e.operation === "calendar.event.delete");
+    expect([lines.length, count], "CALENDAR_COMPENSATION_ACCOUNTED").toEqual(
+      fault === "purge" ? [0, 1] : [1, 0],
+    );
+    if (fault === "audit") expect(lines[0]).toMatchObject({ outcome: "returned" });
+    else if (fault !== "purge")
+      expect(lines[0]).toMatchObject({
+        outcome: "refused",
+        code: fault === "busy" ? "unavailable" : "outcome_unknown",
+        reason: fault === "busy" ? "account_busy" : "cancelled",
+      });
+    expect(fake.callsOf("delete_event")).toHaveLength(fault === "busy" ? 0 : 1);
+  }, 60_000);
+
+test("calendar refuses duplicate audience keys on the locked read before updating", async () => {
+  const rawStructuredContent = JSON.stringify(savedAssembly).replace(
+    '"attendees":[]',
+    '"attendees":[{"email":"penelope@example.com"}],"attendees":[]',
+  );
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+        "CALENDAR_DUPLICATE_AUDIENCE",
+      ).toMatchObject({ ok: false });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [{ data: savedAssembly }, { rawStructuredContent }],
+        update_event: { data: { ...savedAssembly, location: "Hall" } },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards).toHaveLength(2);
+  expect(fake.calls).toEqual(["create_event", "get_event", "get_event"]);
+}, 60_000);
+
+for (const [status, code, reason] of [
+  [400, "transport_incompatible", "http_status"],
+  [422, "transport_incompatible", "http_status"],
+  [429, "rate_limited", "http_429"],
+  [404, "transport_incompatible", "http_404"],
+] as const) {
+  test(`calendar edit refused with HTTP ${status} leaves no uncertain entry and requires fresh approval`, async () => {
+    let approvals = 0;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        const edit = {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        };
+        expect(await call(calendarEvent, edit)).toMatchObject({
+          ok: false,
+          error: { code, reason },
+        });
+        expect(approvals).toBe(2);
+        expect(await call(calendarEvent, edit), "CALENDAR_REFUSED_EDIT").toMatchObject({
+          ok: true,
+        });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: Array.from({ length: 4 }, () => ({ data: savedAssembly })),
+          update_event: [{ status }, { data: { ...savedAssembly, location: "Hall" } }],
+        },
+        answer(frame) {
+          if (frame.type === "tool_approval_request") approvals++;
+          return approveCalendar(frame);
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          expect(await request()).toMatchObject({
+            inverses: [
+              { operation: "calendar.event.create" },
+              { operation: "calendar.event.update" },
+            ],
+            unknown: { count: 0 },
+          });
+        },
+      },
+    );
+    expect(approvals).toBe(3);
+    expect(fake.callsOf("update_event")).toHaveLength(2);
+  }, 60000);
+  test(`calendar compensation refused with HTTP ${status} releases the entry but consumes the approval`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [{ data: savedAssembly }, { data: savedAssembly }],
+          delete_event: [{ status }, { data: { id: assembly.id, status: "cancelled" } }],
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const path = "/compensation";
+          const ticket = async () => {
+            const preview = await request(path, { inverseId });
+            expect(preview).toMatchObject({ ok: true });
+            return {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            };
+          };
+          const first = await ticket();
+          expect(await request(path, first), "CALENDAR_REFUSED_COMPENSATION").toMatchObject({
+            ok: false,
+            error: { code, reason },
+          });
+          expect(await request()).toMatchObject({
+            inverses: [{ compensation: true }],
+            unknown: { count: 0 },
+          });
+          expect(await request(path, first)).toMatchObject({ ok: false });
+          expect(await request(path, await ticket())).toMatchObject({ ok: true });
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(2);
+  }, 60000);
+}
+
+for (const lost of [true, false])
+  test(`calendar journal honors the last compensation of an older create after restoring an edit (lost=${lost})`, async () => {
+    const edited = { ...savedAssembly, location: "Hall" };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        expect(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            scope: "instance",
+            event: created.result!.event,
+            location: "Hall",
+          }),
+        ).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [savedAssembly, savedAssembly, edited, savedAssembly].map((data) => ({
+            data,
+          })),
+          update_event: [{ data: edited }, { data: savedAssembly }],
+          delete_event: lost ? { status: 503 } : { data: { id: assembly.id, status: "cancelled" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const compensate = async (inverseId: string) => {
+            const preview = await request("/compensation", { inverseId });
+            expect(preview).toMatchObject({ ok: true });
+            return request("/compensation", {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            });
+          };
+          const rows = app.db
+            .query(
+              "SELECT brain_id,account_identity,inverse_id,inverse_json FROM google_inverses ORDER BY decision_event_id",
+            )
+            .all() as {
+            brain_id: string;
+            account_identity: string;
+            inverse_id: string;
+            inverse_json: string;
+          }[];
+          expect(rows).toHaveLength(2);
+          const create = rows[0]!,
+            edit = rows[1]!;
+          const { createGoogleInverseReader } = await import("../src/google/undo.js");
+          const reader = createGoogleInverseReader(app.db);
+          const changed = (target = assembly.id) =>
+            reader.calendarChanged(
+              create.brain_id,
+              create.account_identity,
+              "primary",
+              target,
+              target === assembly.id
+                ? JSON.parse(create.inverse_json).result.fingerprint
+                : "a".repeat(64),
+            );
+          expect(changed()).toBe(true);
+          expect(await compensate(edit.inverse_id)).toMatchObject({ ok: true });
+          expect(changed()).toBe(false);
+          expect(await compensate(create.inverse_id)).toMatchObject(
+            lost ? { ok: false, error: { code: "outcome_unknown" } } : { ok: true },
+          );
+          expect(changed(), "CALENDAR_LAST_COMPENSATION").toBe(true);
+          expect(changed("unrelated")).toBe(false);
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(1);
+  }, 60000);
+
+test("calendar verified create keeps a journal proposal when saving its chat handle fails", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const answer = await call(calendarEvent, createAssembly);
+      expect(answer, "CALENDAR_HANDLE_DELIVERY").toMatchObject({
+        ok: false,
+        error: {
+          code: "unavailable",
+          reason: "calendar_handle_not_saved",
+          message: expect.stringContaining("Do not repeat"),
+        },
+      });
+      expect(answer).not.toHaveProperty("result");
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      prepare(app) {
+        seedServingDb(app.db, (db) =>
+          db.run(
+            "CREATE TRIGGER refuse_handle BEFORE INSERT ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
+          ),
+        );
+      },
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: savedAssembly },
+        delete_event: { data: { id: assembly.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const listing = await request();
+        expect(listing).toMatchObject({
+          inverses: [{ compensation: true }],
+          unknown: { count: 0 },
+        });
+        const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({ ok: true });
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+        ).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
+}, 60000);
+
+const cancellationConflicts: Record<string, Record<string, unknown>> = {
+  delete: { organizer: { email: "loom@example.com", self: true } },
+  "delete organizer ID": { organizer: { ...savedAssembly.organizer, id: "loom" } },
+  "delete attendee ID": { attendees: [{ ...savedAssembly.organizer, id: "loom" }] },
+  "delete attendee response": {
+    attendees: [{ ...savedAssembly.organizer, responseStatus: "declined" }],
+  },
+  "delete guest": { attendees: [{ email: "penelope@example.com" }] },
+  "delete resource": { attendees: [{ ...savedAssembly.organizer, resource: true }] },
+  "delete missing self": { attendees: [] },
+  "delete omitted": { attendeesOmitted: true },
+  "delete series": { recurrence: ["RRULE:FREQ=DAILY"] },
+  "delete instance": { recurringEventId: "series" },
+  "delete exception": { originalStartTime: assembly.start },
+  "delete changed title": { summary: "Loom" },
+  "delete special event": { eventType: "WORKING_LOCATION" },
+  "delete attachment": { attachments: [{ fileUrl: "https://example.com" }] },
+  "delete conference": { conferenceData: { videoEntryPoint: { uri: "https://example.com" } } },
+};
+for (const action of ["edit", "restore", ...Object.keys(cancellationConflicts)])
+  test(`calendar refuses a conflicting ${action} reply even when the event id matches`, async () => {
+    const deleting = action.startsWith("delete");
+    const attending = {
+      ...savedAssembly,
+      organizer: { ...savedAssembly.organizer, id: "owner" },
+      attendees: [
+        { email: savedAssembly.organizer.email, id: "owner", responseStatus: "accepted" },
+      ],
+    };
+    const original = action === "restore" ? savedAssembly : attending;
+    const edited = { ...original, location: "Hall" };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        if (deleting) return;
+        const change = await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        });
+        if (action === "edit")
+          expect(change, "CALENDAR_EDIT_MEMBERSHIP").toMatchObject({
+            ok: false,
+            error: { code: "outcome_unknown" },
+          });
+        else expect(change.ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy + "\n  calendar: {invite: [self]}",
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: original },
+          get_event: [original, original, edited].map((data) => ({ data })),
+          update_event: [
+            { data: action === "edit" ? { ...edited, attendees: [] } : edited },
+            { data: attending },
+          ],
+          delete_event: {
+            data: {
+              id: assembly.id,
+              status: "cancelled",
+              ...cancellationConflicts[action],
+            },
+          },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          if (action !== "edit") {
+            const { inverseId } = ((await request()).inverses as { inverseId: string }[]).at(-1)!;
+            const path = "/compensation";
+            const preview = await request(path, { inverseId });
+            expect(preview.ok).toBe(true);
+            expect(
+              await request(path, {
+                inverseId,
+                channel: "card",
+                approvalId: preview.approvalId,
+                card: preview.card,
+              }),
+              "CALENDAR_COMPENSATION_CONFLICT " + action,
+            ).toMatchObject({
+              ok: false,
+              error: { code: "outcome_unknown" },
+            });
+            const row = app.db
+              .query("SELECT inverse_json FROM google_inverses WHERE state='unknown'")
+              .get() as { inverse_json: string };
+            expect(JSON.parse(row.inverse_json).undo.calendarFingerprint).toMatch(/^[a-f0-9]{64}$/);
+          }
+          expect((await request()).unknown).toMatchObject({ count: 1 });
+        },
+      },
+    );
+    expect(fake.callsOf(deleting ? "delete_event" : "update_event")).toHaveLength(
+      action === "restore" ? 2 : 1,
+    );
+  }, 60000);
+
+const assemblyOffset = {
+  start: { dateTime: "2026-07-12T11:00:00+03:00" },
+  end: { dateTime: "2026-07-12T12:00:00+03:00" },
+};
+for (const mismatch of [
+  "nanosecond drift",
+  "missing organizer",
+  "invalid interval",
+  "mixed confirmation",
+  "mixed repeated confirmation",
+  "mixed error",
+] as const)
+  test(`calendar verified create accepts equivalent offsets and guards the returned target after ${mismatch}`, async () => {
+    const input = {
+      ...createAssembly,
+      start: "2026-07-12T11:00:00.000000001+03:00",
+      end: assemblyOffset.end.dateTime,
+    };
+    const saved = { ...savedAssembly, start: { dateTime: "2026-07-12T08:00:00.000000001Z" } };
+    const mixed = { result: { ...calendarConfirmation(), structuredContent: saved } };
+    const replies = {
+      "nanosecond drift": [{ data: savedAssembly }],
+      "missing organizer": [{ data: { ...saved, organizer: undefined } }],
+      "invalid interval": [{ data: { ...saved, end: { dateTime: "2026-07-12T07:00:00Z" } } }],
+      "mixed confirmation": [mixed],
+      "mixed repeated confirmation": [{ result: calendarConfirmation() }, mixed],
+      "mixed error": [{ result: { isError: true, structuredContent: saved } }],
+    };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect(await call(calendarEvent, input), "CALENDAR_OFFSET_CREATE").toMatchObject({
+          ok: true,
+        });
+        expect(
+          await call(calendarEvent, input),
+          mismatch === "nanosecond drift"
+            ? "CALENDAR_NANOSECOND_DRIFT"
+            : "CALENDAR_UNCERTAIN_CREATE " + mismatch,
+        ).toMatchObject({
+          ok: false,
+          error: { code: "outcome_unknown" },
+        });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: [{ data: saved }, ...replies[mismatch]],
+          get_event: { data: saved },
+          delete_event: { data: { id: assembly.id, status: "cancelled" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const listing = await request();
+          expect(listing).toMatchObject({
+            inverses: [{ compensation: true }, { compensation: false }],
+            unknown: { count: 1 },
+          });
+          const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview.ok).toBe(true);
+          expect(
+            await request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            }),
+            "CALENDAR_UNVERIFIED_CREATE_TARGET",
+          ).toMatchObject({
+            ok: false,
+            error: { reason: "event_changed" },
+          });
+        },
+      },
+    );
+    expect(fake.calls).toEqual(
+      mismatch === "mixed repeated confirmation"
+        ? ["create_event", "create_event", "create_event"]
+        : ["create_event", "create_event"],
+    );
+  }, 60000);
+
+for (const stage of ["edit", "restoration"] as const)
+  test(`calendar checks the retained self attendee against current invite policy before ${stage}`, async () => {
+    const original = { ...savedAssembly, attendees: [savedAssembly.organizer] };
+    const edited = { ...original, location: "Hall" };
+    const cards: unknown[] = [];
+    let policyPath: string, owner: ReturnType<typeof createPrincipal>, inverseId: string;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call, _bridge, _app, brain) => {
+        policyPath = resolve(brain, "context/policies/governance.md");
+        const list = await call(calendarRead, {
+          target: "events",
+          calendar: "primary",
+          ...windowAtIthaca,
+        });
+        const event = (list.result!.events as { event: string }[])[0]!.event;
+        const change = await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event,
+          location: "Hall",
+        });
+        if (stage === "edit")
+          expect(change, "CALENDAR_RETAINED_SELF").toMatchObject({
+            ok: false,
+            error: { reason: "invitee_not_allowed" },
+          });
+        else expect(change).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: stage === "edit" ? writePolicy : writePolicy + "\n  calendar: {invite: [self]}",
+        answer(frame) {
+          if (frame.type === "tool_approval_request") cards.push(frame.input);
+          return approveCalendar(frame);
+        },
+        scenario: {
+          list_events: { data: { events: [original] } },
+          get_event: [original, original].map((data) => ({ data })),
+          update_event: { data: edited },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          if (stage === "edit") return;
+          owner = principal;
+          const request = await calendarJournal(app, owner);
+          inverseId = ((await request()).inverses as { inverseId: string }[])[0]!.inverseId;
+          expect(await request("/compensation", { inverseId })).toMatchObject({ ok: true });
+          await writeFile(
+            policyPath,
+            `---\nschema_version: 1\n${writePolicy}\n---\nIthaca's Calendar rules.\n`,
+          );
+        },
+        restarted:
+          stage === "edit"
+            ? undefined
+            : async (app) => {
+                const request = await calendarJournal(app, owner);
+                expect(
+                  await request("/compensation", { inverseId }),
+                  "CALENDAR_RESTORE_SELF",
+                ).toMatchObject({ ok: false, error: { reason: "compensation_unavailable" } });
+              },
+      },
+    );
+    expect(cards).toEqual(
+      stage === "edit"
+        ? []
+        : [
+            expect.objectContaining({
+              payload: expect.objectContaining({ attendees: [savedAssembly.organizer.email] }),
+            }),
+          ],
+    );
+    expect(fake.callsOf("update_event")).toHaveLength(stage === "edit" ? 0 : 1);
+  }, 60000);
+
+test("calendar edit accepts an unchanged self attendee without modifying membership", async () => {
+  const account = savedAssembly.organizer.email;
+  const event = { ...savedAssembly, attendees: [{ email: account, self: true }] };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const handle = (list.result!.events as { event: string }[])[0]!.event;
+      const edit = {
+        action: "update",
+        calendar: "primary",
+        scope: "instance",
+        event: handle,
+        title: "Assembly in the hall",
+      };
+      expect(
+        await call(calendarEvent, { ...edit, attendees: [] }),
+        "CALENDAR_SELF_REMOVAL",
+      ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+      expect(
+        await call(calendarEvent, { ...edit, attendees: [account] }),
+        "CALENDAR_SELF_ADDITION",
+      ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+      expect(
+        await call(calendarEvent, { ...edit, attendees: [account] }),
+        "CALENDAR_SELF_ECHO",
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy + "\n  calendar: {invite: [self]}",
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [event] } },
+        get_event: [event, savedAssembly, event, event].map((data) => ({ data })),
+        update_event: { data: { ...event, summary: "Assembly in the hall" } },
+      },
+    },
+  );
+  expect(cards).toHaveLength(1);
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
+    { eventId: assembly.id, summary: "Assembly in the hall", notificationLevel: "NONE" },
+  ]);
+}, 60000);
+
+test("calendar refuses a time restoration when Google added a named zone", async () => {
+  const start = "2026-07-12T10:00:00Z",
+    end = "2026-07-12T11:00:00Z";
+  const saved = {
+    ...savedAssembly,
+    start: { dateTime: start, timeZone: "Europe/Athens" },
+    end: { dateTime: end, timeZone: "Europe/Athens" },
+  };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          start,
+          end,
+        }),
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [savedAssembly, savedAssembly, saved].map((data) => ({ data })),
+        update_event: [{ data: saved }, { data: savedAssembly }],
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const entry = ((await request()).inverses as { inverseId: string }[])[1]!;
+        const { inverseId } = entry;
+        const path = "/compensation";
+        expect(await request(path, { inverseId }), "CALENDAR_ZONE_PREVIEW").toMatchObject({
+          ok: false,
+        });
+        expect(entry).toMatchObject({
+          compensation: false,
+          undo: { reason: "snapshot_not_restorable" },
+        });
+        // An inaccurate local hint cannot authorize a lossy patch.
+        seedServingDb(app.db, (db) =>
+          db
+            .query(
+              "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result.calendarNamedZone',json('false')) WHERE inverse_id=?",
+            )
+            .run(inverseId),
+        );
+        const preview = await request(path, { inverseId });
+        expect(preview.ok).toBe(true);
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+          "CALENDAR_ZONE_LOCKED",
+        ).toMatchObject({ ok: false, error: { reason: "event_changed" } });
+      },
+    },
+  );
+  expect(fake.callsOf("update_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar an unverified edit cannot become a baseline by changing only its state", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+      ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [savedAssembly, savedAssembly, savedAssembly].map((data) => ({ data })),
+        update_event: { data: savedAssembly },
+        delete_event: { data: { id: savedAssembly.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        seedServingDb(app.db, (db) =>
+          db.run("UPDATE google_inverses SET state='confirmed' WHERE state='unknown'"),
+        );
+        const request = await calendarJournal(app, principal);
+        const listing = await request();
+        const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview.ok).toBe(true);
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+          "CALENDAR_UNVERIFIED_BASELINE",
+        ).toMatchObject({ ok: false, error: { reason: "event_changed" } });
+        expect(listing.unknown).toMatchObject({ count: 1, changes: [{ cause: "write" }] });
+      },
+    },
+  );
+  expect(fake.callsOf("delete_event")).toHaveLength(0);
+}, 60000);
+
+for (const eventType of ["DEFAULT", "EVENT_TYPE_UNSPECIFIED"])
+  test(`calendar verified edit and restoration accept equivalent display zones while locked snapshots stay exact for ${eventType}`, async () => {
+    const regular = { ...savedAssembly, eventType };
+    const changed = { ...regular, location: "Hall" };
+    const shown = { ...changed, ...assemblyOffset };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created, "CALENDAR_REGULAR_EVENT_TYPE").toMatchObject({ ok: true });
+        expect(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            scope: "instance",
+            event: created.result!.event,
+            location: "Hall",
+          }),
+          "CALENDAR_OFFSET_UPDATE",
+        ).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: regular },
+          get_event: [regular, regular, changed, shown].map((data) => ({ data })),
+          update_event: [{ data: shown }, { data: { ...regular, ...assemblyOffset } }],
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[1]!;
+          const path = "/compensation";
+          const restore = async () => {
+            const preview = await request(path, { inverseId });
+            expect(preview).toMatchObject({ ok: true });
+            return request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            });
+          };
+          expect(await restore(), "CALENDAR_OFFSET_LOCKED").toMatchObject({
+            ok: false,
+            error: { reason: "event_changed" },
+          });
+          expect(await restore(), "CALENDAR_OFFSET_RESTORE").toMatchObject({ ok: true });
+        },
+      },
+    );
+    expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
+      ["Hall", ""].map((location) => ({
+        eventId: assembly.id,
+        notificationLevel: "NONE",
+        location,
+      })),
+    );
+  }, 60000);
+
+for (const effect of ["create", "edit", "lost reply"] as const)
+  test(`calendar journal matches secondary domains after ${effect} without folding other local parts`, async () => {
+    const calendarId = "loom@EXAMPLE.COM";
+    const original = { ...savedAssembly, organizer: { email: "loom@example.com" } };
+    const edited = { ...original, location: "Hall" };
+    await hostedTurn(
+      "pi",
+      async (call) => {
+        const list = await call(calendarRead, { target: "calendars" });
+        const calendar = (list.result!.calendars as { calendar: string }[])[0]!.calendar;
+        const created = await call(calendarEvent, { ...createAssembly, calendar });
+        expect(created.ok).toBe(true);
+        if (effect === "create") return;
+        const change = await call(calendarEvent, {
+          action: "update",
+          calendar,
+          event: created.result!.event,
+          scope: "instance",
+          location: "Hall",
+        });
+        expect(change).toMatchObject(
+          effect === "edit" ? { ok: true } : { ok: false, error: { code: "outcome_unknown" } },
+        );
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          list_calendars: { data: { calendars: [{ id: calendarId }] } },
+          create_event: { data: original },
+          get_event: [original, original].map((data) => ({ data })),
+          update_event: effect === "edit" ? { data: edited } : { status: 503 },
+        },
+        async inspect(app) {
+          const row = app.db
+            .query(
+              "SELECT brain_id,account_identity,inverse_json FROM google_inverses ORDER BY decision_event_id DESC LIMIT 1",
+            )
+            .get() as { brain_id: string; account_identity: string; inverse_json: string };
+          const { createGoogleInverseReader } = await import("../src/google/undo.js");
+          const reader = createGoogleInverseReader(app.db);
+          const changed = (calendar: string, hash = "a".repeat(64)) =>
+            reader.calendarChanged(row.brain_id, row.account_identity, calendar, assembly.id, hash);
+          if (effect === "lost reply")
+            seedServingDb(app.db, (db) => {
+              db.run("DELETE FROM google_inverses WHERE state='confirmed'");
+              db.run("UPDATE google_inverses SET inverse_json='{}' WHERE state='unknown'");
+            });
+          expect(changed(calendarId)).toBe(true);
+          expect(changed("Loom@example.com")).toBe(false);
+          expect(changed("primary")).toBe(false);
+          expect(changed("loom@example.com"), "CALENDAR_DOMAIN_ALIAS " + effect).toBe(true);
+          if (effect !== "lost reply")
+            expect(
+              changed("loom@example.com", JSON.parse(row.inverse_json).result.fingerprint),
+            ).toBe(false);
+        },
+      },
+    );
+  }, 60000);
+
+test("calendar secondary organizer must match the selected calendar, including for compensation", async () => {
+  const calendarId = "loom@example.com";
+  const secondary = { ...savedAssembly, organizer: { email: calendarId, self: true } };
+  const edited = { ...secondary, location: "Hall" };
+  const outsider = { ...secondary, organizer: { email: "penelope@example.com", self: true } };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, { target: "calendars" });
+      const calendar = (list.result!.calendars as { calendar: string }[])[0]!.calendar;
+      const created = await call(calendarEvent, { ...createAssembly, calendar });
+      expect(created, "CALENDAR_SECONDARY_CREATE").toMatchObject({ ok: true });
+      const input = {
+        action: "update",
+        calendar,
+        event: created.result!.event,
+        scope: "instance",
+        location: "Hall",
+      };
+      expect((await call(calendarEvent, input)).ok).toBe(false);
+      expect((await call(calendarEvent, input)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        list_calendars: { data: { calendars: [{ id: calendarId }] } },
+        create_event: { data: secondary },
+        get_event: [outsider, secondary, secondary, edited].map((data) => ({ data })),
+        update_event: [{ data: edited }, { data: secondary }],
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[1]!;
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({ ok: true, card: { payload: { calendar: calendarId } } });
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+        ).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
+    ["Hall", ""].map((location) => ({
+      eventId: assembly.id,
+      calendarId,
+      notificationLevel: "NONE",
+      location,
+    })),
+  );
+}, 60000);
+
+for (const stage of ["refresh", "audit"] as const)
+  test(`calendar verified edit withholds an evicted handle during ${stage}`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call, _bridge, app) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        seedServingDb(app.db, (db) =>
+          db.run(
+            stage === "refresh"
+              ? "CREATE TRIGGER evict_handle AFTER UPDATE ON google_calendar_handles BEGIN DELETE FROM google_calendar_handles; END"
+              : "CREATE TRIGGER evict_handle AFTER INSERT ON governance_events WHEN NEW.kind='google_call' BEGIN DELETE FROM google_calendar_handles; END",
+          ),
+        );
+        const answer = await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        });
+        expect(app.db.query("SELECT COUNT(*) AS n FROM google_calendar_handles").get()).toEqual({
+          n: 0,
+        });
+        expect(answer, "CALENDAR_EVICTED_HANDLE").toMatchObject({
+          ok: false,
+          error: { reason: "calendar_handle_not_saved" },
+        });
+        expect(answer).not.toHaveProperty("result");
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [{ data: savedAssembly }, { data: savedAssembly }],
+          update_event: { data: { ...savedAssembly, location: "Hall" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          expect(await request()).toMatchObject({
+            inverses: [{ compensation: true }, { compensation: true }],
+            unknown: { count: 0 },
+          });
+        },
+      },
+    );
+    expect(fake.callsOf("update_event")).toHaveLength(1);
+  }, 60000);
+
+for (const failure of ["handle", "journal"] as const)
+  for (const gap of ["audit", "covered", "marked"] as const)
+    test(`calendar confirmed ${failure} failure rechecks the audience during ${gap}`, async () => {
+      const { fake, audit } = await hostedTurn(
+        "pi",
+        async (call) => {
+          const answer = await call(calendarEvent, createAssembly);
+          expect(answer, "CALENDAR_AUDIT_AUDIENCE").toMatchObject({
+            ok: false,
+            error: {
+              code: "recording_unavailable",
+              reason: gap === "covered" ? "note_record_unavailable" : "chat_not_marked",
+              message: expect.stringContaining("Check Calendar before trying again"),
+            },
+          });
+        },
+        {
+          calendarScopes: calendarWrites,
+          policy: writePolicy,
+          answer: approveCalendar,
+          scenario: { create_event: { data: savedAssembly } },
+          prepare(app) {
+            seedServingDb(app.db, (db) =>
+              db.run(
+                failure === "handle"
+                  ? "CREATE TRIGGER refuse_handle BEFORE INSERT ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Loom busy'); END"
+                  : "CREATE TRIGGER refuse_result BEFORE UPDATE ON google_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
+              ),
+            );
+            if (gap !== "audit") {
+              const table = gap === "covered" ? "google_note_prints" : "google_chat_markers";
+              seedServingDb(app.db, (db) =>
+                db.run(
+                  `CREATE TRIGGER refuse_record BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'Loom busy'); END`,
+                ),
+              );
+              return;
+            }
+            const tools = app.wsHost.googleTools!;
+            const invoke = tools.call.bind(tools);
+            const audited = app.db.query(
+              "SELECT 1 FROM governance_events WHERE kind='google_call'",
+            );
+            const spy = spyOn(tools, "call").mockImplementation((turn, call) =>
+              invoke({ ...turn, sessionId: () => (audited.get() ? null : turn.sessionId()) }, call),
+            );
+            cleanups.push(() => {
+              spy.mockRestore();
+            });
+          },
+          async inspect(app) {
+            if (failure === "journal") {
+              const row = app.db
+                .query("SELECT brain_id,account_identity,inverse_json FROM google_inverses")
+                .get() as { brain_id: string; account_identity: string; inverse_json: string };
+              const { createGoogleInverseReader } = await import("../src/google/undo.js");
+              const reader = createGoogleInverseReader(app.db);
+              // A new read after an external edit has a different fingerprint.
+              const changed = (id: string) =>
+                reader.calendarChanged(
+                  row.brain_id,
+                  row.account_identity,
+                  "primary",
+                  id,
+                  "b".repeat(64),
+                );
+              expect(changed(assembly.id), "CALENDAR_UNRECORDED_CREATE_TARGET").toBe(true);
+              expect(changed("unrelated")).toBe(false);
+              expect(JSON.parse(row.inverse_json).result).toEqual({
+                id: assembly.id,
+                calendarSelfAttendee: false,
+                calendarNamedZone: false,
+                fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+              });
+            }
+            expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
+              state: failure === "handle" ? "confirmed" : "unknown",
+            });
+          },
+        },
+      );
+      expect(audit.map((e) => e.payload.outcome)).toEqual(
+        gap === "audit" ? ["refused", "withheld"] : ["refused"],
+      );
+      if (gap === "audit")
+        expect(audit[1]!.payload.callId, "CALENDAR_AUDIT_CORRECTION").toBe(
+          audit[0]!.payload.callId,
+        );
+      expect(fake.calls).toEqual(["create_event"]);
+    }, 60000);

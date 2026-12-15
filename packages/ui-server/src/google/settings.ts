@@ -41,6 +41,8 @@ import {
 import {
   GOOGLE_OPERATION_SPECS,
   CALENDAR_READ_SCOPES,
+  CALENDAR_WRITE_SCOPE,
+  effectiveGoogleMode,
   hasCalendarScope,
   type CalendarScopeKind,
   GOOGLE_OPERATIONS,
@@ -172,6 +174,19 @@ function googleScopeReads(
     needed.add("email");
   }
   if (googlePolicyWrites(policy)) needed.add(GOOGLE_GMAIL_WRITE_SCOPE);
+  // Calendar privacy cannot be verified, so even a no-guest change is irreversible.
+  if (
+    calendar &&
+    GOOGLE_OPERATIONS.some((operation) => {
+      const spec = GOOGLE_OPERATION_SPECS[operation];
+      return (
+        spec.service === "calendar" &&
+        spec.base !== "read" &&
+        effectiveGoogleMode(policy, operation, "irreversible").mode !== "deny"
+      );
+    })
+  )
+    needed.add(CALENDAR_WRITE_SCOPE);
   const reads: GoogleScopeRead[] = [...needed].map((scope) => ({
     scope: held.get(scope) ?? scope,
     granted: held.has(scope),

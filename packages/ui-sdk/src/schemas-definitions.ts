@@ -10,7 +10,7 @@ import {
 } from "./safety.js";
 import { POLICY_CHANGE_REVIEW_SCHEMA } from "./tool-contracts/policy.js";
 import {
-  GOOGLE_MAIL_APPROVAL_SCHEMA,
+  GOOGLE_WRITE_APPROVAL_SCHEMA,
   GOOGLE_PERMISSION_INPUT_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "./tool-contracts/google.js";
@@ -2103,7 +2103,7 @@ export const serverToolApprovalRequestSchema = z
     (value) =>
       value.kind !== "google" ||
       GOOGLE_PERMISSION_INPUT_SCHEMA.safeParse(value.input).success !==
-        GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(value.input).success,
+        GOOGLE_WRITE_APPROVAL_SCHEMA.safeParse(value.input).success,
     "Invalid Google approval payload",
   ) satisfies z.ZodType<ServerToolApprovalRequest>;
 
@@ -2128,7 +2128,7 @@ const unreadableGoogleApprovalSchema = z
   .refine(
     (value) =>
       !GOOGLE_PERMISSION_INPUT_SCHEMA.safeParse(value.input).success &&
-      !GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(value.input).success,
+      !GOOGLE_WRITE_APPROVAL_SCHEMA.safeParse(value.input).success,
   );
 
 export const serverGoogleReadAnsweredSchema = z.looseObject({

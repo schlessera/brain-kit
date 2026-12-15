@@ -21,6 +21,67 @@ import {
   type GovernanceEventInput,
 } from "../governance/events.js";
 
+// A damaged operation must not hide an event's newer write or keep its
+// expired snapshot. Use the record's Calendar fields as independent evidence.
+// This only selects possible records. It never authorizes acting on one.
+export const CALENDAR_INVERSE_SQL = `(operation IN ('calendar.event.create','calendar.event.update')
+  OR CASE WHEN json_valid(inverse_json) THEN EXISTS (
+    SELECT 1 FROM json_each(inverse_json)
+    WHERE key IN ('calendar','eventId') OR (key='kind' AND value IN ('calendar.remove','calendar.restore'))
+  ) ELSE 0 END
+  OR CASE WHEN json_valid(precondition_json) THEN
+    json_type(precondition_json,'$.binding') IS NOT NULL AND
+    (json_type(precondition_json,'$.target') IS NOT NULL OR json_type(precondition_json,'$.snapshot') IS NOT NULL)
+  ELSE 0 END)`;
+
+// Keep conflicting records visible without guessing an executable operation.
+// The original operation and record stay intact in storage.
+export const INVERSE_OPERATION_SQL = `CASE
+  WHEN operation IN ('calendar.event.create','calendar.event.update') THEN operation
+  WHEN ${CALENDAR_INVERSE_SQL} THEN 'calendar.unknown'
+  WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END`;
+
+// A failed local settlement can leave this independent digest even if
+// the claim lost its dispatch marker. Never restore eligibility over it.
+const unsettledTarget = `CASE WHEN json_valid(precondition_json)
+  THEN json_type(precondition_json,'$.unsettledTarget') IS NOT NULL ELSE 0 END`;
+
+// A confirmed Calendar record never carries a compensation claim. A
+// completed one carries exactly one successful settlement. Treat conflicting
+// evidence as unresolved for lookup, journal display and expiry alike.
+export const INVERSE_STATE_SQL = `CASE
+  WHEN state IN ('confirmed','undone') AND ${CALENDAR_INVERSE_SQL} AND (
+    set_aside_reason IS NOT NULL OR ${unsettledTarget} OR CASE WHEN json_valid(inverse_json) THEN
+      -- A target and digest can survive an unverified reply. Only
+      -- verified replies also have the membership and zone evidence.
+      (SELECT count(*) FROM json_each(inverse_json) WHERE key='result') <> 1
+      OR json_type(inverse_json,'$.result') IS NOT 'object'
+      OR json_type(inverse_json,'$.result.id') IS NOT 'text'
+      OR length(json_extract(inverse_json,'$.result.id')) NOT BETWEEN 1 AND 2048
+      OR json_type(inverse_json,'$.result.fingerprint') IS NOT 'text'
+      OR length(json_extract(inverse_json,'$.result.fingerprint')) <> 64
+      OR json_extract(inverse_json,'$.result.fingerprint') GLOB '*[^0-9a-f]*'
+      OR coalesce(json_type(inverse_json,'$.result.calendarSelfAttendee'),'') NOT IN ('true','false')
+      OR coalesce(json_type(inverse_json,'$.result.calendarNamedZone'),'') NOT IN ('true','false')
+      OR (SELECT count(*) FROM json_each(inverse_json,'$.result')) <> 4
+      OR CASE WHEN state='confirmed' THEN EXISTS (
+        SELECT 1 FROM json_each(inverse_json) WHERE key='undo'
+      ) ELSE (
+        (SELECT count(*) FROM json_each(inverse_json) WHERE key='undo') <> 1
+        OR json_type(inverse_json,'$.undo') IS NOT 'object'
+        OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='outcome') <> 1
+        OR json_extract(inverse_json,'$.undo.outcome') IS NOT 'done'
+        OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='dispatching') <> 1
+        OR json_type(inverse_json,'$.undo.dispatching') IS NOT 'true'
+        OR EXISTS (
+          SELECT 1 FROM json_each(inverse_json,'$.undo')
+          WHERE key IN ('interrupted','calendarEventId','calendarTarget')
+        )
+      ) END
+    ELSE 1 END
+  ) THEN 'unknown'
+  ELSE state END`;
+
 const id = z.string().min(1).max(2048);
 const clock = z.number().int().nonnegative();
 const scope = { sessionId: id, turnId: id, principalId: id, brainId: id };
@@ -72,7 +133,19 @@ const inverseSchema = z
     "inverse lifetime exceeded",
   );
 export type GoogleInversePrepared = z.infer<typeof inverseSchema>;
-const inverseResultSchema = z.strictObject({ id, fingerprint: z.string().regex(/^[a-f0-9]{64}$/) });
+const inverseResultSchema = z.strictObject({
+  id,
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  // Only verified Calendar replies establish the audience of a later removal.
+  calendarSelfAttendee: z.boolean().optional(),
+  calendarNamedZone: z.boolean().optional(),
+  // Store the target outside the result record. Losing the returned ID
+  // must not erase the identity of a later compensating deletion.
+  returnedTarget: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
 export type GoogleInverseResult = z.infer<typeof inverseResultSchema>;
 const targets = z.array(id).max(25);
 /** At most this many of an undo's answered reads are kept: a modify's 25 targets and their 25 threads, twice. */
@@ -110,23 +183,34 @@ const settlementSchema = z.strictObject({
   /** The undo reached Google but was stopped before every target was restored. */
   partial: z.boolean(),
   reads: googleUndoReadsSchema.optional(),
+  /** An earlier write can be compensated after a later one. */
+  calendarDecisionId: z.int().positive().optional(),
+  /** An uncertain compensation can name a different event than the requested target. */
+  calendarEventId: id.optional(),
+  calendarTarget: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  /** A confirmed restoration sets the baseline. An uncertain reply can only block changes. */
+  calendarFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 export type GoogleUndoSettlement = z.infer<typeof settlementSchema>;
 /**
  * The undo record an inverse carries under `inverse_json.undo` (#4217): the
- * claiming call, when it started, whether a request may have left
- * (`dispatching`), and, once settled, its outcome. `interrupted`: a process
- * stopped while it ran, after a request may have left.
+ * claiming call, when it started and whether a request may have left.
+ * Only these three fields exist while a claim is running. Settlement
+ * evidence on an active claim contradicts its state, even when dispatching
+ * is false. Do not remove or overwrite it on release, recovery or retry.
  */
-const undoSchema = z
-  .strictObject({
-    call_id: id,
-    started_at: clock,
-    dispatching: z.boolean(),
-    at: clock.optional(),
-    interrupted: z.boolean().optional(),
-  })
-  .extend(settlementSchema.partial().shape);
+const claimSchema = z.strictObject({
+  call_id: id,
+  started_at: clock,
+  dispatching: z.boolean(),
+});
+const undoSchema = claimSchema.extend({ ...settlementSchema.shape, at: clock });
 /**
  * The code a procedure's failure carries when that failure is the stored record itself: it reads two ways or none
  * (`storedRecord`). No retry can mend it, so a caller stops retrying (#5599 item 52); host start sets the row aside.
@@ -146,8 +230,8 @@ export const failedOnRecord = (cause: unknown): boolean =>
  * The undo claim a stored record holds, read as the one object both JSON readers agree on (`storedRecord`); null when
  * the record is unreadable, reads two ways, or holds no claim that is one. Every reader of a claim reads it so (#5599).
  */
-function claimOf(text: string): z.infer<typeof undoSchema> | null {
-  const claim = undoSchema.safeParse(storedRecord(text)?.undo);
+function claimOf(text: string): z.infer<typeof claimSchema> | null {
+  const claim = claimSchema.safeParse(storedRecord(text)?.undo);
   return claim.success ? claim.data : null;
 }
 /**
@@ -171,7 +255,7 @@ export function setup(db: Database) {
   const claimedBy = (sessionId: string, inverseId: string): string | null => {
     const row = db
       .query(
-        "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='undoing'",
+        `SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='undoing' AND NOT (${unsettledTarget})`,
       )
       .get(sessionId, inverseId) as { inverse_json: string } | null;
     return row ? (claimOf(row.inverse_json)?.call_id ?? null) : null;
@@ -342,11 +426,13 @@ export function setup(db: Database) {
           const required =
             event.kind === "google_reversible_action" &&
             ["allowed", "approved"].includes(event.payload.decision);
-          const draftSnapshot =
+          const approvedSnapshot =
             event.kind === "outward_action" &&
             event.payload.decision === "approved" &&
-            event.payload.google?.operation === "gmail.draft.save";
-          if ((required && !inverse) || (inverse && !required && !draftSnapshot))
+            ["gmail.draft.save", "calendar.event.create", "calendar.event.update"].includes(
+              event.payload.google?.operation ?? "",
+            );
+          if ((required && !inverse) || (inverse && !required && !approvedSnapshot))
             throw new Error("Google decision inverse mismatch");
           if (
             inverse &&
@@ -412,13 +498,17 @@ export function setup(db: Database) {
           if (row?.state === "prepared" && storedRecord(row.inverse_json) === null)
             throw unreadableRecord();
           // A confirmed modify keeps its whole inverse and drops its record of the calls (#5520).
+          const { returnedTarget, ...reply } = result ?? {};
           const changed = db
             .query(`UPDATE google_inverses SET state='confirmed',
+        precondition_json=CASE WHEN ? IS NULL THEN precondition_json ELSE json_set(precondition_json,'$.returnedTarget',?) END,
         inverse_json=CASE WHEN ? IS NULL THEN json_remove(inverse_json,'$.changed_message_ids') ELSE json_set(inverse_json,'$.result',json(?)) END
         WHERE session_id=? AND inverse_id=? AND state='prepared' AND expires_at>?`)
             .run(
-              result === null ? null : JSON.stringify(result),
-              JSON.stringify(result),
+              returnedTarget ?? null,
+              returnedTarget ?? null,
+              result === null ? null : JSON.stringify(reply),
+              JSON.stringify(reply),
               sessionId,
               inverseId,
               Date.now(),
@@ -444,24 +534,31 @@ export function setup(db: Database) {
       id.parse(inverseId);
       const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
       const row = db
-        .query("SELECT state,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?")
+        .query(
+          `SELECT ${INVERSE_STATE_SQL} AS state,inverse_json,precondition_json FROM google_inverses WHERE session_id=? AND inverse_id=?`,
+        )
         .get(sessionId, inverseId) as {
         state: "prepared" | "confirmed" | "unknown" | "undoing" | "undone";
         inverse_json: string;
+        precondition_json: string;
       } | null;
       if (!row) return null;
       if (row.state !== "confirmed") return row.state;
       // The whole record, read one way (#5599 item 47), before its result is.
       const record = storedRecord(row.inverse_json);
       if (record === null) return "unknown";
-      const stored = (record.result ?? null) as { id?: unknown; fingerprint?: unknown } | null;
+      const stored = (record.result ?? null) as Partial<GoogleInverseResult> | null;
       const own =
         result === null
           ? stored === null
           : typeof stored === "object" &&
             stored !== null &&
             stored.id === result.id &&
-            stored.fingerprint === result.fingerprint;
+            stored.fingerprint === result.fingerprint &&
+            stored.calendarSelfAttendee === result.calendarSelfAttendee &&
+            stored.calendarNamedZone === result.calendarNamedZone &&
+            (!result.returnedTarget ||
+              storedRecord(row.precondition_json)?.returnedTarget === result.returnedTarget);
       return own ? "confirmed" : "unknown";
     },
     /**
@@ -557,7 +654,9 @@ export function setup(db: Database) {
      * interrupted undos (#5599 item 48), the inverse ids of the unreadable
      * ones, and the places in that list of those that were an interrupted
      * undo's, so the host log names each as what it was, even where two
-     * chats' rows share an id (#5599 item 37).
+     * chats' rows share an id (#5599 item 37). The optional Calendar
+     * counts and unreadable positions are subsets of the totals above.
+     * An interrupted Calendar compensation occupies an undo slot.
      *
      * Another host sharing the database keeps its rows (#5604): only a row
      * whose `host_epoch` holds no lease live at `now` is a stopped host's, one
@@ -571,12 +670,16 @@ export function setup(db: Database) {
       settledUndos: number;
       unreadable: string[];
       unreadableUndos: number[];
+      calendar?: { writes: number; compensations: number; unreadable: number[] };
+      unreadableOperations?: number[];
     } =>
       db
         .transaction(() => {
           clock.parse(now);
           const unreadable: string[] = [],
             unreadableUndos: number[] = [];
+          const unreadableOperations: number[] = [];
+          const calendar = { writes: 0, compensations: 0, unreadable: [] as number[] };
           /**
            * Settles each row in a savepoint of its own (#5599). `settle` answers
            * whether the row's record was readable. A row whose record is not, or
@@ -585,7 +688,9 @@ export function setup(db: Database) {
            * (#5604), so its record and snapshot stay as stored, and is named; it
            * stops no other row (#5592).
            */
-          const settleEach = <Row extends { session_id: string; inverse_id: string }>(
+          const settleEach = <
+            Row extends { session_id: string; inverse_id: string; operation: string },
+          >(
             rows: readonly Row[],
             from: "prepared" | "undoing",
             settle: (row: Row) => boolean,
@@ -593,11 +698,17 @@ export function setup(db: Database) {
             for (const row of rows) {
               let readable = false;
               try {
-                readable = db.transaction(() => settle(row))();
+                // Isolate unreadable or conflicting operations without
+                // acting on the record or changing its bytes.
+                if (row.operation !== "unknown" && row.operation !== "calendar.unknown")
+                  readable = db.transaction(() => settle(row))();
               } catch {
                 /* Its own write failed: unreadable, as stored. */
               }
               if (readable) continue;
+              if (row.operation === "unknown") unreadableOperations.push(unreadable.length);
+              else if (row.operation.startsWith("calendar."))
+                calendar.unreadable.push(unreadable.length);
               if (from === "undoing") unreadableUndos.push(unreadable.length);
               unreadable.push(row.inverse_id);
               const reason: GoogleSetAsideReason =
@@ -610,7 +721,7 @@ export function setup(db: Database) {
           // Only a row whose host's lease lapsed at `now`, or that names no host, is a stopped host's (#5604).
           const rows = db
             .query(
-              `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='prepared' AND ${leaseLapsed("host_epoch")}`,
+              `SELECT session_id,inverse_id,${INVERSE_OPERATION_SQL} AS operation,inverse_json FROM google_inverses WHERE state='prepared' AND ${leaseLapsed("host_epoch")}`,
             )
             .all(now) as {
             session_id: string;
@@ -620,7 +731,7 @@ export function setup(db: Database) {
           }[];
           // A write a stopped process left never executes as prepared (#5592).
           settleEach(rows, "prepared", (row) => {
-            // A record that names a key twice is unreadable to it too (`namesAKeyTwice`, #5599).
+            // A record that names a key twice is unreadable to it too (`ambiguousJson`, #5599).
             const { inverse, unreadable: unread } = settledGmailInverse(
               row.operation,
               row.inverse_json,
@@ -641,18 +752,23 @@ export function setup(db: Database) {
           // Its record is read raw and parsed here, as `settledGmailInverse` does (#5599).
           const undos = db
             .query(
-              `SELECT session_id,inverse_id,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
+              `SELECT session_id,inverse_id,${INVERSE_OPERATION_SQL} AS operation,inverse_json,${unsettledTarget} AS unsettled FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
             )
-            .all(now) as { session_id: string; inverse_id: string; inverse_json: string }[];
+            .all(now) as ((typeof rows)[number] & { unsettled: number })[];
+          const isCalendar = (row: (typeof rows)[number]) => row.operation.startsWith("calendar.");
+          calendar.writes = rows.filter(isCalendar).length;
+          calendar.compensations = undos.filter(isCalendar).length;
           let confirmedAgain = 0;
           settleEach(undos, "undoing", (row) => {
             const claim = claimOf(row.inverse_json);
             // An unreadable record, or a claim that is not one, may have sent: nothing in it is replaced.
             if (!claim) return false;
             if (!claim.dispatching) {
+              if (row.unsettled) return false;
               db.query(
                 "UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo') WHERE session_id=? AND inverse_id=? AND state='undoing'",
               ).run(row.session_id, row.inverse_id);
+              if (isCalendar(row)) calendar.compensations--;
               confirmedAgain++;
               return true;
             }
@@ -675,6 +791,8 @@ export function setup(db: Database) {
           return {
             settled: rows.length + undos.length - confirmedAgain,
             settledUndos: undos.length - confirmedAgain,
+            ...(calendar.writes || calendar.compensations ? { calendar } : {}),
+            ...(unreadableOperations.length ? { unreadableOperations } : {}),
             unreadable,
             unreadableUndos,
           };
@@ -693,6 +811,35 @@ export function setup(db: Database) {
             .run(sessionId, inverseId).changes;
         })
         .immediate(),
+    // A failed settlement may leave only the original target visible.
+    // Preserve the returned target separately before releasing the account
+    // lock. Never overwrite the original create receipt or an ambiguous field.
+    retainCalendarTarget: (
+      sessionId: string,
+      inverseId: string,
+      target: string,
+      callId: string | null,
+    ) =>
+      db
+        .transaction(() => {
+          id.parse(sessionId);
+          id.parse(inverseId);
+          inverseResultSchema.shape.returnedTarget.unwrap().parse(target);
+          const row = db
+            .query(
+              "SELECT precondition_json,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state=?",
+            )
+            .get(sessionId, inverseId, callId === null ? "prepared" : "undoing") as {
+            precondition_json: string;
+            inverse_json: string;
+          } | null;
+          if (!row || (callId !== null && claimOf(row.inverse_json)?.call_id !== callId)) return;
+          const precondition = storedRecord(row.precondition_json);
+          if (!precondition || "unsettledTarget" in precondition) return;
+          db.query(`UPDATE google_inverses SET precondition_json=json_set(precondition_json,'$.unsettledTarget',?)
+          WHERE session_id=? AND inverse_id=?`).run(target, sessionId, inverseId);
+        })
+        .immediate(),
     // Downgrade only: it cannot resurrect a retired chat's rows, so its retry never loops on one.
     // A prepared modify keeps only the inverse of the calls it recorded (#5520), and of every message
     // `confirmed` names: Google confirmed it changed, though its own record may be missing (#5592).
@@ -705,13 +852,45 @@ export function setup(db: Database) {
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
-      confirmed: readonly string[] = [],
+      confirmed: readonly string[] | GoogleInverseResult = [],
       partial?: Record<string, unknown>,
     ): void =>
       db
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
+          // A Calendar create has no event ID until Google answers.
+          // An unverifiable effect or a failed local confirmation can
+          // still leave evidence of which event might have changed.
+          // Never repair or replace an ambiguous record.
+          if (!Array.isArray(confirmed)) {
+            const { returnedTarget, ...result } = inverseResultSchema.parse(confirmed);
+            const row = db
+              .query(
+                "SELECT inverse_json,precondition_json FROM google_inverses WHERE session_id=? AND inverse_id=?",
+              )
+              .get(sessionId, inverseId) as {
+              inverse_json: string;
+              precondition_json: string;
+            } | null;
+            if (!row) return;
+            // Keep each readable source independently, in this transaction.
+            // Even naming a malformed column in SET re-runs its CHECK.
+            db.query(
+              "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=?",
+            ).run(sessionId, inverseId);
+            if (returnedTarget && storedRecord(row.precondition_json) !== null)
+              db.query(`UPDATE google_inverses SET precondition_json=json_set(precondition_json,'$.returnedTarget',?)
+                WHERE session_id=? AND inverse_id=?`).run(returnedTarget, sessionId, inverseId);
+            if (storedRecord(row.inverse_json) !== null)
+              db.query(`UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result',json(?))
+                WHERE session_id=? AND inverse_id=?`).run(
+                JSON.stringify(result),
+                sessionId,
+                inverseId,
+              );
+            return;
+          }
           const known = z.array(id).max(25).parse(confirmed);
           const exact =
             partial === undefined ? undefined : z.record(z.string(), z.unknown()).parse(partial);
@@ -799,9 +978,14 @@ export function setup(db: Database) {
           // running undo settles its own row first (#4217), and so does a write still in flight: on a
           // running host a prepared row is that write's, since start-up settled every one a stopped
           // process left (#5128).
+          // An unresolved Calendar effect stays visible, but its event text
+          // can never be used for compensation and expires with the snapshot.
+          db.query(
+            `UPDATE google_inverses SET snapshot=NULL WHERE expires_at<=? AND snapshot IS NOT NULL AND ${INVERSE_STATE_SQL}='unknown' AND ${CALENDAR_INVERSE_SQL}`,
+          ).run(now);
           return db
             .query(
-              "DELETE FROM google_inverses WHERE expires_at<=? AND state NOT IN ('unknown','undoing','prepared')",
+              `DELETE FROM google_inverses WHERE expires_at<=? AND ${INVERSE_STATE_SQL} NOT IN ('unknown','undoing','prepared')`,
             )
             .run(now).changes;
         })
@@ -828,14 +1012,14 @@ export function setup(db: Database) {
           id.parse(inverseId);
           id.parse(callId);
           id.nullable().parse(hostEpoch);
-          const undo = undoSchema.parse({
+          const undo = claimSchema.parse({
             call_id: callId,
             started_at: Date.now(),
             dispatching: false,
           });
           const row = db
             .query(
-              "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='confirmed' AND expires_at>?",
+              `SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND ${INVERSE_STATE_SQL}='confirmed' AND expires_at>?`,
             )
             .get(sessionId, inverseId, Date.now()) as { inverse_json: string } | null;
           if (!row || storedRecord(row.inverse_json) === null) return false;
@@ -944,7 +1128,43 @@ export function setup(db: Database) {
 export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hostEpoch?: string) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = hostEpoch ?? null;
+  // Even the independent digest write can fail. Keep the affected event
+  // unavailable on this host until the local retry commits or the row goes.
+  const pending = new Map<string, { sessionId: string; inverseId: string; target: string }>();
+  const settle = async (
+    sessionId: string,
+    inverseId: string,
+    target: string | undefined,
+    callId: string | null,
+    commit: () => Promise<void>,
+  ) => {
+    if (!target) return commit();
+    const key = JSON.stringify([sessionId, inverseId]);
+    pending.set(key, { sessionId, inverseId, target });
+    try {
+      await commit();
+      pending.delete(key);
+    } catch (cause) {
+      // Preserve the settlement error for the normal local retry policy.
+      await call("retainCalendarTarget", sessionId, inverseId, target, callId).catch(() => {});
+      throw cause;
+    }
+  };
   return {
+    calendarTargetPending(target: string) {
+      for (const [key, entry] of pending) {
+        if (entry.target !== target) continue;
+        if (
+          db
+            .query("SELECT 1 FROM google_inverses WHERE session_id=? AND inverse_id=?")
+            .get(entry.sessionId, entry.inverseId)
+        )
+          return true;
+        pending.delete(key);
+      }
+      return false;
+    },
+    clearCalendarTargets: () => pending.clear(),
     /**
      * Whether a send card holds `draftId` against this host's draft write now, read synchronously on this connection
      * (`isDraftSendLocked`): a draft undo checks it as its request leaves and as it answers Google (#5604 item 63).
@@ -986,9 +1206,16 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
-      confirmed?: readonly string[],
+      confirmed?: readonly string[] | GoogleInverseResult,
       partial?: Record<string, unknown>,
-    ) => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
+    ) =>
+      settle(
+        sessionId,
+        inverseId,
+        confirmed && "returnedTarget" in confirmed ? confirmed.returnedTarget : undefined,
+        null,
+        () => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
+      ),
     markInverseUnverified: (
       sessionId: string,
       inverseId: string,
@@ -1007,7 +1234,10 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
       inverseId: string,
       callId: string,
       outcome: GoogleUndoSettlement,
-    ) => call("settleInverseUndo", sessionId, inverseId, callId, outcome),
+    ) =>
+      settle(sessionId, inverseId, outcome.calendarTarget, callId, () =>
+        call("settleInverseUndo", sessionId, inverseId, callId, outcome),
+      ),
   };
 }
 

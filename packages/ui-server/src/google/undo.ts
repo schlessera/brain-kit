@@ -55,6 +55,8 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { calendarPreconditionMatches, compensationOf } from "./calendar-compensation.js";
+import { calendarJournalKey, calendarTargetDigest } from "./calendar-writes.js";
 import {
   GMAIL_UNDO_CONFIRMATION_DECLINED,
   gmailHiddenLabels,
@@ -89,6 +91,9 @@ import {
   type createGoogleStateWrites,
   type GoogleSetAsideReason,
   type GoogleUndoSettlement,
+  CALENDAR_INVERSE_SQL,
+  INVERSE_OPERATION_SQL,
+  INVERSE_STATE_SQL,
 } from "./state-writes.js";
 import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
 import { googleFailureClass, googleRefusalFrom } from "./call-log.js";
@@ -107,11 +112,13 @@ const GOOGLE_UNDO_REASONS = [
   "snapshot_not_restorable",
   "nothing_to_undo",
   "record_unreadable",
+  "separate_approval",
 ] as const;
 type GoogleUndoReason = (typeof GOOGLE_UNDO_REASONS)[number];
 
 /** One recorded inverse of this chat, for the owner's journal. */
 interface GoogleUndoEntry {
+  compensation?: boolean;
   inverseId: string;
   /** The write it reverses: the journal row's `callId`. */
   callId: string;
@@ -182,16 +189,30 @@ interface InverseRow {
   account_identity: string;
   operation: string;
   state: string;
+  precondition_json: string;
   inverse_json: string;
   snapshot: Uint8Array | null;
   created_at: number;
   expires_at: number;
   set_aside_reason: GoogleSetAsideReason | null;
   set_aside_at: number | null;
+  compensation_evidence: number;
 }
 
-const COLUMNS =
-  "inverse_id,call_id,turn_id,account_identity,operation,state,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
+// Inspect every claim, including duplicate keys. This marker can only
+// label an unknown change, never authorize one. A dispatch marker can
+// survive a lost outcome, and a reply can survive a lost dispatch marker.
+const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
+   CASE WHEN json_valid(inverse_json) THEN EXISTS (
+     SELECT 1 FROM json_each(inverse_json) AS claim
+     WHERE CASE WHEN claim.key='undo' AND claim.type='object' THEN EXISTS (
+       SELECT 1 FROM json_each(claim.value)
+       WHERE (key IN ('dispatching','interrupted') AND type='true')
+         OR key IN ('outcome','calendarDecisionId','calendarEventId','calendarTarget','calendarFingerprint')
+     ) ELSE 0 END
+   ) ELSE 0 END AS compensation_evidence,
+   ${INVERSE_OPERATION_SQL} AS operation,
+   ${INVERSE_STATE_SQL} AS state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
@@ -202,6 +223,146 @@ export function createGoogleInverseReader(db: Database) {
           `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND inverse_id=?`,
         )
         .get(sessionId, brainId, inverseId) as InverseRow | null,
+    /** Any unresolved effect blocks this event. Otherwise compare the most
+     * recent confirmed change across chats, including later compensations. */
+    calendarChanged(
+      brainId: string,
+      account: string,
+      calendar: string,
+      eventId: string,
+      fingerprint: string,
+    ) {
+      // json_extract takes the first occurrence of a key. Match every
+      // occurrence so storedRecord can reject ambiguous evidence for
+      // either target without blocking an unrelated event. A matching
+      // event id with no usable calendar cannot rule out this calendar.
+      const key = calendarJournalKey(calendar);
+      // Also search the independent precondition. A lost reply leaves no
+      // result id, and damage to the inverse can remove its target entirely.
+      // For a compensating delete the create had no preassigned id. Its
+      // full result fingerprint can still identify an unresolved change.
+      // Check the compensation's own reply as well as the original result.
+      const target = calendarTargetDigest(account, calendar, eventId);
+      // A create has no event ID yet. Its target digest identifies only
+      // the calendar, so it needs an independent event ID match below.
+      const createTarget = calendarTargetDigest(account, calendar, null);
+      type Evidence = Pick<
+        InverseRow,
+        "inverse_json" | "precondition_json" | "state" | "operation"
+      > & {
+        decision_event_id: number;
+        digest_match: number;
+        create_calendar_match: number;
+        account_match: number;
+      };
+      const rows = db
+        .query<Evidence, string[]>(`WITH journal AS (
+          SELECT inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id,
+            account_identity=? AS account_match
+          FROM google_inverses WHERE brain_id=?
+        ), candidates AS (
+          SELECT *,
+          CASE WHEN json_valid(precondition_json) THEN EXISTS (
+            SELECT 1 FROM json_each(precondition_json)
+            WHERE (key IN ('target','returnedTarget','unsettledTarget') AND value=?) OR (account_match AND key='snapshot' AND value=?)
+          ) ELSE 0 END
+          OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN
+          -- A confirmed write with conflicting IDs names every candidate
+          -- explicitly below. Fall back to the snapshot for missing IDs,
+          -- unresolved requests and separate compensation evidence.
+          (stored_state <> 'confirmed' OR json_type(inverse_json,'$.undo') IS NOT NULL
+            OR json_type(inverse_json,'$.result.id') IS NOT 'text'
+            OR length(json_extract(inverse_json,'$.result.id')) NOT BETWEEN 1 AND 2048)
+          AND EXISTS (
+            SELECT 1 FROM json_each(inverse_json) AS field
+            WHERE CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
+              EXISTS (SELECT 1 FROM json_each(field.value) WHERE (account_match AND key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?) OR (field.key='undo' AND key='calendarTarget' AND value=?))
+            ELSE 0 END
+          ) ELSE 0 END) AS digest_match,
+          CASE WHEN json_valid(precondition_json) THEN EXISTS (
+            SELECT 1 FROM json_each(precondition_json) WHERE key='target' AND value=?
+          ) ELSE 0 END AS create_calendar_match,
+          ${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN EXISTS (
+            SELECT 1 FROM json_each(inverse_json) AS field
+            WHERE (field.key='eventId' AND field.value=?)
+              OR CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
+                EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'id' ELSE 'calendarEventId' END AND value=?)
+              ELSE 0 END
+          ) ELSE 0 END AS id_match
+          FROM journal
+        ) SELECT * FROM candidates WHERE digest_match OR (account_match AND id_match)`)
+        .all(
+          account,
+          brainId,
+          target,
+          fingerprint,
+          fingerprint,
+          target,
+          createTarget,
+          eventId,
+          eventId,
+        );
+      // A compensation changes the original row in place. Its own decision
+      // orders that effect. An unknown or in-flight change has no safe order.
+      let latest = 0;
+      let baseline: unknown;
+      for (const row of rows) {
+        // Only a digest of the account, calendar and event can contradict
+        // the stored account. It can block, never grant access to this row.
+        if (!row.account_match) return true;
+        const record = storedRecord(row.inverse_json);
+        // SQLite cannot normalize internationalized domains. Only an
+        // unambiguous other calendar can exclude an event-ID match.
+        // Never discard independent evidence from the target or snapshot.
+        const id = record?.calendar;
+        if (typeof id !== "string" || !id.trim() || id.length > 2048) return true;
+        if (calendarJournalKey(id) !== key) {
+          if (row.digest_match || row.create_calendar_match) return true;
+          continue;
+        }
+        if (row.state !== "confirmed" && row.state !== "undone") return true;
+        // An update names its target twice. Match either id above so a
+        // contradiction cannot hide the latest write behind an older one.
+        const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
+        const create = row.operation === "calendar.event.create";
+        if (
+          !record ||
+          (!create && row.operation !== "calendar.event.update") ||
+          record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
+          record.eventId !== (create ? null : eventId) ||
+          result?.id !== eventId ||
+          !calendarPreconditionMatches(
+            row.precondition_json,
+            account,
+            calendar,
+            create ? null : eventId,
+            eventId,
+            record.binding,
+          )
+        )
+          return true;
+        let decision = row.decision_event_id;
+        let after: unknown = result.fingerprint;
+        if (!Number.isSafeInteger(decision) || decision <= 0) return true;
+        if (row.state === "undone") {
+          const undo = record.undo as
+            | { outcome?: unknown; calendarDecisionId?: number; calendarFingerprint?: unknown }
+            | undefined;
+          const id = undo?.calendarDecisionId;
+          if (undo?.outcome !== "done" || !id || !Number.isSafeInteger(id) || id <= decision)
+            return true;
+          decision = id;
+          // A confirmed removal has no live snapshot that can match.
+          after = create ? null : undo.calendarFingerprint;
+        }
+        if (decision === latest) return true;
+        if (decision > latest) {
+          latest = decision;
+          baseline = after;
+        }
+      }
+      return latest !== 0 && baseline !== fingerprint;
+    },
     /** The newest `limit` + 1, and every unknown one. */
     rows: (sessionId: string, brainId: string, limit: number) => ({
       recent: db
@@ -211,7 +372,7 @@ export function createGoogleInverseReader(db: Database) {
         .all(sessionId, brainId, limit + 1) as InverseRow[],
       unknown: db
         .query(
-          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND state='unknown' ORDER BY decision_event_id`,
+          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND ${INVERSE_STATE_SQL}='unknown' ORDER BY decision_event_id`,
         )
         .all(sessionId, brainId) as InverseRow[],
     }),
@@ -291,7 +452,9 @@ function readsOf(row: InverseRow): { reads?: GoogleUndoAnsweredRead[] } {
 const undoMayHaveRun = (row: InverseRow): boolean =>
   row.set_aside_reason !== null
     ? row.set_aside_reason === "undo_record_unreadable"
-    : undoOf(row)?.outcome === "unknown";
+    : row.operation.startsWith("calendar.")
+      ? !!row.compensation_evidence
+      : undoOf(row)?.outcome === "unknown";
 const sorted = (values: readonly string[]) => [...new Set(values)].sort();
 
 /** What a confirmed inverse would run, or why it cannot. */
@@ -355,6 +518,12 @@ function availability(
     case "prepared":
       return { reason: "write_in_progress" };
     case "confirmed": {
+      if (row.operation.startsWith("calendar.")) {
+        if (row.expires_at <= now) return { reason: "expired" };
+        const proposal = compensationOf(row);
+        if (proposal === "snapshot_not_restorable") return { reason: proposal };
+        return { reason: proposal ? "separate_approval" : "record_unreadable" };
+      }
       const target = targetOf(row);
       // A permanent reason says more than expiry does.
       if ("reason" in target) return target;
@@ -403,7 +572,10 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
     messageIds,
     draftIds,
     unnamedDraft,
-    count: messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
+    count:
+      row.operation === "unknown" || row.operation.startsWith("calendar.")
+        ? 1
+        : messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
     ...(row.set_aside_reason !== null && row.set_aside_at !== null
       ? { setAside: { reason: row.set_aside_reason, at: row.set_aside_at } }
       : {}),
@@ -459,6 +631,10 @@ const REASON_ERRORS: Record<GoogleUndoReason, GoogleError> = {
     "nothing_to_undo",
     "This change changed nothing in Gmail, so there is nothing to undo. Nothing was changed.",
   ),
+  separate_approval: refusal(
+    "separate_approval",
+    "Request a separate Calendar change and approve its exact card.",
+  ),
   record_unreadable: refusal(
     "record_unreadable",
     "This change's undo record cannot be read, so it cannot run. Nothing was changed.",
@@ -483,7 +659,7 @@ const ACCOUNT_CHANGED = refusal(
 );
 const ACCOUNT_BUSY = refusal(
   "account_busy",
-  "Another Gmail change on this account is still running. Try the undo again in a moment. Nothing was changed.",
+  "Another Google change on this account is still running. Try the undo again in a moment. Nothing was changed.",
   "unavailable",
 );
 const POLICY_CHANGED = refusal(
@@ -1005,6 +1181,9 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
           operation: row.operation,
           createdAt: row.created_at,
           expiresAt: row.expires_at,
+          ...(row.operation.startsWith("calendar.")
+            ? { compensation: "reason" in verdict && verdict.reason === "separate_approval" }
+            : {}),
           undo:
             "reason" in verdict
               ? { available: false, reason: verdict.reason }
@@ -1087,6 +1266,23 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     Object.assign(audit, { operation: row.operation, target: row.call_id });
     // 2. Only a confirmed, live, unused inverse runs.
     const verdict = availability(row, now());
+    if (row.operation.startsWith("calendar.")) {
+      audit.effect = "irreversible";
+      const reason = "reason" in verdict ? verdict.reason : "record_unreadable";
+      if (row.state === "unknown")
+        return refuse(
+          refusal(
+            reason,
+            "This Calendar change may have happened. Check Calendar before requesting another change. Direct undo is unavailable.",
+          ),
+          { mayHaveChanged: unknownChange(row, now()) },
+        );
+      return refuse(
+        reason === "separate_approval"
+          ? REASON_ERRORS.separate_approval
+          : refusal(reason, "Calendar changes have no direct undo. No change was made."),
+      );
+    }
     if ("reason" in verdict)
       return refuse(
         REASON_ERRORS[verdict.reason],
@@ -1417,6 +1613,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
   return {
     list,
     undo,
+    cleanup,
     close: () => {
       closed = true;
       for (const controller of controllers) controller.abort();

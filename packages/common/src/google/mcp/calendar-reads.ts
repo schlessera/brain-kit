@@ -14,7 +14,7 @@ import {
 } from "../index.js";
 import type { GoogleMcpClient } from "./client.js";
 import type { McpValue } from "./tools.js";
-type Event = McpValue<"calendar.events.get">;
+type Event = McpValue<"calendar.events.list">["events"][number];
 type Calendar = McpValue<"calendar.calendars.list">["calendars"][number];
 const missing: GoogleError = {
   code: "not_found",

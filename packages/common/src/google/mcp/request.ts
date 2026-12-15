@@ -1,3 +1,4 @@
+import { ambiguousJson } from "../json-evidence.js";
 import { GoogleTokenError } from "../credential-error.js";
 import { bytesToBinary } from "../encoding.js";
 import type { GoogleError, GoogleErrorCode } from "../catalog.js";
@@ -187,11 +188,15 @@ async function bodyJson(response: Response, cap: number, server: McpServer) {
   } finally {
     reader.releaseLock();
   }
+  const text = parts.join("");
+  let parsed: unknown;
   try {
-    return JSON.parse(parts.join("")) as unknown;
+    parsed = JSON.parse(text);
   } catch {
     throw incompatible("invalid_json");
   }
+  if (server === "calendar" && ambiguousJson(text, "calendar")) throw incompatible("invalid_json");
+  return parsed;
 }
 
 type Effect = "read" | "write";

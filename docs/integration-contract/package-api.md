@@ -999,7 +999,7 @@ payload contract changes here.
   unreachable }`, each chat a `GoogleMarkedChatView`, `{ sessionId, title,
   markedAt }`), `answer` (`GoogleDisconnectAnswer`: `{ status, revocation,
   token, home, stores, chats }`, as #5124's confirm answers, and additively
-  (#5599) `unrecordedWrites?`, the cancelled Gmail writes drawn under "What
+  (#5599) `unrecordedWrites?`, the cancelled Gmail and Calendar writes drawn under "What
   didn't finish"), `error`,
   `onConfirm(choice): Promise<void>`, `onCancel()`, `onRetry()` and
   `onClose()`. Every chat is deleted unless the owner keeps it; Continue
@@ -1433,11 +1433,21 @@ The tool contracts export `CALENDAR_TOOL_NAMES`, `CALENDAR_READ_CONTRACT`,
 `CALENDAR_EVENT_CONTRACT`, `CALENDAR_RESPOND_CONTRACT`, the corresponding
 `CALENDAR_*_INPUT` schemas, `CalendarToolName`, `CalendarReadInput`,
 `CalendarEventInput`, `CalendarReadPayload` and `CALENDAR_READ_PAYLOAD_SCHEMA`.
+Since #4226 the event result includes approved creates and edits. The same
+entry point exports `CALENDAR_CHANGE_FIELDS`, `GoogleCalendarApproval`,
+`GOOGLE_CALENDAR_APPROVAL_SCHEMA` and the combined `GoogleWriteApproval` and
+`GOOGLE_WRITE_APPROVAL_SCHEMA` for [permission requests](wire.md#calendar-write-approval-additive-4226).
+`GoogleUndoEntry` adds optional `compensation` and `GoogleUndoReason` includes
+`separate_approval` for [Calendar entries](http.md#calendar-compensation-additive-4226).
 `GoogleToolsBrief` accepts optional `calendar: { read, event, respond }`
 with the three visible tool names. Omitting it preserves the Gmail brief.
 On the experimental `sessionPromptContext` store, `retainAppend` takes a third
 optional boolean for Calendar roster membership. It defaults to false. Only
 the first append sets the choice, and `calendarTools()` reads it on resume.
+Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
+descriptions that the session opened with. The value is `false` for Gmail
+only, `"reads"` for the original Calendar roster or `true` for new sessions
+with Calendar writes. An existing session keeps its first system brief.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 

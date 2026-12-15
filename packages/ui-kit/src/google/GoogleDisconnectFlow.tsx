@@ -65,7 +65,7 @@ import { CAPS, RequestScope, counted, useRequestHold } from "./shared.js";
  *   answer also names its file among the home's failures. A disconnect
  *   record that could not be kept (`intent: "failed"`) is a step that did
  *   not finish, and an unfinished deletion is named as an earlier
- *   disconnect's chat, whose title is gone. Gmail writes the disconnect
+ *   disconnect's chat, whose title is gone. Google writes the disconnect
  *   cancelled that may have reached Google (`unrecordedWrites`, #5599 item
  *   35) are named there too, in the hosting guide's words, whatever the
  *   status: nothing can finish them, so they offer no Preview again.
@@ -164,11 +164,11 @@ const UNFINISHED_CHAT = "A chat an earlier disconnect started deleting";
 /** The step that keeps Google closed after a restart (#5571). */
 const RECORD_STEP = "Brain's record of this disconnect, which keeps Google closed after a restart";
 
-/** The cancelled Gmail writes whose outcome is unknown, in the hosting guide's words (`docs/hosting/google.md`, "Disconnect"). */
+/** The cancelled Google writes whose outcome is unknown, in the hosting guide's words (`docs/hosting/google.md`, "Disconnect"). */
 const unrecordedWords = (count: number) =>
   count === 1
-    ? "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line."
-    : `${count} Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.`;
+    ? "Google may have received 1 change before disconnect. Its outcome is unknown. No audit entry was kept."
+    : `Google may have received ${count} changes before disconnect. Their outcomes are unknown. No audit entries were kept.`;
 
 /** What a submitted disconnect sent: the preview its confirmation showed, and the chats kept. */
 interface Sent {

@@ -9,8 +9,14 @@ Google credential, the token file or its key, so nothing a turn runs in its
 shell can act as you on Google. Start a new chat to use Calendar after an
 upgrade. Existing chats keep their original tools. With `calendar` in `google.services`,
 `brain_google_calendar_read` can list calendars and events, search the primary
-calendar, read one event and check availability. The event and response
-tools refuse changes in C1. A Calendar read needs the same owner and model
+calendar, read one event and check availability. With `brain google connect --write`,
+`brain_google_calendar_event` can create or edit a no-guest event.
+The host cannot verify who else can see your calendar. Review every
+change on its own card. The host checks the entire event after approval,
+but a change from another client could still race the final request.
+If the outcome is uncertain, check Calendar before trying again. An
+eligible journal entry can propose a [separate change](../decisions/calendar-write-approval.md)
+to remove the new event or restore edited fields for seven days. A Calendar read needs the same owner and model
 recipient confirmation as a mail read. Google may ask for approval on each
 page and for each calendar used to derive busy intervals.
 
@@ -27,6 +33,12 @@ and bounded event titles and start times in the UI database for the chat's
 approval cards. Reading an event again refreshes its title and start for
 later cards in that chat. Deleting a chat clears its handles. Disconnect clears them
 even for chats you keep. Partial coverage cannot establish free time.
+If Google requests a read during a compensating change, the host uses only
+a separate session grant for reading event details in this chat. Without
+one, open the event through the chat, choose to allow the read for this
+session and review the proposed change again. A new chat receives the
+current Calendar instructions. Older chats keep their original tools and
+instructions.
 See [Calendar tools](../integration-contract/mcp.md#host-calendar-tools-additive-0460-4222).
 
 The tools serve the brain's owner only: an owner login in `password` mode, or
@@ -341,18 +353,19 @@ grants fewer or more (`googleConnectScopes`,
 | `https://www.googleapis.com/auth/calendar.events.readonly` | Calendar | Event reads and busy intervals. |
 | `https://www.googleapis.com/auth/calendar.events.freebusy` | Calendar | Suggested slots for attendees. |
 | `openid`, `email` | always | Naming the connected account, so the host can tell a reconnect to another account. |
+| `https://www.googleapis.com/auth/calendar.events` | Calendar with `--write` | Hosted event changes. Check `scopes.calendarWrite` in `brain google status --json`. |
 | `https://www.googleapis.com/auth/gmail.modify` | Gmail or default with `--write` | Every Gmail write: labels, drafts, send and trash. It allows no permanent delete. |
 
 Connect never asks for `gmail.settings.basic`, so the grant never reaches
 filters, forwarding or delegates.
 
 **What the host token can and cannot do.** The host calls ten tools of Google's
-Gmail MCP server and five reads on the Calendar server, each with a strict input schema (`readCatalog`,
+Gmail MCP server and five reads and three writes on the Calendar server, each with a strict input schema (`readCatalog`,
 `packages/common/src/google/mcp/tools.ts`): the reads `search_threads`,
 `get_thread`, `get_message`, `get_draft` and `list_labels`, and the writes
 `update_message_labels`, `create_draft`, `update_draft`, `send_message` and
 `trash_message`. Calendar uses `list_calendars`, `list_events`, `search_events`,
-`get_event` and `suggest_time`. The policy, Google's own approval requests and brain-kit's
+`get_event`, `suggest_time`, `create_event`, `update_event` and `delete_event` (compensation only). The policy, Google's own approval requests and brain-kit's
 cards decide each call. The token itself is not limited to those tools: Google
 honours it for whatever the granted scopes allow. Whoever gets the token file
 and its key off the host can use the scopes directly, outside the policy and
@@ -704,7 +717,9 @@ place mail can end up.
 | Answered reads and named mail | Google's approval dialog for each read the host answered without a card; the subject, sender and date of up to 1,000 mails per chat, so a later card can name them | The chat's life | Deleted, except a kept chat's |
 | The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in Gmail bodies and Calendar content results. It holds no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
-| Undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
+| Calendar handles | Calendar and event identifiers, bounded titles and start times used on approval cards | Until eviction or chat deletion | Deleted even for chats you keep |
+| Calendar change records | Account, calendar and event identifiers, handles and fingerprints. A create stores proposed fields. An edit stores both previous and proposed titles, descriptions, locations, times and visibility, even when only one field changes. | Seven days, pruned hourly. A settled compensation clears the event text. An uncertain entry keeps identifiers and fingerprints after the text expires until chat deletion or disconnect. A running change stays until it settles. | Deleted for the account even for chats you keep |
+| Gmail undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
 | Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |
 | Draft reservations | Which draft a save or undo is changing, by Gmail's draft id; no account and no content | From its last lock check until its request settles; ten minutes at most | Nothing to purge: each ends with its call |
 | Remembered approvals (Google ledger) | The operation and target you allowed for good | Until you revoke it | The account's deleted |
@@ -715,7 +730,7 @@ place mail can end up.
 | Notes in the brain | Your own notes: facts, a summary, short quotes, a source line; a whole mail only when you approved its card | Your git history | Left alone: disconnect cannot reach them |
 
 Session-keyed stores (the marks, answered reads, named mail, the note rule's
-record, read grants, allowances, undo records and send locks) are also deleted
+record, read grants, allowances, Calendar handles and change records, Gmail undo records and send locks) are also deleted
 when their chat is deleted (`PROJECTION_TABLES`,
 `packages/ui-server/src/ws/chat-store-cleanup.ts`).
 
@@ -828,9 +843,9 @@ refuse with 409 and change nothing: preview again. The answer's `status` is
 grant may still stand at Google, and `revocation.manualStep` names the page
 where you remove brain-kit's access yourself; or `partial`, where a step did
 not finish: preview and confirm again, and it continues. `unrecordedWrites`
-counts the Gmail writes the disconnect cancelled after a request of theirs may
-have reached Google and that still ran when the purge began: whether Gmail made
-each is unknown, and none keeps an audit line
+counts cancelled Gmail and Calendar writes, including compensating changes,
+that may have reached Google and still ran when the purge began. Their
+outcomes are unknown and no audit entries are kept
 ([the answer](../integration-contract/http.md#google-disconnect)).
 
 On a standalone machine, `brain google disconnect` asks on the terminal (or
@@ -844,9 +859,9 @@ CLI cannot reach.
 In this order (`createGoogleDisconnect`,
 `packages/ui-server/src/google/disconnect.ts`):
 
-1. **It closes Google on the host.** Every new Gmail call refuses
+1. **It closes Google on the host.** Every new Gmail or Calendar call refuses
    `disconnected` and sends Google nothing. Every running call is cancelled,
-   its waiting card withdrawn and its result withheld. A Gmail write whose
+   its waiting card withdrawn and its result withheld. A Google write whose
    request may already have reached Google answers that its outcome is
    unknown, and the answer's `unrecordedWrites` counts it when it was still
    running as the purge began. An undo you started and a running endpoint
