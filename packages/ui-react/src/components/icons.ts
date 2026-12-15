@@ -12,6 +12,7 @@ export {
   Bot,
   Braces,
   Brain,
+  CalendarDays,
   ChartColumn,
   ChartNetwork,
   Check,
