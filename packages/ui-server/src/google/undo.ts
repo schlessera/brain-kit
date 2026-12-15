@@ -56,7 +56,7 @@ import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { calendarPreconditionMatches, compensationOf } from "./calendar-compensation.js";
-import { calendarTargetDigest } from "./calendar-writes.js";
+import { calendarJournalKey, calendarTargetDigest } from "./calendar-writes.js";
 import {
   GMAIL_UNDO_CONFIRMATION_DECLINED,
   gmailHiddenLabels,
@@ -223,7 +223,7 @@ export function createGoogleInverseReader(db: Database) {
       // occurrence so storedRecord can reject ambiguous evidence for
       // either target without blocking an unrelated event. A matching
       // event id with no usable calendar cannot rule out this calendar.
-      const alias = calendar === "primary" ? account : calendar === account ? "primary" : calendar;
+      const key = calendarJournalKey(account, calendar);
       // Also search the independent precondition. A lost reply leaves no
       // result id, and damage to the inverse can remove its target entirely.
       // For a compensating delete the create had no preassigned id. Its
@@ -233,43 +233,46 @@ export function createGoogleInverseReader(db: Database) {
       type Evidence = Pick<
         InverseRow,
         "inverse_json" | "precondition_json" | "state" | "operation"
-      > & { decision_event_id: number };
+      > & { decision_event_id: number; digest_match: number };
       const rows = db
-        .query<
-          Evidence,
-          string[]
-        >(`SELECT inverse_json,precondition_json,state,operation,decision_event_id FROM google_inverses
-        WHERE brain_id=? AND account_identity=? AND (
-        CASE WHEN json_valid(precondition_json) THEN EXISTS (
-          SELECT 1 FROM json_each(precondition_json)
-          WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
-        ) ELSE 0 END
-        OR (${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN
-          (state <> 'confirmed' AND EXISTS (
+        .query<Evidence, string[]>(`WITH candidates AS (
+          SELECT inverse_json,precondition_json,state,operation,decision_event_id,
+          CASE WHEN json_valid(precondition_json) THEN EXISTS (
+            SELECT 1 FROM json_each(precondition_json)
+            WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
+          ) ELSE 0 END
+          OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
               EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?)
             ELSE 0 END
-          ))
-          OR (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
-            OR NOT EXISTS (SELECT 1 FROM json_each(inverse_json)
-              WHERE key='calendar' AND type='text' AND length(trim(value)) BETWEEN 1 AND 2048))
-          AND EXISTS (
+          ) ELSE 0 END) AS digest_match,
+          ${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE (field.key='eventId' AND field.value=?)
               OR CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
                 EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'id' ELSE 'calendarEventId' END AND value=?)
               ELSE 0 END
-          )
-        ELSE 0 END))`)
-        .all(brainId, account, target, fingerprint, fingerprint, calendar, alias, eventId, eventId);
+          ) ELSE 0 END AS id_match
+          FROM google_inverses WHERE brain_id=? AND account_identity=?
+        ) SELECT * FROM candidates WHERE digest_match OR id_match`)
+        .all(target, fingerprint, fingerprint, eventId, eventId, brainId, account);
       // A compensation changes the original row in place. Its own decision
       // orders that effect. An unknown or in-flight change has no safe order.
       let latest = 0;
       let baseline: unknown;
       for (const row of rows) {
-        if (row.state !== "confirmed" && row.state !== "undone") return true;
         const record = storedRecord(row.inverse_json);
+        // SQLite cannot normalize internationalized domains. Only an
+        // unambiguous other calendar can exclude an event-ID match.
+        // Never discard independent evidence from the target or snapshot.
+        const id = record?.calendar;
+        if (typeof id !== "string" || !id.trim() || id.length > 2048) return true;
+        if (calendarJournalKey(account, id) !== key) {
+          if (row.digest_match) return true;
+          continue;
+        }
+        if (row.state !== "confirmed" && row.state !== "undone") return true;
         // An update names its target twice. Match either id above so a
         // contradiction cannot hide the latest write behind an older one.
         const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
@@ -277,7 +280,6 @@ export function createGoogleInverseReader(db: Database) {
         if (
           !record ||
           (!create && row.operation !== "calendar.event.update") ||
-          (record.calendar !== calendar && record.calendar !== alias) ||
           record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
           record.eventId !== (create ? null : eventId) ||
           result?.id !== eventId ||

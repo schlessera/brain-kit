@@ -2007,7 +2007,9 @@ the outcome uncertain. A cancellation can omit the organizer, but a supplied
 organizer must identify the selected calendar.
 If the journal has a prior
 write for that event, a mismatch with its last recorded state refuses this
-no-guest path before the card.
+no-guest path before the card. The journal compares calendar mailbox IDs
+with normalized domains and case-sensitive local parts. Cards and requests
+retain the original Calendar ID.
 The locked re-read must match the full approved event, including
 fields outside the display. Duplicate JSON keys, unsafe integers and numbers
 that lose precision when parsed make Calendar responses ambiguous.

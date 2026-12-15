@@ -4377,6 +4377,68 @@ for (const eventType of ["DEFAULT", "EVENT_TYPE_UNSPECIFIED"])
     );
   }, 60000);
 
+for (const effect of ["create", "edit", "lost reply"] as const)
+  test(`calendar journal matches secondary domains after ${effect} without folding other local parts`, async () => {
+    const calendarId = "loom@EXAMPLE.COM";
+    const original = { ...savedAssembly, organizer: { email: "loom@example.com" } };
+    const edited = { ...original, location: "Hall" };
+    await hostedTurn(
+      "pi",
+      async (call) => {
+        const list = await call(calendarRead, { target: "calendars" });
+        const calendar = (list.result!.calendars as { calendar: string }[])[0]!.calendar;
+        const created = await call(calendarEvent, { ...createAssembly, calendar });
+        expect(created.ok).toBe(true);
+        if (effect === "create") return;
+        const change = await call(calendarEvent, {
+          action: "update",
+          calendar,
+          event: created.result!.event,
+          scope: "instance",
+          location: "Hall",
+        });
+        expect(change).toMatchObject(
+          effect === "edit" ? { ok: true } : { ok: false, error: { code: "outcome_unknown" } },
+        );
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          list_calendars: { data: { calendars: [{ id: calendarId }] } },
+          create_event: { data: original },
+          get_event: [original, original].map((data) => ({ data })),
+          update_event: effect === "edit" ? { data: edited } : { status: 503 },
+        },
+        async inspect(app) {
+          const row = app.db
+            .query(
+              "SELECT brain_id,account_identity,inverse_json FROM google_inverses ORDER BY decision_event_id DESC LIMIT 1",
+            )
+            .get() as { brain_id: string; account_identity: string; inverse_json: string };
+          const { createGoogleInverseReader } = await import("../src/google/undo.js");
+          const reader = createGoogleInverseReader(app.db);
+          const changed = (calendar: string, hash = "a".repeat(64)) =>
+            reader.calendarChanged(row.brain_id, row.account_identity, calendar, assembly.id, hash);
+          if (effect === "lost reply")
+            seedServingDb(app.db, (db) => {
+              db.run("DELETE FROM google_inverses WHERE state='confirmed'");
+              db.run("UPDATE google_inverses SET inverse_json='{}' WHERE state='unknown'");
+            });
+          expect(changed(calendarId)).toBe(true);
+          expect(changed("Loom@example.com")).toBe(false);
+          expect(changed("primary")).toBe(false);
+          expect(changed("loom@example.com"), "CALENDAR_DOMAIN_ALIAS " + effect).toBe(true);
+          if (effect !== "lost reply")
+            expect(
+              changed("loom@example.com", JSON.parse(row.inverse_json).result.fingerprint),
+            ).toBe(false);
+        },
+      },
+    );
+  }, 60000);
+
 test("calendar secondary organizer must match the selected calendar, including for compensation", async () => {
   const calendarId = "loom@example.com";
   const secondary = { ...savedAssembly, organizer: { email: calendarId, self: true } };

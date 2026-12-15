@@ -8,6 +8,7 @@ import {
   googleAccountsMatch,
   GooglePreparationError,
   isRfc3339Timestamp,
+  parseGoogleMailbox,
   sameCalendarTime,
   type CalendarEventInput,
   type GoogleError,
@@ -43,11 +44,19 @@ function refuse(reason: string): never {
     message: "This Calendar change cannot be verified. Nothing was changed.",
   });
 }
+/** Match organizer mailbox semantics in the journal. Keep the provider's
+ * original ID for the owner, the snapshot and every MCP request. */
+export function calendarJournalKey(account: string, calendar: string) {
+  const id = calendar === "primary" ? account : calendar;
+  const parsed = parseGoogleMailbox(id);
+  return parsed.ok ? parsed.mailbox.address : id;
+}
+
 /** Independent of the response, session handle and mutable event contents.
  * An update whose reply is lost still identifies the event it could affect. */
 export function calendarTargetDigest(account: string, calendar: string, eventId: string | null) {
   return createHash("sha256")
-    .update(JSON.stringify([account, calendar === "primary" ? account : calendar, eventId]))
+    .update(JSON.stringify([account, calendarJournalKey(account, calendar), eventId]))
     .digest("hex");
 }
 export function eventFingerprint(event: Event) {
