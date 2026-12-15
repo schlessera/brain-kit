@@ -34,6 +34,9 @@ import { indexAll } from "../src/lib/indexer";
 import { collectStats, type BrainStats } from "../src/lib/stats";
 import { buildTaxonomy, type Taxonomy } from "../src/lib/taxonomy";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { hygieneCliClock } from "./hygiene-clock";
+import { indexFixture } from "./index-fixture";
+import { runCliInProcess } from "./cli-in-process-runner";
 
 const CORE_ROOT = resolve(import.meta.dir, "..");
 const FIXTURE_CORPUS = join(CORE_ROOT, "fixtures/corpus");
@@ -251,6 +254,9 @@ describe("capped breakdowns", () => {
       all: false,
       stale: STALE,
     });
+    expect(out).toContain(
+      "  By type:\n    a: 5\n    b: 4\n    c: 3\n    d: 2\n    e: 1\n  By status:",
+    );
     expect(out).not.toContain("more (");
   });
 
@@ -461,8 +467,7 @@ describe("brain stats (spawned)", () => {
 
   beforeAll(async () => {
     root = makeTempBrain();
-    const idx = await runCli(root, ["index", "--json"]);
-    expect(idx.code).toBe(0);
+    await indexFixture(root);
   });
 
   afterAll(() => cleanup(root));
@@ -485,23 +490,33 @@ describe("brain stats (spawned)", () => {
   });
 
   test("--all does not reach --json", async () => {
-    const plain = await runCli(root, ["stats", "--json"]);
-    const all = await runCli(root, ["stats", "--all", "--json"]);
+    const scratch = makeTempBrain({ empty: true });
+    temps.push(scratch);
+    const run = hygieneCliClock(scratch);
+    const plain = await run(root, ["stats", "--json"], NOW.toISOString());
+    const all = await run(root, ["stats", "--all", "--json"], NOW.toISOString());
     expect(plain.code).toBe(0);
     expect(all.code).toBe(0);
 
     // Byte-identical but for free space, which measures the volume rather than
     // the brain and can move between two subprocesses on a busy machine.
-    const normalize = (s: string) =>
-      s
-        .replace(/"freeBytes": \d+/, '"freeBytes": <volume>')
-        .replace(/"evaluatedAt": "[^"]+"/, '"evaluatedAt": "<clock>"');
+    const normalize = (s: string) => s.replace(/"freeBytes": \d+/, '"freeBytes": <volume>');
     expect(normalize(all.stdout)).toBe(normalize(plain.stdout));
 
     // And both carry the uncapped breakdowns.
     for (const out of [plain.stdout, all.stdout]) {
       const parsed = JSON.parse(out);
-      expect(Object.keys(parsed.byType).length).toBe(8);
+      expect(parsed.trends.evaluatedAt).toBe(NOW.toISOString());
+      expect(parsed.byType).toEqual({
+        project: 6,
+        identity: 4,
+        health: 3,
+        note: 3,
+        study: 3,
+        context: 2,
+        index: 2,
+        journal: 2,
+      });
       expect(out).not.toContain("more (");
     }
   });
@@ -514,16 +529,19 @@ describe("brain stats (spawned)", () => {
     // output or be mistaken for a value flag swallowing the next argument.
     const bare = await runCli(root, ["stats", "--all"]);
     expect(bare.code).toBe(0);
-    expect(() => JSON.parse(bare.stdout)).not.toThrow();
+    expect(JSON.parse(bare.stdout)).toMatchObject({ documents: 25, byType: { journal: 2 } });
 
     // After a bare `--`, "--all" is a positional, not a flag: the human output
     // stays capped.
-    const afterSeparator = await runCli(root, ["stats", "--human", "--", "--all"]);
+    const afterSeparator = await runCliInProcess(root, ["stats", "--human", "--", "--all"]);
     expect(afterSeparator.code).toBe(0);
     expect(afterSeparator.stdout).toContain("+3 more (6 documents)");
 
     // And a genuine typo is still a usage error rather than a silent no-op.
-    expect((await runCli(root, ["stats", "--alll"])).code).toBe(1);
+    const typo = await runCli(root, ["stats", "--alll"]);
+    expect(typo.code).toBe(1);
+    expect(typo.stdout).toBe("");
+    expect(typo.stderr).toContain("Unknown flag: --alll");
   });
 
   test("--help documents --all and the cap", async () => {

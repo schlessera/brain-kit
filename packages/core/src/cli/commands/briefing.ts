@@ -16,7 +16,6 @@ import {
 } from "../../lib/auditor.js";
 import type { Taxonomy } from "../../lib/taxonomy.js";
 import {
-  documentUpdated,
   focusLinkedDocuments,
   overdueReviewRows,
   upcomingDeadlines,
@@ -294,7 +293,7 @@ export async function generateBriefing(
       lines.push("\n## Recently Active\n");
       for (const r of recent) {
         lines.push(
-          `- ${documentUpdated(db, r.path) || "?"} | ${r.type} | ${r.path} | ${r.title} | ${(r.summary || "").slice(0, 80)}`,
+          `- ${r.updated || "?"} | ${r.type} | ${r.path} | ${r.title} | ${(r.summary || "").slice(0, 80)}`,
         );
       }
     }

@@ -54,6 +54,7 @@ type Options = {
   env?: Record<string, string>;
   red?: boolean;
   core?: boolean;
+  current?: "passed" | "running" | "failed" | "feedback" | "old-base" | "replaced" | "cancelled";
   liveHead?: string;
   issueMilestone?: string;
   jobs?: ReturnType<typeof job>[];
@@ -91,7 +92,9 @@ function fixture(options: Options = {}) {
     updateRequested = false,
     updatePolls = 0,
     refreshedContractPolls = 0,
-    refreshedCiPolls = 0;
+    refreshedCiPolls = 0,
+    currentPolls = 0,
+    metadataPolls = 0;
   let elapsed = NOW;
   const refreshedLanded = () =>
     updateRequested && options.refresh !== "never-lands" && updatePolls >= 2;
@@ -101,7 +104,7 @@ function fixture(options: Options = {}) {
     if (updateRequested) updatePolls++;
     return {
       state: "open",
-      draft: true,
+      draft: !options.current,
       merged,
       merge_commit_sha: merged ? SQUASH : null,
       body:
@@ -129,9 +132,17 @@ function fixture(options: Options = {}) {
         // Simulate a brief post-update appearance delay before the contract run exists.
         return { workflow_runs: refreshedContractPolls < 2 ? [] : [refreshedRun(28)] };
       },
-    [`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${HEAD}&per_page=10`]: () => ({
-      workflow_runs: [run(17), ...(readied ? [run(23)] : [])],
-    }),
+    [`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${HEAD}&per_page=10`]: () => {
+      currentPolls++;
+      const pending = options.current === "running" && currentPolls <= 2;
+      const replaced = options.current === "replaced" && currentPolls > 1;
+      const latest = run(17, {
+        ...(pending ? { status: "in_progress", conclusion: null } : {}),
+        ...(options.current === "failed" ? { conclusion: "failure" } : {}),
+        ...(options.current === "cancelled" ? { conclusion: "cancelled" } : {}),
+      });
+      return { workflow_runs: [latest, ...(readied || replaced ? [run(23)] : [])] };
+    },
     [`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${REFRESHED}&per_page=10`]: () => {
       if (options.refresh === "no-ci") return { workflow_runs: [] };
       refreshedCiPolls++;
@@ -143,6 +154,10 @@ function fixture(options: Options = {}) {
       return { workflow_runs: [...syncRun, ...confirmRun] };
     },
     "actions/runs/17/attempts/1/jobs?per_page=100": () => {
+      if (options.current === "running" && ++metadataPolls === 1)
+        return { total_count: 0, jobs: [] };
+      if (options.current)
+        return { total_count: 1, jobs: [{ ...job("changeset", "success"), id: 170 }] };
       const jobs = options.jobs ?? [
         job("changeset", "success"),
         job("verify", "success"),
@@ -255,7 +270,11 @@ function fixture(options: Options = {}) {
   const logs: Record<string, string> = {
     "actions/jobs/610/logs": `${PROBE_RECEIPT} ${JSON.stringify({ purpose: "fix", sha: BASE, tests: ["tests/raft.test.ts"], absent: [], exitCode: 1 })}`,
     "actions/jobs/620/logs": `${PROBE_RECEIPT} ${JSON.stringify({ purpose: "fix", sha: options.recordedBase ? REFRESHED : HEAD, tests: ["tests/raft.test.ts"], absent: [], exitCode: options.headProbe === "failure" ? 1 : 0 })}`,
-    "actions/jobs/230/logs": `{ "cadence": "feedback" }`,
+    "actions/jobs/170/logs":
+      options.current === "feedback"
+        ? '{"cadence":"feedback"}'
+        : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: options.current === "old-base" ? OLD_BASE : BASE })}`,
+    "actions/jobs/230/logs": options.fix ? '{"cadence":"feedback"}' : '{"cadence":"confirmation"}',
     "actions/jobs/290/logs": `{ "cadence": "${options.fix ? "feedback" : "confirmation"}" }`,
   };
   const snapshot = () => ({ oid: null, redMain });
@@ -497,6 +516,55 @@ test("a core-package candidate merges on its exact-head confirmation proof, neve
     "would request ready confirmation and wait for it",
   );
   expect(confirming.writes).toEqual([]);
+});
+
+const confirmEnv = { DRY_RUN: "false", BRAIN_MERGE_TOKEN: "ghs_odysseus", CONFIRM: "true" };
+for (const current of ["passed", "running"] as const)
+  test(`confirm keeps a ${current} exact confirmation and verifies the whole proof (#6195)`, async () => {
+    const { io, writes, elapsed } = fixture({ core: true, current, env: confirmEnv });
+    let verified = 0;
+    const verify = io.verifyIntegrationProof;
+    io.verifyIntegrationProof = async (...args) => {
+      verified++;
+      return verify(...args);
+    };
+    expect(await runLand(io)).toBe(0);
+    expect(
+      writes.map((args) => args[1]),
+      "DO_NOT_CANCEL_CURRENT_CONFIRMATION",
+    ).toEqual(["merge"]);
+    expect(verified).toBe(1);
+    expect(elapsed()).toBe(current === "running" ? 40_000 : 0);
+  });
+
+for (const current of ["feedback", "old-base"] as const)
+  test(`confirm requests fresh proof for ${current} evidence (#6195)`, async () => {
+    const { io, writes } = fixture({ core: true, current, env: confirmEnv });
+    expect(await runLand(io)).toBe(0);
+    expect(writes.map((args) => args[1])).toEqual(["ready", "ready", "merge"]);
+    expect(writes[0]).toContain("--undo");
+  });
+
+for (const current of ["failed", "cancelled", "replaced"] as const)
+  test(`confirm refuses a ${current} confirmation without restarting it (#6195)`, async () => {
+    const { io, writes, errs } = fixture({ core: true, current, env: confirmEnv });
+    expect(await runLand(io)).toBe(1);
+    expect(errs.join(" ")).toContain(current === "replaced" ? "superseded" : "no retry");
+    expect(writes).toEqual([]);
+  });
+
+test("a current receipt cannot replace final checkout verification (#6195)", async () => {
+  const { io, writes, errs } = fixture({
+    core: true,
+    current: "passed",
+    env: confirmEnv,
+    proof: async () => {
+      throw new Error("Selected job ran a different checkout");
+    },
+  });
+  expect(await runLand(io)).toBe(1);
+  expect(errs.join(" ")).toContain("different checkout");
+  expect(writes).toEqual([]);
 });
 
 test("the request names a PR, its exact head and every issue, and flags only true or false", () => {

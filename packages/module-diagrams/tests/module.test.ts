@@ -32,9 +32,9 @@ test("review procedure and pin preserve the approved upstream provenance", () =>
   const pin = JSON.parse(readFileSync(join(root, "upstream.json"), "utf8"));
   expect(pin).toEqual({
     repository: "https://github.com/cathrynlavery/diagram-design",
-    commit: "b46c9701f035844a20b13ab0551315977188933b",
-    date: "2026-10-16",
-    plugin_version: "2.6.107",
+    commit: "649625125295c9befca4151a6c06838d2f735fd4",
+    date: "2026-12-14",
+    plugin_version: "2.6.259",
   });
   const procedure = readFileSync(join(root, "UPSTREAM.md"), "utf8");
   for (const rule of [

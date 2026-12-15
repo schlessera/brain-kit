@@ -17,7 +17,7 @@ import { initContext } from "../src/lib/context";
 import { openDatabase, migrateVecSchema, setMeta } from "../src/lib/db";
 import { indexAll } from "../src/lib/indexer";
 import {
-  chunkMatchLine,
+  chunkMatchLinesByIds,
   filterSearch,
   hybridSearch,
   weightedRankFusion,
@@ -132,7 +132,7 @@ describe("chunk matching degrades like a lane", () => {
       );
       expect(results.map((r) => [r.path, r.chunks])).toEqual([["notes/1.md", []]]);
       expect(warnings.filter((w) => w.startsWith("chunk matching failed"))).toEqual([]);
-      expect(chunkMatchLine(db, query, "notes/1.md", 0)).toBeNull();
+      expect(chunkMatchLinesByIds(db, query, [1]).size).toBe(0);
     },
   );
 });

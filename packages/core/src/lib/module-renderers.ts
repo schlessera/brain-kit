@@ -53,10 +53,9 @@ export interface ResolvedModuleRenderer extends ModuleRenderer {
   version: string | null;
 }
 
-/** The active, collision-free declarations for core and server consumers. */
-export function collectModuleRenderers(modules: LoadedModule[]): ResolvedModuleRenderer[] {
+/** Validate reserved names and cross-module collisions without reading package versions. */
+export function validateRendererDeclarations(modules: LoadedModule[]): void {
   const claims = new Map<string, string>();
-  const result: ResolvedModuleRenderer[] = [];
   for (const mod of modules) {
     if (mod.state === "dormant") continue;
     for (const [name, declaration] of Object.entries(mod.manifest.renderers ?? {})) {
@@ -79,12 +78,32 @@ export function collectModuleRenderers(modules: LoadedModule[]): ResolvedModuleR
           claims.set(key, owner);
         }
       }
-      let version: string | null = null;
-      try {
-        version = JSON.parse(readFileSync(join(mod.dir, "package.json"), "utf8")).version ?? null;
-      } catch {
-        /* a module without a readable package.json reports no version */
-      }
+    }
+  }
+}
+
+/** The active, collision-free declarations for core and server consumers. */
+export function collectModuleRenderers(modules: LoadedModule[]): ResolvedModuleRenderer[] {
+  validateRendererDeclarations(modules);
+  const versions = new Map<string, string | null>();
+  const readVersion = (dir: string): string | null => {
+    if (versions.has(dir)) return versions.get(dir)!;
+    let version: string | null = null;
+    try {
+      version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version ?? null;
+    } catch {
+      /* a module without a readable package.json reports no version */
+    }
+    versions.set(dir, version);
+    return version;
+  };
+  const result: ResolvedModuleRenderer[] = [];
+  for (const mod of modules) {
+    if (mod.state === "dormant") continue;
+    const entries = Object.entries(mod.manifest.renderers ?? {});
+    if (entries.length === 0) continue;
+    const version = readVersion(mod.dir);
+    for (const [name, declaration] of entries) {
       result.push({ ...declaration, module: mod.manifest.name, name, version });
     }
   }

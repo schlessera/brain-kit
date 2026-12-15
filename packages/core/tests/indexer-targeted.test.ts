@@ -463,4 +463,86 @@ describe("targeted index runs (#2835)", () => {
     expect(stats.added).toBe(2);
     expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh"));
   });
+
+  test("targeted link rebuild avoids scanning unchanged document contents while matching fresh resolution (#6200)", async () => {
+    const root = brain({
+      "notes/odysseus.md": note("Odysseus", "Sails toward [[ithaca]] and [[the weaver]]."),
+      "notes/penelope.md": note("Penelope", "Waits in Ithaca.", "aliases: [Queen of Ithaca]\n"),
+      "notes/ithaca.md": note("Ithaca", "Home island, linked from [[odysseus]]."),
+      "notes/raft.md": note("Raft", "Built on Ogygia."),
+    });
+    const db = open(root, "brain");
+    await indexAll(db, options(root));
+
+    const recordContentScans = async (run: () => Promise<void>): Promise<string[]> => {
+      const seen: string[] = [];
+      const prepare = db.prepare;
+      db.prepare = ((...args: Parameters<typeof prepare>) => {
+        if (
+          typeof args[0] === "string" &&
+          /^\s*SELECT\b[\s\S]*\bcontent\b[\s\S]*\bFROM\s+documents\b/i.test(args[0])
+        ) {
+          seen.push(args[0]);
+        }
+        return prepare.apply(db, args);
+      }) as typeof prepare;
+      try {
+        await run();
+      } finally {
+        db.prepare = prepare;
+      }
+      return seen;
+    };
+
+    // 1. Body/link edit only: no full-corpus content scan.
+    write(root, "notes/raft.md", note("Raft", "Built on Ogygia; see [[Queen of Ithaca]]."));
+    expect(
+      await recordContentScans(async () => {
+        await indexAll(db, { ...options(root), paths: ["notes/raft.md"] });
+      }),
+    ).toEqual([]);
+    expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-body-link"));
+
+    // 2. Alias update + deletion + addition: unnamed documents still re-resolve without reading their content.
+    write(
+      root,
+      "notes/penelope.md",
+      note("Penelope", "Waits in Ithaca.", "aliases: [the weaver]\n"),
+    );
+    unlinkSync(join(root, "notes/ithaca.md"));
+    write(root, "notes/telemachus.md", note("Telemachus", "Seeks [[odysseus]]."));
+    expect(
+      await recordContentScans(async () => {
+        await indexAll(db, {
+          ...options(root),
+          paths: ["notes/penelope.md", "notes/ithaca.md", "notes/telemachus.md"],
+        });
+      }),
+    ).toEqual([]);
+    expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-topology"));
+
+    // 3. Splitting/merging a multi-line alias keeps `aliases.join("\n")` identical yet must still re-resolve corpus links.
+    write(root, "notes/cove.md", note("Cove", "Hidden bay.", 'aliases: ["Phorcys\\nharbour"]\n'));
+    write(
+      root,
+      "notes/landing.md",
+      note("Landing", "Sailed into [[Phorcys\nharbour]] and [[harbour]]."),
+    );
+    await indexAll(db, options(root));
+    write(root, "notes/cove.md", note("Cove", "Hidden bay.", 'aliases: ["Phorcys", "harbour"]\n'));
+    expect(
+      await recordContentScans(async () => {
+        await indexAll(db, { ...options(root), paths: ["notes/cove.md"] });
+      }),
+    ).toEqual([]);
+    expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-split-alias"));
+
+    write(root, "notes/cove.md", note("Cove", "Hidden bay.", 'aliases: ["Phorcys\\nharbour"]\n'));
+    expect(
+      await recordContentScans(async () => {
+        await indexAll(db, { ...options(root), paths: ["notes/cove.md"] });
+      }),
+    ).toEqual([]);
+    expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-merge-alias"));
+  });
 });

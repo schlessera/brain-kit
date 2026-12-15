@@ -12,6 +12,7 @@ import { runCommands, type Command } from "./ci-runner";
 import { git } from "./lib/git";
 import type { CheckPlan } from "./ci-plan";
 import { balanceTests, discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
+import hostedCosts from "./unit-hosted-costs.json";
 import {
   planPartitions,
   repetitionsFor,
@@ -27,7 +28,6 @@ import {
   type BrowserPartition,
   type BrowserPartitionPlan,
 } from "./browser-determinism-plan";
-import { resolveBrowserPin } from "./captures/provenance";
 import { RUNTIME_HOST_PROOFS } from "./proof-shards";
 import { startUnitMemorySampler } from "./unit-memory";
 import { diskSampler, floorProblem } from "./ci-disk";
@@ -173,7 +173,14 @@ export function unitFiles(plan: CheckPlan, root: string, shard = "1/1"): string[
     total = Number(match[2]);
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index > total)
     throw new Error("Invalid proof shard");
-  return balanceTests(files, total)[index - 1]!;
+  // Refresh placement independently of the weights that set repetition counts (#6195).
+  // Policy probes can occupy every CPU beside the repository import scan
+  // or concurrent media flows. Run these suites on separate hosted runners.
+  return balanceTests(files, total, hostedCosts.seconds, [
+    "scripts/tests/unit-test-consumers.test.ts",
+    "tests/policy-write-boundary.test.ts",
+    "packages/ui-server/tests/media-review-flow.test.ts",
+  ])[index - 1]!;
 }
 
 /** The one native proof `runtime_host` job `shard` runs (#5808): `N/M` names entry N of the
@@ -509,16 +516,15 @@ if (import.meta.main) {
           ],
           root,
         );
-      // The host/container lease regression deliberately uses --pull=never
-      // under the offline test harness. Prepare its actual pinned image once,
-      // only on the partition that discovers that test, before entering tests.
-      // The browser repetition gate's own container test starts the same image the same way (#4163).
-      if (dockerDrivers && PINNED_IMAGE_TESTS.some((file) => selectedFiles.includes(file))) {
-        if (!Bun.which("docker")) throw new Error("The pinned-container tests require Docker");
-        const { image } = await resolveBrowserPin(root);
+      // Acquire once on a cold runner. Unit and determinism only need the
+      // image for the Docker driver files that use --pull=never.
+      if (
+        !native ||
+        (dockerDrivers && PINNED_IMAGE_TESTS.some((file) => selectedFiles.includes(file)))
+      ) {
         commands.unshift({
-          name: "pinned offline workspace lease container prerequisite",
-          argv: ["docker", "pull", image],
+          name: "pinned browser image prerequisite",
+          argv: [process.execPath, join(root, "scripts/ci-browser-image.ts")],
           env: {},
         });
       }

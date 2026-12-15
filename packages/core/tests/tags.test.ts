@@ -1,6 +1,6 @@
 /**
- * `brain tags`: the report through the real bin on a small temp brain, plus
- * the normalization rules it is built from.
+ * Exercise report and migration variants in process. Keep the bin for
+ * process exits, streams and changes read back by a separate command.
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "fs";
 import { dirname, join } from "path";
@@ -23,6 +24,7 @@ import { initContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
 import type { TagsConfig } from "../src/lib/config";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
 import { gitResult } from "./git-fixture";
 
 const brains: string[] = [];
@@ -54,31 +56,32 @@ function makeBrain(tagsConfig?: object, files: Record<string, string> = CORPUS):
   return root;
 }
 
-async function report(root: string): Promise<TagReport> {
-  const { stdout, stderr, code } = await runCli(root, ["tags", "--json"]);
+async function report(root: string, run = runCliInProcess): Promise<TagReport> {
+  const { stdout, stderr, code } = await run(root, ["tags", "--json"]);
   expect(stderr).toBe("");
   expect(code).toBe(0);
   return JSON.parse(stdout);
 }
 
-const shape = (r: TagReport) =>
-  r.variantGroups.map((g) => ({
-    canonical: g.canonical,
-    members: g.members.map((m) => m.tag).sort(),
-  }));
+const routeGroup: VariantGroup = {
+  canonical: "route",
+  members: [
+    { tag: "route", count: 2 },
+    { tag: "routes", count: 1 },
+  ],
+};
+const shipGroup: VariantGroup = {
+  canonical: "shipbuilding",
+  members: [
+    { tag: "shipbuilding", count: 1 },
+    { tag: "ship-building", count: 1 },
+  ],
+};
 
 describe("brain tags", () => {
   test("reports exactly the two variant groups and the one redundant tag", async () => {
-    const out = await report(makeBrain());
-    for (const group of out.variantGroups) expect(group.members.length).toBeGreaterThan(0);
-    expect(shape(out)).toEqual([
-      { canonical: "route", members: ["route", "routes"] },
-      { canonical: "shipbuilding", members: ["ship-building", "shipbuilding"] },
-    ]);
-    expect(out.variantGroups[0].members).toEqual([
-      { tag: "route", count: 2 },
-      { tag: "routes", count: 1 },
-    ]);
+    const out = await report(makeBrain(), runCli);
+    expect(out.variantGroups).toEqual([routeGroup, shipGroup]);
     expect(out.redundant).toEqual([{ path: "notes/e.md", tag: "note", repeats: "type" }]);
     expect(out).toMatchObject({ tags: 7, documents: 5, aliasHits: [], outOfVocabulary: null });
   });
@@ -87,7 +90,8 @@ describe("brain tags", () => {
     const out = await report(
       makeBrain({ vocabulary: ["routes", "shipbuilding", "sailing", "navigation"] }),
     );
-    expect(shape(out)[0]).toEqual({ canonical: "routes", members: ["route", "routes"] });
+    // The vocabulary preference leaves members ranked by use.
+    expect(out.variantGroups).toEqual([{ ...routeGroup, canonical: "routes" }, shipGroup]);
     expect(out.outOfVocabulary).toEqual([
       { tag: "route", count: 2 },
       { tag: "note", count: 1 },
@@ -97,20 +101,28 @@ describe("brain tags", () => {
 
   test("inflection off stops route/routes grouping, and -/_ stripping still groups", async () => {
     const out = await report(makeBrain({ inflection: "off" }));
-    expect(shape(out)).toEqual([
-      { canonical: "shipbuilding", members: ["ship-building", "shipbuilding"] },
-    ]);
+    expect(out.variantGroups).toEqual([shipGroup]);
   });
 
   test("lists documents that still carry an alias key", async () => {
-    const out = await report(makeBrain({ aliases: { routes: "route" } }));
+    const root = makeBrain(
+      { aliases: { routes: "route" } },
+      {
+        ...CORPUS,
+        "notes/b.md": note(["routes", "routes", "sailing"]),
+        "notes/empty.md": note([]),
+      },
+    );
+    const out = await report(root);
+    expect(out.documents).toBe(5);
+    expect(out.variantGroups).toEqual([routeGroup, shipGroup]);
     expect(out.aliasHits).toEqual([{ path: "notes/b.md", tag: "routes", canonical: "route" }]);
   });
 
   test("redundant: off drops the redundant list", async () => {
     const out = await report(makeBrain({ redundant: "off" }));
     expect(out.redundant).toEqual([]);
-    expect(out.variantGroups).toHaveLength(2);
+    expect(out.variantGroups).toEqual([routeGroup, shipGroup]);
   });
 
   test("an invalid taxonomy.tags block is a config error", async () => {
@@ -127,15 +139,24 @@ describe("brain maintain", () => {
     const { stdout, code } = await runCli(root, ["maintain", "--json"]);
     expect(code).toBe(0);
     const steps = JSON.parse(stdout) as { step: string; result: string }[];
-    expect(steps.find((s) => s.step === "tags")?.result).toBe(
+    expect(steps.filter((s) => s.step === "tags").map((s) => s.result)).toEqual([
       "2 variant group(s), 1 redundant tag(s), 0 alias hit(s)",
-    );
+    ]);
   });
 });
 
 describe("normalization", () => {
+  const members = (tags: string[], config: TagsConfig | null = null) =>
+    findVariantGroups(new Map(tags.map((t) => [t, 1])), config).map((g) =>
+      g.members.map((m) => m.tag).sort(),
+    );
+  const groups = (...tags: string[]) => members(tags);
+
   test("tagKey strips separators and applies the English singular with a 3-letter minimum stem", () => {
     expect(tagKey("ship_building")).toBe("shipbuilding");
+    expect(tagKey("Ship_Build-ingS")).toBe("shipbuilding");
+    expect(tagKey("cats")).toBe("cat");
+    expect(tagKey("bushes")).toBe("bush");
     expect(tagKey("stories")).toBe("story");
     expect(tagKey("boxes")).toBe("box");
     expect(tagKey("notes")).toBe("note");
@@ -149,6 +170,7 @@ describe("normalization", () => {
     expect(editDistance("recieve", "receive")).toBe(1);
     expect(editDistance("kitten", "sitting")).toBe(3);
     expect(editDistance("", "abc")).toBe(3);
+    expect(editDistance("abc", "")).toBe(3);
     expect(editDistance("abc", "abc")).toBe(0);
   });
 
@@ -163,56 +185,37 @@ describe("normalization", () => {
       expect(editDistance(a, b)).toBe(2);
       expect(editDistance(b, a)).toBe(2);
     }
-    const groups = (...tags: string[]) =>
-      findVariantGroups(new Map(tags.map((t) => [t, 1])), null).map((g) =>
-        g.members.map((m) => m.tag).sort(),
-      );
     expect(groups("abcdefca", "abcdefabc")).toEqual([["abcdefabc", "abcdefca"]]);
     expect(groups("shipworkabc", "shipworkca")).toEqual([["shipworkabc", "shipworkca"]]);
   });
 
   test("distance groups by length band, and never across digits", () => {
-    const groups = (...tags: string[]) =>
-      findVariantGroups(new Map(tags.map((t) => [t, 1])), null).map((g) =>
-        g.members.map((m) => m.tag).sort(),
-      );
     expect(groups("sub-agent", "subagnet")).toEqual([["sub-agent", "subagnet"]]); // 8+ chars: transposition
     expect(groups("recipe", "recipy")).toEqual([["recipe", "recipy"]]); // 5-7 chars: distance 1
     expect(groups("recipe", "rectpy")).toEqual([]); // 5-7 chars: distance 2 is too far
     expect(groups("bike", "bake")).toEqual([]); // under 5 chars: exact keys only
     expect(groups("trade", "trader")).toEqual([]); // an ending is inflection's call, not a typo
     expect(groups("q1-2026", "q2-2026")).toEqual([]);
+    expect(groups("route", "rout3")).toEqual([]);
+    expect(groups("boat", "bloat")).toEqual([]); // the shorter key sets the band
+    expect(groups("b-1", "b_1")).toEqual([["b-1", "b_1"]]); // identical keys still join
     expect(groups("mountain", "muontian")).toEqual([["mountain", "muontian"]]); // 8+ chars: exactly 2 edits
     expect(groups("mountain", "muontina")).toEqual([]); // 8+ chars: 3 edits
   });
 
   test("a middle tag never chains two tags the rules keep apart", () => {
-    const together = (groups: VariantGroup[], a: string, b: string) =>
-      groups.some((g) => g.members.some((m) => m.tag === a) && g.members.some((m) => m.tag === b));
-    const run = (tags: string[], config: TagsConfig | null = null) =>
-      findVariantGroups(new Map(tags.map((t) => [t, 1])), config);
-
-    // tradre is one edit from each; trade/trader is an ending, never a typo.
-    const trade = run(["trade", "tradre", "trader"]);
-    expect(trade.length).toBeGreaterThan(0);
-    expect(together(trade, "trade", "trader")).toBe(false);
-
-    // With inflection off, a misspelt plural must not rejoin route and routes.
-    const route = run(["route", "rouets", "routes"], { inflection: "off" });
-    expect(route.length).toBeGreaterThan(0);
-    expect(together(route, "route", "routes")).toBe(false);
-
-    // A distance chain: each neighbour is one edit apart, the ends two.
-    const chain = run(["recipe", "recipy", "racipy"]);
-    expect(chain.length).toBeGreaterThan(0);
-    expect(together(chain, "recipe", "racipy")).toBe(false);
+    // Check membership in both input orders. An empty group or the wrong
+    // pair would also keep the two ends of the chain apart.
+    const check = (tags: string[], pair: string[], config?: TagsConfig) => {
+      expect(members(tags, config)).toEqual([pair]);
+      expect(members([...tags].reverse(), config)).toEqual([pair]);
+    };
+    check(["trade", "tradre", "trader"], ["trade", "tradre"]);
+    check(["route", "rouets", "routes"], ["rouets", "routes"], { inflection: "off" });
+    check(["recipe", "recipy", "racipy"], ["racipy", "recipy"]);
   });
 
   test("lengths count characters, not UTF-16 units", () => {
-    const groups = (...tags: string[]) =>
-      findVariantGroups(new Map(tags.map((t) => [t, 1])), null).map((g) =>
-        g.members.map((m) => m.tag).sort(),
-      );
     // Three supplementary-plane characters: under 5, so no distance matching.
     expect(groups("\u{20000}\u{20001}\u{20002}", "\u{20000}\u{20001}\u{20003}")).toEqual([]);
     // Five of them, one substitution apart: inside the 5-7 band.
@@ -229,7 +232,6 @@ describe("normalization", () => {
   });
 
   test("digits in any script keep tags apart", () => {
-    const groups = (...tags: string[]) => findVariantGroups(new Map(tags.map((t) => [t, 1])), null);
     expect(groups("\uFF11\uFF12\uFF13\uFF14\uFF15", "\uFF11\uFF12\uFF13\uFF14\uFF16")).toEqual([]); // fullwidth
     expect(groups("\u0661\u0662\u0663\u0664\u0665", "\u0661\u0662\u0663\u0664\u0666")).toEqual([]); // Arabic-Indic
   });
@@ -243,6 +245,14 @@ describe("normalization", () => {
       null,
     );
     expect(group.canonical).toBe("shipbuilding");
+    const [popular] = findVariantGroups(
+      new Map([
+        ["shipbuilding", 1],
+        ["ship-building", 2],
+      ]),
+      null,
+    );
+    expect(popular.canonical).toBe("ship-building");
     // Same count, same length, same key, inserted in reverse alphabetical
     // order, so neither insertion nor key order can pick the winner.
     const [tie] = findVariantGroups(
@@ -260,22 +270,42 @@ describe("normalization", () => {
     expect(
       findRedundantTags([
         { path: "projects/garden/plan.md", type: "project", tags: ["garden", "plan", "soil"] },
+        { path: "notes/raft/log.md", type: "raft", tags: ["raft", "notes"] },
       ]),
-    ).toEqual([{ path: "projects/garden/plan.md", tag: "garden", repeats: "directory" }]);
+    ).toEqual([
+      { path: "projects/garden/plan.md", tag: "garden", repeats: "directory" },
+      { path: "notes/raft/log.md", tag: "raft", repeats: "type" },
+      { path: "notes/raft/log.md", tag: "notes", repeats: "directory" },
+    ]);
   });
 });
 
+const read = (root: string, rel: string) => readFileSync(join(root, rel), "utf-8");
+const doc = (tags: string) => `---\ntitle: D\ntype: note\ntags: ${tags}\n---\n\nbody\n`;
+
+async function applyWith(
+  run: typeof runCli,
+  root: string,
+  ...flags: string[]
+): Promise<TagApplyReport & { warnings: string[] }> {
+  const { stdout, stderr, code } = await run(root, ["tags", "--apply", ...flags, "--json"]);
+  expect(code, stderr).toBe(0);
+  expect(stderr).toBe("");
+  return JSON.parse(stdout);
+}
+const apply = (root: string, ...flags: string[]) => applyWith(runCliInProcess, root, ...flags);
+
+async function checkIndexedRewrite(root: string, path: string) {
+  const briefing = await runCli(root, ["briefing"]);
+  expect(briefing.code, briefing.stderr).toBe(0);
+  expect(briefing.stdout).toContain("## Upkeep");
+  expect(briefing.stdout).not.toContain("## Silently Modified");
+  const search = await runCli(root, ["search", "--tag", "route", "--json"]);
+  expect(search.code, search.stderr).toBe(0);
+  expect(JSON.parse(search.stdout).results.map((r: { path: string }) => r.path)).toEqual([path]);
+}
+
 describe("brain tags --apply", () => {
-  const read = (root: string, rel: string) => readFileSync(join(root, rel), "utf-8");
-  async function apply(
-    root: string,
-    ...flags: string[]
-  ): Promise<TagApplyReport & { warnings: string[] }> {
-    const { stdout, stderr, code } = await runCli(root, ["tags", "--apply", ...flags, "--json"]);
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    return JSON.parse(stdout);
-  }
   // The shared runner's environment, with this file's own failure message,
   // which the next test asserts.
   const git = (root: string, ...args: string[]) => {
@@ -307,7 +337,7 @@ describe("brain tags --apply", () => {
         "notes/other.md": note(["routes", "navigation"]),
       },
     );
-    const out = await apply(root);
+    const out = await applyWith(runCli, root);
     expect(out.files).toEqual([
       { path: "notes/one.md", from: ["routes", "sailing"], to: ["route", "sailing"] },
       { path: "notes/other.md", from: ["routes", "navigation"], to: ["route", "navigation"] },
@@ -327,17 +357,17 @@ describe("brain tags --apply", () => {
           "---\ntitle: Dated\ntype: note\ncreated: 2026-01-05\nupdated: 2026-01-05\ntags: [routes]\n---\n\nbody\n",
       },
     );
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-    await apply(root);
+    const stamp = new Date("2026-07-12T12:00:00Z");
+    utimesSync(join(root, "notes/dated.md"), stamp, stamp);
+    const index = await runCliInProcess(root, ["index", "--json"]);
+    expect(index.code, index.stderr).toBe(0);
+    const before = await runCliInProcess(root, ["briefing"]);
+    expect(before.code, before.stderr).toBe(0);
+    expect(before.stdout).toContain("## Silently Modified");
+    expect(before.stdout).toContain("notes/dated.md");
+    await applyWith(runCli, root);
     expect(read(root, "notes/dated.md")).toContain("updated: 2026-01-05\n");
-    const { stdout } = await runCli(root, ["briefing"]);
-    // The file's mtime is today, past its 2026-01-05 `updated`: without the
-    // accepted baseline it would be listed.
-    expect(stdout).not.toContain("## Silently Modified");
-    const { stdout: tagsAfter } = await runCli(root, ["search", "--tag", "route", "--json"]);
-    expect(JSON.parse(tagsAfter).results.map((r: { path: string }) => r.path)).toEqual([
-      "notes/dated.md",
-    ]);
+    await checkIndexedRewrite(root, "notes/dated.md");
   });
 
   test("--dry-run reports the changes and leaves git status clean", async () => {
@@ -358,7 +388,7 @@ describe("brain tags --apply", () => {
       "fixture",
     );
     expect(git(root, "config", "--local", "--get", "commit.gpgsign")).toBe("true\n");
-    const out = await apply(root, "--dry-run");
+    const out = await applyWith(runCli, root, "--dry-run");
     expect(out.files).toEqual([
       { path: "notes/b.md", from: ["routes", "sailing"], to: ["route", "sailing"] },
     ]);
@@ -367,8 +397,10 @@ describe("brain tags --apply", () => {
 
   test("a second run is a no-op", async () => {
     const root = makeBrain({ aliases: { routes: "route" } });
-    expect((await apply(root)).files).toHaveLength(1);
-    expect(await apply(root)).toEqual({ files: [], skipped: [], warnings: [] });
+    expect((await applyWith(runCli, root)).files).toEqual([
+      { path: "notes/b.md", from: ["routes", "sailing"], to: ["route", "sailing"] },
+    ]);
+    expect(await applyWith(runCli, root)).toEqual({ files: [], skipped: [], warnings: [] });
   });
 
   test("variant groups apply when their canonical is in the vocabulary, or all of them with --groups", async () => {
@@ -389,22 +421,32 @@ describe("brain tags --apply", () => {
       {},
       {
         "notes/e.md": note(["note", "navigation"]),
+        "notes/flow.md": note(["note", "notes"]),
         "notes/only.md": "---\ntitle: O\ntype: note\ntags:\n  - note\n---\n",
       },
     );
     const out = await apply(root, "--redundant");
     expect(out.files.map((f) => [f.path, f.to])).toEqual([
       ["notes/e.md", ["navigation"]],
+      ["notes/flow.md", []],
       ["notes/only.md", []],
     ]);
     expect(read(root, "notes/e.md")).toBe(note(["navigation"]));
+    expect(read(root, "notes/flow.md")).toBe(note([]));
     expect(read(root, "notes/only.md")).toBe("---\ntitle: O\ntype: note\ntags: []\n---\n");
   });
 
   test("--only limits the migration to one old tag", async () => {
     const root = makeBrain({ aliases: { routes: "route", "ship-building": "shipbuilding" } });
     const out = await apply(root, "--only", "ship-building");
-    expect(out.files.map((f) => f.path)).toEqual(["notes/d.md"]);
+    expect(out.files).toEqual([
+      {
+        path: "notes/d.md",
+        from: ["ship-building", "navigation"],
+        to: ["shipbuilding", "navigation"],
+      },
+    ]);
+    expect(read(root, "notes/d.md")).toBe(note(["shipbuilding", "navigation"]));
     expect(read(root, "notes/b.md")).toBe(CORPUS["notes/b.md"]);
   });
 
@@ -426,25 +468,20 @@ describe("brain tags --apply", () => {
   });
 
   test("the rewrite flags are refused without --apply", async () => {
-    const { code, stderr } = await runCli(makeBrain(), ["tags", "--dry-run"]);
+    const root = makeBrain();
+    const { code, stderr } = await runCli(root, ["tags", "--dry-run"]);
     expect(code).toBe(1);
     expect(stderr).toContain("--dry-run only applies with --apply");
+    for (const flags of [["--only", "routes"], ["--groups"], ["--redundant"]]) {
+      const result = await runCliInProcess(root, ["tags", ...flags]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(`${flags[0]} only applies with --apply`);
+    }
   });
 });
 
 describe("brain tags --apply, round 1 of review", () => {
-  const read = (root: string, rel: string) => readFileSync(join(root, rel), "utf-8");
-  async function apply(
-    root: string,
-    ...flags: string[]
-  ): Promise<TagApplyReport & { warnings: string[] }> {
-    const { stdout, stderr, code } = await runCli(root, ["tags", "--apply", ...flags, "--json"]);
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    return JSON.parse(stdout);
-  }
-  const doc = (tags: string) => `---\ntitle: D\ntype: note\ntags: ${tags}\n---\n\nbody\n`;
-
   test("an edit made between the read and the write is kept, and the file is skipped", async () => {
     const root = makeBrain({ aliases: { routes: "route" } }, { "notes/a.md": doc("[routes]") });
     const ctx = await initContext({ root });
@@ -474,6 +511,10 @@ describe("brain tags --apply, round 1 of review", () => {
     expect([...written.keys()]).toEqual(["notes/a.md", "notes/b.md"]);
     expect(written.get("notes/a.md")).toBe(contentHash(read(root, "notes/a.md")));
     appendFileSync(join(root, "notes/b.md"), "edited after the rewrite\n");
+    // Make both edits on the same UTC day. Only the indexed bytes can
+    // distinguish the accepted rewrite from the later manual change.
+    const stamp = new Date("2026-07-12T12:00:00Z");
+    for (const path of written.keys()) utimesSync(join(root, path), stamp, stamp);
     const db = openDatabase(ctx.dbPath);
     try {
       const warnings = await indexAndAccept(db, root, ctx.taxonomy, written);
@@ -486,10 +527,8 @@ describe("brain tags --apply, round 1 of review", () => {
           file_mtime: string | null;
         };
       // Accepted means the baseline is the mtime the index just read for the rewritten bytes.
-      const a = row("notes/a.md");
-      expect(a.file_mtime).not.toBeNull();
-      expect(a.accepted_mtime).toBe(a.file_mtime);
-      expect(row("notes/b.md").accepted_mtime).toBeNull();
+      expect(row("notes/a.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: "2026-07-12" });
+      expect(row("notes/b.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: null });
     } finally {
       db.close();
     }
@@ -497,14 +536,16 @@ describe("brain tags --apply, round 1 of review", () => {
 
   test("an alias target is not renamed away by a variant group, and a second run plans nothing", async () => {
     const root = makeBrain(
-      { aliases: { legacy: "routes" }, vocabulary: ["route"] },
+      { aliases: { legacy: "routes", former: "legacy" }, vocabulary: ["route"] },
       {
         "notes/a.md": doc("[legacy]"),
+        "notes/c.md": doc("[former]"),
         "notes/b.md": doc("[route]"),
       },
     );
     expect((await apply(root)).files).toEqual([
       { path: "notes/a.md", from: ["legacy"], to: ["routes"] },
+      { path: "notes/c.md", from: ["former"], to: ["routes"] },
     ]);
     expect((await apply(root)).files).toEqual([]);
   });
@@ -541,6 +582,7 @@ describe("brain tags --apply, round 1 of review", () => {
       ]);
     }
     expect(read(root, "notes/a.md")).toBe(doc("[aa, sailing]"));
+    expect(read(root, "notes/b.md")).toBe(doc("[bb]"));
   });
 
   test("--only touches only its tag and the collision it causes", async () => {
@@ -599,7 +641,7 @@ describe("brain tags --apply, round 1 of review", () => {
       "  # route work",
       "  - routes   # renamed",
       "  - 'sailing'",
-      "  - route",
+      "  - route  # existing tag",
       "  - ship_building",
       "aliases: [one,two]",
       "---",
@@ -609,18 +651,26 @@ describe("brain tags --apply, round 1 of review", () => {
     ].join("\n");
     const root = makeBrain(
       { aliases: { routes: "route", ship_building: "shipbuilding" } },
-      { "notes/block.md": before },
+      {
+        "notes/block.md": before,
+        "notes/plain.md": before.replace("  # existing tag", ""),
+      },
     );
     const ctx = await initContext({ root });
     const { report: out } = applyTagChanges(root, ctx.taxonomy, {});
-    expect(out.files).toEqual([
-      {
-        path: "notes/block.md",
+    expect(out.files).toEqual(
+      ["notes/block.md", "notes/plain.md"].map((path) => ({
+        path,
         from: ["routes", "sailing", "route", "ship_building"],
         to: ["route", "sailing", "shipbuilding"],
-      },
-    ]);
-    expect(read(root, "notes/block.md")).toContain("  - route   # renamed");
+      })),
+    );
+    const expected = before
+      .replace("  - routes   # renamed", "  - route   # renamed")
+      .replace("  - route  # existing tag", "  # existing tag")
+      .replace("  - ship_building", "  - shipbuilding");
+    expect(read(root, "notes/block.md")).toBe(expected);
+    expect(read(root, "notes/plain.md")).toBe(expected.replace("  # existing tag\n", ""));
   });
 
   test("an unreadable file is reported, and the files already rewritten are still indexed and accepted", async () => {
@@ -632,7 +682,8 @@ describe("brain tags --apply, round 1 of review", () => {
         "notes/b.md": doc("[routes]"),
       },
     );
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    const index = await runCliInProcess(root, ["index", "--json"]);
+    expect(index.code, index.stderr).toBe(0);
     chmodSync(join(root, "notes/b.md"), 0o000);
     try {
       const { stdout, code } = await runCli(root, ["tags", "--apply", "--json"]);
@@ -642,13 +693,7 @@ describe("brain tags --apply, round 1 of review", () => {
       expect(out.skipped).toHaveLength(1);
       expect(out.skipped[0].path).toBe("notes/b.md");
       expect(out.skipped[0].reason).toStartWith("failed: ");
-      // Indexed: the new tag is searchable. Accepted: briefing stays quiet.
-      const { stdout: found } = await runCli(root, ["search", "--tag", "route", "--json"]);
-      expect(JSON.parse(found).results.map((r: { path: string }) => r.path)).toEqual([
-        "notes/a.md",
-      ]);
-      const { stdout: briefing } = await runCli(root, ["briefing"]);
-      expect(briefing).not.toContain("## Silently Modified");
+      await checkIndexedRewrite(root, "notes/a.md");
     } finally {
       chmodSync(join(root, "notes/b.md"), 0o644);
     }
@@ -662,15 +707,14 @@ describe("brain tags --apply, round 1 of review", () => {
     const refused = await runCli(root, ["tags", "--apply", "--groups"]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("refusing to modify an uninitialized directory");
-    expect((await runCli(root, ["tags", "--apply", "--dry-run", "--json"])).code).toBe(0);
+    const preview = await runCli(root, ["tags", "--apply", "--dry-run", "--json"]);
+    expect(preview.code, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout)).toEqual({ files: [], skipped: [], warnings: [] });
     expect(read(root, "notes/a.md")).toBe(doc("[routes]"));
   });
 });
 
 describe("brain tags --apply, round 2 of review", () => {
-  const read = (root: string, rel: string) => readFileSync(join(root, rel), "utf-8");
-  const doc = (tags: string) => `---\ntitle: D\ntype: note\ntags: ${tags}\n---\n\nbody\n`;
-
   test("with --redundant, the plan counts the tags left after removal, so a second run is a no-op", async () => {
     const root = makeBrain(
       { aliases: { unused: "routes" } },
@@ -683,17 +727,7 @@ describe("brain tags --apply, round 2 of review", () => {
         "notes/f.md": doc("[routes]"),
       },
     );
-    const run = async () => {
-      const { stdout, code } = await runCli(root, [
-        "tags",
-        "--apply",
-        "--groups",
-        "--redundant",
-        "--json",
-      ]);
-      expect(code).toBe(0);
-      return JSON.parse(stdout) as TagApplyReport;
-    };
+    const run = () => apply(root, "--groups", "--redundant");
     const first = await run();
     // The route/ documents lose their directory tag, so `routes` is the
     // group's most used form once the plan is applied, and rou_te joins it.
@@ -721,6 +755,7 @@ describe("brain tags --apply, round 2 of review", () => {
     rmSync(join(root, ".brain-index", "brain.db"), { recursive: true });
     const retry = await runCli(root, ["tags", "--apply", "--json"]);
     expect(retry.code).toBe(0);
+    expect(read(root, "notes/a.md")).toBe(doc("[route]"));
     expect(JSON.parse(retry.stdout).files).toEqual([
       { path: "notes/a.md", from: ["routes"], to: ["route"] },
     ]);

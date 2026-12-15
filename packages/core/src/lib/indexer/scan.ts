@@ -211,7 +211,10 @@ interface CorpusRow {
  * happens to equal those lines joined; that costs one file read, never a
  * wrong key.
  */
-function mayHoldMultiLineAlias(lines: readonly string[], storedKeys: ReadonlySet<string>): boolean {
+export function mayHoldMultiLineAlias(
+  lines: readonly string[],
+  storedKeys: ReadonlySet<string>,
+): boolean {
   for (let first = 0; first < lines.length - 1; first++) {
     for (let last = first + 1; last < lines.length; last++) {
       if (storedKeys.has(nameKey(lines.slice(first, last + 1).join("\n")))) return true;
@@ -229,19 +232,22 @@ function mayHoldMultiLineAlias(lines: readonly string[], storedKeys: ReadonlySet
  * fresh build reads them; a file that is gone or no longer parses leaves the
  * lines, for the run that reads it next.
  */
-function storedAliasKeys(run: IndexRun, row: CorpusRow): string[] {
+function storedAliasKeys(run: IndexRun, row: CorpusRow): { keys: string[]; fromDisk: boolean } {
   const lines = (row.aliases ?? "").split("\n");
   if (row.name_keys !== null && mayHoldMultiLineAlias(lines, new Set(row.name_keys.split("\n")))) {
     try {
-      return aliasKeys(
-        parseFrontmatter(readFileSync(resolve(run.root, row.path), "utf-8"), { dataOnly: true })
-          .data.aliases,
-      );
+      return {
+        keys: aliasKeys(
+          parseFrontmatter(readFileSync(resolve(run.root, row.path), "utf-8"), { dataOnly: true })
+            .data.aliases,
+        ),
+        fromDisk: true,
+      };
     } catch {
       // Gone or unparseable: the lines are what the index has.
     }
   }
-  return aliasKeys(lines);
+  return { keys: aliasKeys(lines), fromDisk: false };
 }
 
 /**
@@ -268,11 +274,13 @@ export function completeCorpusMaps(
          THEN (SELECT group_concat(k.key, char(10)) FROM name_keys k WHERE k.document_id = d.id) END AS name_keys
      FROM documents d LEFT JOIN documents_fts f ON f.rowid = d.id WHERE d.asset_type = 'markdown'`,
   );
+  let corpusAliasesFromDisk = false;
   for (const row of rows.iterate()) {
     const path = row.path;
     if (!wanted.has(path)) continue;
     titles.set(path, row.title);
-    const keys = storedAliasKeys(run, row);
+    const { keys, fromDisk } = storedAliasKeys(run, row);
+    if (fromDisk) corpusAliasesFromDisk = true;
     if (keys.length) aliases.set(path, keys);
   }
   // In scan order, as a complete run fills them.
@@ -282,5 +290,10 @@ export function completeCorpusMaps(
   for (const path of order)
     for (const key of aliases.get(path) ?? [])
       aliasMap.set(key, [...(aliasMap.get(key) ?? []), path]);
-  return { files: parsed.files, fileMap, aliasMap };
+  return {
+    files: parsed.files,
+    fileMap,
+    aliasMap,
+    ...(corpusAliasesFromDisk ? { corpusAliasesFromDisk: true } : {}),
+  };
 }
