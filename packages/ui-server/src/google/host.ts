@@ -144,6 +144,7 @@
  * `packages/common/src/google/mcp/reads.ts`) that page and cut it.
  */
 import {
+  CALENDAR_HANDLE_NOT_SAVED,
   createGoogleWriteEngine,
   googleWriteOutcomeUnknown,
   GOOGLE_WRITE_SURFACE,
@@ -943,6 +944,7 @@ type GoogleCallContext = {
   compensationCurrent?: () => boolean;
   calendar?: CalendarReadApproval;
   publishCalendarItems?: () => void;
+  calendarHandlesCurrent?: (calendar: string, event: string) => boolean;
   turn?: GoogleReadApprovalTurn;
   audit: GoogleReadApprovalAudit[];
   omitted?: GoogleCallAudit["omitted"];
@@ -1082,6 +1084,25 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 )
                   throw new GooglePreparationError(CONNECTION_CHANGED);
                 await storage.store.saveCalendarHandles(owner, [row], now());
+                // Refresh never resurrects evicted aliases. Verify the actual
+                // handles again at release, including after the audit await.
+                scope.calendarHandlesCurrent = (calendarHandle, eventHandle) => {
+                  try {
+                    const stored = storage.store.calendarHandle(owner, eventHandle);
+                    const selected =
+                      calendarHandle === "primary"
+                        ? "primary"
+                        : storage.store.calendarHandle(owner, calendarHandle)?.calendarId;
+                    return (
+                      eventHandle === row.handle &&
+                      selected === row.calendarId &&
+                      stored?.calendarId === row.calendarId &&
+                      stored.eventId === row.eventId
+                    );
+                  } catch {
+                    return false;
+                  }
+                };
               },
             };
           },
@@ -2521,15 +2542,21 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // its own error and drops them, whatever its reason (#5756 review F1); one that says what may have happened
         // at Google keeps its own error too (#5604 item 25), since it holds nothing to withhold; any other becomes
         // the training refusal, unless it already refuses for that reason.
+        // These failures report a confirmed change, even without any IDs.
+        // The confirmation belongs only to the original audience.
+        const confirmsCalendarChange = (answer: GoogleToolResult) =>
+          !answer.ok &&
+          answer.tool === CALENDAR_TOOL_NAMES.event &&
+          flight.reached &&
+          answer.error.code === "unavailable" &&
+          (answer.error.reason === CALENDAR_HANDLE_NOT_SAVED.reason ||
+            answer.error.reason === "recording_unavailable");
         const released = (answer: GoogleToolResult): GoogleToolResult => {
           // A Calendar refusal after dispatch carries only its status. Keep the
           // warning even when the session moves. Gmail partials must still pass
           // the recipient check below before their ids can leave the host.
           const calendarWrite = answer.tool === CALENDAR_TOOL_NAMES.event && flight.reached;
-          // A failed handle delivery still represents a confirmed effect.
-          // Recheck the audience before reporting that success to the chat.
-          const confirmed =
-            answer.ok || (calendarWrite && answer.error.reason === "calendar_handle_not_saved");
+          const confirmed = answer.ok || confirmsCalendarChange(answer);
           if (calendarWrite && !confirmed && !carriesIds(answer)) return answer;
           const withhold = (error: GoogleError) =>
             refusal(
@@ -2545,7 +2572,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           )
             return withhold(CONNECTION_CHANGED);
           const late = callScope.training?.recheck("release");
-          if (!late) return answer;
+          if (!late) {
+            if (
+              answer.ok &&
+              answer.tool === CALENDAR_TOOL_NAMES.event &&
+              !callScope.calendarHandlesCurrent?.(answer.result.calendar, answer.result.event)
+            )
+              return refusal(answer.tool, { ...CALENDAR_HANDLE_NOT_SAVED });
+            return answer;
+          }
           if (confirmed) return withhold(late);
           if (carriesIds(answer)) return refusal(answer.tool, answer.error);
           if (carriesOutcome(answer)) return answer;
@@ -2661,17 +2696,18 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // The line was written while the answer waited: a returned result withheld since then records the
         // line's correction, the same call's id marked `withheld`. A refusal that carries Gmail ids drops them and
         // keeps its line, which names none and still says how the call ended (#5756 review F1); one that carries
-        // none returns nothing to withhold.
-        if (!answer.ok && !carriesIds(answer)) return settled(answer, operation(), callScope);
+        // none can still disclose a confirmed Calendar change.
+        if (!answer.ok && !confirmsCalendarChange(answer) && !carriesIds(answer))
+          return settled(answer, operation(), callScope);
         const final = released(answer);
         if (final !== answer) {
           await takeBack("a changed training recipient");
           // Fenced while the record was taken back (#5604 review F2): the purge may have begun, so no correction starts.
           if (!live(flight)) return await disconnected();
-          if (!final.ok && answer.ok) {
+          if (!final.ok && (answer.ok || confirmsCalendarChange(answer))) {
             const { code, reason } = final.error;
             await audited(flight, scope, () => ({
-              callId,
+              callId: writeAudit.callId ?? callId,
               tool,
               operation: operation(),
               view: null,
@@ -2682,6 +2718,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           }
           // Fenced while it was taken back or its correction written: the fence's answer, and nothing more.
           if (!live(flight)) return await disconnected();
+          if (confirmsCalendarChange(final))
+            return settled(released(final), operation(), callScope);
         }
         // The audit can outlive the recipient. Publish display data only after the final
         // admission check, with no await between publishing and returning the answer.

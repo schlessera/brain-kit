@@ -3880,3 +3880,163 @@ test("calendar verified edit and restoration accept equivalent display zones whi
     ["Hall", ""].map((location) => ({ eventId: assembly.id, notificationLevel: "NONE", location })),
   );
 }, 60000);
+
+test("calendar secondary organizer must match the selected calendar, including for compensation", async () => {
+  const calendarId = "loom@example.com";
+  const secondary = { ...savedAssembly, organizer: { email: calendarId, self: true } };
+  const edited = { ...secondary, location: "Hall" };
+  const outsider = { ...secondary, organizer: { email: "penelope@example.com", self: true } };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, { target: "calendars" });
+      const calendar = (list.result!.calendars as { calendar: string }[])[0]!.calendar;
+      const created = await call(calendarEvent, { ...createAssembly, calendar });
+      expect(created, "CALENDAR_SECONDARY_CREATE").toMatchObject({ ok: true });
+      const input = {
+        action: "update",
+        calendar,
+        event: created.result!.event,
+        scope: "instance",
+        location: "Hall",
+      };
+      expect((await call(calendarEvent, input)).ok).toBe(false);
+      expect((await call(calendarEvent, input)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        list_calendars: { data: { calendars: [{ id: calendarId }] } },
+        create_event: { data: secondary },
+        get_event: [outsider, secondary, secondary, edited].map((data) => ({ data })),
+        update_event: [{ data: edited }, { data: secondary }],
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[1]!;
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({ ok: true, card: { payload: { calendar: calendarId } } });
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+        ).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
+    ["Hall", ""].map((location) => ({
+      eventId: assembly.id,
+      calendarId,
+      notificationLevel: "NONE",
+      location,
+    })),
+  );
+}, 60000);
+
+for (const stage of ["refresh", "audit"] as const)
+  test(`calendar verified edit withholds an evicted handle during ${stage}`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call, _bridge, app) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        seedServingDb(app.db, (db) =>
+          db.run(
+            stage === "refresh"
+              ? "CREATE TRIGGER evict_handle AFTER UPDATE ON google_calendar_handles BEGIN DELETE FROM google_calendar_handles; END"
+              : "CREATE TRIGGER evict_handle AFTER INSERT ON governance_events WHEN NEW.kind='google_call' BEGIN DELETE FROM google_calendar_handles; END",
+          ),
+        );
+        const answer = await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        });
+        expect(app.db.query("SELECT COUNT(*) AS n FROM google_calendar_handles").get()).toEqual({
+          n: 0,
+        });
+        expect(answer, "CALENDAR_EVICTED_HANDLE").toMatchObject({
+          ok: false,
+          error: { reason: "calendar_handle_not_saved" },
+        });
+        expect(answer).not.toHaveProperty("result");
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [{ data: savedAssembly }, { data: savedAssembly }],
+          update_event: { data: { ...savedAssembly, location: "Hall" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          expect(await request()).toMatchObject({
+            inverses: [{ compensation: true }, { compensation: true }],
+            unknown: { count: 0 },
+          });
+        },
+      },
+    );
+    expect(fake.callsOf("update_event")).toHaveLength(1);
+  }, 60000);
+
+for (const failure of ["handle", "journal"] as const)
+  test(`calendar confirmed ${failure} failure rechecks the audience after audit`, async () => {
+    const { fake, audit } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const answer = await call(calendarEvent, createAssembly);
+        expect(answer, "CALENDAR_AUDIT_AUDIENCE").toMatchObject({
+          ok: false,
+          error: {
+            code: "recording_unavailable",
+            reason: "chat_not_marked",
+            message: expect.stringContaining("Check Calendar before trying again"),
+          },
+        });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: { create_event: { data: savedAssembly } },
+        prepare(app) {
+          seedServingDb(app.db, (db) =>
+            db.run(
+              failure === "handle"
+                ? "CREATE TRIGGER refuse_handle BEFORE INSERT ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Loom busy'); END"
+                : "CREATE TRIGGER refuse_result BEFORE UPDATE ON google_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
+            ),
+          );
+          const tools = app.wsHost.googleTools!;
+          const invoke = tools.call.bind(tools);
+          const audited = app.db.query("SELECT 1 FROM governance_events WHERE kind='google_call'");
+          const spy = spyOn(tools, "call").mockImplementation((turn, call) =>
+            invoke({ ...turn, sessionId: () => (audited.get() ? null : turn.sessionId()) }, call),
+          );
+          cleanups.push(() => {
+            spy.mockRestore();
+          });
+        },
+        async inspect(app) {
+          expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
+            state: failure === "handle" ? "confirmed" : "unknown",
+          });
+        },
+      },
+    );
+    expect(audit.map((e) => e.payload.outcome)).toEqual(["refused", "withheld"]);
+    expect(audit[1]!.payload.callId, "CALENDAR_AUDIT_CORRECTION").toBe(audit[0]!.payload.callId);
+    expect(fake.calls).toEqual(["create_event"]);
+  }, 60000);

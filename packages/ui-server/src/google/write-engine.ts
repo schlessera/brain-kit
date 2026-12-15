@@ -305,6 +305,11 @@ const unrecordedChange = error(
   "Gmail made this change, but its undo record could not be kept. Do not repeat it.",
   "unavailable",
 );
+export const CALENDAR_HANDLE_NOT_SAVED = error(
+  "calendar_handle_not_saved",
+  "Calendar made this change, but the chat could not save its event reference. Do not repeat the change. Read the event again for a new reference.",
+  "unavailable",
+);
 const stateUnavailable = error(
   "state_unavailable",
   "Google write state is unavailable; the host will retry initialization.",
@@ -1811,12 +1816,7 @@ export function createGoogleWriteEngine(
           try {
             await saveHandle();
           } catch {
-            return refuse({
-              code: "unavailable",
-              reason: "calendar_handle_not_saved",
-              message:
-                "Calendar made this change, but the chat could not save its event reference. Do not repeat the change. Read the event again for a new reference.",
-            });
+            return refuse({ ...CALENDAR_HANDLE_NOT_SAVED });
           }
         }
         return result;

@@ -322,7 +322,7 @@ export function createCalendarCompensation(options: Options) {
       if (
         read.value.id !== eventId ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
-        !matchesCalendarFields(noGuestFields(read.value, account), fields.after)
+        !matchesCalendarFields(noGuestFields(read.value, account, record.calendar), fields.after)
       )
         return fail({ ...stopped, reason: "event_changed" });
       const latest = await writes.resolveAccount(alias, "calendar");
@@ -400,7 +400,10 @@ export function createCalendarCompensation(options: Options) {
       done =
         answer.value.id === eventId &&
         (fields.before
-          ? matchesCalendarFields(noGuestFields(answer.value, account), fields.before)
+          ? matchesCalendarFields(
+              noGuestFields(answer.value, account, record.calendar),
+              fields.before,
+            )
           : answer.value.status === "cancelled");
       if (done && fields.before) restoredFingerprint = eventFingerprint(answer.value);
       return done ? { ok: true, operation } : fail(uncertainEvent);

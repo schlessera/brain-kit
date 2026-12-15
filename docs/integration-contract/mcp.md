@@ -1990,9 +1990,11 @@ event types, attachments and conferencing refuse before dispatch.
 The owner needs the `calendar.events` scope. Missing write access refuses
 `unavailable/write_scope_missing` before preparation. Each change needs an
 [exact card](wire.md#calendar-write-approval-additive-4226). Each edit needs
-a readable, confirmed event with matching organizer and explicit audience
-evidence. If the journal has a prior write for that event, a mismatch with
-its last recorded state refuses this no-guest path before the card.
+a readable, confirmed event with explicit audience evidence. The organizer
+must match the selected calendar ID, or the account for the primary calendar.
+Only the account itself counts as a self attendee. If the journal has a prior
+write for that event, a mismatch with its last recorded state refuses this
+no-guest path before the card.
 The locked re-read must match the full approved event, including
 fields outside the display. Duplicate JSON keys, unsafe integers and numbers
 that lose precision when parsed make Calendar responses ambiguous.
@@ -2009,9 +2011,10 @@ chat handles in the result. Google can display a returned time in another
 zone. Verification compares timed fields by exact instant through nanoseconds
 and dates by exact date. The locked comparison still requires the complete
 recorded snapshot. If the chat cannot save the event handle after a
-confirmed change, `unavailable/calendar_handle_not_saved` reports that the
-change succeeded. Read the event again for a new handle. The journal keeps
-the confirmed effect. A lost or unverifiable reply returns
+confirmed change, or if either handle expires before release, only the
+original audience receives `unavailable/calendar_handle_not_saved` with
+confirmation that the change succeeded. Read the event again for a new
+handle. The journal keeps the confirmed effect. A lost or unverifiable reply returns
 `outcome_unknown` and must be checked before another request. The host
 never retries a write. A rate refusal (`rate_limited/http_429`) or missing
 endpoint (`transport_incompatible/http_404`) leaves no uncertain change.

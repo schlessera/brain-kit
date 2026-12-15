@@ -55,13 +55,14 @@ export function eventFingerprint(event: Event) {
 }
 
 /** Refuse missing evidence. The self flag alone can identify a different
- * calendar's copy, so compare actual addresses against the verified account. */
-export function noGuestFields(event: Event, account: string): Fields {
+ * calendar's copy. The organizer identifies the selected calendar. Only
+ * the verified account counts as self when checking the attendee list. */
+export function noGuestFields(event: Event, account: string, calendar: string): Fields {
   if (
     !isRfc3339Timestamp(event.updated) ||
     !event.id ||
     event.id.length > 2048 ||
-    !googleAccountsMatch(account, event.organizer?.email) ||
+    !googleAccountsMatch(calendar === "primary" ? account : calendar, event.organizer?.email) ||
     !event.attendees ||
     event.attendees.some(
       (person) =>
@@ -195,7 +196,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     );
     if (!read.ok) throw new GooglePreparationError(read.error);
     if (read.value.id !== eventId) refuse("event_handle");
-    before = noGuestFields(read.value, account);
+    before = noGuestFields(read.value, account, calendar);
     namedZone = read.value.start?.timeZone !== undefined || read.value.end?.timeZone !== undefined;
     snapshot = eventFingerprint(read.value);
   }
@@ -300,7 +301,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       try {
         if (
           (eventId && saved.id !== eventId) ||
-          !matchesCalendarFields(noGuestFields(saved, account), after)
+          !matchesCalendarFields(noGuestFields(saved, account, calendar), after)
         )
           return { ok: false, error: uncertainEvent };
         return {
