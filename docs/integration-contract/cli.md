@@ -265,7 +265,7 @@ offsets. The default calendar is `primary`.
 | --- | --- | --- |
 | `calendar calendars` | `calendar.calendars.list` | `{ kind: "calendars", view, calendars, next_cursor }` |
 | `calendar events` with a range and optional `--calendar HANDLE` | `calendar.events.list` | `{ kind: "events", view, events, next_cursor }` |
-| `calendar freebusy` with a range and optional `--calendar HANDLE,…` | `calendar.freebusy` | `{ kind: "busy", view: "structured", groups }` with at most 25 calendars. Each group carries its own `complete` flag. Unexpanded series contribute no interval and leave coverage incomplete. Missing access, unresolved intervals or another page can also leave gaps unknown. |
+| `calendar freebusy` with a range and optional `--calendar HANDLE,…` | `calendar.freebusy` | `{ kind: "busy", view: "structured", groups }` with at most 25 calendars. Each group carries its own `complete` flag. Unexpanded series contribute no interval and leave coverage incomplete. Missing access, another page or an unresolved or disjoint interval can leave gaps unknown. The interval check includes free and cancelled events. |
 | `calendar freebusy` with a range, `--attendees ADDR,…` and optional `--duration-minutes N` | `calendar.freebusy` | `{ kind: "suggestions", view: "structured", slots, omitted_count, truncated }` for up to 50 distinct bare addresses and a minimum duration of 1–1,440 minutes. A null count means unknown coverage. |
 
 An event list with insufficient or unrecognized access, or an empty

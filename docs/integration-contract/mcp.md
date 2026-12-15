@@ -1955,8 +1955,10 @@ A busy group has `calendar`, optional `label` (only the host's
 Use a numbered fallback when the label is absent. The host derives one
 page per calendar. Partial coverage, unresolved recurrences or times and
 unknown access never establish that gaps are free. A busy interval must
-overlap the requested window. Disjoint intervals and events with unknown
-status or availability are omitted and make that group incomplete.
+overlap the requested window. A missing or disjoint interval makes the group
+incomplete even on a free or cancelled event. Such rows and events with
+unknown status or availability contribute no busy interval. Unknown status
+or availability on a live event also leaves coverage incomplete.
 An unexpanded series also makes the group incomplete. Its start can be
 excluded by a recurrence rule, so only returned occurrences contribute
 busy intervals for the series.

@@ -304,16 +304,9 @@ export function calendarBusyIntervals(
       complete = false;
       continue;
     }
-    if (item.status === "cancelled") continue;
-    const state = availability(item);
-    if (state === null || (item.status !== undefined && !status.safeParse(item.status).success)) {
-      complete = false;
-      continue;
-    }
-    if (state === "free") continue;
     const times = busyInterval(item, page.timeZone);
-    // Keep an overlapping event's original bounds. A wholly disjoint row
-    // calls the page's coverage into question, even for an owner.
+    // Check coverage before discarding nonblocking rows. Even a free or
+    // cancelled event outside the window contradicts the requested range.
     if (
       !times ||
       (window &&
@@ -322,6 +315,13 @@ export function calendarBusyIntervals(
       complete = false;
       continue;
     }
+    if (item.status === "cancelled") continue;
+    const state = availability(item);
+    if (state === null || (item.status !== undefined && !status.safeParse(item.status).success)) {
+      complete = false;
+      continue;
+    }
+    if (state === "free") continue;
     intervals.push(times);
   }
   return { intervals, complete };

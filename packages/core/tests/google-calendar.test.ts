@@ -240,6 +240,24 @@ test("Calendar busy groups retain overlapping evidence but reject disjoint cover
   }
 });
 
+test("Calendar freebusy cannot certify the window from a disjoint free event", async () => {
+  const free = { ...event, availability: "AVAILABILITY_FREE" };
+  const later = {
+    ...free,
+    start: { dateTime: "2026-07-12T12:00:00Z" },
+    end: { dateTime: "2026-07-12T13:00:00Z" },
+  };
+  install({
+    steps: {
+      list_events: [later, free].map((row) => ({ data: { events: [row], accessRole: "owner" } })),
+    },
+  });
+  for (const complete of [false, true]) {
+    const group = (await calendar(["freebusy", ...range])).data.groups[0];
+    expect(group).toMatchObject({ complete, intervals: [] });
+  }
+});
+
 test("Calendar freebusy never turns partial pages or omitted attendees into free time", async () => {
   install({
     steps: {
