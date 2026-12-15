@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { workerSandboxNote } from "@schlessera/brain-host-runtime/internal";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
@@ -21,13 +22,14 @@ import { seedServingDb } from "./helpers/serving-seed.js";
 test("actual hosted admission supplies only real journal/revert capabilities, including voice and hosts missing either service", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "odysseus-capability-note-")),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
-  // The CLI fixture links dependencies; this valid test policy releases only
-  // that tier-B path so the note exercise admits governed instead of fallback.
+  // Governed needs a brain with no dependency link (#6216); these turns run no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
     resolve(brain, "context/policies/governance.md"),
-    "---\nschema_version: 1\nprofiles: { interactive: governed, voice: governed }\nrelease: [node_modules]\n---\nAthena's fixture policy.\n",
+    "---\nschema_version: 1\nprofiles: { interactive: governed, voice: governed }\n---\nAthena's fixture policy.\n",
   );
   const requests: StartTurnRequest[] = [],
     live = fakeLiveProvider();
@@ -150,7 +152,7 @@ test("actual hosted admission supplies only real journal/revert capabilities, in
     return requests.at(-1)!;
   }
   function capabilities(request: StartTurnRequest, journal: boolean, userRevert: boolean) {
-    expect(request.workerSandbox?.profile, "HOST_NOTE_ACTUAL_GOVERNED_PROFILE").toBe("governed");
+    expectRanGoverned(request, "HOST_NOTE_ACTUAL_GOVERNED_PROFILE");
     expect(
       request.workerSandbox?.noteFacts?.history,
       "HOST_ONLY_REAL_HISTORY_CAPABILITIES",

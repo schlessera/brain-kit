@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { git } from "../../core/tests/git-fixture";
@@ -19,6 +20,7 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { WsHost } from "../src/ws/host.js";
 import { claimClientTurnReceipt } from "../src/ws/client-turn-receipts.js";
 import { queryGovernanceEvents } from "../src/governance/events.js";
@@ -28,7 +30,10 @@ import { seedServingDb, writableTestConnection } from "./helpers/serving-seed.js
 test("host admission, tool completion and terminal observation produce scoped retained receipts and authenticated raw routes", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "odysseus-host-journal-")),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Governed needs a brain with no dependency link (#6216); this turn runs no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   await writeFile(resolve(brain, "notes/journal.md"), "Ithaca\r\n");
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
@@ -36,12 +41,15 @@ test("host admission, tool completion and terminal observation produce scoped re
     "---\nschema_version: 1\nprofiles: { interactive: governed, voice: governed }\n---\nAthena reviews policy.\n",
   );
   let release: () => void = () => {},
-    called = 0;
+    called = 0,
+    started: StartTurnRequest | undefined;
   const history: SessionHistoryMessage[] = [];
   const backend = makeFakeBackend({
     id: "journal-fixture",
     histories: { "sess-ithaca": history },
-    startTurn: async ({ bridge, prompt }) => {
+    startTurn: async (request) => {
+      const { bridge, prompt } = request;
+      started = request;
       called++;
       history.push({ role: "user", content: prompt, toolCalls: [] });
       bridge.emit({ type: "session_info", sessionId: "sess-ithaca", isNew: true });
@@ -136,6 +144,7 @@ test("host admission, tool completion and terminal observation produce scoped re
       "JOURNAL_TOOL_COMPLETION_RECEIPT",
     ).toBeGreaterThan(0);
     expect(called, "JOURNAL_ADMISSION_PRECEDES_BACKEND").toBe(1);
+    expectRanGoverned(started, "JOURNAL_TURN_GOVERNED");
     const first = frames().findIndex((frame) => frame?.type === "turn_journal"),
       identity = frames().findIndex((frame) => frame?.type === "session_info");
     expect(first, "JOURNAL_RECEIPT_FOLLOWS_SESSION_IDENTITY").toBeGreaterThan(identity);
@@ -481,7 +490,10 @@ test("an automatically admitted conversation task keeps real effects, receipts a
   const { createClaudeBackend } = await import("../../ui-backend-claude/src/backend.js");
   const root = await mkdtemp(resolve(tmpdir(), "odysseus-context-revert-")),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Governed needs a brain with no dependency link (#6216); this turn runs no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   await writeFile(resolve(brain, "notes/journal.md"), "Ithaca before the voyage.\n");
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
@@ -490,7 +502,8 @@ test("an automatically admitted conversation task keeps real effects, receipts a
   );
   const live = fakeLiveProvider({ contextualTasks: "supported" });
   let calls = 0,
-    effect: unknown;
+    effect: unknown,
+    started: StartTurnRequest | undefined;
   const production = createClaudeBackend({
     brainPath: brain,
     allowedTools: ["Read", "mcp__brain-ui__write_file"],
@@ -499,6 +512,7 @@ test("an automatically admitted conversation task keeps real effects, receipts a
     id: "journal-fixture",
     startTurn: async (req) => {
       calls++;
+      started = req;
       req.bridge.emit({ type: "session_info", sessionId: "sess-ithaca", isNew: true });
       effect = await req.bridge.applyBrain!({
         operation: "write",
@@ -570,6 +584,7 @@ test("an automatically admitted conversation task keeps real effects, receipts a
     live.sessions[0]!.emit({ kind: "work_requested", handle: "watch-effect" });
     await wait(() => sent.some((f) => f.type === "conversation_work" && f.state === "completed"));
     await wait(() => !app.wsHost.coordinator.isTurnActive());
+    expectRanGoverned(started, "CONTEXT_TASK_TURN_GOVERNED");
     expect(effect).toMatchObject({ ok: true, changes: [{ path: "notes/contextual-effect.md" }] });
     const task = sent.findLast((f) => f.type === "conversation_work");
     expect(task).toMatchObject({

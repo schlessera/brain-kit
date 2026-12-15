@@ -20,7 +20,7 @@ installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
@@ -32,6 +32,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import { pruneScratch } from "../../core/src/lib/scratch.js";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
@@ -60,11 +61,10 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
   const storage = spyOn(startup, "isManagedWorkerStartupView").mockReturnValue(true);
   const root = await mkdtemp(resolve(tmpdir(), "odysseus-governed-turn-")),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
-  // The fixture links the repository's dependencies for its CLI; a symlinked
-  // protected path makes governed unavailable (strict fallback), and this turn
-  // runs no brain CLI.
-  await unlink(resolve(brain, "node_modules"));
+  // Governed needs a brain with no dependency link (#6216); this turn runs no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   await writeFile(resolve(brain, "notes/ithaca.md"), "Ithaca before the voyage.\n");
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(resolve(brain, "context/policies/governance.md"), POLICY);
@@ -81,7 +81,7 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
     },
   });
   const history: SessionHistoryMessage[] = [];
-  let sandboxProfile: string | undefined,
+  let sandboxed: StartTurnRequest | undefined,
     protectedPaths: readonly { rel: string; mode: string }[] = [],
     workerEnv = "",
     backendError: unknown,
@@ -146,7 +146,7 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       try {
         history.push({ role: "user", content: request.prompt, toolCalls: [] });
         bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true });
-        sandboxProfile = request.workerSandbox?.profile;
+        sandboxed = request;
         protectedPaths = request.workerSandbox?.protection?.paths ?? [];
         hostTurnId = request.turnId;
         const env = await shell(request, "toolu_env", "env");
@@ -316,7 +316,7 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
     await wait(() => !app.wsHost.coordinator.isTurnActive());
     await app.wsHost.journal!.idle();
     // #1642 first: a strict fallback also fails the governed worker launch below.
-    expect(sandboxProfile, "G1642_WORKER_GOVERNED_PROFILE").toBe("governed");
+    expectRanGoverned(sandboxed, "G1642_WORKER_GOVERNED_PROFILE");
     expect(backendError, "GOVERNED_TURN_BACKEND_RAN_CLEANLY").toBeUndefined();
     const failure = frames().findLast((frame) => frame.type === "error");
     const turnId = hostTurnId!;
