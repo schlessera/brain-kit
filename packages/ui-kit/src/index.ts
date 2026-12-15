@@ -815,3 +815,17 @@ export {
   type ToolOutcomeCounts,
   type ToolRunState,
 } from "./storage/tool-row-model.js";
+
+export { CalendarAgenda, type CalendarAgendaProps } from "./google/CalendarAgenda.js";
+export {
+  CalendarEvent,
+  type CalendarEventProps,
+  type CalendarContentEvent,
+  type CalendarStructuredEvent,
+} from "./google/CalendarEvent.js";
+export {
+  FreeBusy,
+  type FreeBusyProps,
+  type CalendarBusyGroup,
+  type CalendarInterval,
+} from "./google/FreeBusy.js";

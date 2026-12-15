@@ -9,17 +9,21 @@ const meta = preview.meta({
   title: "Calendar/CalendarEvent",
   component: CalendarEvent,
   decorators: [stage],
-  ...desktop,
-  args: { label: day, zone, view: "content", event: full },
 });
+const defaults = { label: day, zone, view: "content", event: full } as const;
 const description = (text: string) => ({
   ...full,
   untrusted: { ...full.untrusted, description: text },
 });
-export const Full = meta.story({});
-export const Structured = meta.story({ args: { view: "structured", event: bearing } });
+export const Full = meta.story({ ...desktop, args: defaults });
+export const Structured = meta.story({
+  ...desktop,
+  args: { ...defaults, view: "structured", event: bearing },
+});
 export const LongDescription = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     event: description(
       "Keep the Great Bear on the left hand. Do not correct it at night. ".repeat(14),
     ),
@@ -31,15 +35,22 @@ export const LongDescription = meta.story({
   },
 });
 export const TruncatedDescription = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     event: { ...full, untrusted: { ...full.untrusted, truncated: true, descriptionTotal: 480 } },
   },
 });
 export const PartialDetails = meta.story({
-  args: { event: { ...full, untrusted: { ...full.untrusted, truncated: true } } },
+  ...desktop,
+  args: { ...defaults, event: { ...full, untrusted: { ...full.untrusted, truncated: true } } },
 });
 export const LinkInDescription = meta.story({
-  args: { event: description(`Read the [sailing directions](${link}) before casting off.`) },
+  ...desktop,
+  args: {
+    ...defaults,
+    event: description(`Read the [sailing directions](${link}) before casting off.`),
+  },
   play: async ({ canvasElement, userEvent }) => {
     await expect(canvasElement.querySelector("a")).toBeNull();
     await userEvent.click(canvasElement.querySelector<HTMLElement>("[data-untrusted-link]")!);
@@ -48,7 +59,8 @@ export const LinkInDescription = meta.story({
   },
 });
 export const NoLocation = meta.story({
-  args: { event: { ...full, untrusted: { ...full.untrusted, location: null } } },
+  ...desktop,
+  args: { ...defaults, event: { ...full, untrusted: { ...full.untrusted, location: null } } },
 });
 export const FullNarrow = Full.extend({ ...narrow });
 export const LongDescriptionNarrow = LongDescription.extend({ ...narrow });

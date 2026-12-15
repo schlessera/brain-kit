@@ -509,3 +509,20 @@ caller's inert text; omitted, every file default stays. `HygieneEnd` presents
 review counts and deferred findings; `HygieneBlocker` presents configuration
 recovery. Their Odysseus stories and visual baselines cover dark and paper at
 320px and 1280px. The kit performs no selection, validation or effect dispatch.
+
+## Calendar results
+
+`CalendarAgenda` accepts day groups in display order. Give a multi-day event
+the same key in each group and use `continuation` for later days. `CalendarEvent`
+shows one event. The caller formats the owner's dates, times and zone, and
+supplies a second zone only when it differs. Keep all-day dates as dates.
+Use `partial` for a page with more results. Only the content view renders
+`untrusted` fields. A cut event need not have a cut description. Supply
+`descriptionTotal` only with a known original description length.
+
+`FreeBusy` takes either busy groups or suggested slots. The caller orders
+intervals, places each one on the desktop bar as a percentage of the requested
+range, and assesses an optional proposal. Supply free gaps only for a complete
+group. Incomplete groups hide the bar, free intervals and positive assessments.
+Pass a null omitted count when attendee coverage is unknown. Suggested slots
+describe only the returned times.

@@ -20,19 +20,21 @@ const meta = preview.meta({
   title: "Calendar/CalendarAgenda",
   component: CalendarAgenda,
   decorators: [stage],
-  ...desktop,
-  args: {
-    range: "day",
-    view: "structured",
-    label: day,
-    zone,
-    days: [{ label: day, events: structured }],
-  },
 });
-const range = { range: "range", label: "12–14 Jul" } as const;
+const defaults = {
+  range: "day",
+  today: true,
+  view: "structured",
+  label: day,
+  zone,
+  days: [{ label: day, events: structured }],
+} as const;
+const range = { range: "range", today: false, label: "12–14 Jul" } as const;
 const tomorrow = "Mon 13 Jul";
 const open = { ...openWater, untrusted: { title: "Open water", attendees: [], truncated: false } };
 export const DayStructured = meta.story({
+  ...desktop,
+  args: defaults,
   play: async ({ canvasElement }) => {
     await expect(canvasElement.querySelector("button")).toBeNull();
     await expect(canvasElement.textContent).not.toMatch(/@|Launch the raft|Calypso|Ramla Bay/);
@@ -41,10 +43,13 @@ export const DayStructured = meta.story({
   },
 });
 export const DayContent = meta.story({
-  args: { view: "content", days: [{ label: day, events: content }] },
+  ...desktop,
+  args: { ...defaults, view: "content", days: [{ label: day, events: content }] },
 });
 export const RangeStructured = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     ...range,
     days: [
       { label: day, events: [openWater, launch, bearing] },
@@ -53,7 +58,9 @@ export const RangeStructured = meta.story({
   },
 });
 export const RangeContent = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     ...range,
     view: "content",
     days: [
@@ -63,10 +70,16 @@ export const RangeContent = meta.story({
   },
 });
 export const AllDay = meta.story({
-  args: { days: [{ label: day, events: [{ key: "sea", allDay: true, response: "accepted" }] }] },
+  ...desktop,
+  args: {
+    ...defaults,
+    days: [{ label: day, events: [{ key: "sea", allDay: true, response: "accepted" }] }],
+  },
 });
 export const MultiDay = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     ...range,
     days: [
       { label: day, events: [openWater] },
@@ -75,7 +88,9 @@ export const MultiDay = meta.story({
   },
 });
 export const CrossesMidnight = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     days: [
       {
         label: day,
@@ -87,7 +102,9 @@ export const CrossesMidnight = meta.story({
   },
 });
 export const EventZoneDiffers = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     days: [
       {
         label: day,
@@ -98,13 +115,22 @@ export const EventZoneDiffers = meta.story({
     ],
   },
 });
-export const MissingZone = meta.story({ args: { zone: null } });
+export const MissingZone = meta.story({ ...desktop, args: { ...defaults, zone: null } });
 export const Cancelled = meta.story({
-  args: { days: [{ label: day, events: [watch, { key: "cancelled", status: "cancelled" }] }] },
-});
-export const Recurring = meta.story({ args: { days: [{ label: day, events: [launch] }] } });
-export const Tentative = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
+    days: [{ label: day, events: [watch, { key: "cancelled", status: "cancelled" }] }],
+  },
+});
+export const Recurring = meta.story({
+  ...desktop,
+  args: { ...defaults, days: [{ label: day, events: [launch] }] },
+});
+export const Tentative = meta.story({
+  ...desktop,
+  args: {
+    ...defaults,
     days: [
       {
         label: day,
@@ -114,18 +140,24 @@ export const Tentative = meta.story({
   },
 });
 export const ShowsAsFree = meta.story({
-  args: { days: [{ label: day, events: [{ ...bearing, availability: "free" }] }] },
+  ...desktop,
+  args: { ...defaults, days: [{ label: day, events: [{ ...bearing, availability: "free" }] }] },
 });
-export const DayEmpty = meta.story({ args: { days: [] } });
+export const DayEmpty = meta.story({ ...desktop, args: { ...defaults, days: [] } });
 export const RangeEmpty = meta.story({
-  args: { ...range, emptyRange: "from 12 to 14 Jul", days: [] },
+  ...desktop,
+  args: { ...defaults, ...range, emptyRange: "from 12 to 14 Jul", days: [] },
 });
-export const Partial = meta.story({ args: { partial: true } });
-export const Loading = meta.story({ args: { state: "loading" } });
-export const Unavailable = meta.story({ args: { state: "unavailable" } });
-export const PolicyDenied = meta.story({ args: { state: "policy_denied" } });
+export const Partial = meta.story({ ...desktop, args: { ...defaults, partial: true } });
+export const Loading = meta.story({ ...desktop, args: { ...defaults, state: "loading" } });
+export const Unavailable = meta.story({ ...desktop, args: { ...defaults, state: "unavailable" } });
+export const PolicyDenied = meta.story({
+  ...desktop,
+  args: { ...defaults, state: "policy_denied" },
+});
 export const RowOpen = meta.story({
-  args: { view: "content", days: [{ label: day, events: [full] }] },
+  ...desktop,
+  args: { ...defaults, view: "content", days: [{ label: day, events: [full] }] },
   play: async ({ canvas, userEvent }) => {
     const row = canvas.getByRole("button", { name: /Set the bearing/ });
     await expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
@@ -136,7 +168,9 @@ export const RowOpen = meta.story({
   },
 });
 export const HiddenCharsInTitle = meta.story({
+  ...desktop,
   args: {
+    ...defaults,
     view: "content",
     days: [
       {
