@@ -61,6 +61,7 @@ const MUTATING_TOOL_RE = new RegExp(MUTATING_TOOL_MATCHER);
 const GIT_CONFIG_INCLUDE_RE = /\[\s*include(?:if)?\b|\bworktreeconfig\b/i;
 const GIT_CONFIG_CACHE_MAX_BYTES = 64 * 1024;
 const OUTWARD_CACHE_MAX_ENTRIES = 64;
+const OUTWARD_CLASSIFICATION_CACHE_MAX_ENTRIES = 128;
 
 /**
  * Reads the exact bytes of `<root>/.git/config` when `.git` is a real directory
@@ -426,11 +427,36 @@ export function createPermissionContext(
     req.autonomous ? undefined : req.workerSandbox?.commandPolicy,
   );
   const confirmPatterns = [...options.confirmPatterns, ...commandPolicy.confirm];
+  // Pure stateless shell-command classification cache scoped to this turn.
+  // Never caches approvals, taint, admission safety or git remote resolutions.
+  const outwardClassificationCache = new Map<string, OutwardPlan["classification"]>();
+  const classifyTool = (toolName: string, input: unknown): OutwardPlan["classification"] => {
+    if (req.autonomous) return { kind: "unknown", actions: [] };
+    if (
+      toolName === "Bash" &&
+      input &&
+      typeof input === "object" &&
+      typeof (input as { command?: unknown }).command === "string"
+    ) {
+      const cmd = (input as { command: string }).command;
+      let cached = outwardClassificationCache.get(cmd);
+      if (!cached) {
+        // With no allow rules, taint or configurationRoot this only classifies.
+        cached = prepareOutwardPlan({
+          toolName: "Bash",
+          shellToolName: "Bash",
+          input: { command: cmd },
+        }).classification;
+        if (outwardClassificationCache.size >= OUTWARD_CLASSIFICATION_CACHE_MAX_ENTRIES)
+          outwardClassificationCache.clear();
+        outwardClassificationCache.set(cmd, cached);
+      }
+      return cached;
+    }
+    return prepareOutwardPlan({ toolName, shellToolName: "Bash", input }).classification;
+  };
   const hasOutwardActions = (toolName: string, input: unknown): boolean =>
-    // With no allow rules this only classifies, without resolving a remote.
-    !req.autonomous &&
-    prepareOutwardPlan({ toolName, shellToolName: "Bash", input }).classification.actions.length >
-      0;
+    classifyTool(toolName, input).actions.length > 0;
   // Per-turn memoization of untainted git_push remote resolutions keyed by exact
   // command, validated synchronously against live taint/safety and the exact bytes
   // of `.git/config` on every lookup. Approvals and taint decisions are NEVER cached.
@@ -443,6 +469,16 @@ export function createPermissionContext(
     input: unknown,
     safety: AdmissionSafety | undefined = req.bridge.admissionSafety,
   ): OutwardPlan => {
+    const classification = classifyTool(toolName, input);
+    if (classification.actions.length === 0) {
+      return {
+        classification: { ...classification, actions: [] },
+        rules: [],
+        tainted: false,
+        needsApproval: false,
+        voiceRefusal: false,
+      };
+    }
     const configRoot =
       options.configurationRoot?.() ??
       (req.workerSandbox?.profile === "governed" ? brainPath : undefined);
@@ -477,7 +513,7 @@ export function createPermissionContext(
             return cloneOutwardPlan(cached.plan);
           }
         }
-      } else if (snapshotSource && hasOutwardActions(toolName, input)) {
+      } else if (snapshotSource) {
         beforeSnapshot = readGitConfigSnapshot(snapshotSource);
       }
     }
@@ -555,20 +591,30 @@ export function createPermissionContext(
         input,
         toolUseId,
       });
-    if (refusal)
+    if (refusal) {
+      const classification = classifyTool(toolName, input);
       observe(
-        prepareOutwardPlan({
-          toolName,
-          shellToolName: "Bash",
-          input,
-          taint: req.workerSandbox?.commandPolicy?.taint,
-          autonomous: Boolean(req.autonomous),
-        }),
+        classification.actions.length === 0
+          ? {
+              classification: { ...classification, actions: [] },
+              rules: [],
+              tainted: false,
+              needsApproval: false,
+              voiceRefusal: false,
+            }
+          : prepareOutwardPlan({
+              toolName,
+              shellToolName: "Bash",
+              input,
+              taint: req.workerSandbox?.commandPolicy?.taint,
+              autonomous: Boolean(req.autonomous),
+            }),
         toolName,
         input,
         toolUseId,
         "refused",
       );
+    }
     return refusal;
   };
   const allowed = new Set(allowedTools);

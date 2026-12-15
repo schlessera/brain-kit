@@ -336,12 +336,14 @@ function plan(
     directory(dirname(target));
     const replace = () => {
       const temp = `${target}.${crypto.randomUUID()}.tmp`;
+      let renamed = false;
       try {
         writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
         directory(dirname(target));
         renameSync(temp, target);
+        renamed = true;
       } finally {
-        rmSync(temp, { force: true });
+        if (!renamed) rmSync(temp, { force: true });
       }
     };
     // The host may retain the note off its event loop: its record commits before `commit` runs.
@@ -370,6 +372,17 @@ function plan(
     replace();
   };
   let observation: StateRoomObservation | undefined;
+  type PreparedTranscript = {
+    bytes: Buffer;
+    prefixMatched: boolean;
+    texts: { messageId?: string; part: number; text: string }[];
+  };
+  // Shared across prepareCopyOut passes and persist for the same dead-worker root.
+  // The worker's PID namespace is already gone before prepareCopyOut runs, and
+  // persist consumes and clears this snapshot immediately.
+  let prepared:
+    | { root: string; fileList: string[]; transcripts: Map<string, PreparedTranscript> }
+    | undefined;
   return {
     get observation() {
       return observation;
@@ -381,6 +394,7 @@ function plan(
       // The files are read again here, each bounded and refusing links; one
       // that grew since admission refuses as it would have then.
       let total = 0;
+      const createdDirs = new Set<string>();
       try {
         for (const name of [...settings, ...transcripts]) {
           const tooLarge = () =>
@@ -397,7 +411,11 @@ function plan(
           total += pages(bytes.length);
           if (total > allowance) throw tooLarge();
           const target = join(root, name);
-          mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+          const dir = dirname(target);
+          if (!createdDirs.has(dir)) {
+            mkdirSync(dir, { recursive: true, mode: 0o700 });
+            createdDirs.add(dir);
+          }
           writeFileSync(target, bytes, { flag: "wx", mode: 0o600 });
           initial.set(name, hash(bytes));
           initialLength.set(name, bytes.length);
@@ -415,17 +433,30 @@ function plan(
      * bytes stay exactly as the runtime wrote them (#2049).
      */
     async prepareCopyOut(root, prepare, signal) {
-      for (const file of files(join(root, project), "", { resolved: false })) {
+      let cache = prepared?.root === root ? prepared : undefined;
+      if (!cache) {
+        const fileList = files(join(root, project), "", { resolved: false });
+        cache = { root, fileList, transcripts: new Map() };
+        prepared = cache;
+      }
+      for (const file of cache.fileList) {
         signal?.throwIfAborted();
         if (file.includes("/") || !file.endsWith(".jsonl")) continue;
         const id = file.replace(/\.jsonl$/, "");
         if (!isSessionId(id) || (id !== options.resume && existing.has(id))) continue;
-        const name = `${project}/${file}`,
-          bytes = regular(join(root, name), allowance);
-        const prefix = initial.has(name)
-          ? { length: initialLength.get(name)!, hash: initial.get(name)! }
-          : undefined;
-        for (const { text } of appendedAnswerTexts(bytes, prefix)) {
+        let entry = cache.transcripts.get(file);
+        if (!entry) {
+          const name = `${project}/${file}`,
+            bytes = regular(join(root, name), allowance);
+          const prefix = initial.has(name)
+            ? { length: initialLength.get(name)!, hash: initial.get(name)! }
+            : undefined;
+          const status = { matched: false };
+          const texts = appendedAnswerTexts(bytes, prefix, status);
+          entry = { bytes, prefixMatched: status.matched, texts };
+          cache.transcripts.set(file, entry);
+        }
+        for (const { text } of entry.texts) {
           signal?.throwIfAborted();
           await prepare(text);
         }
@@ -436,10 +467,15 @@ function plan(
       // worker-supplied commands, settings, destinations or deletion requests.
       // The worker's PID namespace is already gone, so no runtime writer can
       // race this copy.
+      const cached = prepared?.root === root ? prepared : undefined;
+      prepared = undefined;
       let total = 0;
       const notes: [string, Buffer][] = [];
       try {
-        for (const file of files(join(root, project), "", { resolved: false })) {
+        const fileList = cached
+          ? cached.fileList
+          : files(join(root, project), "", { resolved: false });
+        for (const file of fileList) {
           if (isWithin(MEMORY, file, { includeRoot: false })) {
             // Agent memory (#1626): only a `.md` note directly in the folder.
             // A provider-denied worker saves none, new or replacing (#2726):
@@ -462,31 +498,43 @@ function plan(
           if (!file.endsWith(".jsonl")) continue;
           const id = file.split("/")[0]!.replace(/\.jsonl$/, "");
           if (!isSessionId(id) || (id !== options.resume && existing.has(id))) continue;
-          const name = `${project}/${file}`,
-            read = regular(join(root, name), allowance);
+          const name = `${project}/${file}`;
+          const cachedEntry = !file.includes("/") ? cached?.transcripts.get(file) : undefined;
+          const read = cachedEntry ? cachedEntry.bytes : regular(join(root, name), allowance);
           total += read.length;
           if (total > allowance)
             throw new WorkerHostError("runtime transcripts and memory exceed their byte bound");
           const prefix = initial.has(name)
             ? { length: initialLength.get(name)!, hash: initial.get(name)! }
             : undefined;
+          let prefixChecked: boolean | undefined = cachedEntry?.prefixMatched;
           // Only a session's own transcript holds the answer; subagent files stay as written.
           // Promotion observes only newly appended answer parts. Its display output
           // belongs to host metadata; copy out the exact runtime bytes.
           if (rewrite && !file.includes("/")) {
-            const display = sessionReplay(saved, brain, id);
-            for (const { messageId, part, text } of appendedAnswerTexts(read, prefix)) {
+            let texts: { messageId?: string; part: number; text: string }[];
+            if (cachedEntry) {
+              texts = cachedEntry.texts;
+            } else {
+              const status = { matched: false };
+              texts = appendedAnswerTexts(read, prefix, status);
+              prefixChecked = status.matched;
+            }
+            let display: ReturnType<typeof sessionReplay> | undefined;
+            for (const { messageId, part, text } of texts) {
               const next = rewrite(text);
-              if (messageId !== undefined) display.retainText(messageId, part, text, next);
+              if (messageId !== undefined && next !== text) {
+                display ??= sessionReplay(saved, brain, id);
+                display.retainText(messageId, part, text, next);
+              }
             }
           }
           const bytes = read;
-          if (
-            initial.has(name) &&
-            bytes.length === initialLength.get(name) &&
-            initial.get(name) === hash(bytes)
-          )
-            continue;
+          if (initial.has(name) && bytes.length === initialLength.get(name)) {
+            const unchanged =
+              prefixChecked !== undefined ? prefixChecked : initial.get(name) === hash(bytes);
+            if (unchanged) continue;
+          }
           write(name, bytes, "transcript");
         }
       } catch (error) {
@@ -562,24 +610,31 @@ export function workerStateLimit(limits: WorkerStateLimits): WorkerNoteLimit {
 export function appendedAnswerTexts(
   bytes: Buffer,
   prefix: { length: number; hash: string } | undefined,
+  prefixStatus?: { matched: boolean },
 ): { messageId?: string; part: number; text: string }[] {
   const start = prefix?.length ?? 0;
-  if (prefix && (bytes.length < start || hash(bytes.subarray(0, start)) !== prefix.hash)) return [];
+  if (prefix && (bytes.length < start || hash(bytes.subarray(0, start)) !== prefix.hash)) {
+    if (prefixStatus) prefixStatus.matched = false;
+    return [];
+  }
+  if (prefixStatus) prefixStatus.matched = prefix !== undefined;
   const texts: { messageId?: string; part: number; text: string }[] = [];
-  for (const line of bytes.subarray(start).toString("utf8").split("\n")) {
-    if (!line.includes('"assistant"')) continue;
-    let record: { type?: unknown; uuid?: string; message?: { content?: unknown } };
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (record?.type !== "assistant" || !Array.isArray(record.message?.content)) continue;
-    for (const [part, content] of (
-      record.message.content as Array<{ type?: unknown; text?: unknown }>
-    ).entries()) {
-      if (content?.type === "text" && typeof content.text === "string")
-        texts.push({ messageId: record.uuid, part, text: content.text });
+  if (start < bytes.length) {
+    for (const line of bytes.subarray(start).toString("utf8").split("\n")) {
+      if (!line.includes('"assistant"')) continue;
+      let record: { type?: unknown; uuid?: string; message?: { content?: unknown } };
+      try {
+        record = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (record?.type !== "assistant" || !Array.isArray(record.message?.content)) continue;
+      for (const [part, content] of (
+        record.message.content as Array<{ type?: unknown; text?: unknown }>
+      ).entries()) {
+        if (content?.type === "text" && typeof content.text === "string")
+          texts.push({ messageId: record.uuid, part, text: content.text });
+      }
     }
   }
   return texts;
