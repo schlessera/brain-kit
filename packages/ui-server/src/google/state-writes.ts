@@ -581,12 +581,14 @@ export function setup(db: Database) {
       unreadable: string[];
       unreadableUndos: number[];
       calendar?: { writes: number; compensations: number; unreadable: number[] };
+      unreadableOperations?: number[];
     } =>
       db
         .transaction(() => {
           clock.parse(now);
           const unreadable: string[] = [],
             unreadableUndos: number[] = [];
+          const unreadableOperations: number[] = [];
           const calendar = { writes: 0, compensations: 0, unreadable: [] as number[] };
           /**
            * Settles each row in a savepoint of its own (#5599). `settle` answers
@@ -606,12 +608,16 @@ export function setup(db: Database) {
             for (const row of rows) {
               let readable = false;
               try {
-                readable = db.transaction(() => settle(row))();
+                // SQLite TEXT affinity still permits a BLOB. Isolate that
+                // row without acting on its record or changing its bytes.
+                if (typeof row.operation === "string")
+                  readable = db.transaction(() => settle(row))();
               } catch {
                 /* Its own write failed: unreadable, as stored. */
               }
               if (readable) continue;
-              if (row.operation.startsWith("calendar."))
+              if (typeof row.operation !== "string") unreadableOperations.push(unreadable.length);
+              else if (row.operation.startsWith("calendar."))
                 calendar.unreadable.push(unreadable.length);
               if (from === "undoing") unreadableUndos.push(unreadable.length);
               unreadable.push(row.inverse_id);
@@ -635,7 +641,7 @@ export function setup(db: Database) {
           }[];
           // A write a stopped process left never executes as prepared (#5592).
           settleEach(rows, "prepared", (row) => {
-            // A record that names a key twice is unreadable to it too (`namesAKeyTwice`, #5599).
+            // A record that names a key twice is unreadable to it too (`ambiguousJson`, #5599).
             const { inverse, unreadable: unread } = settledGmailInverse(
               row.operation,
               row.inverse_json,
@@ -659,10 +665,10 @@ export function setup(db: Database) {
               `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
             )
             .all(now) as typeof rows;
-          calendar.writes = rows.filter((row) => row.operation.startsWith("calendar.")).length;
-          calendar.compensations = undos.filter((row) =>
-            row.operation.startsWith("calendar."),
-          ).length;
+          const isCalendar = (row: (typeof rows)[number]) =>
+            typeof row.operation === "string" && row.operation.startsWith("calendar.");
+          calendar.writes = rows.filter(isCalendar).length;
+          calendar.compensations = undos.filter(isCalendar).length;
           let confirmedAgain = 0;
           settleEach(undos, "undoing", (row) => {
             const claim = claimOf(row.inverse_json);
@@ -672,7 +678,7 @@ export function setup(db: Database) {
               db.query(
                 "UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo') WHERE session_id=? AND inverse_id=? AND state='undoing'",
               ).run(row.session_id, row.inverse_id);
-              if (row.operation.startsWith("calendar.")) calendar.compensations--;
+              if (isCalendar(row)) calendar.compensations--;
               confirmedAgain++;
               return true;
             }
@@ -696,6 +702,7 @@ export function setup(db: Database) {
             settled: rows.length + undos.length - confirmedAgain,
             settledUndos: undos.length - confirmedAgain,
             ...(calendar.writes || calendar.compensations ? { calendar } : {}),
+            ...(unreadableOperations.length ? { unreadableOperations } : {}),
             unreadable,
             unreadableUndos,
           };

@@ -260,7 +260,9 @@ const calendarConfirmation = approvalForm
 const complete = z.object({
   resultType: z.literal("complete").optional(),
   isError: z.literal(false).optional(),
-  structuredContent: z.record(z.string(), z.unknown()),
+  // Validate in place. Rebuilding the record drops keys such as
+  // __proto__ before Calendar can fingerprint the complete event.
+  structuredContent: z.custom<Record<string, unknown>>(object),
   inputRequests: z.never().optional(),
 });
 const listPage = z.object({

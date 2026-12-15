@@ -10,10 +10,8 @@ function interrupted(undo: boolean, calendar: boolean) {
   return undo ? "Gmail undo" : "Gmail write";
 }
 
-function settledCount(count: number, undo: boolean, calendar: boolean) {
-  return count > 0
-    ? `${count} interrupted ${interrupted(undo, calendar)}${count === 1 ? "" : "s"}`
-    : null;
+function settledCount(count: number, action: string) {
+  return count > 0 ? `${count} interrupted ${action}${count === 1 ? "" : "s"}` : null;
 }
 
 /** Failed startup cleanup restricts only Google writes. Mechanical recovery is
@@ -98,23 +96,35 @@ export async function initializeGoogleWrites(
           );
       await clearOldAllowances();
       await state.clearSendLocksAtHostStart(now());
-      const { settled, settledUndos, unreadable, unreadableUndos, calendar } =
-        await state.settleInterruptedInversesAtHostStart(now());
+      const {
+        settled,
+        settledUndos,
+        unreadable,
+        unreadableUndos,
+        calendar,
+        unreadableOperations = [],
+      } = await state.settleInterruptedInversesAtHostStart(now());
       const calendarWrites = calendar?.writes ?? 0,
         compensations = calendar?.compensations ?? 0;
+      const undos = new Set(unreadableUndos);
+      const unidentified = new Set(unreadableOperations);
+      const unidentifiedUndos = unreadableOperations.filter((index) => undos.has(index)).length;
+      const unidentifiedWrites = unidentified.size - unidentifiedUndos;
       const counts = [
-        settledCount(settled - settledUndos - calendarWrites, false, false),
-        settledCount(settledUndos - compensations, true, false),
-        settledCount(calendarWrites, false, true),
-        settledCount(compensations, true, true),
+        settledCount(settled - settledUndos - calendarWrites - unidentifiedWrites, "Gmail write"),
+        settledCount(settledUndos - compensations - unidentifiedUndos, "Gmail undo"),
+        settledCount(calendarWrites, "Calendar write"),
+        settledCount(compensations, "Calendar compensating change"),
+        settledCount(unidentified.size, "unidentified Google change"),
       ]
         .filter(Boolean)
         .join(" and ");
       if (counts) tell(`Google writes: host start settled ${counts} as unknown.`);
-      const undos = new Set(unreadableUndos),
-        calendarRecords = new Set(calendar?.unreadable);
+      const calendarRecords = new Set(calendar?.unreadable);
       for (const [place, id] of unreadable.entries()) {
-        const action = interrupted(undos.has(place), calendarRecords.has(place));
+        const action = unidentified.has(place)
+          ? "unidentified Google change"
+          : interrupted(undos.has(place), calendarRecords.has(place));
         tell(
           `Google writes: interrupted ${action} ${id} has an unreadable record; it was settled unknown with its record kept as stored.`,
         );

@@ -194,8 +194,9 @@ interface InverseRow {
   set_aside_at: number | null;
 }
 
-const COLUMNS =
-  "inverse_id,call_id,turn_id,account_identity,operation,state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
+const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
+   CASE WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END AS operation,
+   state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
@@ -465,9 +466,10 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
     messageIds,
     draftIds,
     unnamedDraft,
-    count: row.operation.startsWith("calendar.")
-      ? 1
-      : messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
+    count:
+      row.operation === "unknown" || row.operation.startsWith("calendar.")
+        ? 1
+        : messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
     ...(row.set_aside_reason !== null && row.set_aside_at !== null
       ? { setAside: { reason: row.set_aside_reason, at: row.set_aside_at } }
       : {}),

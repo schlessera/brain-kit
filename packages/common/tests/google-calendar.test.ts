@@ -950,3 +950,67 @@ test("calendar write codecs require matching inclusive start and exclusive end s
     expect(codec.safeParse({ ...args, ...patch }).success).toBe(false);
   }
 });
+
+test("calendar event snapshots preserve every top-level key through the MCP envelope", async () => {
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      get_event: [
+        { rawStructuredContent: '{"id":"raft","__proto__":{"revision":"one"}}' },
+        { rawStructuredContent: '{"id":"raft","__proto__":{"revision":"two"}}' },
+      ],
+    },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      account: "ithaca",
+      server: "calendar",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    });
+    const read = async () => {
+      const result = await client.execute("calendar.events.get", { eventId: "raft" });
+      if (!result.ok) throw Error(result.error.code);
+      return result.value.snapshot;
+    };
+    expect(await read(), "CALENDAR_ALL_KEYS").not.toEqual(await read());
+  } finally {
+    fake.stop();
+  }
+});
+test("calendar event snapshots refuse numbers that lose precision", async () => {
+  const numbers = ["9007199254740993", "9007199254740992", "1.0000000000000001", "1e-500", "1e500"];
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      get_event: [
+        ...numbers.map((n) => ({
+          rawStructuredContent: '{"id":"raft","extra":[{"revision":' + n + "}]}",
+        })),
+        {
+          rawStructuredContent:
+            '{"id":"raft","revision":123,"literal":"9007199254740993","values":[0.2500,5e-1]}',
+        },
+      ],
+    },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      account: "ithaca",
+      server: "calendar",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    });
+    const read = () => client.execute("calendar.events.get", { eventId: "raft" });
+    for (const n of numbers)
+      expect(await read(), "CALENDAR_EXACT_NUMBER " + n).toMatchObject({
+        ok: false,
+        error: { reason: "invalid_json" },
+      });
+    expect(await read()).toMatchObject({ ok: true });
+  } finally {
+    fake.stop();
+  }
+});

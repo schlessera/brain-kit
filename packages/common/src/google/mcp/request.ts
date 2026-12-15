@@ -1,4 +1,4 @@
-import { namesAKeyTwice } from "../json-keys.js";
+import { ambiguousJson } from "../json-evidence.js";
 import { GoogleTokenError } from "../credential-error.js";
 import { bytesToBinary } from "../encoding.js";
 import type { GoogleError, GoogleErrorCode } from "../catalog.js";
@@ -195,7 +195,7 @@ async function bodyJson(response: Response, cap: number, server: McpServer) {
   } catch {
     throw incompatible("invalid_json");
   }
-  if (server === "calendar" && namesAKeyTwice(text)) throw incompatible("invalid_json");
+  if (server === "calendar" && ambiguousJson(text, "calendar")) throw incompatible("invalid_json");
   return parsed;
 }
 

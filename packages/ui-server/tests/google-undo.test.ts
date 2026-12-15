@@ -3117,3 +3117,49 @@ test("the used inverse keeps the reads its Undo answered, and the listing return
     false,
   ]);
 });
+
+test("calendar journal contains an unreadable operation without blocking recovery or listing", async () => {
+  const f = fixture();
+  const good = await archive(f, [HALL]);
+  for (const id of ["bad-write", "bad-undo", "sibling"]) copyInverse(f.db, good, id);
+  f.db
+    .query(
+      "UPDATE google_inverses SET state='prepared' WHERE inverse_id IN ('bad-write','sibling')",
+    )
+    .run();
+  expect(await f.state.claimInverseUndo("ithaca", "bad-undo", "restore")).toBe(true);
+  f.db
+    .query(
+      "UPDATE google_inverses SET operation=x'00ff' WHERE inverse_id IN ('bad-write','bad-undo')",
+    )
+    .run();
+  const startup = await hostStart(f.db);
+  expect(startup.ready, "CALENDAR_BLOB_RECOVERY").toBe(true);
+  const list = f.list();
+  expect(list.inverses.find((row) => row.inverseId === good)?.undo.available).toBe(true);
+  expect(list.unknown.changes.map((c) => c.inverseId).sort()).toEqual([
+    "bad-undo",
+    "bad-write",
+    "sibling",
+  ]);
+  for (const id of ["bad-write", "bad-undo"]) {
+    const row = list.unknown.changes.find((c) => c.inverseId === id);
+    expect(row).toMatchObject({
+      operation: "unknown",
+      count: 1,
+      setAside: {
+        reason: id === "bad-write" ? "write_record_unreadable" : "undo_record_unreadable",
+      },
+    });
+    expect(storedRows(f.db).get(id)?.state).toBe("unknown");
+  }
+});
+test("calendar journal lists a non-text operation without exposing its bytes or offering undo", async () => {
+  const f = fixture();
+  const id = await archive(f, [HALL]);
+  f.db.query("UPDATE google_inverses SET operation=x'00ff'").run();
+  expect(f.list().inverses, "CALENDAR_BLOB_LISTING").toMatchObject([
+    { operation: "unknown", undo: { available: false, reason: "record_unreadable" } },
+  ]);
+  expect(await f.run(id)).toMatchObject({ ok: false, error: { reason: "record_unreadable" } });
+});

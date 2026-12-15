@@ -2419,6 +2419,9 @@ or settled, so the row became unknown with its record kept as stored.
 `undo_record_unreadable` (an undo's claim on it), and `at` when, in epoch
 milliseconds; both stay with the row, and a later start keeps them. Such a
 change names only what its unreadable record still shows, often nothing.
+The journal displays a non-text operation as `"unknown"`, offers no Undo
+and counts it as one change if its outcome is unknown. The stored bytes
+remain intact.
 
 Additively since #5774, `reads` names each Google read request an undo
 answered, in order (`GoogleUndoAnsweredRead`): `{ tool, target, answer,
