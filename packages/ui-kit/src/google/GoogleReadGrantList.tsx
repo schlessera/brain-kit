@@ -79,6 +79,11 @@ const RUNNING = "Ending…";
 const STATUS: CSSProperties = { minWidth: 0 };
 
 const SENTENCE: Record<GoogleReadOperation, string> = {
+  "calendar.calendars.list": "Listing your calendars",
+  "calendar.events.list": "Listing calendar events",
+  "calendar.events.search": "Searching your primary calendar",
+  "calendar.events.get": "Reading events",
+  "calendar.freebusy": "Checking availability",
   "gmail.search": "Searching your mail",
   "gmail.thread.get": "Reading threads",
   "gmail.message.get": "Reading emails",
@@ -207,7 +212,10 @@ export function GoogleReadGrantList(p: GoogleReadGrantListProps) {
     >
       <div style={head}>
         <Icon icon="repeat" size={14} color={accent.amber.ink} />
-        <span style={{ flex: 1, minWidth: 0 }}>Gmail · read grants</span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          {p.grants.some((grant) => grant.operation.startsWith("calendar.")) ? "Google" : "Gmail"} ·
+          read grants
+        </span>
       </div>
       <div role="status" data-google-status="" style={unverified ? STATUS : QUIET_REGION}>
         <RunningWords words={running} />

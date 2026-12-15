@@ -8,7 +8,7 @@
  *
  * What the host keeps, per chat, content-free (`./note-prints.ts`):
  *
- * - **Body fingerprints.** For each Google content result's message body, the
+ * - **Body fingerprints.** For each message body or Calendar content result, the
  *   hash of every run of {@link GOOGLE_NOTE_RUN_WORDS} consecutive normalised
  *   words (`bodyPrints`). No text is kept, and a hash names no words.
  * - **Id hashes** of every Gmail thread, message and draft id a result of
@@ -39,7 +39,7 @@
  *    source line. A line that starts `Source: Gmail` and is not a valid
  *    source line, or one that is not at the end, is refused too. Each is
  *    refused with the guidance; no card is raised.
- * 2. **A copied mail:** a write that repeats at least
+ * 2. **Copied Google text:** a write that repeats at least
  *    {@link GOOGLE_NOTE_RUN_WORDS} consecutive normalised words of one
  *    result's body needs the owner's card (`./note-guard.ts`).
  *
@@ -79,6 +79,7 @@ import {
   GOOGLE_NOTE_READ_ONLY_COMMANDS,
   GOOGLE_NOTE_RUN_WORDS,
   GOOGLE_NOTE_SHELL_GUIDANCE,
+  type CalendarReadPayload,
   type GmailContentMessagePayload,
   type GmailReadPayload,
   type GmailSearchPayload,
@@ -209,7 +210,10 @@ export function bodyPrints(
   text: string,
   version: NoteWindowVersion = NOTE_WINDOW_VERSION,
 ): { key: string; windows: Buffer } | null {
-  const words = noteWords(text, version);
+  return wordPrints(noteWords(text, version), version);
+}
+
+function wordPrints(words: readonly string[], version: NoteWindowVersion) {
   if (words.length < GOOGLE_NOTE_RUN_WORDS) return null;
   const windows = Buffer.alloc((words.length - GOOGLE_NOTE_RUN_WORDS + 1) * PRINT_BYTES);
   for (let at = 0; at + GOOGLE_NOTE_RUN_WORDS <= words.length; at++)
@@ -238,10 +242,40 @@ export interface GoogleNotePrints {
 }
 
 /**
- * The rule's record of one successful result: every Gmail id it returned (a thread page's listed and refused
- * messages included), and in the content view each message body it carried, each `body_offset` slice of it alone.
+ * Hash only text the model received, after truncation. Normalise each field
+ * separately so markup in one cannot swallow another. Keep the fields in
+ * result order so a quote can also span a title and description. No handles,
+ * structured values, approval-only text or remote ids enter the record.
  */
-export function notePrintsOf(result: GmailSearchPayload | GmailReadPayload): GoogleNotePrints {
+function calendarPrints(
+  result: Extract<CalendarReadPayload, { view: "content" }>,
+): GoogleNotePrints {
+  const words: string[] = [];
+  function collect(value: unknown): void {
+    if (typeof value === "string") {
+      for (const word of noteWords(value)) words.push(word);
+    } else if (value && typeof value === "object") {
+      for (const field of Object.values(value)) collect(field);
+    }
+  }
+  const rows =
+    result.kind === "calendars"
+      ? result.calendars
+      : result.kind === "event"
+        ? [result.event]
+        : result.events;
+  for (const row of rows) collect(row.untrusted);
+  const body = wordPrints(words, NOTE_WINDOW_VERSION);
+  return { content: true, ids: [], bodies: body ? [body] : [] };
+}
+
+/**
+ * The rule's record of one successful result: every Gmail id it returned (a thread page's listed and refused
+ * messages included), and in the content view each message body slice or the Calendar text it carried.
+ */
+export function notePrintsOf(
+  result: GmailSearchPayload | GmailReadPayload | Extract<CalendarReadPayload, { view: "content" }>,
+): GoogleNotePrints {
   const ids = new Set<string>();
   const bodies = new Map<string, Buffer>();
   const add = (id: string | null | undefined) => {
@@ -258,6 +292,11 @@ export function notePrintsOf(result: GmailSearchPayload | GmailReadPayload): Goo
     if (prints && !bodies.has(prints.key)) bodies.set(prints.key, prints.windows);
   };
   switch (result.kind) {
+    case "calendars":
+    case "events":
+    case "event_search":
+    case "event":
+      return calendarPrints(result);
     case "search":
       for (const hit of result.threads) add(hit.thread_id);
       break;
@@ -958,7 +997,7 @@ type NoteVerdict =
   | { kind: "clean" }
   /** Never in a note: refused with the guidance, no card. */
   | { kind: "refuse"; message: string }
-  /** It repeats a mail from this chat: `words` of it, in runs of at least the threshold. */
+  /** It repeats Google text from this chat: `words` of it, in runs of at least the threshold. */
   | { kind: "copy"; words: number };
 
 /** Why a write never enters a note, as its refusal opens. */

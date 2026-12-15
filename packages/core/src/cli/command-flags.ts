@@ -1,9 +1,8 @@
 /**
- * The flags each core command reads (#4834). A declaration changes nothing at
- * run time: `parseArgs` still validates every command against one vocabulary
- * (`BOOLEAN_FLAGS` and `VALUE_FLAGS`, io.ts), so a flag that belongs to
- * another command is accepted and ignored. Whether that becomes a usage error
- * is the ruling #4832 holds. `packages/core/tests/cli-flags.test.ts` checks
+ * The flags each core command reads (#4834). The older vocabulary is still
+ * shared across commands pending #4832. Google also passes its declared values
+ * to `parseArgs` so Calendar flags stay local to that command (#4223).
+ * `packages/core/tests/cli-flags.test.ts` checks
  * each declaration against that vocabulary, the command's source, its help
  * block, the documented invocations and the first-party hosts that build a
  * core command's arguments.

@@ -86,7 +86,7 @@ export const BOOLEAN_FLAGS = new Set([
 ]);
 
 /** Flags that take a value. Used together with BOOLEAN_FLAGS to reject typos. */
-export const VALUE_FLAGS = new Set([
+const SHARED_VALUE_FLAGS = new Set([
   "mode",
   "rerank",
   "type",
@@ -198,7 +198,18 @@ export const VALUE_FLAGS = new Set([
   "body-offset",
 ]);
 
-const KNOWN_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...VALUE_FLAGS]);
+const SHARED_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...SHARED_VALUE_FLAGS]);
+
+// Only commands declaring these extra value flags accept them. Calendar flags
+// belong only to Google. A foreign value flag could swallow a verb (#4832).
+export const VALUE_FLAGS = new Set([
+  ...SHARED_VALUE_FLAGS,
+  "calendar",
+  "attendees",
+  "duration-minutes",
+  "start",
+  "end",
+]);
 
 /**
  * Parse the argv remainder (everything after the command word) into positional
@@ -207,7 +218,11 @@ const KNOWN_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...VALUE_FLAGS]);
  * their own flags and pass the raw args through untouched). A bare `--` ends
  * flag parsing; every following value is positional verbatim.
  */
-export function parseArgs(rest: string[], validate = true): { args: string[]; flags: Flags } {
+export function parseArgs(
+  rest: string[],
+  validate = true,
+  extraValues: readonly string[] = [],
+): { args: string[]; flags: Flags } {
   const args: string[] = [];
   const flags: Flags = {};
 
@@ -219,7 +234,12 @@ export function parseArgs(rest: string[], validate = true): { args: string[]; fl
     }
     if (arg.startsWith("--")) {
       const key = arg.slice(2);
-      if (validate && key && !KNOWN_FLAGS.has(key)) {
+      if (
+        validate &&
+        key &&
+        !SHARED_FLAGS.has(key) &&
+        !(VALUE_FLAGS.has(key) && extraValues.includes(key))
+      ) {
         throw new UsageError(`Unknown flag: --${key}`);
       }
       const next = rest[i + 1];

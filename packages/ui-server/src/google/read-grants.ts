@@ -4,6 +4,7 @@
  * the answered dialog, and the names its own Gmail results gave (#5268).
  */
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   GOOGLE_READ_APPROVAL_ITEM_SCHEMA,
@@ -53,6 +54,23 @@ const scope = (c: GoogleReadGrantContext) =>
 
 /** At most this many named items are kept per chat; the oldest go first (#5268). */
 export const GOOGLE_READ_ITEM_LIMITS = Object.freeze({ perSession: 1000 });
+const calendarScope = contextSchema.pick({
+  sessionId: true,
+  principalId: true,
+  brainId: true,
+  accountIdentity: true,
+});
+export type CalendarScope = z.infer<typeof calendarScope>;
+const calendarRecord = z
+  .strictObject({
+    handle: z.string().regex(/^(?:cal|ev)_[A-Za-z0-9_-]{22}$/),
+    calendarId: z.string().min(1).max(2048),
+    eventId: z.string().min(1).max(2048).nullable(),
+    item: GOOGLE_READ_APPROVAL_ITEM_SCHEMA.nullable(),
+    refresh: z.literal(true).optional(),
+  })
+  .refine((row) => row.handle.startsWith("ev_") === (row.eventId !== null));
+export type CalendarRecord = z.infer<typeof calendarRecord>;
 const namedItem = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.options[0];
 export type GoogleReadNamedItem = z.infer<typeof namedItem>;
 const itemKind = z.enum(["thread", "message"]);
@@ -186,6 +204,31 @@ export function setup(db: Database) {
     return seen;
   }
   return {
+    saveCalendarHandles(c: CalendarScope, rows: CalendarRecord[], now: number) {
+      calendarScope.parse(c);
+      z.array(calendarRecord).max(25).parse(rows);
+      z.int().nonnegative().parse(now);
+      db.transaction(() => {
+        assertLive(db, [["session", c.sessionId]]);
+        const insert = db.query(
+          "INSERT INTO google_calendar_handles (session_id,principal_id,brain_id,account_identity,handle,calendar_id,event_id,item_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        );
+        // An event may have appeared on several pages. Keep every surviving alias in this
+        // chat current, without bringing back a handle purged or evicted during get_event.
+        const refresh = db.query(
+          `UPDATE google_calendar_handles SET item_json=? WHERE ${where} AND calendar_id=? AND event_id=?`,
+        );
+        const owner = [c.sessionId, c.principalId, c.brainId, c.accountIdentity] as const;
+        for (const row of rows) {
+          const item = row.item ? JSON.stringify(row.item) : null;
+          if (row.refresh) refresh.run(item, ...owner, row.calendarId, row.eventId);
+          else insert.run(...owner, row.handle, row.calendarId, row.eventId, item, now);
+        }
+        db.query(
+          "DELETE FROM google_calendar_handles WHERE rowid IN (SELECT rowid FROM google_calendar_handles WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
+        ).run(c.sessionId, GOOGLE_READ_ITEM_LIMITS.perSession);
+      }).immediate();
+    },
     /**
      * Runs as the host starts, once it holds its lease (`initializeGoogleWrites`,
      * `packages/ui-server/src/google/startup.ts`). Another host's grants go only once its lease lapsed at `now`, or
@@ -437,6 +480,22 @@ export function createGoogleReadGrants(
 ) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = options.hostEpoch ?? null;
+  // Every alias of one event sees the latest released display while the writer commits.
+  // If even clearing the stale row fails, keep only a digest and an unavailable marker.
+  const publishing = new Map<string, { item: GoogleReadApprovalItem | null }>();
+  const displayKey = (c: CalendarScope, row: Pick<CalendarRecord, "calendarId" | "eventId">) =>
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          c.sessionId,
+          c.principalId,
+          c.brainId,
+          c.accountIdentity,
+          row.calendarId,
+          row.eventId,
+        ]),
+      )
+      .digest("hex");
   /**
    * Answers this host has selected, or is selecting, but has not served (#5388). An id stays here from just
    * before its select until `serveAnswer`, or until a delete of its row succeeds. A select refused as not
@@ -554,6 +613,66 @@ export function createGoogleReadGrants(
     (retryTimer as { unref?: () => void }).unref?.();
   };
   return {
+    saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) =>
+      call("saveCalendarHandles", c, rows, now),
+    publishCalendarItems(owner: CalendarScope, rows: CalendarRecord[], now: number) {
+      const events = rows
+        .filter((row) => row.eventId !== null)
+        .map((row) => ({ ...row, refresh: true as const }));
+      if (!events.length) return;
+      const pending = events.map((row) => {
+        const key = displayKey(owner, row);
+        const display = { item: row.item };
+        publishing.set(key, display);
+        return { key, display, row };
+      });
+      // A newer release may already have queued a write for some of these events.
+      // Never clear its details, in memory or on disk, when this earlier write settles.
+      const current = () => pending.filter(({ key, display }) => publishing.get(key) === display);
+      const publish = async () => {
+        try {
+          await call("saveCalendarHandles", owner, events, now);
+        } catch (error) {
+          tell(`Calendar approval details could not be refreshed: ${failureClass(error)}.`);
+          const clear = current().map(({ display, row }) => {
+            display.item = null;
+            return { ...row, item: null };
+          });
+          if (!clear.length) return;
+          try {
+            await call("saveCalendarHandles", owner, clear, now);
+          } catch (failure) {
+            tell(
+              `Calendar approval details could not be cleared: ${failureClass(failure)}. A restart may show older details.`,
+            );
+            return;
+          }
+        }
+        for (const { key } of current()) publishing.delete(key);
+      };
+      void publish();
+    },
+    calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null {
+      calendarScope.parse(c);
+      assertLive(db, [["session", c.sessionId]]);
+      const row = db
+        .query<{ calendarId: string; eventId: string | null; item: string | null }, string[]>(
+          `SELECT calendar_id AS calendarId,event_id AS eventId,item_json AS item FROM google_calendar_handles WHERE ${where} AND handle=?`,
+        )
+        .get(c.sessionId, c.principalId, c.brainId, c.accountIdentity, handle);
+      if (!row) return null;
+      let item: GoogleReadApprovalItem | null = null;
+      const display = publishing.get(displayKey(c, row));
+      if (display) item = display.item;
+      else if (row.item) {
+        try {
+          item = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.parse(JSON.parse(row.item));
+        } catch {
+          item = { known: false, reason: "unavailable" };
+        }
+      }
+      return calendarRecord.parse({ ...row, handle, item });
+    },
     /** Stops writing held marks again; those still in memory are lost with the process (#5604 item 10). */
     close(): void {
       closed = true;

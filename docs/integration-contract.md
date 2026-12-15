@@ -188,10 +188,11 @@ The governance policy gains an optional top-level `google` block: `enabled`,
 `services`, one mode per effect class (`irreversible` takes only `deny` or
 `ask`), per-operation overrides (`allow` refused on an irreversible operation),
 `gmail.send_to`, `gmail.max_recipients`, `gmail.hidden_labels`,
+`calendar.invite` (0.46.0, #4221, alongside the `calendar` service and operation ids),
 `standalone.reversible` and `limits`. Absent, Google is disabled. Every object is strict, so a malformed
 block makes the policy invalid like any other key, and `brain policy check
 --json` reports `effective.google` and each error with its path. The host
-Gmail tools (#4207) and `brain google` (#4208) read it. See [the supported input](supported-inputs.md#governance-policy),
+Gmail tools (#4207), [Calendar tools](integration-contract/mcp.md#host-calendar-tools-additive-0460-4222) (#4222) and `brain google` (#4208) read it. See [the supported input](supported-inputs.md#governance-policy),
 [the CLI component](integration-contract/cli.md#governance-policy-check-additive-1650)
 and [the package API](integration-contract/package-api.md#google-policy-block-additive-0450-4204).
 This ships in a minor; no breaking ruling is required.

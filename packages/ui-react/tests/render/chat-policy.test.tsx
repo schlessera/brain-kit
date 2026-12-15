@@ -3057,7 +3057,7 @@ test("23 Gmail inputs in one turn draw one row with count 23; the same inputs ov
   const p = mount();
   p.open();
   const meta = (r: HTMLElement) => r.querySelector("[data-policy-row-meta]")!.textContent;
-  expect(p.labels(), "ONE_ROW_FOR_THE_TURN").toEqual(["Gmail content"]);
+  expect(p.labels(), "ONE_ROW_FOR_THE_TURN").toEqual(["Google content"]);
   const [count, turn, times, ...rest] = meta(p.rows()[0]!)!.split(" · ");
   expect([count, turn, rest], "COUNT_AND_TURN").toEqual(["23 inputs", "turn 4", []]);
   expect(
@@ -3082,7 +3082,7 @@ test("23 Gmail inputs in one turn draw one row with count 23; the same inputs ov
   evidence({ records: split, projection: { unresolvedCount: 23 } });
   const q = mount();
   q.open();
-  expect(q.labels(), "ONE_ROW_PER_TURN").toEqual(["Gmail content", "Gmail content"]);
+  expect(q.labels(), "ONE_ROW_PER_TURN").toEqual(["Google content", "Google content"]);
   expect(
     q.rows().map((r) => meta(r)!.split(" · ").slice(0, 2)),
     "EACH_ROW_ITS_TURN",
@@ -3123,7 +3123,7 @@ const SEARCH_WORDS: Record<string, string> = {
   compute_output: "compute output",
   apify_result: "an Apify result",
   github_result: "a GitHub result",
-  google_result: "Gmail content",
+  google_result: "Google content",
   egress_connection: "a network connection",
   legacy_unknown: "not proven inside the brain",
 };
@@ -3266,7 +3266,7 @@ test("a group with an input still arriving says why that input has no Accept, an
   });
   const p = mount();
   p.open();
-  p.openRow("Gmail content");
+  p.openRow("Google content");
   expect(p.occurrences(), "ONE_ARRIVING_ONE_TO_REVIEW").toEqual(["arriving", "review"]);
   expect(p.detail()!.textContent, "THE_ARRIVING_INPUT_SAYS_WHY").toContain(
     "Still arriving. You can accept it when delivery finishes.",
@@ -3294,7 +3294,7 @@ test("Accept N for a turn's inputs of one source only where the host's offer lis
     evidence({ records, projection: { unresolvedCount: 3 }, ...offer });
     const p = mount();
     p.open();
-    p.openRow("Gmail content");
+    p.openRow("Google content");
     expect(
       p.actions().map((b) => b.textContent),
       why,
@@ -3330,10 +3330,10 @@ test("with the offer, Accept N sends the turn's inputs as one source_turn decisi
     characterData: true,
     subtree: true,
   });
-  p.openRow("Gmail content");
+  p.openRow("Google content");
   const accept = p.action("Accept 3");
   expect(accept, "ACCEPT_N_WITH_THE_OFFER").not.toBeNull();
-  expect(accept!.getAttribute("aria-label")).toBe("Accept 3 Gmail content inputs from turn 4");
+  expect(accept!.getAttribute("aria-label")).toBe("Accept 3 Google content inputs from turn 4");
   expect(p.qa("[data-occurrence-accept]"), "EACH_INPUT_KEEPS_ITS_ACCEPT").toHaveLength(3);
   p.press(accept);
   await flush();
@@ -3359,7 +3359,7 @@ test("with the offer, Accept N sends the turn's inputs as one source_turn decisi
   expect([...body.occurrenceIds].sort(), "EXACTLY_THE_INPUTS_SHOWN").toEqual(["g_0", "g_1", "g_2"]);
   expect(sent[1]!.body, "THE_COMMIT_SENDS_THE_SAME_BODY").toEqual(body);
   expect(said, "ANNOUNCES_THE_ACCEPT_ONCE").toEqual([
-    "Accepted 3 Gmail content inputs from turn 4",
+    "Accepted 3 Google content inputs from turn 4",
   ]);
 });
 
@@ -3375,7 +3375,7 @@ test("after Accept N, an input that arrives later in the turn is accepted on its
   });
   const p = mount();
   p.open();
-  p.openRow("Gmail content");
+  p.openRow("Google content");
   p.press(p.action("Accept 3"));
   await flush();
   await flush();
@@ -3387,7 +3387,7 @@ test("after Accept N, an input that arrives later in the turn is accepted on its
   act(() => root.stores.safety.setState({ records: later, revision: "8" }));
   if (!p.q("[data-policy-panel]")) p.open();
   if (p.detail()) p.back();
-  p.openRow("Gmail content");
+  p.openRow("Google content");
   let release!: () => void;
   holdPrepare = new Promise((resolve) => {
     release = resolve;
@@ -3499,9 +3499,11 @@ test("the band's Review opens the largest group to review, not the first row", (
   evidence({ records, projection: { unresolvedCount: 4 } });
   const p = mount();
   p.open();
-  expect(p.labels(), "THE_FIRST_ROW_IS_NOT_THE_LARGEST").toEqual(["Web fetch", "Gmail content"]);
+  expect(p.labels(), "THE_FIRST_ROW_IS_NOT_THE_LARGEST").toEqual(["Web fetch", "Google content"]);
   p.press(p.q("[data-policy-action]"));
-  expect(p.q("[data-policy-detail-label]")!.textContent, "THE_LARGEST_GROUP").toBe("Gmail content");
+  expect(p.q("[data-policy-detail-label]")!.textContent, "THE_LARGEST_GROUP").toBe(
+    "Google content",
+  );
   expect(p.occurrences()).toEqual(["review", "review", "review"]);
 });
 

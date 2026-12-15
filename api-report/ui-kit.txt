@@ -52,6 +52,14 @@ export "." (./src/index.ts)
   type ButtonProps
   type ButtonTone
   CHAT_POLICY_GLYPH
+  CalendarAgenda
+  type CalendarAgendaProps
+  type CalendarBusyGroup
+  type CalendarContentEvent
+  CalendarEvent
+  type CalendarEventProps
+  type CalendarInterval
+  type CalendarStructuredEvent
   Callout
   type CalloutProps
   type CalloutVariant
@@ -144,6 +152,8 @@ export "." (./src/index.ts)
   type FormNode
   type FormNodeBase
   type FormOption
+  FreeBusy
+  type FreeBusyProps
   GOOGLE_OUTWARD_UNDO_NOTE
   GOOGLE_SEND_RECIPIENT_REFUSAL
   GOOGLE_SETTINGS_CLASS_MODES
@@ -1122,6 +1132,86 @@ signatures (every public export and the types it is made of)
     export type ButtonTone = "primary" | "affirm" | "ghost" | "quiet" | "danger" | "suggest";
   CHAT_POLICY_GLYPH (packages/ui-kit/src/chrome/chat-policy-state.ts)
     const CHAT_POLICY_GLYPH: Record<ChatPolicyState, IconName>;
+  CalendarAgenda (packages/ui-kit/src/google/CalendarAgenda.tsx)
+    export function CalendarAgenda(props: CalendarAgendaProps): import("react").JSX.Element;
+  CalendarAgendaProps (packages/ui-kit/src/google/CalendarAgenda.tsx)
+    export type CalendarAgendaProps = {
+        label: string;
+        zone?: string | null;
+        range: "day" | "range";
+        emptyRange?: string;
+        today?: boolean;
+        partial?: boolean;
+        state?: "ready" | "loading" | "unavailable" | "policy_denied";
+    } & ({
+        view: "structured";
+        days: readonly Day<CalendarStructuredEvent>[];
+    } | {
+        view: "content";
+        days: readonly Day<CalendarContentEvent>[];
+    });
+  CalendarBusyGroup (packages/ui-kit/src/google/FreeBusy.tsx)
+    export interface CalendarBusyGroup {
+        label?: "Primary calendar";
+        complete: boolean;
+        intervals: readonly CalendarInterval[];
+        proposed?: Slot & Position & {
+            index: number;
+        } & ({
+            fit: "fits";
+        } | {
+            fit: "overlaps";
+            conflict: string;
+        });
+    }
+  CalendarContentEvent (packages/ui-kit/src/google/CalendarEvent.tsx)
+    export interface CalendarContentEvent extends CalendarStructuredEvent {
+        untrusted: {
+            title: string | null;
+            location?: string | null;
+            description?: string | null;
+            organizer?: Person | null;
+            attendees: readonly Person[];
+            truncated: boolean;
+            descriptionTotal?: number;
+        };
+    }
+  CalendarEvent (packages/ui-kit/src/google/CalendarEvent.tsx)
+    export function CalendarEvent(props: CalendarEventProps): import("react").JSX.Element;
+  CalendarEventProps (packages/ui-kit/src/google/CalendarEvent.tsx)
+    export type CalendarEventProps = {
+        label: string;
+        zone?: string | null;
+    } & ({
+        view: "structured";
+        event: CalendarStructuredEvent;
+    } | {
+        view: "content";
+        event: CalendarContentEvent;
+    });
+  CalendarInterval (packages/ui-kit/src/google/FreeBusy.tsx)
+    export type CalendarInterval = Slot & Position & {
+        kind: "busy" | "free";
+    };
+  CalendarStructuredEvent (packages/ui-kit/src/google/CalendarEvent.tsx)
+    export interface CalendarStructuredEvent {
+        key: string;
+        start?: string;
+        end?: string;
+        duration?: string;
+        allDay?: boolean;
+        continuation?: boolean;
+        otherZone?: {
+            short: string;
+            full: string;
+        };
+        organizer?: boolean;
+        response?: "accepted" | "declined" | "tentative" | "needsAction" | null;
+        status?: "confirmed" | "tentative" | "cancelled" | null;
+        availability?: "busy" | "free" | null;
+        recurring?: boolean;
+        attendeeCount?: number | null;
+    }
   Callout (packages/ui-kit/src/primitives/Callout.tsx)
     export function Callout(p: CalloutProps): import("react").JSX.Element;
   CalloutProps (packages/ui-kit/src/primitives/Callout.tsx)
@@ -1439,6 +1529,11 @@ signatures (every public export and the types it is made of)
     export interface DataTableRow {
         cells: DataTableCell[];
     }
+  Day (packages/ui-kit/src/google/CalendarAgenda.tsx)
+    type Day<T> = {
+        label: string;
+        events: readonly T[];
+    };
   DeltaTone (packages/ui-kit/src/types.ts)
     export type DeltaTone = "teal" | "red";
   DiffBlock (packages/ui-kit/src/primitives/DiffBlock.tsx)
@@ -1706,6 +1801,22 @@ signatures (every public export and the types it is made of)
         description?: string;
         preview?: string;
     }
+  FreeBusy (packages/ui-kit/src/google/FreeBusy.tsx)
+    export function FreeBusy(props: FreeBusyProps): import("react").JSX.Element;
+  FreeBusyProps (packages/ui-kit/src/google/FreeBusy.tsx)
+    export type FreeBusyProps = {
+        label: string;
+        range: string;
+        zone?: string | null;
+    } & ({
+        kind: "busy";
+        groups: readonly CalendarBusyGroup[];
+    } | {
+        kind: "suggestions";
+        slots: readonly Slot[];
+        omittedCount: number | null;
+        truncated?: boolean;
+    });
   GOOGLE_OUTWARD_UNDO_NOTE (packages/ui-kit/src/google/GoogleOutwardReceipt.tsx)
     const GOOGLE_OUTWARD_UNDO_NOTE: "The exception is a Gmail draft save that replaced a draft's text: Undo puts the earlier text back in Gmail, once, within seven days.";
   GOOGLE_SEND_RECIPIENT_REFUSAL (packages/ui-kit/src/google/mail-approval.ts)
@@ -2542,19 +2653,27 @@ signatures (every public export and the types it is made of)
         sender: string | null;
         senderTruncated?: boolean;
         date: GmailDate | null;
+        allDayStart?: string;
     } | {
         known: false;
         reason: "not_returned" | "unavailable";
     };
   GoogleReadOperation (packages/ui-kit/src/google/GoogleReadApprovalCard.tsx)
-    export type GoogleReadOperation = "gmail.search" | "gmail.thread.get" | "gmail.message.get" | "gmail.draft.get" | "gmail.labels.list";
+    export type GoogleReadOperation = "calendar.calendars.list" | "calendar.events.list" | "calendar.events.search" | "calendar.events.get" | "calendar.freebusy" | "gmail.search" | "gmail.thread.get" | "gmail.message.get" | "gmail.draft.get" | "gmail.labels.list";
   GoogleReadRequest (packages/ui-kit/src/google/GoogleReadApprovalCard.tsx)
     export interface GoogleReadRequest {
         operation: GoogleReadOperation;
+        grantOperation?: "calendar.freebusy";
         tool: string;
         arguments: {
             query?: string;
             pageSize?: number;
+            calendarId?: string;
+            eventId?: string;
+            startTime?: string;
+            endTime?: string;
+            attendeeEmails?: readonly string[];
+            durationMinutes?: number;
             threadId?: string;
             messageId?: string;
             draftId?: string;
@@ -3733,6 +3852,11 @@ signatures (every public export and the types it is made of)
         announcement?: string;
         announcementKey?: number | string;
     }
+  Person (packages/ui-kit/src/google/CalendarEvent.tsx)
+    type Person = {
+        name: string | null;
+        email: string | null;
+    };
   PlaceList (packages/ui-kit/src/blocks/PlaceMap.tsx)
     export function PlaceList(p: PlaceListProps): import("react").JSX.Element;
   PlaceListProps (packages/ui-kit/src/blocks/PlaceMap.tsx)
@@ -4021,6 +4145,11 @@ signatures (every public export and the types it is made of)
         asOf?: string;
         note?: string;
     }
+  Position (packages/ui-kit/src/google/FreeBusy.tsx)
+    type Position = {
+        offset: number;
+        width: number;
+    };
   QueueItemRow (packages/ui-kit/src/rows/QueueItemRow.tsx)
     export function QueueItemRow(p: QueueItemRowProps): import("react").JSX.Element;
   QueueItemRowProps (packages/ui-kit/src/rows/QueueItemRow.tsx)
@@ -4276,6 +4405,11 @@ signatures (every public export and the types it is made of)
         hint?: string | null;
         width?: number;
     }
+  Slot (packages/ui-kit/src/google/FreeBusy.tsx)
+    type Slot = {
+        time: string;
+        duration?: string;
+    };
   Sparkline (packages/ui-kit/src/storage/Sparkline.tsx)
     export function Sparkline({ points, label, valueLabel, showValue = true, tone = "blue", width = 120, height = 24, }: SparklineProps): import("react").JSX.Element;
   SparklineProps (packages/ui-kit/src/storage/Sparkline.tsx)

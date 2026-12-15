@@ -1,3 +1,4 @@
+import { approvalSession } from "../google/calendar-card.js";
 import type { Logger } from "@opentelemetry/api-logs";
 import type {
   AgentBackend,
@@ -1105,7 +1106,7 @@ export class TurnCoordinator {
     this.#expiringApprovals.set(toolUseId, {
       turnId: p.turnId,
       principalId: p.turn.principalId,
-      sessionId: p.turn.sessionId,
+      sessionId: approvalSession(p.request, p.turn),
       reason,
       expiryCause: cause,
     });
@@ -1115,7 +1116,7 @@ export class TurnCoordinator {
         outcome: "expired",
         turnId: p.turnId,
         principalId: p.turn.principalId,
-        sessionId: p.turn.sessionId,
+        sessionId: approvalSession(p.request, p.turn),
         expiryCause: cause,
         reason,
       });
@@ -1156,7 +1157,7 @@ export class TurnCoordinator {
       outcome: decision.behavior === "deny" ? "denied" : "granted",
       turnId: claimed.turnId,
       principalId: claimed.turn.principalId,
-      sessionId: claimed.turn.sessionId,
+      sessionId: approvalSession(claimed.request, claimed.turn),
       ...(response.channel ? { channel: response.channel } : {}),
       ...(response.networkScope ? { networkScope: response.networkScope } : {}),
     });

@@ -55,6 +55,11 @@ import { accessibleName, CAPS, Field, META, When, type GmailDate } from "./share
 
 /** The read operations the host relays (`GOOGLE_READ_OPERATIONS`). */
 export type GoogleReadOperation =
+  | "calendar.calendars.list"
+  | "calendar.events.list"
+  | "calendar.events.search"
+  | "calendar.events.get"
+  | "calendar.freebusy"
   | "gmail.search"
   | "gmail.thread.get"
   | "gmail.message.get"
@@ -64,11 +69,18 @@ export type GoogleReadOperation =
 /** One read request, as the host's payload carries it. Every string but `operation`, `tool` and `choices` is untrusted. */
 export interface GoogleReadRequest {
   operation: GoogleReadOperation;
+  grantOperation?: "calendar.freebusy";
   /** Google's tool name, shown only in the collapsed request. */
   tool: string;
   arguments: {
     query?: string;
     pageSize?: number;
+    calendarId?: string;
+    eventId?: string;
+    startTime?: string;
+    endTime?: string;
+    attendeeEmails?: readonly string[];
+    durationMinutes?: number;
     threadId?: string;
     messageId?: string;
     draftId?: string;
@@ -117,6 +129,7 @@ export type GoogleReadItem =
       sender: string | null;
       senderTruncated?: boolean;
       date: GmailDate | null;
+      allDayStart?: string;
     }
   | { known: false; reason: "not_returned" | "unavailable" };
 
@@ -164,6 +177,36 @@ export const OPERATION: Record<
   GoogleReadOperation,
   { question: string; short: string; any: string; one: string }
 > = {
+  "calendar.calendars.list": {
+    question: "List your calendars?",
+    short: "List calendars",
+    any: "Always allow listing your calendars",
+    one: "Always allow this calendar list",
+  },
+  "calendar.events.list": {
+    question: "List events on this calendar?",
+    short: "List events",
+    any: "Always allow listing calendar events",
+    one: "Always allow this event list",
+  },
+  "calendar.events.search": {
+    question: "Search your primary calendar?",
+    short: "Search calendar",
+    any: "Always allow searching your primary calendar",
+    one: "Always allow this calendar search",
+  },
+  "calendar.events.get": {
+    question: "Read this event?",
+    short: "Read event",
+    any: "Always allow reading any event",
+    one: "Always allow this event",
+  },
+  "calendar.freebusy": {
+    question: "Check availability?",
+    short: "Check availability",
+    any: "Always allow checking availability",
+    one: "Always allow this availability check",
+  },
   "gmail.search": {
     question: "Search your mail?",
     short: "Mail search",
@@ -308,6 +351,7 @@ export function firstLine(message: string | undefined): string | null {
 
 /** What a read's item is called, for the operations that name one (#5268). */
 const ITEM_NOUN: Partial<Record<GoogleReadOperation, string>> = {
+  "calendar.events.get": "event",
   "gmail.thread.get": "thread",
   "gmail.message.get": "email",
 };
@@ -496,7 +540,11 @@ function Item({ operation, item }: { operation: GoogleReadOperation; item?: Goog
         }}
         data-google-item-subject=""
       >
-        {item.subject ? <Field text={item.subject} /> : <span style={absent}>— no subject</span>}
+        {item.subject ? (
+          <Field text={item.subject} />
+        ) : (
+          <span style={absent}>— no {noun === "event" ? "title" : "subject"}</span>
+        )}
         {item.subjectTruncated ? <span style={META}> (cut)</span> : null}
       </span>
       <span
@@ -511,14 +559,26 @@ function Item({ operation, item }: { operation: GoogleReadOperation; item?: Goog
         }}
         data-google-item-meta=""
       >
-        <span style={{ minWidth: 0, overflowWrap: "anywhere" }} data-google-item-sender="">
-          {item.sender ? (
-            <Field text={item.sender} />
-          ) : (
-            <span style={absent}>— sender not given</span>
-          )}
-          {item.senderTruncated ? <span style={META}> (cut)</span> : null}
-        </span>
+        {noun === "event" ? (
+          <span>
+            {item.allDayStart ? (
+              <Field text={item.allDayStart} />
+            ) : item.date ? (
+              "Starts"
+            ) : (
+              "Start not given"
+            )}
+          </span>
+        ) : (
+          <span style={{ minWidth: 0, overflowWrap: "anywhere" }} data-google-item-sender="">
+            {item.sender ? (
+              <Field text={item.sender} />
+            ) : (
+              <span style={absent}>— sender not given</span>
+            )}
+            {item.senderTruncated ? <span style={META}> (cut)</span> : null}
+          </span>
+        )}
         {item.date ? (
           <>
             <span aria-hidden="true">·</span>
@@ -533,7 +593,21 @@ function Item({ operation, item }: { operation: GoogleReadOperation; item?: Goog
 /** The arguments a reader needs to judge the request, inert: a search's query and page size. */
 function Arguments({ request }: { request: GoogleReadRequest }) {
   const { query, pageSize } = request.arguments;
-  if (query === undefined && pageSize === undefined) return null;
+  const { startTime, endTime, attendeeEmails, durationMinutes, calendarId } = request.arguments;
+  const calendar = request.operation.startsWith("calendar.");
+  const fields: [string, string | undefined][] = [
+    ["Calendar", calendarId],
+    ["From", startTime],
+    ["Until", endTime],
+    ["Attendees", attendeeEmails?.join(", ")],
+    ["Duration", durationMinutes === undefined ? undefined : durationMinutes + " minutes"],
+  ];
+  if (
+    query === undefined &&
+    pageSize === undefined &&
+    !fields.some(([, value]) => value !== undefined)
+  )
+    return null;
   return (
     <dl
       style={{
@@ -546,6 +620,16 @@ function Arguments({ request }: { request: GoogleReadRequest }) {
       }}
       data-google-arguments=""
     >
+      {fields.map(([label, value]) =>
+        value === undefined ? null : (
+          <div key={label} style={{ display: "contents" }}>
+            <dt style={CAPS}>{label}</dt>
+            <dd style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>
+              <Field text={value} />
+            </dd>
+          </div>
+        ),
+      )}
       {query !== undefined ? (
         <>
           <dt style={CAPS}>Query</dt>
@@ -560,7 +644,14 @@ function Arguments({ request }: { request: GoogleReadRequest }) {
         <>
           <dt style={CAPS}>Results</dt>
           <dd style={{ margin: 0, ...META, color: color.inkDim }}>
-            Up to {pageSize} {pageSize === 1 ? "thread" : "threads"}
+            Up to {pageSize}{" "}
+            {calendar
+              ? pageSize === 1
+                ? "result"
+                : "results"
+              : pageSize === 1
+                ? "thread"
+                : "threads"}
           </dd>
         </>
       ) : null}
@@ -573,6 +664,7 @@ function GoogleRequest({ request }: { request: GoogleReadRequest }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const ids: [string, string | undefined][] = [
+    ["Event id", request.arguments.eventId],
     ["Thread id", request.arguments.threadId],
     ["Message id", request.arguments.messageId],
     ["Draft id", request.arguments.draftId],
@@ -810,6 +902,7 @@ function Choices({
             onClick={pick({ choice: "ALLOW_ONCE", forSession: true })}
           />
           <p id={sessionNote} style={{ ...note, paddingInline: 4 }}>
+            {request.grantOperation ? "For availability checks only. " : ""}
             {SESSION_NOTE}
           </p>
         </div>,
@@ -1020,7 +1113,9 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
     >
       <div style={head}>
         <Icon icon="approval" size={14} color={accent.amber.ink} />
-        <span style={{ flex: 1, minWidth: 0 }}>Gmail</span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          {p.request.operation.startsWith("calendar.") ? "Google Calendar" : "Gmail"}
+        </span>
         <Chip label="Google asks" tone="amber" variant="soft" mono={false} />
       </div>
       <h3 style={title}>{words.question}</h3>

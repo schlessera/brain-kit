@@ -509,7 +509,7 @@ async function fixture(options: FixtureOptions = {}) {
     covered: (turn) => notes.cover(turn.sessionId()!, Date.parse("2026-07-12T09:05:00Z")),
     noted: async (turn, prints) => {
       await options.noted?.();
-      return notes.record(turn.sessionId()!, prints, Date.parse("2026-07-12T09:05:00Z"));
+      return notes.stage(turn.sessionId()!, prints, Date.parse("2026-07-12T09:05:00Z"));
     },
     ...(marked === false
       ? {}
@@ -1370,6 +1370,15 @@ describe("disconnect", () => {
       id: HALL,
       view: "content",
     });
+    // Capture the settled chat, including the read's asynchronous confirmation
+    // of delivery. Disconnect itself must still preserve every byte.
+    await f.writer.idle();
+    expect(
+      f.db
+        .query("SELECT owner FROM google_note_prints WHERE session_id='ogygia' AND kind='content'")
+        .get(),
+      "GOOGLE_KEPT_READ_DELIVERY_CONFIRMED",
+    ).toEqual({ owner: null });
     seedStores(f.db, "ogygia", f.owner);
     // Authority and audit go whatever is kept; the kept chat itself is every other row.
     const chatOnly = (table: string, row: Record<string, unknown>) =>

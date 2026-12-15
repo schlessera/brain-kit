@@ -1,3 +1,4 @@
+import { approvalSession } from "../google/calendar-card.js";
 import { withinStorageBudget } from "../db/settlement.js";
 import { isGoogleToolCall, projectLiveHistoryFor, readLiveHistorySource } from "./live-history.js";
 import { readConversationOrientation } from "../voice/conversation-orientation.js";
@@ -2118,7 +2119,7 @@ export class ConversationHost {
   private resendPermissions(conversation: Conversation): void {
     if (conversation.sessionId === undefined) return;
     for (const pending of this.host.coordinator.pendingApprovals.values()) {
-      if (pending.turn.sessionId !== conversation.sessionId) continue;
+      if (approvalSession(pending.request, pending.turn) !== conversation.sessionId) continue;
       this.notifyPermission(conversation, {
         sessionId: conversation.sessionId,
         turnId: pending.turnId,

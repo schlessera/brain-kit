@@ -1,6 +1,6 @@
 import {
   GOOGLE_TOOL_CONTRACTS,
-  type GmailToolName,
+  type GoogleToolName,
   type GoogleToolCall,
   type GoogleToolResult,
 } from "../../tool-contracts/google.js";
@@ -12,7 +12,7 @@ function bounded(text: string): string {
 }
 
 /**
- * Validate a Gmail tool's input and run it on the host (#4207). Only the
+ * Validate a Google tool's input and run it on the host (#4207). Only the
  * tool, its parsed input and an optional runtime-issued call id cross: the
  * id only places approval cards. The host binds principal, session and turn,
  * holds the credential and decides the call under the turn's policy.
@@ -24,7 +24,7 @@ function bounded(text: string): string {
  * @experimental Backend toolkit; may change before 1.0.
  */
 export async function handleGoogleTool(
-  name: GmailToolName,
+  name: GoogleToolName,
   input: unknown,
   bridge: Pick<BackendBridge, "google">,
   sourceToolUseId?: string,
@@ -61,7 +61,9 @@ export async function handleGoogleTool(
         error: {
           code: "unavailable",
           reason: "no_host",
-          message: "Gmail is not available in this conversation.",
+          message: name.startsWith("brain_google_calendar_")
+            ? "Calendar is not available in this conversation."
+            : "Gmail is not available in this conversation.",
         },
       } satisfies GoogleToolResult),
     };

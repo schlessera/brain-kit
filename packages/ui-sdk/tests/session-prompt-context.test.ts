@@ -29,6 +29,20 @@ test("the exact first append survives changed candidates and a reopened store", 
     "fixed\n  bytes\n",
   );
 });
+test("Calendar roster membership stays with the first append, independent of custom wording", () => {
+  const prior = fixture().store;
+  prior().retainAppend("brain_google_calendar_read");
+  prior().retainAppend("Another brief", {}, true);
+  expect(prior().calendarTools()).toBe(false);
+  const current = fixture().store;
+  current().retainAppend("Odysseus checks Ithaca.", {}, true);
+  const turn = current().prepare("Sail", {});
+  expect(turn.text).toBe("Sail");
+  current().acknowledge(turn.id);
+  current().retainAppend("Another brief");
+  expect(current().calendarTools()).toBe(true);
+});
+
 test("unacknowledged facts survive retries; acknowledged unchanged facts add no tail", () => {
   const { store } = fixture();
   const first = store().prepare("Sail", { device: "camera unknown", sandbox: "journal active" });

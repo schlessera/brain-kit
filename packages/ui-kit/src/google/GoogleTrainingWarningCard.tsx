@@ -15,8 +15,8 @@ import { CAPS } from "./shared.js";
 
 /**
  * Brain's training warning (#5127; ruling 7, Nov 30 Q7: warn and confirm per
- * combination). Google's terms forbid using the owner's mail for training,
- * and that covers every service it reaches. The first time a Gmail result
+ * combination). Google's terms forbid using the owner's Google data for training,
+ * and that covers every service it reaches. The first time a Google result
  * would reach a model provider the owner has not confirmed for this Google
  * account, the host stops the read and asks on this card. Presentational
  * only: no store, no fetch.
@@ -71,7 +71,7 @@ const CLOSED_WORDS: Record<GoogleReadClosure, string> = {
 
 /** Brain's question, the card's title. */
 const trainingQuestion = (recipient: GoogleTrainingRecipientView): string =>
-  `Send your Gmail results to ${trainingRecipientName(recipient)}?`;
+  `Send your Google results to ${trainingRecipientName(recipient)}?`;
 
 /** The answered line's first words: what the owner chose here, or how the card closed. */
 const settledWords = (settled: GoogleTrainingAnswer | GoogleReadClosure): string =>
@@ -89,7 +89,7 @@ export function googleTrainingCardName(recipient: GoogleTrainingRecipientView): 
 /**
  * What a training warning is called once it settled (#5588), in its answered
  * line's own words: "Brain's training warning:", the outcome, then where the
- * results go ("Brain's training warning: confirmed, Gmail to Anthropic"). The
+ * results go ("Brain's training warning: confirmed, Google to Anthropic"). The
  * name a host gives the group it wraps an answered or closed card in, so the
  * transcript never reads it as still asking.
  */
@@ -98,7 +98,7 @@ export function googleTrainingSettledName(
   settled: GoogleTrainingAnswer | GoogleReadClosure,
 ): string {
   const words = settledWords(settled);
-  return `Brain's training warning: ${words.charAt(0).toLowerCase()}${words.slice(1)}, Gmail to ${trainingRecipientName(recipient)}`;
+  return `Brain's training warning: ${words.charAt(0).toLowerCase()}${words.slice(1)}, Google to ${trainingRecipientName(recipient)}`;
 }
 
 const title: CSSProperties = {
@@ -176,8 +176,8 @@ function Warning({
   return (
     <>
       <p style={body} data-google-training-why="">
-        Mail this chat reads goes to {name} with the rest of the chat. Google's terms don't allow
-        any service that receives your mail to train on it.
+        This confirmation covers Gmail and Calendar for this Google account. Results from services
+        you enable go to {name} with the chat. Google's terms forbid training on this data.
       </p>
       <Facts recipient={recipient} account={account} />
       <div
@@ -258,7 +258,7 @@ export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps) {
             data-google-training-line-text=""
           >
             <span style={{ fontWeight: 600 }}>{words}</span>
-            {" · "}Gmail to {name}
+            {" · "}Google to {name}
             {" · "}
             {p.account}
           </span>
@@ -316,7 +316,7 @@ export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps) {
     >
       <div style={head}>
         <Icon icon="attention" size={14} color={accent.amber.ink} />
-        <span style={{ flex: 1, minWidth: 0 }}>Gmail</span>
+        <span style={{ flex: 1, minWidth: 0 }}>Google</span>
         <Chip label="Brain asks" tone="amber" variant="soft" mono={false} />
       </div>
       <h3 style={title}>{question}</h3>

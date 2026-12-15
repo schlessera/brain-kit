@@ -481,8 +481,16 @@ signatures (every public export and the types it is made of)
         cancelActiveTurns(): boolean;
         close(): Promise<void>;
     }
+  CALENDAR_OPERATIONS (packages/common/src/google/calendar.ts)
+    const CALENDAR_OPERATIONS: readonly ["calendar.calendars.list", "calendar.events.list", "calendar.events.search", "calendar.events.get", "calendar.freebusy", "calendar.event.create", "calendar.event.update", "calendar.event.delete", "calendar.event.respond"];
   CHAT_STORES (packages/ui-server/src/ws/chat-lifecycle.ts)
     const CHAT_STORES: readonly ["native", "dialogue", "tasks", "projections", "drafts"];
+  CalendarOperation (packages/common/src/google/calendar.ts)
+    export type CalendarOperation = (typeof CALENDAR_OPERATIONS)[number];
+  CalendarRecord (packages/ui-server/src/google/read-grants.ts)
+    export type CalendarRecord = z.infer<typeof calendarRecord>;
+  CalendarScope (packages/ui-server/src/google/read-grants.ts)
+    export type CalendarScope = z.infer<typeof calendarScope>;
   CapturedLog (packages/ui-server/src/observability/types.ts)
     export interface CapturedLog {
         scope: string;
@@ -663,7 +671,7 @@ signatures (every public export and the types it is made of)
   GOOGLE_READ_ITEM_GAP_CAUSES (packages/ui-server/src/google/read-grants.ts)
     const GOOGLE_READ_ITEM_GAP_CAUSES: readonly ["record_failed", "evicted", "predates_record"];
   GOOGLE_SERVICES (packages/common/src/google/catalog.ts)
-    const GOOGLE_SERVICES: readonly ["gmail"];
+    const GOOGLE_SERVICES: readonly ["gmail", "calendar"];
   GOVERNANCE_EVENT_SCHEMAS (packages/ui-server/src/governance/events.ts)
     const GOVERNANCE_EVENT_SCHEMAS: {
         readonly budget_block: {
@@ -928,6 +936,15 @@ signatures (every public export and the types it is made of)
                 effect: z.ZodLiteral<"reversible">;
                 inverseId: z.ZodNullable<z.ZodString>;
                 operation: z.ZodEnum<{
+                    "calendar.calendars.list": "calendar.calendars.list";
+                    "calendar.event.create": "calendar.event.create";
+                    "calendar.event.delete": "calendar.event.delete";
+                    "calendar.event.respond": "calendar.event.respond";
+                    "calendar.event.update": "calendar.event.update";
+                    "calendar.events.get": "calendar.events.get";
+                    "calendar.events.list": "calendar.events.list";
+                    "calendar.events.search": "calendar.events.search";
+                    "calendar.freebusy": "calendar.freebusy";
                     "gmail.draft.get": "gmail.draft.get";
                     "gmail.draft.save": "gmail.draft.save";
                     "gmail.draft.send": "gmail.draft.send";
@@ -998,6 +1015,15 @@ signatures (every public export and the types it is made of)
                     callId: z.ZodString;
                     effect: z.ZodLiteral<"irreversible">;
                     operation: z.ZodEnum<{
+                        "calendar.calendars.list": "calendar.calendars.list";
+                        "calendar.event.create": "calendar.event.create";
+                        "calendar.event.delete": "calendar.event.delete";
+                        "calendar.event.respond": "calendar.event.respond";
+                        "calendar.event.update": "calendar.event.update";
+                        "calendar.events.get": "calendar.events.get";
+                        "calendar.events.list": "calendar.events.list";
+                        "calendar.events.search": "calendar.events.search";
+                        "calendar.freebusy": "calendar.freebusy";
                         "gmail.draft.get": "gmail.draft.get";
                         "gmail.draft.save": "gmail.draft.save";
                         "gmail.draft.send": "gmail.draft.send";
@@ -1501,7 +1527,7 @@ signatures (every public export and the types it is made of)
         readonly connectedPrincipals: () => readonly string[];
     }
   GoogleOperation (packages/common/src/google/catalog.ts)
-    export type GoogleOperation = GmailOperation;
+    export type GoogleOperation = GmailOperation | CalendarOperation;
   GooglePolicy (packages/common/src/google/policy.ts)
     export interface GooglePolicy {
         enabled: boolean;
@@ -1517,6 +1543,9 @@ signatures (every public export and the types it is made of)
             send_to: string[];
             max_recipients: number;
             hidden_labels: string[];
+        };
+        calendar: {
+            invite: string[];
         };
         standalone: {
             reversible: "deny" | "allow";
@@ -1652,6 +1681,9 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>>;
         google: z.ZodOptional<z.ZodObject<{
             account: z.ZodOptional<z.ZodString>;
+            calendar: z.ZodOptional<z.ZodObject<{
+                invite: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>;
             enabled: z.ZodOptional<z.ZodBoolean>;
             gmail: z.ZodOptional<z.ZodObject<{
                 hidden_labels: z.ZodOptional<z.ZodArray<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>>;
@@ -1678,6 +1710,15 @@ signatures (every public export and the types it is made of)
                 }>>;
             }, z.core.$strict>>;
             operations: z.ZodOptional<z.ZodRecord<z.ZodEnum<{
+                "calendar.calendars.list": "calendar.calendars.list";
+                "calendar.event.create": "calendar.event.create";
+                "calendar.event.delete": "calendar.event.delete";
+                "calendar.event.respond": "calendar.event.respond";
+                "calendar.event.update": "calendar.event.update";
+                "calendar.events.get": "calendar.events.get";
+                "calendar.events.list": "calendar.events.list";
+                "calendar.events.search": "calendar.events.search";
+                "calendar.freebusy": "calendar.freebusy";
                 "gmail.draft.get": "gmail.draft.get";
                 "gmail.draft.save": "gmail.draft.save";
                 "gmail.draft.send": "gmail.draft.send";
@@ -1693,6 +1734,7 @@ signatures (every public export and the types it is made of)
                 deny: "deny";
             }>>>;
             services: z.ZodOptional<z.ZodArray<z.ZodEnum<{
+                calendar: "calendar";
                 gmail: "gmail";
             }>>>;
             standalone: z.ZodOptional<z.ZodObject<{
@@ -3079,6 +3121,35 @@ signatures (every public export and the types it is made of)
         sessionId: z.ZodNullable<z.ZodString>;
         turnId: z.ZodNullable<z.ZodString>;
     }, z.core.$strict>;
+  calendarRecord (packages/ui-server/src/google/read-grants.ts)
+    const calendarRecord: z.ZodObject<{
+        calendarId: z.ZodString;
+        eventId: z.ZodNullable<z.ZodString>;
+        handle: z.ZodString;
+        item: z.ZodNullable<z.ZodDiscriminatedUnion<[z.ZodObject<{
+            allDayStart: z.ZodOptional<z.ZodISODate>;
+            date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+            known: z.ZodLiteral<true>;
+            sender: z.ZodNullable<z.ZodString>;
+            senderTruncated: z.ZodOptional<z.ZodBoolean>;
+            subject: z.ZodNullable<z.ZodString>;
+            subjectTruncated: z.ZodOptional<z.ZodBoolean>;
+        }, z.core.$strict>, z.ZodObject<{
+            known: z.ZodLiteral<false>;
+            reason: z.ZodEnum<{
+                not_returned: "not_returned";
+                unavailable: "unavailable";
+            }>;
+        }, z.core.$strict>], "known">>;
+        refresh: z.ZodOptional<z.ZodLiteral<true>>;
+    }, z.core.$strict>;
+  calendarScope (packages/ui-server/src/google/read-grants.ts)
+    const calendarScope: z.ZodObject<{
+        accountIdentity: z.ZodString;
+        brainId: z.ZodString;
+        principalId: z.ZodString;
+        sessionId: z.ZodString;
+    }, z.core.$strict>;
   contextSchema (packages/ui-server/src/google/read-grants.ts)
     const contextSchema: z.ZodObject<{
         accountIdentity: z.ZodString;
@@ -3111,6 +3182,7 @@ signatures (every public export and the types it is made of)
         hostEpoch?: string;
     }): {
         answers(sessionId: string): GoogleReadAnswered[];
+        calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null;
         clearOldEpochs: (epoch: string, now?: number) => Promise<void>;
         close(): void;
         discardAnswer: (sessionId: string, answerId: string) => Promise<void>;
@@ -3124,14 +3196,16 @@ signatures (every public export and the types it is made of)
             grantedAt: number;
             id: string;
             limit: 100;
-            operation: "gmail.draft.get" | "gmail.labels.list" | "gmail.message.get" | "gmail.search" | "gmail.thread.get";
+            operation: "calendar.calendars.list" | "calendar.events.get" | "calendar.events.list" | "calendar.events.search" | "calendar.freebusy" | "gmail.draft.get" | "gmail.labels.list" | "gmail.message.get" | "gmail.search" | "gmail.thread.get";
         }[];
         markItemGap: (sessionId: string, since: number, cause: GoogleReadItemGapCause, detail: null | string) => Promise<void>;
         policyGeneration(brainId: string): number;
+        publishCalendarItems(owner: CalendarScope, rows: CalendarRecord[], now: number): void;
         reconcile: (c: GoogleReadGrantContext) => Promise<void>;
         recordAnswer: (answer: GoogleReadAnswered) => Promise<void>;
         recordItems: (sessionId: string, items: GoogleReadItemRecord[], at: number, cut?: number) => Promise<void>;
         reserve: (c: GoogleReadGrantContext, operation: Operation) => Promise<GrantRow | null>;
+        saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) => Promise<void>;
         selectAnswer: (sessionId: string, answerId: string) => Promise<void>;
         serveAnswer(answerId: string): void;
         withdraw(grantId: string): void;
@@ -3340,6 +3414,7 @@ signatures (every public export and the types it is made of)
     const itemRecord: z.ZodObject<{
         id: z.ZodString;
         item: z.ZodObject<{
+            allDayStart: z.ZodOptional<z.ZodISODate>;
             date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
             known: z.ZodLiteral<true>;
             sender: z.ZodNullable<z.ZodString>;

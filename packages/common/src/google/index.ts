@@ -18,6 +18,7 @@
  * so the browser can read the same definitions.
  */
 export * from "./catalog.js";
+export * from "./calendar.js";
 export * from "./ids.js";
 export * from "./classify.js";
 export * from "./address.js";
@@ -27,3 +28,4 @@ export * from "./decision.js";
 
 export { GooglePreparationError } from "./write-preparation.js";
 export { MCP_NOT_DISPATCHED } from "./pre-request.js";
+export { calendarDay, calendarRange } from "./calendar-time.js";

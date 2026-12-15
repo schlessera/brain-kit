@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { googleCommand } from "../src/cli/commands/google";
 import {
   BOOLEAN_FLAGS,
   VALUE_FLAGS,
@@ -23,8 +24,15 @@ describe("parseArgs flag consumption", () => {
 
   test("every value flag consumes exactly one word", () => {
     expect(VALUE_FLAGS.has("type")).toBe(true);
+    // Calendar values need the Google command's declaration. Accepting them
+    // by default could swallow another command's verb (#4223).
+    const calendarOnly = new Set(["calendar", "attendees", "duration-minutes", "start", "end"]);
     for (const key of VALUE_FLAGS) {
-      expect(parseArgs([`--${key}`, "Return to Ithaca", "voyage"]), key).toEqual({
+      const argv = [`--${key}`, "Return to Ithaca", "voyage"];
+      const local = calendarOnly.has(key);
+      if (local) expect(() => parseArgs(argv), key).toThrow(`Unknown flag: --${key}`);
+      const parsed = local ? parseArgs(argv, true, googleCommand.flags.value) : parseArgs(argv);
+      expect(parsed, key).toEqual({
         flags: { [key]: "Return to Ithaca" },
         args: ["voyage"],
       });

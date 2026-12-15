@@ -21,7 +21,7 @@ import {
   type GoogleErrorCode,
   type GoogleOperation,
 } from "@schlessera/brain-common/internal/google-operations";
-import { GMAIL_TOOL_NAMES, type GmailToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { GOOGLE_TOOL_NAMES, type GoogleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /** Where the line goes: the host's `brain` logger. */
 export type GoogleCallLogger = Pick<Logger, "emit">;
@@ -30,7 +30,7 @@ export type GoogleCallLogger = Pick<Logger, "emit">;
  * The tool a line names: a Gmail tool, or one of the owner's routes, which are no model tool: the message body display
  * route, and the undo of a recorded inverse (`gmail_undo`, #6059), the tool its audit line names.
  */
-type GoogleCallLogTool = GmailToolName | "gmail_message_body" | "gmail_undo";
+type GoogleCallLogTool = GoogleToolName | "gmail_message_body" | "gmail_undo";
 
 /** Everything a line may hold. */
 interface GoogleCallLine {
@@ -55,7 +55,7 @@ const INFO_CODES: ReadonlySet<GoogleErrorCode> = new Set([
   "invalid_input",
 ]);
 const TOOLS: ReadonlySet<string> = new Set([
-  ...Object.values(GMAIL_TOOL_NAMES),
+  ...GOOGLE_TOOL_NAMES,
   "gmail_message_body",
   "gmail_undo",
 ]);

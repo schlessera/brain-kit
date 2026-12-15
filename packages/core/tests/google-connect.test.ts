@@ -43,6 +43,7 @@ import {
 import { createStandaloneGoogle, type GoogleEnvelope } from "../src/lib/google/standalone.ts";
 import {
   googleFixture,
+  googlePolicy,
   GOOGLE_TEST_KEY,
   GOOGLE_TEST_NOW,
   GOOGLE_TEST_RECORD,
@@ -1844,3 +1845,27 @@ test("a directory put at the connection marker's path after the token is stored 
     "MARKER_DIRECTORY_AFTER_THE_TOKEN_KEEPS_GOOGLE_CLOSED",
   ).toBeNull();
 });
+
+for (const services of [["calendar"], ["gmail", "calendar"]]) {
+  test(`Calendar connect and status keep exactly the enabled services with --write: ${services}`, async () => {
+    const scopes = googleReadScopes(["gmail", "calendar"]).filter(
+      (scope) => services.includes("gmail") || !scope.includes("gmail"),
+    );
+    const grant = services.includes("gmail") ? [...scopes, WRITE_SCOPE] : scopes;
+    const h = harness({ write: true, body: { scope: grant.join(" ") } });
+    googlePolicy(h.root, "", undefined, services);
+    const result = await h.run();
+    expect(asked(h.urls[0]!), "CALENDAR_REQUESTED_SCOPES").toEqual([...grant].sort());
+    expect(result).toMatchObject({ ok: true, data: { scopes: grant } });
+    expect(await h.service.status()).toMatchObject({
+      ok: true,
+      data: {
+        state: "available",
+        policy: { services },
+        scopes: { required: scopes, missing: [], broader: [], write: services.includes("gmail") },
+      },
+    });
+    expect(googleReadScopes([])).toEqual(GOOGLE_TEST_SCOPES);
+    expect(googleConnectScopes([], true)).toEqual(GOOGLE_TEST_WRITE_SCOPES);
+  });
+}

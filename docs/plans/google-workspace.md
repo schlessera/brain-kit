@@ -324,7 +324,7 @@ which keeps the last valid policy in force.
 google:
   enabled: true
   account: odysseus@example.com  # the connected account's address
-  services: [gmail, calendar]  # calendar: later, with the Calendar epic
+  services: [gmail, calendar]
   modes:                       # per effect class
     read: allow                # deny | allow
     reversible: ask            # deny | ask | allow
@@ -339,7 +339,7 @@ google:
       - penelope@example.com
     max_recipients: 10
     hidden_labels: []          # label ids whose threads no tool may see or touch
-  calendar:                    # later, with the Calendar epic
+  calendar:
     invite:                    # attendees an invitation may name
       - "*@example.com"
   standalone:
@@ -349,13 +349,9 @@ google:
     reversible_per_turn: 25    # card-less reversible items per turn before admission becomes ask
 ```
 
-The example shows the whole design. The `calendar` service and the `calendar`
-block arrive with the Calendar operations
-([#4220](https://github.com/schlessera/brain-kit/issues/4220)); until then the
-strict schema takes `gmail` as the only service and refuses a `calendar` key
-(`GOOGLE_SERVICES`, `packages/common/src/google/catalog.ts`; `GooglePolicySchema`,
-`packages/common/src/google/policy.ts`), so until then a policy lists
-`services: [gmail]` and has no `calendar` block.
+The service list may enable Gmail, Calendar or both. The
+[CLI contract](../integration-contract/cli.md#google-commands-additive-0460-4208)
+describes standalone Calendar handles, pagination and explicit JSON briefing.
 
 - **An operation override replaces the class mode for that operation, capped
   by the call's computed class.** With `reversible: ask`, `gmail.modify: allow`
@@ -776,14 +772,14 @@ above that line and did not change with the transport.
 
 ## 9. What the model and the user see
 
-**Tools.** Nine tools, in every interactive roster on both backends, as the GitHub
-tools are: always present, always loaded, deciding availability at call time.
+**Tools.** Nine tools in new interactive sessions on both backends. They are
+always loaded and decide availability at call time.
 G1b registers the six Gmail tools, reserving their write slots for the MCP
 implementations in #4213 and #4214. Implementing writes must preserve those
 schemas and roster entries. C1 registers the three Calendar tools. So the roster changes twice, not at every
-landing. Sessions retained from before a change see the new tools on their next
-turn, as happened when the GitHub tools shipped; their retained append keeps its
-earlier bytes. Every interactive session pays the schemas and the brief line from
+landing. C1 pins Calendar membership with the first system append. Sessions
+retained from before Calendar keep the six Gmail tools and their original
+append on resume (#4222). Every interactive session pays the schemas and the brief line from
 G1b on, whether or not its brain enables Google, so descriptions stay short and
 G1b's landing records the measured schema token cost. The fixed system brief
 gains one line naming the tools, saying that `curl`, WebFetch and shell commands
@@ -902,17 +898,12 @@ flow itself (#4208):
   on the first offline grant. `--remote` prints the authorization URL and takes
   the redirected URL pasted back, for a host whose loopback the browser cannot
   reach.
-- **Scopes.** Read-only by default: `gmail.readonly`, plus the Calendar read
-  scopes when the policy enables Calendar. `--write` adds only what the
-  catalogued write tools' reference pages require; which of `gmail.modify` and
-  `gmail.compose` that means is settled with the write tools. Neither set asks
-  for `gmail.settings.basic`, which only filter creation needs, so the grant
-  never reaches filters, forwarding or delegates. #4208 proposes adding
-  `openid` and `email` to both sets, because the four read scopes gave no
-  identity (§8, §14). Connect verifies the granted scopes and fails if they are
-  broader.
-- **Identity.** Proposed (§14): the identity in a validated ID token names the
-  connected account, and is stored with the token. One account per home.
+- **Scopes.** Connect requests the [read scopes](../hosting/google.md#the-policy)
+  for enabled services, defaulting to Gmail with no services configured.
+  With Gmail, `--write` adds `gmail.modify`. Calendar alone asks for no mail
+  access. A grant missing a requested scope or including more is refused.
+- **Identity.** Connect requests `openid` and `email` and stores the identity
+  from the validated ID token with the token. Each home holds one account.
 - **Storage.** The token goes into the token file (below): in the host's Google
   home, or in the standalone home.
 
@@ -1027,7 +1018,10 @@ The note rule (#5126; `createGoogleNoteGuard`,
 `packages/ui-server/src/google/note-guard.ts`) holds a note to owner content.
 Each Gmail result keeps, for its chat in `ui.db`, the hashes of the Gmail ids
 it returned and, for a `content` result, a content mark and the hash of every
-run of 40 consecutive normalised words of each message body. No text is kept.
+run of 40 consecutive normalised words of each message body. Calendar
+content uses the same mark and hashes over the projected text in each
+result, including event and calendar descriptions. Structured Calendar
+reads contribute no text. The note record keeps no text.
 In a chat with a content mark, every write that would put text into the brain
 is checked on both backends: a native write, edit or notebook edit, a brain
 write tool, a server application, a tool a module contributes to the brain's
@@ -1061,11 +1055,16 @@ chat full for good, even when that result is withheld (#5612).
   and a later write asks again. Declined or unanswered, voice, a turn no
   owner can see and a shell command (which a card cannot show) refuse with
   the guidance: facts, a summary, quotes under 40 words, and the source line.
-- **Only a delivered result counts.** A chat is covered by its record before
-  it is first marked as holding Google data, and a result's hashes are
-  committed once nothing can withhold it: a result withheld for its taint,
-  the training release or a disconnect keeps nothing, and earlier results'
-  hashes stay.
+- **Only a delivered result counts.** The host starts the record before it
+  marks a chat as holding Google data. It stages hashes before the final
+  release checks and rolls back a withheld result's share. Note writes and
+  handoffs see new hashes only when the host releases the result. The host
+  records pending claims in SQLite. A second host or a restart that cannot
+  establish delivery treats coverage as incomplete. A handoff inherits that
+  gap without the pending hashes. The source recovers on settlement. Overlapping reads
+  of the same text keep the hashes if any read delivered it. If all were
+  withheld, the hashes disappear. A rollback leaves inherited hashes and
+  new records created after a purge intact.
 - **Unknown coverage is never "no mail".** A marked chat whose record is
   missing, a record with a damaged row, a chat that held Google results
   before the record began (migration 110 marks these) and a chat whose record

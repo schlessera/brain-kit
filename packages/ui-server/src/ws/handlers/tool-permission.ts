@@ -1,3 +1,4 @@
+import { approvalSession } from "../../google/calendar-card.js";
 import {
   GOOGLE_MAIL_APPROVAL_SCHEMA,
   GOOGLE_NOTE_BODY_ANSWER_SCHEMA,
@@ -7,7 +8,7 @@ import {
   GOOGLE_TRAINING_ANSWER_SCHEMA,
   GOOGLE_TRAINING_WARNING_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { approvalRequestFrame, withTurnScope } from "../frames.js";
+import { redeliverApproval } from "../resend.js";
 import {
   inTurnAudience,
   turnIdMatches,
@@ -70,24 +71,6 @@ function replyResolution(
     outcome: "unknown",
     ...(echoed ? { turnId: echoed } : {}),
   });
-}
-
-function redeliverCard(
-  ctx: HandlerContext,
-  pending: {
-    request: Parameters<typeof approvalRequestFrame>[0];
-    turn: Parameters<typeof withTurnScope>[1];
-    turnId: string;
-  },
-): void {
-  ctx.host.sendMessage(
-    ctx.ws,
-    withTurnScope(
-      approvalRequestFrame(pending.request, ctx.host.toolPermissions !== null),
-      pending.turn,
-      pending.turnId,
-    ),
-  );
 }
 
 /** True when a reply carries an outdated revision or a revisionless reply lands inside the arming window (#4966). */
@@ -187,7 +170,7 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
           : mail.success && !answer.success;
     if (!valid) {
       replyResolution(ctx, msg.toolUseId, msg.turnId);
-      redeliverCard(ctx, pending);
+      redeliverApproval(ctx.host, ctx.ws, pending);
       return;
     }
   }
@@ -201,13 +184,13 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
         "toolUse.id": pending.request.toolUseId,
       },
     });
-    redeliverCard(ctx, pending);
+    redeliverApproval(ctx.host, ctx.ws, pending);
     return;
   }
   // Stale revision echo, or revisionless reply during the arming window (#4966):
   // do not apply; keep card pending and re-deliver the current revision.
   if (isStaleOrArmingReply(pending, msg.revision)) {
-    redeliverCard(ctx, pending);
+    redeliverApproval(ctx.host, ctx.ws, pending);
     return;
   }
   // Unadvertised networkScope is refused before claiming (#3595).
@@ -223,7 +206,7 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
           scope: msg.networkScope,
         },
       });
-      redeliverCard(ctx, pending);
+      redeliverApproval(ctx.host, ctx.ws, pending);
       return;
     }
   }
@@ -358,7 +341,7 @@ export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) 
     turnIdMatches(waiting, msg.turnId, requireEcho) &&
     isStaleOrArmingReply(waiting, msg.revision)
   ) {
-    redeliverCard(ctx, waiting);
+    redeliverApproval(ctx.host, ctx.ws, waiting);
     return;
   }
   const pending = host.coordinator.claimApproval(
@@ -402,9 +385,9 @@ export const handleApprovalResend: ClientMessageHandler<"approval_resend"> = (ct
   const pending = ctx.host.coordinator.pendingApprovals.get(msg.toolUseId);
   if (
     !pending ||
-    pending.turn.sessionId !== msg.sessionId ||
+    approvalSession(pending.request, pending.turn) !== msg.sessionId ||
     !inTurnAudience(ctx, pending.turn.principalId)
   )
     return;
-  redeliverCard(ctx, pending);
+  redeliverApproval(ctx.host, ctx.ws, pending);
 };

@@ -1,7 +1,7 @@
 /**
- * Per-command flag declarations (#4834). `parseArgs` validates every core
- * command against one global vocabulary, so nothing at run time says which
- * flags a command reads. Each `CoreCommand` declares them instead, and this
+ * Per-command flag declarations (#4834). Most flags are shared across
+ * commands. Calendar values also require an explicit declaration at parse
+ * time (#4223). Each `CoreCommand` declares the flags it reads, and this
  * file holds the declarations to five things:
  *
  * - the vocabulary: every declared flag is one `parseArgs` knows, as the kind

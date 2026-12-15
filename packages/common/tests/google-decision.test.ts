@@ -103,6 +103,7 @@ const PLAN_STEP: Record<GoogleRefusalCause, GoogleDecisionStep> = {
   no_recipients: 6,
   too_many_recipients: 6,
   recipient_not_allowed: 6,
+  invitee_not_allowed: 6,
   item_count_unknown: 7,
   items_per_call: 7,
   autonomous_turn: 9,
@@ -1655,7 +1656,7 @@ describe("availability", () => {
       { ...base, account: "odysseus@example.com, penelope@example.com" },
       { ...base, account: "odysseus@example.com,penelope@example.com" },
       { ...base, account: ["odysseus@example.com"] },
-      { ...base, services: ["gmail", "calendar"] },
+      { ...base, services: ["gmail", "drive"] },
       { ...base, operations: { "gmail.filters.create": "allow" } },
       "enabled",
     ]) {

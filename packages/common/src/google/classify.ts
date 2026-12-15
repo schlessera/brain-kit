@@ -12,6 +12,8 @@
  *   an escalation needs that is missing, malformed or for another object
  *   counts against the call: it escalates.
  */
+import { googleAccountsMatch } from "./address.js";
+import type { CalendarEventInput } from "./calendar.js";
 import {
   escalateGoogleEffect,
   GOOGLE_INPUT_SCHEMAS,
@@ -58,9 +60,22 @@ export interface GmailCallFacts {
   draft?: GmailDraftFacts;
 }
 
-/** Host-supplied facts, by service. Calendar's (ACL, the resulting event) join here. */
+/** The host supplies the resulting event after applying the update, never just the patch. */
+export interface CalendarEventFacts {
+  /** Verified connected account, when known. */
+  account?: string;
+  attendees: readonly string[];
+  visibility: string;
+  conference: boolean;
+  attachments: boolean;
+  eventType: string;
+  changed: boolean;
+}
+
+/** Host-supplied facts, by service. */
 export interface GoogleCallFacts {
   gmail?: GmailCallFacts;
+  calendar?: CalendarEventFacts;
 }
 
 type Escalation = (input: never, facts: GoogleCallFacts) => GoogleEffectClass;
@@ -96,8 +111,42 @@ function draftSaveEscalation(input: GmailDraftInput, facts: GoogleCallFacts): Go
   return proven ? "reversible" : "irreversible";
 }
 
+/** Calendar MCP cannot establish privacy. Keep the independent reasons visible
+ * so that a guest or a series change cannot be mistaken for a no-guest edit. */
+export function calendarEscalations(
+  input: CalendarEventInput,
+  resulting?: CalendarEventFacts,
+): string[] {
+  const reasons = ["privacy_unverified"];
+  if (input.scope && input.scope !== "instance") reasons.push("recurrence");
+  if (input.action === "update" && (!resulting || resulting.changed !== false))
+    reasons.push("changed");
+  const other = (address: string) => !googleAccountsMatch(resulting?.account, address);
+  if (
+    input.attendees?.some(other) ||
+    resulting?.attendees?.some(other) ||
+    (input.action === "update" && !resulting?.attendees)
+  )
+    reasons.push("attendees");
+  if (input.visibility === "public" || resulting?.visibility === "public") reasons.push("public");
+  if (resulting?.conference) reasons.push("conference");
+  if (resulting?.attachments) reasons.push("attachments");
+  if (
+    resulting &&
+    resulting.eventType !== "DEFAULT" &&
+    resulting.eventType !== "EVENT_TYPE_UNSPECIFIED"
+  )
+    reasons.push("event_type");
+  return reasons;
+}
+function calendarEffect(input: CalendarEventInput, facts: GoogleCallFacts): GoogleEffectClass {
+  return calendarEscalations(input, facts.calendar).length ? "irreversible" : "reversible";
+}
+
 /** Every escalation of plan §4, by operation. An operation without one keeps its base class. */
 const ESCALATIONS: Partial<Record<GoogleOperation, Escalation>> = {
+  "calendar.event.create": calendarEffect,
+  "calendar.event.update": calendarEffect,
   "gmail.modify": modifyEscalation as Escalation,
   "gmail.draft.save": draftSaveEscalation as Escalation,
 };
@@ -109,6 +158,8 @@ const ESCALATIONS: Partial<Record<GoogleOperation, Escalation>> = {
  * facts, which may prove it reversible, so it has none.
  */
 const INPUT_ESCALATIONS: Partial<Record<GoogleOperation, (input: never) => GoogleEffectClass>> = {
+  "calendar.event.create": () => "irreversible",
+  "calendar.event.update": () => "irreversible",
   "gmail.modify": modifyEscalation as (input: never) => GoogleEffectClass,
 };
 

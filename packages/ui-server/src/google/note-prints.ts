@@ -39,10 +39,10 @@
  * the chat full for good (`record_full`, owned by none), as the gate's
  * `markGap` and a handoff's copy do.
  *
- * A result's rows are committed only once it is delivered (review F5), each
- * under the commit's own token (`owner`); a row another commit also holds
- * keeps no owner. Taking a commit back removes exactly the rows it alone
- * added, so an earlier result's record stays whole.
+ * Each staged result owns its rows under a fresh ?UUID. Concurrent results
+ * can share a row. Publishing any one makes it permanent (NULL), rolling
+ * one back drops only its own token. A plain UUID is an older, visible
+ * record. A late reply cannot touch a new row after purge or handoff.
  */
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -61,7 +61,7 @@ const bodyKey = z.string().refine((key) => bodyKeyVersion(key) !== null);
 const prints = z.strictObject({
   content: z.boolean(),
   ids: z.array(hash).max(10_000),
-  // Base64 of whole 8-byte windows; a body's are bounded by the model's 32 KiB cap.
+  // Base64 of whole 8-byte windows from a bounded mail slice or Calendar result.
   bodies: z.array(z.strictObject({ key: bodyKey, windows: z.string().max(4_000_000) })).max(1_000),
 });
 
@@ -75,15 +75,16 @@ export const GOOGLE_NOTE_GAP_CAUSES = [
   "record_missing",
   "record_malformed",
   "record_full",
+  "delivery_unknown",
 ] as const;
 export type GoogleNoteGapCause = (typeof GOOGLE_NOTE_GAP_CAUSES)[number];
 
 /**
- * The most Gmail ids and message bodies one chat's record holds (#5612): as
+ * The most Gmail ids and content fingerprints one chat's record holds (#5612): as
  * many as the chat's read-item record names Gmail items
  * (`GOOGLE_READ_ITEM_LIMITS.perSession`, 1,000). Past that, that record too
  * is no longer whole (its `evicted` gap), so a chat that read more is one
- * Brain no longer fully accounts for. A body's windows are bounded by the
+ * Brain no longer fully accounts for. A Calendar result uses one slot for its projected text. A mail's windows are bounded by the
  * 32,768 characters the model is given of it (`GMAIL_LIMITS.messageBodyChars`):
  * at most 16,345 windows, 128 KiB, and about 2.4 KiB for a mail of 300 words.
  */
@@ -102,6 +103,25 @@ export const GOOGLE_NOTE_RECORD_LIMITS = Object.freeze({
  */
 export const GOOGLE_NOTE_FULL_HOLDERS = 32;
 
+/**
+ * SQLite holds every pending token, including another host's. The reader
+ * can prove that its own staged calls have yet to return, or that they
+ * released while the worker is confirming delivery. For an unresolved
+ * foreign token (also after restart) it knows neither. Keep the hashes
+ * out of writes and handoffs and signal incomplete coverage until settled.
+ */
+const local = new WeakMap<Database, Map<string, "pending" | "released">>();
+export function googleNoteDelivery(db: Database, owners: string | null) {
+  if (!owners) return "delivered";
+  let unknown = false;
+  const active = local.get(db);
+  for (const token of owners.split(",")) {
+    if (!token.startsWith("?") || active?.get(token) === "released") return "delivered";
+    if (!active?.has(token)) unknown = true;
+  }
+  return unknown ? "unknown" : "pending";
+}
+
 export const url = import.meta.url;
 export function setup(db: Database) {
   const insert = (
@@ -117,6 +137,18 @@ export function setup(db: Database) {
         "INSERT INTO google_note_prints (session_id, kind, key, windows, recorded_at, owner) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
       )
       .run(chat, kind, key, windows, when, by);
+  const holder = db.query(
+    "SELECT owner FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
+  );
+  const setOwner = db.query(
+    "UPDATE google_note_prints SET owner = ? WHERE session_id = ? AND kind = ? AND key = ?",
+  );
+  const remove = db.query(
+    "DELETE FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
+  );
+  const owned = db.query(
+    "SELECT kind, key, owner FROM google_note_prints WHERE session_id = ? AND instr(',' || owner || ',', ?) > 0",
+  );
   return {
     /** The chat's record covers its results from here on; kept once, before the chat is marked. A retired chat refuses. */
     cover(chat: string, when: number): void {
@@ -128,27 +160,22 @@ export function setup(db: Database) {
       }).immediate();
     },
     /**
-     * Keeps one delivered result's prints, in one transaction, under the
-     * commit's `token`. A row another commit already holds is shared and
-     * keeps no owner from then on. A print the chat's record has no room for
+     * Records one result's prints before release, in one transaction, under the
+     * commit's `token`. Keep one claim on each non-permanent row, even
+     * when another result holds it too. A print the chat's record has no room for
      * (`GOOGLE_NOTE_RECORD_LIMITS`) is not kept, nothing already kept is
      * evicted, and the chat is marked full by this commit's own mark (#5612
      * item 36), or for good once {@link GOOGLE_NOTE_FULL_HOLDERS} commits hold
      * one. A retired chat refuses.
      */
-    record(chat: string, given: unknown, when: number, token: string): void {
+    record(chat: string, given: unknown, when: number, token: string, staged = false): void {
       sessionId.parse(chat);
       at.parse(when);
       owner.parse(token);
       const value = prints.parse(given);
-      const upsert =
-        db.query(`INSERT INTO google_note_prints (session_id, kind, key, windows, recorded_at, owner) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (session_id, kind, key) DO UPDATE SET owner = NULL`);
+      const by = staged ? `?${token}` : token;
       const held = db.query(
         "SELECT COUNT(*) AS n FROM google_note_prints WHERE session_id = ? AND kind = ?",
-      );
-      const kept = db.query(
-        "SELECT 1 FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
       );
       const fullForGood = db.query(
         "SELECT 1 FROM google_note_prints WHERE session_id = ? AND kind = 'gap' AND key = 'record_full' AND owner IS NULL",
@@ -169,17 +196,35 @@ export function setup(db: Database) {
           },
         };
         let full = false;
-        /** Keeps one print: one the record already holds is shared, a new one only while there is room. */
-        const keep = (kind: "id" | "body", key: string, windows: Uint8Array | null) => {
-          const room = rooms[kind];
-          if (kept.get(chat, kind, key)) upsert.run(chat, kind, key, windows, when, token);
-          else if (room.held < room.limit) {
-            upsert.run(chat, kind, key, windows, when, token);
+        const keep = (kind: "content" | "id" | "body", key: string, windows: Uint8Array | null) => {
+          const prior = holder.get(chat, kind, key) as { owner: string | null } | null;
+          if (prior) {
+            if (!prior.owner) return;
+            const holders = prior.owner.split(",");
+            if (holders.includes(by)) return;
+            // Legacy or delivered rows already cover a new staged read.
+            if (staged && holders.some((entry) => !entry.startsWith("?"))) return;
+            // Bound even the case of repeated crashes during the same read.
+            // Treat a print with no room for another claim like a full record.
+            if (staged && holders.length >= GOOGLE_NOTE_FULL_HOLDERS) {
+              full = true;
+              return;
+            }
+            setOwner.run(`${prior.owner},${by}`, chat, kind, key);
+            return;
+          }
+          if (kind !== "content") {
+            const room = rooms[kind];
+            if (room.held >= room.limit) {
+              full = true;
+              return;
+            }
             room.held++;
-          } else full = true;
+          }
+          insert(chat, kind, key, windows, when, by);
         };
-        if (value.content) upsert.run(chat, "content", "", null, when, token);
-        for (const id of value.ids) keep("id", id, null);
+        if (value.content) keep("content", "", null);
+        for (const id of new Set(value.ids)) keep("id", id, null);
         for (const body of value.bodies) {
           const windows = Buffer.from(body.windows, "base64");
           if (windows.length === 0 || windows.length % 8 !== 0)
@@ -192,23 +237,34 @@ export function setup(db: Database) {
         // already full for good, the chat is full for good.
         if (full && !fullForGood.get(chat)) {
           if ((fullHolders.get(chat) as { n: number }).n < GOOGLE_NOTE_FULL_HOLDERS)
-            upsert.run(chat, "gap", `${FULL_MARK}${token}`, null, when, token);
-          else upsert.run(chat, "gap", "record_full", null, when, null);
+            insert(chat, "gap", `${FULL_MARK}${token}`, null, when, by);
+          else
+            db.query(
+              "INSERT INTO google_note_prints (session_id, kind, key, recorded_at) VALUES (?, 'gap', 'record_full', ?) ON CONFLICT(session_id,kind,key) DO UPDATE SET owner = NULL",
+            ).run(chat, when);
         }
       }).immediate();
     },
-    /**
-     * Takes back exactly the rows one commit alone added: its result was
-     * withheld after all. Its own full mark goes with them (#5612 item 36);
-     * another overflowing commit's stays.
-     */
-    forget(chat: string, token: string): void {
+    /** Once any holder delivered a print no late rollback can remove it. */
+    publish(chat: string, token: string) {
       sessionId.parse(chat);
       owner.parse(token);
-      db.query("DELETE FROM google_note_prints WHERE session_id = ? AND owner = ?").run(
-        chat,
-        token,
-      );
+      db.query(
+        "UPDATE google_note_prints SET owner = NULL WHERE session_id = ? AND instr(',' || owner || ',', ?) > 0",
+      ).run(chat, `,?${token},`);
+    },
+    forget(chat: string, token: string, staged = false) {
+      sessionId.parse(chat);
+      owner.parse(token);
+      const by = staged ? `?${token}` : token;
+      db.transaction(() => {
+        const rows = owned.all(chat, `,${by},`) as { kind: string; key: string; owner: string }[];
+        for (const row of rows) {
+          const rest = row.owner.split(",").filter((entry) => entry !== by);
+          if (rest.length) setOwner.run(rest.join(","), chat, row.kind, row.key);
+          else remove.run(chat, row.kind, row.key);
+        }
+      }).immediate();
     },
     /** Marks the chat's coverage unknown, once per cause. A retired chat refuses. */
     markGap(chat: string, cause: string, when: number): void {
@@ -239,18 +295,21 @@ export interface GoogleNoteState {
 export const GOOGLE_NOTE_STATE_SQL = `SELECT
   EXISTS (SELECT 1 FROM google_chat_markers WHERE session_id = ?1) AS marked,
   EXISTS (SELECT 1 FROM google_note_prints WHERE session_id = ?1 AND kind = 'covered' AND key = '') AS covered,
-  EXISTS (SELECT 1 FROM google_note_prints WHERE session_id = ?1 AND kind = 'content' AND key = '') AS content,
-  (SELECT json_group_array(key) FROM google_note_prints WHERE session_id = ?1 AND kind = 'gap') AS gaps`;
+  (SELECT coalesce(owner, '') FROM google_note_prints WHERE session_id = ?1 AND kind = 'content' AND key = '') AS content,
+  (SELECT json_group_array(json_array(key, owner)) FROM google_note_prints WHERE session_id = ?1 AND kind = 'gap') AS gaps`;
 
 export function googleNoteState(db: Database, chat: string): GoogleNoteState {
   const row = db.query(GOOGLE_NOTE_STATE_SQL).get(chat) as {
     marked: number;
     covered: number;
-    content: number;
+    content: string | null;
     gaps: string;
   };
   const gaps = new Set<GoogleNoteGapCause>();
-  for (const key of JSON.parse(row.gaps) as unknown[])
+  for (const [key, owner] of JSON.parse(row.gaps) as [unknown, string | null][]) {
+    const delivery = googleNoteDelivery(db, owner);
+    if (delivery === "unknown") gaps.add("delivery_unknown");
+    if (delivery !== "delivered") continue;
     gaps.add(
       typeof key === "string" && (GOOGLE_NOTE_GAP_CAUSES as readonly string[]).includes(key)
         ? (key as GoogleNoteGapCause)
@@ -258,10 +317,13 @@ export function googleNoteState(db: Database, chat: string): GoogleNoteState {
           ? "record_full"
           : "record_malformed",
     );
+  }
+  const content = googleNoteDelivery(db, row.content);
+  if (content === "unknown") gaps.add("delivery_unknown");
   return {
     marked: row.marked === 1,
     covered: row.covered === 1,
-    content: row.content === 1,
+    content: row.content !== null && content === "delivered",
     gaps: GOOGLE_NOTE_GAP_CAUSES.filter((cause) => gaps.has(cause)),
   };
 }
@@ -269,6 +331,7 @@ export function googleNoteState(db: Database, chat: string): GoogleNoteState {
 /** The chat's record as the rule reads it, and whether any row of it was damaged: such a row is left out and the chat's coverage is unknown. */
 export interface GoogleNoteRecordRead extends NoteRecord {
   malformed: boolean;
+  deliveryUnknown?: boolean;
 }
 
 const ID_KEY = /^[0-9a-f]{32}$/;
@@ -281,14 +344,18 @@ const ID_KEY = /^[0-9a-f]{32}$/;
 export function googleNoteRecord(db: Database, chat: string): GoogleNoteRecordRead {
   const rows = db
     .query(
-      "SELECT kind, key, windows FROM google_note_prints WHERE session_id = ? AND kind IN ('id', 'body')",
+      "SELECT kind, key, windows, owner FROM google_note_prints WHERE session_id = ? AND kind IN ('id', 'body')",
     )
-    .all(chat) as { kind: "id" | "body"; key: unknown; windows: unknown }[];
+    .all(chat) as { kind: "id" | "body"; key: unknown; windows: unknown; owner: string | null }[];
   const ids = new Set<string>(),
     bodies: Uint8Array[] = [],
     v1Bodies: Uint8Array[] = [];
-  let malformed = false;
+  let malformed = false,
+    deliveryUnknown = false;
   for (const row of rows) {
+    const delivery = googleNoteDelivery(db, row.owner);
+    if (delivery === "unknown") deliveryUnknown = true;
+    if (delivery !== "delivered") continue;
     if (row.kind === "id") {
       if (typeof row.key === "string" && ID_KEY.test(row.key)) ids.add(row.key);
       else malformed = true;
@@ -304,20 +371,18 @@ export function googleNoteRecord(db: Database, chat: string): GoogleNoteRecordRe
       (version === 1 ? v1Bodies : bodies).push(row.windows);
     else malformed = true;
   }
-  return { ids, bodies, v1Bodies, malformed };
+  return { ids, bodies, v1Bodies, malformed, ...(deliveryUnknown ? { deliveryUnknown } : {}) };
 }
 
 export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
-  return {
-    cover: (chat: string, when: number) => call("cover", chat, when),
-    /** Commits a delivered result's prints; resolves the undo that takes back what this commit alone added. */
-    record: async (
-      chat: string,
-      value: GoogleNotePrints,
-      when: number,
-    ): Promise<() => Promise<void>> => {
-      const token = randomUUID();
+  const active = local.get(db) ?? new Map<string, "pending" | "released">();
+  local.set(db, active);
+  async function record(chat: string, value: GoogleNotePrints, when: number, staged = false) {
+    const token = randomUUID();
+    const marker = `?${token}`;
+    if (staged) active.set(marker, "pending");
+    try {
       await call(
         "record",
         chat,
@@ -331,9 +396,25 @@ export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {
         },
         when,
         token,
+        staged,
       );
-      return () => call("forget", chat, token);
-    },
+    } catch (error) {
+      active.delete(marker);
+      throw error;
+    }
+    let settlement: Promise<void> | undefined;
+    function settle(deliver: boolean) {
+      if (settlement) return settlement;
+      if (deliver) active.set(marker, "released");
+      const done = deliver ? call("publish", chat, token) : call("forget", chat, token, staged);
+      return (settlement = done.finally(() => active.delete(marker)));
+    }
+    return Object.assign(() => settle(false), { publish: () => settle(true) });
+  }
+  return {
+    cover: (chat: string, when: number) => call("cover", chat, when),
+    stage: (chat: string, value: GoogleNotePrints, when: number) => record(chat, value, when, true),
+    record,
     markGap: (chat: string, cause: GoogleNoteGapCause) => call("markGap", chat, cause, Date.now()),
     state: (chat: string) => googleNoteState(db, chat),
     load: (chat: string) => googleNoteRecord(db, chat),

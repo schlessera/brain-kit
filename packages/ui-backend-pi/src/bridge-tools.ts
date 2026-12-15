@@ -132,9 +132,19 @@ export interface PiBridgeToolOptions {
     github?: boolean;
     /** The host Gmail tools (#4207). */
     google?: boolean;
+    calendarTools?: boolean;
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
+}
+
+function googleContracts(capabilities: PiBridgeToolOptions["capabilities"]) {
+  if (!capabilities?.google) return [];
+  return capabilities.calendarTools === false
+    ? GOOGLE_TOOL_CONTRACTS.filter(
+        (contract) => !contract.name.startsWith("brain_google_calendar_"),
+      )
+    : GOOGLE_TOOL_CONTRACTS;
 }
 
 /** Tool names registered by `createPiBridgeTools` for the given capabilities, without building tools or schemas. */
@@ -161,7 +171,7 @@ export function piBridgeToolNames(capabilities?: PiBridgeToolOptions["capabiliti
   if (capabilities?.attachments) names.add(READ_ATTACHMENT_CONTRACT.name);
   if (capabilities?.web) for (const contract of WEB_TOOL_CONTRACTS) names.add(contract.name);
   if (capabilities?.github) for (const contract of GITHUB_TOOL_CONTRACTS) names.add(contract.name);
-  if (capabilities?.google) for (const contract of GOOGLE_TOOL_CONTRACTS) names.add(contract.name);
+  for (const contract of googleContracts(capabilities)) names.add(contract.name);
   return names;
 }
 
@@ -529,20 +539,19 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
   // Gmail (#4207) runs on the host, which binds the turn, holds the Google
   // credential, decides each call under the turn's frozen policy and taints
   // the session before a content view returns; a refusal, `unavailable`
-  // included, is a tool error. All six, in the contract's fixed order.
-  if (capabilities?.google)
-    for (const contract of GOOGLE_TOOL_CONTRACTS)
-      tools.push({
-        name: contract.name,
-        label: contract.name,
-        description: contract.description,
-        parameters: toPiParameters(contract),
-        async execute(id: string, input: unknown) {
-          const result = await handleGoogleTool(contract.name, input, turn.bridge ?? {}, id);
-          if (result.isError) throw new Error(result.text);
-          return textResult(result.text);
-        },
-      });
+  // included, is a tool error. Older sessions keep their Gmail-only roster.
+  for (const contract of googleContracts(capabilities))
+    tools.push({
+      name: contract.name,
+      label: contract.name,
+      description: contract.description,
+      parameters: toPiParameters(contract),
+      async execute(id: string, input: unknown) {
+        const result = await handleGoogleTool(contract.name, input, turn.bridge ?? {}, id);
+        if (result.isError) throw new Error(result.text);
+        return textResult(result.text);
+      },
+    });
   return tools;
 }
 

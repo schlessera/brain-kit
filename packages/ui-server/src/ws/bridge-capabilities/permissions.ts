@@ -15,6 +15,7 @@ import {
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
 
+import { approvalSession, calendarCardCurrent } from "../../google/calendar-card.js";
 import { approvalRequestFrame, withTurnScope } from "../frames.js";
 import type { BridgeContext, BridgeSlice } from "./context.js";
 import { waitWhile } from "../../brain/authority-hold.js";
@@ -51,7 +52,7 @@ export function createPermissions(
         outcome: "expired",
         turnId,
         principalId,
-        sessionId: turn.sessionId,
+        sessionId: approvalSession(req, turn),
         expiryCause: "turn_ended",
         reason: drained,
       });
@@ -132,6 +133,7 @@ export function createPermissions(
     }
     const revalidate = (): string | null => {
       if (
+        !calendarCardCurrent(req, turn.sessionId) ||
         ctx.signal.aborted ||
         ((safety || ctx.backendId === "claude" || ctx.backendId === "pi") && !ctx.current())
       )
@@ -277,7 +279,7 @@ export function createPermissions(
           outcome: "expired",
           turnId,
           principalId,
-          sessionId: turn.sessionId,
+          sessionId: approvalSession(req, turn),
           expiryCause: "turn_ended",
           reason: drained,
         });
@@ -309,7 +311,7 @@ export function createPermissions(
           );
         }
         const writes = host.activity?.governanceWrites;
-        const sessionId = turn.sessionId;
+        const sessionId = approvalSession(req, turn);
         // Coordinator ownership has already been removed from both waiting
         // and in-flight answers. Retain exactly one terminal fact before
         // publishing the outcome or settling the backend wait.
@@ -509,7 +511,17 @@ export function createPermissions(
           return;
         }
       }
-      if (!host.clients.hasClients(host.turnAudience(principalId))) {
+      const connected = host.clients.hasClients(host.turnAudience(principalId));
+      if (!calendarCardCurrent(req, turn.sessionId, connected)) {
+        coordinator.expireApproval(
+          req.toolUseId,
+          WITHDRAWN,
+          "operation_cancelled",
+          (p) => p.request === req,
+        );
+        return;
+      }
+      if (!connected) {
         // Not a failure — the card is parked and re-delivered on reconnect
         // (see resendPendingInteractive) — but the wait was invisible before
         // this line existed, and it is bounded only by the turn timeout.
@@ -541,9 +553,10 @@ export function createPermissions(
           turnId,
         ),
       );
-      if (turn.sessionId) {
+      const sessionId = approvalSession(req, turn);
+      if (sessionId) {
         host.conversations?.approvalRaised({
-          sessionId: turn.sessionId,
+          sessionId,
           turnId,
           toolUseId: req.toolUseId,
           toolName: req.toolName,

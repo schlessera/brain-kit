@@ -1,3 +1,4 @@
+export { executeCalendarRead } from "./calendar-reads.js";
 export {
   checkGoogleMcpCatalog,
   createGoogleMcpClient,

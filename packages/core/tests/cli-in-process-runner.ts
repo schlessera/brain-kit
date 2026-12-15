@@ -41,6 +41,7 @@ export async function runCliInProcess(
   root: string,
   args: string[],
   env: Record<string, string> = {},
+  stdoutIsTTY = false,
 ): Promise<CliResult> {
   // Loaded on first use, so a file that only spawns the bin does not load the CLI.
   const { runBrainCli } = await import("../src/cli/main");
@@ -62,7 +63,7 @@ export async function runCliInProcess(
       return true;
     };
   // Every property the call replaces: the console methods, the direct stdio
-  // writes, stdio that is not a terminal, as `runCli`'s pipes are not, and the
+  // writes, piped stdio (unless testing terminal stdout), and the
   // PATH lookup, so it reads the call's PATH as a child's would.
   const replaced: [object, string, unknown][] = [
     ...Object.entries(CONSOLE_STREAMS).map(([key, stream]): [object, string, unknown] => [
@@ -74,7 +75,7 @@ export async function runCliInProcess(
     ]),
     [process.stdout, "write", write("stdout")],
     [process.stderr, "write", write("stderr")],
-    [process.stdout, "isTTY", false],
+    [process.stdout, "isTTY", stdoutIsTTY],
     [process.stderr, "isTTY", false],
     [process.stdin, "isTTY", false],
     // Bun.which answers from the PATH the process started with unless told one.

@@ -903,3 +903,38 @@ export const ItemAnsweredOpen = meta.story({
   },
 });
 export const ItemAnsweredOpenNarrow = ItemAnsweredOpen.extend({ ...narrow });
+
+export const CalendarEvent = meta.story({
+  args: {
+    request: {
+      operation: "calendar.events.get",
+      tool: "get_event",
+      arguments: { eventId: "assembly-event-id" },
+      choices: ["ALLOW_ONCE", "ALLOW_OWNER_ALWAYS", "DENY_ONCE"],
+      sessionGrant: true,
+    },
+    item: {
+      known: true,
+      subject: "Ithaca assembly",
+      sender: null,
+      date: {
+        short: "Sun 12 Jul 08:00",
+        full: "Sunday 12 July 2026, 08:00",
+        iso: "2026-07-12T08:00:00Z",
+      },
+    },
+  },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 5 });
+    await expect(canvas.getByRole("heading", { name: "Read this event?" })).toBeVisible();
+    await expect(containment(canvasElement, ["Ithaca assembly"]).guarded).toEqual([
+      "Ithaca assembly",
+    ]);
+    await expect(canvasElement.textContent).toContain("Sun 12 Jul 08:00");
+    await expect(choiceNames(canvasElement)).toContain(
+      "Always allow this owner's items, Google account",
+    );
+    await expect(canvasElement.textContent).not.toContain("assembly-event-id");
+  },
+});

@@ -15,6 +15,7 @@ import {
   type GoogleReadApproval,
   type GoogleReadAnswered,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { bindCalendarCard } from "./calendar-card.js";
 import { waitForAuthority } from "../brain/authority-hold.js";
 import type { GoogleAvailabilityStatus, GoogleCredential } from "./credential.js";
 import type { GoogleToolsTurn } from "./host.js";
@@ -42,6 +43,14 @@ export type GoogleReadApprovalTurn = Pick<
   | "toolName"
   | "write"
 >;
+
+/** Bound when the Calendar call starts. Resolve the saved display fields only when raising its card. */
+export interface CalendarReadApproval {
+  sessionId: string | null;
+  current(): boolean;
+  connection?: { identity: string; generation: string | symbol };
+  item?: () => GoogleReadApproval["item"] | null;
+}
 
 /**
  * `undo`: the owner's Undo click approved a precondition read of that undo's own target, or a draft update's undo's
@@ -387,6 +396,16 @@ function connectionGeneration(status: Pick<GoogleAvailabilityStatus, "home">): s
   }
 }
 
+/** The identity the host bound to an MCP client and its Calendar handles. */
+export function googleConnectionIdentity(status: GoogleAvailabilityStatus): string {
+  return JSON.stringify([
+    status.home.path,
+    status.account?.email,
+    status.account?.subject,
+    status.connectedAt,
+  ]);
+}
+
 /** A credential grant's identity: a reconnection, even to the same email, is another one. Null when none is available. */
 export function googleCredentialKey(
   status: Pick<GoogleAvailabilityStatus, "state" | "account" | "connectedAt">,
@@ -517,7 +536,15 @@ function payload(request: McpApproval, sessionGrant: boolean): GoogleReadApprova
     return null;
   const args: GoogleReadApproval["arguments"] = {};
   let argumentsTruncated = false;
-  for (const key of ["query", "threadId", "messageId", "draftId", "messageFormat"] as const) {
+  for (const key of [
+    "query",
+    "calendarId",
+    "eventId",
+    "threadId",
+    "messageId",
+    "draftId",
+    "messageFormat",
+  ] as const) {
     const value = request.arguments[key];
     if (typeof value !== "string") continue;
     const shown = cut(
@@ -532,6 +559,14 @@ function payload(request: McpApproval, sessionGrant: boolean): GoogleReadApprova
     argumentsTruncated ||= shown.length < value.length;
   }
   if (typeof request.arguments.pageSize === "number") args.pageSize = request.arguments.pageSize;
+  for (const key of ["startTime", "endTime"] as const) {
+    const value = request.arguments[key];
+    if (typeof value === "string") args[key] = value;
+  }
+  if (typeof request.arguments.durationMinutes === "number")
+    args.durationMinutes = request.arguments.durationMinutes;
+  if (Array.isArray(request.arguments.attendeeEmails))
+    args.attendeeEmails = request.arguments.attendeeEmails;
   const message =
     request.message === undefined ? undefined : cut(request.message, LIMITS.messageChars);
   const question =
@@ -540,6 +575,7 @@ function payload(request: McpApproval, sessionGrant: boolean): GoogleReadApprova
   const parsed = GOOGLE_READ_APPROVAL_SCHEMA.safeParse({
     request: "read",
     operation: request.operation,
+    ...(request.owner === "calendar.freebusy" ? { grantOperation: request.owner } : {}),
     tool: request.tool,
     arguments: args,
     ...(argumentsTruncated ? { argumentsTruncated: true } : {}),
@@ -618,15 +654,7 @@ export function createGoogleReadApprovals(options: {
     const sessionId = turn.sessionId();
     if (!sessionId) return null;
     // Reconnection to the same email is a different credential grant. No resurrection.
-    const accountIdentity = createHash("sha256")
-      .update(
-        JSON.stringify([
-          status.account!.subject,
-          status.account!.email.toLowerCase(),
-          status.connectedAt,
-        ]),
-      )
-      .digest("hex");
+    const accountIdentity = createHash("sha256").update(googleCredentialKey(status)!).digest("hex");
     const c: GoogleReadGrantContext = {
       sessionId,
       principalId: turn.principalId,
@@ -705,6 +733,7 @@ export function createGoogleReadApprovals(options: {
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
+    calendarRead?: CalendarReadApproval,
   ): Promise<string | null | GoogleError> {
     const entry: GoogleReadApprovalAudit = {
       tool: request.tool,
@@ -713,7 +742,17 @@ export function createGoogleReadApprovals(options: {
       reason: null,
     };
     audit.push(entry);
-    const answer = await decide(request, turn, entry, audit, signal, write, continuation, thread);
+    const answer = await decide(
+      request,
+      turn,
+      entry,
+      audit,
+      signal,
+      write,
+      continuation,
+      thread,
+      calendarRead,
+    );
     return answer === null && !write && entry.reason === GOOGLE_READ_HELD.reason
       ? { ...GOOGLE_READ_HELD }
       : answer;
@@ -729,12 +768,8 @@ export function createGoogleReadApprovals(options: {
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
+    calendarRead?: CalendarReadApproval,
   ): Promise<string | null> {
-    // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
-    // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
-    // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
-    // the answered record name `request.operation`, what Google applies the answer to.
-    const belongsTo = request.owner ?? request.operation;
     /**
      * The write engine's reading of why its turn may not act now (#6027, #6043), wherever the approval declines or
      * withholds one of a write's preparation reads: kept as the preparation's stop, as the read's own check would have
@@ -777,6 +812,7 @@ export function createGoogleReadApprovals(options: {
      */
     const live = (asked: GoogleReadApprovalTurn): boolean => {
       onHold = false;
+      if (calendarRead && !calendarRead.current()) return false;
       if (current(asked, signal)) return true;
       onHold = engineStop() === GOOGLE_WRITE_READ_HELD || plainHeld(asked);
       return false;
@@ -821,6 +857,15 @@ export function createGoogleReadApprovals(options: {
     if (!(await settled(() => live(turn)))) return decline("no_card");
     const approval = payload(request, false);
     if (!approval) return decline("invalid_payload");
+    // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
+    // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
+    // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
+    // the answered record name `request.operation`, what Google applies the answer to.
+    const owner = GOOGLE_READ_APPROVAL_SCHEMA.shape.operation.safeParse(
+      request.owner ?? approval.operation,
+    );
+    if (!owner.success) return decline("invalid_payload");
+    const belongsTo = owner.data;
     // The owner's allowing card answer, held from the moment the host accepts it (#5604 item 55): an exit after that
     // which does not send it refuses it through `held`, so it is withheld rather than declined.
     let held: GoogleReadAnswerHeld | null = null;
@@ -833,6 +878,14 @@ export function createGoogleReadApprovals(options: {
         return decline("credential_unavailable");
       // The connection the answer is chosen under, read with nothing awaited after the status (#5612 item 45).
       const generation = connectionGeneration(before);
+      // A reconnect while Google was deciding whether to ask must not give the new
+      // connection an old event's card, or let its grant answer the earlier request.
+      if (
+        calendarRead &&
+        (calendarRead.connection?.identity !== googleConnectionIdentity(before) ||
+          calendarRead.connection.generation !== generation)
+      )
+        return decline("credential_changed");
       // A reconnection, even to the same email, is another credential.
       const credential = googleCredentialKey(before)!;
       if (write) write.credential ??= credential;
@@ -847,6 +900,13 @@ export function createGoogleReadApprovals(options: {
         report("Google read grant storage failed; this read offers no session grant.");
       }
       if (!(await settled(() => live(turn)))) return decline("stale_authority");
+      if (
+        calendarRead &&
+        c &&
+        (c.sessionId !== calendarRead.sessionId ||
+          c.accountIdentity !== createHash("sha256").update(credential).digest("hex"))
+      )
+        return decline("stale_authority");
       // The host's current policy is compared even without a grant context: a card raised
       // for a turn whose policy was already edited still refuses a further edit while it waits.
       const hostHash = () => storage?.policyHash() ?? null;
@@ -870,6 +930,7 @@ export function createGoogleReadApprovals(options: {
           (grantExpiresAt === undefined || options.now() < grantExpiresAt) &&
           (grantGeneration === undefined ||
             (!!storage && !!c && storage.store.policyGeneration(c.brainId) === grantGeneration)) &&
+          (!calendarRead || connectionGeneration(before) === generation) &&
           (!byWrite || answeredByWrite(write, request, credential)) &&
           (!byThread || answeredByThread(thread, request)) &&
           live(turn) &&
@@ -940,6 +1001,8 @@ export function createGoogleReadApprovals(options: {
         const after = await options.credential.status(turn.policy()?.account ?? undefined);
         if (
           after.state === "available" &&
+          (!calendarRead ||
+            googleConnectionIdentity(after) === calendarRead.connection?.identity) &&
           googleAccountsMatch(turn.policy()?.account, after.account?.email) &&
           JSON.stringify([after.account, after.connectedAt]) ===
             JSON.stringify([before.account, before.connectedAt])
@@ -1002,8 +1065,8 @@ export function createGoogleReadApprovals(options: {
           sessionId: c.sessionId,
           turnId: turn.turnId,
           at: options.now(),
-          operation: request.operation,
-          tool: request.tool,
+          operation: approval.operation,
+          tool: approval.tool,
           choice: "ALLOW_ONCE",
           answeredBy,
           approval,
@@ -1071,20 +1134,39 @@ export function createGoogleReadApprovals(options: {
       if (turn.posture !== "interactive" || !turn.requestPermission)
         return decline(grantsUnknown ? "grant_storage_failed" : "no_card");
       approval.sessionGrant = !!c && !!storage && approval.choices.includes("ALLOW_ONCE");
-      const item = itemFor(request, turn);
-      if (item) approval.item = item;
+      if (calendarRead && !calendarRead.current()) return decline("stale_authority");
+      const calendar = belongsTo.startsWith("calendar.");
+      const tool = calendar
+        ? "brain_google_calendar_read"
+        : belongsTo === "gmail.search"
+          ? "brain_google_gmail_search"
+          : "brain_google_gmail_read";
+      const refresh = () => {
+        if (request.operation === "calendar.events.get")
+          approval.item = calendarRead?.item?.() ?? { known: false, reason: "unavailable" };
+      };
+      if (calendarRead?.sessionId) {
+        bindCalendarCard(approval, {
+          sessionId: calendarRead.sessionId,
+          current: () => calendarRead.current() && connectionGeneration(before) === generation,
+          refresh,
+        });
+      }
+      if (request.operation === "calendar.events.get") refresh();
+      else {
+        const item = itemFor(request, turn);
+        if (item) approval.item = item;
+      }
       const toolUseId = `google-read-${randomUUID()}`;
       const decision = await turn.requestPermission({
         kind: "google",
         toolUseId,
         ...(turn.sourceToolUseId ? { sourceToolUseId: turn.sourceToolUseId } : {}),
-        toolName:
-          turn.toolName?.(
-            belongsTo === "gmail.search" ? "brain_google_gmail_search" : "brain_google_gmail_read",
-          ) ??
-          (belongsTo === "gmail.search" ? "brain_google_gmail_search" : "brain_google_gmail_read"),
+        toolName: turn.toolName?.(tool) ?? tool,
         input: approval,
-        description: "Allow Google to complete this mail read?",
+        description: calendar
+          ? "Allow Google to complete this Calendar read?"
+          : "Allow Google to complete this mail read?",
       });
       // The owner's answer, read before anything else is awaited (#5604 item 55). An allowing choice the card offered
       // is accepted here and held until its request carries it: every exit below that does not send it is withheld,

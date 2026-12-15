@@ -137,6 +137,10 @@ export async function openPiWorkerSession(
   const promptContext = env.autonomous
     ? undefined
     : sessionPromptContext(sessionDir, backend.brainPath, sessionId);
+  if (promptContext) {
+    const calendarTools = !resumeId || promptContext.calendarTools();
+    env = { ...env, caps: { ...env.caps, calendarTools } };
+  }
   const observationStorage = {
     directory: join(sessionDir, "native-observations"),
     brainPath: backend.brainPath,

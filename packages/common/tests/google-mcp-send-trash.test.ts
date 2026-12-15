@@ -412,6 +412,7 @@ test("a send's recipients come from the draft's fields: a Bcc off the list and a
     services: ["gmail"],
     modes: { read: "allow", reversible: "ask", irreversible: "ask" },
     operations: {},
+    calendar: { invite: [] },
     gmail: { send_to, max_recipients: 10, hidden_labels: [] },
     standalone: { reversible: "deny" },
     limits: { items_per_call: 25, reversible_per_turn: 25 },

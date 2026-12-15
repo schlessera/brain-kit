@@ -15,7 +15,8 @@ import {
 } from "../../../../tests/fixtures/provider-history-brain.js";
 import { GMAIL_POLICY, historyHost } from "../../../../tests/fixtures/provider-history-host.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import { savePiSession } from "../../src/session-storage.js";
+import { sessionPromptContext, type ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import {
   GMAIL_CALLS,
   GMAIL_SCENARIOS,
@@ -322,6 +323,21 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
         confirmBashPatterns: [],
       });
       let sessionId: string | undefined;
+      // Start these captures from an actual pre-Calendar prompt snapshot and native session.
+      if (scenario === "retained" || scenario === "retained_read") {
+        const dir = join(scratch, `sessions-${scenario}`);
+        mkdirSync(dir, { recursive: true });
+        sessionId = crypto.randomUUID();
+        const timestamp = "2026-07-12T00:00:00.000Z";
+        savePiSession(dir, sessionId, [
+          { type: "session", version: 3, id: sessionId, cwd: brain, timestamp },
+          { type: "model_change", id: "ithaca", parentId: null, timestamp, provider: "openai", modelId: "gpt-4o-mini" },
+          { type: "message", id: "voyage", parentId: "ithaca", timestamp, message: { role: "user", content: "Return to Ithaca", timestamp: 0 } },
+        ]);
+        sessionPromptContext(dir, brain, sessionId).retainAppend(
+          scenario === "retained_read" ? RETAINED_READ_BRIEF : RETAINED_BRIEF,
+        );
+      }
       sequence = 0;
       for (turnIndex = 0; turnIndex < 3; turnIndex++) {
         if (scenario === "safety")
@@ -333,26 +349,6 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
               turnIndex === 0
                 ? "Legacy safety policy: this session stays restricted."
                 : "Reviewed safety policy: finalized individual verdicts may restore normal.",
-            profiles: [
-              {
-                id: "fixture",
-                label: "Fixture",
-                vendor: "openai",
-                model: "gpt-4o-mini",
-                thinkingLevel: "off",
-              },
-            ],
-            confirmBashPatterns: [],
-          });
-        // #4207: `retained` opens its session under a brief from before the Gmail tools, then resumes under the current one.
-        if (scenario === "retained" || scenario === "retained_read")
-          backend = createPiBackend({
-            brainPath: brain,
-            sessionDir: join(scratch, `sessions-${scenario}`),
-            loadExtensions: false,
-            ...(turnIndex === 0
-              ? { systemPromptAppend: scenario === "retained_read" ? RETAINED_READ_BRIEF : RETAINED_BRIEF }
-              : {}),
             profiles: [
               {
                 id: "fixture",

@@ -4,10 +4,30 @@ A hosted turn reads and changes the owner's Gmail through six host tools:
 `brain_google_gmail_search`, `brain_google_gmail_read`,
 `brain_google_gmail_modify`, `brain_google_gmail_draft`,
 `brain_google_gmail_send` and `brain_google_gmail_trash`. The host holds the
-credential and calls Google's Gmail MCP server itself. Workers never get a
+credential and calls Google's Workspace MCP servers itself. Workers never get a
 Google credential, the token file or its key, so nothing a turn runs in its
-shell can act as you on Google. Calendar tools come later; this page covers
-Gmail.
+shell can act as you on Google. Start a new chat to use Calendar after an
+upgrade. Existing chats keep their original tools. With `calendar` in `google.services`,
+`brain_google_calendar_read` can list calendars and events, search the primary
+calendar, read one event and check availability. The event and response
+tools refuse changes in C1. A Calendar read needs the same owner and model
+recipient confirmation as a mail read. Google may ask for approval on each
+page and for each calendar used to derive busy intervals.
+
+The Calendar endpoint is `https://calendarmcp.googleapis.com/mcp/v1`.
+Settings checks it independently of Gmail. The host requires
+`calendar.calendarlist.readonly` for the calendar list, `calendar.events.readonly`
+for lists, searches, event detail and busy intervals, and
+`calendar.events.freebusy` for suggested slots, or a grant Google accepts
+for the same read. A missing scope blocks that read before any request.
+
+Structured results use chat-specific handles. Only content views expose
+third-party text to the model. The host keeps the underlying identifiers
+and bounded event titles and start times in the UI database for the chat's
+approval cards. Reading an event again refreshes its title and start for
+later cards in that chat. Deleting a chat clears its handles. Disconnect clears them
+even for chats you keep. Partial coverage cannot establish free time.
+See [Calendar tools](../integration-contract/mcp.md#host-calendar-tools-additive-0460-4222).
 
 The tools serve the brain's owner only: an owner login in `password` mode, or
 the host's single user in `tailscale` and `none` modes. A delegated agent, a
@@ -35,7 +55,7 @@ The exact behaviour is in the integration contract:
 
 You need:
 
-- one Google account whose Gmail the brain may use (one account per host);
+- one Google account whose enabled services the brain may use (one account per host);
 - a Google Cloud project you control;
 - a shell on the host, as the user the server runs as, with the `brain` CLI
   your content repo pins;
@@ -61,8 +81,7 @@ section shows only to the Google owner (`GoogleSection`,
      gmail.googleapis.com calendar-json.googleapis.com --project=PROJECT_ID
    ```
 
-   brain-kit calls only the Gmail server today. The Calendar services are
-   listed so that the Calendar tools need no change here when they ship.
+   Enable the services for the endpoints you use.
 3. **A Desktop OAuth client, flagged for an agent.** Create an OAuth client of
    type **Desktop app** and tick **Use this client for an AI-powered agent**.
    Without the flag, Google refuses the client's requests with a generic
@@ -223,6 +242,19 @@ google:
     reversible: deny # what `brain google` may change without a card
 ```
 
+For Calendar alone set `services: [calendar]`. To keep mail as well, use
+`services: [gmail, calendar]`. Reconnect to grant the newly enabled scopes
+and check `brain google status --json`. A Calendar-only policy asks for no
+Gmail access, even with `--write`. Without configured services connect
+defaults to Gmail, and reads stay disabled until a service is enabled.
+
+From the owner’s shell, `brain google calendar calendars --json` lists CLI
+handles for the [standalone reads](../cli.md#google). These expire after one
+hour and are independent of chat handles. Explicit `brain briefing --json`
+can include today’s primary calendar. Google can request approval on the
+controlling terminal. Missing approval leaves the briefing local. Keep using
+plain `brain briefing` for local text in automation.
+
 With no `send_to` entry, nothing can be sent. `hidden_labels` keeps the threads
 carrying those labels out of every result and every write; any other mail a
 turn reads reaches the model provider. The
@@ -304,19 +336,23 @@ grants fewer or more (`googleConnectScopes`,
 
 | Scope | Asked | What brain-kit uses it for |
 | --- | --- | --- |
-| `https://www.googleapis.com/auth/gmail.readonly` | always | Searching and reading mail, drafts and labels. |
+| `https://www.googleapis.com/auth/gmail.readonly` | Gmail or default | Searching and reading mail, drafts and labels. |
+| `https://www.googleapis.com/auth/calendar.calendarlist.readonly` | Calendar | Calendar list and primary time zone. |
+| `https://www.googleapis.com/auth/calendar.events.readonly` | Calendar | Event reads and busy intervals. |
+| `https://www.googleapis.com/auth/calendar.events.freebusy` | Calendar | Suggested slots for attendees. |
 | `openid`, `email` | always | Naming the connected account, so the host can tell a reconnect to another account. |
-| `https://www.googleapis.com/auth/gmail.modify` | with `--write` | Every Gmail write: labels, drafts, send and trash. It allows no permanent delete. |
+| `https://www.googleapis.com/auth/gmail.modify` | Gmail or default with `--write` | Every Gmail write: labels, drafts, send and trash. It allows no permanent delete. |
 
 Connect never asks for `gmail.settings.basic`, so the grant never reaches
 filters, forwarding or delegates.
 
 **What the host token can and cannot do.** The host calls ten tools of Google's
-Gmail MCP server and no other, each with a strict input schema (`readCatalog`,
+Gmail MCP server and five reads on the Calendar server, each with a strict input schema (`readCatalog`,
 `packages/common/src/google/mcp/tools.ts`): the reads `search_threads`,
 `get_thread`, `get_message`, `get_draft` and `list_labels`, and the writes
 `update_message_labels`, `create_draft`, `update_draft`, `send_message` and
-`trash_message`. The policy, Google's own approval requests and brain-kit's
+`trash_message`. Calendar uses `list_calendars`, `list_events`, `search_events`,
+`get_event` and `suggest_time`. The policy, Google's own approval requests and brain-kit's
 cards decide each call. The token itself is not limited to those tools: Google
 honours it for whatever the granted scopes allow. Whoever gets the token file
 and its key off the host can use the scopes directly, outside the policy and
@@ -384,12 +420,12 @@ is `available` once the server can use the account.
   succeeds and checks only the names earlier listings gave and the name shape
   Claude gives a module tool. That failure stays in the host log: it does not
   reach `/api/status`. A write that would copy 40 or more words in a row from a
-  mail in the chat asks first, on a card that says the full text will be
+  Gmail body or Calendar result in the chat asks first, on a card that says the full text will be
   committed and pushed and that disconnect cannot remove it
   (`createGoogleNoteGuard`, `packages/ui-server/src/google/note-guard.ts`).
   The check covers every write that would put text into the brain, on both
   backends, a module's own tools included. Where the host cannot check,
-  because the chat has read more mail than its record holds or the record is
+  because the chat has read more Google text than its record holds or the record is
   missing or damaged, every write of 40 or more words asks.
 
   The rule reaches only writes that may land in the brain
@@ -666,7 +702,7 @@ place mail can end up.
 | Activity | No Google tool input or output, only a byte count and a marker; in a chat that holds Google data, no subagent transcript and no runtime failure text; the turn's lifecycle and the last auth failure `/api/status` reports keep none either. Other tools' input and output are kept, and a model can write mail into them | Google tool spans at most 30 days (`GOOGLE_SPAN_RETENTION_MS`, `packages/ui-server/src/activity/google-spans.ts`); everything else by your Activity retention | Nothing to purge: no Google tool record holds mail; other tools' records stay |
 | Governance log | Audit lines of each Google call, with no mail content; receipts of each Gmail write decision, which keep the operation and the Gmail message and draft ids it acted on, and a send's digest | Kept with the governance log; deleting a chat keeps them | The audit lines go, and so do the write receipts, except a kept chat's |
 | Answered reads and named mail | Google's approval dialog for each read the host answered without a card; the subject, sender and date of up to 1,000 mails per chat, so a later card can name them | The chat's life | Deleted, except a kept chat's |
-| The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in its bodies; no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
+| The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in Gmail bodies and Calendar content results. It holds no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
 | Undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
 | Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |

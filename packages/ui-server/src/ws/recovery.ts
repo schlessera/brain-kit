@@ -1,3 +1,4 @@
+import { approvalSession } from "../google/calendar-card.js";
 import type {
   SessionRecovery,
   SessionRecoveryLatest,
@@ -176,7 +177,7 @@ function pendingOf(host: WsHost, sessionId: string): SessionRecoveryPending[] {
   const { coordinator } = host;
   const pending: SessionRecoveryPending[] = [];
   for (const [toolUseId, p] of coordinator.pendingApprovals) {
-    if (p.turn.sessionId === sessionId)
+    if (approvalSession(p.request, p.turn) === sessionId)
       pending.push({ kind: "approval", requestId: toolUseId, turnId: p.turnId });
   }
   for (const kind of ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"] as const) {

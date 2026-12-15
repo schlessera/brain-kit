@@ -1,7 +1,7 @@
 /** Synthetic Odysseus mail on example.com, 2026-07-12, served by the loopback MCP fixture. */
 import { GOOGLE_GMAIL_WRITE_SCOPE, writeGoogleTokenFile } from "@schlessera/brain-common/internal/google-token";
 import type { McpMessage } from "@schlessera/brain-common/internal/google-mcp";
-import { fakeMcp, type Step } from "../../../common/tests/support/google-mcp.js";
+import { fakeMcp, type Listed, type Step } from "../../../common/tests/support/google-mcp.js";
 
 export const HALL = "19a0c3d2e4f50601";
 export const HALL_REPLY = "19a0c3d2e4f50602";
@@ -36,9 +36,11 @@ export function ithacaMail(): Record<string, Step> {
   };
 }
 
-export function createIthacaMcp(overrides: Record<string, Step | Step[]> = {}, onCall?: (name: string) => void) {
+export { calendarCatalog } from "../../../common/tests/support/google-mcp.js";
+
+export function createIthacaMcp(overrides: Record<string, Step | Step[]> = {}, onCall?: (name: string) => void, tools?: Listed[]) {
   const mail = { ...ithacaMail(), ...overrides };
-  const fake = fakeMcp({ onCall, respond: (name, args) => {
+  const fake = fakeMcp({ onCall, tools, respond: (name, args) => {
     const step = mail[`${name} ${args.threadId ?? args.messageId ?? args.draftId}`] ?? mail[name];
     return (Array.isArray(step) ? step.shift() : step) ?? { result: { isError: true } };
   } });

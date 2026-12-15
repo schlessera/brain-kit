@@ -11,12 +11,12 @@ import { CAPS, META, Field } from "./shared.js";
 /**
  * Brain's note card (#5126; ruling 7, Nov 30 Q12). A note holds the owner's
  * content: facts, a summary, short quotes and a source line. When a write
- * would put a mail from this chat into the brain word for word, forty words
+ * would put Google text from this chat into the brain word for word, forty words
  * or more in a row, the host stops it and asks here. Presentational only: no
  * store, no fetch.
  *
  * - **Brain asks, not Google**: the card says where the write goes and how
- *   many of its words repeat the mail, and that notes are committed and
+ *   many of its words repeat the Google result, and that notes are committed and
  *   pushed, so the text stays in Git history and disconnecting Google cannot
  *   remove it.
  * - **It shows the write** (#5126 review F6): the exact text, field by field
@@ -26,8 +26,8 @@ import { CAPS, META, Field } from "./shared.js";
  *   A write longer than the host's bound shows its start and says how much
  *   is left out.
  * - **An unchecked write** (`check: "unverified"`): the chat's record of the
- *   mail it read is incomplete, or full (#5612), so Brain cannot tell whether
- *   the write copies a mail. The card says which, and the owner reads the
+ *   Google text it read is incomplete, or full (#5612), so Brain cannot tell whether
+ *   the write copies Google text. The card says which, and the owner reads the
  *   text instead.
  * - **Write it once** lets that one write go on exactly as it is; a later
  *   write asks again. **Don't write** writes nothing, and the agent is told
@@ -38,10 +38,10 @@ import { CAPS, META, Field } from "./shared.js";
  * A voice conversation never shows it: voice cannot allow it.
  */
 
-/** What the card asks about: a copy of a mail, or a write Brain cannot check. */
+/** What the card asks about: a copy of Google text, or a write Brain cannot check. */
 export type GoogleNoteCheck = "copy" | "unverified";
 
-/** Why Brain cannot check a write: the chat's record of its mail is incomplete, or full. */
+/** Why Brain cannot check a write: the chat's record of its Google results is incomplete, or full. */
 export type GoogleNoteRecordState = "incomplete" | "full";
 
 /** One field of the write, as the tool names it, and its text. */
@@ -54,13 +54,13 @@ export interface GoogleNotePreviewPart {
 export type GoogleNoteBodyAnswer = "write" | "decline";
 
 export interface GoogleNoteBodyCardProps {
-  /** A copy of a mail from this chat, or a write Brain cannot check. */
+  /** A copy of Google text from this chat, or a write Brain cannot check. */
   check: GoogleNoteCheck;
   /** Unchecked only: why Brain cannot check it. Absent reads as incomplete. */
   record?: GoogleNoteRecordState;
   /** Where the write goes, as the tool names it; null when it names no file. */
   path: string | null;
-  /** How many of the write's words repeat the mail; unchecked, how many words it adds. */
+  /** How many of the write's words repeat the Google result; unchecked, how many words it adds. */
   words: number;
   /** The write itself, field by field, in the order it is written. */
   preview: readonly GoogleNotePreviewPart[];
@@ -88,15 +88,15 @@ const WORDS: Record<
   { question: string; why: string; count: string; line: string; write: string }
 > = {
   copy: {
-    question: "Write a whole mail into your brain?",
-    why: "This write repeats a mail from this chat word for word. Notes hold facts, a summary in your words and short quotes; a whole mail goes in only if you say so.",
+    question: "Save copied Google text in your brain?",
+    why: "This write copies text from a Gmail or Calendar result in this chat. Save facts, a summary in your own words or short quotes unless you want to keep the full text.",
     count: "word for word",
-    line: "Whole mail",
-    write: "Write it once: this whole mail goes into the note",
+    line: "Copied text",
+    write: "Write it once with the copied text",
   },
   unverified: {
     question: "Write this into your brain unchecked?",
-    why: "Brain can't tell whether this write copies a mail: its record of the mail this chat read is incomplete. Read the text below before it goes in.",
+    why: "Brain can't check this write because its record of this chat's Google results is incomplete. Read the text below before it goes in.",
     count: "unchecked",
     line: "Unchecked write",
     write: "Write it once: this text goes into the note unchecked",
@@ -120,7 +120,7 @@ export function googleNoteCardName(check: GoogleNoteCheck): string {
 /**
  * What a note card is called once it settled (#5588), in its answered line's
  * own words: "Brain's note card:", the outcome, then what the write was
- * ("Brain's note card: written, whole mail"). The name a host gives the group
+ * ("Brain's note card: written, copied text"). The name a host gives the group
  * it wraps an answered or closed card in, so the transcript never reads it as
  * still asking.
  */
@@ -159,7 +159,7 @@ const fieldName: CSSProperties = {
 
 /** Why an unchecked write cannot be checked, when the chat's record is full rather than incomplete. */
 const FULL_WHY =
-  "Brain can't tell whether this write copies a mail: this chat has read more mail than its record can hold. Read the text below before it goes in.";
+  "Brain can't check this write because this chat's record of Google results is full. Read the text below before it goes in.";
 
 const wordCount = (words: number) => `${words.toLocaleString("en")} words`;
 
@@ -242,7 +242,7 @@ function Warning(
         >
           {p.path ?? "A file the write does not name"}
         </dd>
-        <dt style={CAPS}>{p.check === "copy" ? "From the mail" : "Adds"}</dt>
+        <dt style={CAPS}>{p.check === "copy" ? "Copied" : "Adds"}</dt>
         <dd style={{ ...fact, fontFamily: font.body }} data-google-note-words="">
           {wordCount(p.words)}, {words.count}
         </dd>
@@ -392,7 +392,7 @@ export function GoogleNoteBodyCard(p: GoogleNoteBodyCardProps) {
     >
       <div style={head}>
         <Icon icon="attention" size={14} color={accent.amber.ink} />
-        <span style={{ flex: 1, minWidth: 0 }}>Gmail</span>
+        <span style={{ flex: 1, minWidth: 0 }}>Google</span>
         <Chip label="Brain asks" tone="amber" variant="soft" mono={false} />
       </div>
       <h3 style={title}>{words.question}</h3>

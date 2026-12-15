@@ -26,6 +26,9 @@ const GOOGLE_NAMES = [
   "brain_google_gmail_trash",
   "brain_google_gmail_draft",
   "brain_google_gmail_send",
+  "brain_google_calendar_read",
+  "brain_google_calendar_event",
+  "brain_google_calendar_respond",
 ];
 
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
@@ -250,7 +253,7 @@ describe("the SDK options a turn is built with", () => {
         }
       });
 
-  // #4207: all six Gmail tools, reads and writes, are in every interactive
+  // #4207: all nine Google tools, reads and writes, are in every interactive
   // mode's roster in the contract's order, with or without a host handler,
   // with the contract's exact schemas and always loaded; never in an
   // autonomous roster. The host decides each call, posture included, so

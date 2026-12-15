@@ -139,6 +139,18 @@ const events = (db: ReturnType<typeof createUiDb>, kind: "egress_connection" | "
     (event) => event.payload as Record<string, unknown>,
   );
 
+test("the network card uses a shared source for Calendar and Gmail reads", () => {
+  const destination = { host: "127.0.0.2", port: 80, method: "GET" };
+  expect(taintedDestinationDescription(destination, "google_result")).toContain(
+    "read Google content",
+  );
+  expect(
+    taintedDestinationDescription(destination, null, {
+      suspendedGrant: { newClasses: ["google_result"] },
+    }),
+  ).toContain("read Google content");
+});
+
 test("a tainted interactive session asks before a new host, naming it and the taint source; allowing admits and records it", async () => {
   const db = taintedSession();
   let calls = 0;

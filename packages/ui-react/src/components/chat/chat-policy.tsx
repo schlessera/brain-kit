@@ -92,7 +92,7 @@ const SOURCES: Record<SafetyEvidence["occurrence"]["source"], string> = {
   compute_output: "Compute output",
   apify_result: "Apify result",
   github_result: "GitHub result",
-  google_result: "Gmail content",
+  google_result: "Google content",
   egress_connection: "Network input",
   legacy_unknown: "Input with an unknown source",
 };
@@ -114,7 +114,7 @@ const SEARCH_SOURCES: Record<SafetyEvidence["occurrence"]["source"], string> = {
   compute_output: "compute output",
   apify_result: "an Apify result",
   github_result: "a GitHub result",
-  google_result: "Gmail content",
+  google_result: "Google content",
   egress_connection: "a network connection",
   legacy_unknown: "not proven inside the brain",
 };
