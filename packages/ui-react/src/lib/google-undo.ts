@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { z } from "zod";
-import { GOOGLE_CALENDAR_APPROVAL_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA,
+  GOOGLE_ERROR_SCHEMA,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { BrainUiRoot } from "../root.js";
 import { useBrainUiRoot } from "../root-context.js";
 import { ApiRequestError, requestJson } from "./api-client.js";
@@ -179,6 +182,9 @@ export interface GoogleUndoView {
   offered: boolean | null;
   /** The latest read failed for any other reason: the last word is in doubt, and nothing offers Undo. */
   unverified: boolean;
+  /** A disconnect can purge the inverse before the post-submit read. Keep
+   * only the result by original call, never the ticket or event details. */
+  calendarAnswers: ReadonlyMap<string, "confirmed" | "uncertain">;
   /** Each inverse's last refusal on this screen, by inverse id. */
   refusals: Readonly<Record<string, string>>;
   /**
@@ -197,6 +203,7 @@ const EMPTY: GoogleUndoView = Object.freeze({
   listing: null,
   offered: null,
   unverified: false,
+  calendarAnswers: new Map(),
   refusals: Object.freeze({}),
   reads: Object.freeze({}),
   running: Object.freeze([]) as readonly string[],
@@ -580,9 +587,9 @@ const PREVIEW = z.strictObject({
 export type CalendarPreview = z.infer<typeof PREVIEW> & { validUntil: number };
 const CONFIRMED = z.strictObject({ ok: z.literal(true), operation: z.string() });
 
-const REFUSED = z.object({
+const REFUSED = z.strictObject({
   ok: z.literal(false),
-  error: z.object({ code: z.string(), reason: z.string().nullable() }),
+  error: GOOGLE_ERROR_SCHEMA,
 });
 
 async function compensationRequest(root: BrainUiRoot, sessionId: string, body: object) {
@@ -637,6 +644,7 @@ export function confirmCalendarChange(
   root: BrainUiRoot,
   sessionId: string,
   inverseId: string,
+  callId: string,
   preview: CalendarPreview,
 ) {
   return holdChange(root, sessionId, inverseId, async () => {
@@ -647,11 +655,14 @@ export function confirmCalendarChange(
       channel: "card",
       card,
     });
-    if (parsed(CONFIRMED, response)?.operation === card.operation)
-      return { refusal: null, reads: [] };
+    const confirmed = parsed(CONFIRMED, response)?.operation === card.operation;
     const refused = parsed(REFUSED, response);
-    if (refused?.error.code === "policy_denied")
+    if (refused && refused.error.code !== "outcome_unknown")
       return lostAnswer("Separate change refused. Request a fresh review.");
-    return lostAnswer("Could not confirm the separate change. Check Calendar before trying again.");
+    const chat = chatUndo(root, sessionId);
+    const calendarAnswers = new Map(chat.view.calendarAnswers);
+    calendarAnswers.set(callId, confirmed ? "confirmed" : "uncertain");
+    update(chat, { calendarAnswers });
+    return { refusal: null, reads: [] };
   });
 }

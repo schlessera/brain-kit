@@ -2293,3 +2293,94 @@ test("the Calendar review closes at the earlier journal deadline even with a sta
   await clock.pass(10000);
   expect(review(), "CALENDAR_JOURNAL_EXPIRY").toBeNull();
 });
+
+test("a damaged Google receipt leaves the rest of the journal usable", async () => {
+  const damaged = [undefined, 42, {}].map((operation, i) => {
+    const row = outward(i + 1, "approved", null, "calendar.event.delete");
+    return { ...row, google: { ...row.google!, operation } } as JournalOutwardAction;
+  });
+  const { routes } = undoHost([listing([entry("call-4", "inv-4", LIVE)])]);
+  const { view, rows } = await journal(
+    {
+      outwardActions: damaged,
+      googleActions: [reversible(4, "gmail.modify", "allowed", "gmail.modify")],
+    },
+    routes,
+  );
+  await settle();
+  expect(rows("Outward actions"), "CALENDAR_BROKEN_RECEIPT").toEqual(
+    Array(3).fill("Google write · Approved · Details unavailable"),
+  );
+  expect(view.queryAllByRole("button", { name: /^Undo this/ })).toHaveLength(1);
+});
+
+test("an uncertain Calendar submission stays visible when disconnect purges the record", async () => {
+  const operation = "calendar.event.update";
+  const { routes, host } = undoHost([listing([recorded(operation)]), listing([])]);
+  const posts: unknown[] = [];
+  routes.compensate = (body) => {
+    posts.push(body);
+    return Response.json(
+      posts.length === 1
+        ? { ok: true, approvalId, card: compensation(false) }
+        : {
+            ok: false,
+            error: { code: "outcome_unknown", reason: "cancelled", message: "Check Calendar." },
+          },
+    );
+  };
+  const { view, root } = await journal(
+    { outwardActions: [outward(1, "approved", operation, operation)] },
+    routes,
+  );
+  fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
+  await settle();
+  fireEvent.click(
+    view.container.querySelector(
+      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+    )!,
+  );
+  await settle();
+  expect(host.reads).toBe(2);
+  expect(view.container.textContent, "CALENDAR_PURGED_CHANGE").toContain(
+    "Separate change uncertain. Check Calendar.",
+  );
+  cleanup();
+  const again = await openJournals(root, [turnId]);
+  await settle();
+  expect(again.container.textContent).toContain("Separate change uncertain. Check Calendar.");
+  expect(again.queryByRole("button", { name: /Undo|Review separate change/ })).toBeNull();
+  expect(posts).toHaveLength(2);
+});
+
+test("a definite Calendar refusal consumes the card but allows a fresh review", async () => {
+  const operation = "calendar.event.update";
+  const { routes } = undoHost([listing([recorded(operation)])]);
+  const posts: unknown[] = [];
+  routes.compensate = (body) => {
+    posts.push(body);
+    return Response.json(
+      posts.length === 1
+        ? { ok: true, approvalId, card: compensation(false) }
+        : { ok: false, error: { code: "unavailable", reason: "account_busy", message: "Busy." } },
+    );
+  };
+  const { view } = await journal(
+    { outwardActions: [outward(1, "approved", operation, operation)] },
+    routes,
+  );
+  fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
+  await settle();
+  fireEvent.click(
+    view.container.querySelector(
+      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+    )!,
+  );
+  await settle();
+  expect(view.container.textContent, "CALENDAR_DEFINITE_REFUSAL").toContain(
+    "Separate change refused.",
+  );
+  expect(view.queryByRole("button", { name: /Review separate change/ })).not.toBeNull();
+  expect(view.container.querySelector("[data-google-calendar-approval]")).toBeNull();
+  expect(posts).toHaveLength(2);
+});

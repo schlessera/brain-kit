@@ -66,6 +66,7 @@ export function CalendarReceipt({
     (change) => change.callId === callId || (row && change.inverseId === row.inverseId),
   );
   const reason = row?.undo.reason;
+  const answer = view.calendarAnswers.get(callId);
   let outcome = approved ? "Outcome unverified." : "";
   let review = false;
   if (uncertain || reason === "outcome_unknown" || reason === "undo_outcome_unknown") {
@@ -74,6 +75,9 @@ export function CalendarReceipt({
         ? "Separate change uncertain."
         : "Outcome unknown.") + " Check Calendar.";
   } else if (row && view.running.includes(row.inverseId)) outcome = "Separate change in progress.";
+  else if (answer === "uncertain" && reason !== "undone")
+    outcome = "Separate change uncertain. Check Calendar.";
+  else if (answer === "confirmed") outcome = "Separate change confirmed.";
   else if (view.unverified) outcome = "Could not verify this Calendar change.";
   else if (approved && row && !row.undo.available) {
     switch (reason) {
@@ -122,6 +126,7 @@ export function CalendarReceipt({
           key={JSON.stringify([row.inverseId, row.expiresAt])}
           sessionId={sessionId}
           inverseId={row.inverseId}
+          callId={callId}
           operation={operation}
           expiresAt={row.expiresAt!}
         />
@@ -133,11 +138,13 @@ export function CalendarReceipt({
 function SeparateChange({
   sessionId,
   inverseId,
+  callId,
   operation,
   expiresAt,
 }: {
   sessionId: string;
   inverseId: string;
+  callId: string;
   operation: string;
   expiresAt: number;
 }) {
@@ -186,7 +193,7 @@ function SeparateChange({
       setMessage(expired);
       return;
     }
-    void confirmCalendarChange(root, sessionId, inverseId, answer);
+    void confirmCalendarChange(root, sessionId, inverseId, callId, answer);
   }
   return (
     <div className="mt-2 grid gap-2 min-w-0">

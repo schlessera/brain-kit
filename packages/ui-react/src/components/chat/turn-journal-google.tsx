@@ -138,7 +138,21 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
       ...(undo ? { undo } : {}),
     };
   });
-  const outward = details.outwardActions ?? [];
+  // Retained receipts can predate today's shape. Keep the decision visible
+  // without offering any action based on unreadable Google fields.
+  const outward = (details.outwardActions ?? []).map((action) => {
+    const { google } = action;
+    if (
+      google != null &&
+      (typeof google.operation !== "string" ||
+        !google.operation ||
+        typeof google.callId !== "string" ||
+        !google.callId ||
+        google.effect !== "irreversible")
+    )
+      return { ...action, google: undefined, target: "Details unavailable" };
+    return action;
+  });
   const receiptUndo = (action: JournalOutwardAction) =>
     action.google && !action.google.operation.startsWith("calendar.")
       ? undoFor(action.google.callId)
