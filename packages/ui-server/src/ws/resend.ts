@@ -1,9 +1,11 @@
+import { approvalSession, calendarCardCurrent } from "../google/calendar-card.js";
 import {
   googleWithheldCardMarks,
   type GoogleWithheldCardMarks,
 } from "../activity/google-call-marks.js";
 import { approvalRequestFrame, withTurnScope } from "./frames.js";
 import type { WSContext } from "./clients.js";
+import type { PendingApproval } from "./turns.js";
 import type { WsHost } from "./host.js";
 import { failureClass } from "./session-run/outcome.js";
 
@@ -15,6 +17,28 @@ import { failureClass } from "./session-run/outcome.js";
  */
 function audienceOf(host: WsHost, principalId: string): (turnPrincipalId: string) => boolean {
   return (turnPrincipalId) => host.turnAudience(turnPrincipalId)(principalId);
+}
+
+/** An obsolete Calendar question can never be answered. Settle the
+ * original waiter instead of leaving an invisible card pending on resume. */
+export function redeliverApproval(host: WsHost, ws: WSContext, pending: PendingApproval): void {
+  if (!calendarCardCurrent(pending.request, pending.turn.sessionId, true)) {
+    host.coordinator.expireApproval(
+      pending.request.toolUseId,
+      "The Google connection or chat changed before this Calendar request could be delivered.",
+      "operation_cancelled",
+      (entry) => entry === pending,
+    );
+    return;
+  }
+  host.sendMessage(
+    ws,
+    withTurnScope(
+      approvalRequestFrame(pending.request, host.toolPermissions !== null),
+      pending.turn,
+      pending.turnId,
+    ),
+  );
 }
 
 /**
@@ -134,16 +158,9 @@ export function resendPendingApprovals(
 ): void {
   const mine = audienceOf(host, principalId);
   for (const p of host.coordinator.pendingApprovals.values()) {
-    if (sessionId !== undefined && p.turn.sessionId !== sessionId) continue;
+    if (sessionId !== undefined && approvalSession(p.request, p.turn) !== sessionId) continue;
     if (!mine(p.turn.principalId)) continue;
-    host.sendMessage(
-      ws,
-      withTurnScope(
-        approvalRequestFrame(p.request, host.toolPermissions !== null),
-        p.turn,
-        p.turnId,
-      ),
-    );
+    redeliverApproval(host, ws, p);
   }
 }
 

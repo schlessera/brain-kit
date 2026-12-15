@@ -2338,7 +2338,9 @@ is a scoped 503. They never create authority.
 | `GET /api/sessions/:id/google/read-grants` | none | `{ grants: [{ id, operation, grantedAt, expiresAt, answeredCount, limit: 100 }] }` |
 | `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; ends that one grant (the same read allowed on another running host is that host's own grant); malformed input is 400 |
 
-Times are epoch milliseconds. Only live grants are listed. A grant binds the
+Times are epoch milliseconds. Only live grants are listed. Calendar grants
+use the [read operations](wire.md#google-read-approvals-additive-4207).
+A grant for busy intervals cannot authorize event content. A grant binds the
 session, principal, brain, account identity, operation and the host that
 issued it: the same grant on another running host on the same UI database is
 that host's own, and neither host's replaces the other's (#5604). It expires after
@@ -2546,7 +2548,8 @@ cleanup }` with `cleanup` `pending`, `partial` or `unknown`; confirm continues
 each under its own operation, which needs no new review. `purges` lists what
 confirm empties, in order:
 `google_home` (the token file and the rest of the home's Google files), then
-`google_read_grants`, `google_read_answers`, `google_read_items`,
+`google_calendar_handles` (including kept chats), `google_read_grants`,
+`google_read_answers`, `google_read_items`,
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
 `google_call_events`, since #5793 `google_write_receipts` (the Gmail write
 receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
@@ -2574,7 +2577,7 @@ disconnect already running is 409 `reason: "busy"`. Each changes nothing.
 Otherwise confirm, in order:
 
 1. closes Google admission on the host, in the same step as the check above.
-   Every new Gmail call and message-body read refuses `unavailable` /
+   Every new Gmail or Calendar call and message-body read refuses `unavailable` /
    `disconnected`, sends Google nothing and records nothing, its audit line
    included. Every call already running is cancelled, a read or training card
    it waits on is withdrawn, and its result is withheld: from then on it
@@ -2835,7 +2838,15 @@ is 401, any other principal is 403, and a failure is a scoped 503
   the policy's account: `{ state, reason, detail, email, connectedAt,
   scopes, write, policyWrites, revocation, disconnect }`. `scopes` lists every
   scope the grant holds or the policy needs (`{ scope, granted, needed }`):
-  with Gmail on, the read and identity scopes, and Gmail's write scope when
+  with Calendar on, the identity scopes and `calendar.calendarlist.readonly`,
+  `calendar.events.readonly` and `calendar.events.freebusy` under
+  `https://www.googleapis.com/auth/`. A broader grant accepted by that
+  operation also satisfies its read requirement. Settings prefers an exact
+  grant. Otherwise it lists the first covering grant under its own name,
+  once even if it supplies several permissions, with `needed: true`.
+  Only an uncovered read requirement produces a missing scope row.
+  Gmail independently needs
+  the mail read and identity scopes, and Gmail's write scope when
   some write operation's mode is not `deny` (`policyWrites`); `null` when the
   token could not be opened. `write` is whether the grant holds the write
   scope (#5518). `revocation` and `disconnect` are as `/api/status` reports

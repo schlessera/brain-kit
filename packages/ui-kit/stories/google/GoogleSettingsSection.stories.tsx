@@ -80,7 +80,7 @@ export const Assembled = meta.story({
     ).toEqual([
       "2 Google",
       "3 Google's MCP endpoints",
-      "3 What Brain may do in Gmail",
+      "3 What Brain may do in Google Workspace",
       "3 Remembered Gmail approvals",
       "3 Doesn't train on your data",
     ]);
@@ -107,7 +107,9 @@ export const Connected = meta.story({
     await expect(
       root.querySelector("[data-google-write]")!.textContent,
       "the line names the grant, not what is allowed",
-    ).toBe("Write permission granted. Brain uses it only for the changes your policy allows.");
+    ).toBe(
+      "Gmail write permission granted. Brain uses it only for the changes your policy allows.",
+    );
     await expect(root.querySelector("[data-google-endpoint-state]")!.textContent).toBe(
       "Answering · checked 18:02",
     );
@@ -152,7 +154,7 @@ export const BroaderGrant = meta.story({
       root.querySelector("[data-google-scope='broader'] [data-google-scope-status]")!.textContent,
     ).toBe("Granted · your policy doesn't use it");
     await expect(root.querySelector("[data-google-write]")!.textContent).toBe(
-      "Write permission granted. Your policy allows no changes, so Brain doesn't use it.",
+      "Gmail write permission granted. Your policy allows no changes, so Brain doesn't use it.",
     );
   },
 });

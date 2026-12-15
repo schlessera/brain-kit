@@ -47,6 +47,7 @@ import {
   COMPUTE_TOOL_CONTRACTS,
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_NAMES,
+  CALENDAR_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
@@ -737,6 +738,7 @@ export function assemblePromptContext(
   const context = req.autonomous
     ? undefined
     : claudePromptContext(backend.brainPath, contextId, undefined, req.sessionId !== undefined);
+  const calendarTools = !!context && (req.sessionId === undefined || context.calendarTools());
   let append: string;
   if (context) {
     append = context.retainAppend(
@@ -761,6 +763,7 @@ export function assemblePromptContext(
             compute: true,
             github: true,
             google: true,
+            calendarTools,
           },
           undefined,
         ),
@@ -769,6 +772,7 @@ export function assemblePromptContext(
         .filter(Boolean)
         .join("\n\n"),
       req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
+      calendarTools,
     );
   } else {
     const brief =
@@ -843,7 +847,7 @@ export function assemblePromptContext(
           ...(req.budgetContext ? { budget: req.budgetContext } : {}),
         })
     : undefined;
-  return { contextId, context, append, prepare };
+  return { contextId, context, append, prepare, calendarTools };
 }
 
 function assembleClaudeSdkTurn(
@@ -852,7 +856,7 @@ function assembleClaudeSdkTurn(
 ): ClaudeSdkTurn {
   const { backend, req, profile, abortController, confirmPatterns, turnLock, log } = options;
   const roster = computeToolRoster(req, options.allowedTools);
-  const { turnTempTool, hosted, allowed } = roster;
+  const { turnTempTool, hosted } = roster;
   const { inferenceEnv, inheritedEnv, filteredEnv, childEnv, credentialEnv, providerKeys } =
     turnChildEnvironment(options, envelope);
   // A fast session is refused before anything persists, never run at another speed (#4310).
@@ -890,7 +894,7 @@ function assembleClaudeSdkTurn(
   }
   let retained: ReturnType<typeof retainSessionRequestShape> | undefined;
   let bridgeReservation: ReturnType<typeof createBridgedTurnReservation> | undefined;
-  const { contextId, context, append, prepare } = assemblePromptContext(
+  const { contextId, context, append, prepare, calendarTools } = assemblePromptContext(
     backend,
     req,
     roster,
@@ -934,6 +938,10 @@ function assembleClaudeSdkTurn(
     },
   );
   const subscriptionOnly = profile.billing !== "api";
+  const allowed =
+    context && !calendarTools
+      ? roster.allowed.filter((name) => !name.startsWith("mcp__brain-ui__brain_google_calendar_"))
+      : roster.allowed;
   const sdkOptions: Options = {
     ...(req.autonomous ? { persistSession: false } : {}),
     // Only the server's own MCP server; no project .mcp.json, user or plugin
@@ -1044,7 +1052,7 @@ function assembleClaudeSdkTurn(
   // bodies also return model-readable errors instead of acquiring authority.
   let assembledTools: unknown[] | undefined;
   sdkOptions.mcpServers = {
-    "brain-ui": turnMcpServer(backend, req, roster, turnTemp, (tools) => {
+    "brain-ui": turnMcpServer(backend, req, roster, turnTemp, calendarTools, (tools) => {
       assembledTools = tools;
     }),
   };
@@ -1262,6 +1270,7 @@ function turnMcpServer(
   req: StartTurnRequest,
   roster: ClaudeToolRoster,
   turnTemp: TurnTempAccess,
+  calendarTools: boolean,
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1299,7 +1308,7 @@ function turnMcpServer(
     // Interactive sessions only, whether or not the host holds a GitHub credential (#3797).
     ...(!req.autonomous ? { github: req.bridge } : {}),
     // Interactive sessions only, whether or not the host's policy enables Google (#4207).
-    ...(!req.autonomous ? { google: req.bridge } : {}),
+    ...(!req.autonomous ? { google: req.bridge, calendarTools } : {}),
     // Every interactive session, with or without attachments, so a file never changes the roster.
     ...(!req.autonomous ? { attachments: req.bridge } : {}),
     ...(turnTempTool
@@ -1409,6 +1418,7 @@ function buildAppend(
     compute: boolean;
     github: boolean;
     google: boolean;
+    calendarTools?: boolean;
   },
   turnBudgetMs: number | undefined,
 ): string {
@@ -1441,6 +1451,13 @@ function buildAppend(
               trash: visibleToolName(GMAIL_TOOL_NAMES.trash, "claude"),
               draft: visibleToolName(GMAIL_TOOL_NAMES.draft, "claude"),
               send: visibleToolName(GMAIL_TOOL_NAMES.send, "claude"),
+              calendar: tools.calendarTools
+                ? {
+                    read: visibleToolName(CALENDAR_TOOL_NAMES.read, "claude"),
+                    event: visibleToolName(CALENDAR_TOOL_NAMES.event, "claude"),
+                    respond: visibleToolName(CALENDAR_TOOL_NAMES.respond, "claude"),
+                  }
+                : undefined,
             },
           }
         : {}),

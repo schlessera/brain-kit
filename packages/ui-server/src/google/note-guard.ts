@@ -23,7 +23,7 @@
  * 4. What never enters a note (raw headers, Gmail metadata as a field, a
  *    Gmail id outside the source line, a source line that is not valid)
  *    refuses with the guidance. No card can allow it.
- * 5. A write that repeats a mail from this chat, {@link GOOGLE_NOTE_RUN_WORDS}
+ * 5. A write that repeats a Google result from this chat, {@link GOOGLE_NOTE_RUN_WORDS}
  *    or more words in a row, or, where coverage is unknown, any write that
  *    adds that many words, goes on only when the owner allows it on the note
  *    card, raised only on an interactive turn of the owner's while one of the
@@ -58,10 +58,9 @@ import {
   notePreview,
   noteWords,
   noteWriteTexts,
-  type NoteRecord,
 } from "./note-rule.js";
 import type { GoogleNoteModuleTools } from "./note-module-tools.js";
-import type { GoogleNoteGapCause, GoogleNoteState } from "./note-prints.js";
+import type { GoogleNoteGapCause, GoogleNoteState, GoogleNoteRecordRead } from "./note-prints.js";
 
 /** The turn a write belongs to, bound by the host. */
 export interface GoogleNoteTurn {
@@ -85,18 +84,18 @@ export interface GoogleNoteGuard {
 /** What the gate reads of a chat's record (`./note-prints.ts`). */
 interface GoogleNoteStore {
   state(chat: string): GoogleNoteState;
-  load(chat: string): NoteRecord & { malformed: boolean };
+  load(chat: string): GoogleNoteRecordRead;
   /** Records why the chat's coverage is unknown; rejects when it cannot. */
   markGap(chat: string, cause: GoogleNoteGapCause): Promise<void>;
 }
 
 const NOTHING = GOOGLE_NOTE_NOTHING_WRITTEN;
-const UNREADABLE = `The host could not read this chat's record of its Gmail results, so it cannot tell whether this write copies a mail. ${NOTHING} Try again.`;
+const UNREADABLE = `The host could not read this chat's record of its Google results, so it cannot tell whether this write copies them. ${NOTHING} Try again.`;
 /** Why the card was raised, as the refusal tells the model. */
 const COPIED = (words: number) =>
-  `This write repeats ${words} words of a mail from this chat word for word, ${GOOGLE_NOTE_RUN_WORDS} or more in a row.`;
+  `This write repeats ${words} words from a Google result in this chat word for word, ${GOOGLE_NOTE_RUN_WORDS} or more in a row.`;
 const UNCHECKED = (words: number, full: boolean) =>
-  `Brain cannot check this write of ${words} words against the mail this chat read: its record of the chat's Gmail results is ${full ? "full" : "incomplete"}.`;
+  `Brain cannot check this write of ${words} words because its record of the chat's Google results is ${full ? "full" : "incomplete"}.`;
 const REFUSED = {
   declined: (lead: string) =>
     `${lead} The owner chose not to write it. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
@@ -113,6 +112,7 @@ const GAP_WORDS: Record<GoogleNoteGapCause, string> = {
   predates_record: "the chat held Google results before the record began",
   record_missing: "the chat is marked as holding Google data but has no record",
   record_malformed: "a row of the record is damaged",
+  delivery_unknown: "delivery of a Google result could not be verified",
   record_full: "the record was full when a result came, and keeps no more",
 };
 
@@ -184,7 +184,7 @@ export function createGoogleNoteGuard(options: {
     if (!logged.has(`${cause}\n${chat}`)) {
       logged.add(`${cause}\n${chat}`);
       report(
-        `The Google note rule cannot check writes in chat ${chat} against its mail: ${GAP_WORDS[cause]}. Every write of ${GOOGLE_NOTE_RUN_WORDS} words or more there asks the owner.`,
+        `The Google note rule cannot check writes in chat ${chat} against its Google results: ${GAP_WORDS[cause]}. Every write of ${GOOGLE_NOTE_RUN_WORDS} words or more there asks the owner.`,
       );
     }
     if (recorded) return;
@@ -244,7 +244,7 @@ export function createGoogleNoteGuard(options: {
     // Not a module tool after all: it writes nothing the rule reads, whatever the record says.
     if (!what) return null;
     if (!state) return unreadable(stateError);
-    let record: NoteRecord & { malformed: boolean };
+    let record: GoogleNoteRecordRead;
     try {
       record = options.store.load(chat);
     } catch (error) {
@@ -256,7 +256,11 @@ export function createGoogleNoteGuard(options: {
     if (state.marked && !state.covered && !causes.has("predates_record"))
       causes.add("record_missing");
     if (record.malformed) causes.add("record_malformed");
-    for (const cause of causes) await gap(chat, cause, state.gaps.includes(cause));
+    if (record.deliveryUnknown) causes.add("delivery_unknown");
+    // A foreign commit already records uncertainty. Do not make a temporary
+    // gap permanent in the source while its writer is settling it.
+    for (const cause of causes)
+      await gap(chat, cause, cause === "delivery_unknown" || state.gaps.includes(cause));
     const unknown = causes.size > 0;
     const full = causes.has("record_full");
     const verdict = judgeNoteWrite(what.texts, record, what.alone, what.shell === true);
@@ -299,7 +303,7 @@ export function createGoogleNoteGuard(options: {
         }),
         description:
           ask.check === "copy"
-            ? "Write a whole mail into your brain?"
+            ? "Save copied Google text in your brain?"
             : "Write this into your brain unchecked?",
         // First shown only while an owner's client can show it (#5612), as the training warning is: one whose
         // owner's last client left first is withdrawn at delivery, not parked for a reconnect. Nothing else

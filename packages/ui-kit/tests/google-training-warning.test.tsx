@@ -54,7 +54,7 @@ describe("the pending warning", () => {
   );
   test("names the recipient, how it sends, where to, and the Google account", () => {
     expect(doc.querySelector("h3")?.textContent, "TRAINING_CARD_QUESTION").toBe(
-      "Send your Gmail results to Anthropic?",
+      "Send your Google results to Anthropic?",
     );
     expect(text(doc, "recipient"), "TRAINING_CARD_NAMES_RECIPIENT").toBe("Anthropic");
     expect(text(doc, "route")).toBe("Claude · subscription");
@@ -62,6 +62,7 @@ describe("the pending warning", () => {
     expect(text(doc, "account"), "TRAINING_CARD_NAMES_ACCOUNT").toBe("odysseus@example.com");
   });
   test("says what Proceed confirms, and offers exactly Proceed and Don't send", () => {
+    expect(text(doc, "why"), "TRAINING_COVERS_CALENDAR").toContain("Gmail and Calendar");
     expect(text(doc, "ask")).toBe(
       "Proceed only if this Anthropic account does not train on your data. Brain can't check that setting for you.",
     );
@@ -113,7 +114,7 @@ describe("answered, it is one line with no choices", () => {
           answer={answer}
         />,
       );
-      expect(text(doc, "line")).toBe(`${words} · Gmail to Anthropic · odysseus@example.com`);
+      expect(text(doc, "line")).toBe(`${words} · Google to Anthropic · odysseus@example.com`);
       expect(
         doc.querySelector("[data-google-training-choices]"),
         "TRAINING_ANSWERED_NO_CHOICES",
@@ -128,7 +129,7 @@ describe("answered, it is one line with no choices", () => {
       />,
     );
     expect(text(doc, "line")).toBe(
-      "Ended without an answer · Gmail to Anthropic · odysseus@example.com",
+      "Ended without an answer · Google to Anthropic · odysseus@example.com",
     );
   });
 });
@@ -146,7 +147,7 @@ describe("what the card is called (#5579, #5588)", () => {
     expect(
       [card.getAttribute("role"), card.getAttribute("aria-label")],
       "TRAINING_CARD_GROUP_NAME",
-    ).toEqual(["group", "Brain asks: Send your Gmail results to Anthropic?"]);
+    ).toEqual(["group", "Brain asks: Send your Google results to Anthropic?"]);
     expect(googleTrainingCardName(claudeSubscription), "TRAINING_CARD_NAME_HELPER").toBe(
       card.getAttribute("aria-label") ?? "",
     );
@@ -154,10 +155,10 @@ describe("what the card is called (#5579, #5588)", () => {
 
   test("settled, it is named by its outcome in the line's own words and where the results go, never as still asking", () => {
     const cases: [GoogleTrainingAnswer | "expired" | "answered", string][] = [
-      ["proceed", "Brain's training warning: confirmed, Gmail to Anthropic"],
-      ["decline", "Brain's training warning: not sent, Gmail to Anthropic"],
-      ["expired", "Brain's training warning: ended without an answer, Gmail to Anthropic"],
-      ["answered", "Brain's training warning: answered on another device, Gmail to Anthropic"],
+      ["proceed", "Brain's training warning: confirmed, Google to Anthropic"],
+      ["decline", "Brain's training warning: not sent, Google to Anthropic"],
+      ["expired", "Brain's training warning: ended without an answer, Google to Anthropic"],
+      ["answered", "Brain's training warning: answered on another device, Google to Anthropic"],
     ];
     for (const [settled, name] of cases)
       expect(

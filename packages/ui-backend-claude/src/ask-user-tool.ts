@@ -141,6 +141,7 @@ export function createBrainUiMcpServer(handlers: {
   github?: Pick<BackendBridge, "github">;
   /** The host Gmail tools (#4207); interactive sessions only. */
   google?: Pick<BackendBridge, "google">;
+  calendarTools?: boolean;
   /** On-demand reads of the conversation's composer originals (#3154); interactive sessions only. */
   attachments?: Pick<BackendBridge, "readAttachment">;
   application?: Pick<BackendBridge, "applyBrain" | "readBrainBase" | "applyImageMask">;
@@ -260,7 +261,8 @@ export function createBrainUiMcpServer(handlers: {
   if (handlers.compute) registerComputeTools(server.instance, handlers.compute, observe);
   if (handlers.apify) registerApifyTools(server.instance, handlers.apify, observe);
   if (handlers.github) registerGithubTools(server.instance, handlers.github, observe);
-  if (handlers.google) registerGoogleTools(server.instance, handlers.google, observe);
+  if (handlers.google)
+    registerGoogleTools(server.instance, handlers.google, observe, handlers.calendarTools);
   if (handlers.attachments)
     registerReadAttachmentTool(server.instance, handlers.attachments, observe);
   if (handlers.application && (handlers.stableRoster || handlers.application.applyBrain))

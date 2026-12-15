@@ -230,7 +230,7 @@ function checkWords(
  *   slot while no disconnect flow is open, and sends Google nothing: the
  *   remembered approvals, each revocable (#4218 review F6; Settings ›
  *   Security no longer lists them), and the training confirmations, each
- *   withdrawable (#5599 item 34), because a chat that holds Gmail results
+ *   withdrawable (#5599 item 34), because a chat that holds Google results
  *   still sends them to a confirmed model provider while Google is
  *   restricted. Nothing there extends consent: no voice provider is offered
  *   for confirmation.
@@ -679,7 +679,7 @@ export function GoogleSection({
           variant="card"
           icon="mail"
           title="Google"
-          subtitle="Gmail through Google's MCP servers"
+          subtitle="Gmail and Calendar"
           value={read ? rowValue(read.account) : failed ? "Couldn't load" : "Checking…"}
           chevron
           onClick={onOpen}

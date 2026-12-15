@@ -72,10 +72,10 @@ export const Pending = meta.story({
   play: async ({ canvas, canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });
     await expect(
-      canvas.getByRole("group", { name: "Brain asks: Write a whole mail into your brain?" }),
+      canvas.getByRole("group", { name: "Brain asks: Save copied Google text in your brain?" }),
     ).toBeVisible();
     await expect(
-      canvas.getByRole("heading", { name: "Write a whole mail into your brain?" }),
+      canvas.getByRole("heading", { name: "Save copied Google text in your brain?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "path"), "NOTE_CARD_NAMES_PATH").toBe(
       "notes/voyage-to-pylos.md",
@@ -87,7 +87,7 @@ export const Pending = meta.story({
       "Brain commits and pushes your notes, so the full text stays in your Git history. Disconnecting Google can't remove it.",
     );
     await expect(choiceNames(canvasElement), "NOTE_CARD_TWO_CHOICES").toEqual([
-      "Write it once: this whole mail goes into the note",
+      "Write it once with the copied text",
       "Don't write, nothing enters your brain",
     ]);
     await expect(fact(canvasElement, "note"), "NOTE_CARD_ONCE").toBe(
@@ -128,7 +128,7 @@ export const Unverified = meta.story({
       canvas.getByRole("heading", { name: "Write this into your brain unchecked?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "why"), "NOTE_UNVERIFIED_WHY").toBe(
-      "Brain can't tell whether this write copies a mail: its record of the mail this chat read is incomplete. Read the text below before it goes in.",
+      "Brain can't check this write because its record of this chat's Google results is incomplete. Read the text below before it goes in.",
     );
     await expect(fact(canvasElement, "words"), "NOTE_UNVERIFIED_COUNTS").toBe(
       "58 words, unchecked",
@@ -155,7 +155,7 @@ export const UnverifiedFull = meta.story({
       canvas.getByRole("heading", { name: "Write this into your brain unchecked?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "why"), "NOTE_FULL_RECORD_WHY").toBe(
-      "Brain can't tell whether this write copies a mail: this chat has read more mail than its record can hold. Read the text below before it goes in.",
+      "Brain can't check this write because this chat's record of Google results is full. Read the text below before it goes in.",
     );
     await showsTheWrite(
       canvasElement,
@@ -222,9 +222,7 @@ export const Capture = meta.story({
 export const Answers = meta.story({
   ...desktop,
   play: async ({ args, canvas }) => {
-    await canvas
-      .getByRole("button", { name: "Write it once: this whole mail goes into the note" })
-      .click();
+    await canvas.getByRole("button", { name: "Write it once with the copied text" }).click();
     await expect(args.onAnswer, "NOTE_CARD_WRITE").toHaveBeenLastCalledWith("write");
     await canvas.getByRole("button", { name: "Don't write, nothing enters your brain" }).click();
     await expect(args.onAnswer, "NOTE_CARD_DECLINE").toHaveBeenLastCalledWith("decline");
@@ -244,7 +242,7 @@ export const HeldKeys = meta.story({
       (args.onAnswer as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
     const before = answers();
     for (const name of [
-      "Write it once: this whole mail goes into the note",
+      "Write it once with the copied text",
       "Don't write, nothing enters your brain",
     ]) {
       const button = canvas.getByRole("button", { name });
@@ -254,7 +252,7 @@ export const HeldKeys = meta.story({
     }
     await expect(answers(), "NOTE_HELD_OR_COMPOSING_NOTHING").toBe(before);
     canvas
-      .getByRole("button", { name: "Write it once: this whole mail goes into the note" })
+      .getByRole("button", { name: "Write it once with the copied text" })
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await expect(answers(), "NOTE_FRESH_ENTER_ONCE").toBe(before + 1);
     await expect(args.onAnswer, "NOTE_FRESH_ENTER_WRITES").toHaveBeenLastCalledWith("write");
@@ -268,7 +266,7 @@ export const Written = meta.story({
   play: async ({ canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
     const line = canvasElement.querySelector<HTMLElement>("[data-google-note-line]")!;
-    await expect(line.textContent).toBe("Written · Whole mail · notes/voyage-to-pylos.md");
+    await expect(line.textContent).toBe("Written · Copied text · notes/voyage-to-pylos.md");
     const text = line.querySelector<HTMLElement>("[data-google-note-line-text]")!;
     await expect(text.getBoundingClientRect().height, "NOTE_ANSWERED_ONE_LINE").toBeLessThan(
       1.5 * parseFloat(getComputedStyle(text).lineHeight),
@@ -288,7 +286,7 @@ export const NotWritten = meta.story({
   play: async ({ canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
     await expect(canvasElement.querySelector("[data-google-note-line]")!.textContent).toBe(
-      "Not written · Whole mail · notes/voyage-to-pylos.md",
+      "Not written · Copied text · notes/voyage-to-pylos.md",
     );
   },
 });
@@ -300,7 +298,7 @@ export const Expired = meta.story({
   ...desktop,
   play: async ({ canvasElement }) => {
     await expect(canvasElement.querySelector("[data-google-note-line]")!.textContent).toBe(
-      "Ended without an answer · Whole mail · notes/voyage-to-pylos.md",
+      "Ended without an answer · Copied text · notes/voyage-to-pylos.md",
     );
   },
 });
@@ -315,7 +313,7 @@ export const WrittenOpen = meta.story({
     await line.click();
     await expect(line).toHaveAttribute("aria-expanded", "true");
     await expect(
-      canvas.getByRole("heading", { name: "Write a whole mail into your brain?" }),
+      canvas.getByRole("heading", { name: "Save copied Google text in your brain?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "answer")).toBe(
       "You let this one write go in as it was. A later write asks again.",

@@ -124,20 +124,23 @@ test("Claude fixed system names the host GitHub tools on every request", () => {
 // The host Gmail tools are in every interactive request's tools and the fixed
 // brief names them (#4207); the identity guards above hold their bytes across
 // turns, and every scenario carries them.
-const GMAIL_TOOLS = [
+const GOOGLE_TOOLS = [
   "brain_google_gmail_search",
   "brain_google_gmail_read",
   "brain_google_gmail_modify",
   "brain_google_gmail_trash",
   "brain_google_gmail_draft",
   "brain_google_gmail_send",
+  "brain_google_calendar_read",
+  "brain_google_calendar_event",
+  "brain_google_calendar_respond",
 ];
-test("Claude lists the host Gmail tools on every request and the fixed system names them", () => {
+test("Claude lists all nine Google tools throughout sessions opened with the current roster", () => {
   for (const [name, capture] of Object.entries(captures))
     for (const exchange of main(capture)) {
       const names = (body(exchange).tools as { name: string }[]).map((tool) => tool.name);
       expect(
-        GMAIL_TOOLS.filter((tool) => !names.includes(`mcp__brain-ui__${tool}`)),
+        GOOGLE_TOOLS.filter((tool) => !names.includes(`mcp__brain-ui__${tool}`)),
         `GMAIL_TOOLS_IN_EVERY_REQUEST ${name}`,
       ).toEqual([]);
     }
@@ -150,6 +153,8 @@ test("Claude lists the host Gmail tools on every request and the fixed system na
       expect(text, "GOOGLE_NEW_BRIEF_READ_APPROVAL").toContain(
         "A read may wait for the owner's approval.",
       );
+      for (const name of ["read", "event", "respond"])
+        expect(text, "CALENDAR_NEW_BRIEF").toContain("brain_google_calendar_" + name);
       expect(text, "GOOGLE_NEW_BRIEF_DENIAL").toContain("approval_denied");
       expect(text, `GMAIL_TOOLS_NOTE_NAMES ${name}`).toContain(
         "`mcp__brain-ui__brain_google_gmail_search`",
@@ -811,6 +816,9 @@ test("#4306 managed Claude worker relay keeps inline reads and bridge tools, def
     "brain_google_gmail_modify",
     "brain_google_gmail_draft",
     "brain_google_gmail_send",
+    "brain_google_calendar_read",
+    "brain_google_calendar_event",
+    "brain_google_calendar_respond",
     "brain_google_gmail_trash",
     "read_attachment",
     "brain_add",

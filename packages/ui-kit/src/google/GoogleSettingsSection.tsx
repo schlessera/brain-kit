@@ -221,6 +221,9 @@ export function GoogleSettingsSection(p: GoogleSettingsSectionProps) {
         <>
           <AccountCard
             account={account}
+            showGmailWrite={
+              !p.endpoints?.length || p.endpoints.some(({ service }) => service === "gmail")
+            }
             off={p.enabled === false}
             onOpenDisconnect={p.onOpenDisconnect}
           />
@@ -325,10 +328,12 @@ function NotSetUpCard({ setupGuide }: { setupGuide?: string }) {
 
 function AccountCard({
   account,
+  showGmailWrite,
   off,
   onOpenDisconnect,
 }: {
   account: GoogleAccountView | null;
+  showGmailWrite: boolean;
   /** The policy turns Google off: the card says so instead of what the policy allows. */
   off: boolean;
   onOpenDisconnect?: () => void;
@@ -466,7 +471,7 @@ function AccountCard({
         {restricted ? null : off ? (
           <PolicyOff />
         ) : (
-          <WriteLine write={account.write} policyWrites={account.policyWrites} />
+          showGmailWrite && <WriteLine write={account.write} policyWrites={account.policyWrites} />
         )}
 
         {onOpenDisconnect && !restricted ? (
@@ -718,7 +723,7 @@ function WriteLine({ write, policyWrites }: { write: boolean | null; policyWrite
       </span>
       <span style={{ minWidth: 0 }}>
         <span style={{ fontWeight: 600 }}>
-          {write ? "Write permission granted. " : "Read only. "}
+          {write ? "Gmail write permission granted. " : "Gmail is read only. "}
         </span>
         {words}
       </span>

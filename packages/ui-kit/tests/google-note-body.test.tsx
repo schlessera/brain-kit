@@ -83,7 +83,7 @@ describe("the pending card", () => {
   const doc = draw(<GoogleNoteBodyCard {...voyageNote} onAnswer={() => {}} />);
   test("says where the write goes, how much repeats the mail, and that Git history keeps it", () => {
     expect(doc.querySelector("h3")?.textContent, "NOTE_CARD_QUESTION").toBe(
-      "Write a whole mail into your brain?",
+      "Save copied Google text in your brain?",
     );
     expect(text(doc, "path"), "NOTE_CARD_NAMES_PATH").toBe("notes/voyage-to-pylos.md");
     expect(text(doc, "words"), "NOTE_CARD_COUNTS_WORDS").toBe("112 words, word for word");
@@ -115,10 +115,7 @@ describe("the pending card", () => {
         b.getAttribute("aria-label"),
       ),
       "NOTE_CARD_TWO_CHOICES",
-    ).toEqual([
-      "Write it once: this whole mail goes into the note",
-      "Don't write, nothing enters your brain",
-    ]);
+    ).toEqual(["Write it once with the copied text", "Don't write, nothing enters your brain"]);
     expect(text(doc, "note"), "NOTE_CARD_ONCE").toBe(
       "Only this write, exactly as it is. A later write asks again.",
     );
@@ -154,7 +151,7 @@ test("a write Brain cannot check says so: its record of the chat's mail is incom
     "Write this into your brain unchecked?",
   );
   expect(text(doc, "why"), "NOTE_UNVERIFIED_WHY").toBe(
-    "Brain can't tell whether this write copies a mail: its record of the mail this chat read is incomplete. Read the text below before it goes in.",
+    "Brain can't check this write because its record of this chat's Google results is incomplete. Read the text below before it goes in.",
   );
   expect(text(doc, "words"), "NOTE_UNVERIFIED_COUNTS").toBe("58 words, unchecked");
   expect(
@@ -181,7 +178,7 @@ describe("answered, it is one line with no choices", () => {
     test(answer, () => {
       const doc = draw(<GoogleNoteBodyCard {...voyageNote} answer={answer} />);
       expect(text(doc, "line"), `NOTE_ANSWERED_LINE ${answer}`).toBe(
-        `${words} · Whole mail · notes/voyage-to-pylos.md`,
+        `${words} · Copied text · notes/voyage-to-pylos.md`,
       );
       expect(
         doc.querySelector("[data-google-note-choices]"),
@@ -196,7 +193,7 @@ describe("answered, it is one line with no choices", () => {
   });
   test("closed elsewhere names no choice", () => {
     const doc = draw(<GoogleNoteBodyCard {...capture} closed="expired" />);
-    expect(text(doc, "line")).toBe("Ended without an answer · Whole mail · a new note");
+    expect(text(doc, "line")).toBe("Ended without an answer · Copied text · a new note");
   });
 });
 
@@ -204,17 +201,17 @@ describe("answered, it is one line with no choices", () => {
 test("a write Brain cannot check because the chat's record is full says that cause, and only an unchecked card does", () => {
   const full = draw(<GoogleNoteBodyCard {...fullRecordNote} onAnswer={() => {}} />);
   expect(text(full, "why"), "NOTE_FULL_RECORD_WHY").toBe(
-    "Brain can't tell whether this write copies a mail: this chat has read more mail than its record can hold. Read the text below before it goes in.",
+    "Brain can't check this write because this chat's record of Google results is full. Read the text below before it goes in.",
   );
   const incomplete = draw(
     <GoogleNoteBodyCard {...unverifiedNote} record="incomplete" onAnswer={() => {}} />,
   );
   expect(text(incomplete, "why"), "NOTE_INCOMPLETE_RECORD_WHY").toBe(
-    "Brain can't tell whether this write copies a mail: its record of the mail this chat read is incomplete. Read the text below before it goes in.",
+    "Brain can't check this write because its record of this chat's Google results is incomplete. Read the text below before it goes in.",
   );
   const copy = draw(<GoogleNoteBodyCard {...voyageNote} record="full" onAnswer={() => {}} />);
   expect(text(copy, "why"), "NOTE_FULL_RECORD_ONLY_UNCHECKED").toBe(
-    "This write repeats a mail from this chat word for word. Notes hold facts, a summary in your words and short quotes; a whole mail goes in only if you say so.",
+    "This write copies text from a Gmail or Calendar result in this chat. Save facts, a summary in your own words or short quotes unless you want to keep the full text.",
   );
   const answered = draw(<GoogleNoteBodyCard {...fullRecordNote} answer="write" />);
   expect(answered.querySelector("[data-google-note-line]")?.textContent).toBe(
@@ -232,7 +229,7 @@ test("a source line's web link is shown as the text it is, never as a link", () 
 describe("what the card is called (#5579, #5588)", () => {
   test("pending, its group is named as Brain's question; a host names its focus target the same", () => {
     for (const [fixture, name] of [
-      [voyageNote, "Brain asks: Write a whole mail into your brain?"],
+      [voyageNote, "Brain asks: Save copied Google text in your brain?"],
       [unverifiedNote, "Brain asks: Write this into your brain unchecked?"],
     ] as const) {
       const card = draw(<GoogleNoteBodyCard {...fixture} onAnswer={() => {}} />).querySelector(
@@ -250,10 +247,10 @@ describe("what the card is called (#5579, #5588)", () => {
 
   test("settled, it is named by its outcome in the line's own words and what the write was, never as still asking", () => {
     const cases: [Parameters<typeof googleNoteSettledName>, string][] = [
-      [["copy", "write"], "Brain's note card: written, whole mail"],
-      [["copy", "decline"], "Brain's note card: not written, whole mail"],
+      [["copy", "write"], "Brain's note card: written, copied text"],
+      [["copy", "decline"], "Brain's note card: not written, copied text"],
       [["unverified", "write"], "Brain's note card: written, unchecked write"],
-      [["copy", "ended"], "Brain's note card: ended with the turn, whole mail"],
+      [["copy", "ended"], "Brain's note card: ended with the turn, copied text"],
     ];
     for (const [args, name] of cases)
       expect(googleNoteSettledName(...args), `NOTE_SETTLED_NAME: ${args.join(" ")}`).toBe(name);
@@ -312,10 +309,7 @@ describe("Enter and Space answer once per press", () => {
     expect(
       buttons.map((b) => b.getAttribute("aria-label")),
       "NOTE_HELD_KEYS_BUTTONS",
-    ).toEqual([
-      "Write it once: this whole mail goes into the note",
-      "Don't write, nothing enters your brain",
-    ]);
+    ).toEqual(["Write it once with the copied text", "Don't write, nothing enters your brain"]);
     for (const button of buttons)
       for (const key of ["Enter", " "])
         for (const init of [{ repeat: true }, { isComposing: true }])

@@ -92,7 +92,7 @@ export interface GooglePolicyControlsProps {
   onPropose(edit: GooglePolicyEdit): Promise<void>;
 }
 
-const HEADING_TEXT = "What Brain may do in Gmail";
+const HEADING_TEXT = "What Brain may do in Google Workspace";
 const EXPLAINER_TEXT =
   "Each change here is proposed as an edit to your policy file. Nothing changes until you approve it.";
 const PENDING_TEXT = "Proposed. Nothing changes until you approve it.";

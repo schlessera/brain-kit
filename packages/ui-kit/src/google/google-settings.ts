@@ -87,8 +87,8 @@ export const MODE_WORDS: Record<GooglePolicyModeView, string> = {
 /** Each class, as Settings names it, and what falls in it. */
 export const CLASS_WORDS: Record<GoogleEffectClassView, { title: string; text: string }> = {
   read: {
-    title: "Reading mail",
-    text: "Searching, reading and listing labels. A read has no card to ask with, so it is allowed or denied.",
+    title: "Gmail and Calendar reads",
+    text: "This default applies to enabled services unless you override an operation below. Google may still ask for approval.",
   },
   reversible: {
     title: "Changes Brain can reverse",
@@ -102,6 +102,11 @@ export const CLASS_WORDS: Record<GoogleEffectClassView, { title: string; text: s
 
 /** An operation's words: the read card's short name for a read, the journal's for a write. */
 const OPERATION_WORDS: Record<string, string> = {
+  "calendar.calendars.list": "List calendars",
+  "calendar.events.list": "List calendar events",
+  "calendar.events.search": "Search the primary calendar",
+  "calendar.events.get": "Read a calendar event",
+  "calendar.freebusy": "Check availability",
   "gmail.search": "Mail search",
   "gmail.thread.get": "Read thread",
   "gmail.message.get": "Read email",
@@ -179,7 +184,7 @@ export interface GoogleDisconnectRecordView {
  * refused the request.
  */
 export interface GoogleEndpointView {
-  /** `gmail`, later `calendar`. */
+  /** `gmail` or `calendar`. */
   service: string;
   /** The endpoint's address. */
   url: string;
@@ -202,6 +207,14 @@ export interface GoogleEndpointView {
 }
 
 const SCOPE_WORDS: Record<string, string> = {
+  "https://www.googleapis.com/auth/calendar": "Manage calendars and events",
+  "https://www.googleapis.com/auth/calendar.readonly": "Read calendars and events",
+  "https://www.googleapis.com/auth/calendar.calendarlist": "Manage your calendar list",
+  "https://www.googleapis.com/auth/calendar.events": "Read and change calendar events",
+  "https://www.googleapis.com/auth/calendar.freebusy": "Check availability",
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly": "List your calendars",
+  "https://www.googleapis.com/auth/calendar.events.readonly": "Read calendar events",
+  "https://www.googleapis.com/auth/calendar.events.freebusy": "Check availability",
   "https://www.googleapis.com/auth/gmail.readonly": "Read your mail",
   "https://www.googleapis.com/auth/gmail.modify": "Change your mail",
   openid: "Sign in with Google",
@@ -218,7 +231,7 @@ export const serviceWords = (service: string): string => SERVICE_WORDS[service] 
 /* ── Training confirmations (#5127) ─────────────────────────────────────── */
 
 /**
- * A model provider a Gmail result would reach, as the host's payload names
+ * A model provider a Google result would reach, as the host's payload names
  * it: the training warning card's recipient (`GoogleTrainingWarningCard`),
  * and the model half of a confirmation's (#5599 item 9: one type, one naming
  * table for both).
@@ -396,6 +409,7 @@ const PURGE_WORDS: Record<string, string> = {
   google_read_grants: "Chats' read grants",
   google_read_answers: "Google's read requests and how they were answered",
   google_read_items: "Mail details kept to name read requests",
+  google_calendar_handles: "Calendar handles and event details for approvals",
   google_read_item_gaps: "Notes of where those details are incomplete",
   google_call_events: "The record of each Google call",
 };

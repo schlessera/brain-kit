@@ -157,7 +157,7 @@ and [the tool contract](../integration-contract/mcp.md#host-github-tools-additiv
 
 ## Google tools
 
-A hosted turn reads and changes the owner's Gmail through six host tools. The
+A hosted turn can read Calendar and read or change the owner's Gmail. The
 host holds the Google credential in its own home, encrypted with a host-only
 key; workers never get it. [Google tools](google.md) covers the Google Cloud
 project and OAuth client, the credential home, connecting and disconnecting,

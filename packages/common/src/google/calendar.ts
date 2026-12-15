@@ -25,6 +25,27 @@ export const CALENDAR_OPERATIONS = [
 ] as const;
 export type CalendarOperation = (typeof CALENDAR_OPERATIONS)[number];
 
+/** The narrow grants requested by connect, and the alternatives Google's MCP tools accept. */
+export const CALENDAR_READ_SCOPES = {
+  calendars: "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  events: "https://www.googleapis.com/auth/calendar.events.readonly",
+  suggestions: "https://www.googleapis.com/auth/calendar.events.freebusy",
+} as const;
+export type CalendarScopeKind = keyof typeof CALENDAR_READ_SCOPES;
+export function calendarScopeFor(input: CalendarReadInput): CalendarScopeKind {
+  return input.target === "calendars" ? "calendars" : input.attendees ? "suggestions" : "events";
+}
+export function hasCalendarScope(granted: readonly string[], kind: CalendarScopeKind): boolean {
+  const full = "https://www.googleapis.com/auth/calendar";
+  return (
+    granted.includes(CALENDAR_READ_SCOPES[kind]) ||
+    granted.includes(full) ||
+    granted.includes(full + ".readonly") ||
+    granted.includes(full + (kind === "calendars" ? ".calendarlist" : ".events")) ||
+    (kind === "suggestions" && granted.includes(full + ".freebusy"))
+  );
+}
+
 export const CALENDAR_LIMITS = Object.freeze({
   page: 25,
   calendars: 25,
@@ -200,7 +221,7 @@ function interval(from?: EventPoint, to?: EventPoint) {
   return { start, end, all_day: start.length === 10 };
 }
 
-function availability(record: EventRecord) {
+function availability(record: EventRecord): "busy" | "free" | null {
   switch (record.availability) {
     case "AVAILABILITY_FREE":
       return "free";

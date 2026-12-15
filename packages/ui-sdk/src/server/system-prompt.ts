@@ -347,6 +347,7 @@ export interface GoogleToolsBrief {
   trash: string;
   draft: string;
   send: string;
+  calendar?: { read: string; event: string; respond: string };
 }
 
 /**
@@ -369,7 +370,14 @@ function googleToolsLine(tools: GoogleToolsBrief): string {
   view structured when ids, labels and dates are enough to act on, which keeps
   this session untainted, and content only to read what was written.
   A read may wait for the owner's approval. Change mail only with \`${tools.modify}\`,
-  \`${tools.trash}\`, \`${tools.draft}\` and \`${tools.send}\`.
+  \`${tools.trash}\`, \`${tools.draft}\` and \`${tools.send}\`.${
+    tools.calendar
+      ? `
+  Read Google Calendar with \`${tools.calendar.read}\`. Use structured for availability.
+  Incomplete coverage never proves free time. The note rule also covers Calendar text. Changes via \`${tools.calendar.event}\`
+  and replies via \`${tools.calendar.respond}\` are unavailable.`
+      : ""
+  }
   ${GOOGLE_NOTE_GUIDANCE}
   Copying ${GOOGLE_NOTE_RUN_WORDS} words or more needs the owner's note card, which only a file
   write tool can raise. Raw message headers and ${GOOGLE_NOTE_METADATA}

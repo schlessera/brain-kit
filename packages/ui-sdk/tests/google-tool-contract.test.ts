@@ -102,11 +102,16 @@ const PAGE: McpSearchPage = {
 const context = { labels: gmailLabelDirectory(LABELS) };
 
 describe("names and inputs", () => {
-  test("all six tools have fixed names in the catalog's roster order, reads first", () => {
+  test("all nine Google tools have fixed names including Calendar", () => {
     expect(
       c.GOOGLE_TOOL_CONTRACTS?.map((contract: { name: string }) => contract.name),
-      "GOOGLE_SIX_FIXED_NAMES",
-    ).toEqual(NAMES);
+      "GOOGLE_NINE_FIXED_NAMES",
+    ).toEqual([
+      ...NAMES,
+      "brain_google_calendar_read",
+      "brain_google_calendar_event",
+      "brain_google_calendar_respond",
+    ]);
     expect(c.GMAIL_READ_TOOL_NAMES, "GOOGLE_READ_TOOLS").toEqual(NAMES.slice(0, 2));
     expect(c.GMAIL_WRITE_TOOL_NAMES, "GOOGLE_WRITE_TOOLS").toEqual(NAMES.slice(2));
     // Every session pays the descriptions: they say what each tool does and how a refusal reads, and stay short.
@@ -229,6 +234,42 @@ describe("names and inputs", () => {
         "to",
       ],
       brain_google_gmail_send: ["draft_id"],
+      brain_google_calendar_read: [
+        "attendees",
+        "calendar",
+        "calendars",
+        "cursor",
+        "duration_minutes",
+        "end",
+        "event",
+        "limit",
+        "query",
+        "start",
+        "target",
+        "view",
+      ],
+      brain_google_calendar_event: [
+        "action",
+        "attendees",
+        "calendar",
+        "description",
+        "end",
+        "event",
+        "location",
+        "notification",
+        "scope",
+        "start",
+        "title",
+        "visibility",
+      ],
+      brain_google_calendar_respond: [
+        "calendar",
+        "comment",
+        "event",
+        "notification",
+        "response",
+        "scope",
+      ],
     });
     for (const [name, schema] of Object.entries(schemas))
       expect((schema as Schema).additionalProperties, `GOOGLE_INPUT_STRICT ${name}`).toBe(false);

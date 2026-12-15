@@ -27,6 +27,7 @@ import {
  * (#5547): every one for the disconnected account, so a reconnect warns again.
  */
 export const GOOGLE_HOST_STORES = [
+  "google_calendar_handles",
   "google_read_grants",
   "google_read_answers",
   "google_read_items",
@@ -49,6 +50,7 @@ const STORE_SQL: Readonly<
   >
 > = {
   // Session read authority: void on disconnect, whatever chat it belongs to.
+  google_calendar_handles: { table: "google_calendar_handles", where: "1=1", chatScoped: false },
   google_read_grants: { table: "google_read_grants", where: "1=1", chatScoped: false },
   // The answered dialog shows Google's message in its chat: kept with a kept chat.
   google_read_answers: { table: "google_read_answers", where: "1=1", chatScoped: true },
@@ -84,7 +86,7 @@ const STORE_SQL: Readonly<
 /**
  * The G2 write stores in `ui.db` the purge empties for the disconnected account (#5128), after the G1b stores. None
  * is chat content: each is state that acts on Google for the account, so a chat the owner keeps keeps none of its
- * rows. Calendar handles join once a calendar write records them (C1).
+ * rows. Calendar handles are purged with the read stores above.
  */
 export const GOOGLE_WRITE_STORES = [
   "google_inverses",

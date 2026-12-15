@@ -12,7 +12,7 @@ import {
   type GoogleReadAnswered,
   type GoogleReadApprovalItem,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
+import { procedureCaller, trackPendingEffect, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
 import { leaseLapsed } from "./host-lease.js";
 
@@ -53,6 +53,23 @@ const scope = (c: GoogleReadGrantContext) =>
 
 /** At most this many named items are kept per chat; the oldest go first (#5268). */
 export const GOOGLE_READ_ITEM_LIMITS = Object.freeze({ perSession: 1000 });
+const calendarScope = contextSchema.pick({
+  sessionId: true,
+  principalId: true,
+  brainId: true,
+  accountIdentity: true,
+});
+export type CalendarScope = z.infer<typeof calendarScope>;
+const calendarRecord = z
+  .strictObject({
+    handle: z.string().regex(/^(?:cal|ev)_[A-Za-z0-9_-]{22}$/),
+    calendarId: z.string().min(1).max(2048),
+    eventId: z.string().min(1).max(2048).nullable(),
+    item: GOOGLE_READ_APPROVAL_ITEM_SCHEMA.nullable(),
+    refresh: z.literal(true).optional(),
+  })
+  .refine((row) => row.handle.startsWith("ev_") === (row.eventId !== null));
+export type CalendarRecord = z.infer<typeof calendarRecord>;
 const namedItem = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.options[0];
 export type GoogleReadNamedItem = z.infer<typeof namedItem>;
 const itemKind = z.enum(["thread", "message"]);
@@ -186,6 +203,31 @@ export function setup(db: Database) {
     return seen;
   }
   return {
+    saveCalendarHandles(c: CalendarScope, rows: CalendarRecord[], now: number) {
+      calendarScope.parse(c);
+      z.array(calendarRecord).max(25).parse(rows);
+      z.int().nonnegative().parse(now);
+      db.transaction(() => {
+        assertLive(db, [["session", c.sessionId]]);
+        const insert = db.query(
+          "INSERT INTO google_calendar_handles (session_id,principal_id,brain_id,account_identity,handle,calendar_id,event_id,item_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        );
+        // An event may have appeared on several pages. Keep every surviving alias in this
+        // chat current, without bringing back a handle purged or evicted during get_event.
+        const refresh = db.query(
+          `UPDATE google_calendar_handles SET item_json=? WHERE ${where} AND calendar_id=? AND event_id=?`,
+        );
+        const owner = [c.sessionId, c.principalId, c.brainId, c.accountIdentity] as const;
+        for (const row of rows) {
+          const item = row.item ? JSON.stringify(row.item) : null;
+          if (row.refresh) refresh.run(item, ...owner, row.calendarId, row.eventId);
+          else insert.run(...owner, row.handle, row.calendarId, row.eventId, item, now);
+        }
+        db.query(
+          "DELETE FROM google_calendar_handles WHERE rowid IN (SELECT rowid FROM google_calendar_handles WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
+        ).run(c.sessionId, GOOGLE_READ_ITEM_LIMITS.perSession);
+      }).immediate();
+    },
     /**
      * Runs as the host starts, once it holds its lease (`initializeGoogleWrites`,
      * `packages/ui-server/src/google/startup.ts`). Another host's grants go only once its lease lapsed at `now`, or
@@ -437,6 +479,9 @@ export function createGoogleReadGrants(
 ) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = options.hostEpoch ?? null;
+  // Only released results enter this queue. A concurrent card can see the latest display
+  // record while the writer commits it, but only through a still-live handle in its own scope.
+  const publishing = new Map<string, { owner: CalendarScope; rows: CalendarRecord[] }[]>();
   /**
    * Answers this host has selected, or is selecting, but has not served (#5388). An id stays here from just
    * before its select until `serveAnswer`, or until a delete of its row succeeds. A select refused as not
@@ -554,6 +599,54 @@ export function createGoogleReadGrants(
     (retryTimer as { unref?: () => void }).unref?.();
   };
   return {
+    saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) =>
+      call("saveCalendarHandles", c, rows, now),
+    publishCalendarItems(owner: CalendarScope, rows: CalendarRecord[], now: number) {
+      const events = rows
+        .filter((row) => row.eventId !== null)
+        .map((row) => ({ ...row, refresh: true as const }));
+      if (!events.length) return;
+      const failed = (error: unknown) =>
+        tell(`Calendar approval details could not be refreshed: ${failureClass(error)}.`);
+      try {
+        const done = call("saveCalendarHandles", owner, events, now);
+        void trackPendingEffect(publishing, owner.sessionId, { owner, rows: events }, done).catch(
+          failed,
+        );
+      } catch (error) {
+        failed(error);
+      }
+    },
+    calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null {
+      calendarScope.parse(c);
+      assertLive(db, [["session", c.sessionId]]);
+      const row = db
+        .query<{ calendarId: string; eventId: string | null; item: string | null }, string[]>(
+          `SELECT calendar_id AS calendarId,event_id AS eventId,item_json AS item FROM google_calendar_handles WHERE ${where} AND handle=?`,
+        )
+        .get(c.sessionId, c.principalId, c.brainId, c.accountIdentity, handle);
+      if (!row) return null;
+      let item: GoogleReadApprovalItem | null = null;
+      if (row.item) {
+        try {
+          item = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.parse(JSON.parse(row.item));
+        } catch {
+          item = { known: false, reason: "unavailable" };
+        }
+      }
+      for (const { owner, rows } of publishing.get(c.sessionId) ?? []) {
+        if (
+          owner.principalId !== c.principalId ||
+          owner.brainId !== c.brainId ||
+          owner.accountIdentity !== c.accountIdentity
+        )
+          continue;
+        for (const record of rows)
+          if (record.calendarId === row.calendarId && record.eventId === row.eventId)
+            item = record.item;
+      }
+      return calendarRecord.parse({ ...row, handle, item });
+    },
     /** Stops writing held marks again; those still in memory are lost with the process (#5604 item 10). */
     close(): void {
       closed = true;

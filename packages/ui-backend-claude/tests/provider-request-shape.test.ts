@@ -68,6 +68,21 @@ test("a removed built-in returns the ordinary unknown-tool result and the turn c
   expect(captures.removed!.sessions).toHaveLength(3);
 });
 
+test("pre-Calendar Claude sessions keep their Gmail roster with or without a saved append", () => {
+  for (const name of ["legacy", "legacy-no-snapshot", "legacy-inherited"]) {
+    const capture = captures[name]!;
+    expect(main(capture).length).toBeGreaterThan(2);
+    for (const exchange of main(capture)) {
+      const google = body(exchange)
+        .tools.map((tool: { name: string }) => tool.name)
+        .filter((name: string) => name.startsWith("mcp__brain-ui__brain_google_"));
+      expect(google, "CALENDAR_RETAINED_ROSTER").toHaveLength(6);
+      expect(google.join(" ")).not.toContain("brain_google_calendar_");
+    }
+    expect(JSON.stringify(capture.appends)).not.toContain("brain_google_calendar_");
+  }
+});
+
 test("legacy sessions retain SDK inputs and wire tools after metadata and append upgrade", () => {
   const capture = captures.legacy!;
   expect(capture.sessions).toHaveLength(3);
@@ -192,6 +207,9 @@ test("#4325: static core reads survive non-blocking startup and graph discovery 
     "brain_google_gmail_trash",
     "brain_google_gmail_draft",
     "brain_google_gmail_send",
+    "brain_google_calendar_read",
+    "brain_google_calendar_event",
+    "brain_google_calendar_respond",
     "brain_add",
     "brain_update",
     "brain_archive",

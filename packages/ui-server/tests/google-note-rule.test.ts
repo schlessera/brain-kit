@@ -47,10 +47,12 @@ import {
   type GmailReadPayload,
   type GoogleToolCall,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createUiDb } from "../src/db/client.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
 import { createGoogleNoteGuard, type GoogleNoteTurn } from "../src/google/note-guard.js";
+import { createGoogleReadGrants } from "../src/google/read-grants.js";
 import * as notePrints from "../src/google/note-prints.js";
 
 const { createGoogleNotePrints } = notePrints;
@@ -72,6 +74,7 @@ import {
   HALL_REPLY,
   MISSING,
   SWINE,
+  calendarCatalog,
   createIthacaMcp,
   ithacaMail,
   pagedHall,
@@ -902,6 +905,7 @@ interface HostMode {
   untrusted?: "fail";
   release?: "refuse" | "after-noted" | "after-audit";
   fence?: boolean;
+  auditBarrier?: () => Promise<void>;
 }
 const RELEASE_REFUSED = {
   code: "unavailable" as const,
@@ -911,10 +915,13 @@ const RELEASE_REFUSED = {
 const RECORDED_AT = Date.parse("2026-07-12T09:05:00Z");
 
 /**
- * The Gmail tools with the note rule's record on a file-backed write worker, as app.ts builds them. `mail` replaces
+ * The Google tools with the note rule's record on a file-backed write worker, as app.ts builds them. `mail` replaces
  * Google's answers for the items it names.
  */
-function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode: HostMode = {}) {
+function host(
+  options: { calendar?: boolean; path?: string; mail?: Record<string, Step> } = {},
+  mode: HostMode = {},
+) {
   const home = googleHome();
   const path = options.path ?? join(home, "ui.db");
   const db = createUiDb(path),
@@ -932,11 +939,15 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
   const thread = mail[`get_thread ${HALL}`]!.data as { messages: { plaintextBody?: string }[] };
   thread.messages[1]!.plaintextBody = LETTER;
   // A thread read takes each message's body from its own read (#6012).
-  const fake = createIthacaMcp({
-    [`get_thread ${HALL}`]: { data: thread },
-    [`get_message ${HALL_REPLY}`]: { data: thread.messages[1] },
-    ...options.mail,
-  });
+  const fake = createIthacaMcp(
+    {
+      [`get_thread ${HALL}`]: { data: thread },
+      [`get_message ${HALL_REPLY}`]: { data: thread.messages[1] },
+      ...options.mail,
+    },
+    undefined,
+    options.calendar ? calendarCatalog() : undefined,
+  );
   cleanups.push(() => {
     void fake.stop();
   });
@@ -946,6 +957,15 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
   const audits: string[] = [];
   const tools = createGoogleToolsHost({
     fetch: fake.fetch,
+    readApprovals: options.calendar
+      ? {
+          store: createGoogleReadGrants(db, writer),
+          brainId: "ithaca",
+          hostEpoch: "ithaca-host",
+          policyHash: () => "ithaca-policy",
+          answered: () => {},
+        }
+      : undefined,
     principal: () => "owner",
     training: {
       admit: async () => ({
@@ -954,8 +974,9 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
           stage === "release" && (mode.release === "refuse" || changed) ? RELEASE_REFUSED : null,
       }),
     },
-    audit: (_scope, event) => {
+    audit: async (_scope, event) => {
       audits.push(event.outcome);
+      if (event.outcome === "returned") await mode.auditBarrier?.();
       if (mode.release === "after-audit") changed = true;
     },
     untrusted: async () => {
@@ -969,7 +990,7 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
         home: { path: home, check: "ok" },
         token: { present: true, opens: true },
         account: { email: "odysseus@example.com", subject: null },
-        scopes: [],
+        scopes: options.calendar ? ["https://www.googleapis.com/auth/calendar.readonly"] : [],
         connectedAt: "2026-07-12T09:00:00Z",
         revoked: false,
       }),
@@ -981,7 +1002,7 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
     },
     noted: async (turn, prints) => {
       if (mode.noted === "fail") throw new Error("the loom ledger is full");
-      const undo = await notes.record(turn.sessionId()!, prints, RECORDED_AT);
+      const undo = await notes.stage(turn.sessionId()!, prints, RECORDED_AT);
       // A disconnect that begins while the record is kept: the fence rises before the result returns.
       if (mode.fence) {
         mode.fence = false;
@@ -998,7 +1019,11 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
     sessionId: () => session,
     posture: "interactive",
     policy: () =>
-      resolveGooglePolicy({ enabled: true, account: "odysseus@example.com", services: ["gmail"] }),
+      resolveGooglePolicy({
+        enabled: true,
+        account: "odysseus@example.com",
+        services: options.calendar ? ["calendar"] : ["gmail"],
+      }),
     routing: async () => null,
     tainted: () => false,
   });
@@ -1142,6 +1167,339 @@ describe("the record each Google result keeps for its chat", () => {
   });
 });
 
+const calendarTool = "brain_google_calendar_read";
+const calendarRange = {
+  target: "events",
+  calendar: "primary",
+  start: "2026-07-12T00:00:00Z",
+  end: "2026-07-13T00:00:00Z",
+};
+function calendarNoteHost(mode: HostMode = {}) {
+  const event = {
+    id: "assembly",
+    summary: "Ithaca assembly",
+    description: QUOTED,
+    start: { date: "2026-07-12" },
+    end: { date: "2026-07-13" },
+  };
+  const h = host(
+    {
+      calendar: true,
+      mail: {
+        list_events: { data: { events: [event] } },
+        get_event: { data: event },
+        search_events: { data: { events: [event] } },
+        list_calendars: {
+          data: { calendars: [{ id: "primary", summary: "Ithaca", description: QUOTED }] },
+        },
+      },
+    },
+    mode,
+  );
+  h.db
+    .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+    .run("ogygia", "Voyage", RECORDED_AT, RECORDED_AT);
+  return h;
+}
+
+test("calendar note fingerprints span fields and cover nested attendee text without hashing handles", () => {
+  const title = run(0, 20);
+  const description = run(20, 20);
+  const prints = notePrintsOf({
+    kind: "event",
+    view: "content",
+    event: {
+      event: "ev_" + "a".repeat(22),
+      calendar: "primary",
+      recurring: false,
+      organizer: true,
+      availability: null,
+      status: null,
+      attendee_count: 1,
+      response: null,
+      untrusted: {
+        title,
+        description,
+        location: run(40, 40),
+        organizer: { name: run(80, 40), email: null },
+        attendees: [{ name: QUOTED, email: null }],
+        truncated: false,
+      },
+    },
+  });
+  const result = { ids: new Set(prints.ids), bodies: prints.bodies.map((body) => body.windows) };
+  for (const copied of [run(0, 40), run(40, 40), run(80, 40), QUOTED]) {
+    expect(judgeNoteWrite([copied], result)).toMatchObject({ kind: "copy" });
+  }
+  expect(prints.ids).toEqual([]);
+  expect(prints.bodies).toHaveLength(1);
+});
+
+for (const target of ["calendars", "events", "search", "event"] as const)
+  test(`calendar note guard asks before copying a released ${target} description`, async () => {
+    const h = calendarNoteHost();
+    const read = (input: unknown) => h.call("ogygia", calendarTool, input);
+    const list = await read(calendarRange);
+    if (!list.ok || list.tool !== calendarTool || list.result.kind !== "events")
+      throw new Error(JSON.stringify(list));
+    expect(h.notes.state("ogygia")).toMatchObject({ covered: true, content: false });
+    expect(h.rows("ogygia")).toEqual([]);
+    const guard = createGoogleNoteGuard({ store: h.notes, principal: () => "owner" });
+    const cards: PermissionRequest[] = [];
+    const write = (
+      content: string,
+      turn = noteTurn("ogygia", {
+        decide: async (request) => {
+          cards.push(request);
+          return { behavior: "deny", message: "no", userDenied: true };
+        },
+      }),
+    ) =>
+      guard.check(turn, {
+        toolUseId: "toolu_raft",
+        toolName: "write_file",
+        input: { path: "notes/voyage.md", content },
+      });
+    expect(await write(QUOTED), "CALENDAR_STRUCTURED_NOT_COPIED").toBeNull();
+    const event = list.result.events[0]!.event;
+    const input =
+      target === "events"
+        ? calendarRange
+        : target === "event"
+          ? { target, event, calendar: "primary" }
+          : target === "search"
+            ? { target, query: "assembly" }
+            : { target };
+    const result = await read({ ...input, view: "content" });
+    expect(result).toMatchObject({ ok: true, result: { view: "content" } });
+    expect(JSON.stringify(result)).toContain(QUOTED);
+    expect(await write(noteWords(QUOTED).slice(0, 39).join(" "))).toBeNull();
+    expect((await write(QUOTED)) ?? "allowed", "CALENDAR_NOTE_COPY_REFUSED").toContain(
+      "The owner chose not to write it.",
+    );
+    expect(cards).toMatchObject([
+      { input: { request: "note_body", check: "copy", words: noteWords(QUOTED).length } },
+    ]);
+    expect(cards[0]!.description).not.toContain("mail");
+    expect(await write(QUOTED, noteTurn("ogygia", { posture: "voice" }))).toContain("voice cannot");
+    expect(await write(QUOTED, noteTurn("ogygia", { decide: async () => ALLOW }))).toBeNull();
+    expect(await write(QUOTED, noteTurn("voyage"))).toBeNull();
+    expect(h.notes.load("ogygia").ids.size).toBe(0);
+    expect(holding(h.db, QUOTED)).toEqual([]);
+  });
+
+for (const withheld of [true, false])
+  test(`calendar pending prints stay out of concurrent note writes and handoff until release (withheld ${withheld})`, async () => {
+    const auditing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const h = calendarNoteHost({
+      ...(withheld ? { release: "after-audit" as const } : {}),
+      auditBarrier: () => {
+        auditing.resolve();
+        return finish.promise;
+      },
+    });
+    const guard = createGoogleNoteGuard({ store: h.notes, principal: () => "owner" });
+    const catalog = createSessionCatalog(() => h.db);
+    const inherited = () => catalog.handoffProvenance!("ogygia").prints.map((p) => p.kind);
+    const cards: PermissionRequest[] = [];
+    const write = () =>
+      guard.check(
+        noteTurn("ogygia", {
+          decide: async (card) => {
+            cards.push(card);
+            return { behavior: "deny", message: "no", userDenied: true };
+          },
+        }),
+        {
+          toolUseId: "toolu_raft",
+          toolName: "write_file",
+          input: { path: "notes/voyage.md", content: QUOTED },
+        },
+      );
+    expect(await write()).toBeNull();
+    const read = h.call("ogygia", calendarTool, { ...calendarRange, view: "content" });
+    await auditing.promise;
+    try {
+      expect(await write(), "CALENDAR_NO_PENDING_COPY_CARD").toBeNull();
+      expect(cards).toHaveLength(0);
+      expect(h.notes.state("ogygia").content).toBe(false);
+      expect(h.notes.load("ogygia").bodies).toHaveLength(0);
+      expect(inherited(), "CALENDAR_NO_PENDING_HANDOFF").toEqual(["covered"]);
+    } finally {
+      finish.resolve();
+      await read;
+    }
+    expect((await read).ok).toBe(!withheld);
+    expect(h.notes.state("ogygia").content).toBe(!withheld);
+    expect(inherited()).toEqual(withheld ? ["covered"] : ["body", "content", "covered"]);
+    if (withheld) expect(await write()).toBeNull();
+    else expect(await write()).toContain("The owner chose not to write it.");
+    expect(cards).toHaveLength(withheld ? 0 : 1);
+  });
+
+test("calendar prints expose exactly the shared rows when the second read releases first", async () => {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  const notes = createGoogleNotePrints(db);
+  const shared = { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] };
+  const page = { ...shared, bodies: [...shared.bodies, bodyPrints(PARAGRAPH)!] };
+  const first = notes.stage("ithaca", page, RECORDED_AT);
+  // Inline SQLite commits synchronously. Its reply is still on the way.
+  expect(notes.load("ithaca").bodies, "NOTE_HIDDEN_BEFORE_WORKER_REPLY").toHaveLength(0);
+  const undoFirst = await first;
+  const second = await notes.stage("ithaca", shared, RECORDED_AT);
+  expect(notes.state("ithaca").content).toBe(false);
+  second.publish();
+  expect(notes.state("ithaca").content, "NOTE_SHARED_MARK_VISIBLE").toBe(true);
+  const check = (text: string) => judgeNoteWrite([text], notes.load("ithaca")).kind;
+  expect(check(QUOTED), "NOTE_SHARED_RELEASE_VISIBLE").toBe("copy");
+  expect(check(PARAGRAPH), "NOTE_UNRELEASED_SIBLING_HIDDEN").toBe("clean");
+  await undoFirst();
+  const next = await notes.stage("ithaca", shared, RECORDED_AT);
+  expect(check(QUOTED), "NOTE_DELIVERED_STAYS_VISIBLE").toBe("copy");
+  await next();
+  expect(check(QUOTED)).toBe("copy");
+});
+
+test("calendar overlapping hosts keep pending prints private and retain the other host's delivery", async () => {
+  const path = join(googleHome(), "ui.db");
+  const a = createUiDb(path);
+  const b = createUiDb(path);
+  cleanups.push(() => {
+    a.close();
+    b.close();
+  });
+  const first = createGoogleNotePrints(a);
+  const second = createGoogleNotePrints(b);
+  const input = { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] };
+  await first.cover("ithaca", RECORDED_AT);
+  const undoFirst = await first.stage("ithaca", input, RECORDED_AT);
+  const inherited = () =>
+    createSessionCatalog(() => b).handoffProvenance!("ithaca").prints.map((p) => p.kind);
+  expect(inherited(), "NOTE_FOREIGN_PENDING_HANDOFF").toEqual(["covered", "gap"]);
+  expect(second.state("ithaca").gaps).toEqual(["delivery_unknown"]);
+  expect(second.state("ithaca").content).toBe(false);
+  expect(second.load("ithaca").bodies).toHaveLength(0);
+  const other = await second.stage("ithaca", input, RECORDED_AT);
+  await other.publish();
+  await undoFirst();
+  for (const store of [first, second]) {
+    expect(store.state("ithaca").gaps).toEqual([]);
+    expect(store.state("ithaca").content, "NOTE_FOREIGN_DELIVERY_VISIBLE").toBe(true);
+    expect(judgeNoteWrite([QUOTED], store.load("ithaca")).kind).toBe("copy");
+  }
+  expect(inherited()).toEqual(["body", "content", "covered"]);
+});
+
+test("calendar remote uncertainty prompts an unchecked write, never a copy claim, and clears on rollback", async () => {
+  const path = join(googleHome(), "ui.db");
+  const a = createUiDb(path);
+  const b = createUiDb(path);
+  cleanups.push(() => {
+    a.close();
+    b.close();
+  });
+  const first = createGoogleNotePrints(a);
+  const second = createGoogleNotePrints(b);
+  await first.cover("ithaca", RECORDED_AT);
+  // A prior release means that the content mark alone says nothing about
+  // the new body's delivery. Test the body lookup independently.
+  const prior = await first.stage(
+    "ithaca",
+    { content: true, ids: [], bodies: [bodyPrints(PARAGRAPH)!] },
+    RECORDED_AT,
+  );
+  await prior.publish();
+  const withdraw = await first.stage(
+    "ithaca",
+    { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] },
+    RECORDED_AT,
+  );
+  const cards: PermissionRequest[] = [];
+  const guard = createGoogleNoteGuard({ store: second, principal: () => "owner" });
+  const write = () =>
+    guard.check(
+      noteTurn("ithaca", {
+        decide: async (card) => {
+          cards.push(card);
+          return { behavior: "deny", message: "no", userDenied: true };
+        },
+      }),
+      {
+        toolUseId: "toolu_sail",
+        toolName: "write_file",
+        input: { path: "notes/voyage.md", content: QUOTED },
+      },
+    );
+  expect(await write()).toContain("The owner chose not to write it.");
+  expect(cards, "NOTE_FOREIGN_UNCHECKED").toMatchObject([{ input: { check: "unverified" } }]);
+  await withdraw();
+  expect(await write(), "NOTE_FOREIGN_RECOVERS").toBeNull();
+  expect(cards).toHaveLength(1);
+});
+
+test("calendar concurrent claims stay bounded even when earlier deliveries cannot be settled", async () => {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  const store = createGoogleNotePrints(db);
+  const input = { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] };
+  const held = await Promise.all(
+    Array.from({ length: notePrints.GOOGLE_NOTE_FULL_HOLDERS }, () =>
+      store.stage("ithaca", input, RECORDED_AT),
+    ),
+  );
+  const extra = await store.stage("ithaca", input, RECORDED_AT);
+  expect(store.state("ithaca").gaps).toEqual([]);
+  await extra.publish();
+  await Promise.all(held.map((release) => release()));
+  expect(store.state("ithaca").gaps, "NOTE_BOUNDED_PENDING").toEqual(["record_full"]);
+});
+
+test("calendar overlapping reads withheld during audit leave no copied text in the chat", async () => {
+  const together = Promise.withResolvers<void>();
+  let waiting = 0;
+  const h = calendarNoteHost({
+    release: "after-audit",
+    auditBarrier: async () => {
+      if (++waiting === 2) together.resolve();
+      await together.promise;
+    },
+  });
+  const read = () => h.call("ogygia", calendarTool, { ...calendarRange, view: "content" });
+  const results = await Promise.all([read(), read()]);
+  for (const result of results)
+    expect(result).toMatchObject({ ok: false, error: { reason: "training_recipient_changed" } });
+  expect(waiting).toBe(2);
+  expect(h.rows("ogygia"), "CALENDAR_TWO_WITHHOLDS_DROP_ALL").toEqual([]);
+  expect(h.notes.state("ogygia").content).toBe(false);
+  expect(judgeNoteWrite([QUOTED], h.notes.load("ogygia"))).toEqual({ kind: "clean" });
+});
+
+for (const mode of [
+  { noted: "fail" },
+  { release: "after-noted" },
+  { release: "after-audit" },
+  { fence: true },
+] as const)
+  test(`calendar note guard withholds unrecorded content and drops withheld fingerprints ${JSON.stringify(mode)}`, async () => {
+    const h = calendarNoteHost({ ...mode });
+    const result = await h.call("ogygia", calendarTool, { ...calendarRange, view: "content" });
+    await h.fenced();
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        reason:
+          "noted" in mode
+            ? "note_record_unavailable"
+            : "fence" in mode
+              ? "disconnected"
+              : "training_recipient_changed",
+      },
+    });
+    expect(h.rows("ogygia")).toEqual([]);
+  });
+
 // #5612 item 38: decoding two more escapes changes the words, so a body is kept under a new window version.
 describe("the window version (#5612 item 38)", () => {
   /** Penelope's paragraph as an HTML mail spells it: every `e` an unclosed reference, which the first version kept as written. */
@@ -1198,7 +1556,7 @@ describe("the window version (#5612 item 38)", () => {
     expect(keys.sort(), "NOTE_V1_RECORD_KEPT").toEqual(v1.map((print) => print.key).sort());
     const kept = store.load("ithaca");
     expect(kept.malformed, "NOTE_V1_RECORD_READS").toBe(false);
-    // What the first version matched, word for word: a whole mail, a copied run, a closed reference, its own spelling.
+    // What the first version matched, word for word: a copied text, a copied run, a closed reference, its own spelling.
     expect(judgeNoteWrite([LETTER], kept), "NOTE_V1_MATCHES_WHOLE_MAIL").toEqual({
       kind: "copy",
       words: WORDS.length,
@@ -1374,9 +1732,9 @@ describe("only a delivered result keeps its record (review F5)", () => {
     const undoSecond = await store.record("ogygia", letter, RECORDED_AT);
     const both = rows();
     expect(both.length, "both commits hold the same three rows").toBe(3);
-    await undoFirst();
+    await Promise.all([undoFirst(), undoFirst()]);
     expect(rows(), "NOTE_SHARED_ROW_SURVIVES_UNDO").toEqual(both);
-    void undoSecond;
+
     // A row only one commit added goes with its undo.
     const undoSwine = await store.record(
       "ogygia",
@@ -1386,6 +1744,28 @@ describe("only a delivered result keeps its record (review F5)", () => {
     expect(rows().length, "the swine thread added its own row").toBe(4);
     await undoSwine();
     expect(rows(), "NOTE_UNDO_TAKES_ONLY_ITS_OWN").toEqual(both);
+    await undoSecond();
+    expect(rows(), "NOTE_LAST_WITHHELD_REMOVES_SHARED_ROWS").toEqual([]);
+  });
+
+  test("an old note rollback leaves a replacement after purge and a permanent handoff copy intact", async () => {
+    const db = createUiDb(":memory:");
+    cleanups.push(() => db.close());
+    const store = createGoogleNotePrints(db);
+    const letter = { content: true, ids: [idPrint(HALL)], bodies: [bodyPrints(LETTER)!] };
+    const first = await store.record("ogygia", letter, RECORDED_AT);
+    const second = await store.record("ogygia", letter, RECORDED_AT);
+    db.run("DELETE FROM google_note_prints WHERE session_id='ogygia' AND kind='body'");
+    const third = await store.record("ogygia", letter, RECORDED_AT);
+    db.run("UPDATE google_note_prints SET owner=NULL WHERE session_id='ogygia' AND kind='id'");
+    await second();
+    await first();
+    expect(store.load("ogygia").bodies).toHaveLength(1);
+    expect(store.state("ogygia").content).toBe(true);
+    await third();
+    expect(store.load("ogygia").bodies).toHaveLength(0);
+    expect(store.state("ogygia").content).toBe(false);
+    expect(store.load("ogygia").ids).toEqual(new Set(letter.ids));
   });
 
   // #5612 item 14: the take-back on a training withhold, after the record's commit and again after the audit line.
@@ -2348,6 +2728,27 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
     );
   }
 
+  test("a pending result's full mark reads as a gap only on delivery", async () => {
+    const c = chat("ithaca");
+    await c.store.record(
+      "ithaca",
+      {
+        content: true,
+        ids: [],
+        bodies: Array.from({ length: LIMIT }, (_, at) => bodyOf(at)),
+      },
+      RECORDED_AT,
+    );
+    const extra = { content: true, ids: [], bodies: [bodyOf(LIMIT)] };
+    const first = await c.store.stage("ithaca", extra, RECORDED_AT);
+    expect(c.gaps(), "NOTE_PENDING_GAP_HIDDEN").toEqual([]);
+    await first();
+    expect(c.gaps()).toEqual([]);
+    const second = await c.store.stage("ithaca", extra, RECORDED_AT);
+    second.publish();
+    expect(c.gaps()).toEqual(["record_full"]);
+  });
+
   test("a result the record has no room for keeps nothing new, evicts nothing, and marks the chat full", async () => {
     const c = chat("ithaca");
     await readMail(c, "ithaca");
@@ -2436,7 +2837,7 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
       input: { file_path: "notes/plans.md", content: OWN_WORDS },
     });
     expect(unseen ?? "", "NOTE_FULL_RECORD_SAYS_WHY").toContain(
-      "its record of the chat's Gmail results is full",
+      "its record of the chat's Google results is full",
     );
     expect(
       c.reports.filter((message) => message.includes("the record was full")),
@@ -2539,7 +2940,7 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
       input: { file_path: "notes/plans.md", content: OWN_WORDS },
     });
     expect(unseen ?? "", "NOTE_BOTH_GAPS_SAYS_FULL").toContain(
-      "its record of the chat's Gmail results is full",
+      "its record of the chat's Google results is full",
     );
     expect(c.store.state("ithaca").gaps, "NOTE_STATE_EVERY_GAP").toEqual([
       "predates_record",

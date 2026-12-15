@@ -1898,6 +1898,74 @@ WebFetch. When the tools answer `unavailable` or `policy_denied`, the model is
 to tell the user what they said and stop. A session retained before #3799
 keeps its earlier append. No wire shape changes.
 
+## Host Calendar tools (additive, 0.46.0, #4222)
+
+For new interactive sessions, both backends register three more tools after the
+six Gmail tools. Sessions opened before Calendar keep the six Google tools
+on resume, even when the owner enables Calendar.
+They use the same name prefix, admission, approval relay and strict
+`{ ok, tool, result }` or `{ ok: false, tool, error }` envelope as Gmail.
+A new session's brief names them. A retained system append keeps its bytes.
+The host checks the policy's Calendar service, the connected account and
+the scope for the selected read before sending a request. Missing scope
+refuses `unavailable/read_scope_missing`. All successful views mark the chat
+as holding that account's data. Only `content` records `google_result`.
+
+### Reading Calendar
+
+`brain_google_calendar_read` takes one strict variant. The default `view` is
+`structured`. The first four targets also accept `content`. A page takes
+optional `limit` (1–25, default 25) and `cursor`. Its `next_cursor` is
+nullable. Repeat the same query, range, calendar, limit and view in the
+same chat and connection. Google may ask for approval again.
+
+| Target | Inputs besides target and view | Result kind and data |
+| --- | --- | --- |
+| `calendars` | Page options | `calendars` with `calendars[]` |
+| `events` | `calendar`, `start`, `end`, page options | `events` with `events[]` |
+| `search` | `query`, page options, always on the primary calendar | `event_search` with `events[]` |
+| `event` | `calendar`, `event` | `event` with one `event` |
+| `freebusy` | `start`, `end`, `calendars` (1–25) | `busy` with `groups[]` in request order |
+| `freebusy` | `start`, `end`, `attendees` (1–50 bare addresses), optional `duration_minutes` (1–1440) | `suggestions` with `slots[]`, `omitted_count` and `truncated` |
+
+Ranges use RFC 3339 instants with offsets, end after start. Each calendar
+row has `calendar`, either `primary` or an opaque `cal_` handle. Events carry
+that calendar and an `ev_` handle. Both prefixes take 22 base64url characters.
+The host binds handles to chat, principal, brain and connection. It keeps
+up to 1,000 per chat, evicting the oldest first. A missing or mismatched
+handle refuses `not_found` locally. Chat deletion removes the chat's rows.
+Disconnect removes all handles, even for a kept chat.
+
+An event's remaining structured fields are optional `start`, `end` and
+`all_day` together (local dates with exclusive end for all-day events),
+nullable `status`, `availability`, `response` and `attendee_count`, and the
+flags `recurring` and `organizer`. Response and organizer refer to the
+connected account. Content adds `untrusted` with nullable title and
+description, a calendar's time zone (`time_zone`) or an event's location,
+organizer and attendees (nullable name and email per person), and
+`truncated`. The host bounds the serialized envelope to 40,000 characters.
+
+A busy group has `calendar`, optional `label` (only the host's
+`Primary calendar`), `intervals` (`start`, `end`, `all_day`) and `complete`.
+Use a numbered fallback when the label is absent. The host derives one
+page per calendar. Partial coverage, unresolved recurrences or times and
+unknown access never establish that gaps are free. Suggestions carry only
+`start`, `end` and `duration_minutes` per slot, at most 25 slots. A null
+omission count means Google did not report coverage. A positive count
+means at least one attendee was omitted. Neither proves availability for
+the whole group.
+
+### Reserved Calendar changes
+
+`brain_google_calendar_event` takes `action` (`create`, `update` or `delete`)
+and `calendar`. Create needs `title`, `start` and `end`. Update and delete
+need `event` and `scope` (`instance`, `following` or `series`). An update
+needs changes. The editable fields are title, description, location, a
+start/end pair, attendees and visibility. `brain_google_calendar_respond`
+takes `calendar`, `event`, `scope`, `response` (`accepted`, `declined` or
+`tentative`) and optional `comment`. Both accept optional `notification`
+(`none`, `external_only` or `all`). Both refuse `unavailable` in C1.
+
 ## Host Gmail tools (additive, 0.46.0, #4207)
 
 A hosted turn reaches the owner's Gmail through six fixed host tools, declared
@@ -2808,7 +2876,8 @@ closing source line, `GOOGLE_NOTE_SOURCE_LINE`, the only place Gmail ids go
 `unavailable`, `policy_denied` or `approval_denied`, the model reports it and
 stops, except a `policy_denied` for `items_per_call`, which asks for a smaller
 call, and `brain_busy` alone may be called again, once (#6085). A session retained before a change to this line keeps its earlier
-append byte for byte, and lists the six tools from its next turn.
+append and roster byte for byte. The nine-tool brief explicitly applies the
+note rule to Calendar text as well as mail.
 
 The line states the note rule before the first write (additive, #6034), in
 the words its refusals use, so the two cannot drift apart: the guidance every
@@ -2829,7 +2898,7 @@ tools holds none of it.
 
 Ruling 7 (Nov 30 Q12 and Q15). A note holds the owner's content: facts, a
 summary, short quotes and an optional source line. Notes are committed and
-pushed, so a whole mail enters one only when the owner allows that one write
+pushed, so a long quotation from Gmail or Calendar needs approval for that write
 on a card. The rule is the host's (`createGoogleNoteGuard`,
 `packages/ui-server/src/google/note-guard.ts`); both backends ask it through
 the bridge's `googleNoteRule` before a write they run themselves, and again on
@@ -2840,14 +2909,34 @@ replaced it; the server application route asks it before anything else.
 `ui.db` (`google_note_prints`): the hash of every thread, message and draft id
 it returned, and, for a `content` result, a content mark and, per message
 body, the 8-byte hash of every run of `GOOGLE_NOTE_RUN_WORDS` (40)
-consecutive normalised words. No text is kept. The chat is covered before it
-is first marked as holding Google data; a result's hashes are committed only
-once it is delivered, and a result the disconnect fence takes while they are
-kept takes back exactly the rows it alone added. The record survives a
-restart, is deleted with its chat, and disconnect purges it but a kept chat's.
+consecutive normalised words. Calendar content results (#4222) use the
+same mark and hashes. Each result contributes at most one body. The host
+normalises each string in the delivered `untrusted` fields separately, then
+joins the words in result order. A quote can span a title and description.
+Structured Calendar results, handles, and details saved only to name a card
+contribute no fingerprints. The note record keeps no text.
+
+The host starts coverage before it marks a chat as holding Google data.
+It stages the prints before the final audit and release checks. Concurrent
+note writes and chat handoffs cannot see a new print until the host releases
+the result. If several reads share a print, the first delivery makes it
+visible. Each withheld read releases its own share. The print disappears
+if all were withheld. A late rollback leaves inherited prints and replacements
+after a purge intact.
+
+The host stages pending claims in the database shared by overlapping hosts.
+At release the local reader can use the prints immediately. Its worker
+confirms delivery for other hosts. A reader that cannot establish delivery
+(for example during a restart or while another host settles a result) treats
+coverage as incomplete (`delivery_unknown`). It never uses the uncertain
+hashes to assert a copy. A handoff at that point inherits a gap in place
+of those hashes. The source gap clears when the claims settle.
+
+The record survives a restart. Deleting the chat deletes its record, and
+disconnect purges the records of all chats except those the owner keeps.
 
 **A bounded record** (additive, #5612). A chat's record holds at most
-1,000 ids and 1,000 message bodies (`GOOGLE_NOTE_RECORD_LIMITS`), as many as
+1,000 ids and 1,000 bodies across both services (`GOOGLE_NOTE_RECORD_LIMITS`), as many as
 the chat's read-item record names Gmail items (`GOOGLE_READ_ITEM_LIMITS`).
 A full record evicts nothing: a later result's prints it has no room for are
 not kept, and the chat is marked full (`record_full`) in the same
@@ -2855,16 +2944,19 @@ transaction. Each result whose prints found no room holds its own mark
 (#5612): when that result is withheld after its commit, its take-back removes
 exactly its mark with its rows, so the chat stays full while any result that
 found no room is delivered, and is not full once every such result was
-withheld. At most 32 results hold a mark each
-(`GOOGLE_NOTE_FULL_HOLDERS`); a later one marks the chat full for good.
+withheld. Each print can hold 32 pending claims (`GOOGLE_NOTE_FULL_HOLDERS`).
+A read that cannot add another claim follows the same full-record rule.
+At most 32 results hold a full mark each. A later one marks the chat full
+for good.
 
 **Unknown coverage.** A chat marked as holding Google data whose record is
 missing, a record with a damaged row (no, empty or ragged windows, a key of
 the wrong shape), a chat that held Google results before the record began
 (marked by migration 110), and a chat whose record was full when a result
-came (#5612) have unknown coverage, never "no mail". Every cause a chat has
-is recorded on it for its life, but for a full mark whose overflowing results
-were all withheld, and logged once per cause. There every write that adds
+came (#5612) have unknown coverage, as does a chat with unresolved delivery.
+The host logs each cause once and records it for the life of the chat,
+except for a pending delivery that settles or a full mark whose overflowing
+results were all withheld. There every write that adds
 40 or more words raises the card (`check: "unverified"`, with `record:
 "full"` whenever the record is full, beside any other cause, else
 `"incomplete"`), what the record holds is still checked, and voice, a turn no
@@ -2923,7 +3015,7 @@ it.
    line, and a line that starts `Source: Gmail` but is not a valid source
    line or is not at the end. The write is refused with the guidance; no card
    is raised and none can allow it.
-2. **A copied mail.** A write that repeats at least 40 consecutive normalised
+2. **Copied Google text.** A write that repeats at least 40 consecutive normalised
    words of one result's body raises the note card
    ([wire contract](wire.md#google-note-card-additive-5126)), which shows the
    write, on an interactive turn of the owner's while one of the owner's
@@ -2936,7 +3028,7 @@ it.
 
 **Only writes into the brain** (additive, #6028, maintainer ruling O1; #6062,
 maintainer ruling O2; #6055; #6064). The
-rule keeps mail out of notes, so it reaches only a write that may land in the
+rule checks copied Google text, so it reaches only a write that may land in the
 brain. A shell command of either backend is not checked when a narrow
 recognizer reads it as read-only (`readOnlyShell`,
 `packages/ui-server/src/google/note-rule.ts`): one or more commands of

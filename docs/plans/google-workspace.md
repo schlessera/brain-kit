@@ -776,14 +776,14 @@ above that line and did not change with the transport.
 
 ## 9. What the model and the user see
 
-**Tools.** Nine tools, in every interactive roster on both backends, as the GitHub
-tools are: always present, always loaded, deciding availability at call time.
+**Tools.** Nine tools in new interactive sessions on both backends. They are
+always loaded and decide availability at call time.
 G1b registers the six Gmail tools, reserving their write slots for the MCP
 implementations in #4213 and #4214. Implementing writes must preserve those
 schemas and roster entries. C1 registers the three Calendar tools. So the roster changes twice, not at every
-landing. Sessions retained from before a change see the new tools on their next
-turn, as happened when the GitHub tools shipped; their retained append keeps its
-earlier bytes. Every interactive session pays the schemas and the brief line from
+landing. C1 pins Calendar membership with the first system append. Sessions
+retained from before Calendar keep the six Gmail tools and their original
+append on resume (#4222). Every interactive session pays the schemas and the brief line from
 G1b on, whether or not its brain enables Google, so descriptions stay short and
 G1b's landing records the measured schema token cost. The fixed system brief
 gains one line naming the tools, saying that `curl`, WebFetch and shell commands
@@ -1027,7 +1027,10 @@ The note rule (#5126; `createGoogleNoteGuard`,
 `packages/ui-server/src/google/note-guard.ts`) holds a note to owner content.
 Each Gmail result keeps, for its chat in `ui.db`, the hashes of the Gmail ids
 it returned and, for a `content` result, a content mark and the hash of every
-run of 40 consecutive normalised words of each message body. No text is kept.
+run of 40 consecutive normalised words of each message body. Calendar
+content uses the same mark and hashes over the projected text in each
+result, including event and calendar descriptions. Structured Calendar
+reads contribute no text. The note record keeps no text.
 In a chat with a content mark, every write that would put text into the brain
 is checked on both backends: a native write, edit or notebook edit, a brain
 write tool, a server application, a tool a module contributes to the brain's
@@ -1061,11 +1064,16 @@ chat full for good, even when that result is withheld (#5612).
   and a later write asks again. Declined or unanswered, voice, a turn no
   owner can see and a shell command (which a card cannot show) refuse with
   the guidance: facts, a summary, quotes under 40 words, and the source line.
-- **Only a delivered result counts.** A chat is covered by its record before
-  it is first marked as holding Google data, and a result's hashes are
-  committed once nothing can withhold it: a result withheld for its taint,
-  the training release or a disconnect keeps nothing, and earlier results'
-  hashes stay.
+- **Only a delivered result counts.** The host starts the record before it
+  marks a chat as holding Google data. It stages hashes before the final
+  release checks and rolls back a withheld result's share. Note writes and
+  handoffs see new hashes only when the host releases the result. The host
+  records pending claims in SQLite. A second host or a restart that cannot
+  establish delivery treats coverage as incomplete. A handoff inherits that
+  gap without the pending hashes. The source recovers on settlement. Overlapping reads
+  of the same text keep the hashes if any read delivered it. If all were
+  withheld, the hashes disappear. A rollback leaves inherited hashes and
+  new records created after a purge intact.
 - **Unknown coverage is never "no mail".** A marked chat whose record is
   missing, a record with a damaged row, a chat that held Google results
   before the record began (migration 110 marks these) and a chat whose record

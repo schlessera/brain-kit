@@ -21,6 +21,11 @@ import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
 const ODYSSEUS = "odysseus@example.com";
 const HASH = "a".repeat(64);
 const OPERATIONS = [
+  ["calendar.calendars.list", "read"],
+  ["calendar.events.list", "read"],
+  ["calendar.events.search", "read"],
+  ["calendar.events.get", "read"],
+  ["calendar.freebusy", "read"],
   ["gmail.search", "read"],
   ["gmail.thread.get", "read"],
   ["gmail.message.get", "read"],
@@ -251,6 +256,43 @@ async function scene(
 
 for (const width of [320, 1280])
   for (const theme of ["dark", "light"] as const) {
+    test(`Calendar-only access at ${width} ${theme}`, async (ctx) => {
+      const read = status({
+        scopes: [
+          {
+            scope: "https://www.googleapis.com/auth/calendar.readonly",
+            granted: true,
+            needed: true,
+          },
+          { scope: "openid", granted: true, needed: true },
+          { scope: "email", granted: true, needed: true },
+        ],
+        write: false,
+        policyWrites: false,
+      });
+      read.policy.services = ["calendar"];
+      read.endpoints = [
+        {
+          ...read.endpoints[0]!,
+          service: "calendar",
+          url: "https://calendarmcp.googleapis.com/mcp/v1",
+        },
+      ];
+      const s = await scene(ctx, width, theme, read);
+      expect(s.section.querySelector("[data-google-write]")).toBeNull();
+      expect(s.section.querySelector("[data-google-scope='granted']")?.textContent).toContain(
+        "Read calendars and events",
+      );
+      const control = s.section.querySelector<HTMLElement>("[data-google-class='read']")!;
+      expect(control.textContent).toContain("Gmail and Calendar reads");
+      expect(s.fits()).toEqual({ page: true, column: true, children: true });
+      control.scrollIntoView({ block: "center" });
+      await new Promise((done) => requestAnimationFrame(() => done(null)));
+      await page.screenshot({
+        path: `../../.vitest-attachments/google-settings/calendar-${theme}-${width}.png`,
+      });
+    });
+
     test(`Accounts › Google at ${width} ${theme}`, async (ctx) => {
       const s = await scene(ctx, width, theme, status());
       await expect
@@ -267,7 +309,7 @@ for (const width of [320, 1280])
       ).toEqual([
         "2 Google",
         "3 Google's MCP endpoints",
-        "3 What Brain may do in Gmail",
+        "3 What Brain may do in Google Workspace",
         "3 Remembered Gmail approvals",
         "3 Doesn't train on your data",
       ]);

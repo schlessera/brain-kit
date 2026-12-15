@@ -120,6 +120,11 @@ export interface GoogleReadAnsweredLineProps {
  * `gmail.thread.get`, with the search as their owner (`gmail.search`, #6039), so they read as thread reads.
  */
 const BY_TOOL: Record<string, GoogleReadOperation> = {
+  list_calendars: "calendar.calendars.list",
+  list_events: "calendar.events.list",
+  search_events: "calendar.events.search",
+  get_event: "calendar.events.get",
+  suggest_time: "calendar.freebusy",
   search_threads: "gmail.search",
   get_thread: "gmail.thread.get",
   get_message: "gmail.message.get",
@@ -135,6 +140,16 @@ const readOperation = (request: GoogleReadRequest): GoogleReadOperation =>
 function askWords(operation: GoogleReadOperation, n: number): string {
   const times = n === 1 ? "" : ` ${n} times`;
   switch (operation) {
+    case "calendar.calendars.list":
+      return `list your calendars${times}`;
+    case "calendar.events.list":
+      return `list calendar events${times}`;
+    case "calendar.events.search":
+      return `search your primary calendar${times}`;
+    case "calendar.events.get":
+      return `read an event${times}`;
+    case "calendar.freebusy":
+      return `check availability${times}`;
     case "gmail.search":
       return `search your mail${times}`;
     case "gmail.thread.get":
@@ -150,6 +165,11 @@ function askWords(operation: GoogleReadOperation, n: number): string {
 
 /** What the grant covers, in the words the grant list uses. */
 export const GRANT_WORDS: Record<GoogleReadOperation, string> = {
+  "calendar.calendars.list": "listing your calendars",
+  "calendar.events.list": "listing calendar events",
+  "calendar.events.search": "searching your primary calendar",
+  "calendar.events.get": "reading events",
+  "calendar.freebusy": "checking availability",
   "gmail.search": "searching your mail",
   "gmail.thread.get": "reading threads",
   "gmail.message.get": "reading emails",
@@ -235,6 +255,12 @@ function Dialog({ entry }: { entry: GoogleReadAnsweredEntry }) {
   // What the host gave as its cause: why the answer never left, or why Brain answered nothing.
   const cause = declined?.reason ?? withheld?.reason;
   const ids: [string, string | undefined][] = [
+    ["Calendar id", request.arguments.calendarId],
+    ["Event id", request.arguments.eventId],
+    ["From", request.arguments.startTime],
+    ["Until", request.arguments.endTime],
+    ["Attendees", request.arguments.attendeeEmails?.join(", ")],
+    ["Duration", request.arguments.durationMinutes?.toString()],
     ["Thread id", request.arguments.threadId],
     ["Message id", request.arguments.messageId],
     ["Draft id", request.arguments.draftId],
@@ -378,7 +404,7 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
   const count = p.entries.length;
   const summary = count === 1 ? firstLine(first.request.message) : null;
   const grant = p.answeredBy.kind === "grant" ? p.answeredBy.grant : null;
-  const words = GRANT_WORDS[operation];
+  const words = GRANT_WORDS[first.request.grantOperation ?? operation];
   const endable = grant === "live" || grant === "ending";
   const held = p.entries.filter((entry) => entry.withheld).length;
   const allHeld = held === count;

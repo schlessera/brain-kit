@@ -13,7 +13,7 @@ import { card, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
 
 /**
  * Brain's training warning (#5127; ruling 7, Nov 30 Q7). The first time a
- * Gmail result would reach a model provider the owner has not confirmed for
+ * Google result would reach a model provider the owner has not confirmed for
  * this Google account, the read stops here: the card names the recipient and
  * the account, says the owner is confirming that this provider does not
  * train on their data, and offers Proceed and Don't send. Answered, it is
@@ -33,16 +33,16 @@ const choiceNames = (root: HTMLElement) =>
 const fact = (root: HTMLElement, name: string) =>
   root.querySelector<HTMLElement>(`[data-google-training-${name}]`)!.textContent;
 
-/** Claude on the subscription, at Anthropic's address: who receives the mail, from which account, and the two choices. */
+/** Claude on the subscription, at Anthropic's address: who receives the data, from which account, and the two choices. */
 export const Subscription = meta.story({
   ...desktop,
   play: async ({ canvas, canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });
     await expect(
-      canvas.getByRole("group", { name: "Brain asks: Send your Gmail results to Anthropic?" }),
+      canvas.getByRole("group", { name: "Brain asks: Send your Google results to Anthropic?" }),
     ).toBeVisible();
     await expect(
-      canvas.getByRole("heading", { name: "Send your Gmail results to Anthropic?" }),
+      canvas.getByRole("heading", { name: "Send your Google results to Anthropic?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "recipient"), "TRAINING_CARD_NAMES_RECIPIENT").toBe(
       "Anthropic",
@@ -73,7 +73,7 @@ export const ApiKey = meta.story({
   play: async ({ canvas, canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });
     await expect(
-      canvas.getByRole("heading", { name: "Send your Gmail results to OpenAI?" }),
+      canvas.getByRole("heading", { name: "Send your Google results to OpenAI?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "route")).toBe("Pi · API key");
   },
@@ -88,7 +88,7 @@ export const UnknownGateway = meta.story({
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });
     await expect(
       canvas.getByRole("heading", {
-        name: "Send your Gmail results to inference-gateway.harbour-of-phorcys.ithaca.example:8443?",
+        name: "Send your Google results to inference-gateway.harbour-of-phorcys.ithaca.example:8443?",
       }),
     ).toBeVisible();
     await expect(fact(canvasElement, "route"), "an unknown billing is not named").toBe("Pi");
@@ -151,7 +151,7 @@ export const Confirmed = meta.story({
   play: async ({ canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
     const line = canvasElement.querySelector<HTMLElement>("[data-google-training-line]")!;
-    await expect(line.textContent).toBe("Confirmed · Gmail to Anthropic · odysseus@example.com");
+    await expect(line.textContent).toBe("Confirmed · Google to Anthropic · odysseus@example.com");
     const text = line.querySelector<HTMLElement>("[data-google-training-line-text]")!;
     await expect(text.getBoundingClientRect().height, "TRAINING_ANSWERED_ONE_LINE").toBeLessThan(
       1.5 * parseFloat(getComputedStyle(text).lineHeight),
@@ -171,7 +171,7 @@ export const NotSent = meta.story({
   play: async ({ canvasElement, parameters }) => {
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
     await expect(canvasElement.querySelector("[data-google-training-line]")!.textContent).toBe(
-      "Not sent · Gmail to Anthropic · odysseus@example.com",
+      "Not sent · Google to Anthropic · odysseus@example.com",
     );
   },
 });
@@ -183,7 +183,7 @@ export const Expired = meta.story({
   ...desktop,
   play: async ({ canvasElement }) => {
     await expect(canvasElement.querySelector("[data-google-training-line]")!.textContent).toBe(
-      "Ended without an answer · Gmail to Anthropic · odysseus@example.com",
+      "Ended without an answer · Google to Anthropic · odysseus@example.com",
     );
   },
 });
@@ -198,7 +198,7 @@ export const ConfirmedOpen = meta.story({
     await line.click();
     await expect(line).toHaveAttribute("aria-expanded", "true");
     await expect(
-      canvas.getByRole("heading", { name: "Send your Gmail results to Anthropic?" }),
+      canvas.getByRole("heading", { name: "Send your Google results to Anthropic?" }),
     ).toBeVisible();
     await expect(fact(canvasElement, "answer")).toBe(
       "You confirmed that Anthropic does not train on your data, for this Google account.",

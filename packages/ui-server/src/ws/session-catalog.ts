@@ -10,6 +10,7 @@ import {
   type DialogueOwner,
   type DialogueTarget,
 } from "./dialogue-storage.js";
+import { googleNoteDelivery } from "../google/note-prints.js";
 import { principalAccount, sameAccount } from "../middleware/account-partition.js";
 import type { AuthMode } from "../middleware/auth.js";
 import {
@@ -1191,23 +1192,36 @@ export function createSessionCatalog(
           )
           .all(sourceSessionId) as { account: string; markedAt: number }[]
       ).map((row) => ({ account: row.account, markedAt: row.markedAt }));
+      const reader = db();
+      let uncertain: number | undefined;
       const prints = (
-        db()
+        reader
           .query(
-            "SELECT kind, key, windows, recorded_at AS recordedAt FROM google_note_prints WHERE session_id = ? ORDER BY kind, key",
+            "SELECT kind, key, windows, owner, recorded_at AS recordedAt FROM google_note_prints WHERE session_id = ? ORDER BY kind, key",
           )
           .all(sourceSessionId) as {
           kind: string;
           key: string;
           windows: Uint8Array | null;
+          owner: string | null;
           recordedAt: number;
         }[]
-      ).map((row) => ({
-        kind: row.kind,
-        key: row.key,
-        windows: row.windows,
-        recordedAt: row.recordedAt,
-      }));
+      )
+        .filter((row) => {
+          const delivery = googleNoteDelivery(reader, row.owner);
+          if (delivery === "unknown") uncertain = row.recordedAt;
+          return delivery === "delivered";
+        })
+        .map((row) => ({
+          kind: row.kind,
+          key: row.key,
+          windows: row.windows,
+          recordedAt: row.recordedAt,
+        }));
+      // A handoff freezes the evidence available now. It cannot inherit an
+      // uncertain result or claim it has complete coverage without it.
+      if (uncertain !== undefined)
+        prints.push({ kind: "gap", key: "delivery_unknown", windows: null, recordedAt: uncertain });
       return { marks, prints };
     },
 

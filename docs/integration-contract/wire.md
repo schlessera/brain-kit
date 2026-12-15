@@ -4945,12 +4945,37 @@ answer a Google card never depends on whether its input parses: a host built
 without `googleOwner` takes the turn's own principal as the owner for every
 Google card (#5479). For a read, `input` is
 `GoogleReadApproval` (`@schlessera/brain-ui-sdk/tool-contracts`), validated on
-receipt: `request: "read"`, `operation` (one of the five Gmail reads), `tool`
+receipt: `request: "read"`, `operation` (a Gmail or Calendar read), `tool`
 (the MCP tool), `arguments`, `choices` in Google's order, optional parallel
 `labels`, optional `message` and `question`, `sessionGrant: boolean`, and,
-for a thread or message read only, an optional `item` (below).
+for a thread, message or event read only, an optional `item` (below).
 Display arguments whitelist `query`, `pageSize`, `threadId`, `messageId`,
-`draftId` and `messageFormat`; Google's page token is never included.
+`draftId`, `messageFormat`, `calendarId`, `eventId`, `startTime`, `endTime`,
+`attendeeEmails` and `durationMinutes`. Google's page token is never included.
+
+Calendar (#4222) uses `list_calendars`, `list_events`, `search_events`,
+`get_event` and `suggest_time`. A `list_events` request for busy intervals
+keeps `operation: "calendar.events.list"` for Google's choices and carries
+`grantOperation: "calendar.freebusy"` for the session grant. That grant
+cannot approve an event content read.
+An event card reads its `item` from the requesting chat's handle record
+when the bridge first sends the card, after any wait for chat binding
+or safety recording. If no client is present, the first delivery on
+reconnect reads the saved details. Subsequent replays show the same question.
+The Calendar read stays bound to its original chat through card delivery
+and replay, approval, grant use, dispatch and final release after audit.
+The card and grant must match the connection that started the read.
+A change of chat withholds the result. If the chat or connection has changed
+when the host tries to deliver the card again, reconnect and explicit resend
+both expire the original request with `operation_cancelled`.
+`subject` holds the title, `sender` is null, and `date` holds the start instant
+or is null. An all-day start uses `allDayStart` (ISO date). A saved handle
+with missing or unreadable display data has `known: false` and reason
+`unavailable`. A missing handle stops before a Google request. The host
+publishes the title and start to this chat’s event handles only on release
+after the last recipient check. A withheld read cannot rename an event.
+A failed display update is logged. A later card can use the last saved
+details or report them unavailable until another released read refreshes them.
 
 A Google read card may include `sourceToolUseId` (#5288),
 the runtime-issued id of the tool call that caused the request. It is optional,
@@ -4991,7 +5016,7 @@ residual: when the host can save neither a result's names nor its gap
 marker, it holds the gap in memory and retries on the chat's next call or
 card, and a restart before that retry loses it, so a later card may say
 `not_returned` for mail that result returned. That card names nothing; it
-never names the wrong mail. Only `gmail.thread.get` and
+never names the wrong mail. For Gmail, only `gmail.thread.get` and
 `gmail.message.get` payloads carry it (`GOOGLE_READ_ITEM_OPERATIONS`); an
 absent `item` means the host keeps no record for the turn. The host never asks
 Google, or any other source, to name an item. The record behind it is display
@@ -5095,8 +5120,10 @@ live grants in the read-grant list (`GoogleReadGrantList`,
 ## Google training warning (additive, #5127)
 
 Ruling 7 (Nov 30 Q7: warn and confirm per combination). Google's terms forbid
-using the owner's mail for training, and the ban covers every recipient (U5).
-A Gmail call runs only once the owner has confirmed that the turn's model
+using the owner's Google data for training, and the ban covers every recipient (U5).
+Both the chat warning and the voice confirmation name Gmail and Calendar.
+A confirmation covers the recipient and account across enabled services.
+A Gmail call or Calendar read runs only once the owner has confirmed that the turn's model
 provider does not train on their data, for the policy's Google account. The
 host checks this after the policy admitted the call and the account's
 credential is available, before anything reaches Google. With no
@@ -5214,8 +5241,8 @@ approvals.
 
 ## Google note card (additive, #5126)
 
-Ruling 7 (Nov 30 Q12). A write that would put a mail from the chat into the
-brain word for word, 40 or more normalised words in a row
+Ruling 7 (Nov 30 Q12). A write that would copy Gmail or Calendar text from the
+chat into the brain, 40 or more normalised words in a row
 ([the note rule](mcp.md#the-note-rule-additive-5126)), raises a `google` card
 whose `input` is `GoogleNoteBody`:
 
@@ -5231,15 +5258,15 @@ whose `input` is `GoogleNoteBody`:
 }
 ```
 
-`check` is `copy` for a write that repeats a mail from the chat, and
-`unverified` for a write of 40 or more words in a chat whose record of its
-mail is missing or damaged, which the host cannot check. On an `unverified`
+`check` is `copy` for a write that repeats text from a Google result, and
+`unverified` for a write of 40 or more words in a chat whose record of Google
+results is missing, damaged or incomplete because delivery is uncertain. On an `unverified`
 card, `record` says why (#5612): `full` whenever the chat's record was full
 when a result came and keeps no more, beside any other cause, `incomplete`
 for any other cause; a card raised before the field existed has none, which a
 client reads as `incomplete`. `path` is where the
 write goes when it names a file (at most 1,024 characters, else null), and
-`words` how many of its words repeat the mail or, unverified, how many words
+`words` how many of its words repeat the result or, unverified, how many words
 it adds (at least `GOOGLE_NOTE_RUN_WORDS`). `preview` is the write itself, as
 plain text, field by field as the tool names them (`content`, `new_string`,
 `summary`, `tags`, `edits[0].new_string`, `files[1].content` and so on) and
@@ -5248,7 +5275,7 @@ characters, at most 32,768 characters in all. `omitted` counts the
 characters the preview leaves out past that bound; zero when it is whole. A
 client shows the preview as text, never as markup, and the owner reads what
 they allow. It holds what the write would put into the brain, which may be
-mail text already in the chat's transcript; it is a pending card's display
+Google text already in the chat's transcript; it is a pending card's display
 data, never provider history.
 
 The card's `sourceToolUseId` names the call that would write: a backend's own

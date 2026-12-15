@@ -15,7 +15,7 @@ import {
 
 /**
  * Settings › Google: the "does not train on your data" confirmations (#4218,
- * #5127). Each with its recipient, how it receives the mail, the Google
+ * #5127). Each with its recipient, how it receives the data, the Google
  * account, the date it was given, and Withdraw; and the on-screen
  * confirmation a voice provider can only get here. No story's host answers a
  * request, so once a story withdraws or confirms, every Withdraw and Confirm
@@ -173,10 +173,10 @@ export const VoiceQuestion = meta.story({
       callsOf(context.args.onGiveVoice).length,
       "opening the question gives nothing",
     ).toBe(before);
-    const question = canvas.getByRole("heading", { name: "Send your Gmail results to GPT-Live?" });
+    const question = canvas.getByRole("heading", { name: "Send your Google results to GPT-Live?" });
     await expect(document.activeElement, "focus moves to the question").toBe(question);
     await expect(
-      canvas.getByRole("group", { name: "Send your Gmail results to GPT-Live?" }).textContent,
+      canvas.getByRole("group", { name: "Send your Google results to GPT-Live?" }).textContent,
     ).toContain("Brain can't check that setting for you.");
     await userEvent.click(canvas.getByRole("button", { name: "Cancel" }));
     await expect(callsOf(context.args.onGiveVoice).length, "Cancel gives nothing").toBe(before);
@@ -313,7 +313,7 @@ export const Empty = meta.story({
   play: async (context) => {
     await holdsTogether(context, { controls: 0 });
     await expect(drawn(context.canvasElement).textContent).toContain(
-      "None yet. Brain asks the first time a Gmail result would reach a model provider.",
+      "None yet. Brain asks the first time a Google result would reach a model provider.",
     );
   },
 });

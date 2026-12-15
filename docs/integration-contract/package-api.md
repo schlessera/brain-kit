@@ -1425,6 +1425,20 @@ input and forwards `{ tool, input }` to the optional new
 [the MCP component](mcp.md#host-github-tools-additive-0450-3797). No existing
 export changes.
 
+## Host Calendar tools (additive, 0.46.0, #4222)
+
+The SDK's Google roster and `GoogleToolName`, `GoogleToolCall` and
+`GoogleToolResult` include [Calendar](mcp.md#host-calendar-tools-additive-0460-4222).
+The tool contracts export `CALENDAR_TOOL_NAMES`, `CALENDAR_READ_CONTRACT`,
+`CALENDAR_EVENT_CONTRACT`, `CALENDAR_RESPOND_CONTRACT`, the corresponding
+`CALENDAR_*_INPUT` schemas, `CalendarToolName`, `CalendarReadInput`,
+`CalendarEventInput`, `CalendarReadPayload` and `CALENDAR_READ_PAYLOAD_SCHEMA`.
+`GoogleToolsBrief` accepts optional `calendar: { read, event, respond }`
+with the three visible tool names. Omitting it preserves the Gmail brief.
+On the experimental `sessionPromptContext` store, `retainAppend` takes a third
+optional boolean for Calendar roster membership. It defaults to false. Only
+the first append sets the choice, and `calendarTools()` reads it on resume.
+
 ## Host Gmail tools (additive, 0.46.0, #4207)
 
 `@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) adds
@@ -1489,8 +1503,9 @@ and the grant list's routes are in [the HTTP component](http.md#google-read-gran
 - The read operations (`GOOGLE_READ_OPERATIONS`,
   `packages/ui-sdk/src/tool-contracts/google.ts`): `"gmail.search"`,
   `"gmail.thread.get"`, `"gmail.message.get"`, `"gmail.draft.get"` and
-  `"gmail.labels.list"`. `GOOGLE_READ_ITEM_OPERATIONS` holds the two reads
-  whose card names its mail, `"gmail.thread.get"` and `"gmail.message.get"`.
+  `"gmail.labels.list"`, plus `calendar.calendars.list`, `calendar.events.list`,
+  `calendar.events.search`, `calendar.events.get` and `calendar.freebusy`.
+  `GOOGLE_READ_ITEM_OPERATIONS` covers thread, message and event detail reads.
 - The display bounds (`GOOGLE_READ_APPROVAL_LIMITS`,
   `packages/ui-sdk/src/tool-contracts/google.ts`): `{ choices: 16,
   choiceChars: 128, messageChars: 4096, questionChars: 512, labelChars: 256,
@@ -1499,18 +1514,20 @@ and the grant list's routes are in [the HTTP component](http.md#google-read-gran
   in UTF-16 code units.
 - `GoogleReadApproval` (`GOOGLE_READ_APPROVAL_SCHEMA`,
   `packages/ui-sdk/src/tool-contracts/google.ts`): strict `{ request: "read",
-  operation, tool, arguments, argumentsTruncated?, choices, labels?,
+  operation, grantOperation?, tool, arguments, argumentsTruncated?, choices, labels?,
   labelsTruncated?, message?, messageTruncated?, question?,
   questionTruncated?, sessionGrant, item? }`, where `tool` is
   `"search_threads" | "get_thread" | "get_message" | "get_draft" |
-  "list_labels"`, `arguments` is `{ query?, pageSize? (1–25), threadId?,
-  messageId?, draftId?, messageFormat? }` and `choices` holds 1 to 16 values.
+  "list_labels" | "list_calendars" | "list_events" | "search_events" |
+  "get_event" | "suggest_time"`, `arguments` is `{ query?, pageSize? (1–25),
+  threadId?, messageId?, draftId?, messageFormat?, calendarId?, eventId?,
+  startTime?, endTime?, attendeeEmails?, durationMinutes? }` and `choices` holds 1 to 16 values.
   The schema refuses `labels` not parallel to `choices`, `labelsTruncated` not
   parallel to `labels`, `sessionGrant: true` without an `ALLOW_ONCE` choice,
-  and `item` on any read but a thread or message read.
+  and `item` on any read but a thread, message or event read.
 - `GoogleReadApprovalItem` (`GOOGLE_READ_APPROVAL_ITEM_SCHEMA`,
   `packages/ui-sdk/src/tool-contracts/google.ts`): `{ known: true, subject,
-  subjectTruncated?, sender, senderTruncated?, date }`, where `subject` and
+  subjectTruncated?, sender, senderTruncated?, date, allDayStart? }`, where `subject` and
   `sender` are strings or `null` and `date` is an RFC 3339 instant or `null`,
   or `{ known: false, reason }`, where `reason` is one of
   `GOOGLE_READ_ITEM_UNKNOWN_REASONS` (`"not_returned"`, `"unavailable"`).
@@ -1604,10 +1621,11 @@ character shown as its marker.
   draws it as withheld, in the answered line's words, with `reason`, the
   host's own token, as its cause. It is ignored without an allowing `answer`,
   and a closure never takes it. `GoogleReadRequest` is the payload's `operation`
-  (`GoogleReadOperation`, the five read operations), `tool`, `arguments`,
+  (`GoogleReadOperation`, the ten read operations), optional `grantOperation`
+  (`"calendar.freebusy"` for a list deriving busy intervals), `tool`, `arguments`,
   `choices`, `labels`, `message`, `question`, their `…Truncated` flags and
   `sessionGrant`. `GoogleReadItem` is `{ known: true, subject,
-  subjectTruncated?, sender, senderTruncated?, date: GmailDate | null }` or
+  subjectTruncated?, sender, senderTruncated?, date: GmailDate | null, allDayStart?: string }` or
   `{ known: false, reason: "not_returned" | "unavailable" }`.
   `GoogleReadAnswer` is `{ choice, forSession? }`. `GoogleReadClosure` is
   `"answered" | "expired" | "ended" | "revoked" | "unlisted"`.
@@ -1814,9 +1832,8 @@ Google data from an account the host did not record.
 [the note rule](mcp.md#the-note-rule-additive-5126) and its
 [card](wire.md#google-note-card-additive-5126):
 
-- `GOOGLE_NOTE_RUN_WORDS` (40): the longest verbatim run of normalised words a
-  write may share with one Google content result's body before the owner is
-  asked.
+- `GOOGLE_NOTE_RUN_WORDS` (40): the minimum run of consecutive normalised words
+  copied from a Gmail body or Calendar content result that requires approval.
 - `GOOGLE_NOTE_SOURCE_LINE`: the source line's format, as the fixed system
   brief states it.
 - `GOOGLE_NOTE_LIMITS` (`{ pathChars: 1024, previewChars: 32768,

@@ -18,7 +18,7 @@ export function legacySdkTurn(brain: string, sessionId: string, environment: Rec
     disallowedTools: [...baseline.disallowedTools], allowedTools: [...baseline.allowedTools],
     systemPrompt: { type: "preset", preset: "claude_code", snapshot: true, append: baseline.append },
     settings, env: { ...environment, ...settings.env }, canUseTool: async (_name, input) => ({ behavior: "allow", updatedInput: input }),
-    mcpServers: { "brain-ui": createBrainUiMcpServer({ stableRoster: true, brainPath: brain,
+    mcpServers: { "brain-ui": createBrainUiMcpServer({ stableRoster: true, calendarTools: false, brainPath: brain,
       turnTemp: createTurnTempTool({ root: () => undefined, allowanceBytes: 1024 ** 3, scratch: "/tmp/brain-worker-scratch", keep: [], exclude: [], linkedText: () => "" }) }) },
   };
   return { options, prompt: "Odysseus checks Ithaca step 0.", finishWorker: async () => {} };

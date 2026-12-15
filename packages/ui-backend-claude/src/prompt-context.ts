@@ -55,8 +55,12 @@ export function claudePromptContext(
   }
   return {
     ...context,
-    retainAppend(candidate: string, initialFacts: Record<string, string> = {}) {
-      const retained = context.retainAppend(candidate, initialFacts);
+    retainAppend(
+      candidate: string,
+      initialFacts: Record<string, string> = {},
+      calendarTools = false,
+    ) {
+      const retained = context.retainAppend(candidate, initialFacts, calendarTools);
       // Record provenance before returning any append to SDK assembly. A failed
       // marker write releases no prompt; retry retains the already-saved append.
       directory(provenance.dir);

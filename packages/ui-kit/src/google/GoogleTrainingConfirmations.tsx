@@ -42,14 +42,14 @@ import {
  * (#4218, #5127; ruling 7, Nov 30 Q7: warn and confirm per combination).
  *
  * Each row is one confirmation: the recipient as the training warning names
- * it, how it receives the mail, the exact address a model provider is sent to,
+ * it, how it receives the data, the exact address a model provider is sent to,
  * the Google account and the date it was given, and Withdraw. Withdrawing
  * applies to the next Google call; it needs no further step, because it only
  * makes Brain ask again. When the host drops the withdrawn row, focus goes to
  * the next row's Withdraw, else the previous one, else the heading.
  *
  * A model provider is confirmed only on its warning card, the first time a
- * Gmail result would reach it, so the list offers no way to add one. A voice
+ * Google result would reach it, so the list offers no way to add one. A voice
  * provider never shows that card (voice cannot confirm), so `voice` offers it
  * here, on screen, for the policy's account: Confirm… opens the warning's
  * words and facts in place, focus moves to its question, and only its own
@@ -73,7 +73,7 @@ import {
  *
  * A confirmation for an account other than the one the policy names
  * (`policyAccount`) stays listed until it is withdrawn or that account is
- * disconnected, though no Gmail result of the policy's account uses it; its
+ * disconnected, though no Google result of the policy's account uses it; its
  * row says so, naming its account, and its Withdraw stays (#5599 item 20).
  *
  * A row's address and account wrap after their separators (`.`, `@`, the
@@ -120,11 +120,10 @@ const RUNNING: Record<TrainingRequest["kind"], string> = {
   give: "Confirming…",
 };
 const EXPLAINER_TEXT =
-  "Google's terms don't allow any service that receives your mail to train on it. Gmail results go only to providers you confirmed, for that Google account. Withdraw one and Brain asks again before its next result.";
-const EXPLAINER_LEAD =
-  "Google's terms don't allow any service that receives your mail to train on it.";
+  "Google's terms forbid training on your Gmail and Calendar data. Google results go only to providers you confirmed, for that Google account. Withdraw one and Brain asks again before its next result.";
+const EXPLAINER_LEAD = "Google's terms forbid training on your Gmail and Calendar data.";
 const EMPTY_TEXT =
-  "None yet. Brain asks the first time a Gmail result would reach a model provider.";
+  "None yet. Brain asks the first time a Google result would reach a model provider.";
 const FAILED_TEXT = "Couldn't load your confirmations.";
 const FAILED_DETAIL = "Brain still checks them before every Google result.";
 
@@ -464,7 +463,7 @@ function VoiceGive({
         Voice
       </span>
       <p style={{ ...EXPLAINER, margin: 0, overflowWrap: "anywhere" }}>
-        Voice can't ask, so a voice provider gets no Gmail results until you confirm it here for{" "}
+        Voice can't ask, so a voice provider gets no Google results until you confirm it here for{" "}
         <span data-google-voice-account="">{atSeparators(account)}</span>.
       </p>
       <Surface pad={0}>
@@ -511,7 +510,7 @@ function VoiceGive({
                   style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}
                 >
                   <span style={titleStyle(false)}>{name}</span>
-                  <span style={line}>Not confirmed: voice gets no Gmail results.</span>
+                  <span style={line}>Not confirmed: voice gets no Google results.</span>
                 </span>
                 {onGive ? (
                   <Button
@@ -558,7 +557,7 @@ function VoiceQuestion({
 }) {
   const id = useId();
   const name = voiceProviderName(provider);
-  const question = `Send your Gmail results to ${name}?`;
+  const question = `Send your Google results to ${name}?`;
   return (
     <div
       role="group"
@@ -574,8 +573,9 @@ function VoiceQuestion({
         {question}
       </h4>
       <p style={{ margin: 0, font: `400 12.5px/1.6 ${font.body}`, color: color.ink }}>
-        In a voice conversation, mail Brain reads goes to {name} with the rest of the conversation.
-        Google's terms don't allow any service that receives your mail to train on it.
+        This confirmation covers Gmail and Calendar for this Google account. Results from services
+        you enable go to {name} with the voice conversation. Google's terms forbid training on this
+        data.
       </p>
       <dl
         style={{

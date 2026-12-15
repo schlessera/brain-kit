@@ -7,6 +7,7 @@ import {
 import {
   buildSystemPromptAppend,
   GITHUB_TOOL_NAMES,
+  CALENDAR_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
 } from "@schlessera/brain-ui-sdk/server";
 import { existsSync, readFileSync } from "fs";
@@ -76,6 +77,7 @@ export function createSessionResources(options: {
         web: caps.web,
         github: caps.github,
         google: caps.google,
+        calendarTools: caps.calendarTools,
       },
     });
     return { tools, turnContext };
@@ -151,6 +153,7 @@ export function createSessionResources(options: {
                 web: true,
                 github: true,
                 google: true,
+                calendarTools: env.caps.calendarTools,
               },
             },
             subagentTool,
@@ -277,6 +280,7 @@ function buildAppend(
               trash: GMAIL_TOOL_NAMES.trash,
               draft: GMAIL_TOOL_NAMES.draft,
               send: GMAIL_TOOL_NAMES.send,
+              calendar: env.caps.calendarTools === false ? undefined : CALENDAR_TOOL_NAMES,
             },
           }
         : {}),

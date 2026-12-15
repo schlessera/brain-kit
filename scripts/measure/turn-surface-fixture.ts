@@ -38,7 +38,7 @@ export const FROZEN_CASES = cases;
  * roster (#2048 A): a posture or a missing host handler refuses a call at the
  * permission hook and never removes a schema, so the listing is the same on
  * normal and no-grant turns. tests/installed-turn-surface.test.ts asserts the
- * same count on the request the installed CLI sends.
+ * same names and eager schemas on the request the installed CLI sends.
  */
 export const STABLE_BRIDGE_ROSTER = [
   "apply_staged_changes",
@@ -68,6 +68,9 @@ export const STABLE_BRIDGE_ROSTER = [
   "brain_github_issue_create",
   "brain_github_issue_read",
   "brain_github_issue_search",
+  "brain_google_calendar_event",
+  "brain_google_calendar_read",
+  "brain_google_calendar_respond",
   "brain_google_gmail_draft",
   "brain_google_gmail_modify",
   "brain_google_gmail_read",

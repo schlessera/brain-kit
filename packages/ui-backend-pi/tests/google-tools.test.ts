@@ -1,6 +1,6 @@
 /**
  * The host Gmail tools in Pi's roster and gate (#4207): every interactive
- * session lists all six, reads and writes, with the contract's exact schemas
+ * session lists all nine, reads and writes, with the contract's exact schemas
  * and order, whether or not this turn has a host handler; no autonomous
  * session lists them; the gate auto-allows each one whenever the host can run
  * it, posture included, because the host decides every call (ruling 6); a call
@@ -28,6 +28,9 @@ const NAMES = [
   "brain_google_gmail_trash",
   "brain_google_gmail_draft",
   "brain_google_gmail_send",
+  "brain_google_calendar_read",
+  "brain_google_calendar_event",
+  "brain_google_calendar_respond",
 ];
 const google = async () => ({
   ok: false as const,
@@ -68,7 +71,7 @@ async function acquiredTools(
   return tools;
 }
 
-test("every interactive session lists all six Gmail tools with the contract's schemas, with or without a host handler", async () => {
+test("every interactive session lists all nine Google tools with the contract's schemas, with or without a host handler", async () => {
   let first: string | undefined;
   for (const [label, request, extras] of [
     ["typed", {}, { google }],
@@ -120,7 +123,7 @@ test("no autonomous session lists a Gmail tool, restricted or not, even with a h
 test("the gate auto-allows every Gmail tool in every interactive posture when the host can run it, and never shows a runtime card", async () => {
   for (const name of NAMES) {
     expect(TOOL_RISK[name], `PI_GOOGLE_RISK_${name}`).toBe(
-      NAMES.indexOf(name) < 2 ? "read" : "mutate",
+      NAMES.indexOf(name) < 2 || name === "brain_google_calendar_read" ? "read" : "mutate",
     );
     expect(DEFAULT_PI_ALLOWED_TOOLS, `PI_GOOGLE_ALLOWED_${name}`).toContain(name);
     for (const [label, posture, noGrantSurface, handler, expected] of [
