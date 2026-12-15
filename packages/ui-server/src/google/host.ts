@@ -1039,8 +1039,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     ? createGoogleWriteEngine(
         {
           ...options.writes,
-          calendar: async (account) => {
-            const opened = await transportFor(account, "events");
+          calendar: async (account, mailbox) => {
+            const opened = await transportFor(mailbox, "events");
             if (!opened.ok) throw new GooglePreparationError(opened.error);
             const { connection } = opened;
             const scope = approvalScope.getStore();

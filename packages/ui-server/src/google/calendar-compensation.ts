@@ -74,7 +74,7 @@ export function calendarPreconditionMatches(
   );
 }
 type Row = NonNullable<ReturnType<GoogleInverseReader["row"]>>;
-export function compensationOf(row: Row) {
+export function compensationOf(row: Row, mailbox = row.account_identity) {
   if (
     row.state !== "confirmed" ||
     !row.snapshot ||
@@ -115,7 +115,7 @@ export function compensationOf(row: Row) {
       entities: [],
       offers: { allow_always: false, allow_for_session: false },
       payload: {
-        account: row.account_identity,
+        account: mailbox,
         calendar: record.calendar,
         eventId: record.result.id,
         compensation: true,
@@ -187,13 +187,15 @@ export function createCalendarCompensation(options: Options) {
     const row = options.inverses.row(sessionId, writes.brainId, inverseId);
     if (!row || row.created_at > now() || row.expires_at <= now() || !writes.ready() || !current())
       return fail();
-    const target = compensationOf(row);
+    const policyHash = writes.currentPolicyHash();
+    const policy = writes.currentPolicy();
+    if (!policy?.account) return fail();
+    const alias = policy.account;
+    const target = compensationOf(row, alias);
     if (!target) return fail();
     const { card, record, fields } = target;
     const { operation } = card;
     const account = row.account_identity;
-    const policyHash = writes.currentPolicyHash();
-    const policy = writes.currentPolicy();
     const input = {
       calendar: fields.calendar,
       event: fields.event,
@@ -208,7 +210,7 @@ export function createCalendarCompensation(options: Options) {
         input,
         facts: {
           calendar: {
-            account,
+            account: alias,
             attendees: [],
             visibility: fields.after.visibility,
             conference: false,
@@ -225,14 +227,13 @@ export function createCalendarCompensation(options: Options) {
         card_available: true,
         routing: "allowed",
         items: 1,
-        self_addresses: [account],
+        self_addresses: [alias],
         turn_reversible_items: 0,
         remembered_approvals: [],
         session_allowances: [],
       },
     );
-    if (decision.outcome !== "needs_card" || !policy?.account) return fail();
-    const alias = policy.account;
+    if (decision.outcome !== "needs_card") return fail();
     const key = hash([principal, sessionId, inverseId, policyHash, record.binding, card]);
     const valid = () =>
       !signal.aborted &&
@@ -243,7 +244,7 @@ export function createCalendarCompensation(options: Options) {
     if (!("approvalId" in request)) {
       const identity = await writes.resolveAccount(alias, "calendar");
       if (!identity.ok || identity.value !== account || !valid()) return fail();
-      const opened = await options.open(account, valid);
+      const opened = await options.open(alias, valid);
       if (!opened || opened.binding !== record.binding) return fail();
       for (const [id, item] of pending) if (item.expires <= now()) pending.delete(id);
       if (pending.size >= 256 || !valid()) return fail();
@@ -291,7 +292,7 @@ export function createCalendarCompensation(options: Options) {
       const identity = await writes.resolveAccount(alias, "calendar");
       if (!identity.ok) return fail(identity.error);
       if (identity.value !== account || check()) return fail();
-      const opened = await options.open(account, () => !check());
+      const opened = await options.open(alias, () => !check());
       if (!opened || opened.binding !== record.binding || check()) return fail();
       const { client } = opened;
       const fresh = options.inverses.row(sessionId, writes.brainId, inverseId);
@@ -323,7 +324,7 @@ export function createCalendarCompensation(options: Options) {
       if (
         read.value.id !== eventId ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
-        !matchesCalendarFields(noGuestFields(read.value, account, record.calendar), fields.after)
+        !matchesCalendarFields(noGuestFields(read.value, alias, record.calendar), fields.after)
       )
         return fail({ ...stopped, reason: "event_changed" });
       const latest = await writes.resolveAccount(alias, "calendar");
@@ -408,13 +409,13 @@ export function createCalendarCompensation(options: Options) {
         (fields.before
           ? answer.value.attendees?.length === read.value.attendees?.length &&
             matchesCalendarFields(
-              noGuestFields(answer.value, account, record.calendar),
+              noGuestFields(answer.value, alias, record.calendar),
               fields.before,
             )
           : answer.value.status === "cancelled" &&
             (answer.value.organizer === undefined ||
               googleAccountsMatch(
-                record.calendar === "primary" ? account : record.calendar,
+                record.calendar === "primary" ? alias : record.calendar,
                 answer.value.organizer.email,
               )));
       return done ? { ok: true, operation } : fail(uncertainEvent);

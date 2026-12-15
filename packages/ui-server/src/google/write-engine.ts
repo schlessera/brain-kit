@@ -235,7 +235,10 @@ interface GoogleWriteHooks {
 }
 /** What a factory reaches Google through: the account's MCP client, opened by the host. */
 interface GoogleWriteIo {
-  calendar?: (account: string) => Promise<import("./calendar-writes.js").CalendarWriteContext>;
+  calendar?: (
+    identity: string,
+    mailbox: string,
+  ) => Promise<import("./calendar-writes.js").CalendarWriteContext>;
   transport(
     account: string,
   ): Promise<{ ok: true; client: GoogleMcpClient } | { ok: false; error: GoogleError }>;

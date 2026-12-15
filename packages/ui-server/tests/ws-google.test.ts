@@ -218,6 +218,7 @@ async function hostedTurn(
   options: {
     scenario?: Record<string, Step | Step[]>;
     calendarScopes?: string[];
+    connectedEmail?: string;
     answer?: (frame: ServerMessage, resend: () => void) => ClientMessage | undefined;
     policy?: string;
     principal?: "owner" | "agent";
@@ -274,7 +275,11 @@ async function hostedTurn(
     BRAIN_UI_GOOGLE_HOME: googleHome(),
     BRAIN_UI_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
   });
-  await seedGoogleToken(process.env.BRAIN_UI_GOOGLE_HOME!, options.calendarScopes);
+  await seedGoogleToken(
+    process.env.BRAIN_UI_GOOGLE_HOME!,
+    options.calendarScopes,
+    options.connectedEmail,
+  );
   let finished = false,
     scriptError: unknown,
     sequence = 0;
@@ -385,7 +390,7 @@ async function hostedTurn(
             googleBrainId(brain),
             googleTrainingRecipientKey(RECIPIENTS[backendId]),
             JSON.stringify(RECIPIENTS[backendId]),
-            "odysseus@example.com",
+            options.connectedEmail ?? "odysseus@example.com",
             owner.id,
             Date.now(),
           ),
@@ -2279,6 +2284,72 @@ for (const backend of ["pi", "claude"] as const)
       notificationLevel: "NONE",
     });
   }, 60_000);
+
+test("calendar preserves the verified local part across writes and journal compensation", async () => {
+  const email = "Odysseus@example.com";
+  const original = { ...savedAssembly, organizer: { email }, attendees: [{ email }] };
+  const edited = { ...original, location: "Hall" };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created, "CALENDAR_MAILBOX_CREATE").toMatchObject({ ok: true });
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          event: created.result!.event,
+          scope: "instance",
+          location: "Hall",
+          attendees: [email],
+        }),
+        "CALENDAR_MAILBOX_UPDATE",
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      connectedEmail: email,
+      policy: writePolicy.replace("odysseus@example.com", email) + "\n  calendar: {invite: [self]}",
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        create_event: { data: original },
+        get_event: [original, original, edited, original].map((data) => ({ data })),
+        update_event: [{ data: edited }, { data: original }],
+        delete_event: { data: { id: original.id, status: "cancelled", organizer: { email } } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        expect(app.db.query("SELECT DISTINCT account_identity FROM google_inverses").all()).toEqual(
+          [{ account_identity: email.toLowerCase() }],
+        );
+        const request = await calendarJournal(app, principal);
+        const entries = (await request()).inverses as { inverseId: string }[];
+        expect(entries).toHaveLength(2);
+        for (const { inverseId } of entries.reverse()) {
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview, "CALENDAR_MAILBOX_PREVIEW").toMatchObject({
+            ok: true,
+            card: { payload: { account: email } },
+          });
+          expect(
+            await request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            }),
+          ).toMatchObject({ ok: true });
+        }
+      },
+    },
+  );
+  expect(cards).toMatchObject([{ payload: { account: email } }, { payload: { account: email } }]);
+  expect(fake.callsOf("delete_event")).toHaveLength(1);
+}, 60000);
 
 test("calendar journal requires a separate exact owner card, rechecks the full event and consumes one compensation", async () => {
   const changed = { ...savedAssembly, organizer: { ...savedAssembly.organizer, id: "changed" } };

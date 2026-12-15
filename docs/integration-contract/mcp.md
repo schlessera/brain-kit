@@ -1995,7 +1995,9 @@ The owner needs the `calendar.events` scope. Missing write access refuses
 [exact card](wire.md#calendar-write-approval-additive-4226). Each edit needs
 a readable, confirmed event with explicit audience evidence. The organizer
 must match the selected calendar ID, or the account for the primary calendar.
-Only the account itself counts as a self attendee. An edit may repeat
+Cards, organizer checks and self comparisons preserve the verified
+mailbox’s local part, including its case. Only the account itself counts
+as a self attendee. An edit may repeat
 an unchanged, policy-allowed self attendee. The patch omits that field.
 Adding or removing the self attendee is a membership change and refuses.
 A reply that changes self membership during an edit or restoration leaves

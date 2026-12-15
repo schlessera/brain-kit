@@ -163,12 +163,16 @@ export const uncertainEvent: GoogleError = {
 const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = async (
   turn,
   call,
-  account,
+  identity,
   io,
 ) => {
   if (call.tool !== "brain_google_calendar_event" || call.input.action === "delete" || !io.calendar)
     refuse("event_unavailable");
   const { input } = call;
+  // The write store and lock use a folded identity. The credential, self
+  // checks and card require the verified mailbox with its local part intact.
+  const account = turn.policy()?.account;
+  if (!account || !googleAccountsMatch(account.toLowerCase(), identity)) refuse("account_mismatch");
   if (
     (input.attendees?.length &&
       (input.action !== "update" ||
@@ -181,7 +185,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     refuse("event_ineligible");
   const signal = turn.write?.signal;
   if (!signal) refuse("write_unavailable");
-  const ctx = await io.calendar(account);
+  const ctx = await io.calendar(identity, account);
   const calendar =
     input.calendar === "primary" ? "primary" : ctx.lookup(input.calendar)?.calendarId;
   if (!calendar) refuse("calendar_handle");
@@ -268,7 +272,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       precondition: {
         snapshot,
         binding: ctx.binding,
-        target: calendarTargetDigest(account, calendar, eventId),
+        target: calendarTargetDigest(identity, calendar, eventId),
       },
       snapshot: bytes,
     },
