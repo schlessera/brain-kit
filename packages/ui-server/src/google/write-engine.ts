@@ -172,6 +172,8 @@ export interface PreparedGoogleWrite {
   input: WriteCall["input"];
   facts: Pick<GoogleDecisionFacts, "items" | "recipients" | "self_addresses" | "target_label_ids">;
   classificationFacts: GoogleCallFacts;
+  /** A concurrent confirmed change can precede its visibility on Google. */
+  calendarBaseline?: { decision: number; fingerprint: string | null };
   card: GoogleWriteApproval;
   inverse?: Omit<
     GoogleInversePrepared,
@@ -1073,6 +1075,7 @@ export function createGoogleWriteEngine(
         payload: p.card.payload,
         facts: p.facts,
         classificationFacts: p.classificationFacts,
+        calendarBaseline: p.calendarBaseline,
         precondition: p.inverse?.precondition,
         sendLock: p.sendLock,
       });

@@ -24,10 +24,10 @@ import {
 // A damaged operation must not hide an event's newer write or keep its
 // expired snapshot. Use the record's Calendar fields as independent evidence.
 // This only selects possible records. It never authorizes acting on one.
-export const CALENDAR_INVERSE_SQL = `(operation IN ('calendar.event.create','calendar.event.update')
+export const CALENDAR_INVERSE_SQL = `(operation IN ('calendar.event.create','calendar.event.update','calendar.event.delete','calendar.event.respond')
   OR CASE WHEN json_valid(inverse_json) THEN EXISTS (
     SELECT 1 FROM json_each(inverse_json)
-    WHERE key IN ('calendar','eventId') OR (key='kind' AND value IN ('calendar.remove','calendar.restore'))
+    WHERE key IN ('calendar','eventId') OR (key='kind' AND value IN ('calendar.remove','calendar.restore','calendar.receipt'))
   ) ELSE 0 END
   OR CASE WHEN json_valid(precondition_json) THEN
     json_type(precondition_json,'$.binding') IS NOT NULL AND
@@ -37,7 +37,7 @@ export const CALENDAR_INVERSE_SQL = `(operation IN ('calendar.event.create','cal
 // Keep conflicting records visible without guessing an executable operation.
 // The original operation and record stay intact in storage.
 export const INVERSE_OPERATION_SQL = `CASE
-  WHEN operation IN ('calendar.event.create','calendar.event.update') THEN operation
+  WHEN operation IN ('calendar.event.create','calendar.event.update','calendar.event.delete','calendar.event.respond') THEN operation
   WHEN ${CALENDAR_INVERSE_SQL} THEN 'calendar.unknown'
   WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END`;
 
@@ -429,9 +429,13 @@ export function setup(db: Database) {
           const approvedSnapshot =
             event.kind === "outward_action" &&
             event.payload.decision === "approved" &&
-            ["gmail.draft.save", "calendar.event.create", "calendar.event.update"].includes(
-              event.payload.google?.operation ?? "",
-            );
+            [
+              "gmail.draft.save",
+              "calendar.event.create",
+              "calendar.event.update",
+              "calendar.event.delete",
+              "calendar.event.respond",
+            ].includes(event.payload.google?.operation ?? "");
           if ((required && !inverse) || (inverse && !required && !approvedSnapshot))
             throw new Error("Google decision inverse mismatch");
           if (

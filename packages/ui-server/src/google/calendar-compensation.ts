@@ -19,6 +19,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   calendarAddressMatches,
+  cancellationMatches,
   changesCalendarTime,
   hasNamedZone,
   calendarTarget,
@@ -39,32 +40,6 @@ import {
   GOOGLE_UNDO_LOCK_WAIT_MS,
   type GoogleWriteOptions,
 } from "./write-engine.js";
-
-// A cancellation may omit the event details. Any it still reports must
-// agree with the locked event, including recurrence and unprojected fields.
-// The locked event has at most one attendee, the owner. Count and
-// normalized mailbox checks are separate. Compare the other supplied
-// profile fields directly, including IDs outside the read projection.
-function cancellationMatches(approved: string, cancelled: string) {
-  type Profile = Record<string, unknown>;
-  type Snapshot = Record<string, unknown> & { organizer?: Profile; attendees?: Profile[] };
-  const prior: Snapshot = JSON.parse(approved);
-  const reply: Snapshot = JSON.parse(cancelled);
-  const matches = (before: Profile | undefined, after: Profile) =>
-    !!before &&
-    Object.entries(after).every(
-      ([key, value]) =>
-        key === "email" || (Object.hasOwn(before, key) && isDeepStrictEqual(before[key], value)),
-    );
-  if (reply.organizer && !matches(prior.organizer, reply.organizer)) return false;
-  if (reply.attendees?.some((person, i) => !matches(prior.attendees?.[i], person))) return false;
-  for (const [field, value] of Object.entries(reply)) {
-    if (["status", "updated", "attendees", "attendeesOmitted", "organizer"].includes(field))
-      continue;
-    if (!Object.hasOwn(prior, field) || !isDeepStrictEqual(prior[field], value)) return false;
-  }
-  return true;
-}
 
 const id = z.string().min(1).max(2048);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -264,7 +239,10 @@ export function createCalendarCompensation(options: Options) {
         facts: {
           calendar: {
             account: alias,
-            attendees: card.payload.attendees,
+            // Deletion ends with an empty list. The original owner
+            // still needs to pass today's policy, just as on direct deletion.
+            attendees: fields.before ? card.payload.attendees : [],
+            previousAttendees: card.payload.attendees,
             visibility: fields.after.visibility,
             conference: false,
             attachments: false,

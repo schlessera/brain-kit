@@ -12383,6 +12383,7 @@ signatures (every public export and the types it is made of)
         operation: z.ZodEnum<{
             "calendar.event.create": "calendar.event.create";
             "calendar.event.delete": "calendar.event.delete";
+            "calendar.event.respond": "calendar.event.respond";
             "calendar.event.update": "calendar.event.update";
         }>;
         payload: z.ZodObject<{
@@ -12396,6 +12397,7 @@ signatures (every public export and the types it is made of)
                 visibility: z.ZodEnum<{
                     default: "default";
                     private: "private";
+                    public: "public";
                 }>;
             }, z.core.$strict>>;
             attendees: z.ZodArray<z.ZodString>;
@@ -12412,10 +12414,28 @@ signatures (every public export and the types it is made of)
                 }>;
             }, z.core.$strict>>;
             calendar: z.ZodString;
+            comment: z.ZodOptional<z.ZodString>;
             compensation: z.ZodBoolean;
             eventId: z.ZodNullable<z.ZodString>;
-            notification: z.ZodLiteral<"none">;
+            notification: z.ZodEnum<{
+                all: "all";
+                external_only: "external_only";
+                none: "none";
+            }>;
+            organizer: z.ZodOptional<z.ZodString>;
+            previousAttendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            previousComment: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            previousResponse: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>, z.ZodLiteral<"needsAction">]>>>;
             privacy: z.ZodLiteral<"unverified">;
+            response: z.ZodOptional<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>>;
             scope: z.ZodNullable<z.ZodLiteral<"instance">>;
             snapshot: z.ZodNullable<z.ZodString>;
         }, z.core.$strict>;
@@ -12909,6 +12929,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>, z.ZodObject<{
         send_to: z.ZodArray<z.ZodString>;
     }, z.core.$strict>, z.ZodObject<{
+        invite: z.ZodArray<z.ZodString>;
+    }, z.core.$strict>, z.ZodObject<{
         hidden_labels: z.ZodArray<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
     }, z.core.$strict>]>;
   GOOGLE_READ_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
@@ -13137,6 +13159,7 @@ signatures (every public export and the types it is made of)
             ok: z.ZodLiteral<true>;
             operation: z.ZodEnum<{
                 "calendar.event.create": "calendar.event.create";
+                "calendar.event.delete": "calendar.event.delete";
                 "calendar.event.update": "calendar.event.update";
             }>;
             result: z.ZodObject<{
@@ -13415,7 +13438,17 @@ signatures (every public export and the types it is made of)
                 brain_google_gmail_trash: "brain_google_gmail_trash";
             }>;
         }, z.core.$strict>]>;
-        readonly brain_google_calendar_respond: z.ZodObject<{
+        readonly brain_google_calendar_respond: z.ZodUnion<readonly [z.ZodObject<{
+            admission: z.ZodLiteral<"card">;
+            effect: z.ZodLiteral<"irreversible">;
+            ok: z.ZodLiteral<true>;
+            operation: z.ZodLiteral<"calendar.event.respond">;
+            result: z.ZodObject<{
+                calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                event: z.ZodString;
+            }, z.core.$strict>;
+            tool: z.ZodLiteral<"brain_google_calendar_respond">;
+        }, z.core.$strict>, z.ZodObject<{
             error: z.ZodObject<{
                 code: z.ZodEnum<{
                     already_sent: "already_sent";
@@ -13452,7 +13485,7 @@ signatures (every public export and the types it is made of)
                 brain_google_gmail_send: "brain_google_gmail_send";
                 brain_google_gmail_trash: "brain_google_gmail_trash";
             }>;
-        }, z.core.$strict>;
+        }, z.core.$strict>]>;
         readonly brain_google_gmail_draft: z.ZodUnion<readonly [z.ZodObject<{
             admission: z.ZodEnum<{
                 card: "card";
@@ -14972,6 +15005,7 @@ signatures (every public export and the types it is made of)
         operation: z.ZodEnum<{
             "calendar.event.create": "calendar.event.create";
             "calendar.event.delete": "calendar.event.delete";
+            "calendar.event.respond": "calendar.event.respond";
             "calendar.event.update": "calendar.event.update";
         }>;
         payload: z.ZodObject<{
@@ -14985,6 +15019,7 @@ signatures (every public export and the types it is made of)
                 visibility: z.ZodEnum<{
                     default: "default";
                     private: "private";
+                    public: "public";
                 }>;
             }, z.core.$strict>>;
             attendees: z.ZodArray<z.ZodString>;
@@ -15001,10 +15036,28 @@ signatures (every public export and the types it is made of)
                 }>;
             }, z.core.$strict>>;
             calendar: z.ZodString;
+            comment: z.ZodOptional<z.ZodString>;
             compensation: z.ZodBoolean;
             eventId: z.ZodNullable<z.ZodString>;
-            notification: z.ZodLiteral<"none">;
+            notification: z.ZodEnum<{
+                all: "all";
+                external_only: "external_only";
+                none: "none";
+            }>;
+            organizer: z.ZodOptional<z.ZodString>;
+            previousAttendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            previousComment: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            previousResponse: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>, z.ZodLiteral<"needsAction">]>>>;
             privacy: z.ZodLiteral<"unverified">;
+            response: z.ZodOptional<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>>;
             scope: z.ZodNullable<z.ZodLiteral<"instance">>;
             snapshot: z.ZodNullable<z.ZodString>;
         }, z.core.$strict>;
@@ -15015,8 +15068,19 @@ signatures (every public export and the types it is made of)
         admission: z.ZodLiteral<"card">;
         effect: z.ZodLiteral<"irreversible">;
         ok: z.ZodLiteral<true>;
+        operation: z.ZodLiteral<"calendar.event.respond">;
+        result: z.ZodObject<{
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            event: z.ZodString;
+        }, z.core.$strict>;
+        tool: z.ZodLiteral<"brain_google_calendar_respond">;
+    }, z.core.$strict>, z.ZodObject<{
+        admission: z.ZodLiteral<"card">;
+        effect: z.ZodLiteral<"irreversible">;
+        ok: z.ZodLiteral<true>;
         operation: z.ZodEnum<{
             "calendar.event.create": "calendar.event.create";
+            "calendar.event.delete": "calendar.event.delete";
             "calendar.event.update": "calendar.event.update";
         }>;
         result: z.ZodObject<{
@@ -15549,6 +15613,7 @@ signatures (every public export and the types it is made of)
             override: GooglePolicyModeRead | null;
         }>;
         sendTo: string[];
+        invite?: string[];
         hiddenLabels: string[];
     }
   GoogleSettingsRead (packages/ui-sdk/src/google-settings.ts)
@@ -21825,7 +21890,7 @@ signatures (every public export and the types it is made of)
         repo: string;
     } | null, q: string): string | null;
   googleSessionContracts (packages/ui-sdk/src/tool-contracts/google.ts)
-    export function googleSessionContracts(calendar?: boolean | "reads"): readonly ToolContract<GoogleToolName>[];
+    export function googleSessionContracts(calendar?: boolean | "reads" | "no-guests"): readonly ToolContract<GoogleToolName>[];
   googleTrainingRecipientKey (packages/ui-sdk/src/tool-contracts/google.ts)
     export function googleTrainingRecipientKey(recipient: GoogleTrainingRecipient): string;
   handleApifyTool (packages/ui-sdk/src/server/bridge-tools/apify.ts)
@@ -24999,7 +25064,7 @@ signatures (every public export and the types it is made of)
     export function sessionPromptContext(root: string, brainPath: string, sessionId: string): {
         acknowledge(id: string, providerId?: string, observedWire?: string): void;
         append(): string | undefined;
-        calendarRoster(): "reads" | boolean;
+        calendarRoster(): "no-guests" | "reads" | boolean;
         calendarTools(): boolean;
         prepare(original: string, facts: SessionPromptFacts): {
             id: string;

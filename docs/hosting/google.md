@@ -10,13 +10,20 @@ shell can act as you on Google. Start a new chat to use Calendar after an
 upgrade. Existing chats keep their original tools. With `calendar` in `google.services`,
 `brain_google_calendar_read` can list calendars and events, search the primary
 calendar, read one event and check availability. With `brain google connect --write`,
-`brain_google_calendar_event` can create or edit a no-guest event.
+`brain_google_calendar_event` can create, edit or cancel an event, and
+`brain_google_calendar_respond` can answer an invitation on primary.
+Use non-recurring events without attachments or conferencing. Guests may
+see an event even when you choose no email, the default. Check the guests
+and notification choice separately.
 The host cannot verify who else can see your calendar. Review every
 change on its own card. The host checks the entire event after approval,
 but a change from another client could still race the final request.
 If the outcome is uncertain, check Calendar before trying again. An
 eligible journal entry can propose a [separate change](../decisions/calendar-write-approval.md)
-to remove the new event or restore edited fields for seven days. A Calendar read needs the same owner and model
+to remove the new event or restore edited fields for seven days. Changes
+with guests, public visibility, cancellations and replies have no such
+option. A second change cannot recall a notification.
+A Calendar read needs the same owner and model
 recipient confirmation as a mail read. Google may ask for approval on each
 page and for each calendar used to derive busy intervals.
 
@@ -246,6 +253,8 @@ google:
     read: allow # deny | allow
     reversible: ask # deny | ask | allow
     irreversible: ask # deny | ask
+  calendar:
+    invite: [self, "penelope@example.com"] # who an invitation may name
   gmail:
     send_to: [self, "*@ithaca.example"] # who a send may reach
     max_recipients: 10
@@ -266,6 +275,14 @@ hour and are independent of chat handles. Explicit `brain briefing --json`
 can include today’s primary calendar. Google can request approval on the
 controlling terminal. Missing approval leaves the briefing local. Keep using
 plain `brain briefing` for local text in automation.
+
+An empty `calendar.invite` list allows no invitations. Use bare addresses,
+`self` for the connected account or `*@ithaca.example` for one domain. When
+editing or deleting events, include everyone already on the event in the
+policy, including anyone being removed. On your primary calendar, Google
+adds you to invitations automatically. Allow your own address with `self`
+alongside your guests before inviting anyone. An RSVP answers an invitation
+you received. Check the old and new response and comment before approving.
 
 With no `send_to` entry, nothing can be sent. `hidden_labels` keeps the threads
 carrying those labels out of every result and every write; any other mail a
@@ -289,7 +306,8 @@ through the brain's repository and the sync's policy review:
 4. Sync again: this time the sync completes.
 
 After that, **Settings › Accounts › Google** changes the three
-class modes, the per-operation overrides, `send_to` and `hidden_labels`.
+class modes, the per-operation overrides, `calendar.invite`, `gmail.send_to`
+and `gmail.hidden_labels`.
 Each change opens the policy-change review with the exact diff, and only
 **Approve and write** writes the file (`createGooglePolicyEdits`,
 `packages/ui-server/src/google/settings.ts`). The other keys stay hand-edited,
@@ -360,12 +378,13 @@ Connect never asks for `gmail.settings.basic`, so the grant never reaches
 filters, forwarding or delegates.
 
 **What the host token can and cannot do.** The host calls ten tools of Google's
-Gmail MCP server and five reads and three writes on the Calendar server, each with a strict input schema (`readCatalog`,
+Gmail MCP server and five reads and four writes on the Calendar server, each with a strict input schema (`readCatalog`,
 `packages/common/src/google/mcp/tools.ts`): the reads `search_threads`,
 `get_thread`, `get_message`, `get_draft` and `list_labels`, and the writes
 `update_message_labels`, `create_draft`, `update_draft`, `send_message` and
 `trash_message`. Calendar uses `list_calendars`, `list_events`, `search_events`,
-`get_event`, `suggest_time`, `create_event`, `update_event` and `delete_event` (compensation only). The policy, Google's own approval requests and brain-kit's
+`get_event`, `suggest_time`, `create_event`, `update_event`, `delete_event` and
+`respond_to_event`. The policy, Google's own approval requests and brain-kit's
 cards decide each call. The token itself is not limited to those tools: Google
 honours it for whatever the granted scopes allow. Whoever gets the token file
 and its key off the host can use the scopes directly, outside the policy and
@@ -718,7 +737,7 @@ place mail can end up.
 | The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in Gmail bodies and Calendar content results. It holds no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
 | Calendar handles | Calendar and event identifiers, bounded titles and start times used on approval cards | Until eviction or chat deletion | Deleted even for chats you keep |
-| Calendar change records | Account, calendar and event identifiers, handles and fingerprints. A create stores proposed fields. An edit stores both previous and proposed titles, descriptions, locations, times and visibility, even when only one field changes. | Seven days, pruned hourly. A settled compensation clears the event text. An uncertain entry keeps identifiers and fingerprints after the text expires until chat deletion or disconnect. A running change stays until it settles. | Deleted for the account even for chats you keep |
+| Calendar change records | Account, calendar and event identifiers, handles and fingerprints. For compensation, a create stores proposed fields and an edit stores previous and proposed titles, descriptions, locations, times and visibility. Receipt-only changes retain no guest lists or RSVP comments in these records. | Seven days, pruned hourly. A settled compensation clears the event text. An uncertain entry keeps identifiers and fingerprints after the text expires until chat deletion or disconnect. A running change stays until it settles. | Deleted for the account even for chats you keep |
 | Gmail undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
 | Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |
 | Draft reservations | Which draft a save or undo is changing, by Gmail's draft id; no account and no content | From its last lock check until its request settles; ten minutes at most | Nothing to purge: each ends with its call |

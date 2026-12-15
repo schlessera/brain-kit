@@ -130,7 +130,7 @@ export interface PiBridgeToolOptions {
     github?: boolean;
     /** The host Gmail tools (#4207). */
     google?: boolean;
-    calendarTools?: boolean | "reads";
+    calendarTools?: boolean | "reads" | "no-guests";
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];

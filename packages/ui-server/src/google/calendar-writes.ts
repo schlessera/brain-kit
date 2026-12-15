@@ -3,8 +3,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  CALENDAR_LIMITS,
   calendarAddress,
-  calendarEscalations,
+  calendarAttendees,
   googleAccountsMatch,
   GooglePreparationError,
   isRfc3339Timestamp,
@@ -26,12 +27,16 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { clientHooks, waiting } from "./gmail-writes.js";
 import type { CalendarRecord } from "./read-grants.js";
-import type { GoogleWriteFactories } from "./write-engine.js";
+import type { GoogleWriteFactories, PreparedGoogleWrite } from "./write-engine.js";
 
 export interface CalendarWriteContext {
   client: GoogleMcpClient;
   binding: string;
-  changed(calendar: string, eventId: string, fingerprint: string): boolean;
+  evidence(
+    calendar: string,
+    eventId: string,
+    fingerprint: string,
+  ): NonNullable<PreparedGoogleWrite["calendarBaseline"]> | null;
   lookup(handle: string): CalendarRecord | null;
   save(row: CalendarRecord): Promise<void>;
 }
@@ -88,12 +93,27 @@ export function noGuestAudience(event: Event, account: string) {
  * calendar's copy. The organizer identifies the selected calendar. Only
  * the verified account counts as self when checking the attendee list. */
 export function noGuestFields(event: Event, account: string, calendar: string): Fields {
+  if (!noGuestAudience(event, account)) refuse("event_ineligible");
+  return eventFields(event, calendar === "primary" ? account : calendar);
+}
+
+function eventFields(event: Event, copy: string, organizer = copy): Fields {
+  // Google defines self against the calendar holding this copy. On a
+  // secondary calendar that may be different from the connected mailbox.
+  const contradictsCopy = (person: { self?: boolean; email?: string }) =>
+    person.self !== undefined && person.self !== googleAccountsMatch(copy, person.email);
   if (
     !isRfc3339Timestamp(event.updated) ||
     !event.id ||
     event.id.length > 2048 ||
-    !calendarAddressMatches(calendar === "primary" ? account : calendar, event.organizer?.email) ||
-    !noGuestAudience(event, account) ||
+    !calendarAddressMatches(organizer, event.organizer?.email) ||
+    (event.organizer && contradictsCopy(event.organizer)) ||
+    event.attendees?.some(contradictsCopy) ||
+    event.attendees?.some(
+      (person) =>
+        person.organizer !== undefined &&
+        person.organizer !== googleAccountsMatch(organizer, person.email),
+    ) ||
     event.status !== "confirmed" ||
     (event.eventType !== "DEFAULT" && event.eventType !== "EVENT_TYPE_UNSPECIFIED") ||
     event.conferenceData ||
@@ -157,7 +177,6 @@ export function eventPatch(
   before: Fields,
   after: Fields,
 ): McpWriteInput<"update_event"> {
-  if (after.visibility === "public") refuse("event_ineligible");
   return {
     ...calendarTarget(calendar),
     eventId,
@@ -191,29 +210,86 @@ export const uncertainEvent: GoogleError = {
   message: "Google may have changed the event. Check Calendar before requesting another change.",
 };
 
+// A cancellation may omit the event details. Any it still reports must
+// agree with the locked event, including recurrence and unprojected fields.
+// Compare supplied profile fields too, even IDs outside the read projection.
+export function cancellationMatches(approved: string, cancelled: string) {
+  type Profile = Record<string, unknown>;
+  type Snapshot = Record<string, unknown> & { organizer?: Profile; attendees?: Profile[] };
+  const prior: Snapshot = JSON.parse(approved);
+  const reply: Snapshot = JSON.parse(cancelled);
+  const matches = (before: Profile | undefined, after: Profile) =>
+    !!before &&
+    Object.entries(after).every(([key, value]) =>
+      key === "email"
+        ? typeof before.email === "string" &&
+          typeof value === "string" &&
+          calendarAddressMatches(before.email, value)
+        : Object.hasOwn(before, key) && isDeepStrictEqual(before[key], value),
+    );
+  if (reply.organizer && (!reply.organizer.email || !matches(prior.organizer, reply.organizer)))
+    return false;
+  if (
+    reply.attendees &&
+    (reply.attendees.length !== prior.attendees?.length ||
+      !calendarAttendees.safeParse(reply.attendees.map((person) => person.email)).success ||
+      reply.attendees.some(
+        (person) => !prior.attendees?.some((priorPerson) => matches(priorPerson, person)),
+      ))
+  )
+    return false;
+  for (const [field, value] of Object.entries(reply)) {
+    if (["status", "updated", "attendees", "attendeesOmitted", "organizer"].includes(field))
+      continue;
+    if (!Object.hasOwn(prior, field) || !isDeepStrictEqual(prior[field], value)) return false;
+  }
+  return true;
+}
+
+function audience(event: Event) {
+  const people = event.attendees;
+  if (
+    !people ||
+    event.attendeesOmitted ||
+    people.some((person) => person.additionalGuests || person.resource)
+  )
+    refuse("event_ineligible");
+  const parsed = calendarAttendees.safeParse(people.map((person) => person.email));
+  if (!parsed.success) refuse("event_ineligible");
+  return parsed.data;
+}
+// An attendee can see a restricted copy even with attendeesOmitted absent.
+function respondingAttendee(event: Event, account: string) {
+  if (event.guestPermissions?.guestsCanSeeGuests === false) refuse("event_ineligible");
+  const person = event.attendees?.find((person) => googleAccountsMatch(account, person.email));
+  if (!person) refuse("event_ineligible");
+  return person;
+}
+function difference(list: string[], other: string[]) {
+  return list.filter((email) => !other.some((candidate) => googleAccountsMatch(email, candidate)));
+}
+const levels = { none: "NONE", all: "ALL", external_only: "EXTERNAL_ONLY" } as const;
+
 const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = async (
   turn,
   call,
   identity,
   io,
 ) => {
-  if (call.tool !== "brain_google_calendar_event" || call.input.action === "delete" || !io.calendar)
+  if (
+    (call.tool !== "brain_google_calendar_event" &&
+      call.tool !== "brain_google_calendar_respond") ||
+    !io.calendar
+  )
     refuse("event_unavailable");
   const { input } = call;
-  // The write store and lock use a folded identity. The credential, self
-  // checks and card require the verified mailbox with its local part intact.
+  const reply = "response" in input ? input : null;
+  const change = "action" in input ? input : null;
+  const action = change?.action ?? "respond";
+  const operation = `calendar.event.${action}` as const;
   const account = turn.policy()?.account;
   if (!account || !googleAccountsMatch(account.toLowerCase(), identity)) refuse("account_mismatch");
-  if (
-    (input.attendees?.length &&
-      (input.action !== "update" ||
-        input.attendees.length !== 1 ||
-        !googleAccountsMatch(account, input.attendees[0]))) ||
-    input.visibility === "public" ||
-    (input.notification && input.notification !== "none") ||
-    (input.scope && input.scope !== "instance")
-  )
-    refuse("event_ineligible");
+  if (input.scope && input.scope !== "instance") refuse("event_ineligible");
   const signal = turn.write?.signal;
   if (!signal) refuse("write_unavailable");
   const ctx = await io.calendar(identity, account);
@@ -222,12 +298,18 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   if (!calendar) refuse("calendar_handle");
   const client = waiting(ctx.client);
   const existing = input.event ? ctx.lookup(input.event) : null;
+  const eventId = existing?.eventId ?? null;
+  const self = (email: string) => googleAccountsMatch(account, email);
+  const copy = calendar === "primary" ? account : calendar;
+  let organizer = copy;
+  let previousAttendees: string[] = [];
   let before: Fields | null = null;
   let snapshot: string | null = null;
-  let namedZone = false;
-  let attendeeCount: number | undefined;
-  const eventId = existing?.eventId ?? null;
-  if (input.action === "update") {
+  let original: Event | null = null;
+  let calendarBaseline: PreparedGoogleWrite["calendarBaseline"];
+  let prior: ReturnType<typeof respondingAttendee> | undefined;
+  let responseComment = reply?.comment;
+  if (action !== "create") {
     if (!eventId || existing?.calendarId !== calendar) refuse("event_handle");
     const read = await client.execute(
       "calendar.events.get",
@@ -235,36 +317,58 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       signal,
     );
     if (!read.ok) throw new GooglePreparationError(read.error);
-    if (read.value.id !== eventId) refuse("event_handle");
-    before = noGuestFields(read.value, account, calendar);
-    // Both lists contain only the connected account or nobody. An exact
-    // echo is a no-op. No attendee field is sent in the patch.
-    attendeeCount = read.value.attendees?.length;
-    if (input.attendees && input.attendees.length !== attendeeCount) refuse("event_ineligible");
-    namedZone = hasNamedZone(read.value);
-    snapshot = eventFingerprint(read.value);
+    original = read.value;
+    if (original.id !== eventId) refuse("event_handle");
+    previousAttendees = audience(original);
+    if (reply) {
+      // A response acts as the connected attendee on their primary copy.
+      // Never infer that identity from a self flag on a delegated calendar.
+      const sender = original.organizer?.email;
+      if (calendar !== "primary" || !sender || self(sender)) refuse("event_ineligible");
+      prior = respondingAttendee(original, account);
+      // The card describes the resulting comment. Keep the actual request
+      // sparse so an omitted comment never becomes an instruction to write.
+      responseComment ??= prior.comment;
+      organizer = sender;
+    }
+    before = eventFields(original, copy, organizer);
+    snapshot = eventFingerprint(original);
+    // A guest may have replied since a confirmed invitation. Approve
+    // today's event and bind both it and the journal to the locked read.
+    const evidence = ctx.evidence(calendar, eventId, snapshot);
+    if (!evidence) refuse("event_ineligible");
+    calendarBaseline = evidence;
   }
-  const after = apply(input, before);
-  const visibility = after.visibility;
-  if (visibility === "public") refuse("event_ineligible");
-  // An offset cannot restore a named time zone. Leave the times untouched.
-  if (namedZone && before && changesCalendarTime(before, after)) refuse("event_time_zone");
-  if (isDeepStrictEqual(before, after)) refuse("event_unchanged");
-  // An omitted patch field preserves the entire audience. Check the
-  // retained account against calendar.invite even without an explicit echo.
-  const attendees = attendeeCount === 1 ? [account] : [];
+  const after = reply ? before : change && action !== "delete" ? apply(change, before) : null;
+  const requested = action === "delete" ? [] : (change?.attendees ?? previousAttendees);
+  // Google adds the owner to primary invitations. Include that address in
+  // policy and approval, but send only the requested addresses to Google.
+  const primaryCreate = action === "create" && calendar === "primary";
+  const automaticOwner = primaryCreate && requested.length > 0 && !requested.some(self);
+  if (automaticOwner && requested.length === CALENDAR_LIMITS.attendees) refuse("event_ineligible");
+  const attendees = automaticOwner ? [account, ...requested] : requested;
+  const added = difference(attendees, previousAttendees);
+  const removed = difference(previousAttendees, attendees);
+  if (action === "update") {
+    if (added.some(self) || removed.some(self)) refuse("event_ineligible");
+    if (!added.length && !removed.length && isDeepStrictEqual(before, after))
+      refuse("event_unchanged");
+    if (original && hasNamedZone(original) && before && after && changesCalendarTime(before, after))
+      refuse("event_time_zone");
+  }
+  const notification = input.notification ?? "none";
+  const notificationLevel = levels[notification];
   const facts = {
     account,
     attendees,
-    visibility: after.visibility,
+    previousAttendees,
+    visibility: (after ?? before)!.visibility,
     conference: false,
     attachments: false,
     eventType: "DEFAULT",
-    changed: eventId && snapshot ? ctx.changed(calendar, eventId, snapshot) : false,
+    changed: calendarBaseline?.fingerprint != null && calendarBaseline.fingerprint !== snapshot,
   };
-  if (calendarEscalations(input, facts).length !== 1) refuse("event_ineligible");
-  const operation = before ? "calendar.event.update" : "calendar.event.create";
-  const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse({
+  const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.safeParse({
     operation,
     effect: "irreversible",
     tainted: false,
@@ -276,36 +380,65 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       eventId,
       compensation: false,
       scope: input.scope ?? null,
-      notification: "none",
+      notification,
       privacy: "unverified",
       attendees,
+      previousAttendees,
       before,
       after,
       snapshot,
+      ...(reply
+        ? {
+            organizer,
+            previousResponse: prior?.responseStatus ?? null,
+            previousComment: prior?.comment ?? null,
+            response: reply.response,
+            ...(responseComment !== undefined ? { comment: responseComment } : {}),
+          }
+        : {}),
     },
   });
+  if (!card.success) refuse("event_ineligible");
   const handle = input.event ?? "ev_" + randomBytes(16).toString("base64url");
   const createdAt = Date.now();
-  const details = {
-    before,
-    after,
-    selfAttendee: attendees.length === 1,
-    event: handle,
-    calendar: input.calendar,
-  };
-  const bytes = new TextEncoder().encode(JSON.stringify(details));
+  // Only a no-guest change can be compensated. Keep other operations as
+  // receipts with target evidence, without retaining guest lists or comments.
+  const eligible =
+    after &&
+    !reply &&
+    after.visibility !== "public" &&
+    before?.visibility !== "public" &&
+    attendees.every(self) &&
+    previousAttendees.every(self) &&
+    !(action === "create" && attendees.length);
+  const bytes = eligible
+    ? new TextEncoder().encode(
+        JSON.stringify({
+          before,
+          after,
+          selfAttendee: attendees.length === 1,
+          event: handle,
+          calendar: input.calendar,
+        }),
+      )
+    : null;
   return {
     operation,
     input,
     classificationFacts: { calendar: facts },
+    calendarBaseline,
     facts: { items: 1, self_addresses: [account] },
-    card,
+    card: card.data,
     inverse: {
       createdAt,
       expiresAt: createdAt + 604800000,
       inverse: {
-        detailsHash: createHash("sha256").update(bytes).digest("hex"),
-        kind: before ? "calendar.restore" : "calendar.remove",
+        ...(bytes
+          ? {
+              detailsHash: createHash("sha256").update(bytes).digest("hex"),
+              kind: before ? "calendar.restore" : "calendar.remove",
+            }
+          : { kind: "calendar.receipt", operation }),
         calendar,
         eventId,
         binding: ctx.binding,
@@ -319,9 +452,39 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     },
     async execute(admit, hooks) {
       const checked = clientHooks(admit, hooks);
+      const target = { ...calendarTarget(calendar), notificationLevel };
       const answer = await (() => {
+        if (reply && eventId) {
+          const args = {
+            ...target,
+            eventId,
+            responseStatus: reply.response,
+            ...(reply.comment !== undefined ? { responseComment: reply.comment } : {}),
+          };
+          return client.write(
+            "respond_to_event",
+            args,
+            signal,
+            exactConfirmation(checked, "respond_to_event", args),
+          );
+        }
+        if (action === "delete" && eventId) {
+          const args = { ...target, eventId };
+          return client.write(
+            "delete_event",
+            args,
+            signal,
+            exactConfirmation(checked, "delete_event", args),
+          );
+        }
+        if (!change || !after) refuse("event_ineligible");
         if (before && eventId) {
-          const args = eventPatch(calendar, eventId, before, after);
+          const args = {
+            ...eventPatch(calendar, eventId, before, after),
+            notificationLevel,
+            ...(added.length ? { addedAttendees: added.map((email) => ({ email })) } : {}),
+            ...(removed.length ? { removedAttendeeEmails: removed } : {}),
+          };
           return client.write(
             "update_event",
             args,
@@ -330,13 +493,13 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           );
         }
         const args: McpWriteInput<"create_event"> = {
-          ...calendarTarget(calendar),
+          ...target,
           summary: after.title,
           ...times(after),
-          notificationLevel: "NONE",
-          ...(input.description !== undefined ? { description: input.description } : {}),
-          ...(input.location !== undefined ? { location: input.location } : {}),
-          ...(input.visibility ? { visibility } : {}),
+          ...(requested.length ? { attendees: requested.map((email) => ({ email })) } : {}),
+          ...(change.description !== undefined ? { description: change.description } : {}),
+          ...(change.location !== undefined ? { location: change.location } : {}),
+          ...(change.visibility ? { visibility: change.visibility } : {}),
         };
         return client.write(
           "create_event",
@@ -380,18 +543,43 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         unverifiedEvent: inverseResult,
       };
       try {
-        if (
-          !inverseResult ||
-          (eventId && (saved.id !== eventId || saved.attendees?.length !== attendeeCount)) ||
-          !matchesCalendarFields(noGuestFields(saved, account, calendar), after)
-        )
-          return uncertain;
+        if (!inverseResult || (eventId && saved.id !== eventId)) return uncertain;
+        if (action === "delete") {
+          if (
+            !original ||
+            saved.status !== "cancelled" ||
+            saved.attendeesOmitted ||
+            !cancellationMatches(original.snapshot, saved.snapshot)
+          )
+            return uncertain;
+        } else {
+          const actual = audience(saved);
+          // A primary invitation always includes the owner. A no-guest
+          // create can also return the owner as its only attendee.
+          if (
+            difference(attendees, actual).length ||
+            difference(actual, attendees).some((email) => !primaryCreate || !self(email)) ||
+            !after ||
+            !matchesCalendarFields(eventFields(saved, copy, organizer), after)
+          )
+            return uncertain;
+          if (reply) {
+            const mine = respondingAttendee(saved, account);
+            if (
+              mine.responseStatus !== reply.response ||
+              (mine.comment ?? "") !== (responseComment ?? "")
+            )
+              return uncertain;
+          }
+        }
         return {
           ok: true,
           result: { calendar: input.calendar, event: handle },
           inverseResult: {
             ...inverseResult,
-            calendarSelfAttendee: saved.attendees?.length === 1,
+            calendarSelfAttendee:
+              saved.attendees?.some((person) => googleAccountsMatch(account, person.email)) ??
+              false,
             calendarNamedZone: hasNamedZone(saved),
           },
           saveHandle: () =>
@@ -412,4 +600,6 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
 export const calendarWriteFactories: GoogleWriteFactories = {
   "calendar.event.create": prepare,
   "calendar.event.update": prepare,
+  "calendar.event.delete": prepare,
+  "calendar.event.respond": prepare,
 };

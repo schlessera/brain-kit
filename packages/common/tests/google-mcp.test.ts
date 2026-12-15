@@ -377,6 +377,7 @@ test("start answers the allow-listed tools the catalog lacks, in allow-list orde
         "create_event",
         "update_event",
         "delete_event",
+        "respond_to_event",
         "list_calendars",
         "list_events",
         "search_events",

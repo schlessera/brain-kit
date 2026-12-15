@@ -21,7 +21,7 @@ export function registerGoogleTools(
   server: ReturnType<typeof createSdkMcpServer>["instance"],
   bridge: Pick<BackendBridge, "google">,
   observe?: (name: string, description: string, schema: z.ZodObject) => void,
-  calendarTools: boolean | "reads" = true,
+  calendarTools: boolean | "reads" | "no-guests" = true,
 ) {
   for (const contract of googleSessionContracts(calendarTools)) {
     // One definition feeds both the observed roster and the registration.

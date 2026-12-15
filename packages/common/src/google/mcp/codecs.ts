@@ -89,9 +89,11 @@ const person = z.object({
   email: text.optional(),
   displayName: text.optional(),
   self: z.boolean().optional(),
+  organizer: z.boolean().optional(),
   additionalGuests: z.int().nonnegative().optional(),
   resource: z.boolean().optional(),
   responseStatus: text.optional(),
+  comment: text.optional(),
 });
 const conferenceEntry = z.object({ uri: text.optional() });
 const event = z
@@ -106,6 +108,7 @@ const event = z
     organizer: person.optional(),
     attendees: z.array(person).optional(),
     attendeesOmitted: z.boolean().optional(),
+    guestPermissions: z.object({ guestsCanSeeGuests: z.boolean().optional() }).optional(),
     workingLocationProperties: z.object({}).optional(),
     taskId: text.optional(),
     recurrence: strings.optional(),
@@ -216,6 +219,7 @@ export const outputs = {
   create_event: capturedEvent,
   update_event: capturedEvent,
   delete_event: capturedEvent,
+  respond_to_event: capturedEvent,
   suggest_time: z.object({
     timeSlots: z.array(slot).default([]),
     omittedAttendees: strings.optional(),

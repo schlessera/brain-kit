@@ -157,7 +157,8 @@ test("Pi keeps the original six Google tools on older chats and all nine on new 
       );
       for (const name of ["read", "event", "respond"])
         expect(text, "CALENDAR_NEW_BRIEF").toContain("brain_google_calendar_" + name);
-      expect(text, "CALENDAR_WRITE_BRIEF").toContain("Create or edit a no-guest event");
+      expect(text, "CALENDAR_WRITE_BRIEF").toContain("Create, edit or cancel an event");
+      expect(text, "CALENDAR_RESPONSE_BRIEF").toContain("respond to an invitation");
       expect(text, "GOOGLE_NEW_BRIEF_DENIAL").toContain("approval_denied");
       expect(text, `GMAIL_TOOLS_NOTE_NAMES ${name}`).toContain("`brain_google_gmail_search`");
     }

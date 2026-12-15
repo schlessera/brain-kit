@@ -90,6 +90,8 @@ afterEach(() => {
  * #4222 adds Calendar to the four interactive rosters, schema digests and new appends.
  * #4226 updates only the Calendar brief and the event tool description digest
  * for new interactive sessions. Both autonomous modes stay byte-identical.
+ * #4227 updates the Calendar brief and the event and response descriptions
+ * for new interactive sessions. Both autonomous modes stay byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

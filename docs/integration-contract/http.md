@@ -2534,11 +2534,13 @@ records an irreversible refusal. An unknown outcome directs the owner to
 check Calendar, including after an uncertain compensating change.
 A confirmed, eligible create or
 edit can have `compensation: true` and `undo.reason: "separate_approval"`
-for seven days. An edit whose restoration would make the event public or
-lose a named time zone has
+for seven days. Guest changes, events with other attendees, changes involving
+public visibility, deletion, RSVP and edits whose restoration would lose a
+named time zone have
 `compensation: false` and `undo.reason: "snapshot_not_restorable"`.
 A removal preview includes the account when Google recorded it as an
-attendee on creation. The locked read must confirm that membership.
+attendee on creation. The current invitation list must cover that account
+and the locked read must confirm that membership.
 Missing verification of the returned event, a confirmed state with a
 compensation claim, or a completed compensation without a successful
 outcome counts as unknown. A dispatch marker or a recorded compensation
@@ -2949,7 +2951,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
   (`{ service, url, state, reason, missingTools, incompatibleTools, checkedAt }`) as the last
   check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
-  hash, valid, enabled, account, services, modes, operations, sendTo,
+  hash, valid, enabled, account, services, modes, operations, sendTo, invite,
   hiddenLabels }`, every operation in catalog order with its base class and
   override). `voice` is `{ account, providers }`: the policy's account as the
   voice check looks it up, and the live voice providers this host offers that
@@ -3013,8 +3015,11 @@ is 401, any other principal is 403, and a failure is a scoped 503
 - **Policy edits** never write policy. `edit` is the complete new value of
   one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
   `{ modes }` (all three class modes), `{ operations }` (the whole override
-  map; empty removes the key), `{ send_to }` or `{ hidden_labels }`, each
-  passing the policy schema's rule for its key. `baseHash` is the policy hash
+  map with an empty map removing the key), `{ send_to }`, `{ hidden_labels }`
+  or `{ invite }`, each passing the policy schema's rule for its key.
+  Since #4227 the status response includes `policy.invite`, the complete
+  `google.calendar.invite` list. The `invite` edit replaces that list alone
+  through the same review. An empty list authorizes no invitations. `baseHash` is the policy hash
   the owner saw (`null` for no file). The host replaces only the `google`
   block's lines of `context/policies/governance.md` and hands the complete
   file to the existing policy proposals, as Settings › Apify does

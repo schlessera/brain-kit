@@ -1979,14 +1979,12 @@ needs changes. The editable fields are title, description, location, a
 start/end pair, attendees and visibility. `brain_google_calendar_respond`
 takes `calendar`, `event`, `scope`, `response` (`accepted`, `declined` or
 `tentative`) and optional `comment`. Both accept optional `notification`
-(`none`, `external_only` or `all`). Direct deletion and RSVP currently refuse
-`unavailable`. Create and update support a no-guest event with default or
-private visibility, notification `none` (sent explicitly as `NONE`), and
-`instance` for a non-recurring edit. An existing public event must change
-to private or default visibility in that edit. Its journal entry cannot
-republish the event. Supply RFC 3339 offsets or two dates
-with an exclusive end. The host refuses time changes that would lose the
-original named time zone. Unsupported recurrence, guest changes, special
+(`none`, `external_only` or `all`). The host always sends the matching
+`notificationLevel` (`NONE` by default, `EXTERNAL_ONLY` or `ALL`). Guests can
+see the event without email. Visibility accepts `default`, `private` or
+`public`. Supply RFC 3339 offsets or two dates with an exclusive end. The
+host refuses time changes that would lose the original named time zone.
+Only `instance` on a non-recurring target is supported. Recurrence, special
 event types, attachments and conferencing refuse before dispatch.
 Google defines both `DEFAULT` and explicit `EVENT_TYPE_UNSPECIFIED` as
 regular events. A missing or unrecognized event type cannot establish
@@ -1994,16 +1992,40 @@ eligibility. Snapshot checks retain the exact value.
 
 The owner needs the `calendar.events` scope. Missing write access refuses
 `unavailable/write_scope_missing` before preparation. Each change needs an
-[exact card](wire.md#calendar-write-approval-additive-4226). Each edit needs
-a readable, confirmed event with explicit audience evidence. The organizer
-must match the selected calendar ID, or the account for the primary calendar.
-Cards, organizer checks and self comparisons preserve the verified
-mailbox’s local part, including its case. Only the account itself counts
-as a self attendee. Organizer and attendee emails must be bare addresses.
-An edit may repeat an unchanged self attendee. The host checks a retained
-self attendee against the current `calendar.invite` list for edits and
-restorations even when the caller omits `attendees`. The patch omits that field.
-Adding or removing the self attendee is a membership change and refuses.
+[exact card](wire.md#calendar-write-approval-additive-4226). Each existing target
+needs a readable, confirmed event with explicit audience evidence. For an
+edit or deletion the organizer must match the selected calendar ID, or the
+account for primary. RSVP requires an invitation on primary from another
+organizer with the connected account among the attendees. Approval shows
+the previous and proposed status and comment. A prior status or comment
+that cannot be represented in full stops the request. The host sends
+`respond_to_event` the exact `responseStatus` and any `responseComment`. An
+unverified response, comment or audience leaves the outcome uncertain.
+Omitting the comment preserves the original comment on the card and in
+the verified result. The request to Google omits `responseComment` in
+that case. An invitation with `guestPermissions.guestsCanSeeGuests: false`
+cannot establish the audience. The host refuses before dispatch or reports
+an uncertain outcome if the restriction appears in the reply.
+Explicit attendee organizer flags must agree with the organizer address.
+An organizer or attendee `self` flag must match the calendar holding the
+copy, using the account address for primary and the calendar ID otherwise.
+
+Organizer and attendee emails must be bare addresses. The host preserves
+the verified mailbox’s local part, including case. An explicit `attendees`
+list gives the complete intended membership, up to 50 distinct addresses.
+Omit it on an edit to retain the current list. Guest objects and modifiers
+are invalid input. The host checks both lists against `google.calendar.invite`,
+including retained and removed attendees, before showing an edit or deletion
+card. A mismatch refuses with `policy_denied/invitee_not_allowed`. The host
+sends only email objects on creation and only the differences as
+`addedAttendees` and `removedAttendeeEmails` on update. On primary, the 50 addresses
+include the owner Google adds automatically on an invitation. The owner
+appears in the proposed audience and must match the invite list even when
+the caller supplied only the other guests. A create
+with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
+A primary invitation receipt missing the owner leaves the outcome uncertain.
+Restorations and compensating deletions check a recorded self attendee
+against today's list.
 A reply that changes self membership during an edit or restoration leaves
 the outcome uncertain. A cancellation can omit the organizer, but a supplied
 organizer must identify the selected calendar. A cancellation can omit
@@ -2014,9 +2036,13 @@ event fields it includes must agree with the locked snapshot, including
 supplied organizer and attendee IDs and response status. In particular,
 a reply identifying a series or a recurring instance leaves the deletion
 uncertain even when the event ID matches.
-If the journal has a prior
-write for that event, a mismatch with its last recorded state refuses this
-no-guest path before the card. The journal compares calendar mailbox IDs
+A change since the last confirmed write, such as a guest accepting, requires
+fresh approval of the current event. An unresolved write, a recorded
+deletion or ambiguous target evidence still blocks that event. A change to
+the latest recorded decision or its fingerprint while the card is open
+invalidates approval even if Google returns the same event. A compensating
+change still requires the exact recorded post-write snapshot.
+The journal compares calendar mailbox IDs
 with normalized domains and case-sensitive local parts. The verified account’s
 calendar uses `primary`, distinct from secondary calendars even if their IDs
 differ only in local-part case. Cards and requests retain the original
@@ -2034,10 +2060,11 @@ Changes to the snapshot refuse
 `prepared_changed` or a more specific refusal when the target is no longer
 eligible. An outside editor can still race dispatch.
 
-Success is `{ ok: true, tool: "brain_google_calendar_event", operation,
-effect: "irreversible", admission: "card", result: { calendar, event } }`
-with operation `calendar.event.create` or `calendar.event.update` and only
-chat handles in the result. Google can display a returned time in another
+Success is `{ ok: true, tool, operation, effect: "irreversible",
+admission: "card", result: { calendar, event } }` with only chat handles in
+the result. The event tool reports `calendar.event.create`,
+`calendar.event.update` or `calendar.event.delete`. The response tool reports
+`calendar.event.respond`. Google can display a returned time in another
 zone. Verification compares timed fields by exact instant through nanoseconds
 and dates by exact date. The locked comparison still requires the complete
 recorded snapshot. If the chat cannot save the event handle after a

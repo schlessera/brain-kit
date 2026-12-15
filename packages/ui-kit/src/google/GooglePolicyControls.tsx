@@ -84,7 +84,7 @@ export interface GooglePolicyControlsProps {
   pending?: GooglePolicyField | null;
   /** The container's review of the pending proposal, drawn under its key. */
   review?: ReactNode;
-  /** Why `entry` cannot join `gmail.send_to`, or null. The container wires the policy schema's parser. */
+  /** Why `entry` cannot join `gmail.send_to` or `calendar.invite`, or null. The container wires the policy schema's parser. */
   checkSendTo(entry: string, list: readonly string[]): string | null;
   /** Why `id` cannot join `gmail.hidden_labels`, or null. */
   checkHiddenLabel(id: string, list: readonly string[]): string | null;
@@ -200,6 +200,25 @@ export function GooglePolicyControls(p: GooglePolicyControlsProps) {
           onPropose={(list) => propose("send_to", { send_to: list })}
           pending={pendingNote("send_to")}
         />
+
+        {p.policy.invite && (
+          <EntryList
+            field="invite"
+            title="Who Brain may invite"
+            text="Every Calendar invitation needs your approval. Guests can see an event even when you send no email. For primary invitations, allow your own address with self as well as your guests. Use *@example.com for that domain."
+            empty="Nobody yet, so Brain can't invite guests."
+            inputLabel="Calendar invitee to add"
+            addName="Add invitee"
+            removeLabel="Remove invitee"
+            placeholder="self, *@example.com or an address"
+            emptyRefusal="Type self, *@domain or one address."
+            list={p.policy.invite}
+            held={held}
+            check={p.checkSendTo}
+            onPropose={(list) => propose("invite", { invite: list })}
+            pending={pendingNote("invite")}
+          />
+        )}
 
         <EntryList
           field="hidden_labels"
@@ -508,7 +527,7 @@ function ModeGroup({
 /* ── Lists ──────────────────────────────────────────────────────────────── */
 
 interface EntryListProps {
-  field: "send_to" | "hidden_labels";
+  field: "send_to" | "invite" | "hidden_labels";
   title: string;
   text: string;
   empty: string;

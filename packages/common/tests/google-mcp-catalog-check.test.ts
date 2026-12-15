@@ -113,6 +113,7 @@ test("catalog check: Calendar reports missing reads and writes and unlisted Gmai
         "get_event",
         "list_calendars",
         "list_events",
+        "respond_to_event",
         "search_events",
         "suggest_time",
         "update_event",

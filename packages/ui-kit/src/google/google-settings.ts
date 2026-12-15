@@ -57,6 +57,8 @@ export interface GooglePolicyView {
   operations: readonly GoogleOperationOverrideView[];
   /** `gmail.send_to`, in the policy's order and spelling. */
   sendTo: readonly string[];
+  /** A host without invitation editing omits this field. */
+  invite?: readonly string[];
   /** `gmail.hidden_labels`, in the policy's order and spelling. */
   hiddenLabels: readonly string[];
 }
@@ -66,17 +68,18 @@ export interface GooglePolicyView {
  * changes, never a delta. `modes` is the whole `google.modes` object,
  * `operations` the whole `google.operations` map (an operation with no
  * override is absent), and `send_to` and `hidden_labels` the whole
- * `google.gmail` list. The container hands it to the policy proposals, and
+ * `google.gmail` list. `invite` replaces `google.calendar.invite`. The container hands it to the policy proposals, and
  * nothing changes until the owner approves the review.
  */
 export type GooglePolicyEdit =
   | { modes: GooglePolicyModesView }
   | { operations: Record<string, GooglePolicyModeView> }
+  | { invite: string[] }
   | { send_to: string[] }
   | { hidden_labels: string[] };
 
 /** The key an edit changes. */
-export type GooglePolicyField = "modes" | "operations" | "send_to" | "hidden_labels";
+export type GooglePolicyField = "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
 
 export const MODE_WORDS: Record<GooglePolicyModeView, string> = {
   deny: "Deny",

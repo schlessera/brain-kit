@@ -4000,22 +4000,29 @@ owner can revoke it in Apify settings.
 ### Calendar write approval (additive, #4226)
 
 For `tool_approval_request.kind: "google"`, `GoogleCalendarApproval` has
-`operation` (`calendar.event.create`, `calendar.event.update` or a compensating
-`calendar.event.delete`), `effect: "irreversible"`, boolean `tainted`,
-`entities: []`, `offers: { allow_always: false, allow_for_session: false }`
-and the following strict `payload`.
+`operation` (`calendar.event.create`, `calendar.event.update`,
+`calendar.event.delete` or `calendar.event.respond`), `effect: "irreversible"`,
+boolean `tainted`, `entities: []`, `offers: { allow_always: false,
+allow_for_session: false }` and the following strict `payload`.
 
-- `account`, `calendar` and `eventId` identify the account and actual target
-  for the owner. `privacy: "unverified"`, `notification: "none"` and boolean
-  `compensation` describe the effect. The `attendees` list is empty except
-  when an edit or restoration retains the account as its sole attendee or a
-  removal would delete an event with that attendee. In those cases the list
-  contains exactly the `account` address.
+- `account`, `calendar` and `eventId` identify the account and actual target.
+  `privacy: "unverified"`, `notification` (`none`, `external_only` or `all`)
+  and boolean `compensation` describe the effect.
+- Ordinary changes include `previousAttendees` and `attendees`, the prior
+  and proposed address lists. Creation starts empty, deletion ends empty,
+  and RSVP keeps the audience. A primary invitation includes the owner
+  Google adds automatically. An edit preserves the owner's membership.
+  Compensation carries only `attendees`, empty or the verified account,
+  with `notification: "none"`.
 - `before` and `after` contain `title`, `description`, `location`, `start`, `end`
-  and `visibility`. Only the `before` value on an ordinary edit may be
-  `public`. Create has null `before`, deletion null `after`.
+  and `visibility` (`default`, `private` or `public`). Create has null `before`,
+  deletion null `after`. RSVP preserves these fields and alone includes the
+  `organizer` address, `previousResponse` and `previousComment` (each null
+  when absent), proposed `response` and optional resulting `comment`.
+  Responses are `accepted`, `declined` or `tentative`. The previous response
+  can also be `needsAction`. Omitting a new comment retains the old one.
 - `scope: "instance"` and `snapshot` (SHA-256 of the entire event serialized
-  with sorted object keys) bind an edit or deletion. Create has null
+  with sorted object keys) bind each existing target. Create has null
   `scope`, `eventId` and `snapshot`.
 
 The owner echoes the entire unchanged card as `updatedInput` on
