@@ -78,7 +78,8 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
   const byCall = new Map(view.listing?.inverses.map((entry) => [entry.callId, entry]) ?? []);
   const undoFor = (callId: string): GoogleCallUndo | undefined => {
     const entry = byCall.get(callId);
-    if (!entry || entry.operation?.startsWith("calendar.") || entry.compensation) return undefined;
+    if (!entry || entry.operation?.startsWith("calendar.") || entry.compensation !== undefined)
+      return undefined;
     const refusal = view.refusals[entry.inverseId];
     // The reads its undo answered (#5774): the listing's for a used inverse, else what this screen's last answer named.
     const reads = entry.reads ?? view.reads[entry.inverseId];
@@ -165,6 +166,7 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
                 sessionId={details.sessionId}
                 turnId={details.turnId}
                 receipt={action.google}
+                target={action.target}
                 decision={DECISION_WORDS[action.decision]}
                 approved={action.decision === "approved"}
               />

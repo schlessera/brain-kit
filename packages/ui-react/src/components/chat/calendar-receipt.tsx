@@ -32,6 +32,7 @@ export function CalendarReceipt({
   sessionId,
   turnId,
   receipt,
+  target,
   decision,
   approved,
 }: {
@@ -39,10 +40,23 @@ export function CalendarReceipt({
   sessionId: string;
   turnId: string;
   receipt: NonNullable<JournalOutwardAction["google"]>;
+  target: string | null;
   decision: string;
   approved: boolean;
 }) {
   const { callId, operation } = receipt;
+  // The host targets a compensating approval at the original call. Only
+  // that original row owns an outcome, even after several refused attempts.
+  if (
+    target &&
+    target !== operation &&
+    (operation === "calendar.event.update" || operation === "calendar.event.delete")
+  )
+    return (
+      <p data-calendar-receipt="">
+        {calendarOperation(operation)} · Irreversible · Separate approval · {decision}
+      </p>
+    );
   const entries = view.listing?.inverses.filter((row) => row.callId === callId) ?? [];
   const row =
     entries.length === 1 && entries[0]!.turnId === turnId && entries[0]!.operation === operation
@@ -78,6 +92,7 @@ export function CalendarReceipt({
         break;
       case "separate_approval":
         if (
+          target === operation &&
           row.compensation === true &&
           (operation === "calendar.event.create" || operation === "calendar.event.update") &&
           view.listing?.inverses.filter((entry) => entry.inverseId === row.inverseId).length ===

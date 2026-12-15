@@ -2938,7 +2938,7 @@ test("a raw value past the cap puts only the cap in the page, and counts the res
 
 for (const surface of ["chat", "actions"] as const) {
   for (const action of ["create", "update", "delete", "respond"] as const) {
-    test(`Calendar ${action} in ${surface} shows the exact decision and echoes it once`, () => {
+    test(`Calendar ${action} in ${surface} shows the exact decision and echoes it once`, async () => {
       const input = calendarApproval(action);
       const toolName =
         action === "respond" ? "brain_google_calendar_respond" : "brain_google_calendar_event";
@@ -2949,6 +2949,7 @@ for (const surface of ["chat", "actions"] as const) {
         false,
         3,
       );
+      await settle();
       const body = s.card()!.querySelector("[data-google-calendar-approval]");
       expect(body?.getAttribute("data-google-calendar-approval"), "CALENDAR_CARD").toBe(
         input.operation,
@@ -2976,6 +2977,7 @@ for (const surface of ["chat", "actions"] as const) {
       fireEvent.keyDown(s.card()!, { key: "a" });
       expect(s.answers()).toEqual([]);
       fireEvent.click(body!.querySelector("[data-kit-approval-actions] [role=button]")!);
+      await settle();
       expect(s.answers(), "CALENDAR_ECHO").toEqual([
         {
           type: "tool_approval",
@@ -3036,7 +3038,9 @@ test("Calendar rejects an altered, stale or standing decision in both dispatch p
   expect(approvalOutcome(drawn, drawn.id, true, true).frame).toBeNull();
   expect(approvalOutcome(drawn, drawn.id, true, undefined, undefined, true).frame).toBeNull();
   expect(s.sent).toEqual([]);
-  expect(s.decide("google-card", false)).toBe(true);
+  act(() => {
+    expect(s.decide("google-card", false)).toBe(true);
+  });
   expect(s.sent[0]?.type).toBe("tool_denial");
   expect(replyToToolApproval(s.root, "ithaca", s.root.connection.send, drawn, true)).toBe(false);
 });
@@ -3102,7 +3106,9 @@ test("Calendar approval binds the requesting tool and revision", () => {
   request(drawn.name);
   expect(replyToToolApproval(s.root, "ithaca", s.root.connection.send, drawn, true)).toBe(false);
   expect(s.sent).toEqual([]);
-  expect(s.decide(drawn.id, true)).toBe(true);
+  act(() => {
+    expect(s.decide(drawn.id, true)).toBe(true);
+  });
   expect(s.sent).toEqual([
     {
       type: "tool_approval",

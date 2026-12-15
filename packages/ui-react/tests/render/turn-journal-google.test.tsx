@@ -2231,3 +2231,49 @@ test("a Calendar result refreshes the open chat and keeps uncertain Gmail change
   expect(heading()[0]?.closest("section")?.textContent).not.toContain("Calendar RSVP");
   expect(host.reads).toBe(2);
 });
+
+test("Calendar journal identifies the separate permission and reports the result on its original entry", async () => {
+  const operation = "calendar.event.create";
+  const { routes } = undoHost([
+    listing([{ ...recorded(operation), compensation: false, undo: unavailable("undone") }]),
+  ]);
+  const { rows, view } = await journal(
+    {
+      outwardActions: [
+        outward(1, "approved", operation, operation),
+        outward(2, "approved", "call-1", "calendar.event.delete"),
+      ],
+    },
+    routes,
+  );
+  await waitFor(() => expect(rows("Outward actions")[0]).toContain("Separate change confirmed."));
+  expect(rows("Outward actions")[1], "CALENDAR_COMPENSATION_RECEIPT").toBe(
+    "Calendar event deletion · Irreversible · Separate approval · Approved",
+  );
+  expect(view.queryByRole("button", { name: /Undo|Review separate change/ })).toBeNull();
+});
+
+test("incomplete Calendar evidence leaves a matching Gmail Undo usable", async () => {
+  const operation = "calendar.event.update";
+  const { view } = await journal(
+    {
+      outwardActions: [outward(1, "approved", operation, operation)],
+      googleActions: [reversible(2, "gmail.modify", "allowed", "gmail.modify")],
+    },
+    {
+      list: () =>
+        Response.json(
+          listing([
+            { ...recorded(operation), compensation: "yes" } as unknown as GoogleUndoEntry,
+            entry("call-2", "inv-2", LIVE),
+          ]),
+        ),
+      undo: () => Response.json({}),
+    },
+  );
+  await settle();
+  expect(view.queryByRole("button", { name: /Review separate change/ })).toBeNull();
+  expect(view.queryAllByRole("button", { name: /^Undo this/ }), "CALENDAR_ISOLATION").toHaveLength(
+    1,
+  );
+});

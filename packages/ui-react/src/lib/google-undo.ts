@@ -41,8 +41,7 @@ const ids = z.array(z.string());
 const UNKNOWN_CHANGE = z.object({
   inverseId: z.string(),
   operation: z.string(),
-  callId: z.string().optional(),
-  turnId: z.string().optional(),
+  callId: z.string().optional().catch(undefined),
   cause: z.enum(["write", "undo"]),
   expired: z.boolean(),
   messageIds: ids,
@@ -90,9 +89,10 @@ const LISTING = z.object({
     z.object({
       inverseId: z.string().min(1),
       callId: z.string().min(1),
-      turnId: z.string().optional(),
-      operation: z.string().optional(),
-      compensation: z.boolean().optional(),
+      // Bad Calendar evidence withholds the review on this row alone.
+      turnId: z.string().optional().catch(undefined),
+      operation: z.string().optional().catch(undefined),
+      compensation: z.boolean().optional().catch(false),
       expiresAt: z.number().optional(),
       undo: z.object({ available: z.boolean(), reason: z.string().nullable() }),
       reads: ANSWERED_READS,
