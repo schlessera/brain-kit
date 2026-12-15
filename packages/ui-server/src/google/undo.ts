@@ -93,6 +93,7 @@ import {
   type GoogleUndoSettlement,
   CALENDAR_INVERSE_SQL,
   INVERSE_OPERATION_SQL,
+  INVERSE_STATE_SQL,
 } from "./state-writes.js";
 import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
 import { googleFailureClass, googleRefusalFrom } from "./call-log.js";
@@ -199,7 +200,7 @@ interface InverseRow {
 
 const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
    ${INVERSE_OPERATION_SQL} AS operation,
-   state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
+   ${INVERSE_STATE_SQL} AS state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
@@ -235,8 +236,11 @@ export function createGoogleInverseReader(db: Database) {
         "inverse_json" | "precondition_json" | "state" | "operation"
       > & { decision_event_id: number; digest_match: number };
       const rows = db
-        .query<Evidence, string[]>(`WITH candidates AS (
-          SELECT inverse_json,precondition_json,state,operation,decision_event_id,
+        .query<Evidence, string[]>(`WITH journal AS (
+          SELECT inverse_json,precondition_json,${INVERSE_STATE_SQL} AS state,operation,decision_event_id
+          FROM google_inverses WHERE brain_id=? AND account_identity=?
+        ), candidates AS (
+          SELECT *,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
             SELECT 1 FROM json_each(precondition_json)
             WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
@@ -254,9 +258,9 @@ export function createGoogleInverseReader(db: Database) {
                 EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'id' ELSE 'calendarEventId' END AND value=?)
               ELSE 0 END
           ) ELSE 0 END AS id_match
-          FROM google_inverses WHERE brain_id=? AND account_identity=?
+          FROM journal
         ) SELECT * FROM candidates WHERE digest_match OR id_match`)
-        .all(target, fingerprint, fingerprint, eventId, eventId, brainId, account);
+        .all(brainId, account, target, fingerprint, fingerprint, eventId, eventId);
       // A compensation changes the original row in place. Its own decision
       // orders that effect. An unknown or in-flight change has no safe order.
       let latest = 0;
@@ -323,7 +327,7 @@ export function createGoogleInverseReader(db: Database) {
         .all(sessionId, brainId, limit + 1) as InverseRow[],
       unknown: db
         .query(
-          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND state='unknown' ORDER BY decision_event_id`,
+          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND ${INVERSE_STATE_SQL}='unknown' ORDER BY decision_event_id`,
         )
         .all(sessionId, brainId) as InverseRow[],
     }),

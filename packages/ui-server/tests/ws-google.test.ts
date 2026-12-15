@@ -3120,13 +3120,6 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
                 message: expect.stringContaining("Check Calendar"),
               },
             });
-            // The original create had no target id before dispatch. The
-            // verified snapshot still identifies the event after a lost delete.
-            seedServingDb(app.db, (db) =>
-              db.run(
-                "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.result.id')",
-              ),
-            );
             const row = app.db
               .query(
                 "SELECT brain_id,account_identity,json_extract(inverse_json,'$.result.fingerprint') AS fingerprint FROM google_inverses",
@@ -3142,6 +3135,30 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
                 id,
                 fingerprint,
               );
+            // Damage only the state. Neither it nor a matching original
+            // fingerprint can turn an uncertain removal into a safe edit.
+            for (const state of ["confirmed", "undone"]) {
+              seedServingDb(app.db, (db) =>
+                db.query("UPDATE google_inverses SET state=?").run(state),
+              );
+              expect(
+                changed(assembly.id, row.fingerprint),
+                "CALENDAR_CONFLICTING_STATE " + state,
+              ).toBe(true);
+              expect(changed("unrelated", "0".repeat(64))).toBe(false);
+              expect(await request()).toMatchObject({
+                inverses: [{ compensation: false, undo: { reason: "undo_outcome_unknown" } }],
+                unknown: { count: 1, changes: [{ cause: "undo" }] },
+              });
+            }
+            seedServingDb(app.db, (db) => db.run("UPDATE google_inverses SET state='unknown'"));
+            // The original create had no target id before dispatch. The
+            // verified snapshot still identifies the event after a lost delete.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.result.id')",
+              ),
+            );
             expect(changed(assembly.id, row.fingerprint), "CALENDAR_LOST_DELETE_SNAPSHOT").toBe(
               true,
             );

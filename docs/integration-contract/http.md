@@ -2523,6 +2523,9 @@ for seven days. An edit that would restore public visibility has
 `compensation: false` and `undo.reason: "snapshot_not_restorable"`.
 A removal preview includes the account when Google recorded it as an
 attendee on creation. The locked read must confirm that membership.
+A confirmed state with a compensation claim, or a completed compensation
+without a successful outcome, counts as unknown. The journal keeps that
+evidence when it expires the event text.
 Unknown Calendar changes count as one per entry, with
 no mail ids. When the stored operation is unreadable or names another
 service but the inverse or precondition identifies Calendar, the journal

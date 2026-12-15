@@ -41,6 +41,24 @@ export const INVERSE_OPERATION_SQL = `CASE
   WHEN ${CALENDAR_INVERSE_SQL} THEN 'calendar.unknown'
   WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END`;
 
+// A confirmed Calendar record never carries a compensation claim. A
+// completed one carries exactly one successful settlement. Treat conflicting
+// evidence as unresolved for lookup, journal display and expiry alike.
+export const INVERSE_STATE_SQL = `CASE
+  WHEN state IN ('confirmed','undone') AND ${CALENDAR_INVERSE_SQL} AND (
+    set_aside_reason IS NOT NULL OR CASE WHEN json_valid(inverse_json) THEN
+      CASE WHEN state='confirmed' THEN EXISTS (
+        SELECT 1 FROM json_each(inverse_json) WHERE key='undo'
+      ) ELSE (
+        (SELECT count(*) FROM json_each(inverse_json) WHERE key='undo') <> 1
+        OR json_type(inverse_json,'$.undo') IS NOT 'object'
+        OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='outcome') <> 1
+        OR json_extract(inverse_json,'$.undo.outcome') IS NOT 'done'
+      ) END
+    ELSE 1 END
+  ) THEN 'unknown'
+  ELSE state END`;
+
 const id = z.string().min(1).max(2048);
 const clock = z.number().int().nonnegative();
 const scope = { sessionId: id, turnId: id, principalId: id, brainId: id };
@@ -480,7 +498,9 @@ export function setup(db: Database) {
       id.parse(inverseId);
       const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
       const row = db
-        .query("SELECT state,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?")
+        .query(
+          `SELECT ${INVERSE_STATE_SQL} AS state,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?`,
+        )
         .get(sessionId, inverseId) as {
         state: "prepared" | "confirmed" | "unknown" | "undoing" | "undone";
         inverse_json: string;
@@ -882,11 +902,11 @@ export function setup(db: Database) {
           // An unresolved Calendar effect stays visible, but its event text
           // can never be used for compensation and expires with the snapshot.
           db.query(
-            `UPDATE google_inverses SET snapshot=NULL WHERE state='unknown' AND snapshot IS NOT NULL AND expires_at<=? AND ${CALENDAR_INVERSE_SQL}`,
+            `UPDATE google_inverses SET snapshot=NULL WHERE expires_at<=? AND snapshot IS NOT NULL AND ${INVERSE_STATE_SQL}='unknown' AND ${CALENDAR_INVERSE_SQL}`,
           ).run(now);
           return db
             .query(
-              "DELETE FROM google_inverses WHERE expires_at<=? AND state NOT IN ('unknown','undoing','prepared')",
+              `DELETE FROM google_inverses WHERE expires_at<=? AND ${INVERSE_STATE_SQL} NOT IN ('unknown','undoing','prepared')`,
             )
             .run(now).changes;
         })
@@ -920,7 +940,7 @@ export function setup(db: Database) {
           });
           const row = db
             .query(
-              "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='confirmed' AND expires_at>?",
+              `SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND ${INVERSE_STATE_SQL}='confirmed' AND expires_at>?`,
             )
             .get(sessionId, inverseId, Date.now()) as { inverse_json: string } | null;
           if (!row || storedRecord(row.inverse_json) === null) return false;

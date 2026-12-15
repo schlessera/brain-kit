@@ -2011,3 +2011,28 @@ test("calendar expiry removes the event text even when the operation is unreadab
     "CALENDAR_DAMAGED_EXPIRY",
   ).toEqual({ state: "unknown", snapshot: null });
 });
+
+for (const damaged of ["confirmed", "undone"])
+  test(`calendar expiry preserves uncertain compensation evidence under conflicting ${damaged} state`, async () => {
+    const { db, state, event, inverse } = fixture();
+    await state.commitGoogleDecision(event, inverse);
+    const record = JSON.stringify({
+      kind: "calendar.restore",
+      calendar: "primary",
+      eventId: "raft",
+      undo: { outcome: "unknown" },
+    });
+    db.query(
+      "UPDATE google_inverses SET state=?,operation='calendar.event.update',inverse_json=?",
+    ).run(damaged, record);
+    expect(
+      await state.claimInverseUndo("ithaca", inverse.inverseId, "retry"),
+      "CALENDAR_CONFLICTING_CLAIM",
+    ).toBe(false);
+    expect(await state.inverseState("ithaca", inverse.inverseId)).toBe("unknown");
+    await state.pruneExpiredInverses(inverse.expiresAt);
+    expect(
+      db.query("SELECT inverse_json,snapshot FROM google_inverses").get(),
+      "CALENDAR_CONFLICTING_EXPIRY",
+    ).toEqual({ inverse_json: record, snapshot: null });
+  });
