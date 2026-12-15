@@ -124,13 +124,17 @@ export class ClaudeTitleUsageEvidence {
   }
 }
 
-/** Local content-free OTLP receiver, scoped to the launching CLI. The secret
- * uses an OTEL_* header setting, which the documented CLI strips from tools.
- * No upstream destination, prompt, response or tool content is retained.
- */
-export function createClaudeTitleUsageCollector() {
-  const evidence = new ClaudeTitleUsageEvidence();
-  const token = crypto.randomUUID();
+interface TitleUsageHub {
+  server: ReturnType<typeof Bun.serve>;
+  origin: string;
+  collectors: Map<string, ClaudeTitleUsageEvidence>;
+}
+
+let sharedHub: TitleUsageHub | undefined;
+
+function acquireTitleUsageHub(): TitleUsageHub {
+  if (sharedHub) return sharedHub;
+  const collectors = new Map<string, ClaudeTitleUsageEvidence>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -138,8 +142,10 @@ export function createClaudeTitleUsageCollector() {
     async fetch(request) {
       if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/logs")
         return new Response(null, { status: 404 });
-      if (request.headers.get("authorization") !== `Bearer ${token}`)
-        return new Response(null, { status: 401 });
+      const auth = request.headers.get("authorization");
+      if (!auth?.startsWith("Bearer ")) return new Response(null, { status: 401 });
+      const evidence = collectors.get(auth.slice("Bearer ".length));
+      if (!evidence) return new Response(null, { status: 401 });
       try {
         evidence.ingest(await request.json());
         return Response.json({});
@@ -148,6 +154,20 @@ export function createClaudeTitleUsageCollector() {
       }
     },
   });
+  sharedHub = { server, origin: server.url.origin, collectors };
+  return sharedHub;
+}
+
+/** Local content-free OTLP receiver, scoped to the launching CLI. The secret
+ * uses an OTEL_* header setting, which the documented CLI strips from tools.
+ * No upstream destination, prompt, response or tool content is retained.
+ */
+export function createClaudeTitleUsageCollector() {
+  const evidence = new ClaudeTitleUsageEvidence();
+  const token = crypto.randomUUID();
+  const hub = acquireTitleUsageHub();
+  hub.collectors.set(token, evidence);
+  let stopped = false;
   return {
     env: {
       OTEL_METRICS_EXPORTER: "none",
@@ -155,7 +175,7 @@ export function createClaudeTitleUsageCollector() {
       CLAUDE_CODE_ENABLE_TELEMETRY: "1",
       OTEL_LOGS_EXPORTER: "otlp",
       OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/json",
-      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${server.url.origin}/v1/logs`,
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${hub.origin}/v1/logs`,
       OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${token}`,
       OTEL_LOG_USER_PROMPTS: "0",
       OTEL_LOG_ASSISTANT_RESPONSES: "0",
@@ -163,6 +183,14 @@ export function createClaudeTitleUsageCollector() {
       OTEL_LOG_RAW_API_BODIES: "0",
     },
     snapshot: () => evidence.snapshot(),
-    stop: () => server.stop(true),
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      hub.collectors.delete(token);
+      if (hub.collectors.size === 0) {
+        if (sharedHub === hub) sharedHub = undefined;
+        hub.server.stop(true);
+      }
+    },
   };
 }
