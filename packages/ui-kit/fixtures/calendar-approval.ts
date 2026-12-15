@@ -22,7 +22,7 @@ export const create = {
 export const invitation = {
   ...create,
   guests: [{ address: guest }, { address: other }],
-  ownerAttending: true,
+  ownerListed: true,
   notification: "all",
 } as const;
 export const update = {
@@ -38,7 +38,7 @@ export const update = {
 } as const;
 export const exchange = {
   ...update,
-  ownerAttending: true,
+  ownerListed: true,
   notification: "external_only",
   guests: [{ address: other, change: "added" }, { address: guest, change: "removed" }],
 } as const;
@@ -57,7 +57,7 @@ export const respond = {
   operation: "calendar.event.respond",
   organizer: guest,
   guests: [{ address: guest }, { address: other }],
-  ownerAttending: true,
+  ownerListed: true,
   previousResponse: "needsAction",
   previousComment: null,
   response: "accepted",

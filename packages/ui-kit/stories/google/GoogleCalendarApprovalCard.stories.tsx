@@ -1,5 +1,5 @@
 import preview from "#.storybook/preview";
-import { expect } from "storybook/test";
+import { expect, fn } from "storybook/test";
 import { stage } from "../_stage.js";
 import { desktop, narrow } from "./_gmail.js";
 import { GoogleCalendarApprovalCard } from "../../src/google/GoogleCalendarApprovalCard.js";
@@ -19,6 +19,7 @@ const meta = preview.meta({
   title: "Calendar/GoogleCalendarApprovalCard",
   component: GoogleCalendarApprovalCard,
   decorators: [stage],
+  args: { onAllow: fn(), onDeny: fn() },
 });
 export const Create = meta.story({ ...desktop, args: create });
 export const CreateTainted = meta.story({ ...desktop, args: { ...create, tainted: true } });
@@ -31,6 +32,13 @@ export const CreateAllDay = meta.story({
   },
 });
 export const Invite = meta.story({ ...desktop, args: invitation });
+export const LongAddress = meta.story({
+  ...desktop,
+  args: {
+    ...invitation,
+    guests: [{ address: "penelope+the-assembly-and-the-loom-at-the-palace@ithaca.example" }],
+  },
+});
 export const InviteWithoutEmail = meta.story({
   ...desktop,
   args: { ...invitation, notification: "none" },
@@ -51,7 +59,7 @@ export const LastGuestRemoved = meta.story({
   args: {
     ...update,
     after: event,
-    ownerAttending: true,
+    ownerListed: true,
     guests: [{ address: guest, change: "removed" }],
   },
 });
@@ -70,11 +78,11 @@ export const UnchangedExpanded = meta.story({
 export const Delete = meta.story({ ...desktop, args: cancel });
 export const CancelWithEmail = meta.story({
   ...desktop,
-  args: { ...cancel, guests: invitation.guests, ownerAttending: true, notification: "all" },
+  args: { ...cancel, guests: invitation.guests, ownerListed: true, notification: "all" },
 });
 export const CancelWithoutEmail = meta.story({
   ...desktop,
-  args: { ...cancel, guests: invitation.guests, ownerAttending: true },
+  args: { ...cancel, guests: invitation.guests, ownerListed: true },
 });
 export const Accept = meta.story({ ...desktop, args: respond });
 export const Decline = meta.story({
@@ -116,11 +124,14 @@ export const LinkInDescription = meta.story({
     ...create,
     after: { ...event, description: `Read the [sailing directions](${link}) before casting off.` },
   },
-  play: async ({ canvasElement, userEvent }) => {
+  play: async ({ canvasElement, userEvent, args }) => {
     await expect(canvasElement.querySelector("a")).toBeNull();
+    await userEvent.click(canvasElement.querySelector("summary")!);
     await userEvent.click(canvasElement.querySelector<HTMLElement>("[data-untrusted-link]")!);
     await expect(document.querySelector("[data-untrusted-gate-address]")).toHaveTextContent(link);
     await userEvent.keyboard("{Escape}");
+    await expect(args.onAllow).not.toHaveBeenCalled();
+    await expect(args.onDeny).not.toHaveBeenCalled();
   },
 });
 export const InviteNarrow = Invite.extend({ ...narrow });

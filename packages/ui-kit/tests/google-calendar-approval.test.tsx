@@ -1,0 +1,167 @@
+import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  cancel,
+  create,
+  event,
+  exchange,
+  guest,
+  invitation,
+  other,
+  owner,
+  respond,
+  update,
+} from "../fixtures/calendar-approval.js";
+import {
+  GoogleCalendarApprovalCard,
+  type GoogleCalendarApprovalCardProps,
+} from "../src/google/GoogleCalendarApprovalCard.js";
+
+function render(card: GoogleCalendarApprovalCardProps) {
+  const { document } = new Window();
+  document.body.innerHTML = renderToStaticMarkup(
+    <GoogleCalendarApprovalCard {...card} onAllow={() => {}} onDeny={() => {}} />,
+  );
+  return document.body;
+}
+test("every Calendar write asks once, names the account and separates guests from email", () => {
+  for (const card of [
+    create,
+    invitation,
+    update,
+    exchange,
+    cancel,
+    respond,
+    { ...cancel, compensation: true },
+    { ...update, compensation: true },
+  ]) {
+    for (const tainted of [false, true]) {
+      const body = render({ ...card, tainted });
+      const actions = body.querySelectorAll("[data-kit-approval-actions] [role=button]");
+      expect(actions.length).toBe(2);
+      expect(actions[0]!.textContent).toContain("irreversible");
+      expect(body.querySelector("[data-kit-approval-always]")).toBeNull();
+      expect(body.textContent).not.toMatch(/always allow|for this chat|only you/i);
+      expect(!!body.querySelector("[data-google-taint-banner]")).toBe(tainted);
+      expect(body.textContent).toContain(owner);
+      expect(body.textContent).toContain("Primary calendar");
+      const audience = body.querySelector("[data-calendar-audience]")!;
+      expect(audience.textContent, "CALENDAR_SHARED_UNKNOWN").toContain(
+        "Calendar sharing can’t be verified.",
+      );
+      expect(audience.nextElementSibling?.textContent, "CALENDAR_EMAIL_LINE").toBe(
+        {
+          none: "No one is emailed.",
+          all: "Google emails all attendees.",
+          external_only: "Google emails external attendees only.",
+        }[card.notification],
+      );
+      expect(!!body.querySelector("[data-calendar-scope]")).toBe(
+        card.operation !== "calendar.event.create",
+      );
+    }
+  }
+});
+test("Calendar counts only resulting guests and identifies all removals, including the last", () => {
+  const card = render(exchange);
+  expect(
+    card.querySelector("[data-calendar-audience]")?.textContent,
+    "CALENDAR_GUEST_COUNT",
+  ).toContain("1 guest can see");
+  expect(card.querySelector("[data-change=added]")?.parentElement?.textContent).toContain(other);
+  expect(
+    card.querySelector("[data-change=removed]")?.parentElement?.textContent,
+    "CALENDAR_REMOVED_GUEST",
+  ).toContain(guest);
+  const empty = render({ ...exchange, guests: [{ address: guest, change: "removed" }] });
+  expect(empty.textContent).toContain("No guests will remain.");
+  expect(empty.textContent).toContain(guest);
+  expect(render({ ...cancel, guests: invitation.guests }).textContent).toContain(
+    "2 guests will see the cancellation.",
+  );
+  const silent = render({ ...invitation, notification: "none", guests: [{ address: guest }] });
+  expect(silent.textContent).toContain("Add to 1 calendar");
+  expect(silent.textContent).not.toContain("1 calendars");
+  expect(silent.textContent).toContain("No one is emailed.");
+  expect(silent.textContent).not.toContain("Guests in Ithaca");
+});
+test("Calendar changes show exact fields with Was and Now, and collapse only the unchanged ones", () => {
+  const card = render({
+    ...update,
+    after: {
+      ...update.after,
+      location: "",
+      description: "A  bearing\nfrom the bay",
+      visibility: "public",
+    },
+  });
+  const rows = Array.from(card.querySelectorAll("[data-calendar-change]"));
+  expect(rows.map((row) => row.getAttribute("data-calendar-change"))).toEqual([
+    "When",
+    "Where",
+    "Description",
+    "Visibility",
+  ]);
+  expect(
+    rows.map((row) => Array.from(row.querySelectorAll("dd"), (v) => v.textContent)),
+    "CALENDAR_FIELD_DIFF",
+  ).toEqual([
+    ["Was" + event.when, "Now" + update.after.when],
+    ["Was" + event.location, "NowEmpty"],
+    ["Was" + event.description, "NowA  bearing\nfrom the bay"],
+    ["Wasdefault", "Nowpublic"],
+  ]);
+  expect(card.querySelector("details")?.hasAttribute("open")).toBe(false);
+  expect(card.querySelector("details")?.textContent).toContain(event.title);
+});
+test("Calendar RSVP shows the organizer and the complete old and new replies as inert text", () => {
+  const comment = "Sail\u202e now <b>west</b> " + "x".repeat(900);
+  const card = render({
+    ...respond,
+    response: "declined",
+    previousResponse: "tentative",
+    previousComment: "At dawn",
+    comment,
+  });
+  expect(card.textContent).toContain(guest);
+  expect(card.querySelector("[data-calendar-change=Response]")?.textContent).toBe(
+    "ResponseWasMaybeNowDeclined",
+  );
+  expect(
+    card.querySelector("[data-calendar-change=Comment]")?.textContent,
+    "CALENDAR_RSVP_OLD",
+  ).toContain("WasAt dawn");
+  expect(card.textContent).toContain("‹U+202E›");
+  expect(card.textContent).toContain("<b>west</b> " + "x".repeat(900));
+  expect(card.querySelector("b,a,img")).toBeNull();
+});
+test("Calendar compensation clearly requests a separate change with the exact removal or restoration", () => {
+  for (const card of [cancel, update]) {
+    const body = render({ ...card, compensation: true });
+    expect(
+      body.querySelector("[data-calendar-compensation]")?.textContent ?? "",
+      "CALENDAR_SEPARATE_APPROVAL",
+    ).toContain("separate approval");
+    expect(body.textContent).toContain("cannot retract");
+    expect(body.textContent).toContain(event.title);
+    expect(body.querySelector("[data-kit-approval-actions]")?.textContent).toContain(
+      card === cancel ? "Remove event" : "Restore details",
+    );
+    expect(body.querySelector("[data-kit-approval-always]")).toBeNull();
+    expect(render(card).querySelector("[data-calendar-compensation]")).toBeNull();
+  }
+});
+test("Calendar approval reveals controls in display labels, event text and guest details", () => {
+  const hidden = "Ithaca\u200bcrew";
+  const card = render({
+    ...invitation,
+    calendar: hidden,
+    guests: [{ address: hidden }],
+    guestTimes: [hidden],
+    after: { ...event, title: hidden, description: hidden, location: hidden },
+  });
+  expect(card.textContent, "CALENDAR_VISIBLE_INVISIBLES").not.toContain("\u200b");
+  expect(card.textContent?.match(/‹U\+200B›/g)).toHaveLength(6);
+  expect(card.querySelectorAll("[data-untrusted-field] [data-hidden-char]").length).toBe(5);
+});
