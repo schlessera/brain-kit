@@ -50,6 +50,7 @@ import { saveTurnFailure, type RecordedTurnFailure } from "./turn-failures.js";
 import { saveConversationEpoch, saveConversationTask } from "./conversation-storage.js";
 import {
   assertLive,
+  isRetired,
   recordChatCleanup,
   retireChat,
   type ChatStore,
@@ -455,11 +456,20 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       } | null,
       stateRoom: StateRoomObservation | null,
       stateRoomWarningEvent: GovernanceEventInput | null,
-    ): { claudeUsageError?: string; stateRoomError?: string; warningError?: string } {
+    ): {
+      retired?: true;
+      claudeUsageError?: string;
+      stateRoomError?: string;
+      warningError?: string;
+    } {
       return db
         .transaction(() => {
-          live(row.id);
-          upsertSessionRow(row);
+          // A retired chat refuses session/state-room writes, but accounting and
+          // governance observations stay open (#3228).
+          const retired = isRetired(db, "session", row.id);
+          if (!retired) {
+            upsertSessionRow(row);
+          }
           let claudeUsageError: string | undefined;
           if (claudeUsage) {
             db.exec("SAVEPOINT claude_usage");
@@ -484,7 +494,7 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
             }
           }
           let stateRoomError: string | undefined;
-          if (stateRoom) {
+          if (!retired && stateRoom) {
             db.exec("SAVEPOINT state_room");
             try {
               db.query(
@@ -510,6 +520,7 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
             }
           }
           return {
+            ...(retired ? { retired: true as const } : {}),
             ...(claudeUsageError ? { claudeUsageError } : {}),
             ...(stateRoomError ? { stateRoomError } : {}),
             ...(warningError ? { warningError } : {}),

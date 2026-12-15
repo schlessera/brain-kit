@@ -931,25 +931,20 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       expect(propSyncThrew, "POLICY_PROPOSAL_BIND_NO_SYNC_THROW").toBe(false);
       await expect(propPromise!).rejects.toThrow();
 
-      // 3. commitTurnResult isolates claudeUsage failures inside SAVEPOINT and skips forwarding when getAccounting() throws.
+      // 3. commitTurnResult isolates claudeUsage trigger failures inside SAVEPOINT claude_usage
+      //    and keeps Claude usage accounting open even when the chat retired mid-turn (#3228).
       const catDb = createUiDb(":memory:");
       catDb.exec(
-        "CREATE TRIGGER fail_claude_usage BEFORE INSERT ON claude_usage_turns BEGIN SELECT RAISE(ABORT, 'forced usage failure'); END",
+        "CREATE TRIGGER fail_claude_usage BEFORE INSERT ON claude_usage_turns WHEN NEW.session_id = 'ithaca-isolated' BEGIN SELECT RAISE(ABORT, 'forced usage failure'); END",
       );
       const loggedErrors: string[] = [];
-      const catalog = createSessionCatalog(
-        () => catDb,
-        {
-          emit(rec: { body?: string }) {
-            if (rec.body) loggedErrors.push(rec.body);
-          },
-        } as never,
-        undefined,
-        {
-          pricing: { price: () => null } as never,
-          store: createActivityStore(catDb),
+      const catalog = createSessionCatalog(() => catDb, {
+        emit(rec: { body?: string; attributes?: Record<string, unknown> }) {
+          if (rec.body) {
+            loggedErrors.push(`${rec.body}: ${String(rec.attributes?.error ?? "")}`);
+          }
         },
-      );
+      } as never);
       catalog.commitTurnResult!({
         sessionId: "ithaca-isolated",
         promptText: "Return to Ithaca",
@@ -984,9 +979,68 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       const sr = catDb
         .query("SELECT session_id FROM session_state_room WHERE session_id = ?")
         .get("ithaca-isolated");
-      expect(loggedErrors.length, "COMMIT_TURN_RESULT_REPORTS_USAGE_FAILURE").toBeGreaterThan(0);
+      expect(
+        loggedErrors.some((msg) => msg.includes("forced usage failure")),
+        "COMMIT_TURN_RESULT_REPORTS_SAVEPOINT_TRIGGER_FAILURE",
+      ).toBe(true);
       expect(row, "COMMIT_TURN_RESULT_SAVES_SESSION_ON_USAGE_FAILURE").toBeTruthy();
       expect(sr, "COMMIT_TURN_RESULT_SAVES_STATE_ROOM_ON_USAGE_FAILURE").toBeTruthy();
+
+      // 4. Retired chat mid-turn: commitTurnResult refuses session/state-room writes yet still commits Claude usage accounting.
+      catDb
+        .query(
+          "INSERT INTO chat_lifecycles (id, kind, principal_id, backend_id, generation, operation_id, retired_at) VALUES (?, 'session', ?, ?, 2, ?, ?)",
+        )
+        .run("lc-retired-1", "odysseus", "claude", "op-retired-1", 1000);
+      catDb
+        .query(
+          "INSERT INTO chat_retired_identities (kind, id, lifecycle_id) VALUES ('session', ?, ?)",
+        )
+        .run("ithaca-retired", "lc-retired-1");
+      catalog.commitTurnResult!({
+        sessionId: "ithaca-retired",
+        promptText: "Retiring voyage",
+        costUsd: 0.02,
+        numTurns: 1,
+        providerId: "anthropic",
+        backendId: "claude",
+        turnId: "turn-ret-1",
+        claudeUsage: {
+          evidence: {
+            completed: {
+              perModel: {
+                "claude-sonnet": {
+                  inputTokens: 120,
+                  outputTokens: 40,
+                  cacheReadTokens: 0,
+                  cacheCreationTokens: 0,
+                },
+              },
+            },
+          } as never,
+          resumed: false,
+        },
+        stateRoom: {
+          usedBytes: 2048,
+          allowanceBytes: 1_048_576,
+          observedAt: 2001,
+        },
+      });
+      await catalog.settled!();
+      expect(
+        catDb.query("SELECT id FROM sessions WHERE id = ?").get("ithaca-retired"),
+        "COMMIT_TURN_RESULT_REFUSES_SESSION_ON_RETIRED_CHAT",
+      ).toBeNull();
+      expect(
+        catDb
+          .query("SELECT session_id FROM session_state_room WHERE session_id = ?")
+          .get("ithaca-retired"),
+        "COMMIT_TURN_RESULT_REFUSES_STATE_ROOM_ON_RETIRED_CHAT",
+      ).toBeNull();
+      expect(
+        catDb.query("SELECT turn_id FROM claude_usage_turns WHERE turn_id = ?").get("turn-ret-1"),
+        "COMMIT_TURN_RESULT_KEEPS_ACCOUNTING_OPEN_ON_RETIRED_CHAT",
+      ).toBeTruthy();
       catDb.close();
     } finally {
       rmSync(root, { recursive: true, force: true });

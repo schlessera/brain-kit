@@ -370,7 +370,9 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
       ).toBe(0);
 
       const writes = createGovernanceWrites(raw);
-      await writes.safetyBegin({
+      // Seed turn-restricted directly with restricted_begin=1 so covered("turn-restricted") is true;
+      // without per-turn chunk splitting, recordBatchChunk would swallow turn-failed's refusal!
+      beginSafetyCollection(raw, {
         turnId: "turn-restricted",
         bindingId: "bind-restricted",
         principalId: owner.id,
@@ -379,6 +381,14 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
         at: 1002,
         restricted: true,
       });
+      expect(
+        (
+          raw
+            .query("SELECT restricted_begin FROM safety_collections WHERE turn_id = ?")
+            .get("turn-restricted") as { restricted_begin: number }
+        ).restricted_begin,
+        "TURN_RESTRICTED_IS_COVERED",
+      ).toBe(1);
       await writes.safetyBegin({
         turnId: "turn-failed",
         bindingId: "bind-failed",

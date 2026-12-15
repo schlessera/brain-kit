@@ -49,6 +49,7 @@ import { loadConversation } from "./conversation-storage.js";
 import type { HostChatStore } from "./chat-store-cleanup.js";
 import {
   authorizedToRetire,
+  ChatRetiredError,
   chatOwnedBy,
   chatRetirement,
   retirableBy,
@@ -1298,6 +1299,9 @@ export function createSessionCatalog(
                 error: res.warningError,
               },
             });
+          }
+          if (res?.retired) {
+            throw new ChatRetiredError();
           }
         }),
       ).catch((err) => reportWriteFailure(input.sessionId, err));
