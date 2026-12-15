@@ -88,6 +88,8 @@ afterEach(() => {
  * #6077 re-records only the Gmail bullet's shell reach in the same four modes: a tail that
  * follows its file is not read-only. Everything else stays byte-identical.
  * #4222 adds Calendar to the four interactive rosters, schema digests and new appends.
+ * #4226 updates only the Calendar brief and the event tool description digest
+ * for new interactive sessions. Both autonomous modes stay byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */
