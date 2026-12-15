@@ -1412,6 +1412,8 @@ the owner's list reports the failure time in place of the public URL.
 The owner's capability request distinguishes an invalid configured origin
 or a temporary database from an unconfigured host without disclosing
 configuration values.
+If the private and public hostnames coincide, the owner can still list
+and revoke copies. The app withholds URLs and refuses new publications.
 
 <a id="account-partition-key-additive-1014"></a>
 

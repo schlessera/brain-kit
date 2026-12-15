@@ -32,11 +32,18 @@ const listedLink = z.union([
   details.extend({ inactive: z.literal(true) }),
   link,
 ]);
-type PublicLink = z.infer<typeof listedLink>;
-const list = z.object({ enabled: z.literal(true), links: z.array(listedLink) });
+const list = z.union([
+  z.object({ enabled: z.literal(true), links: z.array(listedLink) }),
+  z.object({
+    enabled: z.literal(false),
+    configurationError: z.literal("same_hostname"),
+    links: z.array(details.extend({ revokeOnly: z.literal(true) })),
+  }),
+]);
+type PublicLink = z.infer<typeof list>["links"][number];
 const privateRequest = { credentials: "include", cache: "no-store" } as const;
 
-type Sharing = boolean | "invalid_origin" | "ephemeral_database";
+type Sharing = boolean | "invalid_origin" | "ephemeral_database" | "same_hostname";
 const Enabled = createContext<Sharing | undefined>(undefined);
 
 /** One capability check per Files surface, including a viewer mounted on its own.
@@ -66,6 +73,7 @@ function CheckSharing({ children }: { children: ReactNode }) {
         if (reply?.enabled === true) setAvailable({ session, value: true });
         else if (
           reply?.configurationError === "invalid_origin" ||
+          reply?.configurationError === "same_hostname" ||
           reply?.configurationError === "ephemeral_database"
         )
           setAvailable({ session, value: reply.configurationError });
@@ -84,6 +92,15 @@ function CheckSharing({ children }: { children: ReactNode }) {
 
 export function SharedLinksEntry() {
   const sharing = useContext(Enabled);
+  if (sharing === "same_hostname")
+    return (
+      <>
+        <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
+          Use a separate sharing hostname. Existing links may still be public.
+        </p>
+        <SharedLinksButton />
+      </>
+    );
   if (typeof sharing === "string")
     return (
       <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
@@ -357,6 +374,8 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
           onFocus={(event) => event.currentTarget.select()}
           className="w-full min-w-0 rounded border border-border bg-background px-3 py-2 font-mono text-xs"
         />
+      ) : "revokeOnly" in item ? (
+        <p>Only revocation is available on this hostname.</p>
       ) : "checksumFailedAt" in item ? (
         <p>This copy failed its integrity check. Revoke the link and share a new copy.</p>
       ) : "unavailable" in item ? (

@@ -183,6 +183,49 @@ describe("public HTML links", () => {
     }
   });
 
+  test("a hostname conflict warns the owner and keeps revocation available without a URL", async () => {
+    const disabled = { enabled: false, configurationError: "same_hostname" };
+    const deleted: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (target, init) => {
+        if (target === "/api/files/links?capability=1") return Response.json(disabled);
+        if (target === "/api/files/links")
+          return Response.json({
+            ...disabled,
+            links: [{ id: link.id, path, createdAt, revokeOnly: true }],
+          });
+        if (init?.method === "DELETE") {
+          deleted.push(target);
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ entries: [] });
+      },
+    });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FilePanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      expect(
+        await view.findByText(
+          "Use a separate sharing hostname. Existing links may still be public.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: "Shared links" }));
+      const row = within(await view.findByRole("group", { name: path }));
+      expect(row.queryByRole("textbox")).toBeNull();
+      expect(row.queryByRole("button", { name: "Copy link" })).toBeNull();
+      fireEvent.click(row.getByRole("button", { name: "Revoke link" }));
+      await view.findByText("Link revoked.");
+      expect(deleted).toEqual(["/api/files/links/raft"]);
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
   test("a stalled creation can be closed and revoked in Shared links before its late reply", async () => {
     const pending = deferred<Response>();
     const calls: string[] = [];

@@ -309,19 +309,49 @@ test("a split-origin client cannot create a link or see an existing one", async 
   expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [link] });
 });
 
-test("the share origin cannot double as the private app host", async () => {
-  const headers = {
-    ...requestHeaders(owner.cookie),
-    host: "share.example",
-    origin: publicArtifactOrigin,
-  };
-  const get = await app.fetch(publicArtifactOrigin + API, { headers });
-  expect(await get.json()).toEqual({ enabled: false, links: [] });
-  expect(
-    (await app.fetch(publicArtifactOrigin + API, { headers, method: "POST", body: reviewed() }))
-      .status,
-  ).toBe(404);
-});
+test.each(["share.example", "share.example:8443"])(
+  "an owner on %s can revoke existing links but cannot publish or copy on the share hostname",
+  async (host) => {
+    const link = await publish();
+    const origin = "https://" + host;
+    const headers = {
+      ...requestHeaders(owner.cookie),
+      host,
+      origin,
+    };
+    const endpoint = origin + API;
+    expect(await recipient(link.url).text()).toBe(HTML);
+    const get = await app.fetch(endpoint, { headers });
+    expect(await get.json()).toEqual({
+      enabled: false,
+      configurationError: "same_hostname",
+      links: [{ id: link.id, path: link.path, createdAt: link.createdAt, revokeOnly: true }],
+    });
+    expect(await (await app.fetch(endpoint + "?capability=1", { headers })).json()).toEqual({
+      enabled: false,
+      configurationError: "same_hostname",
+    });
+    expect(getSetting(app.app.db, "fileLinks.lastConfigurationFailure", null)).toMatchObject({
+      errorClass: "sharing_configuration",
+      reason: "same_hostname",
+    });
+    expect((await app.fetch(endpoint, { headers, method: "POST", body: reviewed() })).status).toBe(
+      404,
+    );
+    const url = endpoint + "/" + link.id;
+    expect(
+      (
+        await app.fetch(url, {
+          method: "DELETE",
+          headers: { ...headers, origin: "https://other.example" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(recipient(link.url).status).toBe(200);
+    expect((await app.fetch(url, { headers, method: "DELETE" })).status).toBe(204);
+    expect(recipient(link.url).status).toBe(404);
+  },
+);
 
 for (const [name, origin, password] of [
   ["missing origin", undefined, true],

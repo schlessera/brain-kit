@@ -79,25 +79,33 @@ export async function createFileLinks(deps: {
   const supported = authMode === "password" || authMode === "tailscale";
   const ephemeral = !db.filename || db.filename === ":memory:";
   const origin = supported && !ephemeral ? artifactOrigin(deps.publicOrigin) : undefined;
-  let configurationError: "invalid_origin" | "ephemeral_database" | undefined;
-  if (deps.publicOrigin !== undefined && !origin) {
-    if (supported) configurationError = ephemeral ? "ephemeral_database" : "invalid_origin";
+  const configurationError =
+    supported && deps.publicOrigin !== undefined && !origin
+      ? ephemeral
+        ? "ephemeral_database"
+        : "invalid_origin"
+      : undefined;
+  const messages = {
+    unsupported_auth: "Public links require password or Tailscale authentication.",
+    ephemeral_database: "Public links require a persistent database on the host.",
+    invalid_origin: "Public links disabled. Check the sharing origin on the host.",
+    same_hostname: "Use a separate sharing hostname. Existing links may still be public.",
+  };
+  async function warn(reason: keyof typeof messages) {
     const cause = {
       scope: "file-links",
       callSite: "createFileLinks",
       errorClass: FIRST_PARTY_FAILURE_CLASSES.sharing_configuration,
-      reason: configurationError ?? "unsupported_auth",
-      message: !supported
-        ? "Public links require password or Tailscale authentication."
-        : ephemeral
-          ? "Public links require a persistent database on the host."
-          : "Public links disabled. Check the sharing origin on the host.",
+      reason,
+      message: messages[reason],
     };
     log.emit({ severityText: "WARN", body: cause.message, attributes: cause });
     await record("configuration", (at) => {
       return deps.settingsWrites.setSetting("fileLinks.lastConfigurationFailure", { ...cause, at });
     });
   }
+  if (deps.publicOrigin !== undefined && !origin)
+    await warn(configurationError ?? "unsupported_auth");
   const write = origin
     ? procedureCaller(db, linkWrites, { authMode, brain, origin: origin.origin }, deps.writer)
     : undefined;
@@ -107,11 +115,15 @@ export async function createFileLinks(deps: {
   });
   const exactOrigin = requireExactOrigin(deps.trustProxy);
   const owner = requireHostOwner(deps.hostOwner, log);
-  const enabled = (c: Context<AppEnv>) => {
-    if (!origin) return false;
+  let warned = false;
+  const access = (c: Context<AppEnv>) => {
+    if (!origin) return;
     const host = c.req.header("host") ?? new URL(c.req.url).host;
     const app = URL.parse(`https://${host}`);
-    return !!app && app.hostname !== origin.hostname;
+    if (!app) return;
+    return app.hostname.replace(/\.$/, "") === origin.hostname.replace(/\.$/, "")
+      ? "revoke"
+      : "publish";
   };
 
   const routes = new Hono<AppEnv>();
@@ -123,9 +135,29 @@ export async function createFileLinks(deps: {
     });
     return c.json({ error: "unavailable" }, 503);
   });
-  routes.get("/files/links", owner, (c) => {
-    const active = enabled(c) && (!c.req.header("origin") || exactOrigin(c));
-    if (c.req.query("capability") === "1") return c.json({ enabled: active, configurationError });
+  routes.get("/files/links", owner, async (c) => {
+    const mode = !c.req.header("origin") || exactOrigin(c) ? access(c) : undefined;
+    const capability = c.req.query("capability") === "1";
+    if (mode === "revoke") {
+      // The private host is known only at request time. Never use one request's
+      // Host to shut down the public listener or strand already published links.
+      if (!warned) {
+        warned = true;
+        await warn("same_hostname");
+      }
+      const state = { enabled: false, configurationError: "same_hostname" };
+      if (capability) return c.json(state);
+      const links = db
+        .query<Omit<LinkRecord, "token">, [string]>(
+          `SELECT id, path, created_at AS createdAt FROM file_links
+         WHERE brain = ? ORDER BY created_at DESC, id`,
+        )
+        .all(brain)
+        .map((row) => ({ ...row, revokeOnly: true }));
+      return c.json({ ...state, links });
+    }
+    const active = mode === "publish";
+    if (capability) return c.json({ enabled: active, configurationError });
     const links = active
       ? db
           .query<
@@ -152,7 +184,7 @@ export async function createFileLinks(deps: {
   // One bounded preview and its worker copy at a time. Never accept caller-supplied HTML.
   let publishing = false;
   routes.post("/files/links", owner, requireJson(), async (c) => {
-    if (!write || !enabled(c)) return c.json({ error: "disabled" }, 404);
+    if (!write || access(c) !== "publish") return c.json({ error: "disabled" }, 404);
     if (!exactOrigin(c)) return c.json({ error: "cross_origin_rejected" }, 403);
     const body = await readJsonBody(c, 16 * 1024).catch(() => null);
     if (body instanceof Response) return body;
@@ -181,7 +213,7 @@ export async function createFileLinks(deps: {
     }
   });
   routes.delete("/files/links/:id", owner, async (c) => {
-    if (!write || !enabled(c)) return c.json({ error: "disabled" }, 404);
+    if (!write || !access(c)) return c.json({ error: "disabled" }, 404);
     if (!exactOrigin(c)) return c.json({ error: "cross_origin_rejected" }, 403);
     if (!(await write("revoke", c.get("principal")!.id, c.req.param("id"))))
       return c.json({ error: "forbidden" }, 403);

@@ -1684,6 +1684,11 @@ trusted TLS proxy, preserve Host and forward the scheme.
   with missing or invalidated parts has `unavailable: true` in place of
   `url`. A detected checksum mismatch also records `checksumFailedAt` in
   epoch milliseconds. The owner can revoke any of these to release storage.
+  If the private app uses the share hostname, even on a different port,
+  both reads report `enabled: false` and `configurationError: "same_hostname"`.
+  The list returns only `id`, `path`, `createdAt` and `revokeOnly: true` for
+  each copy. Existing links may still be public. The owner can revoke them
+  but cannot publish or copy a URL on that hostname.
 - `POST /api/files/links` accepts JSON `{ path, sha256 }` up to 16 KiB. The
   server checks the lowercase hex SHA-256 of the loaded file against the
   bytes it will publish. The preview path, extension and 25 MiB limit apply.

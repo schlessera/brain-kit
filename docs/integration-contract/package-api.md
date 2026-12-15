@@ -2741,6 +2741,8 @@ snapshots for that brain and origin. Give it its own listener. Route the
 share hostname exclusively to this listener, preserve Host, suppress URL
 logging and caching, and stop the listener before closing the app. The
 ordinary `fetch` handler remains the authenticated application.
+If the private app moves onto the share hostname, management switches to
+revocation only. A request to the app cannot disable a separate listener.
 
 **Additive static cache policy (#4815):** `CreateAppOptions.staticImmutablePrefix?: string`
 names one URL path prefix under `staticRoot` (such as `"/assets/"`) whose files
