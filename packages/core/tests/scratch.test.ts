@@ -46,7 +46,7 @@ import { git } from "./git-fixture";
 import { hygieneCliClock } from "./hygiene-clock";
 
 let root: string;
-const NOW = Date.parse("2026-09-24T12:00:00Z");
+const NOW = Date.parse("2026-07-12T12:00:00Z");
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "brain-scratch-"));
@@ -866,8 +866,8 @@ describe("generated names", () => {
       .mockImplementationOnce(() => Buffer.from([0, 1, 2]))
       .mockImplementationOnce(() => Buffer.from([0xab, 0xcd, 0xef]));
     try {
-      expect(scratchName("report", "html", now)).toBe("report-20260924T120000000Z-000102.html");
-      expect(scratchName("report", "html", now)).toBe("report-20260924T120000000Z-abcdef.html");
+      expect(scratchName("report", "html", now)).toBe("report-20260712T120000000Z-000102.html");
+      expect(scratchName("report", "html", now)).toBe("report-20260712T120000000Z-abcdef.html");
       expect(random.mock.calls.map(([size]) => size)).toEqual([3, 3]);
     } finally {
       random.mockRestore();
