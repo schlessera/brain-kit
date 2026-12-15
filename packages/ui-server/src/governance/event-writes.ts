@@ -1062,6 +1062,26 @@ export function createGovernanceWrites(
       );
     });
     return stored
+      .catch((error) => {
+        if ((error as { code?: string })?.code === "chat_retired") throw error;
+        if (restricted) {
+          logSafetyRecording("safety evidence not recorded for a restricted turn", {
+            "safety.scope": "turn",
+            "safety.turn_id": first.turnId,
+            "error.message": error instanceof Error ? error.message : String(error),
+          });
+          return {
+            results: rows.map(() => ({ id: 0, recorded: false })),
+            discharged: false,
+            obliged: false,
+            obligationError: undefined,
+          };
+        }
+        if (!reserved && options.beforeDelivery)
+          throw new SafetyRecordingUnavailable(brainFailed(), error);
+        contained(error, first.turnId);
+        throw error;
+      })
       .then((res) => {
         if (!Array.isArray(res?.results) || res.results.length !== commitItems.length) {
           throw new Error("Malformed recording acknowledgment");
@@ -1097,25 +1117,6 @@ export function createGovernanceWrites(
           obliged: false,
           obligationError: new SafetyRecordingUnavailable(brainFailed(), revived),
         };
-      })
-      .catch((error) => {
-        if ((error as { code?: string })?.code === "chat_retired") throw error;
-        if (restricted) {
-          logSafetyRecording("safety evidence not recorded for a restricted turn", {
-            "safety.scope": "turn",
-            "safety.turn_id": first.turnId,
-            "error.message": error instanceof Error ? error.message : String(error),
-          });
-          return {
-            results: rows.map(() => ({ id: 0, recorded: false })),
-            discharged: false,
-            obliged: false,
-          };
-        }
-        if (!reserved && options.beforeDelivery)
-          throw new SafetyRecordingUnavailable(brainFailed(), error);
-        contained(error, first.turnId);
-        throw error;
       })
       .finally(() => {
         for (const item of items) pendingTaints.delete(item.pending);

@@ -520,6 +520,101 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
           .get("tu-trunc-res") as { n: number }
       ).n;
       expect(openObligations, "RESULT_BATCH_REOPENS_OBLIGATION_ON_TRUNCATED_RESULTS").toBe(1);
+
+      // 3. Malformed/truncated safetyCommitBatch worker reply on a restricted turn must reject
+      //    (never converted into tolerated { id: 0, recorded: false }) and on a normal turn must
+      //    not falsely latch safety_meta.failed = 1.
+      const truncDb = createUiDb(":memory:");
+      try {
+        const truncOwner = createPrincipal(truncDb, {
+          authMethod: "password",
+          label: "Odysseus",
+          ttlSeconds: 3600,
+        });
+        beginSafetyCollection(truncDb, {
+          turnId: "turn-trunc-restricted",
+          bindingId: "bind-trunc-restricted",
+          principalId: truncOwner.id,
+          sessionId: null,
+          backendId: "claude",
+          at: 1000,
+          restricted: true,
+        });
+        beginSafetyCollection(truncDb, {
+          turnId: "turn-trunc-normal",
+          bindingId: "bind-trunc-normal",
+          principalId: truncOwner.id,
+          sessionId: null,
+          backendId: "claude",
+          at: 1001,
+        });
+        const truncWriter = {
+          offloop: false,
+          channel(
+            mod: {
+              setup: (
+                d: typeof truncDb,
+                o: unknown,
+              ) => Record<string, (...a: unknown[]) => unknown>;
+            },
+            opts: unknown,
+          ) {
+            const procs = mod.setup(truncDb, opts);
+            return {
+              ready: Promise.resolve(),
+              async call(name: string, ...args: unknown[]) {
+                const res = procs[name]!(...args);
+                if (name === "safetyCommitBatch") {
+                  return { ...(res as object), results: [] };
+                }
+                return res;
+              },
+              close: () => Promise.resolve(),
+            };
+          },
+          idle: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        };
+        const truncWrites = createGovernanceWrites(truncDb, truncWriter as never);
+        const makeInput = (turnId: string, bindingId: string) => {
+          const occ = occurrence(bindingId, "tool_web_input", `tu-${turnId}`, "open");
+          return {
+            kind: "taint" as const,
+            turnId,
+            sessionId: null,
+            actor: "interactive" as const,
+            model: null,
+            profile: "governed" as const,
+            dedupeKey: occ.id,
+            payload: {
+              source: "web_fetch" as const,
+              tool: "WebFetch",
+              detail: "https://ithaca.example/trunc",
+              occurrence: occ,
+            },
+          };
+        };
+        await expect(
+          truncWrites.recordBatch!([makeInput("turn-trunc-restricted", "bind-trunc-restricted")], {
+            beforeDelivery: true,
+          }),
+          "RECORD_BATCH_RESTRICTED_REFUSES_MALFORMED_ACK",
+        ).rejects.toThrow("Malformed recording acknowledgment");
+        await expect(
+          truncWrites.recordBatch!([makeInput("turn-trunc-normal", "bind-trunc-normal")], {
+            beforeDelivery: true,
+          }),
+          "RECORD_BATCH_NORMAL_REFUSES_MALFORMED_ACK",
+        ).rejects.toThrow("Malformed recording acknowledgment");
+        const latched = (
+          truncDb.query("SELECT failed FROM safety_meta WHERE singleton = 1").get() as {
+            failed: number;
+          }
+        ).failed;
+        expect(latched, "RECORD_BATCH_MALFORMED_ACK_DOES_NOT_LATCH_BRAIN").toBe(0);
+      } finally {
+        truncDb.close();
+      }
     } finally {
       raw.close();
     }
