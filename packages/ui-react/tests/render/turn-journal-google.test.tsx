@@ -1999,7 +1999,7 @@ test("an undo's own answer draws the reads it answered under its row, though the
 const approvalId = "00000000-0000-4000-8000-000000000001";
 function compensation(remove: boolean) {
   const card = calendarApproval(remove ? "delete" : "update");
-  const { previousAttendees, ...payload } = card.payload;
+  const { previousAttendees: _previous, ...payload } = card.payload;
   return {
     ...card,
     payload: { ...payload, attendees: [], notification: "none", compensation: true },
@@ -2276,4 +2276,19 @@ test("incomplete Calendar evidence leaves a matching Gmail Undo usable", async (
   expect(view.queryAllByRole("button", { name: /^Undo this/ }), "CALENDAR_ISOLATION").toHaveLength(
     1,
   );
+});
+
+test("the Calendar review closes at the earlier journal deadline even with a stale listing", async () => {
+  const clock = ownClock();
+  const operation = "calendar.event.update";
+  const { routes } = undoHost([
+    listing([{ ...recorded(operation), expiresAt: Date.now() + 10000 }]),
+  ]);
+  const view = await openOnClock(
+    journalRoot({ outwardActions: [outward(1, "approved", operation, operation)] }, routes),
+  );
+  const review = () => view.queryByRole("button", { name: /Review separate change/ });
+  expect(review()).not.toBeNull();
+  await clock.pass(10000);
+  expect(review(), "CALENDAR_JOURNAL_EXPIRY").toBeNull();
 });

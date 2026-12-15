@@ -100,7 +100,7 @@ export function CalendarReceipt({
           row.expiresAt !== undefined
         ) {
           outcome = "Confirmed.";
-          review = row.expiresAt > Date.now();
+          review = true;
         }
         break;
       default:
@@ -119,7 +119,7 @@ export function CalendarReceipt({
         view.refusals[row.inverseId] && <p role="status">{view.refusals[row.inverseId]}</p>}
       {review && row && (
         <SeparateChange
-          key={row.inverseId}
+          key={JSON.stringify([row.inverseId, row.expiresAt])}
           sessionId={sessionId}
           inverseId={row.inverseId}
           operation={operation}
@@ -146,6 +146,11 @@ function SeparateChange({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const [closed, setClosed] = useState(() => Date.now() >= expiresAt);
+  useEffect(() => {
+    const timer = setTimeout(() => setClosed(true), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
   const expired = "This review expired. Request a fresh review.";
   useEffect(() => {
     if (!preview) return;
@@ -154,10 +159,12 @@ function SeparateChange({
         setPreview(undefined);
         setMessage(expired);
       },
-      Math.max(0, Math.min(preview.validUntil, expiresAt) - Date.now()),
+      Math.max(0, preview.validUntil - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [preview, expiresAt]);
+  }, [preview]);
+
+  if (closed) return null;
 
   async function review() {
     if (pending.current || Date.now() >= expiresAt) return;
