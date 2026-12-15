@@ -59,14 +59,14 @@ export function setup(db: Database, scope: { authMode: AuthMode; brain: string; 
         })
         .immediate();
     },
-    checksumFailure(id: string, part: number, sha256: string, bytes: Uint8Array) {
+    checksumFailure(id: string, part: number, sha256: string, bytes: Uint8Array, at: number) {
       // Only mark the exact part the reader checked. A concurrent revoke or repair wins.
       db.query(
         `UPDATE file_links SET checksum_failed_at = ?
          WHERE id = ? AND brain = ? AND origin = ? AND checksum_failed_at IS NULL
            AND EXISTS (SELECT 1 FROM file_link_parts WHERE link_id = file_links.id
                        AND part = ? AND sha256 = ? AND bytes = ?)`,
-      ).run(Date.now(), id, scope.brain, scope.origin, part, sha256, bytes);
+      ).run(at, id, scope.brain, scope.origin, part, sha256, bytes);
     },
     revoke(principal: string, id: string) {
       return db

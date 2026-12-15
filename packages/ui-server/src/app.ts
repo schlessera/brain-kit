@@ -3181,9 +3181,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         attachmentReadable,
       }),
     );
-    const fileLinks = createFileLinks({
+    const fileLinks = await createFileLinks({
       db,
       writer,
+      settingsWrites,
+      closing: closeBegun.signal,
       brain: nativeReady.brainUuid,
       brainRoot: config.brainPath,
       publicOrigin: options.publicArtifactOrigin,

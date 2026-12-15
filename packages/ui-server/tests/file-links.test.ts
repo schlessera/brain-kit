@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
+import { until } from "../../../tests/helpers/until.js";
 import { createPrincipal } from "../src/db/principals.js";
+import { getSetting } from "../src/db/settings.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { expectRejection } from "./helpers/expect-rejection.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
@@ -333,6 +335,21 @@ for (const [name, origin, password] of [
         ).toBe(404);
         const preview = await t.fetch("/api/files/html?path=voyage.html", { headers });
         expect(await preview.text()).toBe(HTML);
+        const cause = getSetting(t.app.db, "fileLinks.lastConfigurationFailure", null);
+        if (origin) {
+          expect(cause).toMatchObject({
+            errorClass: password ? "InvalidPublicArtifactOrigin" : "UnsupportedSharingAuth",
+            at: expect.any(Number),
+            scope: "file-links",
+            callSite: "createFileLinks",
+          });
+          expect(JSON.stringify(cause)).not.toContain(origin);
+        } else expect(cause).toBeNull();
+        if (password)
+          expect(await (await t.fetch(API + "?capability=1", { headers })).json()).toEqual({
+            enabled: false,
+            ...(origin ? { configurationError: "invalid_origin" } : {}),
+          });
       } finally {
         await t.teardown();
       }
@@ -628,4 +645,44 @@ test("a streamed checksum mismatch persists, hides only the broken URL and remai
   expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
   expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [healthy] });
   expect(await recipient(healthy.url).text()).toBe(HTML);
+});
+
+test("a failed checksum write keeps the URL hidden and retries after storage recovers", async () => {
+  const link = await publish();
+  const healthy = await publish();
+  seedServingDb(app.app.db, (db) => {
+    db.query("UPDATE file_link_parts SET sha256 = ? WHERE link_id = ?").run(
+      "0".repeat(64),
+      link.id,
+    );
+    db.exec(`CREATE TRIGGER refuse_checksum BEFORE UPDATE OF checksum_failed_at ON file_links
+      BEGIN SELECT RAISE(ABORT, 'fixture temporarily read only'); END`);
+  });
+  const recorded = () =>
+    app.app.db
+      .query<{ checksum_failed_at: number | null }, [string]>(
+        "SELECT checksum_failed_at FROM file_links WHERE id = ?",
+      )
+      .get(link.id)!.checksum_failed_at;
+  try {
+    await expectRejection(recipient(link.url).arrayBuffer(), "Shared file no longer available");
+    expect(recorded()).toBeNull();
+    expect(recipient(link.url, "HEAD").status).toBe(404);
+    expect(recipient(link.url).status).toBe(404);
+    const { links } = (await (await manage("GET")).json()) as { links: unknown[] };
+    expect(links).toContainEqual({
+      id: link.id,
+      path: link.path,
+      createdAt: link.createdAt,
+      unavailable: true,
+      checksumFailedAt: expect.any(Number),
+    });
+    expect(links).toContainEqual(healthy);
+    expect(await recipient(healthy.url).text()).toBe(HTML);
+  } finally {
+    seedServingDb(app.app.db, (db) => db.exec("DROP TRIGGER refuse_checksum"));
+  }
+  await until(() => recorded() !== null, "automatic checksum failure recording", 15_000);
+  expect(recipient(link.url, "HEAD").status).toBe(404);
+  expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
 });

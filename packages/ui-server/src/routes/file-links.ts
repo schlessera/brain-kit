@@ -2,9 +2,11 @@ import type { Logger } from "@opentelemetry/api-logs";
 import type { Database } from "bun:sqlite";
 import { Hono, type Context } from "hono";
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { HostOwner } from "../activity/audience.js";
 import type { AppEnv } from "../app-env.js";
+import type { SettingsWrites } from "../db/settings-writes.js";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import * as linkWrites from "../files/file-link-writes.js";
 import { artifactOrigin, publicArtifactHandler } from "../files/public-artifact.js";
@@ -27,9 +29,11 @@ interface LinkRecord {
   createdAt: number;
 }
 
-export function createFileLinks(deps: {
+export async function createFileLinks(deps: {
   db: Database;
   writer: SqliteWriter;
+  settingsWrites: SettingsWrites;
+  closing: AbortSignal;
   brain: string;
   brainRoot: string;
   publicOrigin?: string;
@@ -38,17 +42,55 @@ export function createFileLinks(deps: {
   hostOwner: HostOwner;
   log: Logger;
 }) {
-  const { db, brain, authMode, log } = deps;
+  const { db, brain, authMode, log, closing } = deps;
+  // Keep the affected URL hidden even while the database cannot record the
+  // failure. At most one part per link is held. Retry only failed writes.
+  const pendingFailures = new Map<string, number>();
+  async function record(key: string, save: (at: number) => void | Promise<void>) {
+    if (pendingFailures.has(key) || closing.aborted) return;
+    const at = Date.now();
+    pendingFailures.set(key, at);
+    async function attempt(backoff: number) {
+      if (closing.aborted || !pendingFailures.has(key)) return;
+      try {
+        await save(at);
+        pendingFailures.delete(key);
+      } catch (error) {
+        if (backoff === 1000)
+          log.emit({
+            severityText: "ERROR",
+            body: "Could not record a sharing failure. Retrying.",
+            attributes: {
+              "error.class": error instanceof Error ? error.name : "unknown",
+              scope: key,
+            },
+          });
+        void delay(backoff, undefined, { signal: closing, ref: false }).then(
+          () => attempt(Math.min(30_000, backoff * 2)),
+          () => {}, // The app is closing.
+        );
+      }
+    }
+    await attempt(1000);
+  }
   // Only enable public serving in modes where an authenticated owner can revoke.
-  const origin =
-    authMode === "password" || authMode === "tailscale"
-      ? artifactOrigin(deps.publicOrigin)
-      : undefined;
-  if (deps.publicOrigin && !origin)
-    log.emit({
-      severityText: "WARN",
-      body: "Public links disabled: check the sharing origin and authentication mode",
+  const supported = authMode === "password" || authMode === "tailscale";
+  const origin = supported ? artifactOrigin(deps.publicOrigin) : undefined;
+  const invalidOrigin = supported && deps.publicOrigin !== undefined && !origin;
+  if (deps.publicOrigin !== undefined && !origin) {
+    const cause = {
+      scope: "file-links",
+      callSite: "createFileLinks",
+      errorClass: invalidOrigin ? "InvalidPublicArtifactOrigin" : "UnsupportedSharingAuth",
+      message: invalidOrigin
+        ? "Public links disabled. Check the sharing origin on the host."
+        : "Public links require password or Tailscale authentication.",
+    };
+    log.emit({ severityText: "WARN", body: cause.message, attributes: cause });
+    await record("configuration", (at) => {
+      return deps.settingsWrites.setSetting("fileLinks.lastConfigurationFailure", { ...cause, at });
     });
+  }
   const write = origin
     ? procedureCaller(db, linkWrites, { authMode, brain, origin: origin.origin }, deps.writer)
     : undefined;
@@ -76,7 +118,11 @@ export function createFileLinks(deps: {
   });
   routes.get("/files/links", owner, (c) => {
     const active = enabled(c) && (!c.req.header("origin") || exactOrigin(c));
-    if (c.req.query("capability") === "1") return c.json({ enabled: active });
+    if (c.req.query("capability") === "1")
+      return c.json({
+        enabled: active,
+        ...(invalidOrigin ? { configurationError: "invalid_origin" } : {}),
+      });
     const links = active
       ? db
           .query<
@@ -90,8 +136,9 @@ export function createFileLinks(deps: {
           .all(brain)
           .map(({ origin: publishedAt, complete, checksumFailedAt, token, ...record }) => {
             if (publishedAt !== origin!.origin) return { ...record, inactive: true };
-            if (checksumFailedAt !== null)
-              return { ...record, unavailable: true, checksumFailedAt };
+            const failedAt = checksumFailedAt ?? pendingFailures.get(record.id);
+            if (failedAt !== undefined)
+              return { ...record, unavailable: true, checksumFailedAt: failedAt };
             if (!complete) return { ...record, unavailable: true };
             return view({ ...record, token });
           })
@@ -135,6 +182,7 @@ export function createFileLinks(deps: {
     if (!exactOrigin(c)) return c.json({ error: "cross_origin_rejected" }, 403);
     if (!(await write("revoke", c.get("principal")!.id, c.req.param("id"))))
       return c.json({ error: "forbidden" }, 403);
+    pendingFailures.delete(c.req.param("id"));
     return c.body(null, 204);
   });
 
@@ -142,8 +190,14 @@ export function createFileLinks(deps: {
     routes,
     fetch:
       origin && write
-        ? publicArtifactHandler(db, origin, brain, log, (id, part, sha256, bytes) =>
-            write("checksumFailure", id, part, sha256, bytes),
+        ? publicArtifactHandler(
+            db,
+            origin,
+            brain,
+            log,
+            pendingFailures,
+            (id, part, sha256, bytes) =>
+              record(id, (at) => write("checksumFailure", id, part, sha256, bytes, at)),
           )
         : undefined,
   };

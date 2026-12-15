@@ -1673,8 +1673,10 @@ require the host owner and send `Cache-Control: private, no-store`. The two
 mutations require the exact browser Origin, including the scheme. Behind a
 trusted TLS proxy, preserve Host and forward the scheme.
 
-- `GET /api/files/links?capability=1` returns only `{ enabled }`. Without the
-  query it returns `{ enabled, links }` with each active snapshot's `id`, source
+- `GET /api/files/links?capability=1` returns `{ enabled }` without any links.
+  An invalid configured origin adds `configurationError: "invalid_origin"`
+  for the authenticated owner. An unconfigured host stays silent. Without
+  the query it returns `{ enabled, links }` with each active snapshot's `id`, source
   `path`, public `url` and `createdAt` in epoch milliseconds. Links from a
   previous sharing origin have `inactive: true` in place of `url`. A copy
   with missing or invalidated parts has `unavailable: true` in place of
@@ -1695,7 +1697,9 @@ random bytes encoded as base64url. The path never includes a file name.
 A valid link serves the frozen HTML inline until revoked. The reader
 checks the SHA-256 of each stored part before sending it. A failure during
 a download stops the stream without sending the affected part. A confirmed
-checksum mismatch makes the copy unavailable on subsequent requests.
+checksum mismatch makes the copy unavailable on subsequent requests. If
+the database cannot record the failure, the running host keeps the link
+hidden and retries the write until it succeeds or the owner revokes it.
 The handler returns a common 404 for other methods, paths, hosts and unknown
 or revoked links. It has no application routes or fallback.
 

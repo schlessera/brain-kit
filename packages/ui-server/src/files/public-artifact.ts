@@ -28,6 +28,7 @@ export function publicArtifactHandler(
   origin: URL,
   brain: string,
   log: Logger,
+  pendingFailures: ReadonlyMap<string, number>,
   checksumFailure: (id: string, part: number, sha256: string, bytes: Uint8Array) => Promise<void>,
 ) {
   function report(errorClass: string, id?: string) {
@@ -60,7 +61,7 @@ export function publicArtifactHandler(
           "SELECT id, size, complete FROM file_link_status WHERE token = ? AND brain = ? AND origin = ?",
         )
         .get(token, brain, origin.origin);
-      if (!row) return missing();
+      if (!row || pendingFailures.has(row.id)) return missing();
       if (!row.complete) {
         report("IncompleteSnapshot", row.id);
         return missing();

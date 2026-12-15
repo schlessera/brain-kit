@@ -36,7 +36,8 @@ type PublicLink = z.infer<typeof listedLink>;
 const list = z.object({ enabled: z.literal(true), links: z.array(listedLink) });
 const privateRequest = { credentials: "include", cache: "no-store" } as const;
 
-const Enabled = createContext<boolean | undefined>(undefined);
+type Sharing = boolean | "invalid_origin";
+const Enabled = createContext<Sharing | undefined>(undefined);
 
 /** One capability check per Files surface, including a viewer mounted on its own.
  * The check returns no URLs. Only an open dialog holds bearer links. */
@@ -51,28 +52,42 @@ function CheckSharing({ children }: { children: ReactNode }) {
     s.phase === "active" ? root.authLock.epoch() : null,
   );
   const session = useMemo(() => ({ root, account, epoch }), [root, account, epoch]);
-  const [available, setAvailable] = useState<typeof session>();
+  const [available, setAvailable] = useState<{ session: typeof session; value: Sharing }>();
   useEffect(() => {
     if (session.epoch === null) return;
     const controller = new AbortController();
-    void requestJson<{ enabled: boolean }>(
+    void requestJson<{ enabled: boolean; configurationError?: string }>(
       session.root.request,
       `${session.root.apiBase()}/files/links?capability=1`,
       { ...privateRequest, signal: controller.signal },
     )
       .then((reply) => {
-        if (!controller.signal.aborted && reply?.enabled === true) setAvailable(session);
+        if (controller.signal.aborted) return;
+        if (reply?.enabled === true) setAvailable({ session, value: true });
+        else if (reply?.configurationError === "invalid_origin")
+          setAvailable({ session, value: "invalid_origin" });
       })
       .catch(() => {
         // Disabled, not the owner, or an older host. Preserve all device sharing.
       });
     return () => controller.abort();
   }, [session]);
-  return <Enabled.Provider value={available === session}>{children}</Enabled.Provider>;
+  return (
+    <Enabled.Provider value={available?.session === session ? available.value : false}>
+      {children}
+    </Enabled.Provider>
+  );
 }
 
 export function SharedLinksEntry() {
-  return useContext(Enabled) ? <SharedLinksButton /> : null;
+  const sharing = useContext(Enabled);
+  if (sharing === "invalid_origin")
+    return (
+      <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
+        Public links disabled. Check the sharing origin on the host.
+      </p>
+    );
+  return sharing ? <SharedLinksButton /> : null;
 }
 
 function SharedLinksButton() {
@@ -116,7 +131,7 @@ export function FileShareMenu({
   file: FileContentResponse | null;
   options: ShareMenuOption[];
 }) {
-  const enabled = useContext(Enabled);
+  const enabled = useContext(Enabled) === true;
   const anchor = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<FileContentResponse | null>(null);
   const eligible =
