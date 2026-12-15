@@ -8,11 +8,13 @@ import {
   makeTempBrain,
   runCli,
 } from "../../core/tests/cli-harness.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
 import { parseGpx, routeMetrics } from "../src/route-gpx.js";
 
 const fixture = readFileSync(join(import.meta.dir, "fixtures/routes/odysseus.gpx"), "utf8");
+const recording = "recordings/odysseus.gpx";
 const roots: string[] = [];
-function brain(): string {
+function brain(source = fixture): string {
   const root = makeTempBrain({ empty: true });
   roots.push(root);
   writeFileSync(
@@ -20,12 +22,26 @@ function brain(): string {
     JSON.stringify({ modules: { "@schlessera/brain-module-travel": {} } }),
   );
   mkdirSync(join(root, "recordings"));
-  writeFileSync(join(root, "recordings/odysseus.gpx"), fixture);
+  writeFileSync(join(root, recording), source);
   return root;
 }
 afterEach(() => {
   for (const root of roots.splice(0)) cleanup(root);
 });
+
+// Only local recordings use the serial runner. HTTP replays need their own
+// preload, and representative successes and failures still exercise the bin.
+function localRoute(root: string, ...flags: string[]) {
+  return runCliInProcess(root, [
+    "travel",
+    "route",
+    recording,
+    "--to",
+    "routes",
+    ...flags,
+    "--json",
+  ]);
+}
 
 type Reply = { status?: number; body?: string; location?: string };
 async function replayCli(
@@ -160,62 +176,48 @@ describe("real route CLI", () => {
   });
   test("route accepts --human and imports a nonempty recording with human metrics", async () => {
     const root = brain();
-    expect(parseGpx(fixture).segments[0]).toHaveLength(4);
-    const result = await runCli(root, [
-      "travel",
-      "route",
-      "recordings/odysseus.gpx",
-      "--to",
-      "routes",
-      "--human",
-    ]);
+    const original = parseGpx(fixture).segments;
+    const result = await runCli(root, ["travel", "route", recording, "--to", "routes", "--human"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("routes/odysseus.gpx: 0.333585 km, ascent 20 m, one_way.\n");
     expect(result.stderr).not.toContain("brain travel —");
     const written = parseGpx(readFileSync(join(root, "routes/odysseus.gpx"), "utf8"));
     expect(written.segments[0]).toHaveLength(4);
-    expect(readFileSync(join(root, "recordings/odysseus.gpx"), "utf8")).toBe(fixture);
+    expect(written.segments).toEqual(original);
+    expect(readFileSync(join(root, recording), "utf8")).toBe(fixture);
   });
 
   test("imports a local recording and reports metrics of the written GPX", async () => {
     const root = brain();
-    const result = await runCli(root, [
-      "travel",
-      "route",
-      "recordings/odysseus.gpx",
-      "--to",
-      "routes",
-      "--json",
-    ]);
+    const result = await runCli(root, ["travel", "route", recording, "--to", "routes", "--json"]);
     expect(result.code).toBe(0);
-    const { route } = JSON.parse(result.stdout);
-    expect(route.source_kind).toBe("local_gpx");
-    expect(route.gpx).toBe("routes/odysseus.gpx");
-    expect(route.distance_km).toBeCloseTo(0.333585, 6);
-    expect(route.ascent_m).toBe(20);
-    expect(route.altitude_min_m).toBe(100);
-    expect(route.altitude_max_m).toBe(120);
-    expect(route.recorded_duration_s).toBe(180);
-    expect(route.shape).toBe("one_way");
-    expect(route.points).toBe(4);
-    expect(readFileSync(join(root, route.gpx), "utf8")).toContain("<trkpt");
-    expect(readFileSync(join(root, "recordings/odysseus.gpx"), "utf8")).toBe(fixture);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout), "LOCAL_REPORT").toEqual({
+      route: {
+        source_kind: "local_gpx",
+        gpx: "routes/odysseus.gpx",
+        distance_km: 0.333585,
+        ascent_m: 20,
+        altitude_min_m: 100,
+        altitude_max_m: 120,
+        recorded_duration_s: 180,
+        shape: "one_way",
+        points: 4,
+        segments: 1,
+        trim: { start_m: 0, end_m: 0 },
+        date_source: "none",
+        warnings: [],
+      },
+    });
+    const written = readFileSync(join(root, "routes/odysseus.gpx"), "utf8");
+    expect(written).toContain("<trkpt");
+    expect(parseGpx(written).segments).toEqual(parseGpx(fixture).segments);
+    expect(readFileSync(join(root, recording), "utf8")).toBe(fixture);
   });
 
   test("trims both ends without keeping original coordinates in metadata", async () => {
     const root = brain();
-    const result = await runCli(root, [
-      "travel",
-      "route",
-      "recordings/odysseus.gpx",
-      "--to",
-      "routes",
-      "--trim-start-m",
-      "100",
-      "--trim-end-m",
-      "100",
-      "--json",
-    ]);
+    const result = await localRoute(root, "--trim-start-m", "100", "--trim-end-m", "100");
     expect(result.code).toBe(0);
     const { route } = JSON.parse(result.stdout);
     const written = readFileSync(join(root, route.gpx), "utf8");
@@ -228,7 +230,92 @@ describe("real route CLI", () => {
     expect(route.recorded_duration_s).toBeCloseTo(72.081556, 2);
     expect(route.altitude_min_m).toBeGreaterThan(100);
     expect(route.altitude_max_m).toBeLessThan(120);
-    expect(readFileSync(join(root, "recordings/odysseus.gpx"), "utf8")).toBe(fixture);
+    expect(readFileSync(join(root, recording), "utf8")).toBe(fixture);
+  });
+
+  test("asymmetric cuts retain the correct endpoints and report both distances", async () => {
+    const root = brain();
+    const result = await localRoute(root, "--trim-end-m", "25.75", "--trim-start-m", "50.25");
+    expect(result.code, result.stderr).toBe(0);
+    const { route } = JSON.parse(result.stdout);
+    expect(route.trim, "CUT_REPORT").toEqual({ start_m: 50.25, end_m: 25.75 });
+    expect(route.warnings, "CUT_WARNING").toContain(
+      "Trim boundaries interpolate position, elevation and timestamps along each edge.",
+    );
+    const saved = parseGpx(readFileSync(join(root, route.gpx), "utf8"));
+    // On the equator each degree spans πR/180 metres. Check both ends
+    // independently because reversing the cuts leaves total distance unchanged.
+    const metresPerDegree = (Math.PI * 6_371_008.8) / 180;
+    const points = saved.segments[0]!;
+    expect(points, "CUT_POINTS").toHaveLength(4);
+    expect(points[0]!.lon * metresPerDegree, "CUT_POINTS").toBeCloseTo(50.25, 3);
+    expect((0.003 - points[3]!.lon) * metresPerDegree, "CUT_POINTS").toBeCloseTo(25.75, 3);
+    expect(points[0]!.elevation_m).toBe(104.519);
+    expect(points[3]!.elevation_m).toBe(117.453);
+    expect(route.recorded_duration_s).toBe(138.991);
+    expect(route).toMatchObject(routeMetrics(saved.segments));
+  });
+
+  test("the minimum cut survives serialization", async () => {
+    const root = brain();
+    const result = await localRoute(root, "--trim-start-m", "0.001");
+    expect(result.code, "MINIMUM_CUT").toBe(0);
+    const { route } = JSON.parse(result.stdout);
+    const saved = parseGpx(readFileSync(join(root, route.gpx), "utf8"));
+    expect(saved.segments[0]![0]!.lon).toBe(0.000000009);
+  });
+
+  test("a sub-millimetre result refuses without publishing a zero-distance track", async () => {
+    const tiny =
+      brain(`<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Odysseus">
+      <trk><trkseg><trkpt lat="0" lon="0"/><trkpt lat="0" lon="0.000000003"/></trkseg></trk>
+    </gpx>`);
+    const refused = await localRoute(tiny);
+    expect(refused.code, "SUB_MM").toBe(1);
+    expect(refused.stderr).toContain("shorter than the 1 mm reporting precision");
+    expect(refused.stdout).toBe("");
+    expect(existsSync(join(tiny, "routes"))).toBe(false);
+  });
+
+  test("separated tracks keep their gap out of the saved GPX and reported totals", async () => {
+    const source = fixture.replace(
+      '<trkpt lat="0" lon="0.002">',
+      '</trkseg><trkseg><trkpt lat="0" lon="0.002">',
+    );
+    const root = brain(source);
+    const result = await localRoute(root);
+    expect(result.code, result.stderr).toBe(0);
+    const { route } = JSON.parse(result.stdout);
+    expect(route, "SEGMENT_REPORT").toMatchObject({
+      segments: 2,
+      points: 4,
+      shape: "unknown",
+      distance_km: 0.22239,
+      ascent_m: 21,
+      recorded_duration_s: 120,
+    });
+    const saved = parseGpx(readFileSync(join(root, route.gpx), "utf8"));
+    expect(saved.segments, "SEGMENT_FILE").toEqual(parseGpx(source).segments);
+  });
+
+  test("absolute local paths produce a relative fallback name for a punctuation-only stem", async () => {
+    const root = brain();
+    const source = join(root, "recordings/!!!.gpx");
+    writeFileSync(source, fixture);
+    const result = await runCliInProcess(root, [
+      "travel",
+      "route",
+      source,
+      "--to",
+      join(root, "routes"),
+      "--json",
+    ]);
+    expect(result.code, "ABSOLUTE_ROUTE").toBe(0);
+    const { route } = JSON.parse(result.stdout);
+    expect(route.gpx, "FALLBACK_FILE").toBe("routes/route.gpx");
+    const saved = parseGpx(readFileSync(join(root, route.gpx), "utf8"));
+    expect(saved.segments).toEqual(parseGpx(fixture).segments);
+    expect(readFileSync(source, "utf8")).toBe(fixture);
   });
 
   test("direct GPX and both public Komoot page kinds run through HTTP, robots and the actual CLI", async () => {
@@ -323,21 +410,12 @@ describe("real route CLI", () => {
   });
 
   test("unknown optional GPX data remains unknown through the writer and CLI envelope", async () => {
-    const root = brain();
-    writeFileSync(
-      join(root, "recordings/odysseus.gpx"),
+    const root = brain(
       fixture
         .replace("<ele>110</ele>", "<ele>NaN</ele>")
         .replace("<time>2026-07-15T00:01:00Z</time>", ""),
     );
-    const result = await runCli(root, [
-      "travel",
-      "route",
-      "recordings/odysseus.gpx",
-      "--to",
-      "routes",
-      "--json",
-    ]);
+    const result = await localRoute(root);
     expect(result.code).toBe(0);
     const { route } = JSON.parse(result.stdout),
       saved = parseGpx(readFileSync(join(root, route.gpx), "utf8"));
@@ -349,7 +427,26 @@ describe("real route CLI", () => {
       recorded_duration_s: null,
     });
     expect(saved.segments[0]![1]).toMatchObject({ elevation_m: null, time: null });
-    expect(route.warnings.length).toBeGreaterThan(0);
+    const warnings = [
+      "Invalid elevations are treated as unknown.",
+      "Incomplete elevations: ascent and altitude range remain unknown.",
+      "Incomplete or non-monotonic timestamps: recorded duration remains unknown.",
+    ];
+    expect(route.warnings, "DATA_WARNINGS").toEqual(expect.arrayContaining(warnings));
+    const human = await runCliInProcess(root, [
+      "travel",
+      "route",
+      recording,
+      "--to",
+      "routes",
+      "--human",
+    ]);
+    expect(human.code, human.stderr).toBe(0);
+    const [summary, ...details] = human.stdout.trimEnd().split("\n");
+    expect(summary, "HUMAN_UNKNOWN").toBe(
+      "routes/odysseus-2.gpx: 0.333585 km, ascent unknown, one_way.",
+    );
+    expect(details, "HUMAN_WARNINGS").toEqual(expect.arrayContaining(warnings));
   });
 
   test("oversized HTTP input refuses before it can create a route", async () => {
@@ -436,15 +533,14 @@ describe("real route CLI", () => {
     const root = brain();
     mkdirSync(join(root, "routes"));
     writeFileSync(join(root, "routes/odysseus.gpx"), "existing file");
-    const args = ["travel", "route", "recordings/odysseus.gpx", "--to", "routes", "--json"];
-    const first = await runCli(root, args),
-      second = await runCli(root, args);
+    const first = await localRoute(root),
+      second = await localRoute(root);
     expect(first.code).toBe(0);
     expect(second.code).toBe(0);
     expect(JSON.parse(first.stdout).route.gpx).toBe("routes/odysseus-2.gpx");
     expect(JSON.parse(second.stdout).route.gpx).toBe("routes/odysseus-3.gpx");
     expect(readFileSync(join(root, "routes/odysseus.gpx"), "utf8")).toBe("existing file");
-    expect(readFileSync(join(root, "recordings/odysseus.gpx"), "utf8")).toBe(fixture);
+    expect(readFileSync(join(root, recording), "utf8")).toBe(fixture);
     expect(readFileSync(join(root, "routes/odysseus-2.gpx"), "utf8")).toBe(
       readFileSync(join(root, "routes/odysseus-3.gpx"), "utf8"),
     );
@@ -453,15 +549,22 @@ describe("real route CLI", () => {
   test("input and output containment covers traversal, outside symlinks and a symlinked root", async () => {
     const root = brain(),
       outside = brain();
-    symlinkSync(join(outside, "recordings/odysseus.gpx"), join(root, "outside.gpx"));
+    symlinkSync(join(outside, recording), join(root, "outside.gpx"));
     symlinkSync(outside, join(root, "outside-dir"));
     for (const [input, output] of [
       ["../outside.gpx", "routes"],
       ["outside.gpx", "routes"],
-      ["recordings/odysseus.gpx", "../outside"],
-      ["recordings/odysseus.gpx", "outside-dir/routes"],
+      [recording, "../outside"],
+      [recording, "outside-dir/routes"],
     ]) {
-      const result = await runCli(root, ["travel", "route", input!, "--to", output!, "--json"]);
+      const result = await runCliInProcess(root, [
+        "travel",
+        "route",
+        input!,
+        "--to",
+        output!,
+        "--json",
+      ]);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain("escapes the brain root");
     }
@@ -470,7 +573,7 @@ describe("real route CLI", () => {
     const result = await runCli(join(parent, "linked"), [
       "travel",
       "route",
-      "recordings/odysseus.gpx",
+      recording,
       "--to",
       "routes",
       "--json",
@@ -482,26 +585,21 @@ describe("real route CLI", () => {
 
   test("invalid flags, over-trimming and missing inputs refuse without changing recordings", async () => {
     const root = brain();
-    for (const extras of [
-      ["--trim-start-m", "-1"],
-      ["--trim-end-m", "Infinity"],
-      ["--trim-start-m", "400"],
-      ["--trim-start-m", "0.00001"],
-      ["--trim-start-m", "200", "--trim-end-m", "200"],
-      ["--trim-start-m"],
-      ["--to", "other"],
-      ["--unknown"],
-    ]) {
-      const result = await runCli(root, [
-        "travel",
-        "route",
-        "recordings/odysseus.gpx",
-        "--to",
-        "routes",
-        ...extras,
-        "--json",
-      ]);
-      expect(result.code).toBe(1);
+    const distance = "Trim distances must be finite, nonnegative metres.";
+    const entire = "Trimming would remove the entire route; no file written.";
+    for (const [extras, diagnostic] of [
+      [["--trim-start-m", "-1"], distance],
+      [["--trim-end-m", "Infinity"], distance],
+      [["--trim-start-m", "400"], entire],
+      [["--trim-start-m", "0.00001"], "Nonzero trim distances must be at least 1 mm"],
+      [["--trim-start-m", "200", "--trim-end-m", "200"], entire],
+      [["--trim-start-m"], "--trim-start-m requires a value."],
+      [["--to", "other"], "Duplicate --to."],
+      [["--unknown"], "Unknown route argument: --unknown"],
+    ] as const) {
+      const result = await localRoute(root, ...extras);
+      expect(result.code, extras.join(" ")).toBe(1);
+      expect(result.stderr, "ROUTE_DIAGNOSTIC").toContain("Route import failed: " + diagnostic);
       expect(result.stdout).toBe("");
       expect(existsSync(join(root, "routes"))).toBe(false);
     }
@@ -514,6 +612,9 @@ describe("real route CLI", () => {
       "--json",
     ]);
     expect(missing.code).toBe(1);
-    expect(readFileSync(join(root, "recordings/odysseus.gpx"), "utf8")).toBe(fixture);
+    expect(missing.stderr).toContain("missing.gpx");
+    expect(missing.stdout).toBe("");
+    expect(existsSync(join(root, "routes"))).toBe(false);
+    expect(readFileSync(join(root, recording), "utf8")).toBe(fixture);
   });
 });
