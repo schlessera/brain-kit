@@ -105,7 +105,7 @@ const TAINT_SOURCE_WORDING: Readonly<Record<TaintSource, string>> = {
   chat_attachment: "opened a chat attachment",
   apify_result: "received Apify results",
   github_result: "read GitHub issues or pull requests",
-  google_result: "read Gmail content",
+  google_result: "read Google content",
   compute_output: "collected an external compute job's output",
 };
 

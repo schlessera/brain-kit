@@ -165,9 +165,11 @@ test("Calendar pending display updates follow live aliases in one scope and reti
     eventId: "assembly",
     item: null,
   };
-  const alias = { ...entry, handle: "ev_" + "b".repeat(22) };
-  const island = { ...entry, handle: "ev_" + "c".repeat(22) };
-  await store.saveCalendarHandles(owner, [entry, alias], AT);
+  const previous = { ...LOOM_ITEM.item, sender: null, subject: "Ithaca assembly" };
+  const alias = { ...entry, handle: "ev_" + "b".repeat(22), item: previous };
+  const island = { ...alias, handle: "ev_" + "c".repeat(22) };
+  const unrelated = { ...alias, handle: "ev_" + "d".repeat(22), eventId: "council" };
+  await store.saveCalendarHandles(owner, [entry, alias, unrelated], AT);
   await store.saveCalendarHandles(other, [island], AT);
   h.db.run(
     "CREATE TRIGGER refused BEFORE UPDATE ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Full'); END",
@@ -178,9 +180,48 @@ test("Calendar pending display updates follow live aliases in one scope and reti
   expect(store.calendarHandle(other, island.handle)).toEqual(island);
   h.db.query("DELETE FROM google_calendar_handles WHERE handle=?").run(entry.handle);
   expect(store.calendarHandle(owner, entry.handle)).toBeNull();
-  await until(() => reports.length > 0 && store.calendarHandle(owner, alias.handle)?.item === null);
+  await until(() => reports.length === 2);
+  expect(reports[1]).toContain("A restart may show older details");
+  expect(
+    store.calendarHandle(owner, alias.handle)?.item,
+    "CALENDAR_FAILED_REFRESH_UNKNOWN",
+  ).toBeNull();
+  expect(store.calendarHandle(other, island.handle)).toEqual(island);
+  expect(store.calendarHandle(owner, unrelated.handle)).toEqual(unrelated);
   expect(reports[0]).toContain("Calendar approval details could not be refreshed");
   expect(reports[0]).not.toContain(item.subject);
+  h.db.run("DROP TRIGGER refused");
+  store.publishCalendarItems(owner, [{ ...alias, item }], AT + 2);
+  const persisted = createGoogleReadGrants(h.db);
+  await until(() => {
+    const saved = persisted.calendarHandle(owner, alias.handle)?.item;
+    return saved?.known === true && saved.subject === item.subject;
+  });
+  expect(store.calendarHandle(owner, alias.handle)?.item, "CALENDAR_REFRESH_RECOVERS").toEqual(
+    item,
+  );
+
+  h.db.run(
+    "CREATE TRIGGER refused BEFORE UPDATE ON google_calendar_handles WHEN NEW.item_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'Full'); END",
+  );
+  store.publishCalendarItems(owner, [alias], AT + 3);
+  await until(() => persisted.calendarHandle(owner, alias.handle)?.item === null);
+  expect(
+    store.calendarHandle(owner, alias.handle)?.item,
+    "CALENDAR_STALE_DISPLAY_CLEARED",
+  ).toBeNull();
+
+  // The rejection handler runs after the newer write was submitted.
+  store.publishCalendarItems(owner, [alias], AT + 4);
+  h.db.run("DROP TRIGGER refused");
+  store.publishCalendarItems(owner, [{ ...alias, item }], AT + 5);
+  await until(() => reports.length === 4);
+  expect(
+    persisted.calendarHandle(owner, alias.handle)?.item,
+    "CALENDAR_NEWER_REFRESH_WINS",
+  ).toEqual(item);
+  expect(store.calendarHandle(owner, alias.handle)?.item).toEqual(item);
+  expect(store.calendarHandle(owner, entry.handle)).toBeNull();
 });
 
 test("google read grants, Calendar handles and answered dialog are scrubbed by chat deletion, preserving other chats", async () => {

@@ -4276,7 +4276,7 @@ provenance, or an opted-in immutable repository read's provenance.
 The source inventory includes every durable taint source, including
 `apify_result` from supported host discovery, inspection and Actor results,
 `github_result` from the host GitHub read tools (#3797), and `google_result`
-from a content-view result of the host Gmail read tools (#4207).
+from a content-view result of the host Gmail (#4207) or Calendar (#4222) read tools.
 Opaque connections have null operation/provenance, never inferred Git/tool
 attribution. Pruned details explicitly use null unavailable correlation fields;
 independent occurrence IDs and aggregate counts survive. Text is display data,
@@ -4974,8 +4974,11 @@ with missing or unreadable display data has `known: false` and reason
 `unavailable`. A missing handle stops before a Google request. The host
 publishes the title and start to this chat’s event handles only on release
 after the last recipient check. A withheld read cannot rename an event.
-A failed display update is logged. A later card can use the last saved
-details or report them unavailable until another released read refreshes them.
+If saving the new details fails, the host logs the failure, reports the item
+as unavailable on later cards and tries to clear the old details for all
+aliases of that event in this chat and account. A later released read can
+restore them. If clearing also fails, the host logs that a restart before
+recovery can expose the last saved details again.
 
 A Google read card may include `sourceToolUseId` (#5288),
 the runtime-issued id of the tool call that caused the request. It is optional,

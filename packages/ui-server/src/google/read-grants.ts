@@ -4,6 +4,7 @@
  * the answered dialog, and the names its own Gmail results gave (#5268).
  */
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   GOOGLE_READ_APPROVAL_ITEM_SCHEMA,
@@ -12,7 +13,7 @@ import {
   type GoogleReadAnswered,
   type GoogleReadApprovalItem,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { procedureCaller, trackPendingEffect, type SqliteWriter } from "../db/write-worker.js";
+import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
 import { leaseLapsed } from "./host-lease.js";
 
@@ -479,9 +480,22 @@ export function createGoogleReadGrants(
 ) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = options.hostEpoch ?? null;
-  // Only released results enter this queue. A concurrent card can see the latest display
-  // record while the writer commits it, but only through a still-live handle in its own scope.
-  const publishing = new Map<string, { owner: CalendarScope; rows: CalendarRecord[] }[]>();
+  // Every alias of one event sees the latest released display while the writer commits.
+  // If even clearing the stale row fails, keep only a digest and an unavailable marker.
+  const publishing = new Map<string, { item: GoogleReadApprovalItem | null }>();
+  const displayKey = (c: CalendarScope, row: Pick<CalendarRecord, "calendarId" | "eventId">) =>
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          c.sessionId,
+          c.principalId,
+          c.brainId,
+          c.accountIdentity,
+          row.calendarId,
+          row.eventId,
+        ]),
+      )
+      .digest("hex");
   /**
    * Answers this host has selected, or is selecting, but has not served (#5388). An id stays here from just
    * before its select until `serveAnswer`, or until a delete of its row succeeds. A select refused as not
@@ -606,16 +620,37 @@ export function createGoogleReadGrants(
         .filter((row) => row.eventId !== null)
         .map((row) => ({ ...row, refresh: true as const }));
       if (!events.length) return;
-      const failed = (error: unknown) =>
-        tell(`Calendar approval details could not be refreshed: ${failureClass(error)}.`);
-      try {
-        const done = call("saveCalendarHandles", owner, events, now);
-        void trackPendingEffect(publishing, owner.sessionId, { owner, rows: events }, done).catch(
-          failed,
-        );
-      } catch (error) {
-        failed(error);
-      }
+      const pending = events.map((row) => {
+        const key = displayKey(owner, row);
+        const display = { item: row.item };
+        publishing.set(key, display);
+        return { key, display, row };
+      });
+      // A newer release may already have queued a write for some of these events.
+      // Never clear its details, in memory or on disk, when this earlier write settles.
+      const current = () => pending.filter(({ key, display }) => publishing.get(key) === display);
+      const publish = async () => {
+        try {
+          await call("saveCalendarHandles", owner, events, now);
+        } catch (error) {
+          tell(`Calendar approval details could not be refreshed: ${failureClass(error)}.`);
+          const clear = current().map(({ display, row }) => {
+            display.item = null;
+            return { ...row, item: null };
+          });
+          if (!clear.length) return;
+          try {
+            await call("saveCalendarHandles", owner, clear, now);
+          } catch (failure) {
+            tell(
+              `Calendar approval details could not be cleared: ${failureClass(failure)}. A restart may show older details.`,
+            );
+            return;
+          }
+        }
+        for (const { key } of current()) publishing.delete(key);
+      };
+      void publish();
     },
     calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null {
       calendarScope.parse(c);
@@ -627,23 +662,14 @@ export function createGoogleReadGrants(
         .get(c.sessionId, c.principalId, c.brainId, c.accountIdentity, handle);
       if (!row) return null;
       let item: GoogleReadApprovalItem | null = null;
-      if (row.item) {
+      const display = publishing.get(displayKey(c, row));
+      if (display) item = display.item;
+      else if (row.item) {
         try {
           item = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.parse(JSON.parse(row.item));
         } catch {
           item = { known: false, reason: "unavailable" };
         }
-      }
-      for (const { owner, rows } of publishing.get(c.sessionId) ?? []) {
-        if (
-          owner.principalId !== c.principalId ||
-          owner.brainId !== c.brainId ||
-          owner.accountIdentity !== c.accountIdentity
-        )
-          continue;
-        for (const record of rows)
-          if (record.calendarId === row.calendarId && record.eventId === row.eventId)
-            item = record.item;
       }
       return calendarRecord.parse({ ...row, handle, item });
     },
