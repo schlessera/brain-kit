@@ -237,7 +237,7 @@ export function createGoogleInverseReader(db: Database) {
       > & { decision_event_id: number; digest_match: number };
       const rows = db
         .query<Evidence, string[]>(`WITH journal AS (
-          SELECT inverse_json,precondition_json,${INVERSE_STATE_SQL} AS state,operation,decision_event_id
+          SELECT inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id
           FROM google_inverses WHERE brain_id=? AND account_identity=?
         ), candidates AS (
           SELECT *,
@@ -245,7 +245,14 @@ export function createGoogleInverseReader(db: Database) {
             SELECT 1 FROM json_each(precondition_json)
             WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
           ) ELSE 0 END
-          OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN EXISTS (
+          OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN
+          -- A confirmed write with conflicting IDs names every candidate
+          -- explicitly below. Fall back to the snapshot for missing IDs,
+          -- unresolved requests and separate compensation evidence.
+          (stored_state <> 'confirmed' OR json_type(inverse_json,'$.undo') IS NOT NULL
+            OR json_type(inverse_json,'$.result.id') IS NOT 'text'
+            OR length(json_extract(inverse_json,'$.result.id')) NOT BETWEEN 1 AND 2048)
+          AND EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
               EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?)
