@@ -82,7 +82,8 @@ import { checkSessionSize, PI_WORKER_STATE, sendPipe, sendPipeLine } from "./wor
 
 /** The model a saved session last used: its latest model change, else its latest answer. */
 export function savedModel(entries: FileEntry[]): { provider: string; id: string } | undefined {
-  for (const entry of [...entries].reverse() as Array<Record<string, any>>) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i] as Record<string, any>;
     if (
       entry.type === "model_change" &&
       typeof entry.provider === "string" &&
@@ -369,7 +370,32 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   let serializedInit: ReturnType<typeof checkSessionSize>;
   let identity: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
   try {
+    let workerHostPromise:
+      | Promise<
+          | { ok: true; value: Awaited<ReturnType<typeof requireWorkerHostAsync>> }
+          | { ok: false; error: unknown }
+        >
+      | undefined;
+    const startHostProbe = () => {
+      const probed = startupTiming?.start("host_probe");
+      return requireWorkerHostAsync(backend.brainPath, {
+        restricted,
+        turnTempBytes: turnTempLimits.allowanceBytes,
+      }).then(
+        (value) => {
+          probed?.();
+          return { ok: true as const, value };
+        },
+        (error) => {
+          probed?.();
+          return { ok: false as const, error };
+        },
+      );
+    };
     if (egress && relayedModel) {
+      // Overlap independent host probe with credential/relay setup (#6300);
+      // preserve error precedence (preparePiHostInference > checkSessionSize > host probe).
+      workerHostPromise = startHostProbe();
       hostInference = await preparePiHostInference({
         provider: relayedModel.provider,
         modelId: relayedModel.id,
@@ -398,12 +424,9 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
       }
     }
     serializedInit = checkSessionSize(init, entries, state);
-    const probed = startupTiming?.start("host_probe");
-    const workerHost = await requireWorkerHostAsync(backend.brainPath, {
-      restricted,
-      turnTempBytes: turnTempLimits.allowanceBytes,
-    });
-    probed?.();
+    const workerHostResult = await (workerHostPromise ?? startHostProbe());
+    if (!workerHostResult.ok) throw workerHostResult.error;
+    const workerHost = workerHostResult.value;
     if (workerHost?.identity === "separate_uid" && workerHost.workerUid !== undefined)
       identity = { kind: "separate_uid", workerUid: workerHost.workerUid };
     // Admitted against the same per-process ledger as Claude workers; a busy

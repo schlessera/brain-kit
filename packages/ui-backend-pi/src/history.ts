@@ -160,20 +160,35 @@ async function readPiHistory(
   let visible = -1;
   for (const entry of branch) {
     if (entry.type === "message" && !omitted.has(entry.id)) {
-      const message = structuredClone(entry.message);
+      // `branch` comes from freshly parsed JSON entries in `transcriptBranch`;
+      // shallow-copy only when rewriting user or assistant display text (#6301).
+      let message = entry.message;
       if (context && message.role === "user") {
         const content = message.content;
         const wire = typeof content === "string" ? content : textOfParts(content, "");
         const text = (userText ??= context.userTexts())(entry.id, wire);
-        message.content =
-          typeof content === "string"
-            ? text
-            : [{ type: "text", text }, ...content.filter((part) => part.type !== "text")];
+        if (typeof content === "string") {
+          if (text !== content) message = { ...message, content: text };
+        } else {
+          message = {
+            ...message,
+            content: [{ type: "text", text }, ...content.filter((part) => part.type !== "text")],
+          };
+        }
+      } else if (message.role === "assistant") {
+        let rewrittenContent: typeof message.content | undefined;
+        for (let index = 0; index < message.content.length; index++) {
+          const part = message.content[index]!;
+          if (part.type === "text") {
+            const nextText = displayText(entry.id, index, part.text);
+            if (nextText !== part.text) {
+              rewrittenContent ??= message.content.slice();
+              rewrittenContent[index] = { ...part, text: nextText };
+            }
+          }
+        }
+        if (rewrittenContent) message = { ...message, content: rewrittenContent };
       }
-      if (message.role === "assistant")
-        message.content.forEach((part, index) => {
-          if (part.type === "text") part.text = displayText(entry.id, index, part.text);
-        });
       messages.push(message);
       identities.push(entry.id);
       if (message.role === "user" || message.role === "assistant") visible++;

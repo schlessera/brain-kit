@@ -290,15 +290,42 @@ export function piCredentialOrigins(
   return origins;
 }
 
+const firstPartyOriginsCache = new Map<string, ReadonlySet<string>>();
+const builtinModelsByProvider = new Map<string, ReadonlyMap<string, Model<Api>>>();
+
+function builtinModelLookup(provider: string): ReadonlyMap<string, Model<Api>> {
+  let byId = builtinModelsByProvider.get(provider);
+  if (!byId) {
+    const map = new Map<string, Model<Api>>();
+    try {
+      for (const model of getBuiltinModels(provider as never)) {
+        if (!map.has(model.id)) map.set(model.id, model);
+      }
+    } catch {
+      /* unknown built-in provider */
+    }
+    byId = map;
+    builtinModelsByProvider.set(provider, byId);
+  }
+  return byId;
+}
+
 /** The provider's built-in catalog origins: the only implicit recipients. */
 function firstPartyOrigins(provider: string): ReadonlySet<string> {
-  try {
-    return new Set(
-      getBuiltinModels(provider as never).map((model) => new URL(model.baseUrl).origin),
-    );
-  } catch {
-    return new Set();
+  let cached = firstPartyOriginsCache.get(provider);
+  if (!cached) {
+    const origins = new Set<string>();
+    for (const model of builtinModelLookup(provider).values()) {
+      try {
+        origins.add(new URL(model.baseUrl).origin);
+      } catch {
+        /* ignore malformed built-in url */
+      }
+    }
+    cached = origins;
+    firstPartyOriginsCache.set(provider, cached);
   }
+  return cached;
 }
 
 /** Same algorithm as pi's Codex transport. */
@@ -498,19 +525,38 @@ export async function piRelayOrigin(options: {
   agentDir: string;
   signal?: AbortSignal;
 }): Promise<string | undefined> {
+  let models: { providers?: Record<string, Record<string, unknown>> } = {};
+  try {
+    const modelsPath = join(options.agentDir, "models.json");
+    if (existsSync(modelsPath)) {
+      models = JSON.parse(readFileSync(modelsPath, "utf8")) as {
+        providers?: Record<string, Record<string, unknown>>;
+      };
+    }
+  } catch {
+    return undefined;
+  }
+  const configured = models.providers?.[options.provider];
+  // Built-in catalog fast path: when models.json carries no entry for this
+  // provider, resolve the exact built-in model origin without creating a temp
+  // dir or initializing ModelRuntime (#6300).
+  if (configured === undefined) {
+    const builtin = builtinModelLookup(options.provider).get(options.modelId);
+    if (builtin) {
+      try {
+        return new URL(builtin.baseUrl).origin;
+      } catch {
+        return undefined;
+      }
+    }
+  }
   const scratch = mkdtempSync(join(tmpdir(), "brain-pi-origin-"));
   chmodSync(scratch, 0o700);
   try {
-    const modelsPath = join(options.agentDir, "models.json");
-    const models = existsSync(modelsPath)
-      ? (JSON.parse(readFileSync(modelsPath, "utf8")) as {
-          providers?: Record<string, Record<string, unknown>>;
-        })
-      : {};
     const { model } = await relayModel(
       options.provider,
       options.modelId,
-      models.providers?.[options.provider],
+      configured,
       scratch,
       undefined,
       options.signal,

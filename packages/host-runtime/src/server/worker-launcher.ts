@@ -128,8 +128,9 @@ import {
   WORKER_PROVIDER_RELAY_SOCKET,
 } from "./provider-relay.js";
 
+import { WORKER_SCRATCH } from "./worker-constants.js";
 /** Concrete first-party worker boundary; not an optional exec wrapper. */
-export const WORKER_SCRATCH = "/tmp/brain-worker-scratch";
+export { WORKER_SCRATCH };
 // Runtime state lives with the other fixed mounts below `/tmp` (`WORKER_TMP_MOUNT_ROOTS`).
 export { WORKER_STATE };
 const TMPFS_MAGIC = 0x01021994;

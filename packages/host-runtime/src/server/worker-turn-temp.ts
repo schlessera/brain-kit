@@ -62,7 +62,6 @@ import {
   rewriteLinkDestinations,
   TURN_TEMP_ROOT,
   within,
-  type TurnTempSpace,
 } from "@schlessera/brain-ui-sdk/internal";
 // The walker the `turn_temp` bridge tool uses lives in the SDK with that tool
 // (#5256); these names keep their home here for the host's own callers.
@@ -666,33 +665,7 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
 
 /** The share of the turn-temp allowance past which the agent is warned once (#1703). */
 const TURN_TEMP_WARN_RATIO = 0.8;
-/**
- * What to tell the agent about its turn temp after a step (#1703): once when
- * it passes `TURN_TEMP_WARN_RATIO` of the allowance, and once each time it
- * fills up. Computed from the allowance the worker's `/tmp` is mounted with.
- * `tool` is the `turn_temp` tool's name as the agent sees it.
- */
-export function createTurnTempPressure(allowanceBytes: number, tool: string) {
-  let warned = false,
-    full = false;
-  return (space: Pick<TurnTempSpace, "usedBytes" | "freeBytes">): string | undefined => {
-    if (space.freeBytes < 4096) {
-      if (full) return undefined;
-      full = warned = true;
-      return turnTempFullMessage(allowanceBytes, tool);
-    }
-    full = false;
-    const fill = space.usedBytes / allowanceBytes;
-    if (warned || fill < TURN_TEMP_WARN_RATIO) return undefined;
-    warned = true;
-    return (
-      `Turn temp is ${Math.floor(fill * 100)}% full: ${mib(space.usedBytes)} of its ${mib(allowanceBytes)} allowance ` +
-      "(`/tmp`, `$BRAIN_WORKER_SCRATCH` and the XDG directories). When it is full, writes there fail with `ENOSPC`. " +
-      `Call \`${tool}\` with \`action: "usage"\` to see what is large, then \`action: "purge"\` to free what you no longer need; ` +
-      "files your answer already links are kept and promoted at turn end."
-    );
-  };
-}
+export { createTurnTempPressure } from "./worker-constants.js";
 
 /**
  * The turn-temp line of the agent's note (#1703), rendered from the resolved
@@ -710,14 +683,4 @@ export function turnTempLimit(allowanceBytes: number, tool?: string): WorkerNote
       : // The restricted envelope has no turn_temp tool.
         "Turn temp is a private tmpfs of that size. When it is full, writes there fail with `ENOSPC`; delete what you no longer need.",
   };
-}
-
-/** The out-of-space message: names the limit and the tool that frees it. */
-function turnTempFullMessage(allowanceBytes: number, tool: string): string {
-  return (
-    `Turn temp is full: its ${mib(allowanceBytes)} allowance (\`/tmp\`, \`$BRAIN_WORKER_SCRATCH\` and the XDG directories) ` +
-    "is used up, so writes there fail with `ENOSPC` (`No space left on device`). " +
-    `Free space with \`${tool}\`: \`action: "usage"\` lists what is large, \`action: "purge"\` removes what you no longer need. ` +
-    "Files your answer already links are kept for promotion; put a large deliverable in persistent scratch instead."
-  );
 }
