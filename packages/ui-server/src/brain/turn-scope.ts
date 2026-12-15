@@ -81,8 +81,9 @@ export function createTurnScope(
       const t = now();
       if (
         cachedSpace &&
+        t >= cachedSpace.at &&
         t - cachedSpace.at < SPACE_TTL_MS &&
-        cachedSpace.value.free >= SCOPE_FREE_BYTES * 2
+        cachedSpace.value.free >= Math.max(cachedSpace.value.total * 0.05, SCOPE_FREE_BYTES) * 2
       ) {
         return cachedSpace.value;
       }

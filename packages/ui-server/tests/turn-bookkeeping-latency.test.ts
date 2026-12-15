@@ -651,9 +651,10 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
         close: () => Promise.resolve(),
       };
       let currentNow = 10_000;
+      let totalBlocks = 1024 * 1024;
       let freeBytes = SCOPE_FREE_BYTES * 4;
       const statfsSpy = spyOn(fs, "statfsSync").mockImplementation((() => ({
-        blocks: 1024 * 1024,
+        blocks: totalBlocks,
         bsize: 4096,
         bavail: Math.floor(freeBytes / 4096),
       })) as unknown as typeof fs.statfsSync);
@@ -733,6 +734,29 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
         currentNow += 10;
         scope.toolCall("turn-scope-1", "call-8");
         expect(statfsSpy.mock.calls.length, "TURN_SCOPE_STATFS_BYPASSES_TTL_NEAR_FLOOR").toBe(4);
+
+        // Large >80 GiB volume (200 GiB total -> 5% floor = 10 GiB, 2*floor = 20 GiB):
+        // 15 GiB free is above 2 * SCOPE_FREE_BYTES (4 GiB) yet below 2 * 5% floor, so TTL MUST bypass!
+        totalBlocks = Math.floor((200 * 1024 * 1024 * 1024) / 4096);
+        freeBytes = 15 * 1024 * 1024 * 1024;
+        currentNow += 600;
+        scope.toolCall("turn-scope-1", "call-9");
+        currentNow += 10;
+        scope.toolCall("turn-scope-1", "call-10");
+        expect(statfsSpy.mock.calls.length, "TURN_SCOPE_STATFS_BYPASSES_TTL_NEAR_5PCT_FLOOR").toBe(
+          6,
+        );
+
+        // Backward clock jump (t < cachedSpace.at) must bypass TTL even with plenty of free space.
+        freeBytes = 100 * 1024 * 1024 * 1024;
+        currentNow += 600;
+        scope.toolCall("turn-scope-1", "call-11");
+        currentNow -= 1000;
+        scope.toolCall("turn-scope-1", "call-12");
+        expect(
+          statfsSpy.mock.calls.length,
+          "TURN_SCOPE_STATFS_BYPASSES_TTL_ON_CLOCK_ROLLBACK",
+        ).toBe(8);
 
         // Single UPDATE on finish().
         inst.reset();
