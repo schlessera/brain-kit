@@ -2860,6 +2860,8 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
     { attendees: [savedAssembly.organizer, savedAssembly.organizer] },
     { attendees: [{ email: "penelope@example.com", self: true }] },
     { attendeesOmitted: true },
+    { attendees: [{ email: "Odysseus <odysseus@example.com>" }] },
+    { organizer: { email: "Odysseus <odysseus@example.com>" } },
     { organizer: undefined },
     { updated: undefined },
     { eventType: undefined },
@@ -2891,7 +2893,7 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
     },
     {
       calendarScopes: calendarWrites,
-      policy: writePolicy,
+      policy: writePolicy + "\n  calendar: {invite: [self]}",
       scenario: {
         list_events: { data: { events: [savedAssembly] } },
         get_event: unknown.map((change) => ({ data: { ...savedAssembly, ...change } })),
@@ -4063,7 +4065,7 @@ for (const action of ["edit", "restore", "delete"] as const)
       },
       {
         calendarScopes: calendarWrites,
-        policy: writePolicy,
+        policy: writePolicy + "\n  calendar: {invite: [self]}",
         answer: approveCalendar,
         scenario: {
           create_event: { data: original },
@@ -4182,6 +4184,83 @@ for (const mismatch of ["nanosecond drift", "missing organizer", "invalid interv
       },
     );
     expect(fake.calls).toEqual(["create_event", "create_event"]);
+  }, 60000);
+
+for (const stage of ["edit", "restoration"] as const)
+  test(`calendar checks the retained self attendee against current invite policy before ${stage}`, async () => {
+    const original = { ...savedAssembly, attendees: [savedAssembly.organizer] };
+    const edited = { ...original, location: "Hall" };
+    const cards: unknown[] = [];
+    let policyPath: string, owner: ReturnType<typeof createPrincipal>, inverseId: string;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call, _bridge, _app, brain) => {
+        policyPath = resolve(brain, "context/policies/governance.md");
+        const list = await call(calendarRead, {
+          target: "events",
+          calendar: "primary",
+          ...windowAtIthaca,
+        });
+        const event = (list.result!.events as { event: string }[])[0]!.event;
+        const change = await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event,
+          location: "Hall",
+        });
+        if (stage === "edit")
+          expect(change, "CALENDAR_RETAINED_SELF").toMatchObject({
+            ok: false,
+            error: { reason: "invitee_not_allowed" },
+          });
+        else expect(change).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: stage === "edit" ? writePolicy : writePolicy + "\n  calendar: {invite: [self]}",
+        answer(frame) {
+          if (frame.type === "tool_approval_request") cards.push(frame.input);
+          return approveCalendar(frame);
+        },
+        scenario: {
+          list_events: { data: { events: [original] } },
+          get_event: [original, original].map((data) => ({ data })),
+          update_event: { data: edited },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          if (stage === "edit") return;
+          owner = principal;
+          const request = await calendarJournal(app, owner);
+          inverseId = ((await request()).inverses as { inverseId: string }[])[0]!.inverseId;
+          expect(await request("/compensation", { inverseId })).toMatchObject({ ok: true });
+          await writeFile(
+            policyPath,
+            `---\nschema_version: 1\n${writePolicy}\n---\nIthaca's Calendar rules.\n`,
+          );
+        },
+        restarted:
+          stage === "edit"
+            ? undefined
+            : async (app) => {
+                const request = await calendarJournal(app, owner);
+                expect(
+                  await request("/compensation", { inverseId }),
+                  "CALENDAR_RESTORE_SELF",
+                ).toMatchObject({ ok: false, error: { reason: "compensation_unavailable" } });
+              },
+      },
+    );
+    expect(cards).toEqual(
+      stage === "edit"
+        ? []
+        : [
+            expect.objectContaining({
+              payload: expect.objectContaining({ attendees: [savedAssembly.organizer.email] }),
+            }),
+          ],
+    );
+    expect(fake.callsOf("update_event")).toHaveLength(stage === "edit" ? 0 : 1);
   }, 60000);
 
 test("calendar edit accepts an unchanged self attendee without modifying membership", async () => {

@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  calendarAddress,
   calendarEscalations,
   googleAccountsMatch,
   GooglePreparationError,
@@ -54,6 +55,10 @@ export function eventFingerprint(event: Event) {
   return createHash("sha256").update(event.snapshot).digest("hex");
 }
 
+export function calendarAddressMatches(expected: string, actual: string | null | undefined) {
+  return calendarAddress.safeParse(actual).success && googleAccountsMatch(expected, actual);
+}
+
 /** Refuse missing evidence. The self flag alone can identify a different
  * calendar's copy. The organizer identifies the selected calendar. Only
  * the verified account counts as self when checking the attendee list. */
@@ -62,12 +67,14 @@ export function noGuestFields(event: Event, account: string, calendar: string): 
     !isRfc3339Timestamp(event.updated) ||
     !event.id ||
     event.id.length > 2048 ||
-    !googleAccountsMatch(calendar === "primary" ? account : calendar, event.organizer?.email) ||
+    !calendarAddressMatches(calendar === "primary" ? account : calendar, event.organizer?.email) ||
     !event.attendees ||
     event.attendees.length > 1 ||
     event.attendees.some(
       (person) =>
-        !googleAccountsMatch(account, person.email) || person.additionalGuests || person.resource,
+        !calendarAddressMatches(account, person.email) ||
+        person.additionalGuests ||
+        person.resource,
     ) ||
     event.attendeesOmitted ||
     event.status !== "confirmed" ||
@@ -218,9 +225,12 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   if (namedZone && before && (before.start !== after.start || before.end !== after.end))
     refuse("event_time_zone");
   if (isDeepStrictEqual(before, after)) refuse("event_unchanged");
+  // An omitted patch field preserves the entire audience. Check the
+  // retained account against calendar.invite even without an explicit echo.
+  const attendees = attendeeCount === 1 ? [account] : [];
   const facts = {
     account,
-    attendees: [],
+    attendees,
     visibility: after.visibility,
     conference: false,
     attachments: false,
@@ -243,7 +253,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       scope: input.scope ?? null,
       notification: "none",
       privacy: "unverified",
-      attendees: [],
+      attendees,
       before,
       after,
       snapshot,
@@ -251,7 +261,13 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   });
   const handle = input.event ?? "ev_" + randomBytes(16).toString("base64url");
   const createdAt = Date.now();
-  const details = { before, after, event: handle, calendar: input.calendar };
+  const details = {
+    before,
+    after,
+    selfAttendee: attendees.length === 1,
+    event: handle,
+    calendar: input.calendar,
+  };
   const bytes = new TextEncoder().encode(JSON.stringify(details));
   return {
     operation,

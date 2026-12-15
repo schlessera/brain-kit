@@ -4003,8 +4003,10 @@ For `tool_approval_request.kind: "google"`, `GoogleCalendarApproval` has
 and the following strict `payload`.
 
 - `account`, `calendar` and `eventId` identify the account and actual target
-  for the owner. `privacy: "unverified"`, `attendees: []`, `notification: "none"`
-  and boolean `compensation` describe the effect.
+  for the owner. `privacy: "unverified"`, `notification: "none"` and boolean
+  `compensation` describe the effect. The resulting `attendees` list is empty
+  except when an edit or restoration retains the account as its sole attendee.
+  In that case the list contains exactly the `account` address.
 - `before` and `after` contain `title`, `description`, `location`, `start`, `end`
   and `visibility`. Create has null `before`, deletion null `after`.
 - `scope: "instance"` and `snapshot` (SHA-256 of the entire event serialized

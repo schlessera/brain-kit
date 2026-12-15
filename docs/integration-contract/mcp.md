@@ -1997,8 +1997,10 @@ a readable, confirmed event with explicit audience evidence. The organizer
 must match the selected calendar ID, or the account for the primary calendar.
 Cards, organizer checks and self comparisons preserve the verified
 mailbox’s local part, including its case. Only the account itself counts
-as a self attendee. An edit may repeat
-an unchanged, policy-allowed self attendee. The patch omits that field.
+as a self attendee. Organizer and attendee emails must be bare addresses.
+An edit may repeat an unchanged self attendee. The host checks a retained
+self attendee against the current `calendar.invite` list for edits and
+restorations even when the caller omits `attendees`. The patch omits that field.
 Adding or removing the self attendee is a membership change and refuses.
 A reply that changes self membership during an edit or restoration leaves
 the outcome uncertain. A cancellation can omit the organizer, but a supplied

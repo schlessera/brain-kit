@@ -7,7 +7,6 @@ import { storedRecord } from "@schlessera/brain-common/internal/google-ledger";
 import {
   calendarHandle,
   eventHandle,
-  googleAccountsMatch,
   decideGoogleCall,
   type GoogleError,
 } from "@schlessera/brain-common/internal/google-operations";
@@ -19,6 +18,7 @@ import {
   type GoogleCalendarApproval,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
+  calendarAddressMatches,
   calendarTarget,
   calendarTargetDigest,
   eventPatch,
@@ -50,6 +50,7 @@ const recordSchema = z.strictObject({
 const fieldsSchema = z.strictObject({
   before: CALENDAR_CHANGE_FIELDS.nullable(),
   after: CALENDAR_CHANGE_FIELDS,
+  selfAttendee: z.boolean(),
   calendar: calendarHandle,
   event: eventHandle,
 });
@@ -122,7 +123,7 @@ export function compensationOf(row: Row, mailbox = row.account_identity) {
         scope: "instance",
         notification: "none",
         privacy: "unverified",
-        attendees: [],
+        attendees: fields.selfAttendee ? [mailbox] : [],
         before: fields.after,
         after: fields.before,
         snapshot: record.result.fingerprint,
@@ -211,7 +212,7 @@ export function createCalendarCompensation(options: Options) {
         facts: {
           calendar: {
             account: alias,
-            attendees: [],
+            attendees: card.payload.attendees,
             visibility: fields.after.visibility,
             conference: false,
             attachments: false,
@@ -323,6 +324,7 @@ export function createCalendarCompensation(options: Options) {
       if (!read.ok) return fail(read.error);
       if (
         read.value.id !== eventId ||
+        (fields.before && read.value.attendees?.length !== card.payload.attendees.length) ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
         !matchesCalendarFields(noGuestFields(read.value, alias, record.calendar), fields.after)
       )
@@ -414,7 +416,7 @@ export function createCalendarCompensation(options: Options) {
             )
           : answer.value.status === "cancelled" &&
             (answer.value.organizer === undefined ||
-              googleAccountsMatch(
+              calendarAddressMatches(
                 record.calendar === "primary" ? alias : record.calendar,
                 answer.value.organizer.email,
               )));

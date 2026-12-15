@@ -1053,7 +1053,7 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
       scope: z.literal("instance").nullable(),
       notification: z.literal("none"),
       privacy: z.literal("unverified"),
-      attendees: z.array(calendarAddress).max(0),
+      attendees: z.array(calendarAddress).max(1),
       before: CALENDAR_CHANGE_FIELDS.nullable(),
       after: CALENDAR_CHANGE_FIELDS.nullable(),
       snapshot: fingerprint.nullable(),
@@ -1063,6 +1063,8 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
     const create = operation === "calendar.event.create",
       remove = operation === "calendar.event.delete";
     return (
+      (p.attendees.length === 0 ||
+        (operation === "calendar.event.update" && p.attendees[0] === p.account)) &&
       (p.before === null) === create &&
       (p.after === null) === remove &&
       (p.eventId === null) === create &&
