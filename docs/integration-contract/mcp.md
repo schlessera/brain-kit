@@ -2036,9 +2036,13 @@ event fields it includes must agree with the locked snapshot, including
 supplied organizer and attendee IDs and response status. In particular,
 a reply identifying a series or a recurring instance leaves the deletion
 uncertain even when the event ID matches.
-If the journal has a prior
-write for that event, a mismatch with its last recorded state refuses the
-change before the card. The journal compares calendar mailbox IDs
+A change since the last confirmed write, such as a guest accepting, requires
+fresh approval of the current event. An unresolved write, a recorded
+deletion or ambiguous target evidence still blocks that event. A change to
+the latest recorded decision or its fingerprint while the card is open
+invalidates approval even if Google returns the same event. A compensating
+change still requires the exact recorded post-write snapshot.
+The journal compares calendar mailbox IDs
 with normalized domains and case-sensitive local parts. The verified account’s
 calendar uses `primary`, distinct from secondary calendars even if their IDs
 differ only in local-part case. Cards and requests retain the original

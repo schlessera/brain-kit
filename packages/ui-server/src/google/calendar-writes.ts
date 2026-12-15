@@ -27,12 +27,16 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { clientHooks, waiting } from "./gmail-writes.js";
 import type { CalendarRecord } from "./read-grants.js";
-import type { GoogleWriteFactories } from "./write-engine.js";
+import type { GoogleWriteFactories, PreparedGoogleWrite } from "./write-engine.js";
 
 export interface CalendarWriteContext {
   client: GoogleMcpClient;
   binding: string;
-  changed(calendar: string, eventId: string, fingerprint: string): boolean;
+  evidence(
+    calendar: string,
+    eventId: string,
+    fingerprint: string,
+  ): NonNullable<PreparedGoogleWrite["calendarBaseline"]> | null;
   lookup(handle: string): CalendarRecord | null;
   save(row: CalendarRecord): Promise<void>;
 }
@@ -302,6 +306,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   let before: Fields | null = null;
   let snapshot: string | null = null;
   let original: Event | null = null;
+  let calendarBaseline: PreparedGoogleWrite["calendarBaseline"];
   let prior: ReturnType<typeof respondingAttendee> | undefined;
   let responseComment = reply?.comment;
   if (action !== "create") {
@@ -328,7 +333,11 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     }
     before = eventFields(original, copy, organizer);
     snapshot = eventFingerprint(original);
-    if (ctx.changed(calendar, eventId, snapshot)) refuse("event_ineligible");
+    // A guest may have replied since a confirmed invitation. Approve
+    // today's event and bind both it and the journal to the locked read.
+    const evidence = ctx.evidence(calendar, eventId, snapshot);
+    if (!evidence) refuse("event_ineligible");
+    calendarBaseline = evidence;
   }
   const after = reply ? before : change && action !== "delete" ? apply(change, before) : null;
   const requested = action === "delete" ? [] : (change?.attendees ?? previousAttendees);
@@ -357,7 +366,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     conference: false,
     attachments: false,
     eventType: "DEFAULT",
-    changed: false,
+    changed: calendarBaseline?.fingerprint != null && calendarBaseline.fingerprint !== snapshot,
   };
   const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.safeParse({
     operation,
@@ -417,6 +426,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     operation,
     input,
     classificationFacts: { calendar: facts },
+    calendarBaseline,
     facts: { items: 1, self_addresses: [account] },
     card: card.data,
     inverse: {

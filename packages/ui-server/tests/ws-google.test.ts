@@ -3442,7 +3442,7 @@ test("calendar warns about a confirmed change when the session moves before rele
   ]);
 }, 60_000);
 
-test("calendar detects a stable external change since the preceding recorded write", async () => {
+test("calendar requires a fresh card for a stable external change since the preceding recorded write", async () => {
   const changed = { ...savedAssembly, colorId: "2" };
   let cards = 0;
   const results: Result[] = [];
@@ -3466,7 +3466,7 @@ test("calendar detects a stable external change since the preceding recorded wri
       policy: writePolicy,
       scenario: {
         create_event: { data: savedAssembly },
-        get_event: { data: changed },
+        get_event: [changed, changed].map((data) => ({ data })),
         update_event: { data: { ...changed, location: "Hall" } },
       },
       answer(frame) {
@@ -3475,9 +3475,9 @@ test("calendar detects a stable external change since the preceding recorded wri
       },
     },
   );
-  expect(cards, "CALENDAR_RECORDED_DRIFT").toBe(1);
-  expect(results[0]).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
-  expect(fake.calls).toEqual(["create_event", "get_event"]);
+  expect(cards, "CALENDAR_RECORDED_DRIFT").toBe(2);
+  expect(results[0]).toMatchObject({ ok: true, effect: "irreversible", admission: "card" });
+  expect(fake.calls).toEqual(["create_event", "get_event", "get_event", "update_event"]);
 }, 60000);
 
 for (const grant of [false, true, "conflict"] as const)
@@ -6160,4 +6160,120 @@ test("calendar shows the exact prior and proposed RSVP before overwriting a comm
       notificationLevel: "NONE",
     },
   ]);
+}, 60000);
+
+test("calendar allows a fresh edit and cancellation after guest replies but stops a reply during approval", async () => {
+  const accepted = {
+    ...invited,
+    location: "Pier",
+    attendees: [invited.attendees[0], { email: penelope, responseStatus: "accepted" }],
+  };
+  const edited = { ...accepted, location: "Hall" };
+  const declined = {
+    ...edited,
+    attendees: [edited.attendees[0], { email: penelope, responseStatus: "declined" }],
+  };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, { ...createAssembly, attendees: [penelope] });
+      expect(created.ok).toBe(true);
+      const target = { calendar: "primary", scope: "instance", event: created.result!.event };
+      expect(
+        await call(calendarEvent, { ...target, action: "update", location: "Hall" }),
+        "CALENDAR_AFTER_ACCEPT",
+      ).toMatchObject({ ok: true, effect: "irreversible", admission: "card" });
+      const cancel = () => call(calendarEvent, { ...target, action: "delete" });
+      expect(await cancel(), "CALENDAR_DURING_DECLINE").toMatchObject({
+        ok: false,
+        error: { reason: "prepared_changed" },
+      });
+      expect(await cancel(), "CALENDAR_AFTER_DECLINE").toMatchObject({
+        ok: true,
+        admission: "card",
+      });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      scenario: {
+        create_event: { data: invited },
+        get_event: [accepted, accepted, edited, declined, declined, declined].map((data) => ({
+          data,
+        })),
+        update_event: { data: edited },
+        delete_event: { data: { id: invited.id, status: "cancelled" } },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards).toHaveLength(4);
+  expect(cards[1]).toMatchObject({
+    payload: {
+      before: { location: "Pier" },
+      after: { location: "Hall" },
+      previousAttendees: [hostAddress, penelope],
+    },
+  });
+  const digests = cards.map((card) => GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse(card).payload.snapshot);
+  expect(digests[2]).not.toBe(digests[3]);
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
+    { eventId: invited.id, location: "Hall", notificationLevel: "NONE" },
+  ]);
+  expect(fake.callsOf("delete_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar refuses changed journal evidence during approval even when both Google reads agree", async () => {
+  const changed = { ...savedAssembly, description: "At the pier" };
+  let advance: (() => void) | undefined;
+  let cards = 0;
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call, _bridge, app) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      // Both the old and new receipts differ from today's event. Comparing
+      // just the changed flag cannot detect this replacement.
+      advance = () =>
+        seedServingDb(app.db, (db) =>
+          db
+            .query(
+              "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result.fingerprint',?)",
+            )
+            .run("b".repeat(64)),
+        );
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+        "CALENDAR_BASELINE_LOCK",
+      ).toMatchObject({ ok: false, error: { reason: "prepared_changed" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [changed, changed].map((data) => ({ data })),
+        update_event: { data: { ...changed, location: "Hall" } },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") {
+          cards++;
+          advance?.();
+        }
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards).toBe(2);
+  expect(fake.callsOf("update_event")).toHaveLength(0);
 }, 60000);

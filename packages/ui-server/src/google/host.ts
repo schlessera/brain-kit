@@ -1072,21 +1072,21 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             return {
               client: opened.transport,
               binding,
-              changed(calendarId, eventId, fingerprint) {
+              evidence(calendarId, eventId, fingerprint) {
                 if (
                   options.writes!.state.calendarTargetPending(
                     calendarTargetDigest(account, calendarId, eventId),
                   )
                 )
-                  return true;
+                  return null;
                 return (
-                  options.inverses?.calendarChanged(
+                  options.inverses?.calendarEvidence(
                     storage.brainId,
                     account,
                     calendarId,
                     eventId,
                     fingerprint,
-                  ) ?? true
+                  ) ?? null
                 );
               },
               lookup(handle) {

@@ -225,7 +225,7 @@ export function createGoogleInverseReader(db: Database) {
         .get(sessionId, brainId, inverseId) as InverseRow | null,
     /** Any unresolved effect blocks this event. Otherwise compare the most
      * recent confirmed change across chats, including later compensations. */
-    calendarChanged(
+    calendarEvidence(
       brainId: string,
       account: string,
       calendar: string,
@@ -309,18 +309,18 @@ export function createGoogleInverseReader(db: Database) {
       for (const row of rows) {
         // Only a digest of the account, calendar and event can contradict
         // the stored account. It can block, never grant access to this row.
-        if (!row.account_match) return true;
+        if (!row.account_match) return null;
         const record = storedRecord(row.inverse_json);
         // SQLite cannot normalize internationalized domains. Only an
         // unambiguous other calendar can exclude an event-ID match.
         // Never discard independent evidence from the target or snapshot.
         const id = record?.calendar;
-        if (typeof id !== "string" || !id.trim() || id.length > 2048) return true;
+        if (typeof id !== "string" || !id.trim() || id.length > 2048) return null;
         if (calendarJournalKey(id) !== key) {
-          if (row.digest_match || row.create_calendar_match) return true;
+          if (row.digest_match || row.create_calendar_match) return null;
           continue;
         }
-        if (row.state !== "confirmed" && row.state !== "undone") return true;
+        if (row.state !== "confirmed" && row.state !== "undone") return null;
         // An update names its target twice. Match either id above so a
         // contradiction cannot hide the latest write behind an older one.
         const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
@@ -351,28 +351,44 @@ export function createGoogleInverseReader(db: Database) {
             record.binding,
           )
         )
-          return true;
+          return null;
         let decision = row.decision_event_id;
         let after: unknown = row.operation === "calendar.event.delete" ? null : result.fingerprint;
-        if (!Number.isSafeInteger(decision) || decision <= 0) return true;
+        if (!Number.isSafeInteger(decision) || decision <= 0) return null;
         if (row.state === "undone") {
           const undo = record.undo as
             | { outcome?: unknown; calendarDecisionId?: number; calendarFingerprint?: unknown }
             | undefined;
           const id = undo?.calendarDecisionId;
           if (undo?.outcome !== "done" || !id || !Number.isSafeInteger(id) || id <= decision)
-            return true;
+            return null;
           decision = id;
           // A confirmed removal has no live snapshot that can match.
           after = create ? null : undo.calendarFingerprint;
         }
-        if (decision === latest) return true;
+        if (decision === latest) return null;
         if (decision > latest) {
           latest = decision;
           baseline = after;
         }
       }
-      return latest !== 0 && baseline !== fingerprint;
+      if (!latest) return { decision: 0, fingerprint: null };
+      // A deletion has no live baseline. Nor can an unreadable restoration
+      // receipt establish the event that the journal last confirmed.
+      if (typeof baseline !== "string" || !/^[a-f0-9]{64}$/.test(baseline)) return null;
+      return { decision: latest, fingerprint: baseline };
+    },
+    /** Compensation must match the recorded event. Ordinary requests can
+     * instead seek fresh approval of a new, fully verified snapshot. */
+    calendarChanged(
+      brainId: string,
+      account: string,
+      calendar: string,
+      eventId: string,
+      fingerprint: string,
+    ) {
+      const evidence = this.calendarEvidence(brainId, account, calendar, eventId, fingerprint);
+      return !evidence || (evidence.fingerprint !== null && evidence.fingerprint !== fingerprint);
     },
     /** The newest `limit` + 1, and every unknown one. */
     rows: (sessionId: string, brainId: string, limit: number) => ({
