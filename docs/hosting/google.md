@@ -841,9 +841,9 @@ refuse with 409 and change nothing: preview again. The answer's `status` is
 grant may still stand at Google, and `revocation.manualStep` names the page
 where you remove brain-kit's access yourself; or `partial`, where a step did
 not finish: preview and confirm again, and it continues. `unrecordedWrites`
-counts the Gmail writes the disconnect cancelled after a request of theirs may
-have reached Google and that still ran when the purge began: whether Gmail made
-each is unknown, and none keeps an audit line
+counts cancelled Gmail and Calendar writes, including compensating changes,
+that may have reached Google and still ran when the purge began. Their
+outcomes are unknown and no audit entries are kept
 ([the answer](../integration-contract/http.md#google-disconnect)).
 
 On a standalone machine, `brain google disconnect` asks on the terminal (or
@@ -857,9 +857,9 @@ CLI cannot reach.
 In this order (`createGoogleDisconnect`,
 `packages/ui-server/src/google/disconnect.ts`):
 
-1. **It closes Google on the host.** Every new Gmail call refuses
+1. **It closes Google on the host.** Every new Gmail or Calendar call refuses
    `disconnected` and sends Google nothing. Every running call is cancelled,
-   its waiting card withdrawn and its result withheld. A Gmail write whose
+   its waiting card withdrawn and its result withheld. A Google write whose
    request may already have reached Google answers that its outcome is
    unknown, and the answer's `unrecordedWrites` counts it when it was still
    running as the purge began. An undo you started and a running endpoint

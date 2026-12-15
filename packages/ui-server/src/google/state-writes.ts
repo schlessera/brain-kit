@@ -564,7 +564,9 @@ export function setup(db: Database) {
      * interrupted undos (#5599 item 48), the inverse ids of the unreadable
      * ones, and the places in that list of those that were an interrupted
      * undo's, so the host log names each as what it was, even where two
-     * chats' rows share an id (#5599 item 37).
+     * chats' rows share an id (#5599 item 37). The optional Calendar
+     * counts and unreadable positions are subsets of the totals above.
+     * An interrupted Calendar compensation occupies an undo slot.
      *
      * Another host sharing the database keeps its rows (#5604): only a row
      * whose `host_epoch` holds no lease live at `now` is a stopped host's, one
@@ -578,12 +580,14 @@ export function setup(db: Database) {
       settledUndos: number;
       unreadable: string[];
       unreadableUndos: number[];
+      calendar?: { writes: number; compensations: number; unreadable: number[] };
     } =>
       db
         .transaction(() => {
           clock.parse(now);
           const unreadable: string[] = [],
             unreadableUndos: number[] = [];
+          const calendar = { writes: 0, compensations: 0, unreadable: [] as number[] };
           /**
            * Settles each row in a savepoint of its own (#5599). `settle` answers
            * whether the row's record was readable. A row whose record is not, or
@@ -592,7 +596,9 @@ export function setup(db: Database) {
            * (#5604), so its record and snapshot stay as stored, and is named; it
            * stops no other row (#5592).
            */
-          const settleEach = <Row extends { session_id: string; inverse_id: string }>(
+          const settleEach = <
+            Row extends { session_id: string; inverse_id: string; operation: string },
+          >(
             rows: readonly Row[],
             from: "prepared" | "undoing",
             settle: (row: Row) => boolean,
@@ -605,6 +611,8 @@ export function setup(db: Database) {
                 /* Its own write failed: unreadable, as stored. */
               }
               if (readable) continue;
+              if (row.operation.startsWith("calendar."))
+                calendar.unreadable.push(unreadable.length);
               if (from === "undoing") unreadableUndos.push(unreadable.length);
               unreadable.push(row.inverse_id);
               const reason: GoogleSetAsideReason =
@@ -648,9 +656,13 @@ export function setup(db: Database) {
           // Its record is read raw and parsed here, as `settledGmailInverse` does (#5599).
           const undos = db
             .query(
-              `SELECT session_id,inverse_id,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
+              `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
             )
-            .all(now) as { session_id: string; inverse_id: string; inverse_json: string }[];
+            .all(now) as typeof rows;
+          calendar.writes = rows.filter((row) => row.operation.startsWith("calendar.")).length;
+          calendar.compensations = undos.filter((row) =>
+            row.operation.startsWith("calendar."),
+          ).length;
           let confirmedAgain = 0;
           settleEach(undos, "undoing", (row) => {
             const claim = claimOf(row.inverse_json);
@@ -660,6 +672,7 @@ export function setup(db: Database) {
               db.query(
                 "UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo') WHERE session_id=? AND inverse_id=? AND state='undoing'",
               ).run(row.session_id, row.inverse_id);
+              if (row.operation.startsWith("calendar.")) calendar.compensations--;
               confirmedAgain++;
               return true;
             }
@@ -682,6 +695,7 @@ export function setup(db: Database) {
           return {
             settled: rows.length + undos.length - confirmedAgain,
             settledUndos: undos.length - confirmedAgain,
+            ...(calendar.writes || calendar.compensations ? { calendar } : {}),
             unreadable,
             unreadableUndos,
           };

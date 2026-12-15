@@ -35,6 +35,7 @@ import { join, resolve } from "node:path";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import * as sdk from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import * as writeEngine from "../src/google/write-engine.js";
 import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config";
 import { until } from "../../../tests/helpers/until";
@@ -3316,4 +3317,95 @@ for (const tainted of [false, true])
       },
     ]);
     expect(fake.callsOf("create_event")).toHaveLength(1);
+  }, 60_000);
+
+for (const fault of ["busy", "disconnect", "purge"] as const)
+  test(`calendar journal accounts for a compensation interrupted by ${fault}`, async () => {
+    const held = Promise.withResolvers<void>();
+    if (fault === "busy") {
+      const make = writeEngine.createGoogleWriteEngine;
+      const spy = spyOn(writeEngine, "createGoogleWriteEngine").mockImplementation((...args) => {
+        const engine = make(...args);
+        engine.accountLock = async () => {
+          throw new Error("account lock timed out");
+        };
+        return engine;
+      });
+      cleanups.push(() => spy.mockRestore());
+    }
+    let count = 0;
+    let calls: ReturnType<typeof createIthacaMcp>;
+    const { fake, audit } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: { data: savedAssembly },
+          delete_event: { data: { id: assembly.id, status: "cancelled" }, wait: held.promise },
+        },
+        prepare(_app, mcp) {
+          calls = mcp;
+        },
+        answer: approveCalendar,
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = await request("/compensation", { inverseId });
+          expect(preview.ok).toBe(true);
+          const pending = request("/compensation", {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          if (fault === "busy") {
+            expect(await pending, "CALENDAR_BUSY_REFUSED").toMatchObject({
+              ok: false,
+              error: { code: "unavailable", reason: "account_busy" },
+            });
+            expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
+              state: "confirmed",
+            });
+            return;
+          }
+          const tools = app.wsHost.googleTools!;
+          try {
+            await until(
+              () => calls.callsOf("delete_event").length === 1,
+              "the pending Calendar compensation",
+            );
+            const fenced = tools.fence();
+            // Simulate the drain deadline expiring while the change still runs.
+            if (fault === "purge") count = tools.purge().unrecordedWrites;
+            held.resolve();
+            await fenced;
+            if (fault === "disconnect") count = tools.purge().unrecordedWrites;
+            expect(await pending, "CALENDAR_DISCONNECT_REFUSED").toMatchObject({
+              ok: false,
+              error: { code: "outcome_unknown" },
+            });
+          } finally {
+            held.resolve();
+          }
+        },
+      },
+    );
+    const lines = audit
+      .map((e) => e.payload)
+      .filter((e) => e.operation === "calendar.event.delete");
+    expect([lines.length, count], "CALENDAR_COMPENSATION_ACCOUNTED").toEqual(
+      fault === "purge" ? [0, 1] : [1, 0],
+    );
+    if (fault !== "purge")
+      expect(lines[0]).toMatchObject({
+        outcome: "refused",
+        code: fault === "busy" ? "unavailable" : "outcome_unknown",
+        reason: fault === "busy" ? "account_busy" : "cancelled",
+      });
+    expect(fake.callsOf("delete_event")).toHaveLength(fault === "busy" ? 0 : 1);
   }, 60_000);

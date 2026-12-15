@@ -104,7 +104,7 @@
  * being written answers `disconnected`, never Google's answer nor a training
  * refusal, and writes no further line (#5573); every await on its path is
  * followed by that check before the next write and before it returns (#5571).
- * A Gmail write the fence takes once a request of it may have reached Google
+ * A Google write the fence takes once a request of it may have reached Google
  * is never told it did nothing: it answers `outcome_unknown/cancelled` and
  * records one content-free audit line, unless the purge already began, when
  * the disconnect counts it instead (`purge`, #5756). The owner's undo is fenced
@@ -406,7 +406,7 @@ interface GoogleToolsHostOptions {
    * withheld after its line was written (#5573), and a `corrects: "approvals"`
    * line for one whose read answer was withheld after it (#5604 item 11). Each
    * line is handed its own copy of the call's approvals, and the scope's chat is
-   * the one the call started in, for every line of the call (#5604 item 75). A Gmail write the fence took
+   * the one the call started in, for every line of the call (#5604 item 75). A Google write the fence took
    * once a request of it may have reached Google records one further line,
    * `outcome_unknown/cancelled`, unless a purge counted it (#5756). Awaited, but
    * never load-bearing: a failure to record it is reported and changes no answer.
@@ -627,7 +627,7 @@ export interface GoogleToolsHost {
    * #5124): the account's transports with their label lists and tool catalog,
    * and every search cursor with Google's page token. A fence that could not
    * read the connection marker it closed takes the purged home's as its own.
-   * Answers how many Gmail writes the fence took after a request of theirs may
+   * Answers how many Google writes the fence took after a request of theirs may
    * have reached Google still run (#5756): none of them records an audit line
    * from here on, since the purge empties that store. That count is an upper
    * bound (#5604 item 24): such a write may later prove that its request never
@@ -900,7 +900,7 @@ interface GoogleFlight {
   readonly end: () => void;
   withheld: boolean;
   /**
-   * A Gmail write whose request may have reached Google (#5756): a dispatch
+   * A Google write whose request may have reached Google (#5756): a dispatch
    * passed its final admission, and the factory did not prove since that none
    * left. A fence that takes it answers outcome-unknown, never that it did
    * nothing.
@@ -2854,7 +2854,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 const approvalAudit: GoogleReadApprovalAudit[] = [];
                 const policyHash = options.writes!.currentPolicyHash();
                 const policy = options.writes!.currentPolicy();
-                const answer = await approvalScope.run(
+                const result = await approvalScope.run(
                   {
                     audit: approvalAudit,
                     flight,
@@ -2882,7 +2882,23 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                       () => flight.epoch < purgedEpoch,
                     ),
                 );
-                if ("approvalId" in request && live(flight)) {
+                // As for a turn write, a cancelled dispatch gets either
+                // one content-free line during the drain or the purge's
+                // count. Claim the line before awaiting its recording.
+                const answer = live(flight)
+                  ? result
+                  : {
+                      ok: false as const,
+                      error: flight.reached
+                        ? googleWriteOutcomeUnknown(audit.operation ?? "", "cancelled")
+                        : DISCONNECTED,
+                    };
+                if (
+                  "approvalId" in request &&
+                  (live(flight) || flight.reached) &&
+                  !flight.accounted
+                ) {
+                  flight.accounted = "line";
                   await audited(
                     flight,
                     () => ({ turnId: null, sessionId, actor: "user" }),

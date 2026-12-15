@@ -244,7 +244,17 @@ export function createCalendarCompensation(options: Options) {
       decision: "approved",
     });
     const check = (): GoogleError | null => (valid() && ticket.expires > now() ? null : stopped);
-    const unlock = await options.lock(account, { signal, timeoutMs: GOOGLE_UNDO_LOCK_WAIT_MS });
+    let unlock: () => void;
+    try {
+      unlock = await options.lock(account, { signal, timeoutMs: GOOGLE_UNDO_LOCK_WAIT_MS });
+    } catch {
+      return fail({
+        code: "unavailable",
+        reason: "account_busy",
+        message:
+          "The Google account is busy. Nothing changed. Request a fresh preview to try again.",
+      });
+    }
     let restoredFingerprint: string | undefined;
     let claimed = false,
       sent = false,

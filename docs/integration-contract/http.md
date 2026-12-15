@@ -2534,8 +2534,11 @@ change even if Google still shows the earlier snapshot.
 If Google asks permission for the read, only a separate, valid event-read
 grant in the same chat can answer. Without one the request refuses. The owner
 can approve an event read for the session and request another preview.
+If the account lock times out, the host returns `unavailable/account_busy`
+and records the refusal. Request a fresh preview to try again.
 An uncertain dispatch consumes the entry. Only local journal cleanup can
-be retried. No notification can be recalled.
+be retried. No notification can be recalled. Disconnect accounts for a
+dispatched compensation under the same rule as a Calendar write.
 
 <a id="google-disconnect"></a>
 
@@ -2582,7 +2585,7 @@ confirm empties, in order:
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
 `google_call_events`, since #5793 `google_write_receipts` (the Gmail write
 receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
-since #5128, the Gmail write stores: `google_inverses` (each inverse with its
+since #5128, the Google write stores: `google_inverses` (each inverse with its
 snapshot, the undo state it keeps and its `unknown` list),
 `google_session_allowances`, `google_send_locks`, and in the host's Google
 ledger `google_remembered_approvals` and `google_sent_digests`.
@@ -2613,7 +2616,7 @@ Otherwise confirm, in order:
    records no mark, taint, named item, cursor or audit line, and returns no
    result, however long one of its writes was held (each write and each answer
    checks the fence first, #5571), and a mark it was already writing is
-   reported in step 5. A Gmail write cancelled once a request of it may have
+   reported in step 5. A Gmail or Calendar write cancelled once its request may have
    reached Google is the exception to "returns no result" (#5756): it answers
    `outcome_unknown/cancelled`, never `disconnected`, and records one
    content-free `google_call` line, unless the purge (step 4) already began,
@@ -2661,7 +2664,7 @@ Otherwise confirm, in order:
    confirmation when the account is unknown), so a reconnect warns again and a
    kept chat's next turn asks before its model receives the chat's Google
    results; another account's confirmations stay. Since #5128 every row the
-   Gmail write stores hold for the disconnected account goes, whatever chat
+   Google write stores hold for the disconnected account goes, whatever chat
    it belongs to, a kept chat's included, since none is chat content: its
    inverses whatever their state or expiry (an `unknown` one, the record of
    what may have changed, included, so the chat's undo list no longer shows
@@ -2747,10 +2750,10 @@ which makes the answer `partial`: then only the running host keeps Google
 closed, and after a restart only the token file's removal does. `home` is `{
 removed, failed }` with file names and error codes only. `stores` is `[{
 store, outcome: "purged" | "failed" }]`. `unrecordedWrites` (additively,
-#5756) counts the Gmail writes step 1 cancelled after a request of theirs may
-have reached Google that still ran when the purge began: whether Gmail made
-each is unknown, and none keeps a `google_call` line, which would outlive the
-purge; the host log names the count too. It is an upper bound (#5604): a write
+#5756) counts cancelled Gmail and Calendar writes, including Calendar
+compensations, that may have reached Google and still ran when the purge
+began. Their outcomes are unknown. None keeps a `google_call` line, which
+would outlive the purge. The host log names the count too. It is an upper bound (#5604): a write
 counted here may later prove that its request never left, and still answers
 `disconnected`. `chats` is `{ deleted, kept, failed
 }`: `kept` entries are `{ sessionId, holdsGoogleData: true }`, because a kept

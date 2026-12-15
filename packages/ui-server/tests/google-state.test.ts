@@ -1946,3 +1946,26 @@ test("google narrowing refuses a record that reads two ways or none as the recor
     "NARROWING_UNREADABLE_CODED",
   ).toEqual(["record_unreadable", "record_unreadable", "record_unreadable", "no code"]);
 });
+
+test("calendar recovery names interrupted writes and compensating changes alongside Gmail", async () => {
+  const f = fixture();
+  for (const id of ["mail", "create", "restore"])
+    await inverseWith(f, id, "gmail.draft.save", null);
+  f.db
+    .query("UPDATE google_inverses SET operation='calendar.event.create' WHERE inverse_id='create'")
+    .run();
+  f.db
+    .query(
+      "UPDATE google_inverses SET operation='calendar.event.update',state='undoing' WHERE inverse_id='restore'",
+    )
+    .run();
+  storeRecord(f.db, "create", '{"id":1,"id":2}');
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(f.state, (message) => log.push(message));
+  cleanups.push(() => startup.close());
+  expect(log, "CALENDAR_RECOVERY_SERVICE").toEqual([
+    "Google writes: host start settled 1 interrupted Gmail write and 1 interrupted Calendar write and 1 interrupted Calendar compensating change as unknown.",
+    "Google writes: interrupted Calendar write create has an unreadable record; it was settled unknown with its record kept as stored.",
+    "Google writes: interrupted Calendar compensating change restore has an unreadable record; it was settled unknown with its record kept as stored.",
+  ]);
+});

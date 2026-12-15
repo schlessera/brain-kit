@@ -999,7 +999,7 @@ payload contract changes here.
   unreachable }`, each chat a `GoogleMarkedChatView`, `{ sessionId, title,
   markedAt }`), `answer` (`GoogleDisconnectAnswer`: `{ status, revocation,
   token, home, stores, chats }`, as #5124's confirm answers, and additively
-  (#5599) `unrecordedWrites?`, the cancelled Gmail writes drawn under "What
+  (#5599) `unrecordedWrites?`, the cancelled Gmail and Calendar writes drawn under "What
   didn't finish"), `error`,
   `onConfirm(choice): Promise<void>`, `onCancel()`, `onRetry()` and
   `onClose()`. Every chat is deleted unless the owner keeps it; Continue

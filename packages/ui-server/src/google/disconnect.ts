@@ -221,8 +221,8 @@ interface GoogleDisconnectResult {
   home: { removed: string[]; failed: { name: string; code: string }[] };
   stores: { store: string; outcome: "purged" | "failed" }[];
   /**
-   * Gmail writes the fence cancelled after a request of theirs may have reached
-   * Google that still ran when the purge began (#5756): whether Gmail made each
+   * Google writes the fence cancelled after a request of theirs may have reached
+   * Google that still ran when the purge began (#5756): whether Google made each
    * is unknown, and none keeps a `google_call` audit line, which would outlive
    * the purge. Content-free: a count.
    */
@@ -337,7 +337,7 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         }
         if (unrecordedWrites > 0)
           tell(
-            `Google disconnect began its purge while ${unrecordedWrites} cancelled Gmail write(s) that may have reached Google still ran: whether Gmail made them is unknown, and no audit line of theirs is kept.`,
+            `Google disconnect began its purge while ${unrecordedWrites} cancelled Google write(s) were still running. Their outcomes are unknown. No audit line was kept.`,
           );
         const stores: GoogleDisconnectResult["stores"] = [];
         // The account the kept disconnect names (#5775), never whichever token the home holds by now: a retry purges the

@@ -550,7 +550,7 @@ const ACCOUNT_CHANGED = refusal(
 );
 const ACCOUNT_BUSY = refusal(
   "account_busy",
-  "Another Gmail change on this account is still running. Try the undo again in a moment. Nothing was changed.",
+  "Another Google change on this account is still running. Try the undo again in a moment. Nothing was changed.",
   "unavailable",
 );
 const POLICY_CHANGED = refusal(

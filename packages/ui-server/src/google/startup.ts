@@ -5,17 +5,15 @@ import type { createGoogleStateWrites } from "./state-writes.js";
 /** How often a running host prunes expired inverses (plan §7, "pruned hourly"; #5128). */
 const GOOGLE_INVERSE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
-/** The host log's line for an interrupted write (#5592), or undo (#5599 item 37), whose record was unreadable. */
-const unreadableSettlement = (id: string, undo: boolean) =>
-  `Google writes: interrupted Gmail ${undo ? "undo" : "write"} ${id} has an unreadable record; it was settled unknown with its record kept as stored.`;
+function interrupted(undo: boolean, calendar: boolean) {
+  if (calendar) return undo ? "Calendar compensating change" : "Calendar write";
+  return undo ? "Gmail undo" : "Gmail write";
+}
 
-/** What host start settled, writes and undos apart, each only when there is one (#5599 item 48); null for none. */
-function settledCounts(writes: number, undos: number): string | null {
-  const counts = [
-    writes > 0 ? `${writes} interrupted Gmail ${writes === 1 ? "write" : "writes"}` : null,
-    undos > 0 ? `${undos} interrupted Gmail ${undos === 1 ? "undo" : "undos"}` : null,
-  ].filter((count) => count !== null);
-  return counts.length ? counts.join(" and ") : null;
+function settledCount(count: number, undo: boolean, calendar: boolean) {
+  return count > 0
+    ? `${count} interrupted ${interrupted(undo, calendar)}${count === 1 ? "" : "s"}`
+    : null;
 }
 
 /** Failed startup cleanup restricts only Google writes. Mechanical recovery is
@@ -100,23 +98,26 @@ export async function initializeGoogleWrites(
           );
       await clearOldAllowances();
       await state.clearSendLocksAtHostStart(now());
-      const { settled, settledUndos, unreadable, unreadableUndos } =
+      const { settled, settledUndos, unreadable, unreadableUndos, calendar } =
         await state.settleInterruptedInversesAtHostStart(now());
-      const undos = new Set(unreadableUndos);
-      const counts = settledCounts(settled - settledUndos, settledUndos);
-      if (counts) {
-        try {
-          report(`Google writes: host start settled ${counts} as unknown.`);
-        } catch {
-          /* Logging cannot stop boot/recovery. */
-        }
-      }
+      const calendarWrites = calendar?.writes ?? 0,
+        compensations = calendar?.compensations ?? 0;
+      const counts = [
+        settledCount(settled - settledUndos - calendarWrites, false, false),
+        settledCount(settledUndos - compensations, true, false),
+        settledCount(calendarWrites, false, true),
+        settledCount(compensations, true, true),
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      if (counts) tell(`Google writes: host start settled ${counts} as unknown.`);
+      const undos = new Set(unreadableUndos),
+        calendarRecords = new Set(calendar?.unreadable);
       for (const [place, id] of unreadable.entries()) {
-        try {
-          report(unreadableSettlement(id, undos.has(place)));
-        } catch {
-          /* Logging cannot stop boot/recovery. */
-        }
+        const action = interrupted(undos.has(place), calendarRecords.has(place));
+        tell(
+          `Google writes: interrupted ${action} ${id} has an unreadable record; it was settled unknown with its record kept as stored.`,
+        );
       }
       await state.pruneExpiredInverses(now());
       ready = !closed;
