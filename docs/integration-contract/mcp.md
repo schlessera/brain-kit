@@ -2056,8 +2056,11 @@ or a missing endpoint (`transport_incompatible/http_404`) leaves no uncertain
 change. A new request requires fresh approval. If local confirmation fails
 or the returned event does not match the approval, a readable journal entry
 keeps the returned event ID and fingerprint when available. This includes
-an unambiguous event with an invalid time interval. They block
-edits and compensation without granting a handle or confirming success.
+an unambiguous event with an invalid time interval or an event returned
+alongside a tool error or an approval request. The host never answers a
+request mixed with result data. It treats the outcome as unknown, even on
+a repeated request or a compensating change. The retained ID and fingerprint
+block edits and compensation without granting a handle or confirming success.
 A Google approval form can continue only the exact
 request with `ALLOW_ONCE`. The host declines extra instructions, free-form
 questions and alternate choice labels that the owner did not review.

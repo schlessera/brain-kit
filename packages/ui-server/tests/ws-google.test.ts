@@ -2818,11 +2818,16 @@ test("calendar tainted creates still require the exact card and never retry a lo
   expect(fake.calls).toEqual(["list_events", "create_event"]);
 }, 60_000);
 
-test("calendar declines a different Google confirmation and answers the exact one once", async () => {
+function calendarConfirmation() {
   const exact = prompt();
   const params = exact.inputRequests.approval_choice.params;
   Reflect.deleteProperty(params, "message");
   Reflect.deleteProperty(params.requestedSchema.properties.approval_choice, "title");
+  return exact;
+}
+
+test("calendar declines a different Google confirmation and answers the exact one once", async () => {
+  const exact = calendarConfirmation();
   const conflicting = structuredClone(exact);
   conflicting.inputRequests.approval_choice.params.message = "Delete the assembly?";
   const titled = structuredClone(exact);
@@ -3282,10 +3287,13 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
     );
   }, 60_000);
 
-for (const restore of [false, true])
-  test(`calendar uncertain compensating ${restore ? "edit" : "deletion"} blocks both conflicting targets`, async () => {
+for (const reply of ["edit", "deletion", "edit error", "deletion confirmation"] as const)
+  test(`calendar uncertain compensating ${reply} blocks both conflicting targets`, async () => {
+    const restore = reply.startsWith("edit");
     const edited = { ...savedAssembly, location: "Hall" };
     const other = "loom-event-id";
+    const restored = { ...savedAssembly, id: other };
+    const deleted = { id: other, status: "cancelled" };
     const { fake } = await hostedTurn(
       "pi",
       async (call) => {
@@ -3311,9 +3319,14 @@ for (const restore of [false, true])
           get_event: [savedAssembly, savedAssembly, edited].map((data) => ({ data })),
           update_event: [
             { data: edited },
-            { data: { ...savedAssembly, id: other, end: { dateTime: "2026-07-12T07:00:00Z" } } },
+            reply === "edit error"
+              ? { result: { isError: true, structuredContent: restored } }
+              : { data: { ...restored, end: { dateTime: "2026-07-12T07:00:00Z" } } },
           ],
-          delete_event: { data: { id: other, status: "cancelled" } },
+          delete_event:
+            reply === "deletion confirmation"
+              ? { result: { ...calendarConfirmation(), structuredContent: deleted } }
+              : { data: deleted },
         },
         async inspect(app, _reload, _frames, principal) {
           const request = await calendarJournal(app, principal);
@@ -4614,7 +4627,14 @@ const assemblyOffset = {
   start: { dateTime: "2026-07-12T11:00:00+03:00" },
   end: { dateTime: "2026-07-12T12:00:00+03:00" },
 };
-for (const mismatch of ["nanosecond drift", "missing organizer", "invalid interval"] as const)
+for (const mismatch of [
+  "nanosecond drift",
+  "missing organizer",
+  "invalid interval",
+  "mixed confirmation",
+  "mixed repeated confirmation",
+  "mixed error",
+] as const)
   test(`calendar verified create accepts equivalent offsets and guards the returned target after ${mismatch}`, async () => {
     const input = {
       ...createAssembly,
@@ -4622,13 +4642,27 @@ for (const mismatch of ["nanosecond drift", "missing organizer", "invalid interv
       end: assemblyOffset.end.dateTime,
     };
     const saved = { ...savedAssembly, start: { dateTime: "2026-07-12T08:00:00.000000001Z" } };
+    const mixed = { result: { ...calendarConfirmation(), structuredContent: saved } };
+    const replies = {
+      "nanosecond drift": [{ data: savedAssembly }],
+      "missing organizer": [{ data: { ...saved, organizer: undefined } }],
+      "invalid interval": [{ data: { ...saved, end: { dateTime: "2026-07-12T07:00:00Z" } } }],
+      "mixed confirmation": [mixed],
+      "mixed repeated confirmation": [{ result: calendarConfirmation() }, mixed],
+      "mixed error": [{ result: { isError: true, structuredContent: saved } }],
+    };
     const { fake } = await hostedTurn(
       "pi",
       async (call) => {
         expect(await call(calendarEvent, input), "CALENDAR_OFFSET_CREATE").toMatchObject({
           ok: true,
         });
-        expect(await call(calendarEvent, input), "CALENDAR_NANOSECOND_DRIFT").toMatchObject({
+        expect(
+          await call(calendarEvent, input),
+          mismatch === "nanosecond drift"
+            ? "CALENDAR_NANOSECOND_DRIFT"
+            : "CALENDAR_UNCERTAIN_CREATE " + mismatch,
+        ).toMatchObject({
           ok: false,
           error: { code: "outcome_unknown" },
         });
@@ -4638,17 +4672,7 @@ for (const mismatch of ["nanosecond drift", "missing organizer", "invalid interv
         policy: writePolicy,
         answer: approveCalendar,
         scenario: {
-          create_event: [
-            { data: saved },
-            {
-              data:
-                mismatch === "nanosecond drift"
-                  ? savedAssembly
-                  : mismatch === "missing organizer"
-                    ? { ...saved, organizer: undefined }
-                    : { ...saved, end: { dateTime: "2026-07-12T07:00:00Z" } },
-            },
-          ],
+          create_event: [{ data: saved }, ...replies[mismatch]],
           get_event: { data: saved },
           delete_event: { data: { id: assembly.id, status: "cancelled" } },
         },
@@ -4678,7 +4702,11 @@ for (const mismatch of ["nanosecond drift", "missing organizer", "invalid interv
         },
       },
     );
-    expect(fake.calls).toEqual(["create_event", "create_event"]);
+    expect(fake.calls).toEqual(
+      mismatch === "mixed repeated confirmation"
+        ? ["create_event", "create_event", "create_event"]
+        : ["create_event", "create_event"],
+    );
   }, 60000);
 
 for (const stage of ["edit", "restoration"] as const)

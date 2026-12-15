@@ -15,7 +15,7 @@ import {
   resolveGooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
 import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
-import { calendarCatalog, fakeMcp, type Listed } from "./support/google-mcp.js";
+import { calendarCatalog, fakeMcp, prompt, type Listed } from "./support/google-mcp.js";
 
 const start = "2026-07-12T10:00:00+03:00";
 const end = "2026-07-12T11:00:00+03:00";
@@ -827,6 +827,8 @@ test("calendar MCP writes pin the service, explicit notification level, complete
         {
           rawStructuredContent: String.raw`{"id":"raft","organizer":{"id":"other","\u0069d":"one"}}`,
         },
+        { result: { ...prompt(), isError: true } },
+        { result: { ...prompt(), content: [{ type: "text", text: "Saved" }] } },
       ],
       get_event: [{ data: { ...raw, organizer: { email: guest, id: "two" } } }],
       update_event: [{ data: {} }],
@@ -898,7 +900,23 @@ test("calendar MCP writes pin the service, explicit notification level, complete
       dispatched: true,
       error: { code: "outcome_unknown", reason: "invalid_json" },
     });
-    expect(fake.calls).toEqual(["create_event", "get_event", "update_event", "create_event"]);
+    for (const field of ["isError", "content"])
+      expect(
+        await client.write("create_event", args, signal, hooks),
+        "CALENDAR_MIXED_CONFIRMATION " + field,
+      ).toMatchObject({
+        ok: false,
+        dispatched: true,
+        error: { code: "outcome_unknown", reason: "confirmation_unreadable" },
+      });
+    expect(fake.calls).toEqual([
+      "create_event",
+      "get_event",
+      "update_event",
+      "create_event",
+      "create_event",
+      "create_event",
+    ]);
   } finally {
     fake.stop();
   }

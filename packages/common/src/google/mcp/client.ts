@@ -233,11 +233,13 @@ const approvalForm = z.object({
 // A Calendar answer may only continue the original request. Refuse any
 // additional instructions or alternative arguments, including nested fields
 // that the general approval form would otherwise discard.
-const calendarReadForm = approvalForm.extend({
+const calendarPromptEnvelope = z.object({
   resultType: z.literal("input_required"),
   content: z.array(z.never()).optional(),
+  structuredContent: z.never().optional(),
   isError: z.literal(false).optional(),
 });
+const calendarReadForm = approvalForm.extend(calendarPromptEnvelope.shape);
 const calendarConfirmation = calendarReadForm.refine((form) => {
   // Free-form wording is not evidence that the question concerns this write.
   // Only accept the bare, single-choice continuation without alternate labels.
@@ -571,15 +573,32 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     const offered = (form: z.infer<typeof approvalForm>) => [
       ...form.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.enum,
     ];
-    if (reply.resultType === "input_required") {
-      // Google executes nothing until it is answered (plan §8): nothing is dispatched again until an answer leaves.
-      state.dispatched = false;
-      const form = approval(reply, "write");
-      const unreadable = new Failure("approval_denied", "confirmation_unreadable").detail;
-      if (!form) {
-        unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
-        throw new AdmissionRefusal(unreadable);
+    // The requester has checked the RPC identity and JSON spelling. Even an
+    // invalid tool envelope can identify a possible change. Keep that target
+    // for the journal only, including after an answer to a confirmation.
+    const retainEvent = async () => {
+      const raw = reply.structuredContent;
+      if (
+        options.server === "calendar" &&
+        object(raw) &&
+        typeof raw.id === "string" &&
+        raw.id.length > 0 &&
+        raw.id.length <= 2048
+      ) {
+        state.unverifiedEvent = { id: raw.id, fingerprint: await sha256(canonicalJson(raw)) };
       }
+    };
+    if (reply.resultType === "input_required") {
+      const form = approval(reply, "write");
+      if (!form) unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
+      // A prompt mixed with a result cannot establish that Google waited.
+      if (options.server === "calendar" && !calendarPromptEnvelope.safeParse(reply).success) {
+        await retainEvent();
+        throw new Failure("outcome_unknown", "confirmation_unreadable");
+      }
+      state.dispatched = false;
+      const unreadable = new Failure("approval_denied", "confirmation_unreadable").detail;
+      if (!form) throw new AdmissionRefusal(unreadable);
       const choices = offered(form);
       // A copy: the answer resends these arguments, which nothing the caller does may change.
       const refusal = hooks.confirm({ tool, arguments: structuredClone(args), choices });
@@ -643,28 +662,16 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           choices: again ? offered(again) : [],
           reason: "confirmation_repeated",
         });
+        await retainEvent();
         throw new Failure("outcome_unknown", "confirmation_repeated");
       }
     }
     const envelope = complete.safeParse(reply);
-    if (!envelope.success)
-      throw new Failure(
-        reply.isError === true ? "upstream_error" : "outcome_unknown",
-        reply.isError === true ? "tool_error" : "unexpected_shape",
-      );
-    const data = outputs[tool].safeParse(envelope.data.structuredContent);
-    if (!data.success) {
-      // The envelope and raw JSON passed the ambiguity checks. An invalid
-      // event interval must not erase the identity of a possible change.
-      const raw = envelope.data.structuredContent;
-      if (
-        (tool === "create_event" || tool === "update_event" || tool === "delete_event") &&
-        typeof raw.id === "string" &&
-        raw.id.length > 0 &&
-        raw.id.length <= 2048
-      ) {
-        state.unverifiedEvent = { id: raw.id, fingerprint: await sha256(canonicalJson(raw)) };
-      }
+    const data = envelope.success && outputs[tool].safeParse(envelope.data.structuredContent);
+    if (!data || !data.success) {
+      await retainEvent();
+      if (reply.isError === true && !state.unverifiedEvent)
+        throw new Failure("upstream_error", "tool_error");
       throw new Failure("outcome_unknown", "unexpected_shape");
     }
     return data.data as McpWriteValue<T>;
