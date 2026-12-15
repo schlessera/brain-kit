@@ -1996,7 +1996,9 @@ The owner needs the `calendar.events` scope. Missing write access refuses
 needs a readable, confirmed event with explicit audience evidence. For an
 edit or deletion the organizer must match the selected calendar ID, or the
 account for primary. RSVP requires an invitation on primary from another
-organizer with the connected account among the attendees. The host sends
+organizer with the connected account among the attendees. Approval shows
+the previous and proposed status and comment. A prior status or comment
+that cannot be represented in full stops the request. The host sends
 `respond_to_event` the exact `responseStatus` and any `responseComment`. An
 unverified response, comment or audience leaves the outcome uncertain.
 Omitting the comment preserves the original comment on the card and in
@@ -2017,7 +2019,9 @@ including retained and removed attendees, before showing an edit or deletion
 card. A mismatch refuses with `policy_denied/invitee_not_allowed`. The host
 sends only email objects on creation and only the differences as
 `addedAttendees` and `removedAttendeeEmails` on update. On primary, the 50 addresses
-include the owner Google adds automatically on an invitation. A create
+include the owner Google adds automatically on an invitation. The owner
+appears in the proposed audience and must match the invite list even when
+the caller supplied only the other guests. A create
 with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
 A primary invitation receipt missing the owner leaves the outcome uncertain.
 Restorations and compensating deletions check a recorded self attendee

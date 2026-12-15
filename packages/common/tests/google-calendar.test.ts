@@ -37,11 +37,15 @@ test("calendar policy accepts the service and applies the invite list before the
     enabled: true,
     account: "odysseus@example.com",
     services: ["calendar"],
-    calendar: { invite: [guest] },
+    calendar: { invite: [guest, "odysseus@example.com"] },
   };
   expect(GooglePolicySchema.safeParse(block).success).toBe(true);
   const policy = resolveGooglePolicy(GooglePolicySchema.parse(block));
   const request = { operation: "calendar.event.create", input: { ...create, attendees: [guest] } };
+  expect(
+    decideGoogleCall({ ...policy, calendar: { invite: [guest] } }, request, principal),
+    "CALENDAR_INVITATION_POLICY_OWNER",
+  ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
   expect(decideGoogleCall(policy, request, principal)).toMatchObject({
     outcome: "needs_card",
     effect: "irreversible",
@@ -503,8 +507,21 @@ test("calendar explicitly denied invitations stop before a pre-read", () => {
       "invitee_not_allowed",
     );
     expect(
-      decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: [guest] } }, call, principal),
+      decideGoogleCallBeforePreReads(
+        { ...policy, calendar: { invite: [guest, "self"] } },
+        call,
+        principal,
+      ),
     ).toBeNull();
+    if (input.action === "create")
+      expect(
+        decideGoogleCallBeforePreReads(
+          { ...policy, calendar: { invite: [guest] } },
+          call,
+          principal,
+        )?.cause,
+        "CALENDAR_AUTOMATIC_POLICY",
+      ).toBe("invitee_not_allowed");
     expect(
       decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: ["self"] } }, call, principal)
         ?.cause,

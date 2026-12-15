@@ -1079,6 +1079,11 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
       attendees: calendarAttendees,
       previousAttendees: calendarAttendees.optional(),
       organizer: calendarAddress.optional(),
+      previousResponse: CALENDAR_RESPOND_INPUT.shape.response
+        .or(z.literal("needsAction"))
+        .nullable()
+        .optional(),
+      previousComment: CALENDAR_RESPOND_INPUT.shape.comment.unwrap().nullable().optional(),
       response: CALENDAR_RESPOND_INPUT.shape.response.optional(),
       comment: CALENDAR_RESPOND_INPUT.shape.comment,
       before: CALENDAR_CHANGE_FIELDS.nullable(),
@@ -1108,18 +1113,27 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
       Object.keys(p.before).every(
         (key) => p.before![key as keyof typeof p.before] === p.after![key as keyof typeof p.after],
       );
+    const owner = (email: string) => googleAccountsMatch(email, p.account);
     if (respond)
       return (
+        p.previousResponse !== undefined &&
+        p.previousComment !== undefined &&
         !p.compensation &&
         !!p.response &&
         !!p.organizer &&
         p.calendar === "primary" &&
         !googleAccountsMatch(p.account, p.organizer) &&
-        p.attendees.some((email) => googleAccountsMatch(email, p.account)) &&
+        p.attendees.some(owner) &&
         sameAudience &&
         sameFields
       );
-    if (p.response !== undefined || p.comment !== undefined || p.organizer !== undefined)
+    if (
+      p.previousResponse !== undefined ||
+      p.previousComment !== undefined ||
+      p.response !== undefined ||
+      p.comment !== undefined ||
+      p.organizer !== undefined
+    )
       return false;
     if (p.compensation)
       return (
@@ -1132,9 +1146,13 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
         !sameFields
       );
     if (!previous) return false;
-    if (create) return previous.length === 0;
+    if (create)
+      return (
+        previous.length === 0 &&
+        (p.calendar !== "primary" || !p.attendees.length || p.attendees.some(owner))
+      );
     if (remove) return p.attendees.length === 0;
-    return !sameFields || !sameAudience;
+    return previous.some(owner) === p.attendees.some(owner) && (!sameFields || !sameAudience);
   });
 export type GoogleCalendarApproval = z.infer<typeof GOOGLE_CALENDAR_APPROVAL_SCHEMA>;
 export const GOOGLE_WRITE_APPROVAL_SCHEMA = z.union([

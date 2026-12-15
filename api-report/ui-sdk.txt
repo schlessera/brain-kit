@@ -12424,6 +12424,12 @@ signatures (every public export and the types it is made of)
             }>;
             organizer: z.ZodOptional<z.ZodString>;
             previousAttendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            previousComment: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            previousResponse: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>, z.ZodLiteral<"needsAction">]>>>;
             privacy: z.ZodLiteral<"unverified">;
             response: z.ZodOptional<z.ZodEnum<{
                 accepted: "accepted";
@@ -15040,6 +15046,12 @@ signatures (every public export and the types it is made of)
             }>;
             organizer: z.ZodOptional<z.ZodString>;
             previousAttendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            previousComment: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            previousResponse: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>, z.ZodLiteral<"needsAction">]>>>;
             privacy: z.ZodLiteral<"unverified">;
             response: z.ZodOptional<z.ZodEnum<{
                 accepted: "accepted";

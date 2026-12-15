@@ -1436,7 +1436,9 @@ The tool contracts export `CALENDAR_TOOL_NAMES`, `CALENDAR_READ_CONTRACT`,
 `CALENDAR_*_INPUT` schemas, `CalendarToolName`, `CalendarReadInput`,
 `CalendarEventInput`, `CalendarReadPayload` and `CALENDAR_READ_PAYLOAD_SCHEMA`.
 The event result includes approved creates, edits and deletions. The response
-result includes approved RSVP changes. Both return only handles. The same
+result includes approved RSVP changes. Both return only handles. The
+approval payload includes the automatic owner for primary invitations
+and requires `previousResponse` and `previousComment` for RSVP. The same
 entry point exports `CALENDAR_CHANGE_FIELDS`, `GoogleCalendarApproval`,
 `GOOGLE_CALENDAR_APPROVAL_SCHEMA` and the combined `GoogleWriteApproval` and
 `GOOGLE_WRITE_APPROVAL_SCHEMA` for [permission requests](wire.md#calendar-write-approval-additive-4226).

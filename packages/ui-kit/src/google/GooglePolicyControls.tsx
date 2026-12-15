@@ -205,7 +205,7 @@ export function GooglePolicyControls(p: GooglePolicyControlsProps) {
           <EntryList
             field="invite"
             title="Who Brain may invite"
-            text="Every Calendar invitation needs your approval. Guests can see an event even when you send no email. Use self for your address or *@example.com for that domain."
+            text="Every Calendar invitation needs your approval. Guests can see an event even when you send no email. For primary invitations, allow your own address with self as well as your guests. Use *@example.com for that domain."
             empty="Nobody yet, so Brain can't invite guests."
             inputLabel="Calendar invitee to add"
             addName="Add invitee"

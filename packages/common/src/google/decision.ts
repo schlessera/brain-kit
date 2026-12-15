@@ -830,6 +830,9 @@ function decide(
   ) {
     // Explicit invitees are known before sending the target id. At that
     // point only the configured account can possibly satisfy a self entry.
+    const requested = isStrings(input.attendees) ? input.attendees : [];
+    const primaryInvitation =
+      operation === "calendar.event.create" && input.calendar === "primary" && requested.length > 0;
     const guests = beforePreReads
       ? []
       : (call.facts?.calendar?.attendees ??
@@ -853,7 +856,8 @@ function decide(
           ...new Set([
             ...previous,
             ...guests,
-            ...(isStrings(input.attendees) ? input.attendees : []),
+            ...requested,
+            ...(primaryInvitation ? [policy.account] : []),
           ]),
         ],
         policy.calendar.invite,

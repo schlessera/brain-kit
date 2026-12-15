@@ -24,6 +24,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
 import {
   googleTrainingRecipientKey,
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA,
   type GoogleReadAnswered,
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -5409,7 +5410,13 @@ for (const backend of ["pi", "claude"] as const)
       },
     );
     expect(cards, "CALENDAR_EXACT_AUDIENCE").toMatchObject([
-      { payload: { attendees: [penelope], previousAttendees: [], notification: "none" } },
+      {
+        payload: {
+          attendees: [hostAddress, penelope],
+          previousAttendees: [],
+          notification: "none",
+        },
+      },
       {
         payload: {
           attendees: [hostAddress, telemachus],
@@ -5429,12 +5436,32 @@ for (const backend of ["pi", "claude"] as const)
         payload: {
           organizer: penelope,
           attendees: [hostAddress, penelope],
+          previousResponse: "needsAction",
+          previousComment: null,
           response: rsvp.response,
           comment: rsvp.comment,
           notification: "none",
         },
       },
     ]);
+    for (const [index, invalid] of [
+      [0, { attendees: [penelope] }],
+      [0, { previousComment: null }],
+      [1, { attendees: [telemachus] }],
+      [3, { previousResponse: undefined }],
+      [3, { previousComment: undefined }],
+      [3, { previousResponse: "unknown" }],
+      [3, { previousComment: "x".repeat(1025) }],
+    ] as const) {
+      const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse(cards[index]);
+      expect(
+        GOOGLE_CALENDAR_APPROVAL_SCHEMA.safeParse({
+          ...card,
+          payload: { ...card.payload, ...invalid },
+        }).success,
+        "CALENDAR_INCOMPLETE_APPROVAL_" + index + "_" + Object.keys(invalid)[0],
+      ).toBe(false);
+    }
     expect(fake.callsOf("create_event").map((c) => c.params.arguments)).toEqual([
       {
         summary: assembly.summary,
@@ -6060,4 +6087,77 @@ test("calendar refuses hidden RSVP audiences before approval, under lock and on 
   );
   expect(cards).toHaveLength(2);
   expect(fake.callsOf("respond_to_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar invitation requires policy coverage of the owner even when Google adds them", async () => {
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect(
+        await call(calendarEvent, { ...createAssembly, attendees: [penelope] }),
+        "CALENDAR_OWNER_POLICY",
+      ).toMatchObject({ ok: false, error: { reason: "invitee_not_allowed" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy + '\n  calendar: {invite: ["penelope@example.com"]}',
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: { create_event: { data: invited } },
+    },
+  );
+  expect(cards).toEqual([]);
+  expect(fake.callsOf("create_event")).toHaveLength(0);
+}, 60000);
+
+test("calendar shows the exact prior and proposed RSVP before overwriting a comment", async () => {
+  const cards: unknown[] = [];
+  const original = {
+    ...invitation,
+    attendees: [
+      { ...invitation.attendees[0], responseStatus: "declined", comment: "At dawn" },
+      invitation.attendees[1],
+    ],
+  };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const event = await calendarTargetHandle(call);
+      expect(await call(calendarRespond, { ...rsvp, event })).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [original] } },
+        get_event: [original, original].map((data) => ({ data })),
+        respond_to_event: { data: acceptedReply },
+      },
+    },
+  );
+  expect(cards, "CALENDAR_RSVP_BEFORE").toMatchObject([
+    {
+      payload: {
+        previousResponse: "declined",
+        previousComment: "At dawn",
+        response: rsvp.response,
+        comment: rsvp.comment,
+      },
+    },
+  ]);
+  expect(fake.callsOf("respond_to_event").map((c) => c.params.arguments)).toEqual([
+    {
+      eventId: invitation.id,
+      responseStatus: rsvp.response,
+      responseComment: rsvp.comment,
+      notificationLevel: "NONE",
+    },
+  ]);
 }, 60000);

@@ -279,8 +279,10 @@ plain `brain briefing` for local text in automation.
 An empty `calendar.invite` list allows no invitations. Use bare addresses,
 `self` for the connected account or `*@ithaca.example` for one domain. When
 editing or deleting events, include everyone already on the event in the
-policy, including anyone being removed. Include `self` when Google added
-you to the list. An RSVP answers an invitation you received.
+policy, including anyone being removed. On your primary calendar, Google
+adds you to invitations automatically. Allow your own address with `self`
+alongside your guests before inviting anyone. An RSVP answers an invitation
+you received. Check the old and new response and comment before approving.
 
 With no `send_to` entry, nothing can be sent. `hidden_labels` keeps the threads
 carrying those labels out of every result and every write; any other mail a

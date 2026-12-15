@@ -4010,14 +4010,17 @@ allow_for_session: false }` and the following strict `payload`.
   and boolean `compensation` describe the effect.
 - Ordinary changes include `previousAttendees` and `attendees`, the prior
   and proposed address lists. Creation starts empty, deletion ends empty,
-  and RSVP keeps the audience. Google can add the owner on primary.
+  and RSVP keeps the audience. A primary invitation includes the owner
+  Google adds automatically. An edit preserves the owner's membership.
   Compensation carries only `attendees`, empty or the verified account,
   with `notification: "none"`.
 - `before` and `after` contain `title`, `description`, `location`, `start`, `end`
   and `visibility` (`default`, `private` or `public`). Create has null `before`,
   deletion null `after`. RSVP preserves these fields and alone includes the
-  `organizer` address, `response` and optional resulting `comment`. This
-  includes a prior comment retained when the request omits a new one.
+  `organizer` address, `previousResponse` and `previousComment` (each null
+  when absent), proposed `response` and optional resulting `comment`.
+  Responses are `accepted`, `declined` or `tentative`. The previous response
+  can also be `needsAction`. Omitting a new comment retains the old one.
 - `scope: "instance"` and `snapshot` (SHA-256 of the entire event serialized
   with sorted object keys) bind each existing target. Create has null
   `scope`, `eventId` and `snapshot`.

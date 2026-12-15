@@ -302,6 +302,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   let before: Fields | null = null;
   let snapshot: string | null = null;
   let original: Event | null = null;
+  let prior: ReturnType<typeof respondingAttendee> | undefined;
   let responseComment = reply?.comment;
   if (action !== "create") {
     if (!eventId || existing?.calendarId !== calendar) refuse("event_handle");
@@ -319,12 +320,10 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       // Never infer that identity from a self flag on a delegated calendar.
       const sender = original.organizer?.email;
       if (calendar !== "primary" || !sender || self(sender)) refuse("event_ineligible");
-      const prior = respondingAttendee(original, account);
+      prior = respondingAttendee(original, account);
       // The card describes the resulting comment. Keep the actual request
       // sparse so an omitted comment never becomes an instruction to write.
       responseComment ??= prior.comment;
-      if (responseComment !== undefined && responseComment.length > CALENDAR_LIMITS.comment)
-        refuse("event_ineligible");
       organizer = sender;
     }
     before = eventFields(original, copy, organizer);
@@ -332,12 +331,13 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     if (ctx.changed(calendar, eventId, snapshot)) refuse("event_ineligible");
   }
   const after = reply ? before : change && action !== "delete" ? apply(change, before) : null;
-  const attendees = action === "delete" ? [] : (change?.attendees ?? previousAttendees);
-  // Google adds the account on primary invitations. Reserve its place
-  // before requesting approval so the result remains readable and editable.
+  const requested = action === "delete" ? [] : (change?.attendees ?? previousAttendees);
+  // Google adds the owner to primary invitations. Include that address in
+  // policy and approval, but send only the requested addresses to Google.
   const primaryCreate = action === "create" && calendar === "primary";
-  const automaticOwner = primaryCreate && attendees.length > 0 && !attendees.some(self);
-  if (automaticOwner && attendees.length === CALENDAR_LIMITS.attendees) refuse("event_ineligible");
+  const automaticOwner = primaryCreate && requested.length > 0 && !requested.some(self);
+  if (automaticOwner && requested.length === CALENDAR_LIMITS.attendees) refuse("event_ineligible");
+  const attendees = automaticOwner ? [account, ...requested] : requested;
   const added = difference(attendees, previousAttendees);
   const removed = difference(previousAttendees, attendees);
   if (action === "update") {
@@ -359,7 +359,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     eventType: "DEFAULT",
     changed: false,
   };
-  const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse({
+  const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.safeParse({
     operation,
     effect: "irreversible",
     tainted: false,
@@ -381,12 +381,15 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       ...(reply
         ? {
             organizer,
+            previousResponse: prior?.responseStatus ?? null,
+            previousComment: prior?.comment ?? null,
             response: reply.response,
             ...(responseComment !== undefined ? { comment: responseComment } : {}),
           }
         : {}),
     },
   });
+  if (!card.success) refuse("event_ineligible");
   const handle = input.event ?? "ev_" + randomBytes(16).toString("base64url");
   const createdAt = Date.now();
   // Only a no-guest change can be compensated. Keep other operations as
@@ -415,7 +418,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     input,
     classificationFacts: { calendar: facts },
     facts: { items: 1, self_addresses: [account] },
-    card,
+    card: card.data,
     inverse: {
       createdAt,
       expiresAt: createdAt + 604800000,
@@ -483,7 +486,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           ...target,
           summary: after.title,
           ...times(after),
-          ...(attendees.length ? { attendees: attendees.map((email) => ({ email })) } : {}),
+          ...(requested.length ? { attendees: requested.map((email) => ({ email })) } : {}),
           ...(change.description !== undefined ? { description: change.description } : {}),
           ...(change.location !== undefined ? { location: change.location } : {}),
           ...(change.visibility ? { visibility: change.visibility } : {}),
@@ -544,7 +547,6 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           // A primary invitation always includes the owner. A no-guest
           // create can also return the owner as its only attendee.
           if (
-            (automaticOwner && !actual.some(self)) ||
             difference(attendees, actual).length ||
             difference(actual, attendees).some((email) => !primaryCreate || !self(email)) ||
             !after ||
