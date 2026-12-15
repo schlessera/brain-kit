@@ -761,8 +761,9 @@ export function setup(db: Database) {
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
-          // A verified Calendar create has no event ID until Google answers.
-          // Keep the returned identity even when confirmation failed locally.
+          // A Calendar create has no event ID until Google answers.
+          // An unverifiable effect or a failed local confirmation can
+          // still leave evidence of which event might have changed.
           // Never repair or replace an ambiguous record.
           if (!Array.isArray(confirmed)) {
             const result = inverseResultSchema.parse(confirmed);

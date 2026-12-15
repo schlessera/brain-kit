@@ -3883,40 +3883,70 @@ const assemblyOffset = {
   start: { dateTime: "2026-07-12T11:00:00+03:00" },
   end: { dateTime: "2026-07-12T12:00:00+03:00" },
 };
-test("calendar verified create accepts equivalent offsets and preserves nanosecond differences", async () => {
-  const input = {
-    ...createAssembly,
-    start: "2026-07-12T11:00:00.000000001+03:00",
-    end: assemblyOffset.end.dateTime,
-  };
-  const saved = { ...savedAssembly, start: { dateTime: "2026-07-12T08:00:00.000000001Z" } };
-  const { fake } = await hostedTurn(
-    "pi",
-    async (call) => {
-      expect(await call(calendarEvent, input), "CALENDAR_OFFSET_CREATE").toMatchObject({
-        ok: true,
-      });
-      expect(await call(calendarEvent, input), "CALENDAR_NANOSECOND_DRIFT").toMatchObject({
-        ok: false,
-        error: { code: "outcome_unknown" },
-      });
-    },
-    {
-      calendarScopes: calendarWrites,
-      policy: writePolicy,
-      answer: approveCalendar,
-      scenario: { create_event: [{ data: saved }, { data: savedAssembly }] },
-      async inspect(app, _reload, _frames, principal) {
-        const request = await calendarJournal(app, principal);
-        expect(await request()).toMatchObject({
-          inverses: [{ compensation: true }, { compensation: false }],
-          unknown: { count: 1 },
+for (const mismatch of ["nanosecond drift", "missing organizer"] as const)
+  test(`calendar verified create accepts equivalent offsets and guards the returned target after ${mismatch}`, async () => {
+    const input = {
+      ...createAssembly,
+      start: "2026-07-12T11:00:00.000000001+03:00",
+      end: assemblyOffset.end.dateTime,
+    };
+    const saved = { ...savedAssembly, start: { dateTime: "2026-07-12T08:00:00.000000001Z" } };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect(await call(calendarEvent, input), "CALENDAR_OFFSET_CREATE").toMatchObject({
+          ok: true,
+        });
+        expect(await call(calendarEvent, input), "CALENDAR_NANOSECOND_DRIFT").toMatchObject({
+          ok: false,
+          error: { code: "outcome_unknown" },
         });
       },
-    },
-  );
-  expect(fake.callsOf("create_event")).toHaveLength(2);
-}, 60000);
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: [
+            { data: saved },
+            {
+              data:
+                mismatch === "nanosecond drift"
+                  ? savedAssembly
+                  : { ...saved, organizer: undefined },
+            },
+          ],
+          get_event: { data: saved },
+          delete_event: { data: { id: assembly.id, status: "cancelled" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const listing = await request();
+          expect(listing).toMatchObject({
+            inverses: [{ compensation: true }, { compensation: false }],
+            unknown: { count: 1 },
+          });
+          const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview.ok).toBe(true);
+          expect(
+            await request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            }),
+            "CALENDAR_UNVERIFIED_CREATE_TARGET",
+          ).toMatchObject({
+            ok: false,
+            error: { reason: "event_changed" },
+          });
+        },
+      },
+    );
+    expect(fake.calls).toEqual(["create_event", "create_event"]);
+  }, 60000);
 
 test("calendar verified edit and restoration accept equivalent display zones while locked snapshots stay exact", async () => {
   const changed = { ...savedAssembly, location: "Hall" };

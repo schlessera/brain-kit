@@ -205,6 +205,8 @@ export interface PreparedGoogleWrite {
         partial?: { result: GmailModifyPartial; inverse?: Record<string, unknown> };
         /** A draft Google answered with that could not be verified: kept as a known target, never executable. */
         unverified?: { id: string };
+        /** A returned event can identify an uncertain change even if the approved fields do not match. */
+        unverifiedEvent?: GoogleInverseResult;
       }
   >;
 }
@@ -1757,6 +1759,7 @@ export function createGoogleWriteEngine(
       if (!outcome.ok) {
         // A draft Google answered with but could not be verified stays a known target, never executable.
         const known = operation === "gmail.draft.save" ? outcome.unverified : undefined;
+        const event = service === "calendar" ? outcome.unverifiedEvent : undefined;
         const ambiguous =
           outcome.error.code === "outcome_unknown" ||
           outcome.error.code === "upstream_error" ||
@@ -1765,6 +1768,7 @@ export function createGoogleWriteEngine(
         // or Calendar event fingerprint (#5604 B item 7).
         const refusedOutright =
           !known &&
+          !event &&
           !ambiguous &&
           (service === "calendar"
             ? calendarRefusedOutright(outcome.error)
@@ -1781,7 +1785,7 @@ export function createGoogleWriteEngine(
               : unlessFenced(() =>
                   known
                     ? options.state.markInverseUnverified(sessionId, id, known.id)
-                    : options.state.markInverseUnknown(sessionId, id),
+                    : options.state.markInverseUnknown(sessionId, id, event),
                 ),
           );
         }

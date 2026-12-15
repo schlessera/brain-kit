@@ -298,16 +298,28 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           ...(!answer.dispatched ? { notDispatched: true as const } : {}),
         };
       const saved = answer.value;
+      // Even a mismatched reply can identify the event that might have
+      // changed. Keep it as blocking evidence only, never as a handle.
+      const inverseResult =
+        saved.id && saved.id.length <= 2048 && saved.snapshot
+          ? { id: saved.id, fingerprint: eventFingerprint(saved) }
+          : undefined;
+      const uncertain = {
+        ok: false as const,
+        error: uncertainEvent,
+        unverifiedEvent: inverseResult,
+      };
       try {
         if (
+          !inverseResult ||
           (eventId && saved.id !== eventId) ||
           !matchesCalendarFields(noGuestFields(saved, account, calendar), after)
         )
-          return { ok: false, error: uncertainEvent };
+          return uncertain;
         return {
           ok: true,
           result: { calendar: input.calendar, event: handle },
-          inverseResult: { id: saved.id, fingerprint: eventFingerprint(saved) },
+          inverseResult,
           saveHandle: () =>
             ctx.save({
               handle,
@@ -318,7 +330,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
             }),
         };
       } catch {
-        return { ok: false, error: uncertainEvent };
+        return uncertain;
       }
     },
   };

@@ -2023,9 +2023,10 @@ A lost or unverifiable reply returns
 never retries a write. A definite refusal such as HTTP 400 or 422
 (`transport_incompatible/http_status`), a rate refusal (`rate_limited/http_429`)
 or a missing endpoint (`transport_incompatible/http_404`) leaves no uncertain
-change. A new request requires fresh approval. When Google confirms a change
-but local confirmation fails, a readable journal entry retains the event
-identity and fingerprint as uncertain, blocking further edits.
+change. A new request requires fresh approval. If local confirmation fails
+or the returned event does not match the approval, a readable journal entry
+keeps the returned event ID and fingerprint when available. They block
+edits and compensation without granting a handle or confirming success.
 A Google approval form can continue only the exact
 request with `ALLOW_ONCE`. The host declines extra instructions, free-form
 questions and alternate choice labels that the owner did not review.
