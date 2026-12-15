@@ -1969,3 +1969,20 @@ test("calendar recovery names interrupted writes and compensating changes alongs
     "Google writes: interrupted Calendar compensating change restore has an unreadable record; it was settled unknown with its record kept as stored.",
   ]);
 });
+
+test("calendar expiry removes the event text even when the operation is unreadable", async () => {
+  const { db, state, event, inverse } = fixture();
+  await state.commitGoogleDecision(event, inverse);
+  db.query("UPDATE google_inverses SET operation=x'00ff',state='unknown',inverse_json=?").run(
+    JSON.stringify({ kind: "calendar.restore", calendar: "primary", eventId: "raft" }),
+  );
+  await state.pruneExpiredInverses(inverse.expiresAt - 1);
+  expect(db.query("SELECT snapshot FROM google_inverses").get()).toEqual({
+    snapshot: inverse.snapshot,
+  });
+  await state.pruneExpiredInverses(inverse.expiresAt);
+  expect(
+    db.query("SELECT state,snapshot FROM google_inverses").get(),
+    "CALENDAR_DAMAGED_EXPIRY",
+  ).toEqual({ state: "unknown", snapshot: null });
+});

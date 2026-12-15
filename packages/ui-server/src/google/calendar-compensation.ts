@@ -28,6 +28,7 @@ import {
 import type { GoogleInverseReader } from "./undo.js";
 import type { GoogleCallAudit } from "./host.js";
 import {
+  calendarRefusedOutright,
   googleWriteConfirmations,
   GOOGLE_UNDO_LOCK_WAIT_MS,
   type GoogleWriteOptions,
@@ -366,10 +367,7 @@ export function createCalendarCompensation(options: Options) {
         );
       })();
       if (!answer.ok) {
-        sent =
-          answer.dispatched &&
-          answer.error.code !== "forbidden" &&
-          answer.error.code !== "unavailable";
+        sent = answer.dispatched && !calendarRefusedOutright(answer.error);
         options.dispatched(sent);
         return fail(sent ? uncertainEvent : answer.error);
       }

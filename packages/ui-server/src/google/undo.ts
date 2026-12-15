@@ -90,6 +90,7 @@ import {
   type createGoogleStateWrites,
   type GoogleSetAsideReason,
   type GoogleUndoSettlement,
+  CALENDAR_INVERSE_SQL,
 } from "./state-writes.js";
 import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
 import { googleFailureClass, googleRefusalFrom } from "./call-log.js";
@@ -223,7 +224,7 @@ export function createGoogleInverseReader(db: Database) {
       const alias = calendar === "primary" ? account : calendar === account ? "primary" : calendar;
       const row = db
         .query(`SELECT inverse_json,state,operation FROM google_inverses
-        WHERE brain_id=? AND account_identity=? AND operation IN ('calendar.event.create','calendar.event.update')
+        WHERE brain_id=? AND account_identity=? AND ${CALENDAR_INVERSE_SQL}
         AND CASE WHEN json_valid(inverse_json) THEN
           (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
             OR NOT EXISTS (SELECT 1 FROM json_each(inverse_json)
@@ -249,6 +250,7 @@ export function createGoogleInverseReader(db: Database) {
       const create = row.operation === "calendar.event.create";
       if (
         !record ||
+        (!create && row.operation !== "calendar.event.update") ||
         (record.calendar !== calendar && record.calendar !== alias) ||
         record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
         record.eventId !== (create ? null : eventId) ||

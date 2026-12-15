@@ -2007,7 +2007,10 @@ effect: "irreversible", admission: "card", result: { calendar, event } }`
 with operation `calendar.event.create` or `calendar.event.update` and only
 chat handles in the result. A lost or unverifiable reply returns
 `outcome_unknown` and must be checked before another request. The host
-never retries a write. A Google approval form can continue only the exact
+never retries a write. A rate refusal (`rate_limited/http_429`) or missing
+endpoint (`transport_incompatible/http_404`) leaves no uncertain change.
+A new request requires fresh approval.
+A Google approval form can continue only the exact
 request with `ALLOW_ONCE`. The host declines extra instructions, free-form
 questions and alternate choice labels that the owner did not review.
 The MCP write shapes have offline reference coverage

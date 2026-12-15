@@ -390,10 +390,17 @@ const unsentCancellation = (failure: GoogleError) =>
  * (`createRequester`, `packages/common/src/google/mcp/request.ts`) classes a 403 as `forbidden` and a 401, a
  * rejected or revoked token included, as `unavailable`, and once a request has passed its admission it answers
  * `unavailable` for nothing else. A cancellation that lands meanwhile makes it `outcome_unknown` instead. Every
- * other failure after dispatch, a timeout, a lost connection, a 5xx and anything unclassified, may have run.
+ * timeout, lost connection, 5xx and unclassified failure after dispatch may have run.
  */
 const googleRefusedOutright = (failure: GoogleError) =>
   failure.code === "forbidden" || failure.code === "unavailable";
+// Calendar also distinguishes an explicit rate refusal and a missing
+// stateless endpoint. Neither can have applied the change. A malformed
+// successful reply leaves the effect uncertain.
+export const calendarRefusedOutright = (failure: GoogleError) =>
+  googleRefusedOutright(failure) ||
+  (failure.code === "rate_limited" && failure.reason === "http_429") ||
+  (failure.code === "transport_incompatible" && failure.reason === "http_404");
 const changed = error(
   "policy_changed",
   "The Google policy changed during this turn. Nothing was changed; the current policy applies from the next message.",
@@ -1743,13 +1750,14 @@ export function createGoogleWriteEngine(
           outcome.error.code === "outcome_unknown" ||
           outcome.error.code === "upstream_error" ||
           ctx.signal.aborted;
-        // A draft write Google refused outright cannot have happened, so nothing can need its inverse (#5604 B item 7):
-        // withdrawn, it no longer stands in front of the draft's last confirmed fingerprint. Anything else keeps it.
+        // An outright refusal cannot supersede the last confirmed draft
+        // or Calendar event fingerprint (#5604 B item 7).
         const refusedOutright =
-          (operation === "gmail.draft.save" || service === "calendar") &&
           !known &&
           !ambiguous &&
-          googleRefusedOutright(outcome.error);
+          (service === "calendar"
+            ? calendarRefusedOutright(outcome.error)
+            : operation === "gmail.draft.save" && googleRefusedOutright(outcome.error));
         if (inverseId) {
           const id = inverseId;
           // The withdrawal only deletes, so the fence does not stop it (#5604 B Q2); a mark is not written once fenced.

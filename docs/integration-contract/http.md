@@ -2536,7 +2536,10 @@ Malformed input returns 400. A refused step returns `{ ok: false, error }`
 with the Google error shape. The host rechecks ownership, policy, account,
 connection and the recorded post-write event under the account lock.
 An ambiguous target or a newer uncertain write to that event blocks the
-change even if Google still shows the earlier snapshot.
+change even if Google still shows the earlier snapshot. The journal checks
+the stored event identifiers even when the operation field is damaged.
+An explicit rate refusal (HTTP 429) or missing endpoint (HTTP 404) consumes
+the approval but leaves the entry eligible for a fresh preview.
 If Google asks permission for the read, only a separate, valid event-read
 grant in the same chat can answer. Without one the request refuses. The owner
 can approve an event read for the session and request another preview.

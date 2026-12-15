@@ -21,6 +21,15 @@ import {
   type GovernanceEventInput,
 } from "../governance/events.js";
 
+// A damaged operation must not hide an event's newer write or keep its
+// expired snapshot. Use the record's Calendar fields as independent evidence.
+// This only selects possible records. It never authorizes acting on one.
+export const CALENDAR_INVERSE_SQL = `(operation IN ('calendar.event.create','calendar.event.update')
+  OR CASE WHEN json_valid(inverse_json) THEN EXISTS (
+    SELECT 1 FROM json_each(inverse_json)
+    WHERE key IN ('calendar','eventId') OR (key='kind' AND value IN ('calendar.remove','calendar.restore'))
+  ) ELSE 0 END)`;
+
 const id = z.string().min(1).max(2048);
 const clock = z.number().int().nonnegative();
 const scope = { sessionId: id, turnId: id, principalId: id, brainId: id };
@@ -830,7 +839,7 @@ export function setup(db: Database) {
           // An unresolved Calendar effect stays visible, but its event text
           // can never be used for compensation and expires with the snapshot.
           db.query(
-            "UPDATE google_inverses SET snapshot=NULL WHERE operation IN ('calendar.event.create','calendar.event.update') AND state='unknown' AND snapshot IS NOT NULL AND expires_at<=?",
+            `UPDATE google_inverses SET snapshot=NULL WHERE state='unknown' AND snapshot IS NOT NULL AND expires_at<=? AND ${CALENDAR_INVERSE_SQL}`,
           ).run(now);
           return db
             .query(

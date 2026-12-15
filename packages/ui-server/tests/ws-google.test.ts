@@ -3213,11 +3213,18 @@ test("calendar journal refuses an older create after an uncertain edit even when
         const { inverse_json } = app.db
           .query("SELECT inverse_json FROM google_inverses WHERE state='unknown'")
           .get() as { inverse_json: string };
-        for (const calendar of ["primary", undefined, null, "", 42]) {
+        for (const [operation, calendar] of [
+          ...["primary", undefined, null, "", 42].map(
+            (calendar) => ["calendar.event.update", calendar] as const,
+          ),
+          [new Uint8Array([0, 255]), "primary"],
+          ["unknown", "primary"],
+          ["gmail.draft.save", "primary"],
+        ] as const) {
           seedServingDb(app.db, (db) =>
             db
-              .query("UPDATE google_inverses SET inverse_json=? WHERE state='unknown'")
-              .run(JSON.stringify({ ...JSON.parse(inverse_json), calendar })),
+              .query("UPDATE google_inverses SET operation=?,inverse_json=? WHERE state='unknown'")
+              .run(operation, JSON.stringify({ ...JSON.parse(inverse_json), calendar })),
           );
           const path = "/compensation";
           const preview = await request(path, { inverseId });
@@ -3228,7 +3235,10 @@ test("calendar journal refuses an older create after an uncertain edit even when
             approvalId: preview.approvalId,
             card: preview.card,
           });
-          expect(answer, "CALENDAR_NEWER_UNCERTAIN " + String(calendar)).toMatchObject({
+          expect(
+            answer,
+            "CALENDAR_NEWER_UNCERTAIN " + String(operation) + " " + String(calendar),
+          ).toMatchObject({
             ok: false,
             error: { reason: "event_changed" },
           });
@@ -3498,3 +3508,103 @@ test("calendar refuses duplicate audience keys on the locked read before updatin
   expect(cards).toHaveLength(2);
   expect(fake.calls).toEqual(["create_event", "get_event", "get_event"]);
 }, 60_000);
+
+for (const [status, code, reason] of [
+  [429, "rate_limited", "http_429"],
+  [404, "transport_incompatible", "http_404"],
+] as const) {
+  test(`calendar edit refused with HTTP ${status} leaves no uncertain entry and requires fresh approval`, async () => {
+    let approvals = 0;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        const edit = {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        };
+        expect(await call(calendarEvent, edit)).toMatchObject({
+          ok: false,
+          error: { code, reason },
+        });
+        expect(approvals).toBe(2);
+        expect(await call(calendarEvent, edit), "CALENDAR_REFUSED_EDIT").toMatchObject({
+          ok: true,
+        });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: Array.from({ length: 4 }, () => ({ data: savedAssembly })),
+          update_event: [{ status }, { data: { ...savedAssembly, location: "Hall" } }],
+        },
+        answer(frame) {
+          if (frame.type === "tool_approval_request") approvals++;
+          return approveCalendar(frame);
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          expect(await request()).toMatchObject({
+            inverses: [
+              { operation: "calendar.event.create" },
+              { operation: "calendar.event.update" },
+            ],
+            unknown: { count: 0 },
+          });
+        },
+      },
+    );
+    expect(approvals).toBe(3);
+    expect(fake.callsOf("update_event")).toHaveLength(2);
+  }, 60000);
+  test(`calendar compensation refused with HTTP ${status} releases the entry but consumes the approval`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [{ data: savedAssembly }, { data: savedAssembly }],
+          delete_event: [{ status }, { data: { id: assembly.id, status: "cancelled" } }],
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const path = "/compensation";
+          const ticket = async () => {
+            const preview = await request(path, { inverseId });
+            expect(preview).toMatchObject({ ok: true });
+            return {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            };
+          };
+          const first = await ticket();
+          expect(await request(path, first), "CALENDAR_REFUSED_COMPENSATION").toMatchObject({
+            ok: false,
+            error: { code, reason },
+          });
+          expect(await request()).toMatchObject({
+            inverses: [{ compensation: true }],
+            unknown: { count: 0 },
+          });
+          expect(await request(path, first)).toMatchObject({ ok: false });
+          expect(await request(path, await ticket())).toMatchObject({ ok: true });
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(2);
+  }, 60000);
+}
