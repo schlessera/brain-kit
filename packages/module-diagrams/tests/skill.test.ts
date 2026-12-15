@@ -1,7 +1,26 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { makeTempBrain, runCli, cleanup } from "../../core/tests/cli-harness.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
+
+// The bin covers process startup and stdio once per source. Exercise the
+// remaining files serially through the same CLI with an unchanged config.
+async function checkExample(root: string, source: string, name: string, spawn: boolean) {
+  writeFileSync(join(root, "worked.diagram.yaml"), source);
+  const run = spawn ? runCli : runCliInProcess;
+  const result = await run(root, ["diagram", "check", "worked.diagram.yaml", "--json"]);
+  expect(result.code, name + result.stderr + result.stdout).toBe(0);
+  const output = JSON.parse(result.stdout);
+  expect(output, name).toEqual({
+    schema_version: 1,
+    valid: true,
+    type: expect.any(String),
+    errors: [],
+    warnings: [],
+  });
+  return output.type as string;
+}
 
 const fixture = () => {
   const root = makeTempBrain({ empty: true });
@@ -36,19 +55,13 @@ test("the skill's own worked diagram fences pass the real keyless check CLI", as
   expect(existsSync(path), "WORKED_SKILL_SOURCE_EXISTS").toBe(true);
   const source = readFileSync(path, "utf8"),
     examples = [...source.matchAll(/```diagram\n([\s\S]*?)\n```/g)].map((match) => match[1]!);
-  expect(examples.length, "WORKED_FENCE_EXAMPLES_PRESENT").toBeGreaterThanOrEqual(2);
   const root = fixture();
   try {
+    const types = [];
     for (const [index, example] of examples.entries()) {
-      writeFileSync(join(root, "worked.diagram.yaml"), example);
-      const result = await runCli(root, ["diagram", "check", "worked.diagram.yaml", "--json"]);
-      expect(result.code, `WORKED_FENCE_${index}: ${result.stdout} ${result.stderr}`).toBe(0);
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        schema_version: 1,
-        valid: true,
-        errors: [],
-      });
+      types.push(await checkExample(root, example, `WORKED_FENCE_${index}`, index === 0));
     }
+    expect(types.sort(), "WORKED_FENCE_TYPES").toEqual(["architecture", "sequence"]);
   } finally {
     cleanup(root);
   }
@@ -72,18 +85,45 @@ test("all on-demand type references resolve and their shipped examples pass the 
     }
   };
   visit(start);
-  expect(examples.size, "ALL_SHIPPED_FAMILY_EXAMPLES_REACHABLE").toBeGreaterThanOrEqual(18);
+  const directory = resolve(dirname(start), "references/examples");
+  const names = [...examples]
+    .map((path) =>
+      relative(directory, path)
+        .split(sep)
+        .join("/")
+        .replace(/\.diagram\.yaml$/, ""),
+    )
+    .sort();
+  expect(names, "SHIPPED_EXAMPLES").toEqual([
+    "architecture",
+    "architecture-containment",
+    "dependency",
+    "er",
+    "flowchart",
+    "gantt",
+    "positional/flywheel",
+    "positional/funnel",
+    "positional/layer-stack",
+    "positional/loop",
+    "positional/pyramid",
+    "positional/quadrant",
+    "positional/venn",
+    "sequence",
+    "state-machine",
+    "swimlane",
+    "timeline",
+    "tree",
+  ]);
   const root = fixture();
   try {
-    for (const path of examples) {
-      writeFileSync(join(root, "worked.diagram.yaml"), readFileSync(path));
-      const result = await runCli(root, ["diagram", "check", "worked.diagram.yaml", "--json"]);
-      expect(result.code, `SHIPPED_EXAMPLE ${path}: ${result.stdout} ${result.stderr}`).toBe(0);
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        schema_version: 1,
-        valid: true,
-        errors: [],
-      });
+    for (const name of names) {
+      const source = readFileSync(join(directory, name + ".diagram.yaml"), "utf8");
+      const type =
+        name === "architecture-containment" ? "architecture" : name.replace(/^positional\//, "");
+      expect(
+        await checkExample(root, source, name, name === "architecture"),
+        `SHIPPED_TYPE ${name}`,
+      ).toBe(type);
     }
   } finally {
     cleanup(root);
