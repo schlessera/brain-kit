@@ -592,6 +592,10 @@ const REFUSED = z.strictObject({
   error: GOOGLE_ERROR_SCHEMA,
 });
 
+// The route returns a 4xx before dispatch. A lost answer or a server
+// error may follow a write and must keep the outcome uncertain.
+const HTTP_REFUSED = Symbol("refused");
+
 async function compensationRequest(root: BrainUiRoot, sessionId: string, body: object) {
   const controller = new AbortController();
   const { answer, stop } = within(
@@ -615,7 +619,11 @@ async function compensationRequest(root: BrainUiRoot, sessionId: string, body: o
     () => controller.abort(),
   );
   try {
-    return await answer.catch(() => null);
+    return await answer;
+  } catch (reason) {
+    return reason instanceof ApiRequestError && reason.status >= 400 && reason.status < 500
+      ? HTTP_REFUSED
+      : null;
   } finally {
     stop();
   }
@@ -657,7 +665,7 @@ export function confirmCalendarChange(
     });
     const confirmed = parsed(CONFIRMED, response)?.operation === card.operation;
     const refused = parsed(REFUSED, response);
-    if (refused && refused.error.code !== "outcome_unknown")
+    if (response === HTTP_REFUSED || (refused && refused.error.code !== "outcome_unknown"))
       return lostAnswer("Separate change refused. Request a fresh review.");
     const chat = chatUndo(root, sessionId);
     const calendarAnswers = new Map(chat.view.calendarAnswers);

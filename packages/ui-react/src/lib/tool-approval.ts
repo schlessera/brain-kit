@@ -43,18 +43,31 @@ export const googleChoiceAllows = (choice: string): boolean =>
   choice !== GOOGLE_TRAINING_DONT_SEND &&
   choice !== GOOGLE_NOTE_DONT_WRITE;
 
+function bareToolName(name: string) {
+  return name.startsWith("mcp__") ? name.split("__").at(-1) : name;
+}
+
+/** Calendar reads get their own read tool, even during a write. Only a
+ * training warning may use the write tool before its exact approval. */
+export function googleReadInput(tool: Pick<ToolCall, "name" | "input">) {
+  const name = bareToolName(tool.name);
+  if (name === CALENDAR_TOOL_NAMES.event || name === CALENDAR_TOOL_NAMES.respond)
+    return GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(tool.input).success ? tool.input : undefined;
+  return tool.input;
+}
+
 /**
  * Brain's own `google` cards, rather than Google's read approval: the training
  * warning (#5127) and the note card (#5126). Each takes one value that allows,
  * never for a session, and a denial; this screen records which by `decline`.
  */
 function brainGoogleCard(
-  tool: Pick<ToolCall, "approvalKind" | "input">,
+  tool: Pick<ToolCall, "approvalKind" | "input" | "name">,
 ): { allow: string; decline: string } | null {
   if (tool.approvalKind !== "google") return null;
   if (GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(tool.input).success)
     return { allow: GOOGLE_TRAINING_PROCEED, decline: GOOGLE_TRAINING_DONT_SEND };
-  if (GOOGLE_NOTE_BODY_SCHEMA.safeParse(tool.input).success)
+  if (GOOGLE_NOTE_BODY_SCHEMA.safeParse(googleReadInput(tool)).success)
     return { allow: GOOGLE_NOTE_BODY_ALLOW, decline: GOOGLE_NOTE_DONT_WRITE };
   return null;
 }
@@ -84,7 +97,7 @@ export function googleReadApprovalFrame(
       channel: "card",
     };
   }
-  const card = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(tool.input);
+  const card = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(googleReadInput(tool));
   if (!card.success || !card.data.choices.includes(answer.choice)) return null;
   if (answer.forSession && (answer.choice !== "ALLOW_ONCE" || !card.data.sessionGrant)) return null;
   return {
@@ -135,7 +148,7 @@ export function sameJsonValue(a: unknown, b: unknown): boolean {
  * when its input happens to be a valid mail request. */
 export function pendingGoogleWrite(tool: ToolCall) {
   if (tool.approvalKind !== "google") return {};
-  const bare = tool.name.startsWith("mcp__") ? tool.name.split("__").at(-1) : tool.name;
+  const bare = bareToolName(tool.name);
   if (!bare?.startsWith("brain_google_calendar_")) {
     const mail = GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(tool.input);
     return mail.success ? { mail: mail.data } : {};
@@ -245,22 +258,11 @@ export function replyToToolApproval(
   const forSession = typeof choice === "boolean" ? choice : undefined;
   const { calendar, mail } = pendingGoogleWrite(pending);
   if (approved && calendar && (always || forSession || google)) return false;
-  if (
+  const read =
     pending.approvalKind === "google" &&
-    google &&
-    !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.input).success
-  )
-    return false;
+    GOOGLE_READ_APPROVAL_SCHEMA.safeParse(googleReadInput(pending)).success;
   // An unreadable Google request can only be denied (#5471).
-  // The host refuses any approval of it (`handleToolApproval`, packages/ui-server/src/ws/handlers/tool-permission.ts),
-  // so only its denial is sent.
-  if (
-    approved &&
-    pending.approvalKind === "google" &&
-    !mail &&
-    !calendar &&
-    !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.input).success
-  )
+  if (pending.approvalKind === "google" && !read && (google || (approved && !mail && !calendar)))
     return false;
   // Revalidate at dispatch against the current request. Invalid, unoffered
   // or conflicting standing choices grant only once.
@@ -275,11 +277,7 @@ export function replyToToolApproval(
           : {}
       : {};
   // A Google read card answers with one of its own choices, never a bare allow (#5208).
-  if (
-    pending.approvalKind === "google" &&
-    GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.input).success &&
-    approved
-  ) {
+  if (read && approved) {
     const frame = google ? googleReadApprovalFrame(pending, google) : null;
     if (!frame || !send(frame)) return false;
     chat.resolveToolApproval(sessionId, toolUseId, google!.choice !== "DENY_ONCE", google);

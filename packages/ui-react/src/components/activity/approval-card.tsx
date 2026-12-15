@@ -31,6 +31,7 @@ import {
   GOOGLE_TRAINING_DONT_SEND,
   pendingGoogleWrite,
   googleReadApprovalFrame,
+  googleReadInput,
   type GoogleReadChoice,
 } from "../../lib/tool-approval.js";
 import { offersAlwaysAllow, type ToolCall } from "../../stores/chat-store.js";
@@ -116,15 +117,16 @@ export function approvalOutcome(
 } {
   // Brain's own cards, the training warning (#5127) and the note card (#5126), are no unreadable cards: their one allowing
   // value answers as a read card's choice does, and Don't send or Don't write is the plain denial below.
+  const input = tool?.approvalKind === "google" ? googleReadInput(tool) : undefined;
   const training =
     tool?.approvalKind === "google" &&
-    (GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(tool.input).success ||
-      GOOGLE_NOTE_BODY_SCHEMA.safeParse(tool.input).success);
+    (GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(input).success ||
+      GOOGLE_NOTE_BODY_SCHEMA.safeParse(input).success);
   // A Google read card answers with exactly one of its own choices (#5208); a bare allow sends nothing.
   if (
     approved &&
     tool?.approvalKind === "google" &&
-    (training || GOOGLE_READ_APPROVAL_SCHEMA.safeParse(tool.input).success)
+    (training || GOOGLE_READ_APPROVAL_SCHEMA.safeParse(input).success)
   ) {
     const answer = typeof google === "object" ? google : undefined;
     return {
@@ -140,7 +142,7 @@ export function approvalOutcome(
   const writeRequest =
     tool?.approvalKind === "google" &&
     !training &&
-    !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(tool.input).success;
+    !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(input).success;
   // A card this client cannot read can still be refused (#5366): its plain
   // denial is the generic one below. Nothing allows it, as the host refuses any approval of it.
   if (
@@ -318,7 +320,8 @@ export function ApprovalCard(p: ApprovalCardProps) {
   if (p.tool.approvalKind === "google") {
     // Brain's training warning (#5127): the transcript's card, Proceed or Don't send; no single-key answers.
     // Focus can come back here after a refused press, so it is a group named as the card it holds (#5579).
-    const training = GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(p.tool.input);
+    const input = googleReadInput(p.tool);
+    const training = GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(input);
     if (training.success)
       return (
         <div
@@ -347,7 +350,7 @@ export function ApprovalCard(p: ApprovalCardProps) {
       );
     // Brain's note card (#5126): the transcript's card, the write it shows included; Write it once or Don't write; no single-key answers.
     // A group named as the card it holds, as the training warning's (#5579).
-    const note = GOOGLE_NOTE_BODY_SCHEMA.safeParse(p.tool.input);
+    const note = GOOGLE_NOTE_BODY_SCHEMA.safeParse(input);
     if (note.success)
       return (
         <div
@@ -377,7 +380,7 @@ export function ApprovalCard(p: ApprovalCardProps) {
           <span className="px-1 text-[11px] text-muted-foreground">{p.origin}</span>
         </div>
       );
-    const request = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(p.tool.input);
+    const request = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(input);
     const { mail, calendar, calendarKey } = pendingGoogleWrite(p.tool);
     if (!request.success && !mail && !calendar) {
       // An unreadable Google request

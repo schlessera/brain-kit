@@ -2353,34 +2353,39 @@ test("an uncertain Calendar submission stays visible when disconnect purges the 
   expect(posts).toHaveLength(2);
 });
 
-test("a definite Calendar refusal consumes the card but allows a fresh review", async () => {
-  const operation = "calendar.event.update";
-  const { routes } = undoHost([listing([recorded(operation)])]);
-  const posts: unknown[] = [];
-  routes.compensate = (body) => {
-    posts.push(body);
-    return Response.json(
-      posts.length === 1
-        ? { ok: true, approvalId, card: compensation(false) }
-        : { ok: false, error: { code: "unavailable", reason: "account_busy", message: "Busy." } },
+test.each([200, 400, 403])(
+  "a definite Calendar refusal (%i) consumes the card but allows a fresh review",
+  async (status) => {
+    const operation = "calendar.event.update";
+    const { routes } = undoHost([listing([recorded(operation)])]);
+    const posts: unknown[] = [];
+    routes.compensate = (body) => {
+      posts.push(body);
+      if (posts.length > 1 && status !== 200)
+        return Response.json({ error: "Refused." }, { status });
+      return Response.json(
+        posts.length === 1
+          ? { ok: true, approvalId, card: compensation(false) }
+          : { ok: false, error: { code: "unavailable", reason: "account_busy", message: "Busy." } },
+      );
+    };
+    const { view } = await journal(
+      { outwardActions: [outward(1, "approved", operation, operation)] },
+      routes,
     );
-  };
-  const { view } = await journal(
-    { outwardActions: [outward(1, "approved", operation, operation)] },
-    routes,
-  );
-  fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
-  await settle();
-  fireEvent.click(
-    view.container.querySelector(
-      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
-    )!,
-  );
-  await settle();
-  expect(view.container.textContent, "CALENDAR_DEFINITE_REFUSAL").toContain(
-    "Separate change refused.",
-  );
-  expect(view.queryByRole("button", { name: /Review separate change/ })).not.toBeNull();
-  expect(view.container.querySelector("[data-google-calendar-approval]")).toBeNull();
-  expect(posts).toHaveLength(2);
-});
+    fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
+    await settle();
+    fireEvent.click(
+      view.container.querySelector(
+        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      )!,
+    );
+    await settle();
+    expect(view.container.textContent, "CALENDAR_DEFINITE_REFUSAL").toContain(
+      "Separate change refused.",
+    );
+    expect(view.queryByRole("button", { name: /Review separate change/ })).not.toBeNull();
+    expect(view.container.querySelector("[data-google-calendar-approval]")).toBeNull();
+    expect(posts).toHaveLength(2);
+  },
+);

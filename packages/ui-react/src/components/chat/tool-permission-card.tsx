@@ -79,7 +79,7 @@ function PermissionCard({
   }, [toolCall.id, toolCall.approvalRevision]);
   registerBuiltinRenderers(root.renderers);
   // Google's approval of a read answers with one of Google's choices, on its own card (#5208).
-  if (toolCall.approvalKind === "google" && isGoogleReadRequest(toolCall.input))
+  if (toolCall.approvalKind === "google" && isGoogleReadRequest(toolCall))
     return awaitsDecision(toolCall) ? (
       <GoogleReadApproval toolCall={toolCall} onApproval={onApproval} />
     ) : null;

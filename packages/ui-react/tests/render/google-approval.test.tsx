@@ -3196,3 +3196,61 @@ for (const surface of ["timeline", "actions"] as const) {
     });
   }
 }
+
+const calendarRead = {
+  request: "read",
+  operation: "calendar.events.get",
+  tool: "get_event",
+  arguments: { calendarId: "primary", eventId: "raft" },
+  choices: ["ALLOW_ONCE", "DENY_ONCE"],
+  sessionGrant: true,
+};
+const sessionChoice = { choice: "ALLOW_ONCE", forSession: true };
+for (const surface of ["card", "timeline", "actions"] as const) {
+  for (const [toolName, input, choice] of [
+    ["brain_google_calendar_event", calendarRead, sessionChoice],
+    ["mcp__brain-ui__brain_google_calendar_respond", calendarRead, sessionChoice],
+    ["brain_google_calendar_event", NOTE, { choice: "WRITE_ONCE" }],
+  ] as const) {
+    test(`Calendar ${surface} refuses ${input.request} on ${toolName}`, async () => {
+      const s = socketScene(input, surface, { toolName }, false, 3);
+      await settle();
+      const card = s.card()!;
+      const drawn = held(s.root, "google-card");
+      expect(
+        approvalOutcome(drawn, drawn.id, true, undefined, undefined, choice).frame,
+        "CALENDAR_NO_READ",
+      ).toBeNull();
+      expect(s.decide(drawn.id, true, undefined, choice)).toBe(false);
+      expect(s.decide(drawn.id, true)).toBe(false);
+      expect(card.querySelector("[data-google-unreadable-approval]")).not.toBeNull();
+      fireEvent.keyDown(card, { key: "a" });
+      expect(s.answers()).toEqual([]);
+      fireEvent.keyDown(card, { key: "d" });
+      await settle();
+      expect(s.answers()).toEqual([DENIAL]);
+    });
+  }
+}
+test("Calendar reads retain session grants and a write tool can still raise a training warning", () => {
+  for (const [toolName, input, answer] of [
+    ["brain_google_calendar_read", calendarRead, sessionChoice],
+    ["brain_google_calendar_event", TRAINING, { choice: "PROCEED" }],
+  ] as const) {
+    const s = socketScene(input, "timeline", { toolName }, false, 3);
+    const drawn = held(s.root, "google-card");
+    const frame = approvalOutcome(drawn, drawn.id, true, undefined, undefined, answer).frame;
+    const expected: Extract<ClientMessage, { type: "tool_approval" }> = {
+      type: "tool_approval",
+      toolUseId: drawn.id,
+      channel: "card",
+      updatedInput: { choice: answer.choice },
+      ...(input === calendarRead ? { forSession: true } : {}),
+    };
+    expect(frame).toEqual(expected);
+    act(() => {
+      expect(s.decide(drawn.id, true, undefined, answer)).toBe(true);
+    });
+    expect(s.answers()).toEqual([{ ...expected, turnId: "turn-ithaca" }]);
+  }
+});
