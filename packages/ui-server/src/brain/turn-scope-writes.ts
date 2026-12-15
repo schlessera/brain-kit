@@ -83,5 +83,13 @@ export function setup(db: Database) {
           .changes === 1
       );
     },
+    /** Finalizes summary and ended_at in a single UPDATE commit (#6205). */
+    finish(turnId: string, sessionId: string | null, summary: string, endedAt: number) {
+      return (
+        db
+          .query("UPDATE turn_scope SET session_id=?,summary=?,ended_at=? WHERE turn_id=?")
+          .run(sessionId, summary, endedAt, turnId).changes === 1
+      );
+    },
   };
 }

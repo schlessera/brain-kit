@@ -470,6 +470,7 @@ signatures (every public export and the types it is made of)
     }
   BrainUiApp (packages/ui-server/src/app.ts)
     export interface BrainUiApp {
+        publicArtifactFetch?: (request: Request) => Response;
         fetch: Hono["fetch"];
         websocket: typeof websocket;
         config: ServerConfig;
@@ -554,6 +555,7 @@ signatures (every public export and the types it is made of)
     }
   CreateAppOptions (packages/ui-server/src/app.ts)
     export interface CreateAppOptions {
+        publicArtifactOrigin?: string;
         workerProfile?: "governed" | "strict";
         versionRequirements?: HostVersionRequirements;
         config?: ServerConfig;

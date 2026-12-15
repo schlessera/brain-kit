@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { GeoConfigInput, RoutingDataset, RoutingMode } from "../src/config.js";
 import { GeoClient } from "../src/server/client.js";
 import type { GeoRuntimeOptions } from "../src/server/io.js";
+import { stalledPrimary, timeoutError } from "./helpers/stalled-primary.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -475,78 +476,62 @@ describe("configured OSRM routing and explicit demo fallback", () => {
       });
   }
 
-  test("a genuinely stalled primary observes abort and one matching fallback settles within a bounded watchdog", async () => {
-    const timeoutMs = 5_000,
-      watchdogHeadroomMs = 1_500;
-    const urls: string[] = [],
-      primary = dataset("foot");
-    let aborted = false,
-      releaseStalled: (() => void) | undefined;
-    const geo = await client(
-      async (url, init) => {
-        urls.push(url);
-        if (new URL(url).hostname !== "route.example.invalid") return Response.json(reply);
-        return new Promise<Response>((resolve, reject) => {
-          releaseStalled = () => resolve(Response.json(reply));
-          init.signal!.addEventListener(
-            "abort",
-            () => {
-              aborted = true;
-              reject(new Error("aborted"));
-            },
-            { once: true },
-          );
-        });
-      },
-      { endpoints: { foot: primary }, demo: eligible },
-      { timeoutMs },
-    );
-    const pending = geo.route(points, "foot");
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const result = await Promise.race([
-        pending,
-        new Promise<null>((resolve) => {
-          watchdog = setTimeout(() => resolve(null), timeoutMs + watchdogHeadroomMs);
-        }),
-      ]);
-      expect(result, "OSRM_CHAIN_SETTLED_WITHIN_BUDGET").not.toBeNull();
-      expect(aborted, "OSRM_PRIMARY_ABORT_OBSERVED").toBe(true);
-      expect(result!.attempts[0]?.error?.code).toBe("timeout");
-      expect(result!.value, "OSRM_TIMEOUT_NONEMPTY_FALLBACK").not.toBeNull();
-      expect(result!.value!.geometry[0]).toHaveLength(3);
-      expect(result!.value!.geometry.map((section) => section.map((p) => [p.lon, p.lat]))).toEqual([
-        reply.routes[0]!.geometry.coordinates,
-      ]);
-      expect(urls).toHaveLength(2);
-      expect(urls, "OSRM_TIMEOUT_EXACTLY_ONCE_ENDPOINT_ORDER").toEqual(footUrls);
+  for (const stallFallback of [false, true]) {
+    const title = stallFallback
+      ? "a stalled OSRM demo has its own deadline and reports both timeouts"
+      : "a genuinely stalled primary observes abort and one matching fallback settles within a bounded watchdog";
+    test.serial(title, async () => {
+      const primary = dataset("foot");
+      const stall = stalledPrimary("OSRM", stallFallback ? undefined : () => Response.json(reply));
+      const geo = await client(
+        stall.fetchImpl,
+        { endpoints: { foot: primary }, demo: eligible },
+        { timeoutMs: stall.timeoutMs },
+      );
+      const result = await stall.run(() => geo.route(points, "foot"));
       expect(
-        result!.attempts.map((a) => ({
-          endpoint: a.endpoint,
-          fromCache: a.fromCache,
-          requestSent: a.requestSent,
-        })),
-      ).toEqual([
-        { endpoint: primary.url, fromCache: false, requestSent: true },
-        { endpoint: footDemo, fromCache: false, requestSent: true },
+        stall.requests.map((r) => r.url),
+        "OSRM_TIMEOUT_EXACTLY_ONCE_ENDPOINT_ORDER",
+      ).toEqual(footUrls);
+      expect(result.request, "OSRM_TIMEOUT_REQUEST").toEqual({ mode: "foot", points });
+      expect(result.attempts, "OSRM_TIMEOUT_ATTEMPTS").toEqual([
+        { endpoint: primary.url, fromCache: false, requestSent: true, error: timeoutError },
+        {
+          endpoint: footDemo,
+          fromCache: false,
+          requestSent: true,
+          error: stallFallback ? timeoutError : null,
+        },
       ]);
-      expect(result!.attempts[1]!.error).toBeNull();
-      expect(result!.error).toBeNull();
-      expect(result!.source).toMatchObject({
+      expect(result.source, "OSRM_TIMEOUT_SOURCE").toMatchObject({
+        service: "osrm",
         endpoint: footDemo,
         fromCache: false,
         dataset: { preparedMode: "foot", profile: "driving" },
         fallback: { used: true, reason: "timeout", primaryEndpoint: primary.url },
         transfer: { data: "coordinates", sent: true },
       });
-    } finally {
-      clearTimeout(watchdog);
-      // Removing the deadline must fail the settlement assertion, then release
-      // the pending request before afterEach removes its real admission state.
-      releaseStalled?.();
-      await pending;
-    }
-  });
+      if (stallFallback) {
+        expect(result, "OSRM_TIMEOUT_EXHAUSTED").toMatchObject({
+          status: "error",
+          error: timeoutError,
+          value: null,
+          attribution: [],
+        });
+        return;
+      }
+      expect(result, "OSRM_TIMEOUT_RECOVERED").toMatchObject({ status: "ok", error: null });
+      expect(result.warnings, "OSRM_TIMEOUT_DISCLOSURE").toContain(
+        "Using the explicitly enabled FOSSGIS demo fallback.",
+      );
+      expect(result.value, "OSRM_TIMEOUT_NONEMPTY_FALLBACK").not.toBeNull();
+      expect(result.value!.geometry[0]).toHaveLength(3);
+      expect(
+        result.value!.geometry.map((section) => section.map((p) => [p.lon, p.lat])),
+        "OSRM_TIMEOUT_GEOMETRY",
+      ).toEqual([reply.routes[0]!.geometry.coordinates]);
+    });
+  }
 
   test("a failing demo used as the configured endpoint is not retried as its own fallback", async () => {
     let requests = 0;

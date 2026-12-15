@@ -1,4 +1,3 @@
-import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 /** Imported only after the shared launcher's descriptor and namespace gate. */
 import {
   existsSync,
@@ -11,20 +10,20 @@ import {
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentSession, SessionManager, FileEntry } from "@earendil-works/pi-coding-agent";
-import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
-import { compileConfirmPatterns } from "@schlessera/brain-ui-sdk/server";
+import { createKeyedLock, promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { TURN_TEMP_ROOT } from "@schlessera/brain-ui-sdk/internal";
 import {
   createTurnTempPressure,
   WORKER_DATA_ROOT,
   WORKER_INFERENCE_SOCKET,
   WORKER_SCRATCH,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime/internal/worker-runtime";
 import type { PiWorkerInference } from "./autonomous-envelope.js";
 import type { PiRelayedInference } from "./host-inference.js";
 import { createBrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
+import { loadPiCore } from "./pi-core.js";
 import { toolLockFromKeyed } from "./tools.js";
 import { piBridgeToolNames } from "./bridge-tools.js";
 import {
@@ -45,7 +44,7 @@ import type {
   SessionEnv,
   SessionToolkit,
 } from "./backend-options.js";
-import { discoversPiExtensions } from "./extension-inspection.js";
+import { discoversPiExtensions } from "./extension-policy.js";
 
 interface Init {
   type: "init";
@@ -78,6 +77,8 @@ sendPipe(process.stdout, {
   phase: "worker_started",
   durationMs: performance.now(),
 });
+// Start loading Pi's headless core modules in parallel while reading `init` from stdin (#6300).
+void loadPiCore().catch(() => {});
 let session: PiSessionLike | undefined;
 let initialized = false;
 let manager: SessionManager | undefined;
@@ -275,7 +276,7 @@ async function initialize(init: Init): Promise<void> {
         }
       : toolLockFromKeyed(createKeyedLock()),
     allowedTools: new Set(),
-    confirmPatterns: compileConfirmPatterns([], () => {}),
+    confirmPatterns: [],
     loadExtensions: discoversPiExtensions(init.backend),
     // pi settings changes stay in scratch; source settings/extensions remain read-only.
     settingsSnapshot: init.agentFiles["settings.json"] ?? "{}",

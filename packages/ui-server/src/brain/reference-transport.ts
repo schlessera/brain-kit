@@ -259,6 +259,7 @@ export function createReferenceTransport(options: {
     token: string | null;
     repository?: ReferenceRepository;
     network: boolean;
+    readOnly?: boolean;
     signal?: AbortSignal;
     wire?: GitHubReferenceWire;
   }): MaintenanceCommand & { signal?: AbortSignal; timeoutMs: number } {
@@ -289,7 +290,7 @@ export function createReferenceTransport(options: {
       brainPath: options.brainPath,
       credentials: input.network,
       env,
-      command: [...UMASK, ...input.argv],
+      command: input.readOnly ? [...input.argv] : [...UMASK, ...input.argv],
       tempKind: "git",
       ...(options.tempLimits ? { tempLimits: options.tempLimits } : {}),
       ...(options.tempDomain ? { tempDomain: options.tempDomain } : {}),
@@ -325,6 +326,7 @@ export function createReferenceTransport(options: {
         ...command({
           token: null,
           network: false,
+          readOnly: true,
           mirror: input.root,
           signal: input.signal,
           argv: [

@@ -71,24 +71,59 @@ export async function runSlotTurn(
     const timeoutHandle = armTurnTimeout(host, turn, abortController);
     const resolvedProvider = turn.turnId === slot.firstTurnId ? slot.resolvedProvider : undefined;
     slot.resolvedProvider = undefined;
-    const resolvedBilling = await resolveRunBilling(
-      host.registry,
-      backend.id,
-      slot.profileId,
-      resolvedProvider,
-    );
+    let failurePromise: ReturnType<typeof host.failureReplay.begin> | undefined;
+    let billingFailed = false;
+    const startFailure = () => {
+      if (!failurePromise) {
+        failurePromise = host.failureReplay.begin(
+          backend,
+          slot.resumeId,
+          turn.turnId,
+          abortController.signal,
+          work?.posture === "voice" ? "voice" : "interactive",
+        );
+        // Attach a rejection handler immediately so a billing failure never leaves an unhandled rejection.
+        failurePromise.catch(() => {});
+      }
+      return failurePromise;
+    };
+    let resolvedBilling: Awaited<ReturnType<typeof resolveRunBilling>>;
+    try {
+      // Schedule failureReplay.begin on the next microtask so resolveRunBilling
+      // enters its provider lookup synchronously first while both async I/O
+      // operations still overlap in parallel.
+      queueMicrotask(() => {
+        if (!billingFailed) startFailure();
+      });
+      resolvedBilling = await resolveRunBilling(
+        host.registry,
+        backend.id,
+        slot.profileId,
+        resolvedProvider,
+      );
+    } catch (billingError) {
+      billingFailed = true;
+      if (failurePromise) {
+        const settled = await Promise.allSettled([failurePromise]);
+        if (settled[0].status === "fulfilled") {
+          await settled[0].value.finish(undefined).catch(() => {});
+        }
+      }
+      clearTimeout(timeoutHandle);
+      throw billingError;
+    }
+    let failureRecording: Awaited<ReturnType<typeof host.failureReplay.begin>>;
+    try {
+      failureRecording = await startFailure();
+    } catch (failureError) {
+      clearTimeout(timeoutHandle);
+      throw failureError;
+    }
     const billing = outputSpeedBilling(resolvedBilling, turn.outputSpeed);
     // The one profile this turn runs (#5550): a dropped pin resolves to the backend's own first profile,
     // which the backend is then told by name, so the run and its billing agree. Its Google training
     // recipient is named from what the turn's relay reports instead (`trainingRecipient`, backend-entry.ts).
     const profileId = resolvedBilling?.profileId ?? slot.profileId;
-    const failureRecording = await host.failureReplay.begin(
-      backend,
-      slot.resumeId,
-      turn.turnId,
-      abortController.signal,
-      work?.posture === "voice" ? "voice" : "interactive",
-    );
     // Revocation can land while routing or billing is in flight. This is the
     // final await boundary before startTurn, so an invalid principal never
     // reaches the backend while an already-running turn remains untouched.

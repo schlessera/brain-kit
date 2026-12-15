@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 237 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 240 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -97,6 +97,9 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
 | GET | `/api/files/html` | I | Serve an HTML file for the sandboxed, script-running preview | React file viewer iframe and "Open in new tab" link (#1084); browser-rendered UI transport. Its isolation headers are specified below. |
+| GET | `/api/files/links` | I | Discover sharing or list active links | Owner-only Files controls. |
+| POST | `/api/files/links` | I | Publish one reviewed HTML snapshot | Owner-only Files confirmation. |
+| DELETE | `/api/files/links/:id` | I | Revoke a public link | Owner-only Files controls, independent of the source file. |
 | GET | `/api/files/resolve` | I | Resolve ancestor navigation and existence | React file browser; view/navigation helpers are paired UI transport. |
 | GET | `/api/files/tree` | I | List browsable directory entries | React file browser; view/navigation helpers are paired UI transport. |
 | GET | `/api/files/wikilinks` | I | Read or refresh cached slug-to-path map | React file browser; view/navigation helpers are paired UI transport. |
@@ -270,7 +273,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 237 declared endpoints are mounted regardless of backend, renderer or
+All 240 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -924,7 +927,8 @@ caller on all of these and on `/api/files/tree`, and the tree and
 
 Default response is `FileContentResponse`:
 `{ path, kind: "markdown" | "html" | "text" | "binary", size, mtime, mime,
-content?: string }`. Binary files return metadata at any size. When the
+content?: string, htmlSha256?: string }`. HTML carries a lowercase hex
+SHA-256 of the file bytes before text decoding. Binary files return metadata at any size. When the
 extension does not determine the kind, classification reads at most the first
 4 KiB. Text content is limited to 25 MiB (26,214,400 bytes).
 
@@ -1626,7 +1630,10 @@ knowledge-base content or narrow existing generic `/api/share` intake.
 `GET /api/files/html?path=…` is protected and serves an `.html`/`.htm` file
 (extension matched case-insensitively, on the requested path and on the file
 it resolves to) under the same path and auth rules as the raw file route.
-The preview accepts files up to 25 MiB (26,214,400 bytes). Missing `path` is
+The preview accepts files up to 25 MiB (26,214,400 bytes). Files passes
+`htmlSha256` as the optional `sha256` query parameter to bind the iframe,
+new tab and preview check to the loaded version. A different digest on
+GET or HEAD returns 409 `file_changed`. Missing `path` is
 400 `missing_path`. Another extension or a symlink to a non-HTML file is 400
 `not_html`. An oversized HTML preview is 413 `{ error:"file_too_large", size }`.
 Path and missing-file errors follow the raw route. This is an internal UI
@@ -1659,6 +1666,61 @@ real-Chrome test `packages/ui-react/tests/html-preview-runtime.test.ts`
 asserts the isolation and both accepted behaviours. In a split topology, where
 the client is served from another origin, `frame-ancestors 'self'` refuses the
 preview frame; the new-tab link is not subject to framing rules.
+
+## Public HTML links
+
+The Files controls use three internal routes on the authenticated app. They
+require the host owner and send `Cache-Control: private, no-store`. The two
+mutations require the exact browser Origin, including the scheme. Behind a
+trusted TLS proxy, preserve Host and forward the scheme.
+
+- `GET /api/files/links?capability=1` returns `{ enabled }` without any links.
+  An invalid configured origin adds `configurationError: "invalid_origin"`
+  for the authenticated owner. With sharing configured under an unsupported
+  authentication mode, the host operator sees `configurationError: "unsupported_auth"`
+  if the host recognizes that operator as its owner. A temporary UI database reports
+  `configurationError: "ephemeral_database"` because it loses snapshots
+  on restart. An unconfigured host stays silent. Without
+  the query it returns `{ enabled, links }` with each active snapshot's `id`, source
+  `path`, public `url` and `createdAt` in epoch milliseconds. Links from a
+  previous sharing origin have `inactive: true` in place of `url`. A copy
+  with missing or invalidated parts has `unavailable: true` in place of
+  `url`. A detected checksum mismatch also records `checksumFailedAt` in
+  epoch milliseconds. The owner can revoke any of these to release storage.
+  If the private app uses the share hostname, even on a different port,
+  both reads report `enabled: false` and `configurationError: "same_hostname"`.
+  The list returns only `id`, `path`, `createdAt` and `revokeOnly: true` for
+  each copy. Existing links may still be public. The owner can revoke them
+  but cannot publish or copy a URL on that hostname.
+- `POST /api/files/links` accepts JSON `{ path, sha256 }` up to 16 KiB. The
+  server checks the lowercase hex SHA-256 of the loaded file against the
+  bytes it will publish. The preview path, extension and 25 MiB limit apply.
+  Composer originals are excluded. Success returns 201 with the link record.
+  A changed file returns 409. The limit of 100 links or 128 MiB of snapshots
+  per brain returns 429. Revoke a link to free space.
+- `DELETE /api/files/links/:id` returns 204 even if the link is already gone.
+  The id cannot be used to view the public file.
+
+The [separate public handler](integration-contract/package-api.md#asynchronous-ui-startup)
+accepts unauthenticated GET and HEAD at `/s/<token>`. The token contains 32
+random bytes encoded as base64url. The path never includes a file name.
+A valid link serves the frozen HTML inline until revoked. The reader
+checks the SHA-256 of each stored part before sending it. A failure during
+a download stops the stream without sending the affected part. A confirmed
+checksum mismatch makes the copy unavailable on subsequent requests. If
+the database cannot record the failure, the running host keeps the link
+hidden and retries the write until it succeeds or the owner revokes it.
+The handler returns a common 404 for other methods, paths, hosts and unknown
+or revoked links. It has no application routes or fallback.
+
+The public response uses the [preview sandbox](#interactive-html-preview-additive-1084)
+with `frame-ancestors 'none'`, `base-uri 'none'`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, `Cache-Control: private, no-store` and
+`X-Robots-Tag: noindex, nofollow, noarchive`. Share only HTML intended for
+recipients to read in full. Its scripts can navigate the tab, including to a
+destination carrying the link, its contents or text entered into the page.
+Anyone with the URL can forward it. Revocation stops future access and cannot
+erase copies someone has already saved.
 
 <a id="gmail-message-body-internal-0460-4207"></a>
 

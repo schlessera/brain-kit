@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, read, readSync, realpathSync } from "node:fs";
 import { readdir, stat, realpath } from "node:fs/promises";
 import { join, relative, resolve, sep, posix } from "node:path";
@@ -541,6 +542,7 @@ interface FileContent {
   mtime: number;
   mime: string;
   content?: string;
+  htmlSha256?: string;
 }
 
 export async function readFileContent(
@@ -574,6 +576,7 @@ export async function readFileContent(
       ...metadata,
       size: bytes.length,
       content: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes),
+      ...(kind === "html" ? { htmlSha256: createHash("sha256").update(bytes).digest("hex") } : {}),
     };
   } finally {
     closeSync(fd);

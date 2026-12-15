@@ -1,5 +1,5 @@
 import { BackendRequestError, textParts } from "@schlessera/brain-ui-sdk/server";
-import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/internal";
+import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/internal/worker-runtime";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   type StateRoomObservation,
@@ -243,6 +243,53 @@ export const piWorkerMessage = z.discriminatedUnion("type", [
     .strict(),
 ]);
 export type PiWorkerMessage = z.infer<typeof piWorkerMessage>;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Exact-shape fast path for high-frequency streaming `text_delta` and
+ * `thinking_delta` frames (#6301). Enforces the same `.strict()` key sets and
+ * primitive types as `piWorkerMessage`, delegating every other frame — and any
+ * malformed or extra-key input — to `piWorkerMessage.parse(raw)`.
+ */
+export function parsePiWorkerMessage(raw: unknown): PiWorkerMessage {
+  if (isPlainObject(raw) && raw.type === "event") {
+    const outerKeys = Object.keys(raw);
+    if (outerKeys.length === 2 && Object.hasOwn(raw, "event")) {
+      const event = raw.event;
+      if (isPlainObject(event) && event.type === "message_update") {
+        const eventKeys = Object.keys(event);
+        if (eventKeys.length === 2 && Object.hasOwn(event, "assistantMessageEvent")) {
+          const update = event.assistantMessageEvent;
+          if (
+            isPlainObject(update) &&
+            (update.type === "text_delta" || update.type === "thinking_delta") &&
+            typeof update.delta === "string"
+          ) {
+            const updateKeys = Object.keys(update);
+            if (updateKeys.length === 2) {
+              return {
+                type: "event",
+                event: {
+                  type: "message_update",
+                  assistantMessageEvent: {
+                    type: update.type,
+                    delta: update.delta,
+                  },
+                },
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+  return piWorkerMessage.parse(raw);
+}
 
 export const piOutputStatus = z
   .object({

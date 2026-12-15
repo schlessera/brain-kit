@@ -37,9 +37,9 @@ import {
 import { INFERENCE_RELAY_PLACEHOLDER } from "@schlessera/brain-common/internal/provider-unavailable";
 import { observeDiagnostic } from "@schlessera/brain-ui-sdk/internal";
 
+import { WORKER_INFERENCE_DIR, WORKER_INFERENCE_SOCKET } from "./worker-constants.js";
 /** Where the relay directory appears inside a restricted worker. */
-export const WORKER_INFERENCE_DIR = "/run/brain-inference";
-export const WORKER_INFERENCE_SOCKET = `${WORKER_INFERENCE_DIR}/relay.sock`;
+export { WORKER_INFERENCE_DIR, WORKER_INFERENCE_SOCKET };
 /** The value a worker holds where a credential would be. Never a secret; the CLI never sends it (#1673). */
 export const INFERENCE_PLACEHOLDER = INFERENCE_RELAY_PLACEHOLDER;
 /** A request body larger than this is refused before anything is forwarded. */
@@ -713,11 +713,18 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       reader?.releaseLock();
     }
     mark("bodyMs");
-    const body = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-      body.set(chunk, offset);
-      offset += chunk.byteLength;
+    let body: Uint8Array<ArrayBuffer>;
+    if (chunks.length === 0) {
+      body = new Uint8Array(0);
+    } else if (chunks.length === 1 && chunks[0]!.buffer instanceof ArrayBuffer) {
+      body = chunks[0] as Uint8Array<ArrayBuffer>;
+    } else {
+      body = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
     }
     const headers = new Headers();
     for (const [name, value] of request.headers)
@@ -813,10 +820,12 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
     }
     let recordingLost = false;
-    const responseWaits = operation?.pendingRecording
+    const responseWaits = operation
       ? function* () {
-          for (const pending of operation.pendingRecording!()) {
-            yield pending.catch((error) => {
+          const pending = operation.pendingRecording?.();
+          if (!pending) return;
+          for (const item of pending) {
+            yield item.catch((error) => {
               recordingLost = true;
               throw error;
             });
@@ -943,10 +952,8 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
           failStream(controller, cause.failure);
           return;
         }
-        if (!(await waitRecording())) {
-          failStream(controller, operation?.failure() ?? { ok: false, reason: "unavailable" });
-          return;
-        }
+        // `upstreamReader.read()` has already awaited `operation.pendingRecording?.()`
+        // and charged the chunk immediately prior to returning `next`.
         const failure = next.deliver(() => {
           if (next.done) {
             const tail = scrub(new Uint8Array(0), true);

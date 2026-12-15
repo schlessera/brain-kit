@@ -8,6 +8,9 @@
 import { expect, test } from "bun:test";
 import type { Database, Statement } from "bun:sqlite";
 import { createUiDb } from "../src/db/client.js";
+import { createPrincipal } from "../src/db/principals.js";
+import { createGovernanceWrites } from "../src/governance/event-writes.js";
+import { createSafetyCollector } from "../src/governance/safety-collector.js";
 import { safetyEvidenceSequence, safetyProjection } from "../src/governance/safety-store.js";
 import { reconcileInboxBudgets } from "../src/inbox/budget.js";
 
@@ -60,25 +63,72 @@ const fullScans = (steps: string[], names: string[]) =>
       !/ USING (COVERING )?INDEX /.test(step),
   );
 
-test("the safety projection and evidence sequence a turn, a write and every subscribed socket read scan no ledger table (#5071)", () => {
+test("the safety projection and evidence sequence a turn, a write and every subscribed socket read scan no ledger table (#5071)", async () => {
   const db = createUiDb(":memory:");
   try {
-    const statements = recorded(db, () => {
+    const emptyStatements = recorded(db, () => {
       safetyProjection(db, null, "odysseus-voyage");
       safetyEvidenceSequence(db, null, "odysseus-voyage");
     });
+    const owner = createPrincipal(db, {
+      authMethod: "password",
+      label: "Odysseus",
+      ttlSeconds: 3600,
+    });
+    const writes = createGovernanceWrites(db);
+    await writes.safetyBegin({
+      turnId: "turn-plan-1",
+      bindingId: "bind-plan-1",
+      principalId: owner.id,
+      sessionId: null,
+      backendId: "claude",
+      at: 1000,
+    });
+    await writes.safetyReady("turn-plan-1", "claude", 1);
+    const collector = createSafetyCollector(db, writes, {
+      turnId: "turn-plan-1",
+      bindingId: "bind-plan-1",
+      backendId: "claude",
+      sessionId: () => null,
+      shellProxied: () => true,
+      signal: new AbortController().signal,
+    });
+    await collector.begin("call-plan-1", "WebFetch", { url: "https://ithaca.example/log" });
+    let populatedProjection: ReturnType<typeof safetyProjection> | undefined;
+    const populatedStatements = recorded(db, () => {
+      populatedProjection = safetyProjection(db, "turn-plan-1", null);
+      safetyEvidenceSequence(db, "turn-plan-1", null);
+    });
+    expect(
+      populatedProjection?.unresolvedCount,
+      "populated setup has unresolved taint",
+    ).toBeGreaterThan(0);
+    const statements = [...emptyStatements, ...populatedStatements];
     const ledger = statements.filter(({ sql }) =>
-      /\bFROM safety_(collections|records) [cr]\b/.test(sql),
+      /\bFROM safety_(collections|records|bindings|decisions|pending)\b/.test(sql),
     );
     expect(ledger.length, "both read the ledger").toBeGreaterThanOrEqual(4);
+    expect(
+      populatedStatements.some(({ sql }) => /\bFROM safety_records\b/.test(sql)),
+      "populated path reads safety_records",
+    ).toBe(true);
+    expect(
+      populatedStatements.some(({ sql }) => /\bFROM safety_bindings\b/.test(sql)),
+      "populated path reads safety_bindings",
+    ).toBe(true);
     const scans = ledger.flatMap(({ sql, params }) =>
       fullScans(plan(db, sql, params), [
         "c",
         "r",
         "d",
         "b",
+        "p",
+        "x",
         "safety_collections",
         "safety_records",
+        "safety_bindings",
+        "safety_decisions",
+        "safety_pending",
       ]).map((step) => ({ sql: sql.replace(/\s+/g, " ").slice(0, 80), step })),
     );
     expect(scans, "SAFETY_PROJECTION_SCANS_NO_LEDGER_TABLE").toEqual([]);

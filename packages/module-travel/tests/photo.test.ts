@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "fs";
-import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import sharp from "sharp";
 import * as exifr from "exifr";
 import { cleanup, makeTempBrain, runCli } from "../../core/tests/cli-harness.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
 import type { PhotoReport } from "../src/photo.js";
 import { writePhotoCopy } from "../src/photo.js";
 import { metadataMarkers, taggedPhoto } from "./photo-fixtures.js";
@@ -90,6 +91,7 @@ describe("photo publication through the actual filesystem", () => {
     expect(hash(readFileSync(target))).toBe(hash(arriving));
     expect(output!).toBe(join(directory, "ithaca-2.jpg"));
     expect(hash(readFileSync(output!))).toBe(hash(small));
+    expect(fs.statSync(output!).nlink, "PHOTO_SINGLE_LINK").toBe(1);
     expect(readdirSync(directory).sort()).toEqual(["ithaca-2.jpg", "ithaca.jpg"]);
   });
 
@@ -137,7 +139,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) cleanup(root);
 });
 
-describe("real travel photo CLI", () => {
+// Keep process timezones, exit codes and both output streams at the bin
+// boundary. The other cases run the same CLI serially with real codecs.
+describe.serial("real travel photo CLI", () => {
+  const copyPhoto = (root: string, source: string, to = "photos") =>
+    runCliInProcess(root, ["travel", "photo", source, "--to", to]);
+
   test("reports original capture time and GPS without inventing a timezone", async () => {
     const root = brain();
     write(root, "inputs/ithaca.jpg", tagged);
@@ -151,7 +158,10 @@ describe("real travel photo CLI", () => {
     ]);
     expect(result.code).toBe(0);
     const photo = report(result.stdout);
+    expect(Object.keys(JSON.parse(result.stdout)), "PHOTO_ENVELOPE").toEqual(["photo"]);
     expect(photo.files).toHaveLength(1);
+    expect(photo.files[0].source, "PHOTO_SOURCE").toBe("inputs/ithaca.jpg");
+    expect(photo.files[0].date_source, "PHOTO_UNNAMED").toBe("none");
     expect(photo.errors).toEqual([]);
     expect(photo.files[0].captured_at).toBe("2026-07-15T12:34:56+02:00");
     expect(photo.files[0].location?.lat).toBeCloseTo(38.37);
@@ -173,9 +183,10 @@ describe("real travel photo CLI", () => {
     const webp = await sharp(original).keepMetadata().webp().toBuffer();
     expect((await sharp(webp).metadata()).exif?.length).toBeGreaterThan(0);
     write(root, "inputs/ithaca.webp", webp);
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.webp", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.webp");
     expect(result.code).toBe(0);
     const file = report(result.stdout).files[0];
+    expect(file.output, "PHOTO_WEBP_OUTPUT").toBe("photos/ithaca.jpg");
     expect(file.captured_at).toBe("2026-07-15T12:34:56.1234-03:30");
     expect(file.location?.lat).toBeCloseTo(-38.37);
     expect(file.location?.lon).toBeCloseTo(-20.73);
@@ -185,7 +196,7 @@ describe("real travel photo CLI", () => {
   test("reduces and rotates actual pixels before dropping orientation", async () => {
     const root = brain();
     write(root, "inputs/ithaca.jpg", tagged);
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(result.code).toBe(0);
     const file = report(result.stdout).files[0];
     const path = join(root, file.output),
@@ -213,7 +224,7 @@ describe("real travel photo CLI", () => {
     const original = await exifr.parse(tagged, ALL_TAGS);
     expect(Object.keys(original).length).toBeGreaterThan(10);
     expect(metadataMarkers(tagged).length).toBeGreaterThan(4);
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(result.code).toBe(0);
     expect(report(result.stdout).files).toHaveLength(1);
     const bytes = readFileSync(join(root, report(result.stdout).files[0].output));
@@ -230,12 +241,11 @@ describe("real travel photo CLI", () => {
     write(root, "inputs/ithaca.jpg", tagged);
     const existing = Buffer.from("Odysseus keeps this existing photo");
     write(root, "photos/ithaca.jpg", existing);
-    expect(existing.length).toBeGreaterThan(0);
-    const first = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const first = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(first.code).toBe(0);
     expect(hash(readFileSync(join(root, "photos/ithaca.jpg")))).toBe(hash(existing));
     expect(report(first.stdout).files[0].output).toBe("photos/ithaca-2.jpg");
-    const second = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const second = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(second.code).toBe(0);
     expect(report(second.stdout).files[0].output).toBe("photos/ithaca-3.jpg");
     expect(hash(readFileSync(join(root, "inputs/ithaca.jpg")))).toBe(hash(tagged));
@@ -249,7 +259,7 @@ describe("real travel photo CLI", () => {
   test("a source in the output directory is never replaced by its stripped copy", async () => {
     const root = brain();
     write(root, "photos/ithaca.jpg", tagged);
-    const result = await runCli(root, ["travel", "photo", "photos/ithaca.jpg", "--to", "photos"]);
+    const result = await copyPhoto(root, "photos/ithaca.jpg");
     expect(result.code).toBe(0);
     expect(report(result.stdout).files[0].output).toBe("photos/ithaca-2.jpg");
     expect(hash(readFileSync(join(root, "photos/ithaca.jpg")))).toBe(hash(tagged));
@@ -261,7 +271,7 @@ describe("real travel photo CLI", () => {
   test("small transparent inputs become white-backed JPEGs without upscaling or fabricated capture data", async () => {
     const root = brain();
     write(root, "inputs/penelope.png", small);
-    const result = await runCli(root, ["travel", "photo", "inputs/penelope.png", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/penelope.png");
     expect(result.code).toBe(0);
     const file = report(result.stdout).files[0];
     const bytes = readFileSync(join(root, file.output)),
@@ -271,14 +281,25 @@ describe("real travel photo CLI", () => {
     expect(file.captured_at).toBeNull();
     expect(file.location).toBeNull();
     const pixels = await sharp(bytes).raw().toBuffer();
-    expect([...pixels.subarray(0, 3)]).toEqual([255, 255, 255]);
+    expect(pixels).toHaveLength(24 * 12 * 3);
+    expect(
+      pixels.every((channel) => channel === 255),
+      "PHOTO_WHITE_BACKGROUND",
+    ).toBe(true);
+    expect(file, "PHOTO_PNG_REPORT").toMatchObject({
+      source: "inputs/penelope.png",
+      output: "photos/penelope.jpg",
+      width: 24,
+      height: 12,
+      bytes: bytes.length,
+    });
   });
 
   test("valid zero GPS coordinates survive and impossible EXIF dates stay unknown", async () => {
     const root = brain();
     const invalidDate = await taggedPhoto({ date: "2026:02:30 12:00:00", zeroGps: true });
     write(root, "inputs/ithaca.jpg", invalidDate);
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(result.code).toBe(0);
     const file = report(result.stdout).files[0];
     expect(file.location).toEqual({ lat: 0, lon: 0 });
@@ -289,9 +310,14 @@ describe("real travel photo CLI", () => {
     const root = brain(),
       originals = brain(),
       input = write(originals, "camera/ithaca.jpg", tagged);
-    const result = await runCli(root, ["travel", "photo", input, "--to", "photos"]);
+    const result = await copyPhoto(root, input);
     expect(result.code).toBe(0);
     expect(report(result.stdout).files).toHaveLength(1);
+    const copy = report(result.stdout).files[0];
+    expect(copy.source, "PHOTO_EXTERNAL_SOURCE").toBe(input);
+    expect(copy.output, "PHOTO_EXTERNAL_PATH").toBe("photos/ithaca.jpg");
+    expect(readdirSync(join(root, "photos")), "PHOTO_NO_SIDECAR").toEqual(["ithaca.jpg"]);
+    expect(metadataMarkers(readFileSync(join(root, copy.output)))).toEqual([]);
     expect(hash(readFileSync(input))).toBe(hash(tagged));
     expect(readdirSync(join(originals, "camera"))).toEqual(["ithaca.jpg"]);
   });
@@ -316,7 +342,9 @@ describe("real travel photo CLI", () => {
       "inputs/troy.jpg",
       "inputs/absent.jpg",
     ]);
-    expect(photo.errors.filter((error) => error.message.length === 0)).toEqual([]);
+    expect(photo.errors[0].message, "PHOTO_INVALID_IMAGE").toMatch(/unsupported|image format/i);
+    expect(photo.errors[1].message, "PHOTO_MISSING_FILE").toContain("ENOENT");
+    expect(result.stderr, "PHOTO_JSON_STDERR").toBe("");
     expect(readdirSync(join(root, "photos"))).toEqual(["ithaca.jpg"]);
     expect(readFileSync(join(root, "inputs/troy.jpg"), "utf8")).toBe("not an image");
   });
@@ -327,7 +355,7 @@ describe("real travel photo CLI", () => {
     const truncated = tagged.subarray(0, scan + 20);
     expect((await sharp(truncated).metadata()).width).toBe(3200);
     write(root, "inputs/ithaca.jpg", truncated);
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(result.code).toBe(2);
     const photo = report(result.stdout);
     expect(photo.errors).toHaveLength(1);
@@ -338,11 +366,16 @@ describe("real travel photo CLI", () => {
   test("animations are refused instead of silently retaining only one frame", async () => {
     const root = brain();
     write(root, "inputs/ithaca.gif", animated);
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.gif", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.gif");
     expect(result.code).toBe(2);
     const photo = report(result.stdout);
     expect(photo.files).toEqual([]);
     expect(photo.errors[0].message).toMatch(/frame|page|animated/i);
+    expect(
+      photo.errors.map((error) => error.source),
+      "PHOTO_ANIMATION_SOURCE",
+    ).toEqual(["inputs/ithaca.gif"]);
+    expect(readdirSync(join(root, "photos")), "PHOTO_NO_ANIMATION").toEqual([]);
   });
 
   test("escaping and symlinked output directories are refused through the CLI", async () => {
@@ -360,7 +393,7 @@ describe("real travel photo CLI", () => {
       "dangling-link",
       "inside-link",
     ]) {
-      const result = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", to]);
+      const result = await copyPhoto(root, "inputs/ithaca.jpg", to);
       expect(result.code).toBe(1);
       expect(result.stderr).toMatch(/root|symlink|outside/i);
     }
@@ -375,7 +408,7 @@ describe("real travel photo CLI", () => {
     const retained = write(outside, "retained.jpg", "Odysseus retains this");
     mkdirSync(join(root, "photos"));
     symlinkSync(retained, join(root, "photos/ithaca.jpg"));
-    const result = await runCli(root, ["travel", "photo", "inputs/ithaca.jpg", "--to", "photos"]);
+    const result = await copyPhoto(root, "inputs/ithaca.jpg");
     expect(result.code).toBe(2);
     expect(report(result.stdout).files).toEqual([]);
     expect(report(result.stdout).errors[0].message).toMatch(/symlink/i);
@@ -385,15 +418,21 @@ describe("real travel photo CLI", () => {
   test("argument errors do no work and dash-leading filenames remain positional after --", async () => {
     const root = brain();
     write(root, "-ithaca.png", small);
-    for (const args of [
-      [],
-      ["--to", "photos"],
-      ["-ithaca.png"],
-      ["-ithaca.png", "--to"],
-      ["--to", "photos", "--to", "other", "inputs/no.jpg"],
-    ]) {
-      const result = await runCli(root, ["travel", "photo", ...args]);
-      expect(result.code).toBe(1);
+    for (const [args, diagnostic] of [
+      [[], "Usage: brain travel photo <files> --to <dir>"],
+      [["--to", "photos"], "Usage: brain travel photo <files> --to <dir>"],
+      [["-ithaca.png"], "Unknown photo argument: -ithaca.png. Use --"],
+      [["-ithaca.png", "--to"], "Unknown photo argument: -ithaca.png. Use --"],
+      [["--to", "photos", "--to", "other", "inputs/no.jpg"], "Duplicate --to."],
+      [["ithaca.png", "--to"], "--to requires a value."],
+      [["ithaca.png", "--to", "-photos"], "--to requires a value."],
+    ] as const) {
+      const run = args.length === 1 ? runCli : runCliInProcess;
+      const result = await run(root, ["travel", "photo", ...args]);
+      expect(result.code, "PHOTO_ARGUMENT_EXIT").toBe(1);
+      expect(result.stderr, "PHOTO_ARGUMENT_DIAGNOSTIC").toContain(diagnostic);
+      expect(result.stdout, "PHOTO_REFUSAL_STDOUT").toBe("");
+      expect(existsSync(join(root, "photos")), "PHOTO_NO_EARLY_OUTPUT").toBe(false);
     }
     const result = await runCli(root, [
       "travel",
@@ -416,6 +455,113 @@ describe("real travel photo CLI", () => {
       "-ithaca.png",
     ]);
     expect(human.code).toBe(0);
-    expect(human.stdout).toContain("photos/-ithaca-2.jpg");
+    expect(human.stdout.trim(), "PHOTO_HUMAN_COPY").toBe(
+      "-ithaca.png → photos/-ithaca-2.jpg (24×12)",
+    );
+    expect(human.stderr).toBe("");
+  });
+
+  test("a mixed human batch separates saved paths from per-input errors", async () => {
+    const root = brain();
+    write(root, "inputs/ithaca.png", small);
+    write(root, "inputs/scheria.png", small);
+    const result = await runCli(root, [
+      "travel",
+      "photo",
+      "inputs/ithaca.png",
+      "inputs",
+      "inputs/scheria.png",
+      "--to",
+      "photos",
+      "--human",
+    ]);
+    expect(result.code, "PHOTO_MIXED_EXIT").toBe(2);
+    expect(result.stdout.trim().split("\n"), "PHOTO_HUMAN_SUCCESSES").toEqual([
+      "inputs/ithaca.png → photos/ithaca.jpg (24×12)",
+      "inputs/scheria.png → photos/scheria.jpg (24×12)",
+    ]);
+    expect(result.stderr.trim(), "PHOTO_HUMAN_ERROR").toBe("inputs: Photo source is not a file");
+    expect(readdirSync(join(root, "photos")).sort()).toEqual(["ithaca.jpg", "scheria.jpg"]);
+  });
+
+  test("a readable vector is refused before a JPEG is published", async () => {
+    const root = brain();
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12"/></svg>';
+    const path = write(root, "inputs/ithaca.svg", svg);
+    expect((await sharp(path).metadata()).format).toBe("svg");
+    const result = await copyPhoto(root, "inputs/ithaca.svg");
+    expect(result.code, "PHOTO_VECTOR_REFUSED").toBe(2);
+    expect(report(result.stdout), "PHOTO_RASTER_DIAGNOSTIC").toEqual({
+      files: [],
+      errors: [{ source: "inputs/ithaca.svg", message: "Photo requires a supported raster image" }],
+    });
+    expect(readdirSync(join(root, "photos"))).toEqual([]);
+  });
+
+  test("camera fields are validated independently at their boundaries", async () => {
+    const root = brain();
+    // Tiny real EXIF blocks keep this matrix independent of the rotation fixture.
+    const cameras = [
+      ["ithaca", 90, 180, "0012", "+00:00"],
+      ["scheria", 91, 20, "12x", "-03:30"],
+      ["troy", 38, 181, "03", "+24:00"],
+      ["pylos", 38, 20, "1", "+02:60"],
+    ] as const;
+    const inputs: string[] = [];
+    for (const [name, lat, lon, fraction, offset] of cameras) {
+      const source = `inputs/${name}.jpg`;
+      const bytes = await sharp(small)
+        .withExif({
+          IFD2: {
+            DateTimeOriginal: "2026:07:12 08:09:10",
+            SubSecTimeOriginal: fraction,
+            OffsetTimeOriginal: offset,
+          },
+          IFD3: {
+            GPSLatitudeRef: "N",
+            GPSLongitudeRef: "E",
+            GPSLatitude: `${lat}/1 0/1 0/1`,
+            GPSLongitude: `${lon}/1 0/1 0/1`,
+          },
+        })
+        .jpeg()
+        .toBuffer();
+      write(root, source, bytes);
+      inputs.push(source);
+    }
+    const result = await runCliInProcess(root, [
+      "travel",
+      "photo",
+      ...inputs,
+      "--to",
+      "photos",
+      "--json",
+    ]);
+    expect(result.code, result.stderr).toBe(0);
+    const { files, errors } = report(result.stdout);
+    expect(errors).toEqual([]);
+    expect(
+      files.map((file) => file.source),
+      "PHOTO_CAMERA_ORDER",
+    ).toEqual(inputs);
+    expect(
+      files.map((file) => file.location),
+      "PHOTO_GPS_BOUNDS",
+    ).toEqual([{ lat: 90, lon: 180 }, null, null, { lat: 38, lon: 20 }]);
+    expect(
+      files.map((file) => file.captured_at),
+      "PHOTO_CAMERA_TIME",
+    ).toEqual([
+      "2026-07-12T08:09:10.0012+00:00",
+      "2026-07-12T08:09:10-03:30",
+      "2026-07-12T08:09:10.03",
+      "2026-07-12T08:09:10.1",
+    ]);
+    for (const file of files) {
+      const jpeg = readFileSync(join(root, file.output));
+      expect(file.bytes, "PHOTO_ENCODED_SIZE").toBe(jpeg.length);
+      expect(metadataMarkers(jpeg)).toEqual([]);
+    }
   });
 });

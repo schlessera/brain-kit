@@ -1505,6 +1505,39 @@ const clipText = (text: string) => clip(text.replace(/[\u0000-\u001f\u007f]/g, "
  * proves it never ran. Owing it is restrictive only: it needs no healthy
  * recorder, only an open collection to gap if the result never comes.
  */
+/** Opens a safety obligation inside an active transaction (#6204). */
+export function openSafetyObligationInTx(
+  db: Database,
+  turnId: string,
+  id: string,
+  toolUseId: string,
+  tool: string,
+  at = Date.now(),
+): void {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id))
+    throw new SafetyUnavailable("Invalid safety obligation identity");
+  const c = collection(db, turnId);
+  if (!c) throw new SafetyUnavailable("Safety obligation requires a collection");
+  live(db, c, true);
+  const prior = one<{ collection_id: string } | null>(
+    db,
+    "SELECT collection_id FROM safety_obligations WHERE id=?",
+    id,
+  );
+  if (prior) {
+    if (prior.collection_id !== c.id) throw new SafetyUnavailable("Conflicting safety obligation");
+    return;
+  }
+  if (
+    one<{ n: number }>(db, "SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?", c.id)
+      .n >= OBLIGATIONS
+  )
+    throw new SafetyCapacityExhausted("Safety obligation capacity exhausted", "turn");
+  db.query(
+    "INSERT INTO safety_obligations(id,collection_id,tool_use_id,tool,opened_at) VALUES(?,?,?,?,?)",
+  ).run(id, c.id, clipText(toolUseId), clipText(tool), at);
+}
+
 export function openSafetyObligation(
   db: Database,
   turnId: string,
@@ -1514,32 +1547,7 @@ export function openSafetyObligation(
   at = Date.now(),
 ): void {
   db.transaction(() => {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id))
-      throw new SafetyUnavailable("Invalid safety obligation identity");
-    const c = collection(db, turnId);
-    if (!c) throw new SafetyUnavailable("Safety obligation requires a collection");
-    live(db, c, true);
-    const prior = one<{ collection_id: string } | null>(
-      db,
-      "SELECT collection_id FROM safety_obligations WHERE id=?",
-      id,
-    );
-    if (prior) {
-      if (prior.collection_id !== c.id)
-        throw new SafetyUnavailable("Conflicting safety obligation");
-      return;
-    }
-    if (
-      one<{ n: number }>(
-        db,
-        "SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?",
-        c.id,
-      ).n >= OBLIGATIONS
-    )
-      throw new SafetyCapacityExhausted("Safety obligation capacity exhausted", "turn");
-    db.query(
-      "INSERT INTO safety_obligations(id,collection_id,tool_use_id,tool,opened_at) VALUES(?,?,?,?,?)",
-    ).run(id, c.id, clipText(toolUseId), clipText(tool), at);
+    openSafetyObligationInTx(db, turnId, id, toolUseId, tool, at);
   }).immediate();
 }
 /** Its result is durably recorded. Once the collection ended the call's gap
@@ -1871,24 +1879,9 @@ export function safetyProjectionWithOverlay(
   excludedPending: readonly string[] = [],
 ): SafetyProjection {
   return readSnapshot(db, () => {
-    const projection = readSafetyProjection(db, turnId, sessionId, excludedPending);
-    const { pending: local, failed: lost } = safetyLocalOverlay(
-      db,
-      turnId,
-      sessionId,
-      excludedPending,
-    );
-    if (local || lost) {
-      projection.restriction = "restricted";
-      projection.pendingCount = Math.max(local, projection.pendingCount);
-      if (local && !projection.reasons.includes("recording_pending"))
-        projection.reasons.push("recording_pending");
-      if (lost) {
-        projection.coverage.state = "incomplete";
-        if (!projection.reasons.includes("recording_failed"))
-          projection.reasons.push("recording_failed");
-      }
-    }
+    const { s, cs, turns, collectionIds } = readScopedCollections(db, turnId, sessionId);
+    const { projection } = buildSafetyProjection(db, s, cs, collectionIds, excludedPending);
+    applyLocalOverlay(db, projection, turns, sessionId, excludedPending);
     return projection;
   });
 }
@@ -2047,6 +2040,83 @@ export function sessionHistoryGeneration(
   return owner ? `${safetyGen}:d${owner.generation}` : safetyGen;
 }
 
+function maxSequence(a: string, b: string): string {
+  if (a.length !== b.length) return a.length > b.length ? a : b;
+  return a >= b ? a : b;
+}
+
+type ScopedCollection = Collection & { readable: number; acknowledged_count: number };
+
+function readScopedCollections(
+  db: Database,
+  turnId: string | null,
+  sessionId: string | null,
+): { s: Session | null; cs: ScopedCollection[]; turns: Set<string>; collectionIds: string } {
+  const { s, scope, args } = safetyScope(db, turnId, sessionId);
+  // Explicit columns: enforcement never reads the display-only tool_reuse (#4513).
+  const cs = db
+    .query(`SELECT ${COLLECTION_COLUMNS},json_valid(c.acknowledged) IS 1 readable,
+      CASE WHEN json_valid(c.acknowledged) THEN json_array_length(c.acknowledged) ELSE 0 END acknowledged_count
+      FROM safety_collections c WHERE ${scope} ORDER BY c.rowid`)
+    .all(...args) as ScopedCollection[];
+  const turns = new Set<string>(cs.map((c) => c.turn_id));
+  if (turnId !== null) turns.add(turnId);
+  const collectionIds = cs.length ? JSON.stringify(cs.map((c) => c.id)) : "[]";
+  return { s, cs, turns, collectionIds };
+}
+
+function sequenceForCollections(
+  db: Database,
+  cs: readonly ScopedCollection[],
+  collectionIds: string,
+  hasRecords: boolean,
+  excludedOccurrenceIds: readonly string[],
+  excludedCollectionStarts: readonly string[],
+  excludeOccurrenceKindOnly = false,
+): string {
+  if (!cs.length) return "0";
+  let best = "0";
+  const excludedStarts = excludedCollectionStarts.length
+    ? new Set(excludedCollectionStarts)
+    : undefined;
+  for (const c of cs) {
+    if (!excludedStarts?.has(c.id)) best = maxSequence(best, c.start_revision);
+    if (c.end_revision !== null) best = maxSequence(best, c.end_revision);
+  }
+  const binding = one<{ sequence: string } | null>(
+    db,
+    `SELECT b.sequence FROM safety_bindings b
+     WHERE b.binding_id IN (SELECT value FROM json_each(?))
+     ORDER BY length(b.sequence) DESC, b.sequence DESC LIMIT 1`,
+    collectionIds,
+  );
+  if (binding) best = maxSequence(best, binding.sequence);
+  if (!hasRecords) return best;
+  const recordFilter =
+    excludedOccurrenceIds.length === 0
+      ? ""
+      : excludeOccurrenceKindOnly
+        ? " AND NOT(r.kind='occurrence' AND r.id IN (SELECT value FROM json_each(?)))"
+        : " AND (r.occurrence_id IS NULL OR r.occurrence_id NOT IN (SELECT value FROM json_each(?)))";
+  const recordParams: string[] = [collectionIds];
+  if (excludedOccurrenceIds.length > 0) recordParams.push(JSON.stringify(excludedOccurrenceIds));
+  const recordRow = one<{ sequence: string } | null>(
+    db,
+    `SELECT sequence FROM (
+       SELECT r.sequence FROM safety_records r
+       WHERE r.collection_id IN (SELECT value FROM json_each(?))${recordFilter}
+       UNION ALL
+       SELECT d.sequence FROM safety_decisions d
+       JOIN safety_records r ON r.id=d.occurrence_id
+       WHERE r.collection_id IN (SELECT value FROM json_each(?))
+     ) ORDER BY length(sequence) DESC, sequence DESC LIMIT 1`,
+    ...recordParams,
+    collectionIds,
+  );
+  if (recordRow) best = maxSequence(best, recordRow.sequence);
+  return best;
+}
+
 /** Last immutable append in the same canonical scope as the aggregate. */
 export function safetyEvidenceSequence(
   db: Database,
@@ -2055,54 +2125,90 @@ export function safetyEvidenceSequence(
   excludedOccurrenceId: string | readonly string[] | null = null,
   excludedCollectionStart: string | readonly string[] | null = null,
 ): string {
-  const { scope, args } = safetyScope(db, turnId, sessionId);
-  const excluded = (value: string | readonly string[] | null) =>
-    JSON.stringify(value === null ? [] : typeof value === "string" ? [value] : value);
-  return (
-    one<{ sequence: string } | null>(
-      db,
-      `SELECT sequence FROM (
-   SELECT r.sequence FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id WHERE ${scope} AND (r.occurrence_id IS NULL OR r.occurrence_id NOT IN (SELECT value FROM json_each(?)))
-   UNION ALL SELECT d.sequence FROM safety_decisions d JOIN safety_records r ON r.id=d.occurrence_id
-     JOIN safety_collections c ON c.id=r.collection_id WHERE ${scope}
-   UNION ALL SELECT b.sequence FROM safety_bindings b JOIN safety_collections c ON c.id=b.binding_id WHERE ${scope}
-   UNION ALL SELECT c.start_revision FROM safety_collections c WHERE ${scope} AND c.id NOT IN (SELECT value FROM json_each(?))
-   UNION ALL SELECT c.end_revision FROM safety_collections c WHERE ${scope} AND c.end_revision IS NOT NULL
- ) ORDER BY length(sequence) DESC,sequence DESC LIMIT 1`,
-      ...args,
-      excluded(excludedOccurrenceId),
-      ...args,
-      ...args,
-      ...args,
-      excluded(excludedCollectionStart),
-      ...args,
-    )?.sequence ?? "0"
+  const { cs, collectionIds } = readScopedCollections(db, turnId, sessionId);
+  if (!cs.length) return "0";
+  const hasRecords = !!db
+    .query(
+      "SELECT 1 FROM safety_records WHERE collection_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+    )
+    .get(collectionIds);
+  const normalize = (value: string | readonly string[] | null): readonly string[] =>
+    value === null ? [] : typeof value === "string" ? [value] : value;
+  return sequenceForCollections(
+    db,
+    cs,
+    collectionIds,
+    hasRecords,
+    normalize(excludedOccurrenceId),
+    normalize(excludedCollectionStart),
   );
 }
-function readSafetyProjection(
+
+function buildSafetyProjection(
   db: Database,
-  turnId: string | null,
-  sessionId: string | null,
+  s: Session | null,
+  cs: readonly ScopedCollection[],
+  collectionIds: string,
   excludedPending: readonly string[],
-): SafetyProjection {
-  const { s, scope, args } = safetyScope(db, turnId, sessionId);
-  // Explicit columns: enforcement never reads the display-only tool_reuse (#4513).
-  const cs = db
-    .query(`SELECT ${COLLECTION_COLUMNS},json_valid(c.acknowledged) IS 1 readable,
-      CASE WHEN json_valid(c.acknowledged) THEN json_array_length(c.acknowledged) ELSE 0 END acknowledged_count
-      FROM safety_collections c WHERE ${scope} ORDER BY c.rowid`)
-    .all(...args) as (Collection & { readable: number; acknowledged_count: number })[];
-  // Match the allowance continuity view: JSON5/JSONB cannot establish a normal interval.
-  if (
-    cs.some((c) => !c.readable) ||
-    one<{ n: number }>(
-      db,
-      `SELECT EXISTS(SELECT 1 FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id
-    WHERE r.kind='occurrence' AND json_valid(r.payload) IS NOT 1 AND ${scope}) n`,
-      ...args,
-    ).n
-  )
-    throw new SafetyUnavailable("Safety evidence is unreadable");
+): { projection: SafetyProjection; hasRecords: boolean } {
+  const m = meta(db);
+  if (cs.some((c) => !c.readable)) throw new SafetyUnavailable("Safety evidence is unreadable");
+  let hasRecords = false;
+  let unresolvedCount = 0;
+  let earliestUnresolvedId: string | null = null;
+  let pending = 0;
+  if (cs.length > 0) {
+    hasRecords = !!db
+      .query(
+        "SELECT 1 FROM safety_records WHERE collection_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+      )
+      .get(collectionIds);
+    if (hasRecords) {
+      // Match the allowance continuity view: JSON5/JSONB cannot establish a normal interval.
+      if (
+        one<{ n: number }>(
+          db,
+          `SELECT EXISTS(SELECT 1 FROM safety_records r
+            WHERE r.collection_id IN (SELECT value FROM json_each(?))
+              AND r.kind='occurrence' AND json_valid(r.payload) IS NOT 1) n`,
+          collectionIds,
+        ).n
+      )
+        throw new SafetyUnavailable("Safety evidence is unreadable");
+      const aggregate = one<{ n: number }>(
+        db,
+        `SELECT COUNT(*) n FROM safety_records r
+         WHERE r.collection_id IN (SELECT value FROM json_each(?)) AND ${unresolvedOccurrence}`,
+        collectionIds,
+      );
+      unresolvedCount = aggregate.n;
+      if (unresolvedCount > 0) {
+        earliestUnresolvedId =
+          one<{ id: string } | null>(
+            db,
+            `SELECT r.id FROM safety_records r
+             WHERE r.collection_id IN (SELECT value FROM json_each(?)) AND ${unresolvedOccurrence}
+             ORDER BY length(r.sequence),r.sequence LIMIT 1`,
+            collectionIds,
+          )?.id ?? null;
+      }
+    }
+    pending = excludedPending.length
+      ? one<{ n: number }>(
+          db,
+          `SELECT COUNT(*) n FROM safety_pending p
+           WHERE p.collection_id IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value=p.id)`,
+          collectionIds,
+          JSON.stringify(excludedPending),
+        ).n
+      : one<{ n: number }>(
+          db,
+          `SELECT COUNT(*) n FROM safety_pending p
+           WHERE p.collection_id IN (SELECT value FROM json_each(?))`,
+          collectionIds,
+        ).n;
+  }
   const epochs = cs.slice(0, 128).map((c) => {
     const acknowledged = JSON.parse(c.acknowledged) as string[];
     const complete =
@@ -2123,63 +2229,183 @@ function readSafetyProjection(
     cs.length > 128 ||
     cs.some((c) => c.gap || c.failure || c.acknowledged_count < SAFETY_DETECTORS.length) ||
     (!!s && s.classification !== "new");
-  const aggregate = one<{ n: number }>(
-    db,
-    `SELECT COUNT(*) n FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id
-   WHERE ${scope} AND ${unresolvedOccurrence}`,
-    ...args,
-  );
-  const first = one<{ id: string } | null>(
-    db,
-    `SELECT r.id FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id
-   WHERE ${scope} AND ${unresolvedOccurrence}
-   ORDER BY length(r.sequence),r.sequence LIMIT 1`,
-    ...args,
-  );
-  const pending = one<{ n: number }>(
-    db,
-    `SELECT COUNT(*) n FROM safety_pending p JOIN safety_collections c ON c.id=p.collection_id WHERE ${scope} AND NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value=p.id)`,
-    ...args,
-    JSON.stringify(excludedPending),
-  ).n;
   const reasons: string[] = [];
-  if (aggregate.n) reasons.push("unresolved");
+  if (unresolvedCount) reasons.push("unresolved");
   if (unknown) reasons.push("coverage_unknown");
   if (pending) reasons.push("recording_pending");
   // Ended failures remain in epoch coverage forever. Once explicit quiescent
   // recovery clears the global latch, they are historical gaps, not an active
   // infrastructure outage that prevents a new restricted turn from running.
-  if (meta(db).failed || cs.some((c) => c.failure && !c.ended)) reasons.push("recording_failed");
-  if (
-    one<{ reason: string | null }>(db, "SELECT reason FROM safety_meta").reason === "capacity" ||
-    cs.some((c) => c.failure === "capacity" && !c.ended)
-  )
+  if (m.failed || cs.some((c) => c.failure && !c.ended)) reasons.push("recording_failed");
+  if (m.reason === "capacity" || cs.some((c) => c.failure === "capacity" && !c.ended))
     reasons.push("capacity");
   return {
-    session: s
-      ? {
-          sessionId: s.session_id,
-          historyOwnerId: s.history_owner_id,
-          historyGeneration: s.generation,
-        }
-      : null,
-    evidenceRevision: meta(db).revision,
-    unresolvedCount: aggregate.n,
-    earliestUnresolvedId: first?.id ?? null,
-    pendingCount: pending,
-    restriction: reasons.length ? "restricted" : "normal",
-    reasons,
-    coverage: {
-      detectorVersion: 1,
-      state: unknown ? (cs.length ? "incomplete" : "unknown") : "complete",
-      epochs,
-      exclusions: [
-        "proxied_shell_local_read",
-        "opaque_tunnel_inner_protocol",
-        ...(unknown ? ["missing_historical_signals"] : []),
-      ],
+    hasRecords,
+    projection: {
+      session: s
+        ? {
+            sessionId: s.session_id,
+            historyOwnerId: s.history_owner_id,
+            historyGeneration: s.generation,
+          }
+        : null,
+      evidenceRevision: m.revision,
+      unresolvedCount,
+      earliestUnresolvedId,
+      pendingCount: pending,
+      restriction: reasons.length ? "restricted" : "normal",
+      reasons,
+      coverage: {
+        detectorVersion: 1,
+        state: unknown ? (cs.length ? "incomplete" : "unknown") : "complete",
+        epochs,
+        exclusions: [
+          "proxied_shell_local_read",
+          "opaque_tunnel_inner_protocol",
+          ...(unknown ? ["missing_historical_signals"] : []),
+        ],
+      },
     },
   };
+}
+
+function applyLocalOverlay(
+  db: Database,
+  projection: SafetyProjection,
+  turns: ReadonlySet<string>,
+  sessionId: string | null,
+  excludedPending: readonly string[],
+): void {
+  const queue = safetyQueue(db);
+  let local = 0;
+  if (queue.pending.size) {
+    for (const p of queue.pending) {
+      if (
+        !excludedPending.includes(p.id) &&
+        ((p.turnId !== null && turns.has(p.turnId)) ||
+          (sessionId !== null && p.sessionId === sessionId))
+      )
+        local++;
+    }
+  }
+  let lost = queue.failed;
+  if (!lost && queue.lostTurns.size) {
+    for (const turn of turns) {
+      if (queue.lostTurns.has(turn)) {
+        lost = true;
+        break;
+      }
+    }
+  }
+  if (local || lost) {
+    projection.restriction = "restricted";
+    projection.pendingCount = Math.max(local, projection.pendingCount);
+    if (local && !projection.reasons.includes("recording_pending"))
+      projection.reasons.push("recording_pending");
+    if (lost) {
+      projection.coverage.state = "incomplete";
+      if (!projection.reasons.includes("recording_failed"))
+        projection.reasons.push("recording_failed");
+    }
+  }
+}
+
+function readSafetyProjection(
+  db: Database,
+  turnId: string | null,
+  sessionId: string | null,
+  excludedPending: readonly string[],
+): SafetyProjection {
+  const { s, cs, collectionIds } = readScopedCollections(db, turnId, sessionId);
+  return buildSafetyProjection(db, s, cs, collectionIds, excludedPending).projection;
+}
+
+/**
+ * Consolidated single-scope snapshot for `createEffectiveSafety` (#6204):
+ * resolves the scope collections once to derive projection, sequence,
+ * membership, recordingAvailable, and operationRecordingAvailable.
+ */
+export function readEffectiveSafetyState(
+  db: Database,
+  turnId: string,
+  sessionId: string | null,
+): {
+  projection: SafetyProjection;
+  sequence: string;
+  membership: number;
+  recordingAvailable: boolean;
+  operationRecordingAvailable: boolean;
+} {
+  const { s, cs, turns, collectionIds } = readScopedCollections(db, turnId, sessionId);
+  const { projection, hasRecords } = buildSafetyProjection(db, s, cs, collectionIds, []);
+  applyLocalOverlay(db, projection, turns, sessionId, []);
+  const sequence = sequenceForCollections(db, cs, collectionIds, hasRecords, [], []);
+  const ownCollection = cs.find((c) => c.turn_id === turnId);
+  const covered = ownCollection?.restricted_begin === 1;
+  const recordingAvailable = covered
+    ? true
+    : !projection.reasons.some(
+        (reason) =>
+          reason === "recording_failed" || reason === "recording_pending" || reason === "capacity",
+      );
+  const operationRecordingAvailable =
+    !safetyQueue(db).lostTurns.has(turnId) &&
+    !(ownCollection !== undefined && ownCollection.failure !== null && !ownCollection.ended);
+  return {
+    projection,
+    sequence,
+    membership: turns.size,
+    recordingAvailable,
+    operationRecordingAvailable,
+  };
+}
+
+/**
+ * Consolidated single-scope snapshot for `createCausalAdmissionSafety` (#6204):
+ * reuses one scope scan for projection, filtered sequence, pending rows, and
+ * independent unresolved checks.
+ */
+export function readCausalAdmissionState(
+  db: Database,
+  turnId: string,
+  sessionId: string | null,
+  ownValid: boolean,
+  ownIds: readonly string[],
+): {
+  turns: string[];
+  sequence: string;
+  projection: SafetyProjection;
+  pendingAll: { id: string }[];
+  independentUnresolved: boolean;
+} {
+  const { s, cs, turns: turnSet, collectionIds } = readScopedCollections(db, turnId, sessionId);
+  const turns = [...turnSet].sort();
+  const { projection, hasRecords } = buildSafetyProjection(db, s, cs, collectionIds, []);
+  applyLocalOverlay(db, projection, turnSet, sessionId, []);
+  const excludedIds = ownValid ? ownIds : [];
+  const sequence = sequenceForCollections(db, cs, collectionIds, hasRecords, excludedIds, [], true);
+  const pendingAll =
+    cs.length > 0 && projection.pendingCount > 0
+      ? (db
+          .query(
+            "SELECT p.id FROM safety_pending p WHERE p.collection_id IN (SELECT value FROM json_each(?)) ORDER BY p.id",
+          )
+          .all(collectionIds) as { id: string }[])
+      : [];
+  const independentUnresolved =
+    projection.unresolvedCount === 0
+      ? false
+      : excludedIds.length === 0
+        ? true
+        : !!db
+            .query(
+              `SELECT 1 FROM safety_records r
+               WHERE r.collection_id IN (SELECT value FROM json_each(?))
+                 AND r.id NOT IN (SELECT value FROM json_each(?))
+                 AND ${unresolvedOccurrence} LIMIT 1`,
+            )
+            .get(collectionIds, JSON.stringify(excludedIds));
+  return { turns, sequence, projection, pendingAll, independentUnresolved };
 }
 /** Explicit detector loss/restart never auto-clears an admitted exposure. */
 export function recoverSafetyCollections(db: Database): void {
@@ -2300,6 +2526,173 @@ export function reserveSafetyWrite(
 }
 export function releaseSafetyWrite(db: Database, id: string): void {
   db.query("DELETE FROM safety_pending WHERE id=?").run(id);
+  advance(db);
+}
+
+export interface SafetyBatchReservationItem {
+  row: GovernanceEventRow;
+  id: string;
+  bytes: number;
+  occurrenceId?: string;
+  terminalOccurrenceId?: string;
+}
+
+/**
+ * Atomically reserves a batch of safety writes in one immediate transaction
+ * while preserving exact `safety_pending` durability and capacity limits (#6204).
+ */
+export function reserveSafetyWriteBatch(
+  db: Database,
+  items: readonly SafetyBatchReservationItem[],
+): void {
+  if (!items.length) return;
+  db.transaction(() => {
+    const collections = new Map<string, Collection>();
+    const checkedLive = new Set<string>();
+    const batchOccurrences = new Map<string, Set<string>>();
+    const seenIds = new Map<string, number>();
+    const pendingToInsert: Array<{
+      id: string;
+      collectionId: string;
+      bytes: number;
+      rows: number;
+      reserved: number;
+      collection: Collection;
+    }> = [];
+    for (const item of items) {
+      const turnId = ensureSafetyEventCollection(db, item.row);
+      let c = collections.get(turnId);
+      if (!c) {
+        c = collection(db, turnId) ?? undefined;
+        if (!c) throw new SafetyUnavailable("Safety reservation requires a collection");
+        collections.set(turnId, c);
+      }
+      const isTerminal = item.terminalOccurrenceId !== undefined;
+      const liveKey = `${c.id}:${isTerminal ? 1 : 0}`;
+      if (!checkedLive.has(liveKey)) {
+        live(db, c, isTerminal);
+        checkedLive.add(liveKey);
+      }
+      if (isTerminal) {
+        const createdInBatch = batchOccurrences.get(c.id)?.has(item.terminalOccurrenceId!) ?? false;
+        if (
+          !createdInBatch &&
+          !db
+            .query(
+              "SELECT 1 FROM safety_records WHERE id=? AND collection_id=? AND kind='occurrence'",
+            )
+            .get(item.terminalOccurrenceId!, c.id)
+        )
+          throw new SafetyUnavailable("Safety terminal reservation identity mismatch");
+      } else if (item.occurrenceId) {
+        let created = batchOccurrences.get(c.id);
+        if (!created) batchOccurrences.set(c.id, (created = new Set()));
+        created.add(item.occurrenceId);
+      }
+      const seenBytes = seenIds.get(item.id);
+      if (seenBytes !== undefined) {
+        if (seenBytes !== item.bytes) throw new SafetyUnavailable("Conflicting safety reservation");
+        continue;
+      }
+      const prior = one<{ bytes: number } | null>(
+        db,
+        "SELECT bytes FROM safety_pending WHERE id=?",
+        item.id,
+      );
+      if (prior) {
+        if (prior.bytes !== item.bytes)
+          throw new SafetyUnavailable("Conflicting safety reservation");
+        seenIds.set(item.id, item.bytes);
+        continue;
+      }
+      seenIds.set(item.id, item.bytes);
+      const rows = isTerminal ? 0 : 4;
+      const reserved = isTerminal ? 0 : item.bytes + VERDICT_BYTES + 2 * TERMINAL_BYTES;
+      pendingToInsert.push({
+        id: item.id,
+        collectionId: c.id,
+        bytes: item.bytes,
+        rows,
+        reserved,
+        collection: c,
+      });
+    }
+    if (!pendingToInsert.length) return;
+    const global = one<{ n: number; bytes: number }>(
+      db,
+      "SELECT COUNT(*) n,COALESCE(SUM(bytes),0) bytes FROM safety_pending",
+    );
+    const totalCount = pendingToInsert.length;
+    const totalPendingBytes = pendingToInsert.reduce((sum, item) => sum + item.bytes, 0);
+    if (
+      global.n + totalCount > SAFETY_LIMITS.brainPending ||
+      global.bytes + totalPendingBytes > SAFETY_LIMITS.brainPendingBytes
+    )
+      throw new SafetyCapacityExhausted("Safety pending capacity exhausted", "turn");
+    // Group pending/ledger capacity checks by collection and insert each
+    // collection's rows immediately after its check so subsequent collections
+    // in a multi-collection batch see earlier reservations against shared-session
+    // and brain-wide limits; any throw rolls back the enclosing transaction.
+    const byCollection = new Map<
+      string,
+      {
+        collection: Collection;
+        count: number;
+        bytes: number;
+        rows: number;
+        reserved: number;
+        items: typeof pendingToInsert;
+      }
+    >();
+    for (const item of pendingToInsert) {
+      let group = byCollection.get(item.collectionId);
+      if (!group) {
+        group = {
+          collection: item.collection,
+          count: 0,
+          bytes: 0,
+          rows: 0,
+          reserved: 0,
+          items: [],
+        };
+        byCollection.set(item.collectionId, group);
+      }
+      group.count++;
+      group.bytes += item.bytes;
+      group.rows += item.rows;
+      group.reserved += item.reserved;
+      group.items.push(item);
+    }
+    const insert = db.query("INSERT INTO safety_pending VALUES(?,?,?,?,?)");
+    for (const group of byCollection.values()) {
+      const c = group.collection;
+      const { scope, args } = safetyScope(db, c.turn_id, c.session_id);
+      const local = one<{ n: number; bytes: number }>(
+        db,
+        `SELECT COUNT(*) n,COALESCE(SUM(p.bytes),0) bytes FROM safety_pending p JOIN safety_collections c ON c.id=p.collection_id
+    WHERE ${scope}`,
+        ...args,
+      );
+      if (
+        local.n + group.count > SAFETY_LIMITS.sessionPending ||
+        local.bytes + group.bytes > SAFETY_LIMITS.sessionPendingBytes
+      )
+        throw new SafetyCapacityExhausted("Safety pending capacity exhausted", "turn");
+      capacity(db, c, group.rows, group.reserved);
+      for (const item of group.items) {
+        insert.run(item.id, item.collectionId, item.bytes, item.rows, item.reserved);
+      }
+    }
+    advance(db);
+  }).immediate();
+}
+
+/** Releases a batch of reserved `safety_pending` entries in the active transaction (#6204). */
+export function releaseSafetyWritesBatch(db: Database, ids: readonly string[]): void {
+  if (!ids.length) return;
+  db.query("DELETE FROM safety_pending WHERE id IN (SELECT value FROM json_each(?))").run(
+    JSON.stringify(ids),
+  );
   advance(db);
 }
 /** Appends legacy taint rows. A row that cannot be appended gives its turn a

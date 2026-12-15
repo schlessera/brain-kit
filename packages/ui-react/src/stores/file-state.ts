@@ -79,6 +79,12 @@ export interface FileState {
 
 type ViewMode = "preview" | "raw";
 
+/** The iframe, new tab and status probe must all refer to the same HTML bytes. */
+export function htmlPreviewUrl(apiBase: string, { path, htmlSha256 }: FileContentResponse): string {
+  const url = `${apiBase}/files/html?path=${encodeURIComponent(path)}`;
+  return htmlSha256 === undefined ? url : `${url}&sha256=${encodeURIComponent(htmlSha256)}`;
+}
+
 export interface FileLoadFailure {
   kind: "unreachable" | "unauthenticated" | "forbidden" | "not-found" | "too-large" | "unknown";
   size?: number;
@@ -432,7 +438,7 @@ export function createFileStore(
       const check = (async () => {
         try {
           const url = html
-            ? `${apiBase()}/files/html?path=${encodeURIComponent(content.path)}`
+            ? htmlPreviewUrl(apiBase(), content)
             : `${apiBase()}/files/content?path=${encodeURIComponent(content.path)}&raw=1`;
           const response = await fetch(url, { method: "HEAD", signal: owner!.signal });
           if (!ownsPreview()) return false;

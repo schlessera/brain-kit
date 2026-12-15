@@ -18,7 +18,7 @@ import type {
 import { BRAIN_LOCK_KEY, type KeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { GIT_LOCK_KEY } from "@schlessera/brain-ui-sdk/internal";
 import { MAINTENANCE_ENTRY, type HostBoundary } from "../brain/host-boundary.js";
-import type { TurnJournal } from "../brain/turn-journal.js";
+import { turnJournalState, type TurnJournal } from "../brain/turn-journal.js";
 import { journalCheck, journalStatement, JournalStatementRefused } from "../brain/journal-store.js";
 import { SELF, processAlive } from "../brain/process-identity.js";
 import type { WriterGate } from "../brain/writer-gate.js";
@@ -677,7 +677,7 @@ export function createStorageRemoval(
         }
         await journal.finish(row.journal_turn_id);
         journalStarted = false;
-        if (journal.summary(row.journal_turn_id).state !== "complete") unresolved = true;
+        if (turnJournalState(journal, row.journal_turn_id) !== "complete") unresolved = true;
       });
       result.state = unresolved
         ? "unknown"

@@ -23,7 +23,12 @@ import { createWorkerViewResolver, type WorkerStableView } from "../activity/wor
 import { isMarkedUntrusted } from "../files/untrusted-marks.js";
 import { createCausalAdmissionSafety } from "./causal-admission.js";
 import { occurrence } from "./occurrence.js";
-import { acceptRecordReply, readRecordingGap, type GovernanceWrites } from "./event-writes.js";
+import {
+  acceptRecordReply,
+  governanceWriteDb,
+  readRecordingGap,
+  type GovernanceWrites,
+} from "./event-writes.js";
 import {
   SafetyObligationLost,
   SafetyRecordingUnavailable,
@@ -674,6 +679,11 @@ export function createSafetyCollector(
           if (tool === "Grep" && options.backendId === "claude") op.grepInput = input;
 
           const effectiveCwd = op.cwdConflict ? undefined : op.cwd;
+          const pendingIdentities = new Set(op.signals.map(ingestionSignalIdentity));
+          const newBeginSignals: Array<{
+            signal: IngestionSignal;
+            item: ReturnType<typeof observed>;
+          }> = [];
           for (const savedInput of cwdChanged ? op.inputs : [input]) {
             for (const signal of inputTaintSignals(
               tool,
@@ -688,12 +698,8 @@ export function createSafetyCollector(
                 conflictCwds: op.cwdConflict ? op.cwds : undefined,
               },
             )) {
-              if (
-                op.signals.some(
-                  (prior) => ingestionSignalIdentity(prior) === ingestionSignalIdentity(signal),
-                )
-              )
-                continue;
+              const sigId = ingestionSignalIdentity(signal);
+              if (pendingIdentities.has(sigId)) continue;
               // The read service records this input with its verified
               // provenance before returning a byte (#3615).
               if (
@@ -704,8 +710,44 @@ export function createSafetyCollector(
                 op.hostInput ??= "awaiting";
                 continue;
               }
+              pendingIdentities.add(sigId);
               const item = observed(toolUseId, signal.detector, op.id);
               op.inputOccurrences.push(item.id);
+              newBeginSignals.push({ signal, item });
+            }
+          }
+          const canBatchTaint =
+            writes.recordBatch !== undefined && governanceWriteDb(writes, ["firstTaint"]) === db;
+          const canBatchOblige =
+            canBatchTaint && governanceWriteDb(writes, ["firstTaint", "safetyOblige"]) === db;
+          if (newBeginSignals.length > 0 && canBatchTaint) {
+            const eventBase = base();
+            const batch = await writes.recordBatch!(
+              newBeginSignals.map(({ signal, item }) => ({
+                ...eventBase,
+                kind: "taint" as const,
+                payload: { source: signal.source, tool, detail: null, occurrence: item },
+              })),
+              {
+                beforeDelivery: true,
+                ...(canBatchOblige && !op.owed
+                  ? { oblige: { turnId: options.turnId, obligationId: op.id, toolUseId, tool } }
+                  : {}),
+              },
+            );
+            if (!Array.isArray(batch?.results) || batch.results.length !== newBeginSignals.length)
+              throw new Error("Malformed recording acknowledgment");
+            const gapped = readRecordingGap(db, options.turnId) === true;
+            for (const res of batch.results) acceptRecordReply(res, { gapped });
+            for (const { signal, item } of newBeginSignals) {
+              op.occurrences.push(item.id);
+              op.signals.push(signal);
+            }
+            op.inputsRecorded = true;
+            if (batch.obliged) op.owed = true;
+            else if (batch.obligationError) throw batch.obligationError;
+          } else {
+            for (const { signal, item } of newBeginSignals) {
               await writes.firstTaint(
                 {
                   ...base(),
@@ -717,8 +759,8 @@ export function createSafetyCollector(
               op.occurrences.push(item.id);
               op.signals.push(signal);
             }
+            op.inputsRecorded = true;
           }
-          op.inputsRecorded = true;
           if (!op.owed) {
             await writes.safetyOblige(options.turnId, op.id, toolUseId, tool);
             op.owed = true;
@@ -779,40 +821,56 @@ export function createSafetyCollector(
                   op.owed = true;
                 }
               }
+              const eventBase = base();
+              type PendingResultTaint = {
+                input: import("./events.js").GovernanceEventInput<"taint">;
+                occurrenceId: string;
+                signal?: IngestionSignal;
+                hostInputNext?: Operation["hostInput"];
+              };
+              const pendingResultTaints: PendingResultTaint[] = [];
               // Each separately delivered external result segment has its own exposure.
-              for (const _segment of (segments ?? []).slice(1))
-                for (const signal of op.signals.filter((signal) =>
-                  [
-                    "compute_input",
-                    "external_mcp_input",
-                    "attachment_input",
-                    "tool_web_input",
-                  ].includes(signal.detector),
-                )) {
+              const segmentSignals = op.signals.filter((signal) =>
+                [
+                  "compute_input",
+                  "external_mcp_input",
+                  "attachment_input",
+                  "tool_web_input",
+                ].includes(signal.detector),
+              );
+              for (const _segment of (segments ?? []).slice(1)) {
+                for (const signal of segmentSignals) {
                   const item = observed(toolUseId, signal.detector, op.id);
-                  await writes.firstTaint({
-                    ...base(),
-                    kind: "taint",
-                    payload: { source: signal.source, tool, detail: null, occurrence: item },
+                  pendingResultTaints.push({
+                    input: {
+                      ...eventBase,
+                      kind: "taint",
+                      payload: { source: signal.source, tool, detail: null, occurrence: item },
+                    },
+                    occurrenceId: item.id,
                   });
-                  op.occurrences.push(item.id);
                 }
+              }
               // A read the host never recorded (it refused, or failed before
               // returning) is still workspace input: never a missing occurrence.
-              if (op.hostInput === "awaiting") {
+              let nextHostInput: Operation["hostInput"] = op.hostInput;
+              if (nextHostInput === "awaiting") {
                 const item = observed(toolUseId, "tool_file_input", op.id);
-                await writes.firstTaint({
-                  ...base(),
-                  kind: "taint",
-                  payload: {
-                    source: "workspace_read",
-                    tool,
-                    detail: null,
-                    occurrence: item,
+                pendingResultTaints.push({
+                  input: {
+                    ...eventBase,
+                    kind: "taint",
+                    payload: {
+                      source: "workspace_read",
+                      tool,
+                      detail: null,
+                      occurrence: item,
+                    },
                   },
+                  occurrenceId: item.id,
+                  hostInputNext: "untrusted",
                 });
-                op.occurrences.push(item.id);
-                op.hostInput = "untrusted";
+                nextHostInput = "untrusted";
               }
               // Record output independently, before the backend releases it to the
               // model. Its bytes already exist, so a refusal here is never "before delivery".
@@ -832,6 +890,7 @@ export function createSafetyCollector(
                 op.cwdConflict !== hadCwdConflict ||
                 op.cwds.length !== prevCwdCount
               ) {
+                const knownIdentities = new Set(op.signals.map(ingestionSignalIdentity));
                 for (const savedInput of op.inputs) {
                   for (const signal of inputTaintSignals(
                     tool,
@@ -846,22 +905,23 @@ export function createSafetyCollector(
                       conflictCwds: op.cwdConflict ? op.cwds : undefined,
                     },
                   )) {
+                    const sigId = ingestionSignalIdentity(signal);
                     if (
-                      op.signals.some(
-                        (prior) =>
-                          ingestionSignalIdentity(prior) === ingestionSignalIdentity(signal),
-                      ) ||
-                      (op.hostInput !== undefined && signal.key === "managed_reference")
+                      knownIdentities.has(sigId) ||
+                      (nextHostInput !== undefined && signal.key === "managed_reference")
                     )
                       continue;
+                    knownIdentities.add(sigId);
                     const item = observed(toolUseId, signal.detector, op.id);
-                    await writes.firstTaint({
-                      ...base(),
-                      kind: "taint",
-                      payload: { source: signal.source, tool, detail: null, occurrence: item },
+                    pendingResultTaints.push({
+                      input: {
+                        ...eventBase,
+                        kind: "taint",
+                        payload: { source: signal.source, tool, detail: null, occurrence: item },
+                      },
+                      occurrenceId: item.id,
+                      signal,
                     });
-                    op.occurrences.push(item.id);
-                    op.signals.push(signal);
                   }
                 }
               }
@@ -934,12 +994,14 @@ export function createSafetyCollector(
                 signals.push(...turnWriteSignals(output));
               for (const signal of signals) {
                 const item = observed(toolUseId, signal.detector, op.id);
-                await writes.firstTaint({
-                  ...base(),
-                  kind: "taint",
-                  payload: { source: signal.source, tool, detail: null, occurrence: item },
+                pendingResultTaints.push({
+                  input: {
+                    ...eventBase,
+                    kind: "taint",
+                    payload: { source: signal.source, tool, detail: null, occurrence: item },
+                  },
+                  occurrenceId: item.id,
                 });
-                op.occurrences.push(item.id);
               }
               await options.referenceReads?.observeResult(
                 options.turnId,
@@ -952,7 +1014,7 @@ export function createSafetyCollector(
               // Trust admitted the prepared bytes. A result that is not exactly
               // them (changed, mixed, unfinished, or contradicted by a later
               // report) is new, untrusted input (#3615).
-              if (op.hostInput === "trusted") {
+              if (nextHostInput === "trusted") {
                 const delivery = db
                   .query("SELECT delivery FROM reference_reads WHERE turn_id=? AND tool_call_id=?")
                   .get(options.turnId, toolUseId) as {
@@ -960,60 +1022,73 @@ export function createSafetyCollector(
                 } | null;
                 if (delivery?.delivery !== "observed") {
                   const item = observed(toolUseId, "tool_file_input", op.id);
-                  await writes.firstTaint({
-                    ...base(),
-                    kind: "taint",
-                    payload: {
-                      source: "workspace_read",
-                      tool,
-                      detail: null,
-                      occurrence: item,
+                  pendingResultTaints.push({
+                    input: {
+                      ...eventBase,
+                      kind: "taint",
+                      payload: {
+                        source: "workspace_read",
+                        tool,
+                        detail: null,
+                        occurrence: item,
+                      },
                     },
+                    occurrenceId: item.id,
+                    hostInputNext: "demoted",
                   });
-                  op.occurrences.push(item.id);
-                  op.hostInput = "demoted";
+                  nextHostInput = "demoted";
                 }
               }
-              const state =
+              const state: "finalized" | "interrupted_unknown" =
                 finalized && !op.uncertain && !["Bash", "bash"].includes(tool)
                   ? "finalized"
                   : "interrupted_unknown";
-              // The last exposure commits with the call's discharge, in one
-              // transaction: no end and no restart can find the record durable and
-              // the call still owed between them, and gap a recorded result.
-              for (const [index, id] of op.occurrences.entries()) {
-                const last = index === op.occurrences.length - 1 && op.owed && !op.uncertain;
-                // The writer's reply is accepted like every other (#5038): a malformed
-                // or missing one, a loss outside a recording gap, or a write that
-                // rejects, throws here, so the result is neither done nor discharged.
-                let stored: Awaited<ReturnType<typeof writes.record>>;
+              const allOccurrences = [
+                ...op.occurrences,
+                ...pendingResultTaints.map((entry) => entry.occurrenceId),
+              ];
+              // A conflicting, repeated or already-uncertain delivery may conflict
+              // with an earlier taint_exposure row; keep sequential firstTaint
+              // commits so newly discovered untrusted occurrences land before any
+              // conflicting exposure retry throws.
+              const canBatchResult =
+                !conflicting &&
+                !op.done &&
+                !op.uncertain &&
+                writes.recordBatch !== undefined &&
+                governanceWriteDb(writes, ["firstTaint", "record"]) === db;
+              if (canBatchResult && (pendingResultTaints.length > 0 || allOccurrences.length > 0)) {
+                const batchInputs: import("./events.js").GovernanceEventInput<
+                  "taint" | "taint_exposure"
+                >[] = [
+                  ...pendingResultTaints.map((entry) => entry.input),
+                  ...allOccurrences.map((id) => ({
+                    ...eventBase,
+                    kind: "taint_exposure" as const,
+                    dedupeKey: id,
+                    payload: { occurrenceId: id, state },
+                  })),
+                ];
+                const shouldDischarge = op.owed && !op.uncertain;
+                let batch: Awaited<ReturnType<NonNullable<typeof writes.recordBatch>>>;
                 try {
-                  stored = await writes.record(
-                    {
-                      ...base(),
-                      kind: "taint_exposure",
-                      dedupeKey: id,
-                      payload: { occurrenceId: id, state },
-                    },
-                    last ? { discharge: op.id } : undefined,
+                  batch = await writes.recordBatch!(
+                    batchInputs,
+                    shouldDischarge ? { discharge: op.id } : undefined,
                   );
-                  acceptRecordReply(stored, {
-                    gapped: readRecordingGap(db, options.turnId) === true,
-                  });
+                  if (!Array.isArray(batch?.results) || batch.results.length !== batchInputs.length)
+                    throw new Error("Malformed recording acknowledgment");
+                  const gapped = readRecordingGap(db, options.turnId) === true;
+                  for (const stored of batch.results) acceptRecordReply(stored, { gapped });
                 } catch (error) {
-                  // The worker commits this record's discharge with it, so any outcome
+                  // The worker commits this batch's discharge with it, so any outcome
                   // short of a valid acknowledgment, a rejection after the commit
                   // included, leaves the obligation unknown: open it again (idempotent)
                   // so the end still gaps this result (#5077).
-                  if (last)
+                  if (shouldDischarge)
                     await writes
                       .safetyOblige(options.turnId, op.id, toolUseId, tool)
                       .catch((reopen) => {
-                        // A reopen that cannot be stored is never silent: the refusal names
-                        // it, and the chat's durable failure records it as its cause.
-                        // The diagnosis comes first and the write error is clipped, so the
-                        // 512-byte durable cause always says the obligation was lost.
-                        // Cut in bytes on a code point boundary, never mid-surrogate (#5091).
                         const text = (value: unknown, limit: number) =>
                           boundedCauseText(value, limit);
                         throw new SafetyObligationLost(
@@ -1022,7 +1097,53 @@ export function createSafetyCollector(
                       });
                   throw error;
                 }
-                if (last && stored.discharged === true) op.owed = false;
+                for (const entry of pendingResultTaints) {
+                  op.occurrences.push(entry.occurrenceId);
+                  if (entry.signal) op.signals.push(entry.signal);
+                  if (entry.hostInputNext) op.hostInput = entry.hostInputNext;
+                }
+                if (shouldDischarge && batch.discharged) op.owed = false;
+              } else {
+                for (const entry of pendingResultTaints) {
+                  await writes.firstTaint(entry.input);
+                  op.occurrences.push(entry.occurrenceId);
+                  if (entry.signal) op.signals.push(entry.signal);
+                  if (entry.hostInputNext) op.hostInput = entry.hostInputNext;
+                }
+                // The last exposure commits with the call's discharge, in one
+                // transaction: no end and no restart can find the record durable and
+                // the call still owed between them, and gap a recorded result.
+                for (const [index, id] of op.occurrences.entries()) {
+                  const last = index === op.occurrences.length - 1 && op.owed && !op.uncertain;
+                  let stored: Awaited<ReturnType<typeof writes.record>>;
+                  try {
+                    stored = await writes.record(
+                      {
+                        ...eventBase,
+                        kind: "taint_exposure",
+                        dedupeKey: id,
+                        payload: { occurrenceId: id, state },
+                      },
+                      last ? { discharge: op.id } : undefined,
+                    );
+                    acceptRecordReply(stored, {
+                      gapped: readRecordingGap(db, options.turnId) === true,
+                    });
+                  } catch (error) {
+                    if (last)
+                      await writes
+                        .safetyOblige(options.turnId, op.id, toolUseId, tool)
+                        .catch((reopen) => {
+                          const text = (value: unknown, limit: number) =>
+                            boundedCauseText(value, limit);
+                          throw new SafetyObligationLost(
+                            `Safety result obligation could not be reopened (${text(reopen, 160)}) after its record was not acknowledged (${text(error, 160)})`,
+                          );
+                        });
+                    throw error;
+                  }
+                  if (last && stored.discharged === true) op.owed = false;
+                }
               }
               observeTurnWrite(toolUseId, tool, op.inputs.at(-1), output);
               op.done = true;

@@ -1,8 +1,7 @@
-import {
+import type {
   DefaultPackageManager,
   DefaultResourceLoader,
   SettingsManager,
-  getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import {
   buildSystemPromptAppend,
@@ -20,7 +19,7 @@ import type {
   SessionToolkit,
 } from "./backend-options.js";
 import type { BrainAccess } from "./brain-access.js";
-import { createPermissionGate } from "./permission-gate.js";
+import { loadPiCore } from "./pi-core.js";
 import { restrictedResources } from "./restricted-resources.js";
 import { createTurnContext } from "./turn-context.js";
 import { createBrainTools, PI_ASK_USER_TOOL_NAME, type ToolLock } from "./tools.js";
@@ -98,18 +97,26 @@ export function createSessionResources(options: {
     toolkit: SessionToolkit,
     env: SessionEnv,
   ): Promise<{ loader: DefaultResourceLoader; settingsManager: SettingsManager }> {
+    const { DefaultPackageManager, DefaultResourceLoader, SettingsManager, getAgentDir } =
+      await loadPiCore();
     const agentDir = getAgentDir();
+    const buildPermissionGate = async (tools: ReadonlySet<string>) => {
+      const { createPermissionGate } = await import("./permission-gate-entry.js");
+      return createPermissionGate({
+        turn: toolkit.turnContext,
+        allowedTools: tools,
+        confirmPatterns,
+      });
+    };
     if (env.autonomous?.containment === "restricted") {
       return restrictedResources(
         brainPath,
         agentDir,
         env.autonomous,
         options.sandboxNote,
-        createPermissionGate({
-          turn: toolkit.turnContext,
-          allowedTools: new Set(env.autonomous.allowedTools),
-          confirmPatterns,
-        }),
+        options.managedToolSafety
+          ? undefined
+          : await buildPermissionGate(new Set(env.autonomous.allowedTools)),
         options.managedToolSafety,
       );
     }
@@ -117,17 +124,22 @@ export function createSessionResources(options: {
       options.settingsSnapshot !== undefined
         ? SettingsManager.inMemory({
             ...JSON.parse(options.settingsSnapshot),
-            ...SettingsManager.create(brainPath, agentDir).getProjectSettings(),
+            ...(existsSync(join(brainPath, ".pi", "settings.json"))
+              ? SettingsManager.create(brainPath, agentDir).getProjectSettings()
+              : {}),
             ...options.pinnedSettings,
           })
         : SettingsManager.create(brainPath, agentDir);
     const subagentTool =
       loadExtensions && hasPackage(settingsManager, "pi-subagents") ? "subagent" : false;
-    const brief =
-      env.autonomous?.systemPromptAppend ??
-      buildAppend(backend, env, subagentTool, Boolean(options.shellCwd));
     const append = env.autonomous
-      ? [brief, options.sandboxNote].filter(Boolean).join("\n\n")
+      ? [
+          env.autonomous.systemPromptAppend ??
+            buildAppend(backend, env, subagentTool, Boolean(options.shellCwd)),
+          options.sandboxNote,
+        ]
+          .filter(Boolean)
+          .join("\n\n")
       : (options.fixedAppend ??
         [
           buildAppend(
@@ -175,11 +187,9 @@ export function createSessionResources(options: {
       extensionFactories: options.managedToolSafety
         ? []
         : [
-            createPermissionGate({
-              turn: toolkit.turnContext,
-              allowedTools: env.autonomous ? new Set(env.autonomous.allowedTools) : allowedTools,
-              confirmPatterns,
-            }),
+            await buildPermissionGate(
+              env.autonomous ? new Set(env.autonomous.allowedTools) : allowedTools,
+            ),
           ],
       agentsFilesOverride: withCwdContextFiles,
       ...(append ? { appendSystemPromptOverride: (base: string[]) => [...base, append] } : {}),

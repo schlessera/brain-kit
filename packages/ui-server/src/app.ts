@@ -197,6 +197,7 @@ import { createSpeechProviderRegistry } from "./voice/speech-providers.js";
 import { createVoiceRoutes } from "./routes/voice.js";
 import { createVoicePersonaRoutes } from "./routes/voice-personas.js";
 import { createLivePersonaService } from "./voice/personas.js";
+import { createFileLinks } from "./routes/file-links.js";
 import { createFilesRoutes, HTML_PREVIEW_CSP, HTML_PREVIEW_PATH } from "./routes/files.js";
 import { createInboxIntake } from "./inbox/intake.js";
 import { createQueueRoutes } from "./routes/queue.js";
@@ -346,6 +347,8 @@ export interface HostVersionRequirements {
 }
 
 export interface CreateAppOptions {
+  /** Opt in to owner-published HTML snapshots. Serve publicArtifactFetch on this separate HTTPS origin. */
+  publicArtifactOrigin?: string;
   /**
    * @internal Test overrides for hosted external compute (#3108): the
    * configuration reader, core entry, service registry, transport, clock and
@@ -482,6 +485,8 @@ export interface CreateAppOptions {
 
 /** What `createApp` hands back to the deployment shell. */
 export interface BrainUiApp {
+  /** Snapshot-only handler for a dedicated public listener. Absent when sharing is disabled. */
+  publicArtifactFetch?: (request: Request) => Response;
   fetch: Hono["fetch"];
   websocket: typeof websocket;
   /** The configuration this instance runs on (resolved or injected). */
@@ -2343,7 +2348,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         body: "request",
         attributes: {
           method: c.req.method,
-          path: c.req.path,
+          // Never record a bearer URL sent to the wrong listener.
+          path: c.req.path.startsWith("/s/") ? "/s/[redacted]" : c.req.path,
           status: c.res.status,
           "duration.ms": Date.now() - startedAt,
           ...(principal
@@ -2385,6 +2391,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // route's: it keeps its own header (#5604 item 74), `immutable` under the
     // embedder's `staticImmutablePrefix`, `no-cache` otherwise.
     const privateNoStore = [
+      "/api/files/links/*",
       // Google: every route under these two (#5604 item 59).
       "/api/google/*",
       "/api/sessions/:id/google/*",
@@ -3180,6 +3187,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         attachmentReadable,
       }),
     );
+    const fileLinks = await createFileLinks({
+      db,
+      writer,
+      settingsWrites,
+      closing: closeBegun.signal,
+      brain: nativeReady.brainUuid,
+      brainRoot: config.brainPath,
+      publicOrigin: options.publicArtifactOrigin,
+      authMode,
+      trustProxy: auth.trustProxy,
+      hostOwner: googleOwner,
+      log: observability.logger("file-links"),
+    });
+    app.route("/api", fileLinks.routes);
     app.route("/api", createQueueRoutes(intake));
     app.route("/api", createScheduleRoutes(schedules));
     app.route("/api", createTrackRoutes(config.brainPath, drafts, attachmentReadable));
@@ -3523,6 +3544,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     markAppPhase(db, "serving");
     return {
       fetch,
+      ...(fileLinks.fetch ? { publicArtifactFetch: fileLinks.fetch } : {}),
       websocket,
       config,
       authMode,

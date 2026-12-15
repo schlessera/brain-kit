@@ -191,6 +191,7 @@ export function createPolicyProposals(options: {
   }
   const active = new Map<string, Promise<PolicyChangeReview>>();
   const pendingInputs = new Map<string, { hash: string; principalId: string }>();
+  const proposedTurns = new Set<string>();
   const readReview = (
     principalId: string,
     turnId: string,
@@ -245,7 +246,15 @@ export function createPolicyProposals(options: {
         }),
       }));
     },
-    bind(turnId: string, sessionId: string): Promise<unknown> {
+    async bind(turnId: string, sessionId: string): Promise<unknown> {
+      if (
+        !proposedTurns.has(turnId) &&
+        !db
+          .query("SELECT 1 FROM policy_proposals WHERE turn_id = ? AND session_id IS NULL LIMIT 1")
+          .get(turnId)
+      ) {
+        return;
+      }
       return submit("bind", turnId, sessionId);
     },
     /** Settles once every write submitted before it has settled: history joins proposals by session. */
@@ -255,6 +264,7 @@ export function createPolicyProposals(options: {
       requestId: string,
       raw: PolicyChangeInput,
     ): Promise<PolicyChangeReview> {
+      proposedTurns.add(turn.turnId);
       const held = () => !turn.signal.aborted && !turn.isAuthorized() && !!turn.hold?.active();
       const authority = (waits = true) => {
         if (waits && held()) throw new AuthorityHeld();

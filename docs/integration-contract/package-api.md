@@ -2738,6 +2738,22 @@ withhold input until the bounded SDK handshake completes. A contradictory
 later init version ends the turn through the existing error/result envelopes;
 compatibility adds no wire fields and changes no measured verdict.
 
+`CreateAppOptions.publicArtifactOrigin?: string` enables [public HTML
+links](../http-api.md#public-html-links). Supply a canonical HTTPS origin on
+a different hostname from the private app. HTTP is accepted only on loopback
+for development. Only password and Tailscale authentication can identify
+an owner who can revoke links. Keep the UI database on persistent storage
+across restarts. With a temporary database (`""` or `:memory:`), any other
+authentication mode or an absent or invalid origin,
+`BrainUiApp.publicArtifactFetch` is absent and private previews still work.
+The optional `publicArtifactFetch(request: Request): Response` serves only
+snapshots for that brain and origin. Give it its own listener. Route the
+share hostname exclusively to this listener, preserve Host, suppress URL
+logging and caching, and stop the listener before closing the app. The
+ordinary `fetch` handler remains the authenticated application.
+If the private app moves onto the share hostname, management switches to
+revocation only. A request to the app cannot disable a separate listener.
+
 **Additive static cache policy (#4815):** `CreateAppOptions.staticImmutablePrefix?: string`
 names one URL path prefix under `staticRoot` (such as `"/assets/"`) whose files
 the build names by content hash. It has no default and no effect without

@@ -28,7 +28,12 @@ import { admitPiWorker, launchPiWorker, savedModel, superviseWorker } from "./wo
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "./worker-reader.js";
 import { createPiWorkerReceipts } from "./worker-receipts.js";
 import { createPiWorkerRpcDispatcher, type PiWorkerRpc } from "./worker-rpc.js";
-import { discoversPiExtensions } from "./extension-inspection.js";
+import { discoversPiExtensions } from "./extension-policy.js";
+
+const DEFAULT_COMPILED_CONFIRM_PATTERNS = compileConfirmPatterns(
+  DEFAULT_CONFIRM_BASH_PATTERNS,
+  () => {},
+);
 
 /** What the host saw one call do: the RPCs it made, under the name it ran as (#2834). */
 export type CallExecution = {
@@ -146,23 +151,23 @@ export async function openPiWorkerSession(
     brainPath: backend.brainPath,
     sessionId,
   };
-  const nativeVersions =
-    nativeSessions.get(sessionId) ??
-    (!env.autonomous && resumeId
-      ? await NativeFileVersions.restore(observationStorage)
-      : new NativeFileVersions());
-  if (!env.autonomous && !resumeId) await nativeVersions.retain(observationStorage);
-  if (!env.autonomous) nativeSessions.set(sessionId, nativeVersions);
+  const existingNativeVersions = nativeSessions.get(sessionId);
+  const restorePromise =
+    !existingNativeVersions && !env.autonomous && resumeId
+      ? NativeFileVersions.restore(observationStorage).then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        )
+      : undefined;
   /** Entries saved before this turn: only their own turn owns their display mappings. */
   const resumedIds = new Set((entries ?? []).map((entry) => (entry as { id?: unknown }).id));
   const turnContext = createTurnContext();
   const allowedTools = new Set(
     env.autonomous?.allowedTools ?? backend.allowedTools ?? DEFAULT_PI_ALLOWED_TOOLS,
   );
-  const confirmPatterns = compileConfirmPatterns(
-    backend.confirmBashPatterns ?? DEFAULT_CONFIRM_BASH_PATTERNS,
-    () => {},
-  );
+  const confirmPatterns = backend.confirmBashPatterns
+    ? compileConfirmPatterns(backend.confirmBashPatterns, () => {})
+    : DEFAULT_COMPILED_CONFIRM_PATTERNS;
   let cachedBridgeTools: ReturnType<typeof createPiBridgeTools> | undefined;
   const getBridgeTools = () =>
     (cachedBridgeTools ??= createPiBridgeTools({
@@ -199,18 +204,60 @@ export async function openPiWorkerSession(
   // A rejection before prompt has no waiter yet; still retain it for prompt.
   void done.promise.catch(() => {});
   void ready.promise.catch(() => {});
-  const admission = await admitPiWorker({
-    backend,
-    env,
-    declared,
-    restricted,
-    entries,
-    resumeId,
-    sessionId,
-    profileId,
-    promptContext,
-    exec,
-  });
+  let nativeVersions: NativeFileVersions;
+  let admission: Awaited<ReturnType<typeof admitPiWorker>>;
+  if (restorePromise) {
+    // Overlap read-only native observation restore with worker admission on resumed turns (#6300);
+    // keep restore error precedence and stop/settle any admitted relay if restore fails.
+    const [restored, admitted] = await Promise.all([
+      restorePromise,
+      admitPiWorker({
+        backend,
+        env,
+        declared,
+        restricted,
+        entries,
+        resumeId,
+        sessionId,
+        profileId,
+        promptContext,
+        exec,
+      }).then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      ),
+    ]);
+    if (!restored.ok) {
+      if (admitted.ok) {
+        admitted.value.envelope?.relay.stop();
+        admitted.value.hostInference?.stop();
+        await admitted.value.hostInference?.settle();
+        admitted.value.reservation.release();
+      }
+      throw restored.error;
+    }
+    if (!admitted.ok) throw admitted.error;
+    nativeVersions = restored.value;
+    if (!env.autonomous) nativeSessions.set(sessionId, nativeVersions);
+    admission = admitted.value;
+  } else {
+    nativeVersions = existingNativeVersions ?? new NativeFileVersions();
+    if (!existingNativeVersions && !env.autonomous && !resumeId)
+      await nativeVersions.retain(observationStorage);
+    if (!env.autonomous) nativeSessions.set(sessionId, nativeVersions);
+    admission = await admitPiWorker({
+      backend,
+      env,
+      declared,
+      restricted,
+      entries,
+      resumeId,
+      sessionId,
+      profileId,
+      promptContext,
+      exec,
+    });
+  }
   const { agentDir, agentFiles, envelope, hostInference, reservation, admissionObservation } =
     admission;
   if (admission.webModel) turnContext.webModel = admission.webModel;

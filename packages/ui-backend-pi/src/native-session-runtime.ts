@@ -1,14 +1,14 @@
 import { installPiToolSafety, refusePiInput, type PiToolSafety } from "./tool-safety.js";
-import {
-  createAgentSession,
+import type {
+  AgentSession,
   ModelRuntime,
+  ResourceLoader,
   SessionManager,
-  type AgentSession,
-  type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 
 import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
+import { loadPiCore } from "./pi-core.js";
 import { resolveModelSpec, toModel } from "./profiles.js";
 import type { TurnContext } from "./turn-context.js";
 import type { createSessionResources } from "./session-resources.js";
@@ -68,6 +68,7 @@ export function createSessionRuntime(options: {
       const toolkit = resources.buildToolkit(env.caps);
       // A declared model missing from the catalog fails instead of falling back.
       const declaredModel = toModel(spec);
+      const { SessionManager, ModelRuntime, createAgentSession } = await loadPiCore();
       const sm = SessionManager.inMemory(brainPath, { id: options.sessionId }, options.entries);
       options.observeManager(sm);
       // Native discovery owns models/auth/cache paths and per-request auth.
@@ -131,6 +132,7 @@ export function createSessionRuntime(options: {
       if (!options.entries || sessionId !== options.sessionId) {
         throw new BackendRequestError(`Cannot resume unknown session: ${sessionId}`);
       }
+      const { SessionManager, ModelRuntime, createAgentSession } = await loadPiCore();
       const sm = SessionManager.inMemory(brainPath, { id: options.sessionId }, options.entries);
       options.observeManager(sm);
       const branch = sm.getBranch();

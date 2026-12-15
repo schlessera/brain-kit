@@ -1,7 +1,39 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTempBrain, cleanup, runCli } from "../../core/tests/cli-harness.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
+import { DIAGRAM_PALETTE } from "../src/skin.js";
+
+const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const lock = JSON.parse(
+  readFileSync(new URL("../../../scripts/captures/font-lock.json", import.meta.url), "utf8"),
+);
+function checkDrawing(svg: string, theme: "print" | "dark" | "light") {
+  const palette = DIAGRAM_PALETTE[theme];
+  expect(svg.includes("var(")).toBe(false);
+  expect(svg.includes(`data-theme="${theme}"`), "saved theme").toBe(true);
+  expect(svg.includes(`background-color:${palette["diagram-bg"]}`), "saved background").toBe(true);
+  expect(svg.includes(`fill="${palette["diagram-text"]}"`), "saved ink").toBe(true);
+  expect(svg.includes(">RELEASE ORDER</text>"), "saved message").toBe(true);
+  const css = /<style data-diagram-fonts="">([^<]*)<\/style>/.exec(svg)?.[1] ?? "";
+  const faces = [...css.matchAll(/@font-face\{([^}]+)\}/g)].map(([, rule]) => {
+    const data = /url\(data:font\/ttf;base64,([^)]+)\)/.exec(rule!)?.[1] ?? "";
+    return [
+      /font-family:"([^"]+)"/.exec(rule!)?.[1],
+      /font-style:(\w+)/.exec(rule!)?.[1],
+      /font-weight:(\d+)/.exec(rule!)?.[1],
+      sha256(Buffer.from(data, "base64")),
+    ];
+  });
+  expect(faces.sort(), "embedded font faces").toEqual([
+    ["JetBrains Mono", "normal", "400", lock.assets[2].sha256],
+    ["JetBrains Mono", "normal", "600", lock.assets[4].sha256],
+    ["Plus Jakarta Sans", "normal", "500", lock.assets[6].sha256],
+    ["Plus Jakarta Sans", "normal", "600", lock.assets[7].sha256],
+  ]);
+}
 const source = readFileSync(
   new URL("../skills/diagram/references/examples/sequence.diagram.yaml", import.meta.url),
   "utf8",
@@ -43,15 +75,13 @@ test("real diagram export writes a flattened chosen-theme SVG and pinned envelop
       warnings: [],
       errors: [],
     });
-    expect(svg).not.toContain("var(");
-    expect(svg).toContain('data-theme="dark"');
+    checkDrawing(svg, "dark");
   } finally {
     cleanup(root);
   }
 });
 
 import { existsSync, symlinkSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { flattenPaint, toFlatSvg } from "../src/flatten.js";
 const identified = () => ({ ...JSON.parse(source), id: "release" });
 const fence = (value = identified()) => "```diagram\n" + JSON.stringify(value) + "\n```\n";
@@ -61,9 +91,18 @@ const categories = (stdout: string) =>
   JSON.parse(stdout).issues.filter((issue: { category: string }) =>
     issue.category.startsWith("diagram-"),
   );
-async function command(root: string, args: string[]) {
-  const result = await runCli(root, args);
+// Keep process boundaries for stdin, config reloads, bounded probes and
+// representative success and failure exits. Other commands run serially.
+async function command(root: string, args: string[], spawn = false) {
+  const run = spawn ? runCli : runCliInProcess;
+  const result = await run(root, args);
   return { ...result, value: JSON.parse(result.stdout) };
+}
+async function audit(root: string, spawn = false) {
+  const run = spawn ? runCli : runCliInProcess;
+  const result = await run(root, ["audit", "--json"]);
+  expect(result.code, result.stderr).toBe(0);
+  return categories(result.stdout);
 }
 test("build pins complete pairs and exact fence identity, preserving Markdown", async () => {
   const root = makeTempBrain({ empty: true });
@@ -71,9 +110,29 @@ test("build pins complete pairs and exact fence identity, preserving Markdown", 
     configure(root);
     const content = markdown("The order travels from Olympus.\n\n" + fence());
     writeFileSync(join(root, "dispatch.md"), content);
-    const built = await command(root, ["diagram", "build", "dispatch.md", "--json"]);
+    const built = await command(root, ["diagram", "build", "dispatch.md", "--json"], true);
     expect(built.code, built.stderr).toBe(0);
-    const hash = createHash("sha256").update(JSON.stringify(identified())).digest("hex");
+    const hash = sha256(JSON.stringify(identified()));
+    for (const theme of ["light", "dark"] as const) {
+      const svg = readFileSync(join(root, `release.${theme}.svg`), "utf8");
+      checkDrawing(svg, theme);
+      const metadata: Record<string, string>[] = [];
+      new HTMLRewriter()
+        .on("metadata", {
+          element(element) {
+            metadata.push(Object.fromEntries(element.attributes));
+          },
+        })
+        .transform(svg);
+      expect(metadata, "saved ownership").toEqual([
+        {
+          "data-generator": "brain-diagram-build-v1",
+          "data-id": "release",
+          "data-source": hash,
+          "data-document": sha256("dispatch.md"),
+        },
+      ]);
+    }
     expect(built.value).toEqual({
       schema_version: 1,
       ok: true,
@@ -93,19 +152,19 @@ test("build pins complete pairs and exact fence identity, preserving Markdown", 
       errors: [],
     });
     expect(readFileSync(join(root, "dispatch.md"), "utf8")).toBe(content);
-    const indexed = await runCli(root, ["index", "--force"]);
+    const indexed = await runCliInProcess(root, ["index", "--force"]);
     expect(indexed.code, indexed.stderr).toBe(0);
-    expect(categories((await runCli(root, ["audit", "--json"])).stdout)).toEqual([]);
+    expect(await audit(root)).toEqual([]);
     writeFileSync(join(root, "dispatch.md"), markdown("An unrelated prose edit.\n\n" + fence()));
-    expect(categories((await runCli(root, ["audit", "--json"])).stdout)).toEqual([]);
+    expect(await audit(root)).toEqual([]);
     const changed = identified();
     changed.title = "The revised release order";
     writeFileSync(join(root, "dispatch.md"), markdown(fence(changed)));
-    const stale = categories((await runCli(root, ["audit", "--json"])).stdout);
+    const stale = await audit(root);
     expect(stale.map((x: { category: string }) => x.category)).toEqual(["diagram-stale"]);
-    const rebuilt = await runCli(root, ["diagram", "build", "dispatch.md", "--json"]);
+    const rebuilt = await runCliInProcess(root, ["diagram", "build", "dispatch.md", "--json"]);
     expect(rebuilt.code, rebuilt.stderr).toBe(0);
-    expect(categories((await runCli(root, ["audit", "--json"])).stdout)).toEqual([]);
+    expect(await audit(root)).toEqual([]);
   } finally {
     cleanup(root);
   }
@@ -119,7 +178,7 @@ test("real two-source collision refuses another Markdown file's derived pair bef
     const first = await command(root, ["diagram", "build", "first.md", "--json"]);
     expect(first.code, first.stderr).toBe(0);
     const before = readFileSync(join(root, "release.light.svg"), "utf8");
-    const other = await command(root, ["diagram", "build", "second.md", "--json"]);
+    const other = await command(root, ["diagram", "build", "second.md", "--json"], true);
     expect(other.code).toBe(1);
     expect(other.value.figures).toEqual([]);
     expect(other.value.written).toEqual([]);
@@ -180,19 +239,17 @@ test("absent and dormant diagrams modules report actual fences without loading a
     );
     const indexed = await runCli(root, ["index", "--force"]);
     expect(indexed.code, indexed.stderr).toBe(0);
-    const absent = categories((await runCli(root, ["audit", "--json"])).stdout);
+    const absent = await audit(root, true);
     expect(absent.map((x: { category: string; path: string }) => [x.category, x.path])).toEqual([
       ["diagram-module", "dispatch.md"],
     ]);
     configure(root);
-    expect(categories((await runCli(root, ["audit", "--json"])).stdout)).toEqual([]);
+    expect(await audit(root, true)).toEqual([]);
     const disabled = await runCli(root, ["module", "disable", "diagrams"]);
     expect(disabled.code, disabled.stderr).toBe(0);
-    expect(
-      categories((await runCli(root, ["audit", "--json"])).stdout).map(
-        (x: { category: string }) => x.category,
-      ),
-    ).toContain("diagram-module");
+    expect((await audit(root, true)).map((x: { category: string }) => x.category)).toContain(
+      "diagram-module",
+    );
   } finally {
     cleanup(root);
   }
@@ -204,15 +261,13 @@ test("enabled hygiene reports invalid fresh specs and sees old documents beyond 
     for (let i = 0; i < 105; i++)
       writeFileSync(join(root, `note-${i}.md`), markdown("A voyage note."));
     writeFileSync(join(root, "dispatch.md"), markdown(fence()));
-    expect((await runCli(root, ["index", "--force"])).code).toBe(0);
+    expect((await runCliInProcess(root, ["index", "--force"])).code).toBe(0);
     writeFileSync(
       join(root, "dispatch.md"),
       markdown("```diagram\nschema_version: 1\ntype: unknown\n```\n"),
     );
     expect(
-      categories((await runCli(root, ["audit", "--json"])).stdout).map(
-        (x: { category: string; path: string }) => [x.category, x.path],
-      ),
+      (await audit(root)).map((x: { category: string; path: string }) => [x.category, x.path]),
     ).toContainEqual(["diagram-invalid", "dispatch.md"]);
   } finally {
     cleanup(root);
@@ -226,7 +281,7 @@ test("flattening preserves literal source text and resolves opaque generated mix
   expect(svg).toContain("var&#40;--bk-example)");
   expect(
     flattenPaint("color-mix(in srgb, var(--bk-diagram-text) 25%, var(--bk-diagram-bg))", "print"),
-  ).toMatch(/^rgb\(/);
+  ).toBe("rgb(200, 199, 197.75)");
   expect(() => flattenPaint("var(--bk-unknown)", "light")).toThrow("Unknown generated paint");
 });
 
@@ -299,8 +354,14 @@ test("build preserves valid fence warnings with source locations", async () => {
     writeFileSync(join(root, "dispatch.md"), fence(spec));
     const built = await command(root, ["diagram", "build", "dispatch.md", "--json"]);
     expect(built.code, built.stderr).toBe(0);
-    expect(built.value.warnings.length).toBeGreaterThan(0);
-    expect(built.value.warnings[0].path).toMatch(/^dispatch\.md:1:\$/);
+    expect(built.value.warnings).toEqual([
+      {
+        code: "budget",
+        path: "dispatch.md:1:$.edges[0].label",
+        message:
+          "23 arrow-label characters exceeds the 14 default budget; split into overview and detail",
+      },
+    ]);
     expect(built.value.figures).toHaveLength(1);
   } finally {
     cleanup(root);
@@ -327,7 +388,7 @@ test("stdin export writes a safe ignored artifact and usage errors keep the pinn
     const result = JSON.parse(stdout);
     expect(result.input).toBe("-");
     expect(result.output).toMatch(/^\.brain\/scratch\/diagram-print-.*\.svg$/);
-    expect(readFileSync(join(root, result.output), "utf8")).not.toContain("var(");
+    checkDrawing(readFileSync(join(root, result.output), "utf8"), "print");
     const invalid = await command(root, ["diagram", "export", "-", "--theme", "unknown", "--json"]);
     expect(invalid.code).toBe(1);
     expect(invalid.value).toEqual({
@@ -339,7 +400,13 @@ test("stdin export writes a safe ignored artifact and usage errors keep the pinn
       theme: "print",
       bytes: 0,
       warnings: [],
-      errors: [{ code: "export", path: "$", message: "Unknown diagram theme or artifact format" }],
+      errors: [
+        {
+          code: "export",
+          path: "$",
+          message: "Unknown diagram theme or artifact format",
+        },
+      ],
     });
   } finally {
     cleanup(root);
@@ -347,18 +414,15 @@ test("stdin export writes a safe ignored artifact and usage errors keep the pinn
 });
 import { diagramFontCss, embedDiagramFonts } from "../src/fonts.js";
 test("shipped normal export faces and notices match the existing locked assets", () => {
-  const lock = JSON.parse(
-    readFileSync(new URL("../../../scripts/captures/font-lock.json", import.meta.url), "utf8"),
-  );
   for (const number of [2, 4, 6, 7]) {
     const bytes = readFileSync(new URL(`../assets/fonts/${number}.ttf`, import.meta.url));
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe(lock.assets[number].sha256);
+    expect(sha256(bytes)).toBe(lock.assets[number].sha256);
   }
   for (const license of lock.licenses.filter(
     (license: { file: string }) => !license.file.includes("dmserif"),
   )) {
     const bytes = readFileSync(new URL(`../assets/${license.file}`, import.meta.url));
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe(license.sha256);
+    expect(sha256(bytes)).toBe(license.sha256);
   }
   const css = diagramFontCss();
   expect(css.match(/@font-face/g)).toHaveLength(4);
@@ -371,11 +435,11 @@ test("unsafe derived entries report stale without following either external syml
   try {
     configure(root);
     writeFileSync(join(root, "dispatch.md"), markdown(fence()));
-    expect((await runCli(root, ["index", "--force"])).code).toBe(0);
+    expect((await runCliInProcess(root, ["index", "--force"])).code).toBe(0);
     writeFileSync(join(outside, "drawing.svg"), "Outside content must not be read");
     for (const theme of ["light", "dark"])
       symlinkSync(join(outside, "drawing.svg"), join(root, `release.${theme}.svg`));
-    const issues = categories((await runCli(root, ["audit", "--json"])).stdout);
+    const issues = await audit(root);
     expect(
       issues.map((issue: { category: string }) => issue.category),
       "UNSAFE_PAIR_MUST_NOT_LOOK_ABSENT",
@@ -418,7 +482,7 @@ test("FIFO and directory leaves cannot block diagram source or derived inspectio
   try {
     configure(root);
     writeFileSync(join(root, "dispatch.md"), markdown(fence()));
-    expect((await runCli(root, ["index", "--force"])).code).toBe(0);
+    expect((await runCliInProcess(root, ["index", "--force"])).code).toBe(0);
     const fifo = (path: string) => {
       const result = Bun.spawnSync([Bun.which("mkfifo")!, path], {
         stdout: "pipe",
