@@ -38,7 +38,7 @@ import {
 import { until } from "../../../tests/helpers/until";
 
 // Keep at most two concurrent flows separated by sequential test barriers so
-// no queued flow burns its 30s Bun timer waiting behind a semaphore on CI.
+// no queued flow burns its Bun watchdog waiting behind a semaphore on CI.
 async function withFlow<T>(
   run: (f: MediaFlow) => Promise<T>,
   media?: readonly string[],
@@ -168,36 +168,45 @@ const receiptOf = async (
   return outcome;
 };
 
-test.concurrent("sync reports only the count, and review selects each media finding the CLI selects, with the same count", () =>
-  withFlow(async (f) => {
-    const before = f.bytes();
-    expect(before, "MEDIA_FLOW_FIXTURE_BYTES").toEqual(initialBytes());
-    // Before any review: the offline sync and the CLI count the four content files, never the pinned scratch.
-    const first = f.sync();
-    expect(first.run.leftovers.mediaPending).toBe(COUNTED.length);
-    expect(first.run.report.split("\n").at(-1), "MEDIA_FLOW_COUNT_ONLY").toBe(
-      "Media awaiting review: 4 · review in Actions",
-    );
-    expect(first.agent).toEqual({ invoked: false, reason: "not-needed" });
-    await f.command("start");
-    const device = await f.device();
-    const seen: string[] = [];
-    // Every media finding is selected once a pass, each where the CLI selects it, and each stays counted.
-    for (let i = 0; i < COUNTED.length + 1; i++) {
-      const p = await f.parity({ sync: i === 0 });
-      agree(p, { pending: COUNTED.length });
-      expect(p.server.path).not.toBeNull();
-      seen.push(p.server.path!);
-      const id = (await f.read()).action.id;
-      device.resolve(id, "leave-pending");
-      if ((await settled(f, id)).review.status === "complete") break;
-    }
-    expect([...seen].sort(), "MEDIA_FLOW_EVERY_FINDING").toEqual([...COUNTED, HARBOUR].sort());
-    // Leave pending wrote nothing: every byte is the fixture's.
-    expect(f.bytes(), "MEDIA_FLOW_LEAVE_PENDING_NO_WRITE").toEqual(before);
-    agree(await f.parity(), { pending: COUNTED.length });
-    await device.close();
-  }));
+// These two flows share a loaded runner with another unit worker. On main
+// the sync case hit Bun's 30 s limit while Persist took 27.5 s (#6302).
+// Give both the maintenance-worker case's hang watchdog.
+const concurrentReviewTimeout = 90_000;
+
+test.concurrent(
+  "sync reports only the count, and review selects each media finding the CLI selects, with the same count",
+  () =>
+    withFlow(async (f) => {
+      const before = f.bytes();
+      expect(before, "MEDIA_FLOW_FIXTURE_BYTES").toEqual(initialBytes());
+      // Before any review: the offline sync and the CLI count the four content files, never the pinned scratch.
+      const first = f.sync();
+      expect(first.run.leftovers.mediaPending).toBe(COUNTED.length);
+      expect(first.run.report.split("\n").at(-1), "MEDIA_FLOW_COUNT_ONLY").toBe(
+        "Media awaiting review: 4 · review in Actions",
+      );
+      expect(first.agent).toEqual({ invoked: false, reason: "not-needed" });
+      await f.command("start");
+      const device = await f.device();
+      const seen: string[] = [];
+      // Every media finding is selected once a pass, each where the CLI selects it, and each stays counted.
+      for (let i = 0; i < COUNTED.length + 1; i++) {
+        const p = await f.parity({ sync: i === 0 });
+        agree(p, { pending: COUNTED.length });
+        expect(p.server.path).not.toBeNull();
+        seen.push(p.server.path!);
+        const id = (await f.read()).action.id;
+        device.resolve(id, "leave-pending");
+        if ((await settled(f, id)).review.status === "complete") break;
+      }
+      expect([...seen].sort(), "MEDIA_FLOW_EVERY_FINDING").toEqual([...COUNTED, HARBOUR].sort());
+      // Leave pending wrote nothing: every byte is the fixture's.
+      expect(f.bytes(), "MEDIA_FLOW_LEAVE_PENDING_NO_WRITE").toEqual(before);
+      agree(await f.parity(), { pending: COUNTED.length });
+      await device.close();
+    }),
+  concurrentReviewTimeout,
+);
 
 /**
  * One action through review: apply it, read every byte, Undo it and read
@@ -258,30 +267,34 @@ async function actionRoundTrip(
   return f.remoteFiles();
 }
 
-test.concurrent("Persist here: the config tracks exactly the file, Undo restores its bytes, and the next sync commits the file and the rule", () =>
-  withFlow(
-    async (f) => {
-      const tracked =
-        '{ "media": { "ignore": [".brain/scratch/**"], "track": ["photos/achilles-shield.png"] } }\n';
-      const remote = await actionRoundTrip(
-        f,
-        SHIELD,
-        "media-persist",
-        undefined,
-        (bytes) => {
-          expect(bytes[CONFIG], "MEDIA_FLOW_PERSIST_CONFIG").toBe(sha(tracked));
-          expect(bytes[SHIELD], "MEDIA_FLOW_PERSIST_FILE").toBe(sha(MEDIA_BYTES[SHIELD]!));
-        },
-        { initial: { pending: 2 }, applied: { pending: 1 } },
-      );
-      expect(remote, "MEDIA_FLOW_PERSIST_COMMITTED").toEqual(
-        expect.arrayContaining([SHIELD, CONFIG]),
-      );
-      expect(remote).not.toContain(ARGUS);
-      expect(f.git("show", `origin/main:${CONFIG}`)).toBe(tracked.trimEnd());
-    },
-    [SHIELD, ARGUS],
-  ));
+test.concurrent(
+  "Persist here: the config tracks exactly the file, Undo restores its bytes, and the next sync commits the file and the rule",
+  () =>
+    withFlow(
+      async (f) => {
+        const tracked =
+          '{ "media": { "ignore": [".brain/scratch/**"], "track": ["photos/achilles-shield.png"] } }\n';
+        const remote = await actionRoundTrip(
+          f,
+          SHIELD,
+          "media-persist",
+          undefined,
+          (bytes) => {
+            expect(bytes[CONFIG], "MEDIA_FLOW_PERSIST_CONFIG").toBe(sha(tracked));
+            expect(bytes[SHIELD], "MEDIA_FLOW_PERSIST_FILE").toBe(sha(MEDIA_BYTES[SHIELD]!));
+          },
+          { initial: { pending: 2 }, applied: { pending: 1 } },
+        );
+        expect(remote, "MEDIA_FLOW_PERSIST_COMMITTED").toEqual(
+          expect.arrayContaining([SHIELD, CONFIG]),
+        );
+        expect(remote).not.toContain(ARGUS);
+        expect(f.git("show", `origin/main:${CONFIG}`)).toBe(tracked.trimEnd());
+      },
+      [SHIELD, ARGUS],
+    ),
+  concurrentReviewTimeout,
+);
 
 test("capacity: a capture that cannot fit the change journal refuses before any write, and nothing changes in either count", () =>
   // A 1.4 MB sketch against a 1 MiB journal: its pre-image cannot be captured.
