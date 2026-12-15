@@ -1,0 +1,246 @@
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { visibleToolName, type ToolCallView } from "@schlessera/brain-ui-sdk/client";
+import { createToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
+import { CALENDAR_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  GENERIC_RENDERER,
+  registerBuiltinRenderers,
+} from "../../src/components/chat/renderers/index.js";
+import {
+  agenda,
+  bearing,
+  busy,
+  busyInput,
+  calendar,
+  cursor,
+  eventsInput,
+  output,
+  suggestionInput,
+  suggestions,
+  untrusted,
+} from "../calendar-fixtures.js";
+
+import {
+  calendarAgenda,
+  calendarAvailability,
+} from "../../src/components/chat/renderers/calendar-mapping.js";
+
+const registry = createToolRendererRegistry();
+registerBuiltinRenderers(registry);
+const read = CALENDAR_TOOL_NAMES.read;
+function draw(input: ToolCallView["input"], record: string, backend: "pi" | "claude" = "pi") {
+  const tool = { id: "read", name: visibleToolName(read, backend), input, output: record };
+  const renderer = registry.resolve(tool, backend)!;
+  expect(renderer.label).toBe("Google Calendar");
+  const Output = renderer.Output!;
+  const html = renderToStaticMarkup(<Output tool={tool} />);
+  const row = [renderer.summary?.(tool), renderer.meta?.(tool)].join(" ");
+  const copy = renderer.copyText!(tool);
+  for (const secret of [calendar, bearing.event, cursor])
+    expect(html + row + copy).not.toContain(secret);
+  return { html, row, copy };
+}
+test("a structured agenda on either backend shows only event facts and page coverage", () => {
+  for (const backend of ["pi", "claude"] as const) {
+    const { html, row, copy } = draw(
+      eventsInput,
+      output({ kind: "events", view: "structured", events: [bearing], next_cursor: cursor }),
+      backend,
+    );
+    expect(html).toContain("needs your reply");
+    expect(html).toContain("2 guests");
+    expect(html).toContain("repeats");
+    expect(html).toContain("Partial results");
+    expect(row).toContain("structured");
+    expect(html + row + copy).not.toMatch(/Set the bearing|Calypso|Ogygia|Great Bear/);
+  }
+});
+test("a content agenda and the open event keep third-party fields in the card", () => {
+  const { html, row } = draw({ ...eventsInput, view: "content" }, output(agenda));
+  expect(html).toContain(untrusted.title);
+  expect(html).toContain(untrusted.location);
+  expect(row).not.toContain(untrusted.title);
+  const event = draw(
+    { target: "event", calendar, event: bearing.event, view: "content" },
+    output({ kind: "event", view: "content", event: agenda.events[0] }),
+  );
+  expect(event.html).toContain(untrusted.description);
+  expect(event.html).toContain("odysseus@ithaca.example");
+  expect(event.html).toContain("only part of this event");
+});
+test("free gaps belong only to complete busy groups", () => {
+  const { html } = draw(busyInput, output(busy));
+  expect(html).toContain("Primary calendar");
+  expect(html).toContain("Calendar 2");
+  expect(html).toContain("Incomplete coverage");
+  expect(html.match(/data-kind="busy"/g)).toHaveLength(2);
+  expect(html.match(/data-kind="free"/g)).toHaveLength(2);
+  expect(html.match(/data-calendar-bar/g)).toHaveLength(1);
+  expect(html).toContain("left:30%;width:5%");
+});
+test("suggestions never establish free gaps and preserve unknown, omitted and full coverage", () => {
+  for (const omitted_count of [null, 1, 0]) {
+    const { html, copy } = draw(suggestionInput, output({ ...suggestions, omitted_count }));
+    expect(html).toContain('data-kind="suggested"');
+    expect(html).not.toMatch(/data-kind="free"|data-calendar-bar/);
+    expect(html).toContain("more suggestions");
+    expect(html.includes("joint availability unknown")).toBe(omitted_count !== 0);
+    expect(html.includes("1 attendee omitted")).toBe(omitted_count === 1);
+    expect(html + copy).not.toContain("calypso@ogygia.example");
+  }
+});
+test("cut, malformed and mismatched records cannot expose event text or raw identifiers", () => {
+  for (const record of [
+    output(agenda),
+    output(agenda).slice(0, -1),
+    JSON.stringify({ ok: true, tool: read, result: { ...agenda, view: "structured" } }),
+    "calypso@ogygia.example",
+  ]) {
+    const { html, row, copy } = draw(eventsInput, record);
+    expect(html).toContain("Cannot display");
+    expect(html + row + copy).not.toMatch(/bearing|Calypso|ogygia.example/);
+  }
+  expect(draw({ ...busyInput, end: undefined }, output(busy)).html).toContain("Cannot display");
+});
+test("refusals show the host reason, and other tools keep their fallback", () => {
+  const result = {
+    ok: false,
+    tool: read,
+    error: { code: "not_found", reason: null, message: "Calendar item not found." },
+  };
+  expect(draw({}, JSON.stringify(result)).html).toContain(result.error.message);
+  expect(
+    registry.resolve({ id: "other", name: "other_tool", input: {}, output: output(agenda) }, "pi"),
+  ).toBe(GENERIC_RENDERER);
+});
+
+test("structured detail preserves a cancellation without times", () => {
+  const { start: _start, end: _end, all_day: _allDay, ...event } = bearing;
+  const { html } = draw(
+    { target: "event", calendar, event: event.event },
+    output({ kind: "event", view: "structured", event: { ...event, status: "cancelled" } }),
+  );
+  expect(html).toContain("Cancelled");
+  expect(html).toContain("Time unavailable");
+  expect(html).not.toContain("Set the bearing");
+});
+test("calendar lists isolate display text and search distinguishes no matches from a partial page", () => {
+  const details = {
+    title: "Ogygia\u202e",
+    description: "Launch the raft",
+    time_zone: null,
+    truncated: true,
+  };
+  const cards = draw(
+    { target: "calendars", view: "content" },
+    output({
+      kind: "calendars",
+      view: "content",
+      calendars: [{ calendar, untrusted: details }],
+      next_cursor: cursor,
+    }),
+  );
+  expect(cards.html).toContain("Launch the raft");
+  expect(cards.html).toContain("more calendars");
+  expect(cards.html + cards.copy).not.toContain("\u202e");
+  const list = draw(
+    { target: "calendars" },
+    output({
+      kind: "calendars",
+      view: "structured",
+      calendars: [{ calendar: "primary" }, { calendar }],
+      next_cursor: null,
+    }),
+  );
+  expect(list.html).toContain("Primary calendar");
+  expect(list.html).toContain("Calendar 2");
+  const search = { target: "search", query: "Set the bearing" };
+  const none = output({ kind: "event_search", view: "structured", events: [], next_cursor: null });
+  expect(draw(search, none).html).toContain("No matching events");
+  expect(draw({ ...search, cursor }, none).html).toContain("Partial results");
+  const match = draw(
+    search,
+    output({
+      kind: "event_search",
+      view: "structured",
+      events: [{ ...bearing, calendar: "primary" }],
+      next_cursor: null,
+    }),
+  );
+  expect(match.html).toContain("Search results");
+  expect(match.html + match.row + match.copy).not.toContain(search.query);
+});
+test("all-day dates stay local, timed rows cross midnight and both stop at the exclusive end", () => {
+  const page = calendarAgenda(
+    {
+      kind: "events",
+      view: "structured",
+      next_cursor: null,
+      events: [
+        { ...bearing, all_day: true, start: "2026-07-12", end: "2026-07-14" },
+        {
+          ...bearing,
+          event: "ev_" + "z".repeat(22),
+          start: "2026-07-13T04:30:00Z",
+          end: "2026-07-13T05:30:00Z",
+        },
+      ],
+    },
+    { ...eventsInput, start: "2026-07-12T00:00:00-05:00", end: "2026-07-15T00:00:00-05:00" },
+    "Etc/GMT+5",
+  );
+  expect(page.days.map((d) => d.label)).toEqual(["Sun, 12 Jul 2026", "Mon, 13 Jul 2026"]);
+  const [first, second] = page.days;
+  expect(first!.events[0]).toMatchObject({ allDay: true, continuation: false });
+  expect(second!.events[0]).toMatchObject({
+    key: first!.events[0]!.key,
+    continuation: true,
+    duration: "day 2 of 2",
+  });
+  expect(first!.events[1]).toMatchObject({ start: "23:30", end: "Mon, 13 Jul 2026 00:30" });
+  expect(second!.events[1]!.start).toContain("12 Jul");
+});
+test("availability clips and merges busy intervals and dates each slot in a multi-day window", () => {
+  const period = {
+    ...busyInput,
+    calendars: ["primary"],
+    start: "2026-07-12T07:00:00Z",
+    end: "2026-07-13T18:00:00Z",
+  };
+  const intervals = [
+    { start: "2026-07-13T17:00:00Z", end: "2026-07-13T20:00:00Z", all_day: false },
+    { start: "2026-07-12T08:00:00Z", end: "2026-07-12T09:00:00.000000001Z", all_day: false },
+    { start: "2026-07-12T06:00:00Z", end: "2026-07-12T08:00:00Z", all_day: false },
+  ];
+  const props = calendarAvailability(
+    { ...busy, groups: [{ ...busy.groups[0], intervals }] },
+    period,
+    "UTC",
+  );
+  if (props?.kind !== "busy") throw Error("missing busy result");
+  const rows = props.groups[0]!.intervals;
+  expect(rows.map((r) => r.kind)).toEqual(["busy", "free", "busy"]);
+  expect(rows[0]!.time).toContain("12 Jul");
+  expect(rows[0]!.time).toContain("07:00–09:00:00.000000001");
+  expect(rows[2]!.time).toContain("13 Jul");
+  expect(rows[2]!.time).toContain("17:00–18:00");
+  const suggested = calendarAvailability(
+    suggestions,
+    { ...suggestionInput, end: period.end },
+    "UTC",
+  );
+  if (suggested?.kind !== "suggestions") throw Error("missing suggestions");
+  expect(suggested.slots[0]!.time).toContain("12 Jul");
+});
+test("a complete empty window only establishes that window, an invalid busy interval proves nothing", () => {
+  const groups = [{ ...busy.groups[0], intervals: [] }];
+  const input = { ...busyInput, calendars: ["primary"] };
+  const { html } = draw(input, output({ ...busy, groups }));
+  expect(html).toContain('data-kind="free"');
+  expect(html).not.toContain("Free all day");
+  const invalid = { start: bearing.end, end: bearing.start, all_day: false };
+  expect(
+    draw(input, output({ ...busy, groups: [{ ...busy.groups[0], intervals: [invalid] }] })).html,
+  ).toContain("Cannot display");
+});
