@@ -339,3 +339,13 @@ export function calendarAvailability(
   }
   return { ...base, kind: "busy", groups };
 }
+
+/** Google uses an exclusive end for civil dates. Keep the exact wire
+ * instants too, so different offsets cannot collapse into an unchanged field. */
+export function calendarApprovalTime(start: string, end: string, timeZone?: string) {
+  const fmt = dates(timeZone);
+  if (start.length === 10) return fmt.span(Date.parse(start), Date.parse(end) - day) + " · All day";
+  return (
+    fmt.range(instant(start), instant(end), true) + " (" + fmt.zone + ") · " + start + " – " + end
+  );
+}

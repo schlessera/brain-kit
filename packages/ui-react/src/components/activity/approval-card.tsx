@@ -1,9 +1,11 @@
+import { googleCalendarApprovalProps } from "../chat/google-calendar-approval.js";
 import { googleMailApprovalProps } from "../chat/google-mail-approval.js";
 import {
   ActionCard,
   Button,
   GoogleNoteBodyCard,
   GoogleReadApprovalCard,
+  GoogleCalendarApprovalCard,
   GoogleMailApprovalCard,
   GoogleTrainingWarningCard,
   GoogleUnreadableApprovalCard,
@@ -28,6 +30,7 @@ import {
 import {
   GOOGLE_NOTE_DONT_WRITE,
   GOOGLE_TRAINING_DONT_SEND,
+  pendingCalendarCard,
   googleReadApprovalFrame,
   type GoogleReadChoice,
 } from "../../lib/tool-approval.js";
@@ -134,22 +137,29 @@ export function approvalOutcome(
       frame: answer ? googleReadApprovalFrame(tool, answer) : null,
     };
   }
+  const calendar = tool && pendingCalendarCard(tool);
   const mail =
     tool?.approvalKind === "google" &&
     !training &&
     !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(tool.input).success
       ? GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(tool.input)
       : null;
-  // A card this client reads as neither shape can still be refused (#5366): its plain
+  // A card this client cannot read can still be refused (#5366): its plain
   // denial is the generic one below. Nothing allows it, as the host refuses any approval of it.
-  if (tool && mail && (typeof google === "object" || (!mail.success && approved)))
+  if (
+    tool &&
+    mail &&
+    (typeof google === "object" ||
+      (approved &&
+        (calendar ? asked || google || requestedScope || tool.id !== toolUseId : !mail.success)))
+  )
     return {
       receipt: { text: "Not answered", target: tool.name, effect: "google_write" },
       frame: null,
     };
-  if (tool && mail?.success) {
+  if (tool && (mail?.success || calendar)) {
     const standing =
-      approved && mail.data.effect === "reversible" && !(asked && google === true)
+      approved && mail?.success && mail.data.effect === "reversible" && !(asked && google === true)
         ? mail.data.tainted
           ? google === true && mail.data.offers.allow_for_session
             ? { forSession: true as const }
@@ -175,6 +185,7 @@ export function approvalOutcome(
             type: "tool_approval",
             toolUseId,
             ...standing,
+            ...(calendar ? { updatedInput: calendar } : {}),
             channel: "card",
             ...(tool.approvalRevision ? { revision: tool.approvalRevision } : {}),
             ...(tool.approvalTurnId ? { turnId: tool.approvalTurnId } : {}),
@@ -372,8 +383,9 @@ export function ApprovalCard(p: ApprovalCardProps) {
       );
     const request = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(p.tool.input);
     const mail = GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(p.tool.input);
-    if (!request.success && !mail.success) {
-      // A Google request this client reads as neither a read nor a mail write
+    const calendar = pendingCalendarCard(p.tool);
+    if (!request.success && !mail.success && !calendar) {
+      // An unreadable Google request
       // (#5548) gets the kit card the chat draws for it (#5483): its raw input
       // as plain text (#5560), Don't allow with its printed and bound `d`, and
       // the restored chip. Nothing on it allows, and `approvalOutcome` sends no
@@ -406,24 +418,27 @@ export function ApprovalCard(p: ApprovalCardProps) {
       );
     }
     // The same card the transcript draws (D37), with every choice Google offers. A read card answers
-    // only with Google's choices. A mail card also answers to the keys the chat binds for it
+    // only with Google's choices. A write card answers to the keys the chat binds for it
     // (`googleApprovalKeys`), and prints them only where the chat does: with a fine pointer (#5560).
-    const mailKeys = mail.success ? googleApprovalKeys(mail.data.effect) : null;
-    const onMailKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!mailKeys || !p.keys || sending) return;
+    const writeKeys =
+      mail.success || calendar
+        ? googleApprovalKeys(mail.success ? mail.data.effect : "irreversible")
+        : null;
+    const onWriteKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+      if (!writeKeys || !p.keys || sending) return;
       const key = singleKey(event);
-      if (key === null || (key !== mailKeys.allow && key !== mailKeys.deny)) return;
+      if (key === null || (key !== writeKeys.allow && key !== writeKeys.deny)) return;
       event.preventDefault();
-      decide(event.currentTarget, key === mailKeys.allow);
+      decide(event.currentTarget, key === writeKeys.allow);
     };
     // Focus can come back here after a refused press, so it is a group named as the card it holds:
-    // the read card's question, or the approval of the mail write's tool (#5579).
+    // the read card's question, or the approval of the write's tool (#5579).
     return (
       <div
         ref={root}
         data-approval-card=""
         tabIndex={-1}
-        onKeyDown={mailKeys ? onMailKeyDown : undefined}
+        onKeyDown={writeKeys ? onWriteKeyDown : undefined}
         role="group"
         aria-label={
           request.success ? googleReadCardName(request.data.operation) : `Approval: ${label}`
@@ -438,6 +453,12 @@ export function ApprovalCard(p: ApprovalCardProps) {
             onAnswer={
               sending ? undefined : (answer) => decide(cardOf(), true, undefined, undefined, answer)
             }
+          />
+        ) : calendar ? (
+          <GoogleCalendarApprovalCard
+            {...googleCalendarApprovalProps(calendar)}
+            onAllow={sending ? undefined : () => decide(cardOf(), true)}
+            onDeny={sending ? undefined : () => decide(cardOf(), false)}
           />
         ) : mail.success ? (
           <GoogleMailApprovalCard

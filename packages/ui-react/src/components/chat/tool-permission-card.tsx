@@ -1,8 +1,11 @@
+import { pendingCalendarCard } from "../../lib/tool-approval.js";
+import { googleCalendarApprovalProps } from "./google-calendar-approval.js";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { GOOGLE_MAIL_APPROVAL_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { googleMailApprovalProps } from "./google-mail-approval.js";
 import {
   ApprovalCard,
+  GoogleCalendarApprovalCard,
   GoogleMailApprovalCard,
   GoogleUnreadableApprovalCard,
   googleApprovalKeys,
@@ -84,6 +87,7 @@ function PermissionCard({
   const renderer =
     forced ?? root.renderers.resolve(toolCall, backendId ?? activeBackend) ?? GENERIC_RENDERER;
   if (!awaitsDecision(toolCall)) return null;
+  const calendar = pendingCalendarCard(toolCall);
   const parsed =
     toolCall.approvalKind === "google"
       ? GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(toolCall.input)
@@ -159,7 +163,13 @@ function PermissionCard({
       className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
       style={{ overflowWrap: "anywhere" }}
     >
-      {google ? (
+      {calendar ? (
+        <GoogleCalendarApprovalCard
+          {...googleCalendarApprovalProps(calendar)}
+          onAllow={onApproval ? () => decide(true) : undefined}
+          onDeny={onApproval ? () => decide(false) : undefined}
+        />
+      ) : google ? (
         <GoogleMailApprovalCard
           {...googleMailApprovalProps(google)}
           shortcuts={printKeys}
@@ -174,7 +184,7 @@ function PermissionCard({
               }
             : {})}
         />
-      ) : // A Google request this client reads as neither a read nor a mail write can only be refused (#5471).
+      ) : // An unreadable Google request can only be refused (#5471).
       // The host refuses any approval of it, so the kit card draws no allow. Its raw input is plain text (#5560).
       toolCall.approvalKind === "google" ? (
         <GoogleUnreadableApprovalCard

@@ -1,5 +1,8 @@
+import { visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import type { ClientMessage, NetworkApprovalScope } from "@schlessera/brain-ui-sdk/protocol";
 import {
+  CALENDAR_TOOL_NAMES,
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA,
   GOOGLE_MAIL_APPROVAL_SCHEMA,
   GOOGLE_NOTE_BODY_ALLOW,
   GOOGLE_NOTE_BODY_SCHEMA,
@@ -127,6 +130,21 @@ export function sameJsonValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
+/** Journal approvals have their own route and single-use ticket. Never
+ * accept one on a chat socket, even if its event payload is well formed. */
+export function pendingCalendarCard(tool: ToolCall) {
+  if (tool.approvalKind !== "google") return null;
+  const parsed = GOOGLE_CALENDAR_APPROVAL_SCHEMA.safeParse(tool.input);
+  if (!parsed.success || parsed.data.payload.compensation) return null;
+  const expected =
+    parsed.data.operation === "calendar.event.respond"
+      ? CALENDAR_TOOL_NAMES.respond
+      : CALENDAR_TOOL_NAMES.event;
+  return tool.name === expected || tool.name === visibleToolName(expected, "claude")
+    ? parsed.data
+    : null;
+}
+
 /** What makes a pending approval one request: its tool, its kind, the host's revision and its input. */
 type ApprovalRequest = Pick<ToolCall, "name" | "approvalKind" | "approvalRevision" | "input">;
 
@@ -163,7 +181,12 @@ export function currentApproval(
   const tool = pendingApprovals(state).find(
     (pending) => pending.key === key && pending.tool.id === drawn.id,
   )?.tool;
-  return tool && !tool.approvalSending && sameApprovalRequest(tool, drawn) ? tool : null;
+  return tool &&
+    !tool.approvalSending &&
+    tool.approvalTurnId === drawn.approvalTurnId &&
+    sameApprovalRequest(tool, drawn)
+    ? tool
+    : null;
 }
 
 /**
@@ -204,6 +227,8 @@ export function replyToToolApproval(
   }
   const google = typeof choice === "object" ? choice : undefined;
   const forSession = typeof choice === "boolean" ? choice : undefined;
+  const calendar = pendingCalendarCard(pending);
+  if (approved && calendar && (always || forSession || google)) return false;
   const mail =
     pending.approvalKind === "google" ? GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(pending.input) : null;
   if (
@@ -212,13 +237,14 @@ export function replyToToolApproval(
     !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.input).success
   )
     return false;
-  // Nothing allows a Google request this client reads as neither a read nor a mail write (#5471).
+  // An unreadable Google request can only be denied (#5471).
   // The host refuses any approval of it (`handleToolApproval`, packages/ui-server/src/ws/handlers/tool-permission.ts),
   // so only its denial is sent.
   if (
     approved &&
     mail &&
     !mail.success &&
+    !calendar &&
     !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.input).success
   )
     return false;
@@ -249,6 +275,7 @@ export function replyToToolApproval(
     ? send({
         type: "tool_approval",
         toolUseId,
+        ...(calendar ? { updatedInput: calendar } : {}),
         ...(pending.approvalKind === "google"
           ? standing
           : always && offersAlwaysAllow(pending)
