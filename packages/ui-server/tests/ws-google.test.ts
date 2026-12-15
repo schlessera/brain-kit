@@ -29,7 +29,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { googleBrainId } from "@schlessera/brain-common/internal/google-ledger";
+import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
@@ -61,6 +61,8 @@ import {
   seedGoogleToken,
   ithacaPolicy,
 } from "./fixtures/google-host-fixture.js";
+import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
+import { createGoogleAllowances, setup as setupAllowances } from "../src/google/allowances.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -205,7 +207,12 @@ async function registeredCalendarCalls(
 
 async function hostedTurn(
   backendId: "pi" | "claude",
-  script: (call: Call, bridge: BackendBridge) => Promise<void>,
+  script: (
+    call: Call,
+    bridge: BackendBridge,
+    app: Awaited<ReturnType<typeof createApp>>,
+    brain: string,
+  ) => Promise<void>,
   options: {
     scenario?: Record<string, Step | Step[]>;
     calendarScopes?: string[];
@@ -254,7 +261,11 @@ async function hostedTurn(
     options.calendarScopes ? calendarCatalog() : undefined,
   );
   cleanups.push(() => fake.stop());
-  const names = ["BRAIN_UI_GOOGLE_HOME", "BRAIN_UI_GOOGLE_TOKEN_KEY"] as const;
+  const names = [
+    "BRAIN_UI_GOOGLE_HOME",
+    "BRAIN_UI_GOOGLE_TOKEN_KEY",
+    "BRAIN_GOOGLE_LEDGER",
+  ] as const;
   const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   for (const name of names) delete process.env[name];
   Object.assign(process.env, {
@@ -299,7 +310,7 @@ async function hostedTurn(
           await safety.result(id, visible, answer.text, true);
           return JSON.parse(answer.text) as Result;
         };
-        await script(call, bridge);
+        await script(call, bridge, app, brain);
       } catch (error) {
         scriptError = error;
         throw error;
@@ -3125,3 +3136,184 @@ test("calendar journal accepts a new login by the chat owner only with its own s
   );
   expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
 }, 60_000);
+
+test("calendar journal refuses an older create after an uncertain edit even when the event still looks unchanged", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+      ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: Array.from({ length: 3 }, () => ({ data: savedAssembly })),
+        update_event: { status: 503 },
+        delete_event: { data: { id: assembly.id, status: "cancelled" } },
+      },
+      answer: approveCalendar,
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = app.db
+          .query(
+            "SELECT inverse_id AS inverseId FROM google_inverses WHERE operation='calendar.event.create'",
+          )
+          .get() as { inverseId: string };
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({ ok: true });
+        const answer = await request(path, {
+          inverseId,
+          channel: "card",
+          approvalId: preview.approvalId,
+          card: preview.card,
+        });
+        expect(answer, "CALENDAR_NEWER_UNCERTAIN").toMatchObject({
+          ok: false,
+          error: { reason: "event_changed" },
+        });
+        expect(
+          app.db.query("SELECT state FROM google_inverses ORDER BY decision_event_id").all(),
+        ).toEqual([{ state: "confirmed" }, { state: "unknown" }]);
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event", "get_event", "update_event"]);
+}, 60_000);
+
+test("calendar detects duplicate target keys even when the first value names another event", async () => {
+  await hostedTurn(
+    "pi",
+    async (call) => {
+      expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: { create_event: { data: savedAssembly } },
+      answer: approveCalendar,
+      async inspect(app) {
+        const row = app.db
+          .query("SELECT brain_id,account_identity,inverse_json FROM google_inverses")
+          .get() as { brain_id: string; account_identity: string; inverse_json: string };
+        const { createGoogleInverseReader } = await import("../src/google/undo.js");
+        const reader = createGoogleInverseReader(app.db);
+        const changed = (target: string) =>
+          reader.calendarChanged(
+            row.brain_id,
+            row.account_identity,
+            "primary",
+            target,
+            JSON.parse(row.inverse_json).result.fingerprint,
+          );
+        expect(changed(assembly.id)).toBe(false);
+        for (const [key, value] of [
+          ["id", '"other"'],
+          ["result", '{"id":"other"}'],
+          ["calendar", '"other"'],
+        ]) {
+          const json = row.inverse_json.replace(
+            '"' + key + '":',
+            '"' + key + '":' + value + ',"' + key + '":',
+          );
+          expect(json).not.toEqual(row.inverse_json);
+          seedServingDb(app.db, (db) =>
+            db.query("UPDATE google_inverses SET inverse_json=?").run(json),
+          );
+          expect(changed(assembly.id), "CALENDAR_DUPLICATE_TARGET " + key).toBe(true);
+          expect(changed("unrelated")).toBe(false);
+        }
+      },
+    },
+  );
+}, 60_000);
+
+for (const tainted of [false, true])
+  test(`calendar create still requires one exact card with a stored ${tainted ? "session allowance" : "remembered approval"}`, async () => {
+    const cards: unknown[] = [];
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call, _bridge, app, brain) => {
+        const { principal_id, brain_id, account } = app.db
+          .query("SELECT principal_id,brain_id,account FROM google_training_confirmations")
+          .get() as { principal_id: string; brain_id: string; account: string };
+        const operation = "calendar.event.create";
+        // Calendar exposes no standing choice. Seed a matching operation in
+        // the actual store as if a previous release had allowed one.
+        if (tainted) {
+          expect(
+            (
+              await call(calendarRead, {
+                target: "events",
+                calendar: "primary",
+                view: "content",
+                ...windowAtIthaca,
+              })
+            ).ok,
+          ).toBe(true);
+          const { host_epoch } = app.db
+            .query("SELECT host_epoch FROM google_host_leases")
+            .get() as { host_epoch: string };
+          const context = {
+            principalId: principal_id,
+            brainId: brain_id,
+            accountIdentity: account,
+            sessionId: SESSION,
+            hostEpoch: host_epoch,
+            policyHash: governancePolicyReaderFor(brain).load().hash!,
+            tainted,
+            authorized: true,
+            now: Date.now(),
+          };
+          seedServingDb(app.db, (db) =>
+            setupAllowances(db).grant(context, operation, ["action"], "prior-card"),
+          );
+          expect(createGoogleAllowances(app.db).read(context)).toMatchObject([
+            { operation, remaining_items: 100 },
+          ]);
+        } else {
+          const scope = { principal_id, brain_id, account_identity: account };
+          const ledger = openGoogleLedger(app.db.filename + ".google-ledger.sqlite");
+          ledger.remember(scope, operation, ["action"], Date.now());
+          expect(ledger.approvals(scope)).toMatchObject([{ operation }]);
+          ledger.close();
+        }
+        expect(
+          await call(calendarEvent, createAssembly),
+          "CALENDAR_STORED_AUTHORITY",
+        ).toMatchObject({ ok: true, admission: "card", effect: "irreversible" });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy.replace("create: allow", "create: ask"),
+        scenario: {
+          list_events: { data: { events: [savedAssembly] } },
+          create_event: { data: savedAssembly },
+        },
+        answer(frame) {
+          if (frame.type === "tool_approval_request") cards.push(frame.input);
+          return approveCalendar(frame);
+        },
+      },
+    );
+    expect(cards, "CALENDAR_STORED_CARD").toMatchObject([
+      {
+        operation: "calendar.event.create",
+        tainted,
+        offers: { allow_always: false, allow_for_session: false },
+        payload: { after: { title: assembly.summary } },
+      },
+    ]);
+    expect(fake.callsOf("create_event")).toHaveLength(1);
+  }, 60_000);

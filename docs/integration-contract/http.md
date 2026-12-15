@@ -2529,6 +2529,8 @@ in two steps.
 Malformed input returns 400. A refused step returns `{ ok: false, error }`
 with the Google error shape. The host rechecks ownership, policy, account,
 connection and the recorded post-write event under the account lock.
+An ambiguous target or a newer uncertain write to that event blocks the
+change even if Google still shows the earlier snapshot.
 If Google asks permission for the read, only a separate, valid event-read
 grant in the same chat can answer. Without one the request refuses. The owner
 can approve an event read for the session and request another preview.

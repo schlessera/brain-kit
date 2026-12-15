@@ -215,12 +215,21 @@ export function createGoogleInverseReader(db: Database) {
       eventId: string,
       fingerprint: string,
     ) {
+      // json_extract takes the first occurrence of a key. Match every
+      // occurrence so storedRecord can reject ambiguous evidence for
+      // either target without blocking an unrelated event.
       const row = db
         .query(`SELECT inverse_json,state,operation FROM google_inverses
         WHERE brain_id=? AND account_identity=? AND operation IN ('calendar.event.create','calendar.event.update')
         AND CASE WHEN json_valid(inverse_json) THEN
-          json_extract(inverse_json,'$.calendar') IN (?,?) AND
-          (json_extract(inverse_json,'$.result.id')=? OR json_extract(inverse_json,'$.eventId')=?)
+          EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
+          AND EXISTS (
+            SELECT 1 FROM json_each(inverse_json) AS field
+            WHERE (field.key='eventId' AND field.value=?)
+              OR CASE WHEN field.key='result' AND field.type='object' THEN
+                EXISTS (SELECT 1 FROM json_each(field.value) WHERE key='id' AND value=?)
+              ELSE 0 END
+          )
         ELSE 0 END
         ORDER BY decision_event_id DESC LIMIT 1`)
         .get(

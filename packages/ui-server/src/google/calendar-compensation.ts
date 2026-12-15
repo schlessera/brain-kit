@@ -259,12 +259,24 @@ export function createCalendarCompensation(options: Options) {
       const { client } = opened;
       const fresh = options.inverses.row(sessionId, writes.brainId, inverseId);
       if (!fresh || !isDeepStrictEqual(row, fresh) || check()) return fail();
+      // A later edit can still be in flight after a lost reply, even
+      // when Google would return this older snapshot unchanged.
+      const eventId = record.result.id;
+      if (
+        options.inverses.calendarChanged(
+          writes.brainId,
+          account,
+          record.calendar,
+          eventId,
+          record.result.fingerprint,
+        )
+      )
+        return fail({ ...stopped, reason: "event_changed" });
       // A claim can commit before its reply is lost. A release only
       // affects this call's own claim, including on that path.
       claimed = true;
       claimed = await writes.state.claimInverseUndo(sessionId, inverseId, callId);
       if (!claimed || check()) return fail();
-      const eventId = record.result.id;
       const read = await client.execute(
         "calendar.events.get",
         { ...calendarTarget(record.calendar), eventId },
