@@ -14,15 +14,7 @@
  * binary the agent's uid cannot execute fails here and not on the first turn.
  */
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  openSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { loadedSdkIdentity } from "@schlessera/brain-ui-sdk/internal";
 import type {
@@ -179,7 +171,6 @@ export async function probeClaudeRuntime(
 }
 
 const PROBE_CACHE_MAX_ENTRIES = 32;
-const SMALL_EXECUTABLE_HASH_LIMIT = 256n * 1024n;
 const NATIVE_EXECUTABLE_MIN_BYTES = 1024n * 1024n;
 /** Per-turn ephemeral relay/telemetry env vars that do not affect a compiled native binary's `--version`. */
 const EPHEMERAL_NATIVE_PROBE_ENV_KEYS = new Set([
@@ -228,10 +219,7 @@ function isCompiledNativeExecutable(path: string, size: bigint): boolean {
   }
 }
 
-function fingerprintExecutablePath(
-  candidate: string,
-  pathEnv: string | undefined,
-): { stamp: string; nativeBinary: boolean } | null {
+function fingerprintNativeBinary(candidate: string, pathEnv: string | undefined): string | null {
   try {
     let target = candidate;
     if (!candidate.includes("/")) {
@@ -244,15 +232,8 @@ function fingerprintExecutablePath(
     }
     const resolved = realpathSync(target);
     const st = statSync(resolved, { bigint: true });
-    if (!st.isFile()) return null;
-    let stamp = `${resolved}|${st.dev}|${st.ino}|${st.size}|${st.mtimeNs}|${st.ctimeNs}|${st.mode}|${st.uid}|${st.gid}`;
-    if (st.size <= SMALL_EXECUTABLE_HASH_LIMIT) {
-      // Hash small scripts/wrappers in full so same-tick in-place rewrites always miss.
-      const digest = createHash("sha256").update(readFileSync(resolved)).digest("hex");
-      stamp = `${stamp}|${digest}`;
-      return { stamp, nativeBinary: false };
-    }
-    return { stamp, nativeBinary: isCompiledNativeExecutable(resolved, st.size) };
+    if (!st.isFile() || !isCompiledNativeExecutable(resolved, st.size)) return null;
+    return `${resolved}|${st.dev}|${st.ino}|${st.size}|${st.mtimeNs}|${st.ctimeNs}|${st.mode}|${st.uid}|${st.gid}`;
   } catch {
     return null;
   }
@@ -263,26 +244,15 @@ function computeProbeCacheKey(
   env: Record<string, string | undefined>,
   exec: ExecWrapperConfig,
 ): string | null {
-  const execPaths = [
-    ...(exec.wrapper ? [exec.wrapper] : []),
-    ...(exec.killer ? [exec.killer] : []),
-    ...argv.slice(0, -1),
-  ];
-  const stamps: string[] = [];
-  let directNativeBinary = false;
-  for (let i = 0; i < execPaths.length; i++) {
-    const info = fingerprintExecutablePath(execPaths[i]!, env.PATH);
-    if (!info) return null;
-    stamps.push(info.stamp);
-    if (i === execPaths.length - 1 && argv.length === 2 && info.nativeBinary) {
-      directNativeBinary = true;
-    }
-  }
-  const ignoreEphemeral = directNativeBinary;
+  // Only cache unwrapped direct compiled native binaries (>= 1 MiB ELF/Mach-O).
+  // Wrapper binaries, shell/JS scripts and custom overrides always probe live.
+  if (exec.wrapper !== undefined || exec.killer !== undefined || argv.length !== 2) return null;
+  const stamp = fingerprintNativeBinary(argv[0]!, env.PATH);
+  if (!stamp) return null;
   const envHasher = createHash("sha256");
   const keys = Object.keys(env).sort();
   for (const key of keys) {
-    if (ignoreEphemeral && EPHEMERAL_NATIVE_PROBE_ENV_KEYS.has(key)) continue;
+    if (EPHEMERAL_NATIVE_PROBE_ENV_KEYS.has(key)) continue;
     const value = env[key];
     if (value === undefined) continue;
     envHasher.update(key);
@@ -292,8 +262,7 @@ function computeProbeCacheKey(
   }
   return JSON.stringify({
     argv,
-    exec: { wrapper: exec.wrapper ?? null, killer: exec.killer ?? null },
-    stamps,
+    stamp,
     env: envHasher.digest("hex"),
   });
 }
