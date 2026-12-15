@@ -47,29 +47,33 @@ describe("public HTML links", () => {
   const link = { id: "raft", path, url, createdAt };
   const htmlSha256 = Bun.SHA256.hash("Ithaca", "hex");
 
-  test("an invalid public origin explains why sharing is disabled without offering a link", async () => {
-    const root = createBrainUiRoot({
-      storage: null,
-      request: async (target) =>
-        target === "/api/files/links?capability=1"
-          ? Response.json({ enabled: false, configurationError: "invalid_origin" })
-          : Response.json({ entries: [] }),
-    });
-    const view = render(
-      <BrainUiProvider root={root}>
-        <FilePanel open onClose={() => {}} />
-      </BrainUiProvider>,
-    );
-    try {
-      expect(
-        await view.findByText("Public links disabled. Check the sharing origin on the host."),
-      ).toBeTruthy();
-      expect(view.queryByRole("button", { name: "Shared links" })).toBeNull();
-    } finally {
-      view.unmount();
-      root.dispose();
-    }
-  });
+  test.each([
+    ["invalid_origin", "Public links disabled. Check the sharing origin on the host."],
+    ["ephemeral_database", "Public links require a persistent database on the host."],
+  ])(
+    "%s explains why sharing is disabled without offering a link",
+    async (configurationError, message) => {
+      const root = createBrainUiRoot({
+        storage: null,
+        request: async (target) =>
+          target === "/api/files/links?capability=1"
+            ? Response.json({ enabled: false, configurationError })
+            : Response.json({ entries: [] }),
+      });
+      const view = render(
+        <BrainUiProvider root={root}>
+          <FilePanel open onClose={() => {}} />
+        </BrainUiProvider>,
+      );
+      try {
+        expect(await view.findByText(message)).toBeTruthy();
+        expect(view.queryByRole("button", { name: "Shared links" })).toBeNull();
+      } finally {
+        view.unmount();
+        root.dispose();
+      }
+    },
+  );
 
   test("Files only reads shared URLs on demand and can revoke one after its scratch file is gone", async () => {
     const calls: string[] = [];

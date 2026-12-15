@@ -9,6 +9,7 @@ type FirstPartyFailureClass =
   | "host_refused"
   | "auth_failure"
   | "settings_conflict"
+  | "sharing_configuration"
   | "session_roster_incompatible"
   | "fast_output_unavailable"
   | "rate_limit"
@@ -56,6 +57,7 @@ export const FIRST_PARTY_FAILURE_CLASSES: Readonly<{ [Class in FirstPartyFailure
     host_refused: "host_refused",
     auth_failure: "auth_failure",
     settings_conflict: "settings_conflict",
+    sharing_configuration: "sharing_configuration",
     session_roster_incompatible: "session_roster_incompatible",
     fast_output_unavailable: "fast_output_unavailable",
     rate_limit: "rate_limit",

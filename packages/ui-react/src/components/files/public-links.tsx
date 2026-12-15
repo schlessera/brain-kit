@@ -36,7 +36,7 @@ type PublicLink = z.infer<typeof listedLink>;
 const list = z.object({ enabled: z.literal(true), links: z.array(listedLink) });
 const privateRequest = { credentials: "include", cache: "no-store" } as const;
 
-type Sharing = boolean | "invalid_origin";
+type Sharing = boolean | "invalid_origin" | "ephemeral_database";
 const Enabled = createContext<Sharing | undefined>(undefined);
 
 /** One capability check per Files surface, including a viewer mounted on its own.
@@ -64,8 +64,11 @@ function CheckSharing({ children }: { children: ReactNode }) {
       .then((reply) => {
         if (controller.signal.aborted) return;
         if (reply?.enabled === true) setAvailable({ session, value: true });
-        else if (reply?.configurationError === "invalid_origin")
-          setAvailable({ session, value: "invalid_origin" });
+        else if (
+          reply?.configurationError === "invalid_origin" ||
+          reply?.configurationError === "ephemeral_database"
+        )
+          setAvailable({ session, value: reply.configurationError });
       })
       .catch(() => {
         // Disabled, not the owner, or an older host. Preserve all device sharing.
@@ -81,10 +84,12 @@ function CheckSharing({ children }: { children: ReactNode }) {
 
 export function SharedLinksEntry() {
   const sharing = useContext(Enabled);
-  if (sharing === "invalid_origin")
+  if (typeof sharing === "string")
     return (
       <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-        Public links disabled. Check the sharing origin on the host.
+        {sharing === "ephemeral_database"
+          ? "Public links require a persistent database on the host."
+          : "Public links disabled. Check the sharing origin on the host."}
       </p>
     );
   return sharing ? <SharedLinksButton /> : null;

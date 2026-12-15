@@ -1,15 +1,28 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
 import { until } from "../../../tests/helpers/until.js";
+import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { getSetting } from "../src/db/settings.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { expectRejection } from "./helpers/expect-rejection.js";
+import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { createFixtureApp } from "./helpers/native-app-fixture.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 import { createTestApp, type TestApp } from "./helpers/test-app.js";
+import { testServerConfig } from "./helpers/test-config.js";
 
 const SECRET = "file-links-fixture-secret-0123456789";
 const env = {
@@ -338,7 +351,8 @@ for (const [name, origin, password] of [
         const cause = getSetting(t.app.db, "fileLinks.lastConfigurationFailure", null);
         if (origin) {
           expect(cause).toMatchObject({
-            errorClass: password ? "InvalidPublicArtifactOrigin" : "UnsupportedSharingAuth",
+            errorClass: "sharing_configuration",
+            reason: password ? "invalid_origin" : "unsupported_auth",
             at: expect.any(Number),
             scope: "file-links",
             callSite: "createFileLinks",
@@ -356,6 +370,53 @@ for (const [name, origin, password] of [
     },
   );
 }
+
+test.each(["", ":memory:"])(
+  "ephemeral database %j cannot promise permanent links",
+  async (dbPath) => {
+    const brain = mkdtempSync(join(tmpdir(), "odysseus-temporary-links-"));
+    let host: Awaited<ReturnType<typeof createFixtureApp>> | undefined;
+    try {
+      host = await createFixtureApp({
+        config: testServerConfig(
+          { brain, db: ":memory:" },
+          {
+            AUTH_MODE: "tailscale",
+            TRUST_PROXY: "1",
+          },
+        ),
+        dbPath,
+        publicArtifactOrigin,
+        registry: createStaticBackendRegistry([makeFakeBackend({ id: "fixture" })]),
+        observability: createRecordingObservability(),
+      });
+      const request = (path: string, init?: RequestInit) =>
+        host!.fetch(
+          new Request("http://localhost" + path, {
+            ...init,
+            headers: { ...requestHeaders(""), "x-forwarded-for": "100.64.0.7" },
+          }),
+        );
+      writeFileSync(join(brain, "voyage.html"), HTML);
+      expect(await (await request("/api/files/html?path=voyage.html")).text()).toBe(HTML);
+      expect((await request(API, { method: "POST", body: reviewed("voyage.html") })).status).toBe(
+        404,
+      );
+      expect(host.publicArtifactFetch).toBeUndefined();
+      expect(getSetting(host.db, "fileLinks.lastConfigurationFailure", null)).toMatchObject({
+        errorClass: "sharing_configuration",
+        reason: "ephemeral_database",
+      });
+      expect(await (await request(API + "?capability=1")).json()).toEqual({
+        enabled: false,
+        configurationError: "ephemeral_database",
+      });
+    } finally {
+      await host?.close();
+      rmSync(brain, { recursive: true, force: true });
+    }
+  },
+);
 
 test.each(["count", "bytes"] as const)(
   "the %s limit admits exactly its capacity and revocation makes room again",

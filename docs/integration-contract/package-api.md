@@ -2732,9 +2732,10 @@ compatibility adds no wire fields and changes no measured verdict.
 links](../http-api.md#public-html-links). Supply a canonical HTTPS origin on
 a different hostname from the private app. HTTP is accepted only on loopback
 for development. Only password and Tailscale authentication can identify
-an owner who can revoke links. With any other authentication mode or an
-absent or invalid origin, `BrainUiApp.publicArtifactFetch` is absent and
-private previews still work.
+an owner who can revoke links. Keep the UI database on persistent storage
+across restarts. With a temporary database (`""` or `:memory:`), any other
+authentication mode or an absent or invalid origin,
+`BrainUiApp.publicArtifactFetch` is absent and private previews still work.
 The optional `publicArtifactFetch(request: Request): Response` serves only
 snapshots for that brain and origin. Give it its own listener. Route the
 share hostname exclusively to this listener, preserve Host, suppress URL

@@ -1410,7 +1410,8 @@ read only the selected snapshot, including after the original changes, until
 the owner revokes the link. A detected checksum mismatch stops delivery and
 the owner's list reports the failure time in place of the public URL.
 The owner's capability request distinguishes an invalid configured origin
-from an unconfigured host without disclosing configuration values.
+or a temporary database from an unconfigured host without disclosing
+configuration values.
 
 <a id="account-partition-key-additive-1014"></a>
 

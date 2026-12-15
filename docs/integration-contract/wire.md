@@ -1677,6 +1677,9 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   third-party classes still appear as `unknown` in the default outgoing review;
   the wire field remains free-form. This additive SDK export ships in a minor
   release under the contract versioning rules.
+  `sharing_configuration` identifies an optional public HTML listener disabled
+  because of its origin, authentication mode or temporary database. The host
+  records the reason without storing the configured origin in the diagnostic.
   `code_receipt_malformed` identifies an unusable retained checkout receipt;
   the journal keeps that turn partial and records the recovery cause.
   `private_state_unverified` identifies a turn refused because the private-state

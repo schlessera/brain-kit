@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { HostOwner } from "../activity/audience.js";
 import type { AppEnv } from "../app-env.js";
 import type { SettingsWrites } from "../db/settings-writes.js";
@@ -73,18 +74,24 @@ export async function createFileLinks(deps: {
     }
     await attempt(1000);
   }
-  // Only enable public serving in modes where an authenticated owner can revoke.
+  // An owner must be able to revoke the copy, and both publication and
+  // revocation must survive a restart. Check the database actually opened.
   const supported = authMode === "password" || authMode === "tailscale";
-  const origin = supported ? artifactOrigin(deps.publicOrigin) : undefined;
-  const invalidOrigin = supported && deps.publicOrigin !== undefined && !origin;
+  const ephemeral = !db.filename || db.filename === ":memory:";
+  const origin = supported && !ephemeral ? artifactOrigin(deps.publicOrigin) : undefined;
+  let configurationError: "invalid_origin" | "ephemeral_database" | undefined;
   if (deps.publicOrigin !== undefined && !origin) {
+    if (supported) configurationError = ephemeral ? "ephemeral_database" : "invalid_origin";
     const cause = {
       scope: "file-links",
       callSite: "createFileLinks",
-      errorClass: invalidOrigin ? "InvalidPublicArtifactOrigin" : "UnsupportedSharingAuth",
-      message: invalidOrigin
-        ? "Public links disabled. Check the sharing origin on the host."
-        : "Public links require password or Tailscale authentication.",
+      errorClass: FIRST_PARTY_FAILURE_CLASSES.sharing_configuration,
+      reason: configurationError ?? "unsupported_auth",
+      message: !supported
+        ? "Public links require password or Tailscale authentication."
+        : ephemeral
+          ? "Public links require a persistent database on the host."
+          : "Public links disabled. Check the sharing origin on the host.",
     };
     log.emit({ severityText: "WARN", body: cause.message, attributes: cause });
     await record("configuration", (at) => {
@@ -118,11 +125,7 @@ export async function createFileLinks(deps: {
   });
   routes.get("/files/links", owner, (c) => {
     const active = enabled(c) && (!c.req.header("origin") || exactOrigin(c));
-    if (c.req.query("capability") === "1")
-      return c.json({
-        enabled: active,
-        ...(invalidOrigin ? { configurationError: "invalid_origin" } : {}),
-      });
+    if (c.req.query("capability") === "1") return c.json({ enabled: active, configurationError });
     const links = active
       ? db
           .query<
