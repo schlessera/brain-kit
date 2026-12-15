@@ -22,6 +22,7 @@ interface View {
   input: WorkerLaunch;
   alive: boolean;
   execution?: { pid: number; start: string };
+  excluded?: readonly string[];
 }
 const views = new WeakMap<object, View>();
 function start(pid: number): string {
@@ -66,84 +67,117 @@ function readExactAt(fd: number, position: number, length: number): Buffer | nul
   return out;
 }
 
+const STATIC_ELF_CACHE_MAX = 32;
+const STATIC_ELF_CACHE_MIN_BYTES = 64n * 1024n;
+const staticElfCache = new Map<string, boolean>();
+
+function decodeMountField(field: string): string {
+  return field.includes("\\")
+    ? field.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
+        String.fromCharCode(parseInt(octal, 8)),
+      )
+    : field;
+}
+
 /** ELF64 native static executables, including dependency-free static PIE. */
 export function isStaticNativeElf(path: string): boolean {
-  let fd: number | undefined;
+  let cacheKey: string | undefined;
   try {
-    fd = openSync(path, "r");
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size < 64) return false;
-    const header = readExactAt(fd, 0, 64);
-    if (
-      !header ||
-      header[0] !== 0x7f ||
-      header[1] !== 0x45 ||
-      header[2] !== 0x4c ||
-      header[3] !== 0x46 ||
-      header[4] !== 2 ||
-      header[5] !== 1
-    )
-      return false;
-    const machine = process.arch === "x64" ? 62 : process.arch === "arm64" ? 183 : undefined;
-    const type = header.readUInt16LE(16);
-    if (!machine || header.readUInt16LE(18) !== machine || ![2, 3].includes(type)) return false;
-    const offset = Number(header.readBigUInt64LE(32)),
-      size = header.readUInt16LE(54),
-      count = header.readUInt16LE(56);
-    if (
-      !Number.isSafeInteger(offset) ||
-      size !== 56 ||
-      count === 0 ||
-      count > 256 ||
-      offset + size * count > info.size
-    )
-      return false;
-    const phdrs = readExactAt(fd, offset, size * count);
-    if (!phdrs) return false;
-    let dynamic = false,
-      pie = false;
-    for (let i = 0; i < count; i++) {
-      const at = size * i,
-        kind = phdrs.readUInt32LE(at);
-      if (kind === 3) return false; // PT_INTERP: an opaque loader is not proven available.
-      if (kind !== 2) continue; // PT_DYNAMIC is allowed only for known static PIE.
-      if (dynamic || type !== 3) return false;
-      dynamic = true;
-      const begin = Number(phdrs.readBigUInt64LE(at + 8)),
-        length = Number(phdrs.readBigUInt64LE(at + 32));
-      if (
-        !Number.isSafeInteger(begin) ||
-        !Number.isSafeInteger(length) ||
-        !length ||
-        length % 16 ||
-        length > 65536 ||
-        begin + length > info.size
-      )
-        return false;
-      const dyn = readExactAt(fd, begin, length);
-      if (!dyn) return false;
-      let terminated = false;
-      for (let entry = 0; entry < length; entry += 16) {
-        const tag = dyn.readBigUInt64LE(entry),
-          value = dyn.readBigUInt64LE(entry + 8);
-        if (tag === 0n) {
-          terminated = true;
-          break;
-        }
-        // DT_NEEDED/RPATH/RUNPATH/AUDIT/DEPAUDIT/AUXILIARY/FILTER imply
-        // external loader inputs, even if the file omits PT_INTERP.
-        if ([1n, 15n, 29n, 0x6ffffefbn, 0x6ffffefcn, 0x7ffffffdn, 0x7fffffffn].includes(tag))
-          return false;
-        if (tag === 0x6ffffffbn && value & 0x08000000n) pie = true; // DF_1_PIE
-      }
-      if (!terminated) return false;
+    const resolved = realpathSync(path);
+    const st = statSync(resolved, { bigint: true });
+    if (!st.isFile() || st.size < 64n) return false;
+    if (st.size >= STATIC_ELF_CACHE_MIN_BYTES) {
+      cacheKey = `${resolved}|${st.dev}|${st.ino}|${st.size}|${st.mtimeNs}|${st.ctimeNs}|${st.mode}`;
+      const cached = staticElfCache.get(cacheKey);
+      if (cached !== undefined) return cached;
     }
-    return type === 2 ? !dynamic : dynamic && pie;
   } catch {
     return false;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
+  const verify = (): boolean => {
+    let fd: number | undefined;
+    try {
+      fd = openSync(path, "r");
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size < 64) return false;
+      const header = readExactAt(fd, 0, 64);
+      if (
+        !header ||
+        header[0] !== 0x7f ||
+        header[1] !== 0x45 ||
+        header[2] !== 0x4c ||
+        header[3] !== 0x46 ||
+        header[4] !== 2 ||
+        header[5] !== 1
+      )
+        return false;
+      const machine = process.arch === "x64" ? 62 : process.arch === "arm64" ? 183 : undefined;
+      const type = header.readUInt16LE(16);
+      if (!machine || header.readUInt16LE(18) !== machine || ![2, 3].includes(type)) return false;
+      const offset = Number(header.readBigUInt64LE(32)),
+        size = header.readUInt16LE(54),
+        count = header.readUInt16LE(56);
+      if (
+        !Number.isSafeInteger(offset) ||
+        size !== 56 ||
+        count === 0 ||
+        count > 256 ||
+        offset + size * count > info.size
+      )
+        return false;
+      const phdrs = readExactAt(fd, offset, size * count);
+      if (!phdrs) return false;
+      let dynamic = false,
+        pie = false;
+      for (let i = 0; i < count; i++) {
+        const at = size * i,
+          kind = phdrs.readUInt32LE(at);
+        if (kind === 3) return false; // PT_INTERP: an opaque loader is not proven available.
+        if (kind !== 2) continue; // PT_DYNAMIC is allowed only for known static PIE.
+        if (dynamic || type !== 3) return false;
+        dynamic = true;
+        const begin = Number(phdrs.readBigUInt64LE(at + 8)),
+          length = Number(phdrs.readBigUInt64LE(at + 32));
+        if (
+          !Number.isSafeInteger(begin) ||
+          !Number.isSafeInteger(length) ||
+          !length ||
+          length % 16 ||
+          length > 65536 ||
+          begin + length > info.size
+        )
+          return false;
+        const dyn = readExactAt(fd, begin, length);
+        if (!dyn) return false;
+        let terminated = false;
+        for (let entry = 0; entry < length; entry += 16) {
+          const tag = dyn.readBigUInt64LE(entry),
+            value = dyn.readBigUInt64LE(entry + 8);
+          if (tag === 0n) {
+            terminated = true;
+            break;
+          }
+          // DT_NEEDED/RPATH/RUNPATH/AUDIT/DEPAUDIT/AUXILIARY/FILTER imply
+          // external loader inputs, even if the file omits PT_INTERP.
+          if ([1n, 15n, 29n, 0x6ffffefbn, 0x6ffffefcn, 0x7ffffffdn, 0x7fffffffn].includes(tag))
+            return false;
+          if (tag === 0x6ffffffbn && value & 0x08000000n) pie = true; // DF_1_PIE
+        }
+        if (!terminated) return false;
+      }
+      return type === 2 ? !dynamic : dynamic && pie;
+    } catch {
+      return false;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  };
+  const result = verify();
+  if (cacheKey !== undefined) {
+    if (staticElfCache.size >= STATIC_ELF_CACHE_MAX) staticElfCache.clear();
+    staticElfCache.set(cacheKey, result);
+  }
+  return result;
 }
 /** No repository executable, script or opaque loader ever runs on the server. */
 export async function rewriteWorkerRtk(
@@ -200,24 +234,28 @@ export async function rewriteWorkerRtk(
         }),
     );
     if (!env.PATH || env.PATH !== view.input.env.PATH) return command;
-    const excluded = [
-      view.input.brainPath,
-      view.input.hostHome,
-      view.input.env.HOME,
-      "/tmp",
-      "/run",
-      "/var/run",
-      "/var/lib",
-      "/home",
-      "/root",
-      "/mnt",
-      "/media",
-      "/srv",
-      ...(view.input.sandbox?.maskPaths ?? []),
-      ...(view.input.sandbox?.areas.flatMap((area) =>
-        area.mount.writable ? [area.mount.path] : [],
-      ) ?? []),
-    ].filter((path): path is string => Boolean(path));
+    const excluded =
+      view.excluded ??
+      (view.excluded = [
+        view.input.brainPath,
+        view.input.hostHome,
+        view.input.env.HOME,
+        "/tmp",
+        "/run",
+        "/var/run",
+        "/var/lib",
+        "/home",
+        "/root",
+        "/mnt",
+        "/media",
+        "/srv",
+        ...(view.input.sandbox?.maskPaths ?? []),
+        ...(view.input.sandbox?.areas.flatMap((area) =>
+          area.mount.writable ? [area.mount.path] : [],
+        ) ?? []),
+      ]
+        .filter((path): path is string => Boolean(path))
+        .map((path) => resolve(path)));
     for (const directory of env.PATH.split(":")) {
       // A relative/empty preceding PATH entry makes resolution cwd-dependent.
       if (!isAbsolute(directory)) return command;
@@ -236,7 +274,7 @@ export async function rewriteWorkerRtk(
       // Only an unaliased system installation outside worker-owned roots qualifies.
       if (
         !["/usr/bin", "/usr/local/bin", "/bin"].some((root) => within(root, binary)) ||
-        excluded.some((root) => within(resolve(root), candidate) || within(resolve(root), binary))
+        excluded.some((root) => within(root, candidate) || within(root, binary))
       )
         return command;
       // Every ancestor is a protected installation directory; an agent-owned
@@ -246,20 +284,43 @@ export async function rewriteWorkerRtk(
         if (![0, process.geteuid!()].includes(info.uid) || info.mode & 0o022) return command;
         if (parent === "/") break;
       }
-      const mounts = readFileSync(`${proc}/mountinfo`, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => {
-          const fields = line.split(" ");
-          const path = fields[4]!.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
-            String.fromCharCode(parseInt(octal, 8)),
-          );
-          return { path, options: fields[5]!.split(",") };
-        })
-        .filter((mount) => within(mount.path, binary))
-        .sort((a, b) => b.path.length - a.path.length);
-      if (!mounts[0]?.options.includes("ro") || mounts[0]?.options.includes("noexec"))
-        return command;
+      const mountinfo = readFileSync(`${proc}/mountinfo`, "utf8");
+      let bestLen = -1;
+      let bestOptions = "";
+      let lineStart = 0;
+      const mountLen = mountinfo.length;
+      while (lineStart < mountLen) {
+        let lineEnd = mountinfo.indexOf("\n", lineStart);
+        if (lineEnd < 0) lineEnd = mountLen;
+        if (lineEnd > lineStart) {
+          let s = lineStart;
+          for (let f = 0; f < 4; f++) {
+            s = mountinfo.indexOf(" ", s);
+            if (s < 0 || s >= lineEnd) {
+              s = -1;
+              break;
+            }
+            s++;
+          }
+          if (s >= 0 && s < lineEnd) {
+            const pEnd = mountinfo.indexOf(" ", s);
+            if (pEnd > s && pEnd < lineEnd) {
+              const mountPath = decodeMountField(mountinfo.slice(s, pEnd));
+              if (mountPath.length > bestLen && within(mountPath, binary)) {
+                const oEnd = mountinfo.indexOf(" ", pEnd + 1);
+                bestLen = mountPath.length;
+                bestOptions = mountinfo.slice(
+                  pEnd + 1,
+                  oEnd < 0 || oEnd > lineEnd ? lineEnd : oEnd,
+                );
+              }
+            }
+          }
+        }
+        lineStart = lineEnd + 1;
+      }
+      const mountOpts = bestLen >= 0 ? bestOptions.split(",") : [];
+      if (!mountOpts.includes("ro") || mountOpts.includes("noexec")) return command;
       const host = statSync(binary);
       if (
         host.dev !== info.dev ||

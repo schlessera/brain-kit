@@ -39,20 +39,44 @@ function openDirectory(path: string | Buffer): number {
 export const WORKER_MOUNT_SCAN_LIMIT = 200_000;
 
 function decode(path: string): string {
-  return path.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
-    String.fromCharCode(parseInt(octal, 8)),
-  );
+  return path.includes("\\")
+    ? path.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
+        String.fromCharCode(parseInt(octal, 8)),
+      )
+    : path;
 }
 
 /** Mount points at or below `dir`, from the server's own mount table. */
 export function mountPointsUnder(dir: string): string[] {
   if (process.platform !== "linux") return [];
-  return readFileSync("/proc/self/mountinfo", "utf8")
-    .split("\n")
-    .map((line) => line.split(" ")[4])
-    .filter((mount): mount is string => Boolean(mount))
-    .map(decode)
-    .filter((mount) => isWithin(dir, mount));
+  const text = readFileSync("/proc/self/mountinfo", "utf8");
+  const matched: string[] = [];
+  let lineStart = 0;
+  const len = text.length;
+  while (lineStart < len) {
+    let lineEnd = text.indexOf("\n", lineStart);
+    if (lineEnd < 0) lineEnd = len;
+    // Field 5 (0-indexed 4) is the mount point.
+    let space = lineStart;
+    for (let field = 0; field < 4; field++) {
+      space = text.indexOf(" ", space);
+      if (space < 0 || space >= lineEnd) {
+        space = -1;
+        break;
+      }
+      space++;
+    }
+    if (space >= 0 && space < lineEnd) {
+      const end = text.indexOf(" ", space);
+      const raw = text.slice(space, end < 0 || end > lineEnd ? lineEnd : end);
+      if (raw) {
+        const mount = decode(raw);
+        if (isWithin(dir, mount)) matched.push(mount);
+      }
+    }
+    lineStart = lineEnd + 1;
+  }
+  return matched;
 }
 
 /**
@@ -216,12 +240,30 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
     }
     if (!names.length) return;
     const prefix = Buffer.from(directory);
+    let scratch = Buffer.allocUnsafe(prefix.length + 256);
+    prefix.copy(scratch, 0);
     for (const name of names) {
       if (++seen > limit) {
         result.overLimit = true;
         return;
       }
-      const path = Buffer.concat([prefix, name]);
+      const needed = prefix.length + name.length;
+      if (needed > scratch.length) {
+        scratch = Buffer.allocUnsafe(needed + 256);
+        prefix.copy(scratch, 0);
+      }
+      name.copy(scratch, prefix.length);
+      const path = scratch.subarray(0, needed);
+      let quick;
+      try {
+        quick = lstatSync(path);
+      } catch (error) {
+        throw new Unverified(
+          `${shownPath([...segments, name])} cannot be inspected (${code(error)})`,
+          code(error) === "ENOENT",
+        );
+      }
+      if (!quick.isDirectory() && !(quick.isFile() && quick.nlink > 1)) continue;
       let info;
       try {
         info = lstatSync(path, { bigint: true });
@@ -258,6 +300,9 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
         const entry = files.get(key) ?? { nlink: info.nlink, paths: [] };
         entry.paths.push([...segments, name]);
         files.set(key, entry);
+      } else {
+        // Entry changed type/nlink between quick stat and bigint re-stat.
+        throw new Unverified(`${shownPath([...segments, name])} changed while it was walked`, true);
       }
     }
   };

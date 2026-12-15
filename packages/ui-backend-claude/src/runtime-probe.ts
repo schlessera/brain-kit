@@ -13,7 +13,8 @@
  * the same exec wrapper, environment and working directory a turn uses, so a
  * binary the agent's uid cannot execute fails here and not on the first turn.
  */
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { loadedSdkIdentity } from "@schlessera/brain-ui-sdk/internal";
 import type {
@@ -169,10 +170,108 @@ export async function probeClaudeRuntime(
   return report;
 }
 
+const PROBE_CACHE_MAX_ENTRIES = 32;
+const NATIVE_EXECUTABLE_MIN_BYTES = 1024n * 1024n;
+/** Per-turn ephemeral relay/telemetry env vars that do not affect a compiled native binary's `--version`. */
+const EPHEMERAL_NATIVE_PROBE_ENV_KEYS = new Set([
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+  "BRAIN_UI_EGRESS_TRANSPORT",
+  "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+]);
+const probeVersionCache = new Map<string, string>();
+
+function isCompiledNativeExecutable(path: string, size: bigint): boolean {
+  if (size < NATIVE_EXECUTABLE_MIN_BYTES) return false;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const magic = Buffer.allocUnsafe(4);
+    if (readSync(fd, magic, 0, 4, 0) < 4) return false;
+    // ELF (\x7fELF) or Mach-O (32/64/fat)
+    const u32 = magic.readUInt32BE(0);
+    return (
+      u32 === 0x7f454c46 ||
+      u32 === 0xcffaedfe ||
+      u32 === 0xfeedfacf ||
+      u32 === 0xcefaedfe ||
+      u32 === 0xfeedface ||
+      u32 === 0xcafebabe
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function fingerprintNativeBinary(candidate: string, pathEnv: string | undefined): string | null {
+  try {
+    let target = candidate;
+    if (!candidate.includes("/")) {
+      const located =
+        typeof Bun !== "undefined" && typeof Bun.which === "function"
+          ? Bun.which(candidate, pathEnv !== undefined ? { PATH: pathEnv } : undefined)
+          : null;
+      if (!located) return null;
+      target = located;
+    }
+    const resolved = realpathSync(target);
+    const st = statSync(resolved, { bigint: true });
+    if (!st.isFile() || !isCompiledNativeExecutable(resolved, st.size)) return null;
+    return `${resolved}|${st.dev}|${st.ino}|${st.size}|${st.mtimeNs}|${st.ctimeNs}|${st.mode}|${st.uid}|${st.gid}`;
+  } catch {
+    return null;
+  }
+}
+
+function computeProbeCacheKey(
+  argv: readonly string[],
+  env: Record<string, string | undefined>,
+  exec: ExecWrapperConfig,
+): string | null {
+  // Only cache unwrapped direct compiled native binaries (>= 1 MiB ELF/Mach-O).
+  // Wrapper binaries, shell/JS scripts and custom overrides always probe live.
+  if (exec.wrapper !== undefined || exec.killer !== undefined || argv.length !== 2) return null;
+  const stamp = fingerprintNativeBinary(argv[0]!, env.PATH);
+  if (!stamp) return null;
+  const envHasher = createHash("sha256");
+  const keys = Object.keys(env).sort();
+  for (const key of keys) {
+    if (EPHEMERAL_NATIVE_PROBE_ENV_KEYS.has(key)) continue;
+    const value = env[key];
+    if (value === undefined) continue;
+    envHasher.update(key);
+    envHasher.update("\0");
+    envHasher.update(value);
+    envHasher.update("\0");
+  }
+  return JSON.stringify({
+    argv,
+    stamp,
+    env: envHasher.digest("hex"),
+  });
+}
+
 async function runProbe(
   options: ClaudeRuntimeProbeOptions,
   agentSdk: string,
 ): Promise<BackendRuntimeReport & { runtime: NonNullable<BackendRuntimeReport["runtime"]> }> {
+  options.signal?.throwIfAborted();
   const spawn = selectedSpawn({
     ...(options.claudeCodePath ? { pathToClaudeCodeExecutable: options.claudeCodePath } : {}),
     env: options.env,
@@ -186,6 +285,25 @@ async function runProbe(
     throw new ClaudeRuntimeUnavailableError(
       `Claude Code cannot be probed: the brain path ${cwd} does not exist`,
     );
+  }
+  const cacheKey = computeProbeCacheKey(argv, spawn.env, options.exec);
+  const cachedVersion = cacheKey !== null ? probeVersionCache.get(cacheKey) : undefined;
+  if (cachedVersion !== undefined) {
+    options.signal?.throwIfAborted();
+    return {
+      runtime: {
+        name: "claude-code",
+        version: cachedVersion,
+        command: spawn.command,
+        hostProvided: options.claudeCodePath !== undefined,
+      },
+      sdk: { name: "@anthropic-ai/claude-agent-sdk", version: agentSdk },
+      measured: {
+        runtime: MEASURED_RUNTIME.claudeCode,
+        sdk: MEASURED_RUNTIME.agentSdk,
+        matches: isMeasuredRuntime(cachedVersion, agentSdk),
+      },
+    };
   }
   let result: VersionProbeResult;
   try {
@@ -228,6 +346,10 @@ async function runProbe(
     throw new ClaudeRuntimeUnavailableError(
       `${spawn.command} did not report a Claude Code version: ${stdout || "(no output)"}`,
     );
+  }
+  if (cacheKey !== null && result.cleanupWarnings.length === 0) {
+    if (probeVersionCache.size >= PROBE_CACHE_MAX_ENTRIES) probeVersionCache.clear();
+    probeVersionCache.set(cacheKey, version);
   }
   return {
     runtime: {

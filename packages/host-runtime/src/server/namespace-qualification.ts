@@ -36,9 +36,11 @@ export interface MountRow {
 }
 
 const decode = (field: string) =>
-  field.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
-    String.fromCharCode(parseInt(octal, 8)),
-  );
+  field.includes("\\")
+    ? field.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
+        String.fromCharCode(parseInt(octal, 8)),
+      )
+    : field;
 
 /** Parse a mount table; `undefined` for an empty read (one taken during `pivot_root`). A malformed row throws. */
 export function parseMountinfo(text: string): MountRow[] | undefined {
@@ -104,6 +106,43 @@ export function namespaceComplete(rows: readonly MountRow[]): boolean {
 
 type Resolution = { row: MountRow } | { ambiguous: string };
 
+interface MountTableIndex {
+  readonly length: number;
+  readonly roots: readonly MountRow[];
+  readonly byParent: ReadonlyMap<number, readonly MountRow[]>;
+  readonly byId: ReadonlyMap<number, MountRow>;
+}
+
+const mountTableIndexes = new WeakMap<readonly MountRow[], MountTableIndex>();
+
+function indexMountTable(rows: readonly MountRow[]): MountTableIndex {
+  let indexed = mountTableIndexes.get(rows);
+  if (indexed && indexed.length === rows.length) return indexed;
+  const roots: MountRow[] = [];
+  const byParent = new Map<number, MountRow[]>();
+  const byId = new Map<number, MountRow>();
+  for (const row of rows) {
+    if (row.point === "/") roots.push(row);
+    if (!byId.has(row.id)) byId.set(row.id, row);
+    if (row.id !== row.parent) {
+      let children = byParent.get(row.parent);
+      if (!children) {
+        children = [];
+        byParent.set(row.parent, children);
+      }
+      children.push(row);
+    }
+  }
+  indexed = { length: rows.length, roots, byParent, byId };
+  mountTableIndexes.set(rows, indexed);
+  return indexed;
+}
+
+/** O(1) indexed lookup by mount id on a parsed mount table. */
+export function mountRowById(rows: readonly MountRow[], id: number): MountRow | undefined {
+  return indexMountTable(rows).byId.get(id);
+}
+
 /**
  * The kernel's walk through mount points for a symlink-free absolute name:
  * from the one row at `/`, repeatedly enter the child mount (by parent id)
@@ -113,22 +152,33 @@ type Resolution = { row: MountRow } | { ambiguous: string };
  * one point, a deleted mount point or a parent cycle make the table ambiguous.
  */
 export function resolveMount(rows: readonly MountRow[], name: string): Resolution {
-  const roots = rows.filter((row) => row.point === "/");
+  const { roots, byParent } = indexMountTable(rows);
   if (roots.length !== 1) return { ambiguous: "the table has no single root mount" };
   let current = roots[0]!;
   const visited = new Set<number>([current.id]);
   for (;;) {
-    const children = rows.filter(
-      (row) => row.parent === current.id && row.id !== current.id && holdsPath(row.point, name),
-    );
-    if (!children.length) return { row: current };
-    const shortest = Math.min(...children.map((row) => row.point.length));
-    const next = children.filter((row) => row.point.length === shortest);
-    if (next.length > 1) return { ambiguous: `two mounts share the mount point ${next[0]!.point}` };
-    if (next[0]!.point.endsWith(" (deleted)"))
-      return { ambiguous: `the mount point ${next[0]!.point} is deleted` };
-    if (visited.has(next[0]!.id)) return { ambiguous: "the table's parent ids form a cycle" };
-    current = next[0]!;
+    const candidates = byParent.get(current.id);
+    if (!candidates) return { row: current };
+    let best: MountRow | undefined;
+    let bestLen = Infinity;
+    let tied = false;
+    for (const row of candidates) {
+      if (!holdsPath(row.point, name)) continue;
+      const len = row.point.length;
+      if (len < bestLen) {
+        best = row;
+        bestLen = len;
+        tied = false;
+      } else if (len === bestLen) {
+        tied = true;
+      }
+    }
+    if (!best) return { row: current };
+    if (tied) return { ambiguous: `two mounts share the mount point ${best.point}` };
+    if (best.point.endsWith(" (deleted)"))
+      return { ambiguous: `the mount point ${best.point} is deleted` };
+    if (visited.has(best.id)) return { ambiguous: "the table's parent ids form a cycle" };
+    current = best;
     visited.add(current.id);
   }
 }

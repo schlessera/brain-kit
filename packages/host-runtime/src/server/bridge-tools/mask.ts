@@ -165,21 +165,39 @@ function* scratchIgnoredSteps(
   }
   // Git reads the brain's configuration and ignore files, so it answers from
   // a maintenance worker (#1648); one that cannot run refuses the mask.
-  const inRepo =
-    existsSync(join(rootReal, ".git")) ||
-    (yield* brainGitSteps(rootReal, ["rev-parse", "--git-dir"], {
-      ...maintenance,
-      tempKind: "scratch_query",
-    })) === 0;
+  // Run check-ignore directly first so both own and parent repos settle in one
+  // worker; only exit 128 without a local `.git` checks whether a repo exists.
   const query = ["check-ignore", "-q", "--no-index", "--", SCRATCH_DIR];
-  return scratchIgnoreResult({
-    exitCode: yield* brainGitSteps(rootReal, query, {
-      ...maintenance,
-      tempKind: "scratch_query",
-      ...(!inRepo ? { emptyRepository: true } : {}),
-    }),
-    killed: false,
+  const ownGit = existsSync(join(rootReal, ".git"));
+  let exitCode = yield* brainGitSteps(rootReal, query, {
+    ...maintenance,
+    tempKind: "scratch_query",
   });
+  if (!ownGit && exitCode === 128) {
+    let hasAncestorGit = false;
+    for (let dir = dirname(rootReal); ; dir = dirname(dir)) {
+      if (existsSync(join(dir, ".git"))) {
+        hasAncestorGit = true;
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+    }
+    const inRepo =
+      hasAncestorGit &&
+      (yield* brainGitSteps(rootReal, ["rev-parse", "--git-dir"], {
+        ...maintenance,
+        tempKind: "scratch_query",
+      })) === 0;
+    if (!inRepo) {
+      exitCode = yield* brainGitSteps(rootReal, query, {
+        ...maintenance,
+        tempKind: "scratch_query",
+        emptyRepository: true,
+      });
+    }
+  }
+  return scratchIgnoreResult({ exitCode, killed: false });
 }
 
 function scratchIgnoreUnavailable(): Error {

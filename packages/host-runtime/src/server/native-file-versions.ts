@@ -30,17 +30,19 @@ export function nativeFileVersion(path: string | undefined): NativeFileVersion {
   }
 }
 
+/** Reusable synchronous read scratch buffer (never crosses an await boundary). */
+const VERSION_READ_BUFFER = Buffer.allocUnsafe(64 * 1024);
+
 /** The caller retains and closes its descriptor. */
 export function nativeFileVersionFromFd(fd: number): NativeFileVersion {
   try {
     const before = fstatSync(fd, { bigint: true });
     if (!before.isFile()) return { status: "unavailable" };
-    const hash = createHash("sha256"),
-      buffer = Buffer.alloc(64 * 1024);
+    const hash = createHash("sha256");
     for (;;) {
-      const count = readSync(fd, buffer);
+      const count = readSync(fd, VERSION_READ_BUFFER);
       if (!count) break;
-      hash.update(buffer.subarray(0, count));
+      hash.update(VERSION_READ_BUFFER.subarray(0, count));
     }
     const after = fstatSync(fd, { bigint: true });
     if (
