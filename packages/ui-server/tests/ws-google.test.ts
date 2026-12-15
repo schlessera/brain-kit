@@ -2791,6 +2791,8 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
     { organizer: undefined },
     { updated: undefined },
     { eventType: undefined },
+    { eventType: "UNKNOWN" },
+    { eventType: "FOCUS_TIME" },
     { recurringEventId: "series" },
     { start: { ...savedAssembly.start, timeZone: "Europe/Athens" } },
   ];
@@ -4003,59 +4005,66 @@ test("calendar edit accepts an unchanged self attendee without modifying members
   ]);
 }, 60000);
 
-test("calendar verified edit and restoration accept equivalent display zones while locked snapshots stay exact", async () => {
-  const changed = { ...savedAssembly, location: "Hall" };
-  const shown = { ...changed, ...assemblyOffset };
-  const { fake } = await hostedTurn(
-    "pi",
-    async (call) => {
-      const created = await call(calendarEvent, createAssembly);
-      expect(
-        await call(calendarEvent, {
-          action: "update",
-          calendar: "primary",
-          scope: "instance",
-          event: created.result!.event,
-          location: "Hall",
-        }),
-        "CALENDAR_OFFSET_UPDATE",
-      ).toMatchObject({ ok: true });
-    },
-    {
-      calendarScopes: calendarWrites,
-      policy: writePolicy,
-      answer: approveCalendar,
-      scenario: {
-        create_event: { data: savedAssembly },
-        get_event: [savedAssembly, savedAssembly, changed, shown].map((data) => ({ data })),
-        update_event: [{ data: shown }, { data: { ...savedAssembly, ...assemblyOffset } }],
+for (const eventType of ["DEFAULT", "EVENT_TYPE_UNSPECIFIED"])
+  test(`calendar verified edit and restoration accept equivalent display zones while locked snapshots stay exact for ${eventType}`, async () => {
+    const regular = { ...savedAssembly, eventType };
+    const changed = { ...regular, location: "Hall" };
+    const shown = { ...changed, ...assemblyOffset };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created, "CALENDAR_REGULAR_EVENT_TYPE").toMatchObject({ ok: true });
+        expect(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            scope: "instance",
+            event: created.result!.event,
+            location: "Hall",
+          }),
+          "CALENDAR_OFFSET_UPDATE",
+        ).toMatchObject({ ok: true });
       },
-      async inspect(app, _reload, _frames, principal) {
-        const request = await calendarJournal(app, principal);
-        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[1]!;
-        const path = "/compensation";
-        const restore = async () => {
-          const preview = await request(path, { inverseId });
-          expect(preview).toMatchObject({ ok: true });
-          return request(path, {
-            inverseId,
-            channel: "card",
-            approvalId: preview.approvalId,
-            card: preview.card,
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: regular },
+          get_event: [regular, regular, changed, shown].map((data) => ({ data })),
+          update_event: [{ data: shown }, { data: { ...regular, ...assemblyOffset } }],
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[1]!;
+          const path = "/compensation";
+          const restore = async () => {
+            const preview = await request(path, { inverseId });
+            expect(preview).toMatchObject({ ok: true });
+            return request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            });
+          };
+          expect(await restore(), "CALENDAR_OFFSET_LOCKED").toMatchObject({
+            ok: false,
+            error: { reason: "event_changed" },
           });
-        };
-        expect(await restore(), "CALENDAR_OFFSET_LOCKED").toMatchObject({
-          ok: false,
-          error: { reason: "event_changed" },
-        });
-        expect(await restore(), "CALENDAR_OFFSET_RESTORE").toMatchObject({ ok: true });
+          expect(await restore(), "CALENDAR_OFFSET_RESTORE").toMatchObject({ ok: true });
+        },
       },
-    },
-  );
-  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
-    ["Hall", ""].map((location) => ({ eventId: assembly.id, notificationLevel: "NONE", location })),
-  );
-}, 60000);
+    );
+    expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
+      ["Hall", ""].map((location) => ({
+        eventId: assembly.id,
+        notificationLevel: "NONE",
+        location,
+      })),
+    );
+  }, 60000);
 
 test("calendar secondary organizer must match the selected calendar, including for compensation", async () => {
   const calendarId = "loom@example.com";

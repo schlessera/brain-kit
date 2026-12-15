@@ -70,7 +70,7 @@ export function noGuestFields(event: Event, account: string, calendar: string): 
     ) ||
     event.attendeesOmitted ||
     event.status !== "confirmed" ||
-    event.eventType !== "DEFAULT" ||
+    (event.eventType !== "DEFAULT" && event.eventType !== "EVENT_TYPE_UNSPECIFIED") ||
     event.conferenceData ||
     event.conferenceUrl ||
     event.attachments?.length ||

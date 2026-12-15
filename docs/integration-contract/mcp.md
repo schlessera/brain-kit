@@ -1986,6 +1986,9 @@ private visibility, notification `none` (sent explicitly as `NONE`), and
 with an exclusive end. The host refuses time changes that would lose the
 original named time zone. Unsupported recurrence, guest changes, special
 event types, attachments and conferencing refuse before dispatch.
+Google defines both `DEFAULT` and explicit `EVENT_TYPE_UNSPECIFIED` as
+regular events. A missing or unrecognized event type cannot establish
+eligibility. Snapshot checks retain the exact value.
 
 The owner needs the `calendar.events` scope. Missing write access refuses
 `unavailable/write_scope_missing` before preparation. Each change needs an
