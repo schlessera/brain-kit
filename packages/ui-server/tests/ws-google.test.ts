@@ -2786,6 +2786,7 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
     results: Result[] = [];
   const unknown = [
     { attendees: undefined },
+    { attendees: [savedAssembly.organizer, savedAssembly.organizer] },
     { attendees: [{ email: "penelope@example.com", self: true }] },
     { attendeesOmitted: true },
     { organizer: undefined },
@@ -3963,6 +3964,83 @@ test("calendar verified create keeps a journal proposal when saving its chat han
   );
   expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
 }, 60000);
+
+for (const action of ["edit", "restore", "delete"] as const)
+  test(`calendar refuses a conflicting ${action} reply even when the event id matches`, async () => {
+    const attending = { ...savedAssembly, attendees: [{ email: savedAssembly.organizer.email }] };
+    const original = action === "restore" ? savedAssembly : attending;
+    const edited = { ...original, location: "Hall" };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        if (action === "delete") return;
+        const change = await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        });
+        if (action === "edit")
+          expect(change, "CALENDAR_EDIT_MEMBERSHIP").toMatchObject({
+            ok: false,
+            error: { code: "outcome_unknown" },
+          });
+        else expect(change.ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: original },
+          get_event: [original, original, edited].map((data) => ({ data })),
+          update_event: [
+            { data: action === "edit" ? { ...edited, attendees: [] } : edited },
+            { data: attending },
+          ],
+          delete_event: {
+            data: {
+              id: assembly.id,
+              status: "cancelled",
+              organizer: { email: "loom@example.com", self: true },
+            },
+          },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          if (action !== "edit") {
+            const { inverseId } = ((await request()).inverses as { inverseId: string }[]).at(-1)!;
+            const path = "/compensation";
+            const preview = await request(path, { inverseId });
+            expect(preview.ok).toBe(true);
+            expect(
+              await request(path, {
+                inverseId,
+                channel: "card",
+                approvalId: preview.approvalId,
+                card: preview.card,
+              }),
+              "CALENDAR_COMPENSATION_CONFLICT " + action,
+            ).toMatchObject({
+              ok: false,
+              error: { code: "outcome_unknown" },
+            });
+            const row = app.db
+              .query("SELECT inverse_json FROM google_inverses WHERE state='unknown'")
+              .get() as { inverse_json: string };
+            expect(JSON.parse(row.inverse_json).undo.calendarFingerprint).toMatch(/^[a-f0-9]{64}$/);
+          }
+          expect((await request()).unknown).toMatchObject({ count: 1 });
+        },
+      },
+    );
+    expect(fake.callsOf(action === "delete" ? "delete_event" : "update_event")).toHaveLength(
+      action === "restore" ? 2 : 1,
+    );
+  }, 60000);
 
 const assemblyOffset = {
   start: { dateTime: "2026-07-12T11:00:00+03:00" },

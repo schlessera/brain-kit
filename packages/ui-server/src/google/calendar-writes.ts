@@ -64,6 +64,7 @@ export function noGuestFields(event: Event, account: string, calendar: string): 
     event.id.length > 2048 ||
     !googleAccountsMatch(calendar === "primary" ? account : calendar, event.organizer?.email) ||
     !event.attendees ||
+    event.attendees.length > 1 ||
     event.attendees.some(
       (person) =>
         !googleAccountsMatch(account, person.email) || person.additionalGuests || person.resource,
@@ -189,6 +190,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   let before: Fields | null = null;
   let snapshot: string | null = null;
   let namedZone = false;
+  let attendeeCount: number | undefined;
   const eventId = existing?.eventId ?? null;
   if (input.action === "update") {
     if (!eventId || existing?.calendarId !== calendar) refuse("event_handle");
@@ -202,8 +204,8 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     before = noGuestFields(read.value, account, calendar);
     // Both lists contain only the connected account or nobody. An exact
     // echo is a no-op. No attendee field is sent in the patch.
-    if (input.attendees && input.attendees.length !== read.value.attendees?.length)
-      refuse("event_ineligible");
+    attendeeCount = read.value.attendees?.length;
+    if (input.attendees && input.attendees.length !== attendeeCount) refuse("event_ineligible");
     namedZone = read.value.start?.timeZone !== undefined || read.value.end?.timeZone !== undefined;
     snapshot = eventFingerprint(read.value);
   }
@@ -320,7 +322,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       try {
         if (
           !inverseResult ||
-          (eventId && saved.id !== eventId) ||
+          (eventId && (saved.id !== eventId || saved.attendees?.length !== attendeeCount)) ||
           !matchesCalendarFields(noGuestFields(saved, account, calendar), after)
         )
           return uncertain;

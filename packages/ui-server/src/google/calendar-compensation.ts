@@ -7,6 +7,7 @@ import { storedRecord } from "@schlessera/brain-common/internal/google-ledger";
 import {
   calendarHandle,
   eventHandle,
+  googleAccountsMatch,
   decideGoogleCall,
   type GoogleError,
 } from "@schlessera/brain-common/internal/google-operations";
@@ -405,11 +406,17 @@ export function createCalendarCompensation(options: Options) {
         !!returnedEvent &&
         answer.value.id === eventId &&
         (fields.before
-          ? matchesCalendarFields(
+          ? answer.value.attendees?.length === read.value.attendees?.length &&
+            matchesCalendarFields(
               noGuestFields(answer.value, account, record.calendar),
               fields.before,
             )
-          : answer.value.status === "cancelled");
+          : answer.value.status === "cancelled" &&
+            (answer.value.organizer === undefined ||
+              googleAccountsMatch(
+                record.calendar === "primary" ? account : record.calendar,
+                answer.value.organizer.email,
+              )));
       return done ? { ok: true, operation } : fail(uncertainEvent);
     };
     try {

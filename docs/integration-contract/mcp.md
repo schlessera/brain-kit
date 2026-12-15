@@ -1998,6 +1998,9 @@ must match the selected calendar ID, or the account for the primary calendar.
 Only the account itself counts as a self attendee. An edit may repeat
 an unchanged, policy-allowed self attendee. The patch omits that field.
 Adding or removing the self attendee is a membership change and refuses.
+A reply that changes self membership during an edit or restoration leaves
+the outcome uncertain. A cancellation can omit the organizer, but a supplied
+organizer must identify the selected calendar.
 If the journal has a prior
 write for that event, a mismatch with its last recorded state refuses this
 no-guest path before the card.
