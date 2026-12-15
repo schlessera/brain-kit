@@ -298,8 +298,12 @@ export function calendarBusyIntervals(
     (page.accessRole === "freeBusyReader" || eventReaderRoles.includes(page.accessRole ?? ""));
   const intervals = [];
   for (const item of page.events) {
-    // Exceptions may be busy even if the series itself is free.
-    if (item.recurrence?.length) complete = false;
+    // EXDATE can exclude even the first occurrence (RFC 5545 §3.8.5.1).
+    // Only individual instances establish conflicts, including exceptions to a free series.
+    if (item.recurrence?.length) {
+      complete = false;
+      continue;
+    }
     if (item.status === "cancelled") continue;
     const state = availability(item);
     if (state === null || (item.status !== undefined && !status.safeParse(item.status).success)) {

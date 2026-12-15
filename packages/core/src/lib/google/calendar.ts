@@ -205,7 +205,8 @@ export async function calendarBriefing(
   let { complete } = calendarBusyIntervals({ ...page, timeZone: zone }, { start, end });
   const events = [];
   for (const item of page.events) {
-    if (item.status === "cancelled") continue;
+    // A series start need not be an occurrence. Its coverage is already incomplete above.
+    if (item.status === "cancelled" || item.recurrence?.length) continue;
     const from = item.start?.date ?? item.start?.dateTime;
     const to = item.end?.date ?? item.end?.dateTime;
     if (!from || !to) {

@@ -1957,6 +1957,9 @@ page per calendar. Partial coverage, unresolved recurrences or times and
 unknown access never establish that gaps are free. A busy interval must
 overlap the requested window. Disjoint intervals and events with unknown
 status or availability are omitted and make that group incomplete.
+An unexpanded series also makes the group incomplete. Its start can be
+excluded by a recurrence rule, so only returned occurrences contribute
+busy intervals for the series.
 
 Suggestions carry only `start`, `end` and `duration_minutes` per slot, at
 most 25 slots. A slot can exceed the requested minimum (default 30 minutes).

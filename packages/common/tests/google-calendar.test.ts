@@ -688,6 +688,17 @@ test("calendar unknown availability or status proves neither a conflict nor a fr
   }
 });
 
+test("calendar busy intervals require an occurrence, even at the series start", () => {
+  const series = { ...raw, recurrence: ["RRULE:FREQ=DAILY", "EXDATE:20260712T070000Z"] };
+  const occurrence = { ...raw, id: "loom", recurringEventId: "weaving" };
+  const busy = (events: unknown[]) =>
+    calendarBusyIntervals(outputs.list_events.parse({ accessRole: "owner", events }));
+  const intervals = [{ start, end, all_day: false }];
+  expect(busy([series])).toEqual({ complete: false, intervals: [] });
+  expect(busy([occurrence])).toEqual({ complete: true, intervals });
+  expect(busy([series, occurrence])).toEqual({ complete: false, intervals });
+});
+
 test("calendar free series cannot establish availability without the occurrences", () => {
   const page = outputs.list_events.parse({
     accessRole: "owner",

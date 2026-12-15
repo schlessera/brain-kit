@@ -5635,6 +5635,12 @@ test("calendar host checks availability against the call before returning it to 
         data: {
           accessRole: "owner",
           events: [
+            {
+              id: "assembly",
+              start: { dateTime: start },
+              end: { dateTime: end },
+              recurrence: ["RRULE:FREQ=DAILY", "EXDATE:20260712T080000Z"],
+            },
             { id: "raft", start: { dateTime: end }, end: { dateTime: "2026-07-12T10:00:00Z" } },
             {
               id: "loom",

@@ -470,6 +470,22 @@ test("Calendar briefing skips unresolvable time zones and denied event reads", a
   expect(fake.calls).toEqual(["list_calendars"]);
 });
 
+test("Calendar briefing and busy intervals omit unexpanded series but keep returned occurrences", async () => {
+  const series = { ...event, recurrence: ["RRULE:FREQ=DAILY", "EXDATE:20260712T080000Z"] };
+  const occurrence = { ...event, id: "assembly", recurringEventId: "council", summary: "Assembly" };
+  const page = { data: { events: [series, occurrence], accessRole: "owner" } };
+  install({ steps: { list_calendars: [{ data: { calendars } }], list_events: [page, page] } });
+  await indexFixture(brain);
+  setSystemTime(new Date(start));
+  expect((await briefing()).calendar).toMatchObject({
+    complete: false,
+    events: [{ start, end, all_day: false, untrusted: { title: "Assembly", truncated: false } }],
+  });
+  const group = (await calendar(["freebusy", ...range])).data.groups[0];
+  expect(group.complete).toBe(false);
+  expect(group.intervals).toEqual([{ start, end, all_day: false }]);
+});
+
 test("Calendar briefing follows a calendar page, keeps untrusted titles separate and checks event approval", async () => {
   install(
     {
