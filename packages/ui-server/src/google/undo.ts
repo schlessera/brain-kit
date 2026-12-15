@@ -92,6 +92,7 @@ import {
   type GoogleSetAsideReason,
   type GoogleUndoSettlement,
   CALENDAR_INVERSE_SQL,
+  INVERSE_OPERATION_SQL,
 } from "./state-writes.js";
 import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
 import { googleFailureClass, googleRefusalFrom } from "./call-log.js";
@@ -197,7 +198,7 @@ interface InverseRow {
 }
 
 const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
-   CASE WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END AS operation,
+   ${INVERSE_OPERATION_SQL} AS operation,
    state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
 
 /** Reads this chat's inverses; never a write. */

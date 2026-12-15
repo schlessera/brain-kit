@@ -1970,6 +1970,31 @@ test("calendar recovery names interrupted writes and compensating changes alongs
   ]);
 });
 
+test("calendar recovery preserves conflicting operation evidence without reporting Gmail", async () => {
+  const f = fixture();
+  await inverseWith(f, "edit", "gmail.draft.save", null);
+  const inverse = JSON.stringify({
+    kind: "calendar.restore",
+    calendar: "primary",
+    eventId: "raft",
+  });
+  storeRecord(f.db, "edit", inverse);
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(f.state, (message) => log.push(message));
+  cleanups.push(() => startup.close());
+  expect(log.join(" "), "CALENDAR_RECOVERY_CONFLICT").toContain("interrupted Calendar write");
+  expect(log.join(" ")).not.toContain("Gmail");
+  expect(
+    f.db
+      .query("SELECT operation,state,inverse_json FROM google_inverses WHERE inverse_id='edit'")
+      .get(),
+  ).toEqual({
+    operation: "gmail.draft.save",
+    state: "unknown",
+    inverse_json: inverse,
+  });
+});
+
 test("calendar expiry removes the event text even when the operation is unreadable", async () => {
   const { db, state, event, inverse } = fixture();
   await state.commitGoogleDecision(event, inverse);

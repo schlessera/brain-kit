@@ -28,7 +28,18 @@ export const CALENDAR_INVERSE_SQL = `(operation IN ('calendar.event.create','cal
   OR CASE WHEN json_valid(inverse_json) THEN EXISTS (
     SELECT 1 FROM json_each(inverse_json)
     WHERE key IN ('calendar','eventId') OR (key='kind' AND value IN ('calendar.remove','calendar.restore'))
-  ) ELSE 0 END)`;
+  ) ELSE 0 END
+  OR CASE WHEN json_valid(precondition_json) THEN
+    json_type(precondition_json,'$.binding') IS NOT NULL AND
+    (json_type(precondition_json,'$.target') IS NOT NULL OR json_type(precondition_json,'$.snapshot') IS NOT NULL)
+  ELSE 0 END)`;
+
+// Keep conflicting records visible without guessing an executable operation.
+// The original operation and record stay intact in storage.
+export const INVERSE_OPERATION_SQL = `CASE
+  WHEN operation IN ('calendar.event.create','calendar.event.update') THEN operation
+  WHEN ${CALENDAR_INVERSE_SQL} THEN 'calendar.unknown'
+  WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END`;
 
 const id = z.string().min(1).max(2048);
 const clock = z.number().int().nonnegative();
@@ -619,15 +630,15 @@ export function setup(db: Database) {
             for (const row of rows) {
               let readable = false;
               try {
-                // SQLite TEXT affinity still permits a BLOB. Isolate that
-                // row without acting on its record or changing its bytes.
-                if (typeof row.operation === "string")
+                // Isolate unreadable or conflicting operations without
+                // acting on the record or changing its bytes.
+                if (row.operation !== "unknown" && row.operation !== "calendar.unknown")
                   readable = db.transaction(() => settle(row))();
               } catch {
                 /* Its own write failed: unreadable, as stored. */
               }
               if (readable) continue;
-              if (typeof row.operation !== "string") unreadableOperations.push(unreadable.length);
+              if (row.operation === "unknown") unreadableOperations.push(unreadable.length);
               else if (row.operation.startsWith("calendar."))
                 calendar.unreadable.push(unreadable.length);
               if (from === "undoing") unreadableUndos.push(unreadable.length);
@@ -642,7 +653,7 @@ export function setup(db: Database) {
           // Only a row whose host's lease lapsed at `now`, or that names no host, is a stopped host's (#5604).
           const rows = db
             .query(
-              `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='prepared' AND ${leaseLapsed("host_epoch")}`,
+              `SELECT session_id,inverse_id,${INVERSE_OPERATION_SQL} AS operation,inverse_json FROM google_inverses WHERE state='prepared' AND ${leaseLapsed("host_epoch")}`,
             )
             .all(now) as {
             session_id: string;
@@ -673,11 +684,10 @@ export function setup(db: Database) {
           // Its record is read raw and parsed here, as `settledGmailInverse` does (#5599).
           const undos = db
             .query(
-              `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
+              `SELECT session_id,inverse_id,${INVERSE_OPERATION_SQL} AS operation,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
             )
             .all(now) as typeof rows;
-          const isCalendar = (row: (typeof rows)[number]) =>
-            typeof row.operation === "string" && row.operation.startsWith("calendar.");
+          const isCalendar = (row: (typeof rows)[number]) => row.operation.startsWith("calendar.");
           calendar.writes = rows.filter(isCalendar).length;
           calendar.compensations = undos.filter(isCalendar).length;
           let confirmedAgain = 0;

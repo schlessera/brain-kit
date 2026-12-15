@@ -3244,9 +3244,10 @@ test("calendar journal refuses an older create after an uncertain edit even when
           .get() as { inverseId: string };
         const row = app.db
           .query(
-            "SELECT brain_id,account_identity,inverse_json,precondition_json FROM google_inverses WHERE state='unknown'",
+            "SELECT inverse_id,brain_id,account_identity,inverse_json,precondition_json FROM google_inverses WHERE state='unknown'",
           )
           .get() as {
+          inverse_id: string;
           brain_id: string;
           account_identity: string;
           inverse_json: string;
@@ -3263,9 +3264,10 @@ test("calendar journal refuses an older create after an uncertain edit even when
             (calendar) =>
               ["calendar.event.update", JSON.stringify({ ...original, calendar })] as const,
           ),
+          ["gmail.draft.save", row.inverse_json, "{}"],
           [new Uint8Array([0, 255]), row.inverse_json],
           ["unknown", row.inverse_json],
-          ["gmail.draft.save", row.inverse_json],
+          ["gmail.modify", "{}", row.precondition_json],
           ["calendar.event.update", JSON.stringify({ ...original, eventId: undefined })],
           ["calendar.event.update", JSON.stringify({ ...original, eventId: "other" })],
           ["calendar.event.update", JSON.stringify({ ...original, calendar: "other" })],
@@ -3284,6 +3286,38 @@ test("calendar journal refuses an older create after an uncertain edit even when
               .run(operation, inverse, precondition),
           );
           expect(changed("unrelated", "a".repeat(64))).toBe(false);
+          const reported = operation === "calendar.event.update" ? operation : "calendar.unknown";
+          const change = {
+            inverseId: row.inverse_id,
+            operation: reported,
+            count: 1,
+            messageIds: [],
+            draftIds: [],
+          };
+          const listing = await request();
+          expect(listing.unknown, "CALENDAR_UNCERTAIN_COUNT " + String(operation)).toMatchObject({
+            count: 1,
+            changes: [change],
+          });
+          expect(listing.inverses).toContainEqual(
+            expect.objectContaining({
+              inverseId: row.inverse_id,
+              operation: reported,
+              compensation: false,
+              undo: { available: false, reason: "outcome_unknown" },
+            }),
+          );
+          expect(
+            await request("/undo", { inverseId: row.inverse_id }),
+            "CALENDAR_UNCERTAIN_GUIDANCE",
+          ).toMatchObject({
+            ok: false,
+            error: {
+              reason: "outcome_unknown",
+              message: expect.stringContaining("Check Calendar"),
+            },
+            mayHaveChanged: change,
+          });
           const path = "/compensation";
           const preview = await request(path, { inverseId });
           expect(preview).toMatchObject({ ok: true });

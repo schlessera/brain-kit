@@ -2520,7 +2520,10 @@ check Calendar, including after an uncertain compensating change.
 A confirmed, eligible create or
 edit can have `compensation: true` and `undo.reason: "separate_approval"`
 for seven days. Unknown Calendar changes count as one per entry, with
-no mail ids. Use `POST /api/sessions/:id/google/inverses/compensation`
+no mail ids. When the stored operation is unreadable or names another
+service but the inverse or precondition identifies Calendar, the journal
+reports `calendar.unknown`. This label grants neither Undo nor compensation.
+Use `POST /api/sessions/:id/google/inverses/compensation`
 in two steps.
 
 1. Send `{ inverseId }` for `{ ok: true, approvalId, card }`. This previews
