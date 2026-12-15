@@ -1,7 +1,6 @@
-import { pendingCalendarCard } from "../../lib/tool-approval.js";
+import { pendingGoogleWrite } from "../../lib/tool-approval.js";
 import { googleCalendarApprovalProps } from "./google-calendar-approval.js";
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { GOOGLE_MAIL_APPROVAL_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { googleMailApprovalProps } from "./google-mail-approval.js";
 import {
   ApprovalCard,
@@ -87,12 +86,7 @@ function PermissionCard({
   const renderer =
     forced ?? root.renderers.resolve(toolCall, backendId ?? activeBackend) ?? GENERIC_RENDERER;
   if (!awaitsDecision(toolCall)) return null;
-  const calendar = pendingCalendarCard(toolCall);
-  const parsed =
-    toolCall.approvalKind === "google"
-      ? GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(toolCall.input)
-      : null;
-  const google = parsed?.success ? parsed.data : null;
+  const { calendar, calendarKey, mail: google } = pendingGoogleWrite(toolCall);
   // A Google request that fails the parse has an unknown effect: no single-key allow.
   const boundKeys =
     toolCall.approvalKind === "google"
@@ -165,6 +159,7 @@ function PermissionCard({
     >
       {calendar ? (
         <GoogleCalendarApprovalCard
+          key={calendarKey}
           {...googleCalendarApprovalProps(calendar)}
           onAllow={onApproval ? () => decide(true) : undefined}
           onDeny={onApproval ? () => decide(false) : undefined}

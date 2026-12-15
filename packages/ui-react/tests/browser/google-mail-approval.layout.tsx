@@ -222,7 +222,13 @@ test("Calendar invitation in the timeline sends only an exact, current card", as
     .find((t) => t.id === "invite")!;
   const changed = { ...invitation, payload: { ...invitation.payload, notification: "none" } };
   expect(reply({ ...drawn, input: changed }, true)).toBe(false);
+  const pressed = card().querySelector<HTMLElement>("[data-kit-approval-actions] [role=button]")!;
+  pressed.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   flushSync(() => ask("invite", changed));
+  pressed.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  pressed.click();
+  expect(sent, "CALENDAR_OLD_BUTTON").toEqual([]);
+  expect(pressed.isConnected).toBe(false);
   expect(reply(drawn, true)).toBe(false);
   expect(card().textContent).toContain("No one is emailed");
   await userEvent.click(page.getByRole("button", { name: "Don’t invite" }));

@@ -130,19 +130,35 @@ export function sameJsonValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** Journal approvals have their own route and single-use ticket. Never
- * accept one on a chat socket, even if its event payload is well formed. */
-export function pendingCalendarCard(tool: ToolCall) {
-  if (tool.approvalKind !== "google") return null;
+/** Classify once for both the controls and the outgoing answer. A Calendar
+ * tool never inherits Gmail's standing choices or keyboard approval, even
+ * when its input happens to be a valid mail request. */
+export function pendingGoogleWrite(tool: ToolCall) {
+  if (tool.approvalKind !== "google") return {};
+  const bare = tool.name.startsWith("mcp__") ? tool.name.split("__").at(-1) : tool.name;
+  if (!bare?.startsWith("brain_google_calendar_")) {
+    const mail = GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(tool.input);
+    return mail.success ? { mail: mail.data } : {};
+  }
   const parsed = GOOGLE_CALENDAR_APPROVAL_SCHEMA.safeParse(tool.input);
-  if (!parsed.success || parsed.data.payload.compensation) return null;
+  // A journal approval belongs only on its separate HTTP route.
+  if (!parsed.success || parsed.data.payload.compensation) return {};
   const expected =
     parsed.data.operation === "calendar.event.respond"
       ? CALENDAR_TOOL_NAMES.respond
       : CALENDAR_TOOL_NAMES.event;
-  return tool.name === expected || tool.name === visibleToolName(expected, "claude")
-    ? parsed.data
-    : null;
+  if (tool.name !== expected && tool.name !== visibleToolName(expected, "claude")) return {};
+  const calendar = parsed.data;
+  // A revision or payload replacement must detach the old buttons. Otherwise
+  // a press begun on the earlier invitation can click the new handler.
+  const calendarKey = JSON.stringify([
+    tool.id,
+    tool.name,
+    tool.approvalTurnId,
+    tool.approvalRevision,
+    calendar,
+  ]);
+  return { calendar, calendarKey };
 }
 
 /** What makes a pending approval one request: its tool, its kind, the host's revision and its input. */
@@ -227,10 +243,8 @@ export function replyToToolApproval(
   }
   const google = typeof choice === "object" ? choice : undefined;
   const forSession = typeof choice === "boolean" ? choice : undefined;
-  const calendar = pendingCalendarCard(pending);
+  const { calendar, mail } = pendingGoogleWrite(pending);
   if (approved && calendar && (always || forSession || google)) return false;
-  const mail =
-    pending.approvalKind === "google" ? GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(pending.input) : null;
   if (
     pending.approvalKind === "google" &&
     google &&
@@ -242,8 +256,8 @@ export function replyToToolApproval(
   // so only its denial is sent.
   if (
     approved &&
-    mail &&
-    !mail.success &&
+    pending.approvalKind === "google" &&
+    !mail &&
     !calendar &&
     !GOOGLE_READ_APPROVAL_SCHEMA.safeParse(pending.input).success
   )
@@ -251,12 +265,12 @@ export function replyToToolApproval(
   // Revalidate at dispatch against the current request. Invalid, unoffered
   // or conflicting standing choices grant only once.
   const standing =
-    mail?.success && mail.data.effect === "reversible" && !(always && forSession)
-      ? mail.data.tainted
-        ? forSession && mail.data.offers.allow_for_session
+    mail?.effect === "reversible" && !(always && forSession)
+      ? mail.tainted
+        ? forSession && mail.offers.allow_for_session
           ? { forSession: true as const }
           : {}
-        : always && mail.data.offers.allow_always
+        : always && mail.offers.allow_always
           ? { always: true as const }
           : {}
       : {};

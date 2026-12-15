@@ -3135,3 +3135,64 @@ test("Calendar disambiguates otherwise identical events on the same calendar", (
   expect(target(first)).toBe('Calendar ID "loom@ithaca.example" · Event ID "raft"');
   expect(target(second)).toBe('Calendar ID "loom@ithaca.example" · Event ID "sail"');
 });
+
+for (const surface of ["timeline", "actions"] as const) {
+  for (const change of ["attendee", "revision"] as const) {
+    test(`Calendar ${surface} releases an old press without answering a changed ${change}`, async () => {
+      const input = calendarApproval("create");
+      const toolName = "brain_google_calendar_event";
+      const s = socketScene(input, surface, { toolName, revision: "rev-1" }, false, 3);
+      await settle();
+      const allow = () =>
+        s
+          .card()!
+          .querySelector(
+            "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+          )!;
+      const pressed = allow();
+      fireEvent.pointerDown(pressed);
+      const replacement = structuredClone(input);
+      if (change === "attendee") replacement.payload.attendees = [owner, other];
+      const revision = change === "revision" ? "rev-2" : "rev-1";
+      act(() => s.socket.deliver({ ...reraise(replacement, revision), toolName }));
+      await settle();
+      fireEvent.pointerUp(pressed);
+      fireEvent.click(pressed);
+      expect(s.answers(), "CALENDAR_PRESS_CHANGED").toEqual([]);
+      expect(pressed.isConnected).toBe(false);
+      fireEvent.click(allow());
+      await settle();
+      expect(s.answers()).toEqual([
+        {
+          type: "tool_approval",
+          toolUseId: "google-card",
+          channel: "card",
+          turnId: "turn-ithaca",
+          revision,
+          updatedInput: replacement,
+        },
+      ]);
+    });
+  }
+  for (const toolName of [
+    "brain_google_calendar_event",
+    "mcp__brain-ui__brain_google_calendar_respond",
+  ]) {
+    test(`Calendar ${surface} denies mail-shaped input on ${toolName}`, async () => {
+      const s = socketScene(googleApproval(), surface, { toolName }, false, 3);
+      await settle();
+      const card = s.card()!;
+      expect(card.querySelector("[data-kit-approval-always]") !== null, "CALENDAR_NO_MAIL").toBe(
+        false,
+      );
+      const drawn = held(s.root, "google-card");
+      expect(approvalOutcome(drawn, drawn.id, true, true).frame).toBeNull();
+      expect(s.decide(drawn.id, true, true)).toBe(false);
+      fireEvent.keyDown(card, { key: "a" });
+      expect(s.answers()).toEqual([]);
+      fireEvent.keyDown(card, { key: "d" });
+      await settle();
+      expect(s.answers()).toEqual([DENIAL]);
+    });
+  }
+}

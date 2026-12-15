@@ -193,6 +193,7 @@ function SeparateChange({
       {message && <p role="status">{message}</p>}
       {preview ? (
         <GoogleCalendarApprovalCard
+          key={preview.approvalId}
           {...googleCalendarApprovalProps(preview.card)}
           onDeny={() => setPreview(undefined)}
           onAllow={() => approve(preview)}
