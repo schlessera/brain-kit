@@ -37,9 +37,9 @@ import {
 import { INFERENCE_RELAY_PLACEHOLDER } from "@schlessera/brain-common/internal/provider-unavailable";
 import { observeDiagnostic } from "@schlessera/brain-ui-sdk/internal";
 
+import { WORKER_INFERENCE_DIR, WORKER_INFERENCE_SOCKET } from "./worker-constants.js";
 /** Where the relay directory appears inside a restricted worker. */
-export const WORKER_INFERENCE_DIR = "/run/brain-inference";
-export const WORKER_INFERENCE_SOCKET = `${WORKER_INFERENCE_DIR}/relay.sock`;
+export { WORKER_INFERENCE_DIR, WORKER_INFERENCE_SOCKET };
 /** The value a worker holds where a credential would be. Never a secret; the CLI never sends it (#1673). */
 export const INFERENCE_PLACEHOLDER = INFERENCE_RELAY_PLACEHOLDER;
 /** A request body larger than this is refused before anything is forwarded. */

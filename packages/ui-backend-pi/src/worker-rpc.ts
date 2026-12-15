@@ -45,6 +45,21 @@ import type { CallExecution } from "./worker-session.js";
 export type PiWorkerRpc = Extract<PiWorkerMessage, { type: "rpc" }>;
 type PiWorkerRpcMethod = PiWorkerRpc["method"];
 
+/** Server permission grant for one exact tool call input. */
+type PiWorkerGrant = { name: string; input: string };
+
+/** Lazily cached parsed input per grant object (keeps grant shape `{ name, input }` intact, #6301). */
+const grantParsedCache = new WeakMap<PiWorkerGrant, Record<string, unknown>>();
+
+function grantInput(grant: PiWorkerGrant): Record<string, unknown> {
+  let parsed = grantParsedCache.get(grant);
+  if (!parsed) {
+    parsed = JSON.parse(grant.input) as Record<string, unknown>;
+    grantParsedCache.set(grant, parsed);
+  }
+  return parsed;
+}
+
 /** What one worker session lends its RPC handlers. */
 export interface PiWorkerRpcContext {
   brainPath: string;
@@ -52,7 +67,7 @@ export interface PiWorkerRpcContext {
   /** Throws unless the turn is active, unrevoked and has a bridge and a live signal. */
   live(): void;
   /** Server permission decisions by tool call id, each for one exact input. */
-  grants: Map<string, { name: string; input: string }>;
+  grants: Map<string, PiWorkerGrant>;
   /** Held worker locks by lock id. */
   releases: Map<string, () => void>;
   workerLock: KeyedLock | undefined;
@@ -122,7 +137,7 @@ async function lock(
   const grant = grants.get(msg.toolCallId);
   if (!workerLock || !grant || grant.name !== msg.toolName)
     throw new Error("Pi worker lock has no server permission grant");
-  const input = JSON.parse(grant.input);
+  const input = grantInput(grant);
   const fileTool = ["write_file", "edit_file"].includes(msg.toolName);
   // The worker locks the canonical contained target, including an internal
   // symlink or a missing leaf below an existing parent. Validate identically.
@@ -130,7 +145,7 @@ async function lock(
     fileTool && typeof input.path === "string" ? safeResolveInRepo(brainPath, input.path) : null;
   const key =
     msg.toolName === "bash"
-      ? bashLockKey(input.command)
+      ? bashLockKey(input.command as string)
       : fileTool
         ? target && `path:${target}`
         : BRAIN_LOCK_KEY;
@@ -171,12 +186,13 @@ async function fileObservation(
 ): Promise<unknown> {
   const { grants, autonomous, sandbox, observeFile, nativeVersions, executed } = context;
   const grant = grants.get(msg.toolCallId);
-  const input = grant && JSON.parse(grant.input);
+  const input = grant && grantInput(grant);
   const phase = msg.input.phase;
   if (
     autonomous ||
     sandbox.profile !== "governed" ||
     !grant ||
+    !input ||
     grant.name !== msg.toolName ||
     !["read_file", "write_file", "edit_file"].includes(msg.toolName) ||
     typeof input.path !== "string" ||
@@ -304,7 +320,7 @@ async function permit(
   context: PiWorkerRpcContext,
   decision: unknown,
   refusal: () => string | null,
-  grant?: { name: string; input: string },
+  grant?: PiWorkerGrant,
 ): Promise<unknown> {
   const validate = () => {
     context.turn.signal?.throwIfAborted();
@@ -328,7 +344,7 @@ async function permit(
         context.live();
         if (grant) {
           context.grants.set(msg.toolCallId, grant);
-          context.executed(msg).input = JSON.parse(grant.input);
+          context.executed(msg).input = grantInput(grant);
         }
       },
     });

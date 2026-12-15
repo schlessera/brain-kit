@@ -105,18 +105,9 @@ export type {
   InferenceTimingMark,
   EgressRefusal,
 } from "@schlessera/brain-ui-sdk/internal";
+import { WORKER_EGRESS_TRANSPORT_ENV } from "./worker-constants.js";
 /** What the worker bootstrap sets so a tool's network reaches the turn proxy; a tool spawn must keep them. */
-export const WORKER_EGRESS_TRANSPORT_ENV = Object.freeze([
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
-  "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "all_proxy",
-  "no_proxy",
-  "GIT_SSH_COMMAND",
-]);
+export { WORKER_EGRESS_TRANSPORT_ENV };
 /** The trusted in-namespace bootstrap that forwards loopback TCP to `WORKER_EGRESS_SOCKET`, then runs a command behind it. */
 export function egressBootstrapEntry(): string {
   return Bun.resolveSync("./egress-worker-entry", import.meta.dir);

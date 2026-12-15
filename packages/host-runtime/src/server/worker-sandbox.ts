@@ -91,13 +91,14 @@ export const WORKER_AREA_ROOT = "/tmp/brain-worker-areas";
 export const WORKER_WORKTREE_ROOT = "/tmp/brain-worktrees";
 /** Where a worker reads shared reference source (#2432): `public/` and `private/`, one entry per published source. */
 export const WORKER_REFERENCE_ROOT = "/tmp/brain-reference";
+import { WORKER_DATA_ROOT } from "./worker-constants.js";
 /**
  * Where a strict worker reads its turn's data tree (#2848): the startup
  * documents plus this turn's own committed applications, with the turn's
  * search index at `.brain-index/`. Fixed, so the sandbox note naming it stays
  * byte-identical from turn to turn.
  */
-export const WORKER_DATA_ROOT = "/tmp/brain-worker-data";
+export { WORKER_DATA_ROOT };
 /**
  * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
  * (#1625). Only that worker's mount namespace holds it.

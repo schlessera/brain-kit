@@ -12,7 +12,8 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { relative, sep } from "path";
 
 import { readEnvVar } from "./config/env.js";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
@@ -438,11 +439,13 @@ export function createBrainAccess(brainPath: string): BrainAccess {
 
       const db = brainInternal.openDatabase(c.dbPath);
       try {
+        const canonicalRel = relative(realpathSync(c.root), fullPath).split(sep).join("/");
         await brainInternal.indexAll(db, {
           root: c.root,
           taxonomy: c.taxonomy,
           force: false,
           quiet: true,
+          paths: [canonicalRel],
         });
       } finally {
         db.close();
@@ -459,12 +462,13 @@ export function createBrainAccess(brainPath: string): BrainAccess {
           db,
           reindex: dryRun
             ? undefined
-            : (d) =>
+            : (d, paths) =>
                 brainInternal.indexAll(d, {
                   root: c.root,
                   taxonomy: c.taxonomy,
                   force: false,
                   quiet: true,
+                  ...(paths ? { paths } : {}),
                 }),
         });
       } finally {
