@@ -56,7 +56,11 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
       return (
         input.target === "freebusy" &&
         result.groups.length === input.calendars?.length &&
-        result.groups.every((g, i) => g.calendar === input.calendars?.[i]) &&
+        result.groups.every(
+          (g, i) =>
+            g.calendar === input.calendars?.[i] &&
+            (g.label === undefined || g.calendar === "primary"),
+        ) &&
         validCalendarIntervals(input, result)
       );
   }

@@ -265,3 +265,15 @@ test("suggestions must fit the exact request on display and copy", () => {
     expect(row).not.toContain("suggested");
   }
 });
+
+test("a secondary busy group cannot claim primary coverage in a retained result", () => {
+  const input = { ...busyInput, calendars: [calendar] };
+  const group = { calendar, intervals: [], complete: true };
+  const valid = draw(input, output({ ...busy, groups: [group] }));
+  expect(valid.html).toContain("Calendar 1");
+  expect(valid.html).toContain('data-kind="free"');
+  const stale = draw(input, output({ ...busy, groups: [{ ...group, label: "Primary calendar" }] }));
+  expect(stale.html + stale.copy).not.toContain("Primary calendar");
+  expect(stale.html).not.toContain('data-kind="free"');
+  expect(stale.copy).toContain("Cannot display");
+});
