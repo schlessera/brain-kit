@@ -171,7 +171,7 @@ test("calendar lists isolate display text and search distinguishes no matches fr
   expect(match.html).toContain("Search results");
   expect(match.html + match.row + match.copy).not.toContain(search.query);
 });
-test("all-day dates stay local, timed rows cross midnight and both stop at the exclusive end", () => {
+test("only all-day rows repeat, an overnight event stays on its local start day", () => {
   const page = calendarAgenda(
     {
       kind: "events",
@@ -198,8 +198,9 @@ test("all-day dates stay local, timed rows cross midnight and both stop at the e
     continuation: true,
     duration: "day 2 of 2",
   });
-  expect(first!.events[1]).toMatchObject({ start: "23:30", end: "Mon, 13 Jul 2026 00:30" });
-  expect(second!.events[1]!.start).toContain("12 Jul");
+  expect(second!.events).toHaveLength(1);
+  expect(first!.events[1]).toMatchObject({ start: "23:30", end: "00:30 +1d" });
+  expect(first!.events[0]!.duration).toContain("(2 days)");
 });
 test("availability clips and merges busy intervals and dates each slot in a multi-day window", () => {
   const period = {
@@ -243,4 +244,24 @@ test("a complete empty window only establishes that window, an invalid busy inte
   expect(
     draw(input, output({ ...busy, groups: [{ ...busy.groups[0], intervals: [invalid] }] })).html,
   ).toContain("Cannot display");
+});
+
+test("suggestions must fit the exact request on display and copy", () => {
+  const request = {
+    ...suggestionInput,
+    start: bearing.start,
+    end: bearing.end,
+    duration_minutes: 30,
+  };
+  expect(draw(request, output(suggestions)).html).toContain('data-kind="suggested"');
+  for (const change of [
+    { start: "2026-07-12T09:00:00.000000001Z" },
+    { end: "2026-07-12T09:29:59.999999999Z" },
+    { duration_minutes: 60 },
+  ]) {
+    const { html, copy, row } = draw({ ...request, ...change }, output(suggestions));
+    expect(html).toContain("Cannot display");
+    expect(copy).toContain("Cannot display");
+    expect(row).not.toContain("suggested");
+  }
 });

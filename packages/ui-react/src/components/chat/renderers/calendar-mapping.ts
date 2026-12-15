@@ -114,23 +114,25 @@ function eventRow(event: Event, fmt: Dates) {
       facts: {
         ...facts,
         allDay: true,
-        duration: first === last ? undefined : fmt.span(first, last),
+        duration:
+          first === last
+            ? undefined
+            : `${fmt.span(first, last)} (${1 + (last - first) / day} days)`,
       },
     };
   }
   const from = instant(start),
     to = instant(end);
   if (from >= to) return { facts };
-  const first = fmt.dateOf(from),
-    last = fmt.dateOf(to - 1n);
+  const first = fmt.dateOf(from);
+  const overnight = (fmt.dateOf(to) - first) / day;
   return {
     first,
-    last,
     from,
     facts: {
       ...facts,
       start: fmt.time(from),
-      end: first === fmt.dateOf(to) ? fmt.time(to) : `${fmt.label(fmt.dateOf(to))} ${fmt.time(to)}`,
+      end: overnight ? `${fmt.time(to)} +${overnight}d` : fmt.time(to),
       duration: duration(to - from),
     },
   };
@@ -177,8 +179,10 @@ export function calendarAgenda(
         list.push(decorate(row, i));
         days.set(date, list);
       };
+      // Only all-day events repeat. A timed event keeps one row on
+      // its start day, with the local day difference on its end time.
       if (first === undefined || last === undefined) {
-        add(Infinity, facts);
+        add(first ?? Infinity, facts);
         continue;
       }
       // Preserve the returned event even if the calendar's civil dates
@@ -195,11 +199,9 @@ export function calendarAgenda(
         add(d, {
           ...facts,
           continuation,
-          start: continuation && facts.start ? `${fmt.label(first)} ${facts.start}` : facts.start,
-          duration:
-            continuation && facts.allDay
-              ? `day ${1 + (d - first) / day} of ${1 + (last - first) / day}`
-              : facts.duration,
+          duration: continuation
+            ? `day ${1 + (d - first) / day} of ${1 + (last - first) / day}`
+            : facts.duration,
         });
       }
     }
@@ -225,6 +227,29 @@ export function calendarAgenda(
   return { ...base, view: result.view, ...groups(result.events, (facts) => facts) };
 }
 
+// Validate the pair before any display, including the collapsed row and
+// Copy output. Event listings may overlap the window. A suggested meeting
+// must fit entirely inside it and match any explicitly requested duration.
+export function validCalendarIntervals(input: CalendarReadInput, result: Availability) {
+  if (!input.start || !input.end) return false;
+  if (result.kind === "busy")
+    return result.groups.every((group) =>
+      group.intervals.every((item) => instant(item.start) < instant(item.end)),
+    );
+  const start = instant(input.start),
+    end = instant(input.end);
+  return result.slots.every((slot) => {
+    const from = instant(slot.start),
+      to = instant(slot.end);
+    return (
+      from >= start &&
+      to <= end &&
+      to - from === BigInt(slot.duration_minutes) * minute &&
+      (input.duration_minutes === undefined || input.duration_minutes === slot.duration_minutes)
+    );
+  });
+}
+
 export function calendarAvailability(
   result: Availability,
   input: CalendarReadInput,
@@ -242,16 +267,10 @@ export function calendarAvailability(
     range: fmt.range(start, end),
   };
   if (result.kind === "suggestions") {
-    const slots = [];
-    for (const slot of result.slots) {
-      const from = instant(slot.start),
-        to = instant(slot.end);
-      if (to - from !== BigInt(slot.duration_minutes) * minute) return null;
-      slots.push({
-        time: fmt.range(from, to, first !== last || fmt.dateOf(from) !== first),
-        duration: `${slot.duration_minutes} min`,
-      });
-    }
+    const slots = result.slots.map((slot) => ({
+      time: fmt.range(instant(slot.start), instant(slot.end), first !== last),
+      duration: `${slot.duration_minutes} min`,
+    }));
     return {
       ...base,
       kind: result.kind,
@@ -280,7 +299,6 @@ export function calendarAvailability(
     let cursor = start;
     let busyStart = start;
     for (const { from, to } of spans) {
-      if (to <= from) return null;
       if (to <= cursor || from >= end) continue;
       if (from > cursor) {
         if (cursor > busyStart) add("busy", busyStart, cursor);

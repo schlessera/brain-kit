@@ -17,7 +17,12 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { CalendarDays } from "../../icons.js";
 import { boundToolNames } from "./bind.js";
-import { calendarAgenda, calendarAvailability, calendarEvent } from "./calendar-mapping.js";
+import {
+  calendarAgenda,
+  calendarAvailability,
+  calendarEvent,
+  validCalendarIntervals,
+} from "./calendar-mapping.js";
 import { cachedToolPayload } from "./payload-cache.js";
 
 const read = {
@@ -44,12 +49,15 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
         input.calendar === result.event.calendar
       );
     case "suggestions":
-      return input.target === "freebusy" && !!input.attendees;
+      return (
+        input.target === "freebusy" && !!input.attendees && validCalendarIntervals(input, result)
+      );
     case "busy":
       return (
         input.target === "freebusy" &&
         result.groups.length === input.calendars?.length &&
-        result.groups.every((g, i) => g.calendar === input.calendars?.[i])
+        result.groups.every((g, i) => g.calendar === input.calendars?.[i]) &&
+        validCalendarIntervals(input, result)
       );
   }
 }
