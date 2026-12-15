@@ -6,24 +6,8 @@ import * as agenda from "../../stories/google/CalendarAgenda.stories.js";
 import * as event from "../../stories/google/CalendarEvent.stories.js";
 import * as availability from "../../stories/google/FreeBusy.stories.js";
 
-// Review every story at both widths. Pin the distinct layouts and the
-// incomplete-coverage states where a lost warning would change the meaning.
-const baselines = new Set([
-  "agenda-DayStructured",
-  "agenda-RangeContent",
-  "agenda-RowOpen",
-  "agenda-EventZoneDiffers",
-  "agenda-MultiDay",
-  "event-Full",
-  "event-LongDescription",
-  "event-TruncatedDescription",
-  "availability-ProposedOverlaps",
-  "availability-ProposedFits",
-  "availability-TwoCalendarsLabelled",
-  "availability-Partial",
-  "availability-OmittedAttendees",
-]);
-
+// Pin each approved state in paper and dark, once per width. The phone
+// stories share the same state and plays, with a viewport override.
 interface Story {
   run(context: { globals: { theme: string } }): Promise<void>;
 }
@@ -38,12 +22,23 @@ for (const [family, stories] of Object.entries({ agenda, event, availability }))
           const before = [window.innerWidth, window.innerHeight] as const;
           const frame = await commands.formViewport(width === 320 ? 320 : 760, 1400);
           try {
+            if (name === "Loading") await commands.dictationMotion("reduce");
             await page.viewport(width === 320 ? 320 : 760, 1400);
             await (story as unknown as Story).run({ globals: { theme } });
             expect(document.documentElement.dataset.theme).toBe(theme);
             (document.activeElement as HTMLElement | null)?.blur();
             const card = document.querySelector<HTMLElement>("[data-calendar-card]")!;
             expect(card).toBeTruthy();
+            if (
+              family === "agenda" &&
+              ["RangeStructured", "RangeContent", "MultiDay", "CancelledMultiDay"].includes(name)
+            ) {
+              expect(card.querySelector("h3")!.textContent).toContain("12–13 Jul");
+              expect([...card.querySelectorAll("h4")].map((el) => el.textContent)).toEqual([
+                "Sun 12 Jul",
+                "Mon 13 Jul",
+              ]);
+            }
             expect(card.getBoundingClientRect().width).toBeGreaterThan(width === 320 ? 275 : 675);
             expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
             for (const el of card.querySelectorAll<HTMLElement>(
@@ -55,16 +50,11 @@ for (const [family, stories] of Object.entries({ agenda, event, availability }))
               expect(bar.getAttribute("aria-hidden")).toBe("true");
               expect(bar.getBoundingClientRect().width > 0).toBe(width !== 320);
             }
-            if (baselines.has(key))
-              await expect(card).toMatchScreenshot(id, {
-                comparatorOptions: { threshold: 0.01, allowedMismatchedPixelRatio: 0.001 },
-              });
-            else
-              await page.screenshot({
-                element: card,
-                path: `../../.vitest-attachments/calendar/${id}.png`,
-              });
+            await expect(card).toMatchScreenshot(id, {
+              comparatorOptions: { threshold: 0.01, allowedMismatchedPixelRatio: 0.001 },
+            });
           } finally {
+            if (name === "Loading") await commands.dictationMotion("no-preference");
             await page.viewport(...before);
             await commands.formViewport(frame.width - 100, frame.height - 120);
           }

@@ -43,12 +43,10 @@ function Group({
   group,
   index,
   range,
-  multiple,
 }: {
   group: CalendarBusyGroup;
   index: number;
   range: string;
-  multiple: boolean;
 }) {
   const { complete, intervals, label, proposed } = group;
   const busy = intervals.filter((i) => i.kind === "busy");
@@ -71,9 +69,7 @@ function Group({
     );
   return (
     <div className="bk-cal-group">
-      {(multiple || label) && (
-        <h4>{label === "Primary calendar" ? <Field text={label} /> : `Calendar ${index + 1}`}</h4>
-      )}
+      <h4>{label === "Primary calendar" ? <Field text={label} /> : `Calendar ${index + 1}`}</h4>
       {complete && (
         <div className="bk-cal-bar" data-calendar-bar="" aria-hidden="true">
           {busy.map((slot, i) => (
@@ -98,13 +94,7 @@ export function FreeBusy(props: FreeBusyProps) {
       <div className="bk-cal-range">{props.range}</div>
       {props.kind === "busy" ? (
         props.groups.map((group, i) => (
-          <Group
-            key={i}
-            group={group}
-            index={i}
-            range={props.range}
-            multiple={props.groups.length > 1}
-          />
+          <Group key={i} group={group} index={i} range={props.range} />
         ))
       ) : (
         <>

@@ -183,7 +183,7 @@ export function EventRow({
         <Glyph>?</Glyph>tentative
       </>,
     );
-  if (event.duration && !cancelled) lead.push(event.duration);
+  if (event.duration && (!cancelled || allDay)) lead.push(event.duration);
   if (event.organizer) lead.push("you organise");
   if (event.response && (!event.organizer || cancelled)) lead.push(replies[event.response]);
   function line(words: ReactNode[]) {

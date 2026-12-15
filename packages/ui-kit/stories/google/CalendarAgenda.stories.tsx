@@ -29,7 +29,7 @@ const defaults = {
   zone,
   days: [{ label: day, events: structured }],
 } as const;
-const range = { range: "range", today: false, label: "12–14 Jul" } as const;
+const range = { range: "range", today: false, label: "12–13 Jul" } as const;
 const tomorrow = "Mon 13 Jul";
 const open = { ...openWater, untrusted: { title: "Open water", attendees: [], truncated: false } };
 export const DayStructured = meta.story({
@@ -84,6 +84,17 @@ export const MultiDay = meta.story({
     days: [
       { label: day, events: [openWater] },
       { label: tomorrow, events: [later] },
+    ],
+  },
+});
+export const CancelledMultiDay = meta.story({
+  ...desktop,
+  args: {
+    ...defaults,
+    ...range,
+    days: [
+      { label: day, events: [{ ...openWater, status: "cancelled", response: "accepted" }] },
+      { label: tomorrow, events: [{ ...later, status: "cancelled", response: "accepted" }] },
     ],
   },
 });
@@ -146,7 +157,7 @@ export const ShowsAsFree = meta.story({
 export const DayEmpty = meta.story({ ...desktop, args: { ...defaults, days: [] } });
 export const RangeEmpty = meta.story({
   ...desktop,
-  args: { ...defaults, ...range, emptyRange: "from 12 to 14 Jul", days: [] },
+  args: { ...defaults, ...range, label: "12–14 Jul", emptyRange: "from 12 to 14 Jul", days: [] },
 });
 export const Partial = meta.story({ ...desktop, args: { ...defaults, partial: true } });
 export const Loading = meta.story({ ...desktop, args: { ...defaults, state: "loading" } });

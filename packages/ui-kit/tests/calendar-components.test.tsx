@@ -196,3 +196,30 @@ test("suggestions never fill gaps, even when no attendees were omitted", () => {
     expect(root.textContent.includes("joint availability unknown")).toBe(omittedCount !== 0);
   }
 });
+
+test("one unlabelled calendar has a numbered heading", () => {
+  const root = render(
+    <FreeBusy
+      kind="busy"
+      label={day}
+      range={range}
+      groups={[{ complete: true, intervals: busy }]}
+    />,
+  );
+  expect(root.querySelector("h4")?.textContent).toBe("Calendar 1");
+});
+
+test("cancelled multi-day events keep their span and continuation position", () => {
+  for (const event of [openWater, later]) {
+    const root = render(
+      <CalendarEvent
+        label={day}
+        view="structured"
+        event={{ ...event, status: "cancelled", response: "accepted" }}
+      />,
+    );
+    expect(root.textContent).toContain(event.duration!);
+    expect(root.textContent).toContain("Cancelled");
+    expect(root.textContent).toContain("you accepted");
+  }
+});
