@@ -313,7 +313,9 @@ once the required gates pass.
 
 - Outside the core packages, keep the PR draft through fast-lane dispatch.
   Check the draft gates, including changed-test repetitions, contract and
-  any required off-main qualification. The workflow marks it ready before
+  any required off-main qualification. While qualification runs, check for
+  [a stale draft base](references/ci-and-merge.md#prepare-a-draft-during-qualification)
+  so fresh draft checks can finish outside the merge queue. The workflow marks it ready before
   squashing. A separate ready confirmation usually duplicates work.
 - For a core package, record the [independent review](#independent-review)
   before requesting confirmation. After review, mark ready to overlap

@@ -83,6 +83,28 @@ inputs are unchanged. Rerun focused preflight, push, and verify the refreshed
 merge parents before marking ready. A new event alone does not establish a
 fresh candidate; selected job checkout and aggregate checks remain required.
 
+## Prepare a draft during qualification
+
+For an ordinary fast-lane PR, start required off-main qualification on the
+pushed head alongside preflight. Open the draft with the passing receipt.
+At draft gates or when another merge lands during qualification, read
+`bun scripts/github/pr-status.ts <pr>`. Compare the REST PR's `recordedBase`
+with `liveBase` even if `mergeRef.current` is true. When they differ, the
+default `baseGained` compares those two commits. An explicit `--expect-base`
+chooses the comparison start instead.
+
+If qualification has enough time left to overlap a preflight and draft
+checks, refresh your own stale draft before dispatch. Otherwise leave the
+refresh to the merge workflow. Inspect the full base diff and conflicts first.
+Verify the PR is still open and draft at your head, merge the verified
+`origin/main` locally and check the two parents and tree against
+`git merge-tree --write-tree`. Rerun focused preflight, update the receipt
+and push the clean merge. Verify fresh draft checks, contract and actual
+checkouts. The original qualification must finish successfully and can
+cover the refreshed head only under the [ancestor rule](../../../../docs/decisions/ci-utility.md#lane-and-qualification-gates).
+Requalify changed proof inputs. Leave any further movement after dispatch
+to the serialized merge workflow.
+
 ## Read the actual head
 
 For stacked PRs, apply [Stacked PR evidence](#stacked-pr-evidence) below;
