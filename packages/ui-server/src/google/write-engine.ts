@@ -405,13 +405,13 @@ const unsentCancellation = (failure: GoogleError) =>
  */
 const googleRefusedOutright = (failure: GoogleError) =>
   failure.code === "forbidden" || failure.code === "unavailable";
-// Calendar also distinguishes an explicit rate refusal and a missing
-// stateless endpoint. Neither can have applied the change. A malformed
-// successful reply leaves the effect uncertain.
+// The requester reports refused statuses separately from timeouts, 5xx
+// and malformed successful replies, which can still mean a change ran.
 export const calendarRefusedOutright = (failure: GoogleError) =>
   googleRefusedOutright(failure) ||
   (failure.code === "rate_limited" && failure.reason === "http_429") ||
-  (failure.code === "transport_incompatible" && failure.reason === "http_404");
+  (failure.code === "transport_incompatible" &&
+    (failure.reason === "http_404" || failure.reason === "http_status"));
 const changed = error(
   "policy_changed",
   "The Google policy changed during this turn. Nothing was changed; the current policy applies from the next message.",
@@ -1843,11 +1843,16 @@ export function createGoogleWriteEngine(
           if (!dispatched) throw cause;
           // Google confirmed the change; only its undo record failed, which is no ambiguity about the write (#5577).
           // The record stays, never executable, with what Google confirmed: every changed message, the last one's
-          // record included if that failed too (#5592), or the draft's id.
+          // record included if that failed too (#5592), the draft's id or the verified Calendar result.
           report(`Google inverse not confirmed: ${googleFailureClass(cause)}`);
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
-          const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];
+          const changed =
+            service === "calendar"
+              ? outcome.inverseResult
+              : result.operation === "gmail.modify"
+                ? result.result.message_ids
+                : [];
           // A draft's record confirmed with another result leaves `confirmed` too (#5604 item 35); only its own stays.
           await cleanup(
             "Google inverse unknown marking",

@@ -2020,9 +2020,12 @@ handle or journal error would otherwise report success. It returns
 `recording_unavailable` and advises checking Calendar before trying again.
 A lost or unverifiable reply returns
 `outcome_unknown` and must be checked before another request. The host
-never retries a write. A rate refusal (`rate_limited/http_429`) or missing
-endpoint (`transport_incompatible/http_404`) leaves no uncertain change.
-A new request requires fresh approval.
+never retries a write. A definite refusal such as HTTP 400 or 422
+(`transport_incompatible/http_status`), a rate refusal (`rate_limited/http_429`)
+or a missing endpoint (`transport_incompatible/http_404`) leaves no uncertain
+change. A new request requires fresh approval. When Google confirms a change
+but local confirmation fails, a readable journal entry retains the event
+identity and fingerprint as uncertain, blocking further edits.
 A Google approval form can continue only the exact
 request with `ALLOW_ONCE`. The host declines extra instructions, free-form
 questions and alternate choice labels that the owner did not review.

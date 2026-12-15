@@ -754,13 +754,35 @@ export function setup(db: Database) {
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
-      confirmed: readonly string[] = [],
+      confirmed: readonly string[] | GoogleInverseResult = [],
       partial?: Record<string, unknown>,
     ): void =>
       db
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
+          // A verified Calendar create has no event ID until Google answers.
+          // Keep the returned identity even when confirmation failed locally.
+          // Never repair or replace an ambiguous record.
+          if (!Array.isArray(confirmed)) {
+            const result = inverseResultSchema.parse(confirmed);
+            const row = db
+              .query("SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?")
+              .get(sessionId, inverseId) as { inverse_json: string } | null;
+            if (row && storedRecord(row.inverse_json) !== null) {
+              db.query(`UPDATE google_inverses SET state='unknown', inverse_json=json_set(inverse_json,'$.result',json(?))
+                WHERE session_id=? AND inverse_id=?`).run(
+                JSON.stringify(result),
+                sessionId,
+                inverseId,
+              );
+            } else {
+              db.query(
+                "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=?",
+              ).run(sessionId, inverseId);
+            }
+            return;
+          }
           const known = z.array(id).max(25).parse(confirmed);
           const exact =
             partial === undefined ? undefined : z.record(z.string(), z.unknown()).parse(partial);
@@ -1040,7 +1062,7 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
-      confirmed?: readonly string[],
+      confirmed?: readonly string[] | GoogleInverseResult,
       partial?: Record<string, unknown>,
     ) => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
     markInverseUnverified: (

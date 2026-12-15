@@ -3641,6 +3641,8 @@ test("calendar refuses duplicate audience keys on the locked read before updatin
 }, 60_000);
 
 for (const [status, code, reason] of [
+  [400, "transport_incompatible", "http_status"],
+  [422, "transport_incompatible", "http_status"],
   [429, "rate_limited", "http_429"],
   [404, "transport_incompatible", "http_404"],
 ] as const) {
@@ -4131,6 +4133,28 @@ for (const failure of ["handle", "journal"] as const)
             });
           },
           async inspect(app) {
+            if (failure === "journal") {
+              const row = app.db
+                .query("SELECT brain_id,account_identity,inverse_json FROM google_inverses")
+                .get() as { brain_id: string; account_identity: string; inverse_json: string };
+              const { createGoogleInverseReader } = await import("../src/google/undo.js");
+              const reader = createGoogleInverseReader(app.db);
+              // A new read after an external edit has a different fingerprint.
+              const changed = (id: string) =>
+                reader.calendarChanged(
+                  row.brain_id,
+                  row.account_identity,
+                  "primary",
+                  id,
+                  "b".repeat(64),
+                );
+              expect(changed(assembly.id), "CALENDAR_UNRECORDED_CREATE_TARGET").toBe(true);
+              expect(changed("unrelated")).toBe(false);
+              expect(JSON.parse(row.inverse_json).result).toEqual({
+                id: assembly.id,
+                fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+              });
+            }
             expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
               state: failure === "handle" ? "confirmed" : "unknown",
             });

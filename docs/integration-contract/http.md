@@ -2546,8 +2546,9 @@ the edit target. A damaged operation or missing event ID cannot hide
 an uncertain edit that the remaining evidence identifies. The full result
 fingerprint can also identify an uncertain compensating deletion if the
 create receipt lost its event ID.
-An explicit rate refusal (HTTP 429) or missing endpoint (HTTP 404) consumes
-the approval but leaves the entry eligible for a fresh preview.
+A definite HTTP refusal, including 400, 404, 422 or 429, consumes the
+approval but leaves the entry eligible for a fresh preview. A timeout
+or server error after dispatch still leaves the outcome uncertain.
 If Google asks permission for the read, only a separate, valid event-read
 grant in the same chat can answer. Without one the request refuses. The owner
 can approve an event read for the session and request another preview.
