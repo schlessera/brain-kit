@@ -25,17 +25,12 @@ export function runtimeHostParts(): number[] {
   return RUNTIME_HOST_PROOFS.map((_, index) => index + 1);
 }
 
-/** Unit-tier partition caps. Ready confirmation holds the one merge lease
- * while its unit jobs run, and draft heavy feedback runs the same jobs, so
- * both use eight (#4108). Main pushes, exhaustive runs and local diagnostics
- * use the base, also eight: with four, the slowest partition set a main run's
- * critical path (#5808, docs/decisions/hosted-proof-topology.md). The planner,
- * the merge path's partition validation, the weight refresh and the workflow
- * guard read this table; the matrix and the divisor reach it through the
- * planner's `unit_shards` output. */
+/** Confirmation can hold the FIFO merge slot. Give its unit jobs more runners
+ * than cadences that also run heavy proof (#6195). The planner, the aggregate,
+ * the merge inventory and the weight refresh all read these caps. */
 const UNIT_PARTITIONS = {
-  base: 8,
-  cadence: { confirmation: 8, "feedback-heavy": 8 },
+  base: 12,
+  cadence: { confirmation: 16 },
 } as const;
 export const MAX_UNIT_PARTITIONS = Math.max(
   UNIT_PARTITIONS.base,

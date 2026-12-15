@@ -37,7 +37,12 @@ function rows(): Row[] {
 function verdict(metric: TrendMetric, data = rows(), levels = thresholds, now = NOW) {
   const history = historySeries(parseHistory(data.map((r) => JSON.stringify(r)).join("\n")));
   const result = evaluateStatsTrends(history, levels, now);
-  expect(result.verdicts).toHaveLength(3);
+  expect(result.evaluatedAt).toBe(now.toISOString());
+  expect(result.verdicts.map((v) => v.metric)).toEqual([
+    "embeddingCoverage",
+    "brokenLinks",
+    "orphans",
+  ]);
   return result.verdicts.find((v) => v.metric === metric)!;
 }
 
@@ -57,8 +62,17 @@ describe("core-owned stats trends", () => {
       samples: 7,
       median: 0.7,
     });
-    expect(v.baseline.dates).toHaveLength(7);
-    expect(v.recent.dates).toHaveLength(7);
+    const dates = rows().map((r) => r.date);
+    expect(v.baseline.dates).toEqual(dates.slice(0, 7));
+    expect(v.recent.dates).toEqual(dates.slice(7));
+    expect(v.rule).toEqual({
+      minimumSamples: 3,
+      maximumAgeHours: 48,
+      minimumChange: 0.05,
+      minimumCountChange: null,
+      minimumRelativeChange: null,
+      currentThreshold: 0.9,
+    });
     expect(v.message).toContain("2026-09-17");
     expect(v.message).toContain("0.7");
   });
@@ -89,7 +103,8 @@ describe("core-owned stats trends", () => {
       expect(v.state).toBe(expected);
       expect(v.rule.currentThreshold).toBe(floor);
       expect(v.change).toBe(recent - baseline);
-      expect(v.message).toContain(String(recent));
+      expect(v.message).toContain(`median ${baseline} to ${recent}, change ${recent - baseline}`);
+      expect(v.message).toContain(`recent < ${floor}.`);
     },
   );
 
@@ -110,6 +125,12 @@ describe("core-owned stats trends", () => {
       });
       const v = verdict("brokenLinks", data, { ...thresholds, brokenLinkCeiling: ceiling });
       expect(v.state).toBe(expected);
+      expect(v.rule).toMatchObject({
+        minimumCountChange: 3,
+        minimumChange: 0.01,
+        currentThreshold: ceiling,
+      });
+      expect(v.message).toContain(`count median 0 to ${n}, change ${n}`);
       expect(v.countChange).toBe(n);
       expect(v.change).toBe(n / links);
       expect(v.baseline.countMedian).toBe(0);
@@ -129,6 +150,14 @@ describe("core-owned stats trends", () => {
     const v = verdict("orphans", data);
     expect(v.state).toBe(expected);
     expect(v.relativeChange).toBe(baseline === 0 ? null : (recent - baseline) / baseline);
+    expect(v.rule).toMatchObject({
+      minimumChange: 5,
+      minimumRelativeChange: 0.2,
+      currentThreshold: null,
+    });
+    expect(v.change).toBe(recent - baseline);
+    if (baseline === 0)
+      expect(v.message).toContain("relative change not applicable (zero baseline)");
     expect(v.message).not.toContain("Infinity");
   });
 
@@ -145,6 +174,7 @@ describe("core-owned stats trends", () => {
     data[13].health.brokenLinkRate = 0.02;
     const v = verdict("brokenLinks", data);
     expect(v.recent.samples).toBe(4);
+    expect(v.recent.dates).toEqual(["2026-09-24", "2026-09-25", "2026-09-26", "2026-09-30"]);
     expect(v.recent.median).toBe(0.02);
     expect(v.recent.countMedian).toBe(2);
     expect(v.state).toBe("measured-no-warning");
@@ -162,6 +192,8 @@ describe("core-owned stats trends", () => {
     expect(v.recent.median).toBe(0.02);
     expect(v.recent.countMedian).toBe(2);
     expect(v.state).toBe("insufficient");
+    expect(v.countChange).toBeNull();
+    expect(v.change).toBeNull();
     // Independent lists give rate median 0.5, count median 51: all warning
     // gates would appear met against the actual baseline 0.03 / 3.
     expect(v.baseline).toMatchObject({ median: 0.03, countMedian: 3 });
@@ -217,9 +249,15 @@ describe("core-owned stats trends", () => {
     const data = rows().slice(0, 12);
     expect(verdict("orphans", data).state).toBe("warning");
     data[11].at = "2026-09-28T11:59:59.000Z";
+    expect(verdict("orphans", data).state).toBe("stale");
+    data[11].at = "2026-09-28T11:59:59.999Z";
     const v = verdict("orphans", data);
     expect(v.state).toBe("stale");
     expect(v.latestAt).toBe(data[11].at);
+    expect(v.relativeChange).toBeNull();
+    expect(v.message).toContain(
+      `stale observations (latest ${data[11].at}, more than 48 hours old)`,
+    );
     expect(v.change).toBeNull();
   });
 
@@ -247,12 +285,14 @@ describe("core-owned stats trends", () => {
 
   test("same-day entries use the existing reader's later-recording semantics", () => {
     const data = rows();
-    const newer = {
+    const earlier = {
       ...data[13],
       at: "2026-09-30T11:00:00Z",
       health: { ...data[13].health, orphans: 999 },
     };
-    data.push(newer);
+    // Dropping the latest observation must change the median as well as its timestamp.
+    data.slice(7, 10).forEach((r) => (r.health.orphans = 20));
+    data.push(earlier);
     const v = verdict("orphans", data);
     expect(v.recent.samples).toBe(7);
     expect(v.recent.median).toBe(15);
@@ -273,7 +313,11 @@ describe("core-owned stats trends", () => {
   test("pre/post eligibility coverage definitions are incomparable, while counts remain comparable", () => {
     const data = rows();
     data.slice(0, 7).forEach((r) => (r.version = "0.38.0"));
-    expect(verdict("embeddingCoverage", data).state).toBe("incomparable");
+    const coverage = verdict("embeddingCoverage", data);
+    expect(coverage.state).toBe("incomparable");
+    expect(coverage.baseline.versions).toEqual(["0.38.0"]);
+    expect(coverage.recent.versions).toEqual(["0.40.0"]);
+    expect(coverage.change).toBeNull();
     expect(verdict("brokenLinks", data).state).toBe("warning");
     expect(verdict("orphans", data).state).toBe("warning");
   });

@@ -4,9 +4,24 @@ import { notes } from "../../packages/ui-kit/fixtures/notes.ts";
 import { REFERENCE_DATE } from "../../packages/ui-kit/fixtures/time.ts";
 import { sha256 } from "./provenance.ts";
 
-export async function createFixtureBrain(root: string, directory: string): Promise<void> {
+export interface FixtureBrainOptions {
+  /**
+   * Link the repository's `node_modules` into the brain, so the brain CLI can
+   * load `brain.config.ts` (default). A governed turn cannot protect a symlink
+   * inside the brain and falls back to strict, so a test that needs a governed
+   * turn passes `false` and asserts the profile that ran (#6216).
+   */
+  linkDependencies?: boolean;
+}
+
+export async function createFixtureBrain(
+  root: string,
+  directory: string,
+  { linkDependencies = true }: FixtureBrainOptions = {},
+): Promise<void> {
   await mkdir(resolve(directory, "notes"), { recursive: true });
-  await symlink(resolve(root, "node_modules"), resolve(directory, "node_modules"));
+  if (linkDependencies)
+    await symlink(resolve(root, "node_modules"), resolve(directory, "node_modules"));
   await writeFile(
     resolve(directory, "brain.config.ts"),
     'import {defineConfig} from "@schlessera/brain";\nexport default defineConfig({profile:{name:"Odysseus",cliTitle:"Odysseus’s notebook"}});\n',

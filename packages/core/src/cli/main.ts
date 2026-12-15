@@ -253,7 +253,7 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  const providers = cliProviders(brain);
+  const providers = command === "mcp" ? {} : cliProviders(brain);
   const cli: CliContext = { brain, json, configError, configCause, ...providers };
 
   try {

@@ -9,6 +9,27 @@ import { copyScriptClosure, TEST_RUNNER_INPUTS } from "../../tests/helpers/scrip
 
 const ROOT = join(import.meta.dir, "../..");
 
+test("a contending pair separates in either cost order without changing discovery (#6195)", () => {
+  const files = ["a", "b", "c", "d", "e"];
+  const costs = { a: 6, b: 5, c: 4, d: 2, e: 1 };
+  // a and d would land together on shard 1, b and c together on shard 2.
+  expect(balanceTests(files, 2, costs, ["d", "a"])).toEqual([
+    ["a", "e"],
+    ["b", "c", "d"],
+  ]);
+  expect(balanceTests(files, 2, costs, ["b", "c"])).toEqual([
+    ["a", "c"],
+    ["b", "d", "e"],
+  ]);
+  // A third heavy file may reuse the lightest runner once both have one.
+  expect(balanceTests(files, 2, costs, ["a", "d", "e"])).toEqual([
+    ["a", "e"],
+    ["b", "c", "d"],
+  ]);
+  expect(balanceTests(files, 1, costs, ["b", "c"])).toEqual([files]);
+  expect(balanceTests(files, 2, costs, ["b", "absent"])).toEqual(balanceTests(files, 2, costs));
+});
+
 test("measured expensive files go in different shards with deterministic ties", () => {
   const files = ["a", "b", "c", "d", "e", "f"];
   const costs = { a: 12, b: 11, c: 10, d: 2, e: 1, f: 1 };

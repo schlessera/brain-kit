@@ -348,9 +348,10 @@ refreshes the PR branch with a clean two-parent merge of `main` pinned to
 `expected_head_sha`, verifies its parents and tree, and waits for fresh hosted
 checks before landing; a conflict or moved head refuses without writing. A PR
 outside the core packages takes the fast lane. A core-package PR needs
-exact-head ready confirmation: add `-f confirm=true` (also requested
-automatically after a server-side branch refresh) and the workflow requests that
-confirmation and waits for it in the queue. While main is red,
+exact-head ready confirmation. With `-f confirm=true` the workflow waits for
+the latest confirmation on the same head and base, requesting one if needed.
+A clean server-side refresh always requests fresh confirmation. An exact
+confirmation that failed still refuses the merge. While main is red,
 `-f fixes_main_run=<run-id>` takes a declared fix through the
 [expedited fix proof](../decisions/merge-workflow-expedited-fixes.md). Squash is
 the rule; `-f merge_method=merge` lands a merge commit and is for the

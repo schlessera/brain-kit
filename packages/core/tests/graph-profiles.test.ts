@@ -891,7 +891,7 @@ describe("local graph and graph meta cost (#4789)", () => {
       const linkReads = statements.filter((sql) => /\b(FROM|JOIN) links\b/.test(sql));
       expect(linkReads.length).toBeGreaterThan(0);
       const unbounded = linkReads.filter(
-        (sql) => !/l\.source_id = \?|l\.target_id = \?|l\.source_id IN \(\?/.test(sql),
+        (sql) => !/l\.source_id = \?|l\.target_id = \?|l\.(?:source|target)_id IN \(\?/.test(sql),
       );
       expect(unbounded, direction).toEqual([]);
     }
@@ -901,18 +901,27 @@ describe("local graph and graph meta cost (#4789)", () => {
     cli(voyage, (db) => {
       for (const [name, profile] of PROFILES) {
         const graph = new GraphReader(db, profile);
-        const out = plan(db, graph.outNeighborSql, 1).map((r) => r.detail);
-        const inbound = plan(db, graph.inNeighborSql, 1).map((r) => r.detail);
-        expect(
-          out.filter((d) => /^SCAN l\b/.test(d)),
-          name,
-        ).toEqual([]);
-        expect(
-          inbound.filter((d) => /^SCAN l\b/.test(d)),
-          name,
-        ).toEqual([]);
-        expect(out[0], name).toBe("SEARCH l USING INDEX sqlite_autoindex_links_1 (source_id=?)");
-        expect(inbound[0], name).toBe("SEARCH l USING INDEX idx_links_target_id (target_id=?)");
+        for (const [count, params] of [
+          [1, [1]],
+          [2, [1, 2]],
+        ] as const) {
+          const out = plan(db, graph.outNeighborSql(count), ...params).map((r) => r.detail);
+          const inbound = plan(db, graph.inNeighborSql(count), ...params).map((r) => r.detail);
+          expect(
+            out.filter((d) => /^SCAN l\b/.test(d)),
+            `${name}:${count}`,
+          ).toEqual([]);
+          expect(
+            inbound.filter((d) => /^SCAN l\b/.test(d)),
+            `${name}:${count}`,
+          ).toEqual([]);
+          expect(out[0], `${name}:${count}`).toBe(
+            "SEARCH l USING INDEX sqlite_autoindex_links_1 (source_id=?)",
+          );
+          expect(inbound[0], `${name}:${count}`).toBe(
+            "SEARCH l USING INDEX idx_links_target_id (target_id=?)",
+          );
+        }
       }
     });
   });

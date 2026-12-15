@@ -498,7 +498,10 @@ export async function run(
   argv: string[],
   cwd: string,
   capture = false,
-): Promise<{ code: number; output: string }> {
+): Promise<{ code: number; output: string; stderr: string }> {
+  const env = cleanTestEnvironment(process.env);
+  // Keep the packed probes on the installed compiler in standard mode.
+  for (const key of Object.keys(env)) if (key.startsWith("TSRS_")) delete env[key];
   const child = Bun.spawn(argv, {
     cwd,
     stdin: "ignore",
@@ -508,7 +511,7 @@ export async function run(
     // PATH is appended, not prepended: a bun for bins with an `env bun` shebang,
     // never a replacement for anything already on PATH.
     env: {
-      ...cleanTestEnvironment(process.env),
+      ...env,
       PATH: `${process.env.PATH ?? ""}:${dirname(process.execPath)}`,
       GEMINI_API_KEY: "",
       ANTHROPIC_API_KEY: "", // present but empty: a Bun child does not override a set variable with its cwd's .env
@@ -520,7 +523,7 @@ export async function run(
     child.exited,
   ]);
   if (!capture && code !== 0) throw new Error(`${label} failed (${code})`);
-  return { code, output: out + err };
+  return { code, output: out + err, stderr: err };
 }
 
 async function runChecked(label: string, argv: string[], cwd: string): Promise<string> {
@@ -596,6 +599,19 @@ async function probe(consumer: string, runtime: "bun" | "node", spec: ProbeSpec)
   );
 }
 
+/** Resolve the compiler from the workspace even when the project lives in an isolated install. */
+export function consumerTypecheckCommand(root: string, project: string): string[] {
+  return [
+    join(root, "node_modules/.bin/tsrs"),
+    "-p",
+    project,
+    "--pretty",
+    "false",
+    "--fast",
+    "false",
+  ];
+}
+
 /**
  * The React 18 consumer's Bun probe, Node probe and typecheck, started together. Returns the two probes'
  * output once all three children have ended, or the first failure in that order: the caller removes the
@@ -609,11 +625,7 @@ export async function react18Children(
   const [bunOut, nodeOut] = await settled([
     probe(react18, "bun", spec),
     probe(react18, "node", spec),
-    runChecked(
-      "React 18 typecheck",
-      [join(root, "node_modules/.bin/tsc"), "-p", "tsconfig.json", "--pretty", "false"],
-      react18,
-    ),
+    runChecked("React 18 typecheck", consumerTypecheckCommand(root, "tsconfig.json"), react18),
   ]);
   return [bunOut!, nodeOut!];
 }
@@ -657,7 +669,7 @@ async function ciPack(root: string, work: string): Promise<void> {
   const bun = process.execPath;
   const cpus = availableParallelism();
   const packConcurrency = Math.max(2, Math.min(6, cpus));
-  // Reserve two slots for the concurrent node/bun tsc runs in check-dist-types.
+  // Reserve two slots for the concurrent node/bun tsrs runs in check-dist-types.
   const probeConcurrency = Math.max(2, Math.min(6, cpus - 2));
   const tarballs = join(work, "brainkit-tarballs");
   const consumer = join(work, "brainkit-consumer");
@@ -696,7 +708,7 @@ async function ciPack(root: string, work: string): Promise<void> {
   });
 
   // Serialize `bun add` calls so concurrent consumers never contend on Bun's
-  // global install cache while still overlapping installs with probes and tsc.
+  // global install cache while still overlapping installs with probes and tsrs.
   let addChain: Promise<void> = Promise.resolve();
   const serialBunAdd = async <T>(fn: () => Promise<T>): Promise<T> => {
     const prev = addChain;

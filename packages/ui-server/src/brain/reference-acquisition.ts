@@ -1,5 +1,6 @@
 /** Retained host acquisition facts. Neither a directory exemption nor a model read receipt. */
 import type { Database } from "bun:sqlite";
+import type { ReferenceInputAdmission } from "./reference-read-trust.js";
 import type { NativePoolRecord } from "@schlessera/brain-host-runtime/internal";
 import type { GitHubReferenceIdentity } from "./github-reference-identity.js";
 import type { createGitHubReferenceAccess } from "./github-reference-access.js";
@@ -22,6 +23,16 @@ export interface ReferenceAcquisitionContext {
   pendingRecording?(signal?: AbortSignal): Iterable<Promise<void>>;
   /** Principal/turn and shared recorder health, read again after host waits. */
   current(): boolean;
+  /**
+   * Records an immutable read's input occurrence before its bytes are
+   * returned (#3615). `decide` runs immediately before the write with the
+   * session's evidence revision; null records ordinary workspace input.
+   * Absent on a turn whose collector does not defer the read's input.
+   */
+  recordInput?(
+    toolCallId: string,
+    decide: (collectionRevision: string) => ReferenceInputAdmission | null,
+  ): Promise<boolean>;
 }
 
 export interface ReferenceAcquisition {

@@ -7,6 +7,7 @@ import type { BrainStats } from "../src/lib/stats";
 import type { ValidationIssue } from "../src/lib/validate";
 import { openDatabase } from "../src/lib/db";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const SOURCE = "notes/anchor-test.md";
 const SELF_TARGETS = ["#Section one", "#Section two", "#Missing heading"];
@@ -16,13 +17,14 @@ describe("same-document heading links over a real indexed corpus", () => {
   let root: string;
   let baseline: BrainStats;
   let stats: BrainStats;
+  let incremental: { added: number; deleted: number };
   let issues: AuditIssue[];
   let validation: ValidationIssue[];
   let links: { target: string; targetPath: string | null }[];
 
   beforeAll(async () => {
     root = makeTempBrain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    await indexFixture(root);
     const before = await runCli(root, ["stats", "--json"]);
     expect(before.code).toBe(0);
     baseline = JSON.parse(before.stdout);
@@ -45,7 +47,9 @@ Heading existence is not checked for [[#Missing heading]].
 The broken-link control is [[${BROKEN}]].
 `,
     );
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    const indexed = await runCli(root, ["index", "--json"]);
+    expect(indexed.code, indexed.stderr).toBe(0);
+    incremental = JSON.parse(indexed.stdout);
     const audited = await runCli(root, ["audit", "--json"]);
     const validated = await runCli(root, ["validate", "--json"]);
     const measured = await runCli(root, ["stats", "--json"]);
@@ -86,6 +90,7 @@ The broken-link control is [[${BROKEN}]].
   });
 
   test("index records self-heading targets as the source document, including a pipe label", () => {
+    expect(incremental).toMatchObject({ added: 1, deleted: 0 });
     expect(links.filter((l) => l.target === BROKEN)).toEqual([
       { target: BROKEN, targetPath: null },
     ]);
@@ -111,6 +116,7 @@ The broken-link control is [[${BROKEN}]].
   test("stats counts only the real broken link in the count and rate", () => {
     expect(baseline.brokenLinks).toBeGreaterThan(0);
     expect(links.some((l) => l.target === BROKEN && l.targetPath === null)).toBe(true);
+    expect(stats.documents).toBe(baseline.documents + 1);
     expect(stats.brokenLinks).toBe(baseline.brokenLinks + 1);
     expect(stats.links).toBe(baseline.links + 4);
     expect(stats.health.brokenLinkRate).toBeCloseTo(

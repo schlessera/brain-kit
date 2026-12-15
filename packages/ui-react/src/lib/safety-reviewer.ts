@@ -8,11 +8,23 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { safetyEvidence } from "./safety-evidence.js";
+import type { SafetyState } from "../stores/safety-state.js";
 
 export type SafetyReviewProgress = {
   stage: "pending" | "review" | "committed" | "partial" | "refused" | "unknown";
   message: string;
 };
+type FutureScope = "exact" | "host" | "repository";
+/** Whether the host offers this one-input rule scope: an origin rule needs the
+ * future-rule offer, a host scope its own, and a repository rule the repository
+ * offer alone (#3615). */
+function ruleOffered(
+  capabilities: SafetyState["capabilities"] | undefined,
+  scope: FutureScope,
+): boolean {
+  if (scope === "repository") return capabilities?.repositoryFutureRules === true;
+  return !!capabilities?.originRules && (scope !== "host" || capabilities.hostRules === true);
+}
 /** Ephemeral, explicit user action only. No persistence, retry or optimistic clear. */
 export function createSafetyReviewer(
   root: BrainUiServices,
@@ -52,6 +64,7 @@ export function createSafetyReviewer(
     if (s.phase !== "active") cancel();
   });
   let prepared: SafetyFuturePrepared | null = null,
+    preparedScope: FutureScope = "exact",
     preparedEpoch: number | null = null,
     preparedRevision: string | null = null,
     preparedTarget: {
@@ -204,7 +217,7 @@ export function createSafetyReviewer(
     async prepareFuture(
       occurrenceId: string,
       recipientWhileRestricted: boolean,
-      scope: "exact" | "host" = "exact",
+      scope: FutureScope = "exact",
     ): Promise<SafetyFuturePrepared | null> {
       const s = root.stores.safety.getState(),
         identity = s.identity,
@@ -214,8 +227,8 @@ export function createSafetyReviewer(
         controller ||
         s.status !== "ready" ||
         !s.capabilities?.review ||
-        !s.capabilities?.originRules ||
-        (scope === "host" && s.capabilities.hostRules !== true) ||
+        !ruleOffered(s.capabilities, scope) ||
+        (scope === "repository" && recipientWhileRestricted) ||
         !identity ||
         !("sessionId" in identity) ||
         root.stores.chat.getState().activeSessionId !== identity.sessionId ||
@@ -241,7 +254,7 @@ export function createSafetyReviewer(
             future: {
               incomingContent: true,
               recipientWhileRestricted,
-              ...(scope === "host" ? { scope } : {}),
+              ...(scope !== "exact" ? { scope } : {}),
             },
           },
           owned.signal,
@@ -251,7 +264,9 @@ export function createSafetyReviewer(
           result.occurrenceId !== target.occurrenceId ||
           JSON.stringify(result.session) !== JSON.stringify(target.session) ||
           result.rule.requestId !== result.requestId ||
-          !root.stores.safety.getState().capabilities?.originRules ||
+          // A repository review names the identity the host verified, nothing else does.
+          (scope === "repository") !== (result.review.repositoryIdentity !== null) ||
+          !ruleOffered(root.stores.safety.getState().capabilities, scope) ||
           root.stores.safety.getState().requestId !== s.requestId ||
           root.stores.safety.getState().revision !== s.revision
         ) {
@@ -262,6 +277,7 @@ export function createSafetyReviewer(
           return null;
         }
         prepared = result;
+        preparedScope = scope;
         preparedTarget = target;
         preparedEpoch = epoch;
         preparedRevision = s.revision;
@@ -291,7 +307,7 @@ export function createSafetyReviewer(
         root.authLock.epoch() !== preparedEpoch ||
         root.authLock.state.getState().phase !== "active" ||
         s.status !== "ready" ||
-        !s.capabilities?.originRules ||
+        !ruleOffered(s.capabilities, preparedScope) ||
         JSON.stringify(s.identity) !== JSON.stringify(target.session) ||
         root.stores.chat.getState().activeSessionId !== target.session.sessionId
       ) {

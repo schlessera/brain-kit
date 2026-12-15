@@ -85,6 +85,10 @@ export class OwnerSafetyReviews {
   domainRules(principal: Principal): boolean {
     return this.futureRules(principal) && !!this.trust?.domainRulesAvailable();
   }
+  /** "Trust this repository" from one verified immutable read (#3615). */
+  repositoryRules(principal: Principal): boolean {
+    return this.authorized(principal) && !!this.trust?.repositoryRulesAvailable();
+  }
   capabilities(principal: Principal): SafetyCapabilities {
     const review = this.authorized(principal);
     return {

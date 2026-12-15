@@ -16,7 +16,7 @@ for (const packageName of packages) {
     recursive: true,
     force: true,
   });
-  // Stale build info would make the next tsc -b skip the deleted outputs (#5255),
+  // Stale build info would make the next tsrs -b skip the deleted outputs (#5255),
   // and the build fingerprint describes outputs that are gone (#5257).
   rmSync(resolve(import.meta.dir, "..", "packages", packageName, "tsconfig.build.tsbuildinfo"), {
     force: true,

@@ -255,6 +255,8 @@ function* containedSteps(
       const entry = yield { op: "lstat", path };
       if (entry.ok && entry.link) return { ok: false, reason: "refused-link" };
     }
+    // `absRoot` is already the realpath of `lexicalRoot`; skip re-canonicalising it.
+    if (path === absRoot) continue;
     const contained = yield* canonicalise(absRoot, path, policy);
     if (!contained.ok) return contained;
     canonical = contained.canonical;

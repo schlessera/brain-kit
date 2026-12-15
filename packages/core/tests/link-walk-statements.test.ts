@@ -9,14 +9,15 @@ import type { Database } from "bun:sqlite";
 
 import { openDatabase } from "../src/lib/db";
 import { walkLinks } from "../src/lib/link-walk";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, makeTempBrain } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 let root: string;
 let db: Database;
 
 beforeAll(async () => {
   root = makeTempBrain();
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   db = openDatabase(`${root}/.brain-index/brain.db`, { readonly: true });
 });
 
@@ -47,6 +48,18 @@ test("a depth-3 walk makes no db.prepare call and passes at most three distinct 
   }
   // The walk is wide enough that a per-node statement would show many times over.
   expect(walk.nodes.length).toBeGreaterThan(10);
+  // The same edge can be reached from both ends. Report it only once.
+  expect(
+    walk.edges.filter(
+      (edge) => edge.source === "me/basics/long-bio.md" && edge.target === "me/identity.md",
+    ),
+  ).toEqual([{ source: "me/basics/long-bio.md", target: "me/identity.md", resolved: true }]);
+  expect(walk.edges).toContainEqual({
+    source: "studies/star-bearings.md",
+    target: "studies/navigation/star-catalog.md",
+    resolved: true,
+  });
   expect(prepared).toEqual([]);
+  expect(queried.size).toBeGreaterThan(0);
   expect(queried.size).toBeLessThanOrEqual(3);
 });

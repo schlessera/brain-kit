@@ -11,19 +11,32 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, writeFileSync } from "fs";
+import { mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import { openDatabase, SCHEMA_VERSION } from "../src/lib/db.js";
+import { walkLinks } from "../src/lib/link-walk.js";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness.js";
+import { indexFixture } from "./index-fixture";
 
-/** The `incoming` branch of brain_graph's walk in src/lib/link-walk.ts, verbatim. */
-const INCOMING_QUERY = `SELECT d2.path AS source, d.path AS target
-       FROM links l
-       JOIN documents d ON d.id = l.target_id
-       JOIN documents d2 ON d2.id = l.source_id
-       WHERE d.path = ?`;
+/** Capture the SQL the incoming walk actually runs, including its joins. */
+function incomingWalk(db: Database) {
+  const { query } = db;
+  const statements: string[] = [];
+  db.query = ((sql: string) => {
+    statements.push(sql);
+    return query.call(db, sql);
+  }) as typeof db.query;
+  try {
+    const walk = walkLinks(db, { path: "n0.md", depth: 1, direction: "incoming" });
+    const incoming = statements.filter((sql) => /\blinks\b/i.test(sql));
+    expect(incoming).toHaveLength(1);
+    return { sql: incoming[0], edges: walk.edges };
+  } finally {
+    db.query = query;
+  }
+}
 
 /** The last schema without the index. Fixed, not SCHEMA_VERSION - 1: a later bump must not move it. */
 const PRE_INDEX_VERSION = 8;
@@ -59,7 +72,7 @@ function seed(db: Database, docs: number): void {
 
 function plan(db: Database): string[] {
   return (
-    db.prepare(`EXPLAIN QUERY PLAN ${INCOMING_QUERY}`).all("n0.md") as { detail: string }[]
+    db.prepare(`EXPLAIN QUERY PLAN ${incomingWalk(db).sql}`).all("n0.md") as { detail: string }[]
   ).map((row) => row.detail);
 }
 
@@ -85,9 +98,21 @@ function downgradeToPreIndex(dbPath: string): void {
 
 describe("links.target_id index", () => {
   test("the query under test is still the one brain_graph runs", () => {
-    // A stale copy would keep the plan test green while the real query moved.
-    const source = readFileSync(join(import.meta.dir, "../src/queries/links.ts"), "utf8");
-    expect(source).toContain(INCOMING_QUERY);
+    const db = openDatabase(tempDbPath());
+    try {
+      seed(db, 50);
+      const { sql, edges } = incomingWalk(db);
+      // The five seeded links into n0 come from rows 50 - 7k, k = 1..5.
+      const expected = ["n14.md", "n21.md", "n28.md", "n35.md", "n42.md"];
+      expect(edges.map((edge) => edge.source).sort()).toEqual(expected);
+      expect(db.prepare(sql).all("n0.md")).toHaveLength(expected.length);
+      for (const edge of edges) {
+        expect(edge.target).toBe("n0.md");
+        expect(edge.resolved).toBe(true);
+      }
+    } finally {
+      db.close();
+    }
   });
 
   test("the brain_graph incoming query searches links by target_id instead of scanning it", () => {
@@ -156,13 +181,13 @@ describe("links.target_id index", () => {
         mcpServers: { brain: { command: "bun", args: ["node_modules/.bin/brain", "mcp"] } },
       }),
     );
-    const indexed = await runCli(root, ["index", "--json"]);
-    expect(indexed.code, indexed.stderr).toBe(0);
+    await indexFixture(root);
     const dbPath = join(root, ".brain-index", "brain.db");
     downgradeToPreIndex(dbPath);
 
     const dbCheck = async () => {
       const result = await runCli(root, ["doctor", "--json"]);
+      expect(result.code, result.stderr).toBe(0);
       const checks = JSON.parse(result.stdout).checks as {
         id: string;
         status: string;
@@ -174,7 +199,10 @@ describe("links.target_id index", () => {
     // Precondition: doctor does notice an old schema, so the assertion below
     // is not passing because the check is blind.
     const stale = await dbCheck();
-    expect(stale.detail).toContain(`schema_version ${PRE_INDEX_VERSION} <`);
+    expect(stale).toMatchObject({
+      status: "warn",
+      detail: `schema_version ${PRE_INDEX_VERSION} < ${SCHEMA_VERSION}`,
+    });
 
     openDatabase(dbPath).close();
 

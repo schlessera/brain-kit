@@ -171,6 +171,7 @@ function github(
         },
       ]),
     },
+    [`repos/${REPO}/pulls/42`]: { stdout: JSON.stringify([HEAD, "main", BASE]) },
     [`repos/${REPO}/git/ref/heads/main`]: { stdout: `${BASE}\n` },
     [`repos/${REPO}/git/ref/pull/42/merge`]: { stdout: `${MERGE}\n` },
     [`repos/${REPO}/issues/42/comments`]: {
@@ -265,6 +266,7 @@ describe("one pull request's state", () => {
       draft: false,
       head: HEAD,
       baseRef: "main",
+      recordedBase: BASE,
       liveBase: BASE,
       mergeable: "MERGEABLE",
       mergeState: "CLEAN",
@@ -330,6 +332,63 @@ describe("one pull request's state", () => {
       }),
     );
     expect(stale.json.mergeRef).toEqual({ sha: MERGE, parents: [OLD_BASE, HEAD], current: false });
+  });
+
+  test("a current merge ref can still need a refresh during off-main qualification", async () => {
+    const result = await status(
+      github({
+        [`repos/${REPO}/pulls/42`]: { stdout: JSON.stringify([HEAD, "main", OLD_BASE]) },
+        "run list": {
+          stdout: JSON.stringify([
+            {
+              databaseId: 7,
+              workflowName: "CI",
+              event: "workflow_dispatch",
+              attempt: 1,
+              status: "in_progress",
+              conclusion: null,
+            },
+          ]),
+        },
+      }),
+    );
+    expect(result.json.mergeRef.current).toBe(true);
+    expect(result.json.recordedBase).toBe(OLD_BASE);
+    expect(result.json.liveBase).toBe(BASE);
+    expect(result.json.baseGained).toEqual({
+      files: 2,
+      overlapsThisPr: ["packages/ithaca/tests/oars.test.ts"],
+    });
+    expect(result.json.runs[0].status).toBe("in_progress");
+    expect(result.code).toBe(0);
+  });
+
+  test("an explicit comparison stays pinned when the PR records an older base", async () => {
+    const result = await status(
+      github({ [`repos/${REPO}/pulls/42`]: { stdout: JSON.stringify([HEAD, "main", OLD_BASE]) } }),
+      "--expect-base",
+      BASE,
+    );
+    expect(result.code).toBe(0);
+    expect(result.json.recordedBase).toBe(OLD_BASE);
+    expect(result.json.baseGained).toBeUndefined();
+  });
+
+  test("a moved head, retarget or missing base cannot produce a refresh comparison", async () => {
+    for (const fields of [
+      [MERGE, "main", OLD_BASE],
+      [HEAD, "other", OLD_BASE],
+      [HEAD, "main", null],
+      [HEAD, "main", [OLD_BASE]],
+    ]) {
+      await expect(
+        status(
+          github({
+            [`repos/${REPO}/pulls/42`]: { stdout: JSON.stringify(fields) },
+          }),
+        ),
+      ).rejects.toThrow("Cannot establish the recorded base");
+    }
   });
 
   test("a pull request with no merge commit, for example a conflicted one, reports none", async () => {

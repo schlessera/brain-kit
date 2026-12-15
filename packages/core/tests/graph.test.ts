@@ -395,6 +395,81 @@ describe("precompute", () => {
     }
   });
 
+  test("runGraphPrecomputeIfChanged hashes inputs once when provenance is behind (#6200)", async () => {
+    const root = makeCorpus(CORPUS);
+    const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    const options = { root, taxonomy, quiet: true };
+    const prepare = db.prepare;
+    try {
+      await indexAll(db, options);
+      // Body-only edit makes provenanceBehind(db) true while graph inputs stay identical.
+      writeFileSync(
+        join(root, "notes/beta.md"),
+        md("Beta", "Links to [[gamma]].\n\nExtra body paragraph."),
+      );
+      await indexAll(db, { ...options, paths: ["notes/beta.md"], graph: false });
+
+      let hashScans = 0;
+      db.prepare = ((...args: Parameters<typeof prepare>) => {
+        if (
+          args[0] === "SELECT source_id, target, target_id FROM links ORDER BY source_id, target"
+        ) {
+          hashScans++;
+        }
+        return prepare.apply(db, args);
+      }) as typeof prepare;
+
+      expect(runGraphPrecomputeIfChanged(db, { root, taxonomy })).toBeNull();
+      expect(hashScans).toBe(1);
+      const meta = readGraphMeta({ brainPath: root });
+      expect(meta.ok && meta.value.stale).toBe(false);
+    } finally {
+      db.prepare = prepare;
+      db.close();
+    }
+  });
+
+  test("runGraphPrecomputeIfChanged rebuilds if another writer advances graph_computed_at with a mismatched hash (#6200)", async () => {
+    const root = makeCorpus(CORPUS);
+    const dbPath = join(root, ".brain-index", "brain.db");
+    const db = openDatabase(dbPath);
+    const other = openDatabase(dbPath);
+    const options = { root, taxonomy, quiet: true };
+    const prepare = db.prepare;
+    try {
+      await indexAll(db, options);
+      // Edit a title so the stored graph_input_hash no longer matches the corpus, and provenance is behind.
+      writeFileSync(join(root, "notes/lonely.md"), md("Lonely renamed", "No links at all."));
+      await indexAll(db, { ...options, paths: ["notes/lonely.md"], graph: false });
+
+      let bumped = false;
+      db.prepare = ((...args: Parameters<typeof prepare>) => {
+        const statement = prepare.apply(db, args);
+        if (args[0] !== "SELECT value FROM index_metadata WHERE key = ?") return statement;
+        const get = statement.get.bind(statement);
+        statement.get = ((...params: Parameters<typeof get>) => {
+          const row = get(...params);
+          if (!bumped && params[0] === "graph_input_hash") {
+            bumped = true;
+            // Advance graph_computed_at on another connection without fixing graph_input_hash.
+            setMeta(other, "graph_computed_at", new Date(Date.now() + 60_000).toISOString());
+          }
+          return row;
+        }) as typeof statement.get;
+        return statement;
+      }) as typeof prepare;
+
+      const rebuilt = runGraphPrecomputeIfChanged(db, { root, taxonomy });
+      expect(bumped).toBe(true);
+      expect(rebuilt).not.toBeNull();
+      expect(rebuilt?.nodes).toBe(8);
+    } finally {
+      db.prepare = prepare;
+      other.close();
+      db.close();
+    }
+  });
+
   test("indexAll rebuilds the graph tables", async () => {
     const { db } = await indexCorpus();
 

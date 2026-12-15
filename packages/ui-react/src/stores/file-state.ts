@@ -7,7 +7,7 @@ import {
   type WikilinkMapResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
-import { isMermaidPath } from "../lib/mermaid.js";
+import { fileHasRenderer, type FileRendererDeclarations } from "../lib/file-renderers.js";
 import { ApiRequestError, requestJson } from "../lib/api-client.js";
 
 export interface FileState {
@@ -117,17 +117,25 @@ const FAILURE_COPY: Record<FileLoadFailure["kind"], string> = {
   unknown: "Couldn't open this file.",
 };
 
-/** Kinds/paths the viewer can render as a preview (vs raw text only). */
-function hasPreview(content: FileContentResponse): boolean {
+/**
+ * Kinds/paths the viewer can render as a preview (vs raw text only). A text
+ * file previews when a content renderer claims its extension, through the
+ * same lookup the viewer's Preview tab uses (#6191).
+ */
+function hasPreview(content: FileContentResponse, declarations: FileRendererDeclarations): boolean {
   return (
     content.kind === "markdown" ||
     content.kind === "html" ||
     (content.kind === "binary" && content.mime === "image/svg+xml") ||
-    (content.kind === "text" && isMermaidPath(content.path))
+    (content.kind === "text" && fileHasRenderer(content.path, declarations))
   );
 }
 
-export function createFileStore(env: StoreEnvironment) {
+/** `rendererDeclarations` reads this root's server renderer declarations. */
+export function createFileStore(
+  env: StoreEnvironment,
+  rendererDeclarations: () => FileRendererDeclarations = () => [],
+) {
   const apiBase = env.apiBase;
   const fetch = env.request;
   const FRONTMATTER_COLLAPSED_KEY = env.storageKey("brain-ui:frontmatter-collapsed");
@@ -382,9 +390,10 @@ export function createFileStore(env: StoreEnvironment) {
         set({ currentContent: content, contentLoading: false });
         // Default mode: prefer preview when available; persist otherwise
         const { viewMode } = get();
-        if (!hasPreview(content) && viewMode === "preview") {
+        const previewable = hasPreview(content, rendererDeclarations());
+        if (!previewable && viewMode === "preview") {
           set({ viewMode: "raw" });
-        } else if (hasPreview(content) && viewMode === "raw") {
+        } else if (previewable && viewMode === "raw") {
           // Keep raw if user toggled — but on a fresh open default back to preview
           set({ viewMode: "preview" });
         }

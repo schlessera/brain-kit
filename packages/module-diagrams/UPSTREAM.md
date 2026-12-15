@@ -6,15 +6,19 @@ a minor (`2.6.x → 2.7.0`), and at the latest before each brain-kit minor that
 touches the module.
 
 1. **Fetch outside the tree.** Shallow-clone upstream into a fresh, empty
-   temporary directory. Treat it as untrusted data: read it, never run its
-   scripts, and run nothing from inside it.
+   temporary directory, deep enough to contain the pin: a single-commit clone
+   does not, so use `--shallow-since=<a day before the pinned date>`. Treat it
+   as untrusted data: read it, never run its scripts, and run nothing from
+   inside it.
 2. **List what moved.** Run `bun packages/module-diagrams/scripts/upstream-report.ts <clone> --since <pinned commit>`.
    The report lists:
    - new, removed and changed files under `skills/diagram-design/references/`
      and `scripts/`, grouped as **type grammars** (`type-*.md`), **semantic
      patterns**, **primitives and rules** (`primitives-core.md`,
-     `layout-budget.md`, `style-guide.md`, `output-spec.md`) and **checkers**
-     (`verify-*.py`, `self_check.py`)
+     `layout-budget.md`, `style-guide.md`, `output-spec.md`, and the skill's
+     `SKILL.md`, which holds the universal limits and anti-patterns) and
+     **checkers** (`verify-*.py` and `verify_*.py`, at the root or packaged in
+     the skill, and `self_check.py`)
    - the CHANGELOG entries since the pin
 3. **Triage each item into one of four outcomes:**
    - **New diagram type:** a candidate type grammar. File an issue to add it

@@ -37,6 +37,8 @@ interface Snapshot {
   admissions: boolean;
   nonDelivery: boolean;
   attribution: boolean;
+  /** The reader parses `github_read` provenance (#3615). */
+  repositories: boolean;
   /** The attribution fingerprint of each final page this snapshot delivered (#4513), append-only, at most 4; `null` once more differed. */
   delivered: Set<string> | null;
 }
@@ -102,6 +104,7 @@ export class SafetyHistory {
       admissions: boolean;
       nonDelivery: boolean;
       attribution: boolean;
+      repositories: boolean;
       attributionHash: string;
     }
   >();
@@ -333,6 +336,7 @@ export class SafetyHistory {
     entries: boolean,
     admissions: boolean,
     nonDelivery: boolean,
+    repositories = false,
   ): SafetyRecord[] {
     const { sql, args } = this.scope(identity);
     const rows = this.db
@@ -374,6 +378,18 @@ export class SafetyHistory {
           state: r.state === "not_delivered" && !nonDelivery ? "interrupted_unknown" : r.state,
         } as SafetyRecord;
       const o = r.detail_pruned ? null : p.occurrence;
+      const recorded = o?.provenance ?? p.provenance ?? null,
+        recordedAdmission = o?.admission ?? p.admission;
+      // A reader that cannot parse a repository read's provenance gets none,
+      // and no trusted admission without it: it shows the input to review (#3615).
+      const hidden = !repositories && recorded?.kind === "github_read";
+      // An untrusted read names its repository only once the host observed the
+      // model receive exactly the bytes it read: a changed, mixed, unfinished
+      // or not yet reported result names none (#3615).
+      const unverified =
+        recorded?.kind === "github_read" &&
+        recordedAdmission?.trusted !== true &&
+        !this.observedRead(r.turn_id, o?.entry?.toolUseId, recorded.contentHash);
       // Allowlisted metadata only. No raw commands, URLs, paths, credentials,
       // model text, prompt or page body cross this read boundary.
       return {
@@ -390,13 +406,25 @@ export class SafetyHistory {
           r.source === "egress_connection"
             ? "Network input; operation attribution unavailable"
             : "Recorded input exposure",
-        provenance: o?.provenance ?? p.provenance ?? null,
-        ...(admissions && (o?.admission ?? p.admission)
-          ? { admission: o?.admission ?? p.admission }
-          : {}),
+        provenance: hidden || unverified ? null : recorded,
+        ...(admissions && recordedAdmission && !hidden ? { admission: recordedAdmission } : {}),
         ...(entries && (o?.entry ?? p.entry) ? { entry: o?.entry ?? p.entry } : {}),
       } as SafetyRecord;
     });
+  }
+  /** Whether the host observed this read's final result as exactly the bytes it read. */
+  private observedRead(turnId: string, toolUseId: unknown, contentHash: unknown): boolean {
+    if (typeof toolUseId !== "string") return false;
+    try {
+      const row = this.db
+        .query(
+          "SELECT evidence FROM reference_reads WHERE turn_id=? AND tool_call_id=? AND delivery='observed'",
+        )
+        .get(turnId, toolUseId) as { evidence: string } | null;
+      return !!row && JSON.parse(row.evidence).digest === contentHash;
+    } catch {
+      return false;
+    }
   }
   private drop(id: string): void {
     const snapshot = this.snapshots.get(id);
@@ -431,6 +459,7 @@ export class SafetyHistory {
     admissions = false,
     nonDelivery = false,
     attribution = false,
+    repositories = false,
   ): Promise<SafetyPage> {
     if (
       !Number.isInteger(limit) ||
@@ -461,7 +490,8 @@ export class SafetyHistory {
             s.entries !== entries ||
             s.admissions !== admissions ||
             s.nonDelivery !== nonDelivery ||
-            s.attribution !== attribution
+            s.attribution !== attribution ||
+            s.repositories !== repositories
           )
             throw new SafetyReadUnavailable("expired");
           snapshot = s;
@@ -497,6 +527,7 @@ export class SafetyHistory {
             admissions,
             nonDelivery,
             attribution,
+            repositories,
             delivered: new Set(),
           };
           this.snapshots.set(snapshot.id, snapshot);
@@ -510,6 +541,7 @@ export class SafetyHistory {
             snapshot.entries,
             snapshot.admissions,
             snapshot.nonDelivery,
+            snapshot.repositories,
           ),
           records: SafetyRecord[] = [];
         const delivered = snapshot.attribution
@@ -576,6 +608,7 @@ export class SafetyHistory {
       anchor.admissions,
       anchor.nonDelivery,
       anchor.attribution,
+      anchor.repositories,
     );
     this.anchor(principal, identity, after, snapshotId);
     this.delivery(principal, identity, snapshotId, result.update.projection);
@@ -592,6 +625,7 @@ export class SafetyHistory {
     admissions: boolean,
     nonDelivery: boolean,
     attribution: boolean,
+    repositories: boolean,
   ): Promise<{ update: SafetyUpdate; membership: string }> {
     const target: SafetyTarget =
       "sessionId" in identity ? { sessionId: identity.sessionId } : identity;
@@ -614,6 +648,7 @@ export class SafetyHistory {
           entries,
           admissions,
           nonDelivery,
+          repositories,
         );
         const update: SafetyUpdate = {
           version: 1,
@@ -661,6 +696,7 @@ export class SafetyHistory {
       admissions: anchor.admissions,
       nonDelivery: anchor.nonDelivery,
       attribution: anchor.attribution,
+      repositories: anchor.repositories,
       // An opted-in subscription starts from the attribution its snapshot's
       // final page delivered (#4513). When responses of that page differed
       // (a retry after reuse) it starts knowing none, so its first poll
@@ -764,6 +800,7 @@ export class SafetyHistory {
         s.admissions,
         s.nonDelivery,
         s.attribution,
+        s.repositories,
       )
         .then(
           ({ update, membership }) => {

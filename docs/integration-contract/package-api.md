@@ -6050,7 +6050,9 @@ regular blob/path/range/digest and exact result digest. They contain no source
 content and survive acquisition eviction. `prepared` proves no result delivery;
 `observed` means the final backend hook reported that exact text segment;
 `unknown` cannot be promoted by later replay. It is not a provider-inference
-receipt or a source-trust capability. Both supported backends keep their
+receipt. Source trust is decided from it once, before the bytes are returned,
+as the [MCP contract](mcp.md#immutable-reference-read-additive-0450-3613)
+describes. Both supported backends keep their
 provider tools, system and earlier messages unchanged across later turns.
 
 ### Reference and worktree tools (additive, 0.44.0, #2432)

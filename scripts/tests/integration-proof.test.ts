@@ -255,6 +255,7 @@ for (const [label, malformed] of [
 type Repeated = { published?: unknown; ran: readonly (number | string)[]; conclusion?: string };
 type BuildOverride = { conclusion?: string; omit?: boolean; duplicate?: boolean };
 type ConfirmationOptions = {
+  readCheckout?: (name: string, log: string) => Promise<string>;
   selected?: readonly string[];
   build?: BuildOverride;
   /** The job names a selected `runtime_host` ran; by default one per native proof (#5808). */
@@ -367,7 +368,9 @@ async function confirmationOutcome(
       };
     },
     async log(jobId) {
-      return jobId === jobs[1]!.id ? proofLog : actual;
+      if (jobId === jobs[1]!.id) return proofLog;
+      const name = jobs.find((entry) => entry.id === jobId)!.name;
+      return options.readCheckout ? options.readCheckout(name, actual) : actual;
     },
   };
   // Reaching the checkout fetch means the inventory, partition and per-job checkout guards all accepted the run.
@@ -380,6 +383,46 @@ async function confirmationOutcome(
   }
   return "verified without fetching the checkout";
 }
+
+test("checkout evidence overlaps at most four reads and verifies the last shard before fetching (#6195)", async () => {
+  const shards = Array.from({ length: 11 }, (_, i) => i + 1);
+  const seen: string[] = [];
+  let active = 0,
+    peak = 0;
+  const outcome = await confirmationOutcome(shards, shards, undefined, undefined, {
+    async readCheckout(name, log) {
+      seen.push(name);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return name === "unit (11)" ? log.replace("d".repeat(40), "f".repeat(40)) : log;
+    },
+  });
+  expect(outcome).toBe("Selected job ran a different checkout");
+  expect(seen.sort()).toEqual(
+    ["changeset", "build", "verify", "pack", ...shards.map((n) => `unit (${n})`)].sort(),
+  );
+  expect(peak).toBe(4);
+  expect(active).toBe(0);
+});
+
+test("a failed checkout read stops later batches and drains its peers (#6195)", async () => {
+  const shards = [1, 2, 3, 4, 5];
+  let started = 0,
+    finished = 0;
+  const outcome = await confirmationOutcome(shards, shards, undefined, undefined, {
+    async readCheckout(name, log) {
+      started++;
+      if (name === "changeset") throw new Error("Missing evidence");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      finished++;
+      return log;
+    },
+  });
+  expect(outcome).toBe("Missing evidence");
+  expect(started).toBe(4);
+  expect(finished).toBe(3);
+});
 
 test("the merge path accepts a confirmation only with exactly its planned unit partitions (#4108)", async () => {
   const eight = [1, 2, 3, 4, 5, 6, 7, 8],
@@ -399,7 +442,13 @@ test("the merge path accepts a confirmation only with exactly its planned unit p
   expect(await confirmationOutcome(eight.slice(0, 4), eight), "RAN_MORE_THAN_PLANNED").toBe(
     differs,
   );
-  expect(await confirmationOutcome([...eight, 9], [...eight, 9]), "ABOVE_CONFIRMATION_CAP").toBe(
+  const full = Array.from({ length: 16 }, (_, i) => i + 1);
+  expect(await confirmationOutcome(full, full)).toBe(accepted);
+  expect(
+    await confirmationOutcome(full, full.slice(0, 12)),
+    "MAIN_CAP_TRUNCATES_CONFIRMATION",
+  ).toBe(differs);
+  expect(await confirmationOutcome([...full, 17], [...full, 17]), "ABOVE_CONFIRMATION_CAP").toBe(
     identity,
   );
   expect(await confirmationOutcome([1, 2, 4, 3, 5, 6, 7, 8], eight), "REORDERED_PLAN").toBe(
@@ -474,7 +523,7 @@ test("the merge path accepts a confirmation only with exactly its planned browse
     }),
     "FAILED_PARTITION",
   ).toContain("Incomplete or failed selected job inventory");
-  // Both repetition jobs at their widest, beside eight unit partitions: a complete run, inside the inventory bound.
+  // Both repetition jobs at their widest, beside a partial unit matrix: a complete run, inside the inventory bound.
   const widest = Array.from({ length: DETERMINISM_PARTITIONS.max }, (_, index) => index + 1);
   expect(
     MAX_UNIT_PARTITIONS + widest.length + limit.length + 2,

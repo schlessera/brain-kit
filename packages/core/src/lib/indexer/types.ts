@@ -147,6 +147,8 @@ export interface ParseResult {
   fileMap: Map<string, string>;
   /** lowercased alias -> paths claiming it, corpus-wide for the same reason. */
   aliasMap: Map<string, string[]>;
+  /** True when `completeCorpusMaps` re-read any unnamed doc's multi-line aliases from disk. */
+  corpusAliasesFromDisk?: boolean;
 }
 
 /**

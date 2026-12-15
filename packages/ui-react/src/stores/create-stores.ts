@@ -27,15 +27,16 @@ export function createBrainStores(env: StoreEnvironment) {
   const handoff = createHandoffStore(env);
   // Every composer's draft (D52 §5): New chat gives the new-chat view a fresh one.
   const drafts = createDraftStore();
+  const contentRenderers = createContentRendererStore(env);
   return {
-    contentRenderers: createContentRendererStore(env),
+    contentRenderers,
     provider,
     safety: createSafetyStore() satisfies StoreApi<SafetyState>,
     drafts,
     chat: createChatStore(env, provider, drafts),
     ui: createUIStore(env),
     connection: createConnectionStore(),
-    file: createFileStore(env),
+    file: createFileStore(env, () => contentRenderers.getState().declarations),
     graph: createGraphStore(env),
     activity: createActivityStore(env),
     inbox: createInboxStore(),

@@ -40,7 +40,7 @@ function ChatPane({ width, message }: { width: number; message: ChatMessage }) {
         style={{ position: "absolute", left: 16, top: 10, zIndex: 10 }}
       />
       <div className="px-4 pb-6 pt-10 md:px-6 @min-[888px]:pt-0">
-        <div data-reading-column className="mx-auto max-w-3xl divide-y divide-border/20">
+        <div data-reading-column className="mx-auto max-w-3xl">
           <MessageBubble
             message={message}
             journalVisible={false}

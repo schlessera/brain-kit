@@ -29,12 +29,34 @@ import {
   SafetyRecordingUnavailable,
   boundedCauseText,
   causeClass,
+  safetyProjection,
   scopeOccurrenceIds,
   unresolvedOccurrenceSources,
 } from "./safety-store.js";
 import { safetyQueue } from "./safety-queue.js";
 import { createTurnWrites, isLineSearchCall } from "./turn-write-hits.js";
 import type { ReferenceTools } from "../brain/reference-tools.js";
+import type { ReferenceInputAdmission } from "../brain/reference-read-trust.js";
+
+const REFERENCE_READS = new Set(["reference_read", "mcp__brain-ui__reference_read"]);
+/**
+ * The host's own recorder for an immutable read's input (#3615): the read
+ * service records the occurrence itself, after it knows the read's verified
+ * provenance and before it returns a byte. Enabled per turn only where the
+ * turn's reference access carries it; otherwise begin() records the input.
+ */
+export interface ReferenceInputRecorder {
+  enable(): void;
+  record(
+    toolUseId: string,
+    decide: (collectionRevision: string) => ReferenceInputAdmission | null,
+  ): Promise<boolean>;
+}
+const referenceRecorders = new WeakMap<object, ReferenceInputRecorder>();
+/** The reference input recorder of a collector this module created. */
+export function referenceInputRecorder(collector: unknown): ReferenceInputRecorder | undefined {
+  return collector && typeof collector === "object" ? referenceRecorders.get(collector) : undefined;
+}
 
 /** The host's own fixed refusal texts for a backend result report: kept verbatim, since they carry no backend value (#5100). */
 const HOST_REFUSALS = new Set([
@@ -107,7 +129,10 @@ export function createSafetyCollector(
     refused: boolean;
     uncertain: boolean;
     searchContext?: ReturnType<typeof searchOutputContext>;
+    /** An immutable read whose input the host records (#3615). */
+    hostInput?: "awaiting" | "untrusted" | "trusted" | "demoted";
   };
+  let hostReferenceInput = false;
 
   const viewResolver = options.workerView
     ? createWorkerViewResolver(options.workerView)
@@ -669,6 +694,16 @@ export function createSafetyCollector(
                 )
               )
                 continue;
+              // The read service records this input with its verified
+              // provenance before returning a byte (#3615).
+              if (
+                hostReferenceInput &&
+                REFERENCE_READS.has(tool) &&
+                signal.key === "managed_reference"
+              ) {
+                op.hostInput ??= "awaiting";
+                continue;
+              }
               const item = observed(toolUseId, signal.detector, op.id);
               op.inputOccurrences.push(item.id);
               await writes.firstTaint(
@@ -762,6 +797,23 @@ export function createSafetyCollector(
                   });
                   op.occurrences.push(item.id);
                 }
+              // A read the host never recorded (it refused, or failed before
+              // returning) is still workspace input: never a missing occurrence.
+              if (op.hostInput === "awaiting") {
+                const item = observed(toolUseId, "tool_file_input", op.id);
+                await writes.firstTaint({
+                  ...base(),
+                  kind: "taint",
+                  payload: {
+                    source: "workspace_read",
+                    tool,
+                    detail: null,
+                    occurrence: item,
+                  },
+                });
+                op.occurrences.push(item.id);
+                op.hostInput = "untrusted";
+              }
               // Record output independently, before the backend releases it to the
               // model. Its bytes already exist, so a refusal here is never "before delivery".
               const outputComplete = searchOutputComplete(
@@ -798,7 +850,8 @@ export function createSafetyCollector(
                       op.signals.some(
                         (prior) =>
                           ingestionSignalIdentity(prior) === ingestionSignalIdentity(signal),
-                      )
+                      ) ||
+                      (op.hostInput !== undefined && signal.key === "managed_reference")
                     )
                       continue;
                     const item = observed(toolUseId, signal.detector, op.id);
@@ -896,6 +949,31 @@ export function createSafetyCollector(
                 finalized && !op.uncertain && outputComplete !== false,
                 segments,
               );
+              // Trust admitted the prepared bytes. A result that is not exactly
+              // them (changed, mixed, unfinished, or contradicted by a later
+              // report) is new, untrusted input (#3615).
+              if (op.hostInput === "trusted") {
+                const delivery = db
+                  .query("SELECT delivery FROM reference_reads WHERE turn_id=? AND tool_call_id=?")
+                  .get(options.turnId, toolUseId) as {
+                  delivery: string;
+                } | null;
+                if (delivery?.delivery !== "observed") {
+                  const item = observed(toolUseId, "tool_file_input", op.id);
+                  await writes.firstTaint({
+                    ...base(),
+                    kind: "taint",
+                    payload: {
+                      source: "workspace_read",
+                      tool,
+                      detail: null,
+                      occurrence: item,
+                    },
+                  });
+                  op.occurrences.push(item.id);
+                  op.hostInput = "demoted";
+                }
+              }
               const state =
                 finalized && !op.uncertain && !["Bash", "bash"].includes(tool)
                   ? "finalized"
@@ -1173,5 +1251,58 @@ export function createSafetyCollector(
       );
     },
   };
+  referenceRecorders.set(collector, {
+    enable() {
+      hostReferenceInput = true;
+    },
+    record(toolUseId, decide) {
+      return serial(
+        toolUseId,
+        async () => {
+          assertLive();
+          const op = operations.get(toolUseId);
+          if (
+            !op ||
+            !REFERENCE_READS.has(op.tool) ||
+            op.hostInput !== "awaiting" ||
+            !op.admitted ||
+            op.done ||
+            op.resultStarted ||
+            op.refused
+          )
+            throw new Error("Reference input has no admitted read awaiting its record");
+          // A call whose identity is already uncertain trusts nothing.
+          const decided = op.uncertain
+            ? null
+            : decide(safetyProjection(db, options.turnId, options.sessionId()).evidenceRevision);
+          const item = observed(toolUseId, "tool_file_input", op.id);
+          if (decided) {
+            item.provenance = decided.provenance;
+            if (decided.admission) item.admission = decided.admission;
+          }
+          await writes.firstTaint(
+            {
+              ...base(),
+              kind: "taint",
+              payload: {
+                source: "workspace_read",
+                tool: op.tool,
+                detail: null,
+                occurrence: item,
+              },
+            },
+            { beforeDelivery: true },
+          );
+          op.inputOccurrences.push(item.id);
+          op.occurrences.push(item.id);
+          const trusted = !!decided?.admission;
+          op.hostInput = trusted ? "trusted" : "untrusted";
+          return trusted;
+        },
+        false,
+        (error) => Promise.reject(error),
+      );
+    },
+  });
   return collector;
 }

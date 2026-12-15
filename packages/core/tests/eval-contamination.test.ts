@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const temps: string[] = [];
 afterEach(() => {
@@ -48,7 +49,7 @@ async function brainWith(files: Record<string, string>): Promise<string> {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), content);
   }
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   return root;
 }
 
@@ -112,9 +113,10 @@ test("one quoted query of four or more words is enough; two short ones are not",
 test("the same note inside evals/ is not indexed, so it cannot contaminate", async () => {
   const root = await brainWith({ "evals/eval-notes.md": QUOTING });
   const search = await runCli(root, ["search", "knee injury", "--mode", "fts", "--json"]);
-  expect(JSON.parse(search.stdout).results.map((r: { path: string }) => r.path)).not.toContain(
-    "evals/eval-notes.md",
-  );
+  expect(search.code, search.stderr).toBe(0);
+  const paths = JSON.parse(search.stdout).results.map((r: { path: string }) => r.path);
+  expect(paths).toContain("health/knee-injury.md");
+  expect(paths).not.toContain("evals/eval-notes.md");
   const { code, out } = await evalRun(root);
   expect(code).toBe(0);
   expect(out.warnings).toEqual([]);

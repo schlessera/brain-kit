@@ -16,6 +16,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 /** What the fixture corpus holds on its own: indexed documents, and files on disk. */
 const CORPUS_DOCUMENTS = 25;
@@ -36,7 +37,7 @@ beforeAll(async () => {
 
   mkdirSync(join(root, "skipme/sub"), { recursive: true });
   const note = (title: string) =>
-    `---\ntitle: ${title}\ntype: note\n---\n\nA note the config excludes.\n`;
+    `---\ntitle: ${title}\ntype: note\n---\n\nA note about a sailor the config excludes.\n`;
   writeFileSync(join(root, "skipme/a.md"), note("Skipped A"));
   writeFileSync(join(root, "skipme/sub/b.md"), note("Skipped B"));
 
@@ -57,9 +58,10 @@ describe('exclude.dirs: ["skipme/"]', () => {
   });
 
   test("no document under skipme/ reached the index", async () => {
-    const { stdout, code } = await runCli(root, ["search", "excludes", "--json"]);
+    const { stdout, code } = await runCli(root, ["search", "sailor", "--json"]);
     expect(code).toBe(0);
     const { results } = JSON.parse(stdout) as { results: { path: string }[] };
+    expect(results.map((r) => r.path)).toContain("me/basics/short-bio.md");
     expect(results.filter((r) => r.path.startsWith("skipme/"))).toEqual([]);
   });
 });
@@ -73,19 +75,20 @@ describe("an existing brain that adds a trailing-slash exclude", () => {
       mkdirSync(join(existing, "skipme"), { recursive: true });
       writeFileSync(
         join(existing, "skipme/a.md"),
-        "---\ntitle: Indexed Before\ntype: note\n---\n\nIndexed before the exclude existed.\n",
+        "---\ntitle: Indexed Before\ntype: note\n---\n\nA sailor indexed before the exclude existed.\n",
       );
-      expect((await runCli(existing, ["index", "--json"])).code).toBe(0);
-      const before = JSON.parse((await runCli(existing, ["stats", "--json"])).stdout) as {
-        documents: number;
+      expect(await indexFixture(existing)).toBe(CORPUS_DOCUMENTS + 1);
+      const documents = async () => {
+        const stats = await runCli(existing, ["stats", "--json"]);
+        expect(stats.code, stats.stderr).toBe(0);
+        return JSON.parse(stats.stdout).documents;
       };
-      expect(before.documents).toBe(CORPUS_DOCUMENTS + 1);
-      const found = async () =>
-        (
-          JSON.parse((await runCli(existing, ["search", "exclude existed", "--json"])).stdout) as {
-            results: { path: string }[];
-          }
-        ).results.map((r) => r.path);
+      const found = async () => {
+        const search = await runCli(existing, ["search", "sailor", "--json"]);
+        expect(search.code, search.stderr).toBe(0);
+        return JSON.parse(search.stdout).results.map((r: { path: string }) => r.path);
+      };
+      expect(await documents()).toBe(CORPUS_DOCUMENTS + 1);
       expect(await found()).toContain("skipme/a.md");
 
       const configPath = join(existing, "brain.config.ts");
@@ -98,12 +101,11 @@ describe("an existing brain that adds a trailing-slash exclude", () => {
       );
 
       expect((await runCli(existing, ["index", "--json"])).code).toBe(0);
-      const after = JSON.parse((await runCli(existing, ["stats", "--json"])).stdout) as {
-        documents: number;
-      };
-      expect(after.documents).toBe(CORPUS_DOCUMENTS);
+      expect(await documents()).toBe(CORPUS_DOCUMENTS);
       // And the one that left is the excluded note, not some other document.
-      expect(await found()).not.toContain("skipme/a.md");
+      const retained = await found();
+      expect(retained).toContain("me/basics/short-bio.md");
+      expect(retained).not.toContain("skipme/a.md");
     } finally {
       cleanup(existing);
     }

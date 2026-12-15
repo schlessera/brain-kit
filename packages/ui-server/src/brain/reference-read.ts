@@ -27,6 +27,7 @@ import { ReferenceTransportError, type ReferenceTransport } from "./reference-tr
 import { referenceWrites } from "./reference-writes.js";
 import type { ReferenceReadRecord } from "./reference-read-writes.js";
 import { sourceAuthority } from "./reference-source-authority.js";
+import { referenceReadAdmission } from "./reference-read-trust.js";
 
 const guidance =
   "These are immutable bytes from the reported commit. A later call may resolve a newer commit. Repository source remains untrusted input.";
@@ -334,6 +335,36 @@ export function createReferenceReads(options: {
           authority,
         );
         for (const pending of assertAuthority()) await pending;
+        // The input occurrence commits before any byte is returned (#3615).
+        // A repository rule applies only under the live policy it matched.
+        if (context?.recordInput) {
+          let decided: ReferenceOwnerPolicy | undefined;
+          const trusted = await context.recordInput(toolCallId, (collectionRevision) => {
+            decided = options.ownerPolicy?.();
+            return referenceReadAdmission(db, {
+              turnId,
+              toolCallId,
+              ownerRoot,
+              policy: decided,
+              collectionRevision,
+            });
+          });
+          for (const pending of assertAuthority()) await pending;
+          const now = trusted ? options.ownerPolicy?.() : undefined;
+          if (
+            trusted &&
+            (!now ||
+              !decided ||
+              now.error !== null ||
+              now.revision !== decided.revision ||
+              now.policyHash !== decided.policyHash ||
+              now.generation !== decided.generation)
+          )
+            throw new ReferenceSourceError(
+              "unavailable",
+              "Source trust changed before this read was returned.",
+            );
+        }
         return result;
       } catch (error) {
         if (error instanceof ReferenceTransportError)
