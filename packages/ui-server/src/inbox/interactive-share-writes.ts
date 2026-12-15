@@ -93,6 +93,9 @@ export function setup(db: Database, { root }: { root: string }) {
     stagingId: string | undefined,
     current: () => boolean,
   ) {
+    // Ordinary non-share turns avoid acquiring an immediate write lock on the
+    // write worker while still settling strictly after earlier worker commits.
+    if (!stagingId && (!sessionId || !bindingFor(sessionId))) return;
     return db
       .transaction(() => {
         let binding = sessionId ? bindingFor(sessionId) : null;

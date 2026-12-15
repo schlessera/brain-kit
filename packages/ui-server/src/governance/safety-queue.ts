@@ -1,5 +1,6 @@
 /** Connection-local ingestion state shared by every facade and host recovery. */
 import type { Database } from "bun:sqlite";
+import { inReadOnlySnapshot } from "../db/write-worker.js";
 import type { SessionTaint } from "./session-taint.js";
 type PendingSafety = {
   id: string;
@@ -135,7 +136,7 @@ export function safetyReadVersion(db: Database): string {
     row.revision,
     row.changes,
     external.data_version,
-    db.inTransaction,
+    db.inTransaction && !inReadOnlySnapshot(db),
     safetyQueue(db).generation.toString(),
   ]);
 }

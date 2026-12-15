@@ -1308,6 +1308,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   };
   const CHANGE_COUNTS = `count(DISTINCT path) AS changedFiles,count(DISTINCT CASE WHEN class='steering' THEN path END) AS steeringFiles,
       count(DISTINCT CASE WHEN ${KEPT_CHANGE} THEN path END) AS keptFiles,max(overlaps!='[]') AS sharedAttribution`;
+  function state(turnId: string): TurnJournalSummary["state"] {
+    const row = db
+      .query("SELECT state,failure FROM turn_journal_turns WHERE turn_id=?")
+      .get(turnId) as { state: TurnRow["state"]; failure: string } | null;
+    if (!row) return "unknown";
+    const partial =
+      row.state !== "expired" &&
+      (failures.has(turnId) || Boolean(row.failure.trim()) || row.state === "partial");
+    return partial ? "partial" : row.state;
+  }
   function summary(turnId: string): TurnJournalSummary {
     const row = db
       .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
@@ -3178,12 +3188,17 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     journal,
     () => holds === 0 && pendingOperations.size === 0 && unserialized.size === 0,
   );
+  TURN_JOURNAL_STATE.set(journal, state);
   return journal;
 }
 
 export type TurnJournal = ReturnType<typeof createTurnJournal>;
 
 const TURN_JOURNAL_IDLE = new WeakMap<TurnJournal, () => boolean>();
+const TURN_JOURNAL_STATE = new WeakMap<
+  TurnJournal,
+  (turnId: string) => TurnJournalSummary["state"]
+>();
 
 /**
  * Internal synchronous idle check for `afterHolds` (#6083), kept off the public
@@ -3192,4 +3207,17 @@ const TURN_JOURNAL_IDLE = new WeakMap<TurnJournal, () => boolean>();
  */
 export function isTurnJournalIdle(journal: TurnJournal): boolean {
   return TURN_JOURNAL_IDLE.get(journal)?.() ?? false;
+}
+
+/**
+ * Internal lightweight state-only lookup on `turn_journal_turns` (#6205), kept
+ * off the public `TurnJournal` surface via a module-private WeakMap. Falls back
+ * to `journal.summary(turnId).state` for mock journals.
+ */
+export function turnJournalState(
+  journal: Pick<TurnJournal, "summary">,
+  turnId: string,
+): TurnJournalSummary["state"] {
+  const fast = TURN_JOURNAL_STATE.get(journal as TurnJournal);
+  return fast ? fast(turnId) : journal.summary(turnId).state;
 }

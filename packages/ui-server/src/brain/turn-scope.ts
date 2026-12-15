@@ -1,7 +1,7 @@
 /** Concrete per-turn scope monitor; shared journal observations drive filesystem and lifetime checks. */
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { statfsSync } from "node:fs";
+import * as fs from "node:fs";
 import type { EffectiveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type {
@@ -42,6 +42,8 @@ type Live = {
   stop: (reason: string) => void;
   current: () => boolean;
   model?: () => string | null;
+  saveInFlight?: boolean;
+  saveDirty?: boolean;
 };
 export const SCOPE_DISCONNECTED_MS = 30 * 60_000;
 /** Matches the former default byte scope without charging generated versions. */
@@ -71,11 +73,24 @@ export function createTurnScope(
   },
 ) {
   const now = options.now ?? Date.now;
+  let cachedSpace: { value: { total: number; free: number }; at: number } | undefined;
+  const SPACE_TTL_MS = 500;
   const space =
     options.space ??
     (() => {
-      const fs = statfsSync(options.brainPath);
-      return { total: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize };
+      const t = now();
+      if (
+        cachedSpace &&
+        t >= cachedSpace.at &&
+        t - cachedSpace.at < SPACE_TTL_MS &&
+        cachedSpace.value.free >= Math.max(cachedSpace.value.total * 0.05, SCOPE_FREE_BYTES) * 2
+      ) {
+        return cachedSpace.value;
+      }
+      const stat = fs.statfsSync(options.brainPath);
+      const value = { total: stat.blocks * stat.bsize, free: stat.bavail * stat.bsize };
+      cachedSpace = { value, at: t };
+      return value;
     });
   const active = new Map<string, Live>();
   const submit = procedureCaller(db, { url, setup }, undefined, options.writer);
@@ -127,14 +142,38 @@ export function createTurnScope(
   };
   // The summary is taken now; the client hears of it once the row has
   // committed, because the journal summary it is sent with reads it back.
-  const save = (turnId: string, turn: Live): Promise<boolean> => {
+  // Routine non-cap updates coalesce while a save for this turn is already in
+  // flight, flushing one trailing save when it settles (#6205).
+  const save = (turnId: string, turn: Live, routine = false): Promise<boolean> => {
+    if (routine && turn.saveInFlight) {
+      turn.saveDirty = true;
+      return Promise.resolve(true);
+    }
     const sessionId = turn.sessionId;
+    turn.saveInFlight = true;
+    turn.saveDirty = false;
     return track(turnId, submit("save", turnId, sessionId, JSON.stringify(turn.summary))).then(
       (stored) => {
-        if (sessionId) options.changed(turnId, sessionId);
+        turn.saveInFlight = false;
+        try {
+          if (sessionId) options.changed(turnId, sessionId);
+        } catch (error) {
+          options.log?.emit({
+            severityText: "WARN",
+            body: `turn scope notification failed: ${error instanceof Error ? error.message : String(error)}`,
+            attributes: { "turn.id": turnId },
+          });
+        } finally {
+          if (turn.saveDirty && !turn.saveInFlight && active.get(turnId) === turn) {
+            turn.saveDirty = false;
+            void save(turnId, turn, false);
+          }
+        }
         return stored === true;
       },
       (error) => {
+        turn.saveInFlight = false;
+        turn.saveDirty = false;
         unrecorded(turnId, error);
         return false;
       },
@@ -624,7 +663,7 @@ export function createTurnScope(
       }
       return;
     }
-    save(turnId, turn);
+    save(turnId, turn, true);
   }
   // Capture asynchronously retains changed versions. Hold productive
   // workers at the periodic deadline, before that cost, rather than freezing
@@ -889,18 +928,25 @@ export function createTurnScope(
           receipt.state = "ended_before_answer";
           receipt.reason = "The turn ended before an answer.";
         }
-      const saved = save(turnId, turn),
-        ended = track(turnId, submit("end", turnId, now())).then(
-          (stored) => stored === true,
-          (error) => {
-            unrecorded(turnId, error);
-            return false;
-          },
-        );
+      const sessionId = turn.sessionId;
+      turn.saveDirty = false;
+      const done = track(
+        turnId,
+        submit("finish", turnId, sessionId, JSON.stringify(turn.summary), now()),
+      ).then(
+        (stored) => {
+          if (sessionId) options.changed(turnId, sessionId);
+          return stored === true;
+        },
+        (error) => {
+          unrecorded(turnId, error);
+          return false;
+        },
+      );
       active.delete(turnId);
       holdRecords.delete(turnId);
       scopeCapRecords.delete(turnId);
-      return Promise.all([saved, ended]).then((results) => results.every(Boolean));
+      return done;
     },
     close() {
       unsubscribe();

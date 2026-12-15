@@ -671,13 +671,16 @@ export function createBrainApplication(options: {
             throw error;
           }
         }
+        // Load core document helpers outside the brain lock and only for operations that need them (#6206).
+        const core =
+          input.operation === "update" || input.operation === "archive"
+            ? await import("@schlessera/brain/internal")
+            : undefined;
         return options.policy.lock.withLock(
           BRAIN_LOCK_KEY,
           async () => {
             authority(request);
             membership();
-            const core = await import("@schlessera/brain/internal");
-            authority(request);
             const targets: Target[] = [];
             const created: string[] = [];
             const changes: Change[] = [];
@@ -782,7 +785,7 @@ export function createBrainApplication(options: {
                     }
                     if (input.operation === "archive") fields.status = "archived";
                     if (fields.status === "archived") {
-                      const relevance = core.relevanceOnArchive(
+                      const relevance = core!.relevanceOnArchive(
                         raw,
                         typeof fields.relevance === "string" ? fields.relevance : undefined,
                       );
@@ -791,7 +794,7 @@ export function createBrainApplication(options: {
                     const append = input.operation === "update" ? input.append_content : undefined;
                     if (input.operation === "update" && Object.keys(fields).length === 1 && !append)
                       refuse("invalid_request", "No changes specified.");
-                    content = core.updateDocument(raw, fields, append || undefined);
+                    content = core!.updateDocument(raw, fields, append || undefined);
                     outcome = {
                       path: input.path,
                       updated,

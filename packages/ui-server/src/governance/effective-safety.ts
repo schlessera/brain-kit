@@ -2,9 +2,14 @@
 import { sameAuthority } from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafety } from "@schlessera/brain-ui-sdk/server";
 import type { Database } from "bun:sqlite";
-import { readSnapshot } from "../db/write-worker.js";
-import type { GovernanceWrites } from "./event-writes.js";
-import { safetyEvidenceSequence, safetyProjection, safetyScopeTurns } from "./safety-store.js";
+import { inReadOnlySnapshot, readSnapshot } from "../db/write-worker.js";
+import { governanceWriteDb, type GovernanceWrites } from "./event-writes.js";
+import {
+  readEffectiveSafetyState,
+  safetyEvidenceSequence,
+  safetyProjection,
+  safetyScopeTurns,
+} from "./safety-store.js";
 import { safetyQueue, safetyReadVersion } from "./safety-queue.js";
 
 const causalReaders = new WeakMap<
@@ -45,27 +50,94 @@ export function createEffectiveSafety(
   let observed: string | undefined,
     evidenceRevision = "0",
     lastGlobalRevision = 0n;
-  let cached: { key: string; value: ReturnType<AdmissionSafety["read"]> } | undefined;
+  let cached:
+    | {
+        key: string;
+        value: ReturnType<AdmissionSafety["read"]>;
+        pendingRefs: readonly object[];
+        lostCount: number;
+        failed: boolean;
+      }
+    | undefined;
+  const sameQueueState = (
+    entry: NonNullable<typeof cached>,
+    queue: ReturnType<typeof safetyQueue>,
+  ) =>
+    entry.failed === queue.failed &&
+    entry.lostCount === queue.lostTurns.size &&
+    entry.pendingRefs.length === queue.pending.size &&
+    entry.pendingRefs.every((item) => queue.pending.has(item as never));
   let pendingRead:
     | { value: ReturnType<AdmissionSafety["read"]>; available: WeakMap<readonly string[], boolean> }
     | undefined;
-  const read = (cacheAllowed = true) => {
-    const sessionId = options.sessionId(),
-      authority = options.authority(),
-      trustRevision = options.trust?.revision() ?? "0";
-    const key = JSON.stringify([
+  const canConsolidate = () =>
+    options.writes === undefined ||
+    governanceWriteDb(options.writes, ["safety", "recordingAvailable"]) === db;
+  const cacheKeyFor = (
+    sessionId: string | null,
+    authority: { current: boolean; epoch: string },
+    trustRevision: string,
+  ) =>
+    JSON.stringify([
       safetyReadVersion(db),
       sessionId,
       authority.current,
       authority.epoch,
       trustRevision,
     ]);
-    if (cacheAllowed && cached?.key === key) return cached.value;
-    const projection =
-      options.writes?.safety(options.turnId, sessionId) ??
-      safetyProjection(db, options.turnId, sessionId);
-    const sequence = safetyEvidenceSequence(db, options.turnId, sessionId);
-    const membership = safetyScopeTurns(db, options.turnId, sessionId).size;
+  const read = (
+    cacheAllowed = true,
+    precomputed?: {
+      sessionId: string | null;
+      authority: { current: boolean; epoch: string };
+      trustRevision: string;
+      key?: string;
+    },
+  ) => {
+    const sessionId = precomputed ? precomputed.sessionId : options.sessionId(),
+      authority = precomputed ? precomputed.authority : options.authority(),
+      trustRevision = precomputed ? precomputed.trustRevision : (options.trust?.revision() ?? "0");
+    const key =
+      precomputed?.key ??
+      (cacheAllowed ? cacheKeyFor(sessionId, authority, trustRevision) : undefined);
+    const queue = safetyQueue(db);
+    if (cacheAllowed && key !== undefined && cached?.key === key && sameQueueState(cached, queue))
+      return cached.value;
+    let projection: ReturnType<typeof safetyProjection>;
+    let sequence: string;
+    let membership: number;
+    let recordingAvailable: boolean;
+    let operationRecordingAvailable: boolean;
+    if (canConsolidate()) {
+      const bundled = readEffectiveSafetyState(db, options.turnId, sessionId);
+      projection = bundled.projection;
+      sequence = bundled.sequence;
+      membership = bundled.membership;
+      recordingAvailable = options.writes
+        ? bundled.recordingAvailable
+        : !projection.reasons.some((reason) =>
+            ["recording_pending", "recording_failed", "capacity"].includes(reason),
+          );
+      operationRecordingAvailable = bundled.operationRecordingAvailable;
+    } else {
+      projection =
+        options.writes?.safety(options.turnId, sessionId) ??
+        safetyProjection(db, options.turnId, sessionId);
+      sequence = safetyEvidenceSequence(db, options.turnId, sessionId);
+      membership = safetyScopeTurns(db, options.turnId, sessionId).size;
+      recordingAvailable = options.writes?.recordingAvailable
+        ? options.writes.recordingAvailable(options.turnId, sessionId)
+        : !projection.reasons.some((reason) =>
+            ["recording_pending", "recording_failed", "capacity"].includes(reason),
+          );
+      operationRecordingAvailable =
+        !safetyQueue(db).lostTurns.has(options.turnId) &&
+        !db
+          .query(
+            "SELECT 1 FROM safety_collections WHERE turn_id=? AND failure IS NOT NULL AND ended=0",
+          )
+          .get(options.turnId);
+    }
     for (const revision of [
       projection.evidenceRevision,
       sequence,
@@ -107,11 +179,7 @@ export function createEffectiveSafety(
       restricted: projection.restriction === "restricted",
       // The facade also knows a turn begun restricted: its permanent gap
       // covers anything it loses, so it runs under its tainted policy (#3812).
-      recordingAvailable: options.writes?.recordingAvailable
-        ? options.writes.recordingAvailable(options.turnId, sessionId)
-        : !projection.reasons.some((reason) =>
-            ["recording_pending", "recording_failed", "capacity"].includes(reason),
-          ),
+      recordingAvailable,
       // A different recorder can fail while this producer is still healthy.
       // Only a pending-only block may wait for settlement.
       recordingPending:
@@ -119,22 +187,36 @@ export function createEffectiveSafety(
         !projection.reasons.some(
           (reason) => reason === "recording_failed" || reason === "capacity",
         ),
-      operationRecordingAvailable:
-        !safetyQueue(db).lostTurns.has(options.turnId) &&
-        !db
-          .query(
-            "SELECT 1 FROM safety_collections WHERE turn_id=? AND failure IS NOT NULL AND ended=0",
-          )
-          .get(options.turnId),
+      operationRecordingAvailable,
       authorityCurrent: authority.current,
     };
-    if (cacheAllowed) cached = { key, value };
+    if (cacheAllowed && key !== undefined)
+      cached = {
+        key,
+        value,
+        pendingRefs: queue.pending.size ? [...queue.pending] : [],
+        lostCount: queue.lostTurns.size,
+        failed: queue.failed,
+      };
     return value;
   };
   const safety: AdmissionSafety = {
     read(excludedPending = []) {
       // Projection and immutable sequence must describe one SQLite snapshot.
-      const cacheAllowed = !db.inTransaction;
+      const cacheAllowed = (!db.inTransaction || inReadOnlySnapshot(db)) && canConsolidate();
+      if (cacheAllowed && cached) {
+        const sessionId = options.sessionId(),
+          authority = options.authority(),
+          trustRevision = options.trust?.revision() ?? "0";
+        const key = cacheKeyFor(sessionId, authority, trustRevision);
+        if (cached.key === key && sameQueueState(cached, safetyQueue(db))) {
+          if (!excludedPending.length) return cached.value;
+          if (pendingRead?.value === cached.value && Object.isFrozen(excludedPending)) {
+            const hit = pendingRead.available.get(excludedPending);
+            if (hit !== undefined) return { ...cached.value, recordingAvailable: hit };
+          }
+        }
+      }
       const snapshot = () => {
         const value = read(cacheAllowed);
         if (!excludedPending.length) return value;

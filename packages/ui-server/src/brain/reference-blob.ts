@@ -65,8 +65,9 @@ binary,root,commit,tree,path,offset,maximum=sys.argv[1:]
 offset=int(offset);maximum=int(maximum);limit=${REFERENCE_BLOB_MAXIMUM}
 class Refusal(Exception):
  def __init__(self,code):self.code=code
+base_cmd=[binary,"--no-replace-objects","--literal-pathspecs","--git-dir",os.path.join(root,".git"),"-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false"]
 def run(args,bound):
- child=subprocess.Popen([binary,"--no-replace-objects","--literal-pathspecs","--git-dir",os.path.join(root,".git"),"-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+ child=subprocess.Popen([*base_cmd,*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
  try:
   data=child.stdout.read(bound+1)
   if len(data)>bound:raise Refusal("unavailable")
@@ -75,24 +76,45 @@ def run(args,bound):
  finally:
   if child.poll() is None:child.kill();child.wait()
   child.stdout.close()
+def read_exact(stream,n):
+ chunks=[];rem=n
+ while rem>0:
+  chunk=stream.read(rem)
+  if not chunk:raise Refusal("unavailable")
+  chunks.append(chunk);rem-=len(chunk)
+ return b"".join(chunks)
+batch=None
 try:
- actual_tree=run(["rev-parse","--verify",commit+"^{tree}"],128).decode("ascii").strip()
- if actual_tree!=tree:raise Refusal("unavailable")
- entry=run(["ls-tree","--full-tree","-z",commit,"--",path],8192)
+ batch=subprocess.Popen([*base_cmd,"cat-file","--batch-command"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+ batch.stdin.write(("info "+commit+"^{tree}\n").encode("ascii"));batch.stdin.flush()
+ header=batch.stdout.readline(256)
+ if not header.endswith(b"\n"):raise Refusal("unavailable")
+ parts=header.decode("ascii").strip().split(" ")
+ if len(parts)!=3 or parts[0]!=tree or parts[1]!="tree":raise Refusal("unavailable")
+ entry=run(["ls-tree","--full-tree","--long","-z",commit,"--",path],8192)
  rows=entry.split(b"\0")
  if len(rows)!=2 or rows[1] or not rows[0]:raise Refusal("invalid")
  fields=rows[0].split(b"\t",1)
  if len(fields)!=2 or fields[1]!=path.encode("utf-8"):raise Refusal("invalid")
- mode,kind,blob=fields[0].decode("ascii").split(" ")
+ meta=fields[0].decode("ascii").split()
+ if len(meta)!=4:raise Refusal("invalid")
+ mode,kind,blob,raw_size=meta
  if mode not in ("100644","100755") or kind!="blob":raise Refusal("invalid")
- if len(blob)!=len(commit) or any(c not in "0123456789abcdef" for c in blob):raise Refusal("unavailable")
- raw_size=run(["cat-file","-s",blob],32)
- if not raw_size.endswith(b"\n") or not raw_size[:-1].isdigit():raise Refusal("unavailable")
+ if len(blob)!=len(commit) or any(c not in "0123456789abcdef" for c in blob) or not raw_size.isdigit():raise Refusal("unavailable")
  size=int(raw_size)
  if size>limit:raise Refusal("capacity")
  if offset>size:raise Refusal("invalid")
- content=run(["cat-file","blob",blob],limit)
- if len(content)!=size:raise Refusal("unavailable")
+ batch.stdin.write(("contents "+blob+"\n").encode("ascii"));batch.stdin.flush()
+ cheader=batch.stdout.readline(256)
+ if not cheader.endswith(b"\n"):raise Refusal("unavailable")
+ cparts=cheader.decode("ascii").strip().split(" ")
+ if len(cparts)!=3 or cparts[0]!=blob or cparts[1]!="blob" or not cparts[2].isdigit():raise Refusal("unavailable")
+ csize=int(cparts[2])
+ if csize!=size or csize>limit:raise Refusal("unavailable")
+ content=read_exact(batch.stdout,csize)
+ if batch.stdout.read(1)!=b"\n":raise Refusal("unavailable")
+ batch.stdin.close();batch.stdin=None
+ if batch.stdout.read(1)!=b"" or batch.wait()!=0:raise Refusal("unavailable")
  object_hash=hashlib.sha1() if len(blob)==40 else hashlib.sha256()
  object_hash.update(b"blob "+str(size).encode("ascii")+b"\0"+content)
  if object_hash.hexdigest()!=blob:raise Refusal("unavailable")
@@ -102,6 +124,13 @@ except Refusal as error:
  print(json.dumps(dict(code=error.code),separators=(",",":")));sys.exit(1)
 except Exception:
  print('{"code":"unavailable"}');sys.exit(1)
+finally:
+ if batch is not None:
+  if batch.stdin is not None:
+   try:batch.stdin.close()
+   except Exception:pass
+  if batch.poll() is None:batch.kill();batch.wait()
+  batch.stdout.close()
 `;
 
 /** Treat the worker's envelope as untrusted; JSON decoding must preserve exact bytes. */

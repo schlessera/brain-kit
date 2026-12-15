@@ -107,7 +107,22 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
         });
       }
     }
-    if (worktreeGeneration) {
+    if (host.scope) {
+      const scopeEnd = lifecycle?.timer("closing")("scope_finish");
+      // The original close does not await these writes. Confirm only an actual
+      // settlement before the lifecycle terminal; otherwise the step stays open.
+      void host.scope.finish(turn.turnId).then(
+        (complete) => {
+          if (complete) scopeEnd?.();
+        },
+        () => {},
+      );
+    }
+    // After the final journal observation has settled, worktree generation
+    // parking, governed reconciliation, and interactive share release are
+    // independent and can overlap cleanly (#6206).
+    const closeWorktrees = async () => {
+      if (!worktreeGeneration) return;
       const generationEnd = lifecycle?.timer("closing")("worktree_generation_close");
       // Its workers exited and the final observation is recorded: park what it held.
       host.referenceWorktreeGenerations.delete(turn.turnId);
@@ -123,60 +138,57 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
           ),
         });
       }
-    }
-    if (host.scope) {
-      const scopeEnd = lifecycle?.timer("closing")("scope_finish");
-      // The original close does not await these writes. Confirm only an actual
-      // settlement before the lifecycle terminal; otherwise the step stays open.
-      void host.scope.finish(turn.turnId).then(
-        (complete) => {
-          if (complete) scopeEnd?.();
-        },
-        () => {},
-      );
-    }
-    const reconcileEnd = governedHold
-      ? lifecycle?.timer("closing")("governed_reconcile")
-      : undefined;
-    try {
-      const reconciled = await governedHold?.end();
-      for (const item of reconciled?.quarantined ?? []) {
-        const info = lstatSync(item.to);
-        host.activity?.governance?.({
-          kind: "quarantine",
-          payload: {
-            path: item.path,
-            tier: isEnvName(item.path) || PROTECTED_TIER_A.includes(item.path as never) ? "A" : "B",
-            entry: info.isFile()
-              ? "file"
-              : info.isDirectory()
-                ? "directory"
-                : info.isSymbolicLink()
-                  ? "symlink"
-                  : "other",
-            bytes: info.isFile() ? info.size : null,
-            trigger: "turn_end",
-            objectId: createHash("sha256").update(item.to).digest("hex"),
-          },
-          turnId: turn.turnId,
-          sessionId: turn.sessionId,
-          actor: run.origin,
-          model: run.mainModel,
-          profile: governedHold?.sandbox.profile ?? "strict",
+    };
+    const reconcileGoverned = async () => {
+      const reconcileEnd = governedHold
+        ? lifecycle?.timer("closing")("governed_reconcile")
+        : undefined;
+      try {
+        const reconciled = await governedHold?.end();
+        for (const item of reconciled?.quarantined ?? []) {
+          const info = lstatSync(item.to);
+          host.activity?.governance?.({
+            kind: "quarantine",
+            payload: {
+              path: item.path,
+              tier:
+                isEnvName(item.path) || PROTECTED_TIER_A.includes(item.path as never) ? "A" : "B",
+              entry: info.isFile()
+                ? "file"
+                : info.isDirectory()
+                  ? "directory"
+                  : info.isSymbolicLink()
+                    ? "symlink"
+                    : "other",
+              bytes: info.isFile() ? info.size : null,
+              trigger: "turn_end",
+              objectId: createHash("sha256").update(item.to).digest("hex"),
+            },
+            turnId: turn.turnId,
+            sessionId: turn.sessionId,
+            actor: run.origin,
+            model: run.mainModel,
+            profile: governedHold?.sandbox.profile ?? "strict",
+          });
+        }
+        reconcileEnd?.();
+      } catch (error) {
+        host.log.emit({
+          severityText: "ERROR",
+          body: boundedCauseText(`governed reconciliation failed: ${failureText(error)}`),
         });
       }
-      reconcileEnd?.();
-    } catch (error) {
-      host.log.emit({
-        severityText: "ERROR",
-        body: boundedCauseText(`governed reconciliation failed: ${failureText(error)}`),
-      });
-    }
-    if (governedHold?.sandbox.profile === "governed")
-      host.governedTurns?.refresh(host.workerLock, turn.turnId);
-    // The recorder has written the terminal: from here on the Activity
-    // record, not this slot, answers for the request (#964).
-    await host.inboxTools?.shares?.end(turn.turnId);
+      if (governedHold?.sandbox.profile === "governed")
+        host.governedTurns?.refresh(host.workerLock, turn.turnId);
+    };
+    const endShare = () => host.inboxTools?.shares?.end(turn.turnId) ?? Promise.resolve();
+    const teardownSettled = await Promise.allSettled([
+      closeWorktrees(),
+      reconcileGoverned(),
+      endShare(),
+    ]);
+    const shareRejection = teardownSettled[2];
+    if (shareRejection.status === "rejected") throw shareRejection.reason;
     teardownShare(turn);
     host.budgets?.end(turn.turnId);
     teardownAdmission(turn);

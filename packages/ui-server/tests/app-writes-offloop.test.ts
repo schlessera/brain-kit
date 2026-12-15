@@ -217,7 +217,6 @@ test("turn scope rows and their cap events commit on the write worker, in submis
       "governance_events",
       "turn_scope",
       "turn_scope",
-      "turn_scope",
     ]);
     expect(stopped, "SCOPE_CAP_STOPS_UNFROZEN_TURN").toContain(
       "could not confirm a running worker",
