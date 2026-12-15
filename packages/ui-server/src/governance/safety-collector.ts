@@ -1047,7 +1047,14 @@ export function createSafetyCollector(
                 ...op.occurrences,
                 ...pendingResultTaints.map((entry) => entry.occurrenceId),
               ];
+              // A conflicting, repeated or already-uncertain delivery may conflict
+              // with an earlier taint_exposure row; keep sequential firstTaint
+              // commits so newly discovered untrusted occurrences land before any
+              // conflicting exposure retry throws.
               const canBatchResult =
+                !conflicting &&
+                !op.done &&
+                !op.uncertain &&
                 writes.recordBatch !== undefined &&
                 governanceWriteDb(writes, ["firstTaint", "record"]) === db;
               if (canBatchResult && (pendingResultTaints.length > 0 || allOccurrences.length > 0)) {

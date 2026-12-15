@@ -71,17 +71,30 @@ export async function runSlotTurn(
     const timeoutHandle = armTurnTimeout(host, turn, abortController);
     const resolvedProvider = turn.turnId === slot.firstTurnId ? slot.resolvedProvider : undefined;
     slot.resolvedProvider = undefined;
-    const failurePromise = host.failureReplay.begin(
-      backend,
-      slot.resumeId,
-      turn.turnId,
-      abortController.signal,
-      work?.posture === "voice" ? "voice" : "interactive",
-    );
-    // Attach a rejection handler immediately so a billing failure never leaves an unhandled rejection.
-    failurePromise.catch(() => {});
+    let failurePromise: ReturnType<typeof host.failureReplay.begin> | undefined;
+    let billingFailed = false;
+    const startFailure = () => {
+      if (!failurePromise) {
+        failurePromise = host.failureReplay.begin(
+          backend,
+          slot.resumeId,
+          turn.turnId,
+          abortController.signal,
+          work?.posture === "voice" ? "voice" : "interactive",
+        );
+        // Attach a rejection handler immediately so a billing failure never leaves an unhandled rejection.
+        failurePromise.catch(() => {});
+      }
+      return failurePromise;
+    };
     let resolvedBilling: Awaited<ReturnType<typeof resolveRunBilling>>;
     try {
+      // Schedule failureReplay.begin on the next microtask so resolveRunBilling
+      // enters its provider lookup synchronously first while both async I/O
+      // operations still overlap in parallel.
+      queueMicrotask(() => {
+        if (!billingFailed) startFailure();
+      });
       resolvedBilling = await resolveRunBilling(
         host.registry,
         backend.id,
@@ -89,16 +102,19 @@ export async function runSlotTurn(
         resolvedProvider,
       );
     } catch (billingError) {
-      const settled = await Promise.allSettled([failurePromise]);
-      if (settled[0].status === "fulfilled") {
-        await settled[0].value.finish(undefined).catch(() => {});
+      billingFailed = true;
+      if (failurePromise) {
+        const settled = await Promise.allSettled([failurePromise]);
+        if (settled[0].status === "fulfilled") {
+          await settled[0].value.finish(undefined).catch(() => {});
+        }
       }
       clearTimeout(timeoutHandle);
       throw billingError;
     }
-    let failureRecording: Awaited<typeof failurePromise>;
+    let failureRecording: Awaited<ReturnType<typeof host.failureReplay.begin>>;
     try {
-      failureRecording = await failurePromise;
+      failureRecording = await startFailure();
     } catch (failureError) {
       clearTimeout(timeoutHandle);
       throw failureError;
