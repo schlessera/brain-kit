@@ -2016,6 +2016,10 @@ with normalized domains and case-sensitive local parts. The verified account’s
 calendar uses `primary`, distinct from secondary calendars even if their IDs
 differ only in local-part case. Cards and requests retain the original
 secondary Calendar ID.
+Calendar read approval forms may include display text and choice labels.
+Unexpected fields, including alternative arguments at any depth, refuse
+the read before a card, a session grant or an earlier read approval can
+answer it. This includes the read for a compensating change.
 The locked re-read must match the full approved event, including
 fields outside the display. Duplicate JSON keys, unsafe integers and numbers
 that lose precision when parsed make Calendar responses ambiguous.

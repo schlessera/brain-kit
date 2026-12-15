@@ -233,33 +233,32 @@ const approvalForm = z.object({
 // A Calendar answer may only continue the original request. Refuse any
 // additional instructions or alternative arguments, including nested fields
 // that the general approval form would otherwise discard.
-const calendarConfirmation = approvalForm
-  .extend({
-    resultType: z.literal("input_required"),
-    content: z.array(z.never()).optional(),
-    isError: z.literal(false).optional(),
-  })
-  .refine((form) => {
-    // Free-form wording is not evidence that the question concerns this write.
-    // Only accept the bare, single-choice continuation without alternate labels.
-    const params = form.inputRequests.approval_choice.params;
-    const choice = params.requestedSchema.properties.approval_choice;
-    return (
-      params.message === undefined &&
-      choice.title === undefined &&
-      choice.enumNames === undefined &&
-      new Set(choice.enum).size === choice.enum.length &&
-      choice.enum.every((value) =>
-        [
-          "ALLOW_ONCE",
-          "DENY_ONCE",
-          "ALLOW_TOOL_ALWAYS",
-          "ALLOW_RESOURCE_ALWAYS",
-          "ALLOW_OWNER_ALWAYS",
-        ].includes(value),
-      )
-    );
-  });
+const calendarReadForm = approvalForm.extend({
+  resultType: z.literal("input_required"),
+  content: z.array(z.never()).optional(),
+  isError: z.literal(false).optional(),
+});
+const calendarConfirmation = calendarReadForm.refine((form) => {
+  // Free-form wording is not evidence that the question concerns this write.
+  // Only accept the bare, single-choice continuation without alternate labels.
+  const params = form.inputRequests.approval_choice.params;
+  const choice = params.requestedSchema.properties.approval_choice;
+  return (
+    params.message === undefined &&
+    choice.title === undefined &&
+    choice.enumNames === undefined &&
+    new Set(choice.enum).size === choice.enum.length &&
+    choice.enum.every((value) =>
+      [
+        "ALLOW_ONCE",
+        "DENY_ONCE",
+        "ALLOW_TOOL_ALWAYS",
+        "ALLOW_RESOURCE_ALWAYS",
+        "ALLOW_OWNER_ALWAYS",
+      ].includes(value),
+    )
+  );
+});
 const complete = z.object({
   resultType: z.literal("complete").optional(),
   isError: z.literal(false).optional(),
@@ -421,6 +420,22 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     });
   }
 
+  // Check before handing a read to the host. A session grant or an
+  // earlier answer can otherwise approve a different target under lock.
+  function approval(reply: Record<string, unknown>, kind: "read" | "write") {
+    if (reply.isError === true) return null;
+    const calendar = options.server === "calendar";
+    const schema = !calendar
+      ? approvalForm
+      : kind === "read"
+        ? calendarReadForm
+        : calendarConfirmation;
+    const form = schema.safeParse(reply);
+    if (!form.success || (calendar && canonicalJson(form.data) !== canonicalJson(reply)))
+      return null;
+    return form.data;
+  }
+
   async function call<T extends McpReadTool>(
     operation: McpReadOperation,
     tool: T,
@@ -437,9 +452,9 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     let reply = await request({ method: "tools/call", params, headers, ...admit }, "read", signal);
     const prompted = reply.resultType === "input_required";
     if (prompted) {
-      const form = approvalForm.safeParse(reply);
-      if (!form.success || !options.approve || reply.isError === true) throw denied();
-      const { message, requestedSchema } = form.data.inputRequests.approval_choice.params;
+      const form = approval(reply, "read");
+      if (!form || !options.approve) throw denied();
+      const { message, requestedSchema } = form.inputRequests.approval_choice.params;
       const { enum: choices, title, enumNames } = requestedSchema.properties.approval_choice;
       let answer: string | null | GoogleError;
       try {
@@ -475,7 +490,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           ...(answer === "DENY_ONCE" ? {} : admit),
           params: {
             ...params,
-            requestState: form.data.requestState,
+            requestState: form.requestState,
             inputResponses: {
               approval_choice: { action: "accept", content: { approval_choice: answer } },
             },
@@ -559,18 +574,13 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     if (reply.resultType === "input_required") {
       // Google executes nothing until it is answered (plan §8): nothing is dispatched again until an answer leaves.
       state.dispatched = false;
-      const form = approvalForm.safeParse(reply);
+      const form = approval(reply, "write");
       const unreadable = new Failure("approval_denied", "confirmation_unreadable").detail;
-      const calendar = options.server === "calendar" ? calendarConfirmation.safeParse(reply) : null;
-      if (
-        !form.success ||
-        reply.isError === true ||
-        (calendar && (!calendar.success || canonicalJson(calendar.data) !== canonicalJson(reply)))
-      ) {
+      if (!form) {
         unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
         throw new AdmissionRefusal(unreadable);
       }
-      const choices = offered(form.data);
+      const choices = offered(form);
       // A copy: the answer resends these arguments, which nothing the caller does may change.
       const refusal = hooks.confirm({ tool, arguments: structuredClone(args), choices });
       if (refusal || !choices.includes("ALLOW_ONCE"))
@@ -590,7 +600,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
               },
               params: {
                 ...params,
-                requestState: form.data.requestState,
+                requestState: form.requestState,
                 inputResponses: {
                   approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
                 },
@@ -627,10 +637,10 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       }
       // A second request after an allowed answer: the write may have run. It is never answered.
       if (reply.resultType === "input_required") {
-        const again = approvalForm.safeParse(reply);
+        const again = approval(reply, "write");
         unanswered({
           tool,
-          choices: again.success && reply.isError !== true ? offered(again.data) : [],
+          choices: again ? offered(again) : [],
           reason: "confirmation_repeated",
         });
         throw new Failure("outcome_unknown", "confirmation_repeated");

@@ -3451,8 +3451,14 @@ test("calendar detects a stable external change since the preceding recorded wri
   expect(fake.calls).toEqual(["create_event", "get_event"]);
 }, 60000);
 
-for (const grant of [false, true])
+for (const grant of [false, true, "conflict"] as const)
   test(`calendar compensation read uses only a separate matching session grant (${grant})`, async () => {
+    const permitted = grant === true;
+    const reread = prompt();
+    if (grant === "conflict")
+      Object.assign(reread.inputRequests.approval_choice.params, {
+        arguments: { eventId: "loom" },
+      });
     const { fake } = await hostedTurn(
       "pi",
       async (call) => {
@@ -3476,7 +3482,7 @@ for (const grant of [false, true])
           get_event: [
             { result: prompt() },
             { data: savedAssembly },
-            { result: prompt() },
+            { result: reread },
             { data: savedAssembly },
           ],
           delete_event: { data: { id: assembly.id, status: "cancelled" } },
@@ -3489,7 +3495,7 @@ for (const grant of [false, true])
             toolUseId: frame.toolUseId,
             turnId: frame.turnId,
             channel: "card",
-            forSession: grant,
+            forSession: grant !== false,
             updatedInput: { choice: "ALLOW_ONCE" },
           };
         },
@@ -3503,14 +3509,67 @@ for (const grant of [false, true])
             approvalId: preview.approvalId,
             card: preview.card,
           });
-          expect(answer, "CALENDAR_COMPENSATION_READ_GRANT").toMatchObject({ ok: grant });
+          expect(answer, "CALENDAR_COMPENSATION_READ_GRANT").toMatchObject({ ok: permitted });
         },
       },
     );
-    expect(fake.callsOf("delete_event")).toHaveLength(grant ? 1 : 0);
-    expect(fake.callsOf("get_event")).toHaveLength(grant ? 4 : 3);
+    expect(fake.callsOf("delete_event")).toHaveLength(permitted ? 1 : 0);
+    expect(fake.callsOf("get_event")).toHaveLength(permitted ? 4 : 3);
   }, 60000);
 
+for (const conflict of [false, true])
+  test(`calendar accepts a repeated read approval only for the exact edit target (conflict ${conflict})`, async () => {
+    const results: Result[] = [];
+    let approvals = 0;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        results.push(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            scope: "instance",
+            event: created.result!.event,
+            location: "Hall",
+          }),
+        );
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [
+            { result: prompt() },
+            { data: savedAssembly },
+            { result: conflict ? { ...prompt(), arguments: { eventId: "loom" } } : prompt() },
+            { data: savedAssembly },
+          ],
+          update_event: { data: { ...savedAssembly, location: "Hall" } },
+        },
+        answer(frame) {
+          if (frame.type !== "tool_approval_request") return;
+          if (frame.input.operation !== "calendar.events.get") return approveCalendar(frame);
+          approvals++;
+          return {
+            type: "tool_approval",
+            toolUseId: frame.toolUseId,
+            turnId: frame.turnId,
+            channel: "card",
+            updatedInput: { choice: "ALLOW_ONCE" },
+          };
+        },
+      },
+    );
+    expect(approvals).toBe(1);
+    expect(results[0], "CALENDAR_LOCKED_PROMPT_TARGET").toMatchObject(
+      conflict ? { ok: false, error: { code: "approval_denied" } } : { ok: true },
+    );
+    expect(fake.callsOf("get_event")).toHaveLength(conflict ? 3 : 4);
+    expect(fake.callsOf("update_event")).toHaveLength(conflict ? 0 : 1);
+  }, 60000);
 for (const flow of ["update", "delete"] as const)
   for (const failure of ["settlement", "all writes"] as const)
     test(`calendar keeps the returned target blocked during ${flow} recovery after failure of ${failure}`, async () => {
