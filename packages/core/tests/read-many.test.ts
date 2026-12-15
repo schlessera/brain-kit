@@ -12,13 +12,11 @@ import { unified } from "unified";
 
 import { readDocument } from "../src/lib/ops/read";
 import {
-  READ_MANY_MAX_CALL_BYTES,
   READ_MANY_MAX_FILE_BYTES,
   READ_MANY_MAX_REQUESTS,
   readMany,
   ReadManyRequestError,
   type ReadManyIo,
-  type ReadManyItem,
   type ReadManyRequest,
   type ReadManyResult,
 } from "../src/lib/ops/read-many";
@@ -75,6 +73,9 @@ const read = (input: unknown, opts?: Parameters<typeof readMany>[2]) => readMany
 const kinds = (r: ReadManyResult) =>
   r.items.map((i) => (i.kind === "error" ? `error:${i.code}` : i.kind));
 const len = (v: unknown) => JSON.stringify(v).length;
+const hash = (text: string | Buffer) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+const lineCount = (text: string) => text.split("\n").length - Number(text.endsWith("\n"));
+const logHeadings = ["Passage log", ...Array.from({ length: 240 }, (_, i) => `Day ${i + 1}`)];
 
 beforeAll(() => {
   root = makeTempBrain();
@@ -129,22 +130,29 @@ describe("caps", () => {
         { max_total_chars: 2_000, max_item_chars: 512 },
         { max_total_chars: 40_000, max_item_chars: 40_000 },
       ]) {
-        let result: ReadManyResult;
-        try {
-          result = await read({ requests, ...caps });
-        } catch (e) {
-          // Twenty stubs do not fit 2,000 chars: refused whole, never clamped.
-          expect(e, `${id} ${JSON.stringify(caps)}`).toBeInstanceOf(ReadManyRequestError);
-          expect(id).toBe("overflow");
+        const input = { requests, ...caps };
+        if (id === "overflow" && caps.max_total_chars === 2_000) {
+          // Twenty stubs cannot fit. This is the only refused combination.
+          const resolve = () => {
+            throw new Error("resolved a path before refusing the budget");
+          };
+          const rejected = read(input, { resolve });
+          await expect(rejected).rejects.toBeInstanceOf(ReadManyRequestError);
+          await expect(rejected).rejects.toThrow("max_total_chars is too small");
           continue;
         }
+        const result = await read(input);
+        expect(result).toMatchObject({
+          max_total_chars: caps.max_total_chars ?? 24_000,
+          max_item_chars: caps.max_item_chars ?? 8_000,
+        });
         expect(len(result), `TOTAL_CAP ${id}`).toBeLessThanOrEqual(result.max_total_chars);
         for (const item of result.items)
           expect(len(item), `ITEM_CAP ${id}`).toBeLessThanOrEqual(result.max_item_chars);
         expect(
-          result.items.map((i) => i.index),
+          result.items.map(({ index, path, section }) => [index, path, section]),
           `ORDER ${id}`,
-        ).toEqual(requests.map((_, i) => i));
+        ).toEqual(requests.map(({ path, section }, i) => [i, path, section]));
       }
     }
   });
@@ -160,10 +168,15 @@ describe("caps", () => {
     const r = await read({ requests: SCENARIOS.overflow });
     expect(len(r)).toBeLessThanOrEqual(24_000);
     const k = kinds(r);
-    expect(k[0]).toBe("full");
-    expect(k.at(-1)).toBe("error:budget_exhausted");
-    expect(k).toContain("outline");
-    expect(k.indexOf("outline")).toBeGreaterThan(k.lastIndexOf("full") - 1);
+    const firstOutline = k.indexOf("outline");
+    const firstStub = k.indexOf("error:budget_exhausted");
+    expect(firstOutline).toBeGreaterThan(0);
+    expect(firstStub).toBeGreaterThan(firstOutline);
+    expect(k).toEqual(
+      SCENARIOS.overflow.map((_, i) =>
+        i < firstOutline ? "full" : i < firstStub ? "outline" : "error:budget_exhausted",
+      ),
+    );
     expect(r.truncated).toBe(true);
   });
 
@@ -172,18 +185,27 @@ describe("caps", () => {
     const requests = Array.from({ length: READ_MANY_MAX_REQUESTS }, (_, i) => ({
       path: `../ithaca/${"suitor-".repeat(8)}${i}.md`,
     }));
-    let total = 2_000;
-    for (; total <= 10_000; total += 10) {
+    // Find the first accepted character budget, including the envelope and commas.
+    let low = 2_000;
+    let total = 10_000;
+    while (low < total) {
+      const mid = Math.floor((low + total) / 2);
       try {
-        await read({ requests, max_total_chars: total, max_item_chars: 512 });
-        break;
+        await read({ requests, max_total_chars: mid, max_item_chars: 512 });
+        total = mid;
       } catch (e) {
         expect(e).toBeInstanceOf(ReadManyRequestError);
+        low = mid + 1;
       }
     }
+    await expect(
+      read({ requests, max_total_chars: total - 1, max_item_chars: 512 }),
+    ).rejects.toThrow("max_total_chars is too small");
     const smallest = await read({ requests, max_total_chars: total, max_item_chars: 512 });
     expect(len(smallest), "TIGHT_TOTAL_CAP").toBeLessThanOrEqual(total);
-    expect(new Set(kinds(smallest))).toEqual(new Set(["error:budget_exhausted"]));
+    expect(kinds(smallest)).toEqual(requests.map(() => "error:budget_exhausted"));
+    // Admission reserves "false" for truncated. The actual "true" saves one character.
+    expect(len(smallest)).toBeGreaterThanOrEqual(total - 1);
     const mixed = await read({ requests, max_total_chars: total + 200, max_item_chars: 512 });
     expect(len(mixed), "TIGHT_TOTAL_CAP").toBeLessThanOrEqual(total + 200);
     expect(kinds(mixed)[0]).toBe("error:refused");
@@ -244,10 +266,9 @@ describe("item kinds", () => {
     for (const [i, req] of requests.entries()) {
       const item = r.items[i]!;
       expect(item.kind, req.path).toBe("full");
-      if (item.kind === "full")
-        expect(item.content, `SAME_AS_BRAIN_READ ${req.path}`).toBe(
-          readDocument(root, { path: req.path, section: req.section }),
-        );
+      expect(item, `SAME_AS_BRAIN_READ ${req.path}`).toMatchObject({
+        content: readDocument(root, { path: req.path, section: req.section }),
+      });
       expect(Object.keys(item)).not.toContain("bytes");
     }
     expect(r.truncated).toBe(false);
@@ -272,13 +293,15 @@ describe("item kinds", () => {
       duplicates: ["full", "duplicate", "duplicate", "full", "duplicate"],
     };
     for (const [id, want] of Object.entries(expected))
-      expect([id, kinds(await read({ requests: SCENARIOS[id] }))]).toEqual([id, want]);
+      expect(kinds(await read({ requests: SCENARIOS[id] })), id).toEqual(want);
   });
 
   test("a large frontmatter is counted, not returned, when it does not fit; the headings still are", async () => {
     const [item] = (await read({ requests: SCENARIOS.frontmatter })).items;
     if (item!.kind !== "outline") throw new Error(`expected an outline, got ${item!.kind}`);
     expect(item.frontmatter).toBeUndefined();
+    const ledger = DOCS["notes/crew-ledger.md"]!;
+    expect(item.frontmatter_chars).toBe(ledger.indexOf("\n## Count"));
     expect(item.frontmatter_chars).toBeGreaterThan(8_000);
     expect(item.headings.map((h) => h.text)).toEqual(["Count", "Losses"]);
     expect(item.next).toEqual({ offset: 1 });
@@ -287,11 +310,14 @@ describe("item kinds", () => {
   test("an outline over many headings lists a prefix and counts the rest", async () => {
     const [item] = (await read({ requests: SCENARIOS.headings })).items;
     if (item!.kind !== "outline") throw new Error("expected an outline");
-    expect(item.frontmatter).toStartWith("---\n");
+    const log = DOCS["journal/passage-log.md"]!;
+    const start = log.indexOf("# Passage log");
+    expect(item.frontmatter).toBe(log.slice(0, start - 1));
+    expect(item.headings.map((h) => h.text)).toEqual(logHeadings.slice(0, item.headings.length));
     expect(item.headings[0]).toEqual({
       level: 1,
       text: "Passage log",
-      est_tokens: expect.any(Number),
+      est_tokens: Math.ceil((log.length - start) / 4),
     });
     expect(item.headings.length + (item.omitted_headings ?? 0)).toBe(241);
     expect(item.omitted_headings).toBeGreaterThan(0);
@@ -313,7 +339,12 @@ describe("item kinds", () => {
       max_total_chars: 2_000,
       max_item_chars: 600,
     });
-    expect(day.items[0]!.kind).toBe("outline");
+    const outline = day.items[0]!;
+    if (outline.kind !== "outline") throw new Error("expected a section outline");
+    expect(outline.frontmatter).toBeUndefined();
+    expect(outline.frontmatter_chars).toBeUndefined();
+    expect(outline.headings.slice(0, 2).map((h) => h.text)).toEqual(["Passage log", "Day 1"]);
+    expect(day.truncated).toBe(true);
     const line = await read({
       requests: [{ path: "notes/stop-1.md", section: "Stop 1" }],
       max_total_chars: 2_000,
@@ -333,7 +364,9 @@ describe("item kinds", () => {
     expect(item.code).toBe("section_not_found");
     expect(item.headings!.length).toBeGreaterThan(0);
     expect(item.headings!.length).toBeLessThan(241);
-    expect(item.message).toContain("of the document's 241 headings");
+    expect(item.headings).toEqual(logHeadings.slice(0, item.headings!.length));
+    expect(item.message).toContain(`${item.headings!.length} of the document's 241 headings`);
+    expect(item.sha256).toBe(hash(DOCS["journal/passage-log.md"]!));
     expect(len(item)).toBeLessThanOrEqual(600);
   });
 
@@ -357,6 +390,15 @@ describe("paging", () => {
     req: ReadManyRequest,
     caps = { max_total_chars: 2_100, max_item_chars: 2_000 },
   ) {
+    const doc = DOCS[req.path]!;
+    const scope = req.section === undefined ? doc : readDocument(root, req);
+    const measurements = {
+      sha256: hash(doc),
+      bytes: Buffer.byteLength(scope),
+      chars: scope.length,
+      est_tokens: Math.ceil(scope.length / 4),
+      lines: lineCount(scope),
+    };
     let next: ReadManyRequest = { ...req, offset: req.offset ?? 1 };
     let text = "";
     for (let calls = 1; ; calls++) {
@@ -366,6 +408,15 @@ describe("paging", () => {
       if (item.kind !== "partial")
         throw new Error(`expected a page, got ${JSON.stringify(item).slice(0, 200)}`);
       expect(calls, `CONTINUATION_ADVANCES ${req.path}`).toBeLessThan(400);
+      expect(len(item)).toBeLessThanOrEqual(caps.max_item_chars);
+      expect(item).toMatchObject({
+        ...measurements,
+        offset: next.offset,
+        returned_lines: lineCount(item.text),
+      });
+      expect(item.column).toBe(next.column);
+      expect(item.text.length).toBeGreaterThan(0);
+      expect(r.truncated).toBe(item.next !== undefined);
       text += item.text;
       if (!item.next) return { text, calls };
       next = {
@@ -438,13 +489,14 @@ describe("versions and duplicates", () => {
     const first = (await read({ requests: [{ path }] })).items[0]!;
     if (first.kind !== "full") throw new Error("expected full");
     const original = readFileSync(join(root, path), "utf8");
-    writeFileSync(join(root, path), original + `\n## ${DATE} Landing\n\nScheria.\n`);
+    const changed = original + `\n## ${DATE} Landing\n\nScheria.\n`;
+    writeFileSync(join(root, path), changed);
     try {
       const stale = (
         await read({ requests: [{ path, section: "Launch", expected_sha256: first.sha256 }] })
       ).items[0]!;
       expect(stale, "SOURCE_CHANGED").toMatchObject({ kind: "error", code: "source_changed" });
-      if (stale.kind === "error") expect(stale.sha256).not.toBe(first.sha256);
+      expect(stale).toMatchObject({ sha256: hash(changed) });
       const same = (await read({ requests: [{ path, section: "Launch" }] })).items[0]!;
       expect(same.kind).toBe("full");
     } finally {
@@ -460,10 +512,8 @@ describe("versions and duplicates", () => {
     const r = await read({
       requests: [{ path: "notes/raft.md" }, { path: "notes/raft.md", section: "Launch" }],
     });
-    const hash = new Bun.CryptoHasher("sha256")
-      .update(readFileSync(join(root, "notes/raft.md")))
-      .digest("hex");
-    expect(r.items.map((i) => ("sha256" in i ? i.sha256 : null))).toEqual([hash, hash]);
+    const digest = hash(readFileSync(join(root, "notes/raft.md")));
+    expect(r.items.map((i) => ("sha256" in i ? i.sha256 : null))).toEqual([digest, digest]);
   });
 
   test("duplicates point at the first equal request, through spelling, case and links, and each file is read once", async () => {
@@ -473,6 +523,31 @@ describe("versions and duplicates", () => {
     expect(r.items[2]).toMatchObject({ kind: "duplicate", of: 0 });
     expect(r.items[4]).toMatchObject({ kind: "duplicate", of: 3 });
     expect(work.filesRead, "ONE_READ_PER_FILE").toBe(1);
+    expect(work.bytesRead).toBe(Buffer.byteLength(DOCS["notes/raft.md"]!));
+    expect(r.truncated).toBe(false);
+
+    const path = "notes/raft.md";
+    const page = { path, offset: 1 };
+    const version = hash(DOCS[path]!);
+    const distinct = await read({
+      requests: [
+        page,
+        { ...page, column: 0 },
+        { ...page, column: 1 },
+        { ...page, offset: 2 },
+        { ...page, expected_sha256: version },
+        { ...page, expected_sha256: "0".repeat(64) },
+      ],
+    });
+    expect(kinds(distinct)).toEqual([
+      "partial",
+      "duplicate",
+      "partial",
+      "partial",
+      "partial",
+      "error:source_changed",
+    ]);
+    expect(distinct.items[1]).toMatchObject({ of: 0 });
   });
 });
 
@@ -488,12 +563,12 @@ describe("authority", () => {
     expect(text).not.toContain(root);
     expect(text).not.toContain("Polyphemus");
     const unknown = r.items.at(-1)!;
-    if (unknown.kind === "error")
-      expect(unknown.headings).toEqual([
-        "Current Identity",
-        "How to Work With Odysseus",
-        "Reaching Odysseus",
-      ]);
+    if (unknown.kind !== "error") throw new Error("expected an unknown section error");
+    expect(unknown.headings).toEqual([
+      "Current Identity",
+      "How to Work With Odysseus",
+      "Reaching Odysseus",
+    ]);
   });
 
   test("an injected resolver is the only one used", async () => {
@@ -574,19 +649,36 @@ describe("input and work limits", () => {
     );
     expect(kinds(r), "FILE_LIMIT").toEqual(["error:too_large", "error:too_large", "full"]);
     expect(io.reads).toEqual(["grows.md", "small.md"]);
+    const edge = await read(
+      { requests: [{ path: "exact.md", offset: 1 }] },
+      { io: fakeIo({ "exact.md": 4 * 1024 * 1024 }), resolve },
+    );
+    expect(edge.items[0]).toMatchObject({ kind: "partial", bytes: 4 * 1024 * 1024 });
   });
 
   test("a call stops reading at 16 MiB of distinct files; later files are work_limit items", async () => {
-    const each = READ_MANY_MAX_FILE_BYTES - 1;
-    const sizes = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`part-${i}.md`, each]));
-    const io = fakeIo(sizes);
-    const r = await read(
-      { requests: Object.keys(sizes).map((path) => ({ path })) },
-      { io, resolve },
-    );
-    const allowed = Math.floor(READ_MANY_MAX_CALL_BYTES / each);
-    expect(io.reads.length, "CALL_LIMIT").toBe(allowed);
-    expect(kinds(r).slice(allowed)).toEqual(Array(6 - allowed).fill("error:work_limit"));
+    // Request pages directly. The same buffers pass through stat, read and hashing
+    // without parsing 16 MiB of filler as Markdown to look for outline headings.
+    const each = 4 * 1024 * 1024 - 1;
+    const paths = Array.from({ length: 6 }, (_, i) => `part-${i}.md`);
+    const sizes = Object.fromEntries(paths.map((path) => [path, each]));
+    const io = fakeIo({ ...sizes, "last.md": 4, "over.md": 1 });
+    const work = { filesRead: 0, bytesRead: 0 };
+    const requests = paths.map((path) => ({ path, offset: 1 }));
+    requests.push({ path: "last.md", offset: 1 }, { path: "over.md", offset: 1 });
+    const r = await read({ requests, max_item_chars: 512 }, { io, resolve, work });
+    expect(io.reads, "CALL_LIMIT").toEqual([...paths.slice(0, 4), "last.md"]);
+    expect(work).toEqual({ filesRead: 5, bytesRead: 16 * 1024 * 1024 });
+    expect(kinds(r)).toEqual([
+      "partial",
+      "partial",
+      "partial",
+      "partial",
+      "error:work_limit",
+      "error:work_limit",
+      "partial",
+      "error:work_limit",
+    ]);
   });
 
   test("cancellation stops between files and returns nothing partial", async () => {
@@ -620,6 +712,3 @@ describe("warnings", () => {
     expect(len(r)).toBeLessThanOrEqual(r.max_total_chars);
   });
 });
-
-// Keep the item union exercised by the type checker as the surfaces see it.
-export type _Items = ReadManyItem;
