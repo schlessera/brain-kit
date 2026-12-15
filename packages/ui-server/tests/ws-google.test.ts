@@ -4485,6 +4485,126 @@ test("calendar edit accepts an unchanged self attendee without modifying members
   ]);
 }, 60000);
 
+test("calendar refuses a time restoration when Google added a named zone", async () => {
+  const start = "2026-07-12T10:00:00Z",
+    end = "2026-07-12T11:00:00Z";
+  const saved = {
+    ...savedAssembly,
+    start: { dateTime: start, timeZone: "Europe/Athens" },
+    end: { dateTime: end, timeZone: "Europe/Athens" },
+  };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          start,
+          end,
+        }),
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [savedAssembly, savedAssembly, saved].map((data) => ({ data })),
+        update_event: [{ data: saved }, { data: savedAssembly }],
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const entry = ((await request()).inverses as { inverseId: string }[])[1]!;
+        const { inverseId } = entry;
+        const path = "/compensation";
+        expect(await request(path, { inverseId }), "CALENDAR_ZONE_PREVIEW").toMatchObject({
+          ok: false,
+        });
+        expect(entry).toMatchObject({
+          compensation: false,
+          undo: { reason: "snapshot_not_restorable" },
+        });
+        // An inaccurate local hint cannot authorize a lossy patch.
+        seedServingDb(app.db, (db) =>
+          db
+            .query(
+              "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result.calendarNamedZone',json('false')) WHERE inverse_id=?",
+            )
+            .run(inverseId),
+        );
+        const preview = await request(path, { inverseId });
+        expect(preview.ok).toBe(true);
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+          "CALENDAR_ZONE_LOCKED",
+        ).toMatchObject({ ok: false, error: { reason: "event_changed" } });
+      },
+    },
+  );
+  expect(fake.callsOf("update_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar an unverified edit cannot become a baseline by changing only its state", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+      ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [savedAssembly, savedAssembly, savedAssembly].map((data) => ({ data })),
+        update_event: { data: savedAssembly },
+        delete_event: { data: { id: savedAssembly.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        seedServingDb(app.db, (db) =>
+          db.run("UPDATE google_inverses SET state='confirmed' WHERE state='unknown'"),
+        );
+        const request = await calendarJournal(app, principal);
+        const listing = await request();
+        const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const preview = await request(path, { inverseId });
+        expect(preview.ok).toBe(true);
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+          "CALENDAR_UNVERIFIED_BASELINE",
+        ).toMatchObject({ ok: false, error: { reason: "event_changed" } });
+        expect(listing.unknown).toMatchObject({ count: 1, changes: [{ cause: "write" }] });
+      },
+    },
+  );
+  expect(fake.callsOf("delete_event")).toHaveLength(0);
+}, 60000);
+
 for (const eventType of ["DEFAULT", "EVENT_TYPE_UNSPECIFIED"])
   test(`calendar verified edit and restoration accept equivalent display zones while locked snapshots stay exact for ${eventType}`, async () => {
     const regular = { ...savedAssembly, eventType };
@@ -4789,6 +4909,7 @@ for (const failure of ["handle", "journal"] as const)
               expect(JSON.parse(row.inverse_json).result).toEqual({
                 id: assembly.id,
                 calendarSelfAttendee: false,
+                calendarNamedZone: false,
                 fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
               });
             }

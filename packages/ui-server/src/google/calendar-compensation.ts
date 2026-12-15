@@ -19,6 +19,8 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   calendarAddressMatches,
+  changesCalendarTime,
+  hasNamedZone,
   calendarTarget,
   calendarTargetDigest,
   eventPatch,
@@ -45,7 +47,12 @@ const recordSchema = z.strictObject({
   calendar: id,
   eventId: id.nullable(),
   binding: digest,
-  result: z.strictObject({ id, fingerprint: digest, calendarSelfAttendee: z.boolean() }),
+  result: z.strictObject({
+    id,
+    fingerprint: digest,
+    calendarSelfAttendee: z.boolean(),
+    calendarNamedZone: z.boolean(),
+  }),
 });
 const fieldsSchema = z.strictObject({
   before: CALENDAR_CHANGE_FIELDS.nullable(),
@@ -113,7 +120,12 @@ export function compensationOf(row: Row, mailbox = row.account_identity) {
       return null;
     // A public event may be made private. Re-publishing its contents
     // would exceed the no-guest path even with a fresh approval.
-    if (fields.before?.visibility === "public") return "snapshot_not_restorable" as const;
+    if (
+      fields.before &&
+      (fields.before.visibility === "public" ||
+        (record.result.calendarNamedZone && changesCalendarTime(fields.after, fields.before)))
+    )
+      return "snapshot_not_restorable" as const;
     const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse({
       operation: remove ? "calendar.event.delete" : "calendar.event.update",
       effect: "irreversible",
@@ -330,6 +342,7 @@ export function createCalendarCompensation(options: Options) {
       if (
         read.value.id !== eventId ||
         read.value.attendees?.length !== card.payload.attendees.length ||
+        hasNamedZone(read.value) !== record.result.calendarNamedZone ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
         !matchesCalendarFields(noGuestFields(read.value, alias, record.calendar), fields.after)
       )

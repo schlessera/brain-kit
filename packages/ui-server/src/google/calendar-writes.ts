@@ -139,6 +139,12 @@ export const calendarTarget = (calendar: string) =>
 function times(values: Fields) {
   return { startTime: values.start, endTime: values.end, allDay: values.start.length === 10 };
 }
+export function hasNamedZone(event: Event) {
+  return event.start?.timeZone !== undefined || event.end?.timeZone !== undefined;
+}
+export function changesCalendarTime(before: Fields, after: Fields) {
+  return before.start !== after.start || before.end !== after.end;
+}
 export function eventPatch(
   calendar: string,
   eventId: string,
@@ -154,7 +160,7 @@ export function eventPatch(
     ...(after.description !== before.description ? { description: after.description } : {}),
     ...(after.location !== before.location ? { location: after.location } : {}),
     ...(after.visibility !== before.visibility ? { visibility: after.visibility } : {}),
-    ...(after.start !== before.start || after.end !== before.end ? times(after) : {}),
+    ...(changesCalendarTime(before, after) ? times(after) : {}),
   };
 }
 export function exactConfirmation(hooks: McpWriteHooks, tool: string, args: object): McpWriteHooks {
@@ -229,15 +235,14 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     // echo is a no-op. No attendee field is sent in the patch.
     attendeeCount = read.value.attendees?.length;
     if (input.attendees && input.attendees.length !== attendeeCount) refuse("event_ineligible");
-    namedZone = read.value.start?.timeZone !== undefined || read.value.end?.timeZone !== undefined;
+    namedZone = hasNamedZone(read.value);
     snapshot = eventFingerprint(read.value);
   }
   const after = apply(input, before);
   const visibility = after.visibility;
   if (visibility === "public") refuse("event_ineligible");
   // An offset cannot restore a named time zone. Leave the times untouched.
-  if (namedZone && before && (before.start !== after.start || before.end !== after.end))
-    refuse("event_time_zone");
+  if (namedZone && before && changesCalendarTime(before, after)) refuse("event_time_zone");
   if (isDeepStrictEqual(before, after)) refuse("event_unchanged");
   // An omitted patch field preserves the entire audience. Check the
   // retained account against calendar.invite even without an explicit echo.
@@ -363,7 +368,11 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         return {
           ok: true,
           result: { calendar: input.calendar, event: handle },
-          inverseResult: { ...inverseResult, calendarSelfAttendee: saved.attendees?.length === 1 },
+          inverseResult: {
+            ...inverseResult,
+            calendarSelfAttendee: saved.attendees?.length === 1,
+            calendarNamedZone: hasNamedZone(saved),
+          },
           saveHandle: () =>
             ctx.save({
               handle,

@@ -47,7 +47,19 @@ export const INVERSE_OPERATION_SQL = `CASE
 export const INVERSE_STATE_SQL = `CASE
   WHEN state IN ('confirmed','undone') AND ${CALENDAR_INVERSE_SQL} AND (
     set_aside_reason IS NOT NULL OR CASE WHEN json_valid(inverse_json) THEN
-      CASE WHEN state='confirmed' THEN EXISTS (
+      -- A target and digest can survive an unverified reply. Only
+      -- verified replies also have the membership and zone evidence.
+      (SELECT count(*) FROM json_each(inverse_json) WHERE key='result') <> 1
+      OR json_type(inverse_json,'$.result') IS NOT 'object'
+      OR json_type(inverse_json,'$.result.id') IS NOT 'text'
+      OR length(json_extract(inverse_json,'$.result.id')) NOT BETWEEN 1 AND 2048
+      OR json_type(inverse_json,'$.result.fingerprint') IS NOT 'text'
+      OR length(json_extract(inverse_json,'$.result.fingerprint')) <> 64
+      OR json_extract(inverse_json,'$.result.fingerprint') GLOB '*[^0-9a-f]*'
+      OR coalesce(json_type(inverse_json,'$.result.calendarSelfAttendee'),'') NOT IN ('true','false')
+      OR coalesce(json_type(inverse_json,'$.result.calendarNamedZone'),'') NOT IN ('true','false')
+      OR (SELECT count(*) FROM json_each(inverse_json,'$.result')) <> 4
+      OR CASE WHEN state='confirmed' THEN EXISTS (
         SELECT 1 FROM json_each(inverse_json) WHERE key='undo'
       ) ELSE (
         (SELECT count(*) FROM json_each(inverse_json) WHERE key='undo') <> 1
@@ -115,6 +127,7 @@ const inverseResultSchema = z.strictObject({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   // Only verified Calendar replies establish the audience of a later removal.
   calendarSelfAttendee: z.boolean().optional(),
+  calendarNamedZone: z.boolean().optional(),
 });
 export type GoogleInverseResult = z.infer<typeof inverseResultSchema>;
 const targets = z.array(id).max(25);
@@ -518,7 +531,8 @@ export function setup(db: Database) {
             stored !== null &&
             stored.id === result.id &&
             stored.fingerprint === result.fingerprint &&
-            stored.calendarSelfAttendee === result.calendarSelfAttendee;
+            stored.calendarSelfAttendee === result.calendarSelfAttendee &&
+            stored.calendarNamedZone === result.calendarNamedZone;
       return own ? "confirmed" : "unknown";
     },
     /**

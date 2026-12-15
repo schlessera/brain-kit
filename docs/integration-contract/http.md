@@ -2519,12 +2519,14 @@ records an irreversible refusal. An unknown outcome directs the owner to
 check Calendar, including after an uncertain compensating change.
 A confirmed, eligible create or
 edit can have `compensation: true` and `undo.reason: "separate_approval"`
-for seven days. An edit that would restore public visibility has
+for seven days. An edit whose restoration would make the event public or
+lose a named time zone has
 `compensation: false` and `undo.reason: "snapshot_not_restorable"`.
 A removal preview includes the account when Google recorded it as an
 attendee on creation. The locked read must confirm that membership.
-A confirmed state with a compensation claim, or a completed compensation
-without a successful outcome, counts as unknown. The journal keeps that
+Missing verification of the returned event, a confirmed state with a
+compensation claim, or a completed compensation without a successful
+outcome counts as unknown. The journal keeps that
 evidence when it expires the event text.
 Unknown Calendar changes count as one per entry, with
 no mail ids. When the stored operation is unreadable or names another
