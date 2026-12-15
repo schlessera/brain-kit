@@ -91,6 +91,7 @@ function status(over: Partial<GoogleSettingsRead["account"]> = {}): GoogleSettin
         override: id === "gmail.trash" ? ("deny" as const) : null,
       })),
       sendTo: ["self", "*@example.com"],
+      invite: ["telemachus@example.com"],
       hiddenLabels: ["Label_7"],
     },
     voice: { account: ODYSSEUS, providers: ["gpt-live", "gemini-live"] },
@@ -1080,6 +1081,34 @@ describe("policy controls", () => {
       ["GET", "/api/google/status"],
     ]);
     expect(s.view.container.querySelector("[data-google-review]")).toBeNull();
+  });
+
+  test("calendar guests only propose edits to the invitation policy", async () => {
+    const s = mount();
+    await flush();
+    const input = s.$<HTMLInputElement>("[data-google-entries='invite'] input");
+    const refuse = () => ({ status: 409, body: { error: "Unchanged.", code: "unchanged" } });
+    answer("POST /api/google/policy", refuse, refuse);
+    await act(async () => {
+      input.value = "Penelope <penelope@example.com>";
+    });
+    await s.click(s.named("Add invitee"));
+    expect(sent.filter((r) => r.method === "POST")).toHaveLength(0);
+    await act(async () => {
+      input.value = " penelope@example.com ";
+    });
+    await s.click(s.named("Add invitee"));
+    await s.click(s.named("Remove invitee telemachus@example.com"));
+    expect(
+      sent.filter((r) => r.method === "POST").map((r) => [r.path, r.body]),
+      "CALENDAR_PROPOSALS_ONLY",
+    ).toEqual([
+      [
+        "/api/google/policy",
+        { edit: { invite: ["telemachus@example.com", "penelope@example.com"] }, baseHash: HASH },
+      ],
+      ["/api/google/policy", { edit: { invite: [] }, baseHash: HASH }],
+    ]);
   });
 
   test("each other control proposes the complete new value of its own key", async () => {

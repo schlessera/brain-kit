@@ -325,10 +325,21 @@ export function createGoogleInverseReader(db: Database) {
         // contradiction cannot hide the latest write behind an older one.
         const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
         const create = row.operation === "calendar.event.create";
+        // A receipt-only change can establish a baseline, never a compensation.
+        const receipt = record?.kind === "calendar.receipt" && record.operation === row.operation;
         if (
           !record ||
-          (!create && row.operation !== "calendar.event.update") ||
-          record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
+          (!receipt &&
+            ((!create && row.operation !== "calendar.event.update") ||
+              record.kind !== (create ? "calendar.remove" : "calendar.restore"))) ||
+          (receipt &&
+            (row.state !== "confirmed" ||
+              ![
+                "calendar.event.create",
+                "calendar.event.update",
+                "calendar.event.respond",
+                "calendar.event.delete",
+              ].includes(row.operation))) ||
           record.eventId !== (create ? null : eventId) ||
           result?.id !== eventId ||
           !calendarPreconditionMatches(
@@ -342,7 +353,7 @@ export function createGoogleInverseReader(db: Database) {
         )
           return true;
         let decision = row.decision_event_id;
-        let after: unknown = result.fingerprint;
+        let after: unknown = row.operation === "calendar.event.delete" ? null : result.fingerprint;
         if (!Number.isSafeInteger(decision) || decision <= 0) return true;
         if (row.state === "undone") {
           const undo = record.undo as
@@ -520,6 +531,9 @@ function availability(
     case "confirmed": {
       if (row.operation.startsWith("calendar.")) {
         if (row.expires_at <= now) return { reason: "expired" };
+        const record = storedRecord(row.inverse_json);
+        if (record?.kind === "calendar.receipt" && record.operation === row.operation)
+          return { reason: "snapshot_not_restorable" };
         const proposal = compensationOf(row);
         if (proposal === "snapshot_not_restorable") return { reason: proposal };
         return { reason: proposal ? "separate_approval" : "record_unreadable" };

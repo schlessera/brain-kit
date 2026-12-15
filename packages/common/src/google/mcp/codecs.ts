@@ -92,6 +92,7 @@ const person = z.object({
   additionalGuests: z.int().nonnegative().optional(),
   resource: z.boolean().optional(),
   responseStatus: text.optional(),
+  comment: text.optional(),
 });
 const conferenceEntry = z.object({ uri: text.optional() });
 const event = z
@@ -216,6 +217,7 @@ export const outputs = {
   create_event: capturedEvent,
   update_event: capturedEvent,
   delete_event: capturedEvent,
+  respond_to_event: capturedEvent,
   suggest_time: z.object({
     timeSlots: z.array(slot).default([]),
     omittedAttendees: strings.optional(),

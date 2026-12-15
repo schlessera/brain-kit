@@ -2548,12 +2548,14 @@ signatures (every public export and the types it is made of)
     } | {
         operations: Record<string, GooglePolicyModeView>;
     } | {
+        invite: string[];
+    } | {
         send_to: string[];
     } | {
         hidden_labels: string[];
     };
   GooglePolicyField (packages/ui-kit/src/google/google-settings.ts)
-    export type GooglePolicyField = "modes" | "operations" | "send_to" | "hidden_labels";
+    export type GooglePolicyField = "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
   GooglePolicyModeView (packages/ui-kit/src/google/google-settings.ts)
     export type GooglePolicyModeView = "deny" | "ask" | "allow";
   GooglePolicyModesView (packages/ui-kit/src/google/google-settings.ts)
@@ -2567,6 +2569,7 @@ signatures (every public export and the types it is made of)
         modes: GooglePolicyModesView;
         operations: readonly GoogleOperationOverrideView[];
         sendTo: readonly string[];
+        invite?: readonly string[];
         hiddenLabels: readonly string[];
     }
   GoogleQuotedOriginal (packages/ui-kit/src/google/GoogleMailApprovalCard.tsx)

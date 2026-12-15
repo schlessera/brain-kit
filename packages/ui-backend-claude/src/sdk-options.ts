@@ -1270,7 +1270,7 @@ function turnMcpServer(
   req: StartTurnRequest,
   roster: ClaudeToolRoster,
   turnTemp: TurnTempAccess,
-  calendarTools: boolean | "reads",
+  calendarTools: boolean | "reads" | "no-guests",
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1418,7 +1418,7 @@ function buildAppend(
     compute: boolean;
     github: boolean;
     google: boolean;
-    calendarTools?: boolean | "reads";
+    calendarTools?: boolean | "reads" | "no-guests";
   },
   turnBudgetMs: number | undefined,
 ): string {

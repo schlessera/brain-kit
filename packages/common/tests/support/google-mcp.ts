@@ -203,6 +203,14 @@ export function calendarCatalog(): Listed[] {
   const string = { type: "string" },
     integer = { type: "integer" },
     page = { pageSize: integer, pageToken: string };
+  const attendees = {
+    type: "array",
+    items: {
+      type: "object",
+      properties: { email: string, optionalAttendee: { type: "boolean" } },
+      required: ["email"],
+    },
+  };
   return [
     ...(["create_event", "update_event", "delete_event"] as const).map((name) => ({
       name,
@@ -215,6 +223,12 @@ export function calendarCatalog(): Listed[] {
           ...(name === "delete_event"
             ? {}
             : {
+                ...(name === "create_event"
+                  ? { attendees }
+                  : {
+                      addedAttendees: attendees,
+                      removedAttendeeEmails: { type: "array", items: string },
+                    }),
                 summary: string,
                 startTime: string,
                 endTime: string,
@@ -227,6 +241,20 @@ export function calendarCatalog(): Listed[] {
         required: name === "create_event" ? ["summary", "startTime", "endTime"] : ["eventId"],
       },
     })),
+    {
+      name: "respond_to_event",
+      inputSchema: {
+        type: "object",
+        properties: {
+          calendarId: string,
+          eventId: string,
+          notificationLevel: string,
+          responseStatus: string,
+          responseComment: string,
+        },
+        required: ["eventId", "responseStatus"],
+      },
+    },
     { name: "list_calendars", inputSchema: { type: "object", properties: page } },
     {
       name: "list_events",

@@ -784,7 +784,7 @@ function carriesIds(answer: GoogleToolResult): boolean {
 function confirmsCalendarChange(answer: GoogleToolResult, flight: GoogleFlight): boolean {
   return (
     !answer.ok &&
-    answer.tool === CALENDAR_TOOL_NAMES.event &&
+    (answer.tool === CALENDAR_TOOL_NAMES.event || answer.tool === CALENDAR_TOOL_NAMES.respond) &&
     flight.reached &&
     answer.error.code === "unavailable" &&
     (answer.error.reason === CALENDAR_HANDLE_NOT_SAVED.reason ||
@@ -2057,12 +2057,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     if (!parsed.ok)
       return refusal(isGoogleToolName(name) ? name : GMAIL_TOOL_NAMES.search, parsed.error);
     const tool = parsed.call.tool;
-    if (tool === CALENDAR_TOOL_NAMES.respond || parsed.call.operation === "calendar.event.delete")
-      return refusal(tool, {
-        code: "unavailable",
-        reason: "service_unavailable",
-        message: "This Google tool is unavailable.",
-      });
     if (tool !== CALENDAR_TOOL_NAMES.read && !isGmailReadToolName(tool)) {
       if (!write) return refusal(tool, writesUnavailable(tool));
       // The call's own reads, kept with its approval scope: the engine moves them through its phases (#5517).
@@ -2423,6 +2417,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         !write &&
         [
           CALENDAR_TOOL_NAMES.event,
+          CALENDAR_TOOL_NAMES.respond,
           GMAIL_TOOL_NAMES.modify,
           GMAIL_TOOL_NAMES.trash,
           GMAIL_TOOL_NAMES.draft,
@@ -2462,7 +2457,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // Always an answer: nothing a call brings, or any step throws, escapes as a rejection.
         try {
           tool = call.tool;
-          if (tool === CALENDAR_TOOL_NAMES.read || tool === CALENDAR_TOOL_NAMES.event) {
+          if (
+            tool === CALENDAR_TOOL_NAMES.read ||
+            tool === CALENDAR_TOOL_NAMES.event ||
+            tool === CALENDAR_TOOL_NAMES.respond
+          ) {
             callScope.calendar = {
               sessionId: callSession,
               current() {
@@ -2570,7 +2569,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           // A Calendar refusal after dispatch carries only its status. Keep the
           // warning even when the session moves. Gmail partials must still pass
           // the recipient check below before their ids can leave the host.
-          const calendarWrite = answer.tool === CALENDAR_TOOL_NAMES.event && flight.reached;
+          const calendarWrite =
+            (answer.tool === CALENDAR_TOOL_NAMES.event ||
+              answer.tool === CALENDAR_TOOL_NAMES.respond) &&
+            flight.reached;
           const confirmed = answer.ok || confirmsCalendarChange(answer, flight);
           if (calendarWrite && !confirmed && !carriesIds(answer)) return answer;
           const withhold = (error: GoogleError) =>
@@ -2590,7 +2592,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (!late) {
             if (
               answer.ok &&
-              answer.tool === CALENDAR_TOOL_NAMES.event &&
+              (answer.tool === CALENDAR_TOOL_NAMES.event ||
+                answer.tool === CALENDAR_TOOL_NAMES.respond) &&
               !callScope.calendarHandlesCurrent?.(answer.result.calendar, answer.result.event)
             )
               return refusal(answer.tool, { ...CALENDAR_HANDLE_NOT_SAVED });

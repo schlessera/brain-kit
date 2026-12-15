@@ -133,6 +133,8 @@ export interface GoogleSettingsPolicyRead {
     override: GooglePolicyModeRead | null;
   }>;
   sendTo: string[];
+  /** Absent on hosts before Calendar invitation editing. */
+  invite?: string[];
   hiddenLabels: string[];
 }
 

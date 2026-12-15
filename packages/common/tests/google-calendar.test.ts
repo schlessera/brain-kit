@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inputFor } from "../src/google/mcp/tools.js";
+import { inputFor, readCatalog } from "../src/google/mcp/tools.js";
 import { outputs } from "../src/google/mcp/codecs.js";
 import {
   calendarEscalations,
@@ -117,6 +117,7 @@ test("calendar event inputs require precise targets, explicit recurrence scope a
     { ...create, start: end },
     { ...create, start: "2026-07-12T10:00+03:00" },
     { ...create, attendees: [{ email: guest }] },
+    { ...create, attendees: [{ email: guest, resource: true }] },
     { ...create, attendees: ["Telemachus <" + guest + ">"] },
     { ...create, attendees: [guest, guest] },
     { ...create, end: "2026-07-12" },
@@ -142,6 +143,7 @@ test("calendar event inputs require precise targets, explicit recurrence scope a
 
 const facts = {
   attendees: [],
+  previousAttendees: [],
   visibility: "default",
   eventType: "DEFAULT",
   attachments: false,
@@ -158,6 +160,7 @@ test("calendar update classifies the resulting event, always escalating even whe
   } as const;
   for (const [patch, reason] of [
     [{ attendees: [guest] }, "attendees"],
+    [{ previousAttendees: [guest] }, "attendees"],
     [{ visibility: "public" }, "public"],
     [{ conference: true }, "conference"],
     [{ attachments: true }, "attachments"],
@@ -196,6 +199,14 @@ test("calendar update classifies the resulting event, always escalating even whe
     outcome: "refused",
     cause: "invitee_not_allowed",
   });
+  expect(
+    decideGoogleCall(
+      policy,
+      { ...call, facts: { calendar: { ...facts, previousAttendees: undefined } as never } },
+      principal,
+    ),
+    "CALENDAR_PRIOR_REQUIRED",
+  ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
   expect(
     decideGoogleCall(policy, { ...call, facts: { calendar: facts } }, principal),
   ).toMatchObject({ outcome: "needs_card" });
@@ -962,7 +973,8 @@ test("calendar write codecs require matching inclusive start and exclusive end s
     { endTime: args.startTime },
     { endTime: end },
     { startTime: "2026-07-12T08:00Z", endTime: end, allDay: false },
-    { notificationLevel: "ALL" },
+    { notificationLevel: "NOTIFICATION_LEVEL_UNSPECIFIED" },
+    { attendees: [{ email: guest, optionalAttendee: true }] },
     { attendeeEmails: [guest] },
   ]) {
     expect(codec.safeParse({ ...args, ...patch }).success).toBe(false);
@@ -1030,5 +1042,37 @@ test("calendar event snapshots refuse numbers that lose precision", async () => 
     expect(await read()).toMatchObject({ ok: true });
   } finally {
     fake.stop();
+  }
+});
+
+test("calendar invitation catalog accepts only a compatible email object inline or in a local definition", () => {
+  const valid = { type: "object", properties: { email: { type: "string" } }, required: ["email"] };
+  const ref = { $ref: "#/$defs/Attendee" };
+  for (const name of ["create_event", "update_event"] as const) {
+    const schema = calendarCatalog().find((t) => t.name === name)!.inputSchema;
+    const field = name === "create_event" ? "attendees" : "addedAttendees";
+    function supports(items: unknown, definition: unknown = valid) {
+      const properties = { ...schema.properties, [field]: { type: "array", items } };
+      return readCatalog("calendar", [
+        { name, inputSchema: { ...schema, properties, $defs: { Attendee: definition } } },
+      ]).has(name);
+    }
+    expect(supports(valid)).toBe(true);
+    expect(supports(ref)).toBe(true);
+    for (const invalid of [
+      { ...valid, required: null },
+      { ...valid, required: ["email", "resource"] },
+      { ...valid, properties: { email: { type: "number" } } },
+      { ...valid, properties: { email: { type: "string", "x-mcp-header": "Guest" } } },
+      { ...valid, "x-mcp-header": "Guest" },
+      { ...valid, oneOf: [] },
+      { $ref: "https://example.com/Attendee" },
+      { $ref: "#/$defs/Missing" },
+      { ...ref, required: ["guest"] },
+    ]) {
+      expect(supports(invalid), "CALENDAR_INVITEE_SCHEMA").toBe(false);
+      expect(supports(ref, invalid), "CALENDAR_INVITEE_DEFINITION").toBe(false);
+    }
+    expect(supports(ref, ref)).toBe(false);
   }
 });
