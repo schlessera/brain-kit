@@ -5955,3 +5955,54 @@ test("calendar direct and compensating removal both check the recorded owner aga
   );
   expect(fake.calls).toEqual(["create_event", "get_event"]);
 }, 60000);
+
+test("calendar secondary self flags identify the selected copy on reads and receipts", async () => {
+  const calendarId = "loom@example.com";
+  const secondary = {
+    ...savedAssembly,
+    organizer: { email: calendarId, self: true },
+    attendees: [{ email: hostAddress, self: false }],
+  };
+  const wrongPrincipal = { ...secondary, organizer: { email: calendarId, self: false } };
+  const wrongGuest = { ...secondary, attendees: [{ email: hostAddress, self: true }] };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const calendars = await call(calendarRead, { target: "calendars" });
+      const calendar = (calendars.result!.calendars as { calendar: string }[])[0]!.calendar;
+      const list = await call(calendarRead, { target: "events", calendar, ...windowAtIthaca });
+      const event = (list.result!.events as { event: string }[])[0]!.event;
+      const remove = { action: "delete", calendar, event, scope: "instance" };
+      for (const name of ["organizer", "attendee", "locked"]) {
+        expect(await call(calendarEvent, remove), "CALENDAR_SECONDARY_SELF_" + name).toMatchObject({
+          ok: false,
+          error: { reason: "event_ineligible" },
+        });
+      }
+      expect(
+        await call(calendarEvent, { ...remove, action: "update", location: "Hall" }),
+        "CALENDAR_SECONDARY_RECEIPT",
+      ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_calendars: { data: { calendars: [{ id: calendarId }] } },
+        list_events: { data: { events: [secondary] } },
+        get_event: [wrongPrincipal, wrongGuest, secondary, wrongGuest, secondary, secondary].map(
+          (data) => ({ data }),
+        ),
+        update_event: { data: { ...wrongGuest, location: "Hall" } },
+      },
+    },
+  );
+  expect(cards).toHaveLength(2);
+  expect(fake.callsOf("delete_event")).toHaveLength(0);
+  expect(fake.callsOf("update_event")).toHaveLength(1);
+}, 60000);

@@ -93,12 +93,18 @@ export function noGuestFields(event: Event, account: string, calendar: string): 
   return eventFields(event, calendar === "primary" ? account : calendar);
 }
 
-function eventFields(event: Event, organizer: string): Fields {
+function eventFields(event: Event, copy: string, organizer = copy): Fields {
+  // Google defines self against the calendar holding this copy. On a
+  // secondary calendar that may be different from the connected mailbox.
+  const contradictsCopy = (person: { self?: boolean; email?: string }) =>
+    person.self !== undefined && person.self !== googleAccountsMatch(copy, person.email);
   if (
     !isRfc3339Timestamp(event.updated) ||
     !event.id ||
     event.id.length > 2048 ||
     !calendarAddressMatches(organizer, event.organizer?.email) ||
+    (event.organizer && contradictsCopy(event.organizer)) ||
+    event.attendees?.some(contradictsCopy) ||
     event.attendees?.some(
       (person) =>
         person.organizer !== undefined &&
@@ -236,7 +242,7 @@ export function cancellationMatches(approved: string, cancelled: string) {
   return true;
 }
 
-function audience(event: Event, calendar: string, account: string) {
+function audience(event: Event) {
   const people = event.attendees;
   if (
     !people ||
@@ -244,12 +250,6 @@ function audience(event: Event, calendar: string, account: string) {
     people.some((person) => person.additionalGuests || person.resource)
   )
     refuse("event_ineligible");
-  if (calendar === "primary") {
-    const contradicts = (person: { self?: boolean; email?: string }) =>
-      person.self !== undefined && person.self !== googleAccountsMatch(account, person.email);
-    if ((event.organizer && contradicts(event.organizer)) || people.some(contradicts))
-      refuse("event_ineligible");
-  }
   const parsed = calendarAttendees.safeParse(people.map((person) => person.email));
   if (!parsed.success) refuse("event_ineligible");
   return parsed.data;
@@ -289,7 +289,8 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   const existing = input.event ? ctx.lookup(input.event) : null;
   const eventId = existing?.eventId ?? null;
   const self = (email: string) => googleAccountsMatch(account, email);
-  let organizer = calendar === "primary" ? account : calendar;
+  const copy = calendar === "primary" ? account : calendar;
+  let organizer = copy;
   let previousAttendees: string[] = [];
   let before: Fields | null = null;
   let snapshot: string | null = null;
@@ -304,7 +305,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     if (!read.ok) throw new GooglePreparationError(read.error);
     original = read.value;
     if (original.id !== eventId) refuse("event_handle");
-    previousAttendees = audience(original, calendar, account);
+    previousAttendees = audience(original);
     if (reply) {
       // A response acts as the connected attendee on their primary copy.
       // Never infer that identity from a self flag on a delegated calendar.
@@ -313,7 +314,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         refuse("event_ineligible");
       organizer = sender;
     }
-    before = eventFields(original, organizer);
+    before = eventFields(original, copy, organizer);
     snapshot = eventFingerprint(original);
     if (ctx.changed(calendar, eventId, snapshot)) refuse("event_ineligible");
   }
@@ -526,7 +527,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           )
             return uncertain;
         } else {
-          const actual = audience(saved, calendar, account);
+          const actual = audience(saved);
           // A primary invitation always includes the owner. A no-guest
           // create can also return the owner as its only attendee.
           if (
@@ -534,7 +535,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
             difference(attendees, actual).length ||
             difference(actual, attendees).some((email) => !primaryCreate || !self(email)) ||
             !after ||
-            !matchesCalendarFields(eventFields(saved, organizer), after)
+            !matchesCalendarFields(eventFields(saved, copy, organizer), after)
           )
             return uncertain;
           if (reply) {

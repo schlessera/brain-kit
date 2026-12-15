@@ -2001,6 +2001,8 @@ organizer with the connected account among the attendees. The host sends
 unverified response, comment or audience leaves the outcome uncertain.
 Omitting the comment requires the original comment to remain unchanged.
 Explicit attendee organizer flags must agree with the organizer address.
+An organizer or attendee `self` flag must match the calendar holding the
+copy, using the account address for primary and the calendar ID otherwise.
 
 Organizer and attendee emails must be bare addresses. The host preserves
 the verified mailbox’s local part, including case. An explicit `attendees`
