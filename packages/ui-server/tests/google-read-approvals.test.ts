@@ -5676,6 +5676,12 @@ test("calendar busy asks for each calendar and never uses a remote group title o
       ],
     },
   });
+  const agenda = await h.tools.call(turn, {
+    tool,
+    input: { target: "events", calendar: "primary", ...window },
+  });
+  expect(agenda).toMatchObject({ ok: false, error: { code: "unavailable" } });
+  expect(agenda).not.toHaveProperty("result");
   const suggestions = await h.tools.call(turn, {
     tool,
     input: { target: "freebusy", attendees: ["penelope@example.com"], ...window },
@@ -5686,6 +5692,7 @@ test("calendar busy asks for each calendar and never uses a remote group title o
   });
   expect(h.cards.map((card) => card.input.tool)).toEqual([
     "list_calendars",
+    "list_events",
     "list_events",
     "list_events",
     "suggest_time",

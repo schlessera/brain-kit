@@ -14,6 +14,7 @@ import {
   decideGoogleCall,
   effectiveGoogleMode,
   googleAccountsMatch,
+  readableEventPage,
   type CalendarReadInput,
   type GoogleDecisionFacts,
   type GooglePolicy,
@@ -193,7 +194,7 @@ export async function calendarBriefing(
     startTime: start,
     endTime: end,
   });
-  if (!read.ok || read.value.events.length > pageSize) return;
+  if (!read.ok || !readableEventPage(read.value) || read.value.events.length > pageSize) return;
   const page = read.value;
   if (page.timeZone !== undefined && page.timeZone !== zone) {
     // Google can return different IANA aliases for the same calendar.

@@ -277,14 +277,22 @@ function busyInterval(record: EventRecord, zone?: string) {
   }
 }
 
+const eventReaderRoles = ["reader", "writerWithoutPrivateAccess", "writer", "owner"];
+
+/** An explicit access limit overrides any rows. Without a role, returned
+ * events are evidence of a read, but an empty list cannot prove access. */
+export function readableEventPage(page: McpValue<"calendar.events.list">) {
+  return page.accessRole === undefined
+    ? page.events.length > 0
+    : eventReaderRoles.includes(page.accessRole);
+}
+
 /** A page is evidence of busy intervals. A truncated page, an unexpanded
  * recurrence or unresolved times cannot establish that the gaps are free. */
 export function calendarBusyIntervals(page: McpValue<"calendar.events.list">) {
   let complete =
     page.nextPageToken === undefined &&
-    ["freeBusyReader", "reader", "writerWithoutPrivateAccess", "writer", "owner"].includes(
-      page.accessRole ?? "",
-    );
+    (page.accessRole === "freeBusyReader" || eventReaderRoles.includes(page.accessRole ?? ""));
   const intervals = [];
   for (const item of page.events) {
     // Exceptions may be busy even if the series itself is free.

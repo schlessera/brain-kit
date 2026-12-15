@@ -1926,7 +1926,7 @@ same chat and connection. Google may ask for approval again.
 | `search` | `query`, page options, always on the primary calendar | `event_search` with `events[]` |
 | `event` | `calendar`, `event` | `event` with one `event` |
 | `freebusy` | `start`, `end`, `calendars` (1–25) | `busy` with `groups[]` in request order |
-| `freebusy` | `start`, `end`, `attendees` (1–50 bare addresses), optional `duration_minutes` (1–1440) | `suggestions` with `slots[]`, `omitted_count` and `truncated` |
+| `freebusy` | `start`, `end`, `attendees` (1–50 bare addresses), optional minimum `duration_minutes` (1–1440) | `suggestions` with `slots[]`, `omitted_count` and `truncated` |
 
 Ranges use RFC 3339 instants with offsets, end after start. Each calendar
 row has `calendar`, either `primary` or an opaque `cal_` handle. Events carry
@@ -1935,6 +1935,11 @@ The host binds handles to chat, principal, brain and connection. It keeps
 up to 1,000 per chat, evicting the oldest first. A missing or mismatched
 handle refuses `not_found` locally. Chat deletion removes the chat's rows.
 Disconnect removes all handles, even for a kept chat.
+
+An event list returns `unavailable` if Google reports no event access,
+a free/busy-only role or an unrecognized role. An empty list without
+a role also cannot establish access. Primary-calendar search does not
+report a role. Free/busy checks retain their separate coverage rules.
 
 An event's remaining structured fields are optional `start`, `end` and
 `all_day` together (local dates with exclusive end for all-day events),
@@ -1950,10 +1955,10 @@ A busy group has `calendar`, optional `label` (only the host's
 Use a numbered fallback when the label is absent. The host derives one
 page per calendar. Partial coverage, unresolved recurrences or times and
 unknown access never establish that gaps are free. Suggestions carry only
-`start`, `end` and `duration_minutes` per slot, at most 25 slots. A null
-omission count means Google did not report coverage. A positive count
-means at least one attendee was omitted. Neither proves availability for
-the whole group.
+`start`, `end` and `duration_minutes` per slot, at most 25 slots. A slot
+can exceed the requested minimum. A null omission count means Google did
+not report coverage. A positive count means at least one attendee was
+omitted. Neither proves availability for the whole group.
 
 ### Reserved Calendar changes
 

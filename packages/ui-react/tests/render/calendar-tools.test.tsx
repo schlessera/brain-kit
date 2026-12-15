@@ -246,7 +246,19 @@ test("a complete empty window only establishes that window, an invalid busy inte
   ).toContain("Cannot display");
 });
 
-test("suggestions must fit the exact request on display and copy", () => {
+test("suggestions can exceed the requested minimum on display and copy", () => {
+  const longer = { start: bearing.start, end: "2026-07-12T12:00:00+02:00", duration_minutes: 60 };
+  const { html, row, copy } = draw(
+    { ...suggestionInput, duration_minutes: 30 },
+    output({ ...suggestions, slots: [...suggestions.slots, longer] }),
+  );
+  expect(row).toContain("suggested times");
+  expect(html.match(/data-kind="suggested"/g)).toHaveLength(2);
+  expect(html).toContain("60 min");
+  expect(JSON.parse(copy).slots).toEqual([...suggestions.slots, longer]);
+});
+
+test("suggestions must fit the window and minimum duration on display and copy", () => {
   const request = {
     ...suggestionInput,
     start: bearing.start,

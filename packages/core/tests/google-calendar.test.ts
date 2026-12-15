@@ -95,7 +95,7 @@ test("Calendar reads resolve secondary handles and cursors in new invocations, w
       list_calendars: [{ data: { calendars } }, { data: { calendars } }],
       list_events: [
         { data: { events: [event], nextPageToken: "secret-page" } },
-        { data: { events: [] } },
+        { data: { events: [], accessRole: "reader" } },
         { data: { events: [event] } },
       ],
     },
@@ -151,6 +151,44 @@ test("Calendar reads resolve secondary handles and cursors in new invocations, w
   await f.token({ scopes, connectedAt: "2026-07-12T10:00:00Z" });
   expect((await calendar(args, 1)).ok).toBe(false);
   expect(fake.requests).toHaveLength(calls);
+});
+
+test("Calendar events refuse inaccessible pages instead of reporting an empty agenda", async () => {
+  const denied = [
+    { events: [], accessRole: "none" },
+    { events: [], accessRole: "freeBusyReader" },
+    { events: [], accessRole: "unknown" },
+    { events: [] },
+    { events: [event], accessRole: "none" },
+  ];
+  install({
+    steps: {
+      list_events: [
+        ...denied.map((data) => ({ data })),
+        { data: { events: [], accessRole: "reader" } },
+      ],
+    },
+  });
+  const args = ["events", ...range];
+  for (const page of denied) {
+    const view = page.events.length ? "content" : "structured";
+    const result = await calendar([...args, "--view", view], 1);
+    expect(result).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    expect(result).not.toHaveProperty("data");
+  }
+  expect((await calendar(args)).data).toMatchObject({ events: [], next_cursor: null });
+});
+
+test("Calendar briefing keeps local text when Google reports no event access", async () => {
+  install({
+    steps: {
+      list_calendars: [{ data: { calendars } }],
+      list_events: [{ data: { events: [], accessRole: "none" } }],
+    },
+  });
+  await indexFixture(brain);
+  expect(await briefing()).toEqual({ text: (await cli(["briefing"])).slice(0, -1) });
+  expect(fake.calls).toEqual(["list_calendars", "list_events"]);
 });
 
 test("Calendar freebusy never turns partial pages or omitted attendees into free time", async () => {

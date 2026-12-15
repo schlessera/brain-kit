@@ -233,7 +233,7 @@ export function calendarAgenda(
 
 // Validate the pair before any display, including the collapsed row and
 // Copy output. Event listings may overlap the window. A suggested meeting
-// must fit entirely inside it and match any explicitly requested duration.
+// must fit entirely inside it and meet any requested minimum duration.
 export function checkedAvailability(
   input: CalendarReadInput,
   result: Availability,
@@ -249,7 +249,7 @@ export function checkedAvailability(
         from < start ||
         to > end ||
         to - from !== BigInt(slot.duration_minutes) * minute ||
-        (input.duration_minutes !== undefined && input.duration_minutes !== slot.duration_minutes)
+        (input.duration_minutes !== undefined && slot.duration_minutes < input.duration_minutes)
       )
         return null;
     }

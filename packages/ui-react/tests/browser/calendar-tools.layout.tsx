@@ -45,7 +45,7 @@ function Transcript() {
 for (const [input, result, backend] of [
   [{ ...eventsInput, view: "content" }, agenda, "claude"],
   [busyInput, busy, "pi"],
-  [suggestionInput, suggestions, "claude"],
+  [{ ...suggestionInput, duration_minutes: 15 }, suggestions, "claude"],
 ] as const) {
   test(`replaying and opening Calendar ${result.kind} leaves the stored call intact`, async () => {
     await page.viewport(390, 850);
@@ -117,6 +117,7 @@ for (const [input, result, backend] of [
         expect(shown.textContent).toContain("Incomplete coverage");
       } else {
         expect(shown.querySelector('[data-kind="suggested"]')).not.toBeNull();
+        expect(shown.textContent).toContain("30 min");
         expect(shown.textContent).toContain("joint availability unknown");
         expect(host.textContent).not.toContain(suggestionInput.attendees[0]!);
       }

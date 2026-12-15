@@ -4,6 +4,7 @@ import {
   GMAIL_RESULT_CHARS,
   calendarBusyIntervals,
   googleAccountsMatch,
+  readableEventPage,
   structuredCalendar,
   structuredCalendarEvent,
   structuredCalendarSuggestions,
@@ -209,6 +210,13 @@ export async function executeCalendarRead(input: CalendarReadInput, ctx: Calenda
       ? await client.execute("calendar.events.search", { ...page, query: input.query! }, signal)
       : await client.execute("calendar.events.list", { ...page, ...range, ...target(id) }, signal);
   if (!response.ok) return response.error;
+  // Search has no accessRole field. Check list access before minting any handles.
+  if (kind === "events" && !readableEventPage(response.value))
+    return {
+      code: "unavailable",
+      reason: null,
+      message: "Calendar event access could not be verified. Check calendar sharing and try again.",
+    } satisfies GoogleError;
   const { events, nextPageToken } = response.value;
   if (events.length > pageSize) return large;
   const next_cursor = nextPageToken ? ctx.cursor(nextPageToken) : null;
