@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { z } from "zod";
 import { Button, Overlay, TextButton } from "@schlessera/brain-ui-kit";
@@ -268,7 +269,9 @@ function LinksDialog({
     }
   }
 
-  return (
+  // Keep the dialog's own scroll area outside the Files drawer, whose
+  // full-height panel styles would otherwise clip long lists and paths.
+  return createPortal(
     <Overlay
       open
       variant="dialog"
@@ -314,7 +317,8 @@ function LinksDialog({
           </div>
         )}
       </div>
-    </Overlay>
+    </Overlay>,
+    document.body,
   );
 }
 

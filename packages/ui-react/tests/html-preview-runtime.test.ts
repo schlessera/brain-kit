@@ -326,6 +326,7 @@ async function openViewer(
   file: string,
   theme = "dark",
   width = 1280,
+  surface: "viewer" | "panel" = "viewer",
 ): Promise<Opened> {
   const app = served[mode]!;
   const context = await browser!.newContext({
@@ -364,14 +365,20 @@ async function openViewer(
     page.on("download", (download) => downloads.push(download.suggestedFilename())),
   );
   const page = await context.newPage();
-  await page.goto(`${app.origin}/?${new URLSearchParams({ file, theme })}`);
+  await page.goto(`${app.origin}/?${new URLSearchParams({ file, theme, surface })}`);
   await page.waitForFunction("window.__htmlPreviewFixture?.state().loading === false");
   return { page, context, app, outside, downloads };
 }
 
 if (executablePath) {
   test("a public link opens interactive HTML in a signed-out browser and stops working on revoke", async () => {
-    const { page, context, app } = await openViewer("password", "voyage/report.html", "dark", 320);
+    const { page, context, app } = await openViewer(
+      "password",
+      "voyage/report.html",
+      "dark",
+      320,
+      "panel",
+    );
     const recipient = await browser!.newContext();
     try {
       await page.getByRole("button", { name: "Share", exact: true }).click();
@@ -406,6 +413,59 @@ if (executablePath) {
       await context.close();
     }
   });
+
+  test.each([320, 768])(
+    "the %d px Files drawer can scroll to revoke the last link",
+    async (width) => {
+      const path = "voyage/report.html";
+      const { page, context, app } = await openViewer("password", path, "dark", width, "panel");
+      const endpoint = app.origin + "/api/files/links";
+      const headers = { origin: app.origin };
+      const ids: string[] = [];
+      try {
+        await page.setViewportSize({ width, height: 640 });
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        const sha256 = createHash("sha256").update(REPORT).digest("hex");
+        for (let i = 0; i < 10; i++) {
+          const reply = await context.request.post(endpoint, { headers, data: { path, sha256 } });
+          expect(reply.status()).toBe(201);
+          ids.push((await reply.json()).id);
+        }
+        await page.getByRole("button", { name: "Close file", exact: true }).click();
+        await page.getByRole("button", { name: "Shared links" }).click();
+        const dialog = page.getByRole("dialog", { name: "Shared links" });
+        const buttons = dialog.getByRole("button", { name: "Revoke link" });
+        await buttons.nth(9).waitFor({ state: "attached" });
+        const last = buttons.last();
+        expect((await last.boundingBox())!.y).toBeGreaterThan(640);
+        const body = dialog.locator(".bk-overlay-body");
+        expect(await body.evaluate((el) => getComputedStyle(el).overflowY)).toMatch(
+          /^(auto|scroll)$/,
+        );
+        // Playwright's click scrolls hidden overflow programmatically. First
+        // prove a real wheel gesture puts the button under the pointer.
+        await body.hover();
+        await page.mouse.wheel(0, 5000);
+        await page.waitForFunction(
+          (button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          },
+          await last.elementHandle(),
+          { timeout: watchdogMs(10_000) },
+        );
+        await last.click();
+        await dialog.getByText("Link revoked.").waitFor();
+        expect(await appPublicLinks(page)).toHaveLength(9);
+      } finally {
+        try {
+          for (const id of ids) await context.request.delete(endpoint + "/" + id, { headers });
+        } finally {
+          await context.close();
+        }
+      }
+    },
+  );
 
   test.each(["svg", "png"])("a 20 MiB %s decodes in the file viewer", async (extension) => {
     const path = `voyage/ithaca.${extension}`;
