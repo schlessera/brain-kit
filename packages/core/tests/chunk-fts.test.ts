@@ -429,7 +429,11 @@ describe("a document found only across its sections, reranked", () => {
   });
   const now = new Date("2026-07-01T00:00:00Z");
   const hybrid = (db: Database, embeddings?: EmbeddingProvider) =>
-    hybridSearch(db, { query: "the who", mode: "hybrid", now }, { embeddings });
+    hybridSearch(
+      db,
+      { query: "the who", mode: "hybrid", rerank: "heuristic", now },
+      { embeddings },
+    );
 
   test("stays after it in hybrid degraded to full text: no extension, no provider, no vectors, a failed provider", async () => {
     const cases: Array<[string, () => Promise<{ db: Database; embeddings?: EmbeddingProvider }>]> =
