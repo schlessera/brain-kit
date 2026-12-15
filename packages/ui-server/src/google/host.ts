@@ -779,6 +779,18 @@ function carriesIds(answer: GoogleToolResult): boolean {
   );
 }
 
+/** These local failures still disclose a confirmed change to the original audience. */
+function confirmsCalendarChange(answer: GoogleToolResult, flight: GoogleFlight): boolean {
+  return (
+    !answer.ok &&
+    answer.tool === CALENDAR_TOOL_NAMES.event &&
+    flight.reached &&
+    answer.error.code === "unavailable" &&
+    (answer.error.reason === CALENDAR_HANDLE_NOT_SAVED.reason ||
+      answer.error.reason === "recording_unavailable")
+  );
+}
+
 /** The call's approval entries as they stand now: a line keeps them as they were when it was written (#5604 item 11). */
 const approvalsNow = (audit: readonly GoogleReadApprovalAudit[]): GoogleReadApprovalAudit[] =>
   audit.map((entry) => ({ ...entry }));
@@ -1638,9 +1650,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
    * request may have reached Google, or whose pre-read returned data, covers
    * its chat in the note rule's record and then marks it with the policy's
    * account, whether the write succeeded, failed or was refused, so disconnect
-   * finds the chat. A failure withholds whatever Gmail ids the answer would
-   * carry, saying only what holds either way; a refusal carries none, so it
-   * keeps its own answer. A call the fence took keeps nothing: `call` answers it.
+   * finds the chat. A recording failure withholds Gmail ids and Calendar
+   * confirmations, including those carried by a refusal. A call the fence
+   * took keeps nothing. `call` answers it.
    */
   async function provenance(
     turn: GoogleToolsTurn,
@@ -1655,7 +1667,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     const chat = sessionId
       ? (Object.create(turn, { sessionId: { value: () => sessionId } }) as GoogleToolsTurn)
       : turn;
-    const carries = result.ok || "partial" in result || "draft_id" in result;
+    const carries =
+      result.ok ||
+      "partial" in result ||
+      "draft_id" in result ||
+      confirmsCalendarChange(result, flight);
     const unrecorded = (error: GoogleError, cause: unknown): GoogleToolResult => {
       report(
         () =>
@@ -2542,21 +2558,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // its own error and drops them, whatever its reason (#5756 review F1); one that says what may have happened
         // at Google keeps its own error too (#5604 item 25), since it holds nothing to withhold; any other becomes
         // the training refusal, unless it already refuses for that reason.
-        // These failures report a confirmed change, even without any IDs.
-        // The confirmation belongs only to the original audience.
-        const confirmsCalendarChange = (answer: GoogleToolResult) =>
-          !answer.ok &&
-          answer.tool === CALENDAR_TOOL_NAMES.event &&
-          flight.reached &&
-          answer.error.code === "unavailable" &&
-          (answer.error.reason === CALENDAR_HANDLE_NOT_SAVED.reason ||
-            answer.error.reason === "recording_unavailable");
         const released = (answer: GoogleToolResult): GoogleToolResult => {
           // A Calendar refusal after dispatch carries only its status. Keep the
           // warning even when the session moves. Gmail partials must still pass
           // the recipient check below before their ids can leave the host.
           const calendarWrite = answer.tool === CALENDAR_TOOL_NAMES.event && flight.reached;
-          const confirmed = answer.ok || confirmsCalendarChange(answer);
+          const confirmed = answer.ok || confirmsCalendarChange(answer, flight);
           if (calendarWrite && !confirmed && !carriesIds(answer)) return answer;
           const withhold = (error: GoogleError) =>
             refusal(
@@ -2697,14 +2704,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // line's correction, the same call's id marked `withheld`. A refusal that carries Gmail ids drops them and
         // keeps its line, which names none and still says how the call ended (#5756 review F1); one that carries
         // none can still disclose a confirmed Calendar change.
-        if (!answer.ok && !confirmsCalendarChange(answer) && !carriesIds(answer))
+        if (!answer.ok && !confirmsCalendarChange(answer, flight) && !carriesIds(answer))
           return settled(answer, operation(), callScope);
         const final = released(answer);
         if (final !== answer) {
           await takeBack("a changed training recipient");
           // Fenced while the record was taken back (#5604 review F2): the purge may have begun, so no correction starts.
           if (!live(flight)) return await disconnected();
-          if (!final.ok && (answer.ok || confirmsCalendarChange(answer))) {
+          if (!final.ok && (answer.ok || confirmsCalendarChange(answer, flight))) {
             const { code, reason } = final.error;
             await audited(flight, scope, () => ({
               callId: writeAudit.callId ?? callId,
@@ -2718,7 +2725,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           }
           // Fenced while it was taken back or its correction written: the fence's answer, and nothing more.
           if (!live(flight)) return await disconnected();
-          if (confirmsCalendarChange(final))
+          if (confirmsCalendarChange(final, flight))
             return settled(released(final), operation(), callScope);
         }
         // The audit can outlive the recipient. Publish display data only after the final
@@ -2927,20 +2934,22 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 // As for a turn write, a cancelled dispatch gets either
                 // one content-free line during the drain or the purge's
                 // count. Claim the line before awaiting its recording.
-                const answer = live(flight)
-                  ? result
-                  : {
-                      ok: false as const,
-                      error: flight.reached
-                        ? googleWriteOutcomeUnknown(audit.operation ?? "", "cancelled")
-                        : DISCONNECTED,
-                    };
+                const answerNow = () =>
+                  live(flight)
+                    ? result
+                    : {
+                        ok: false as const,
+                        error: flight.reached
+                          ? googleWriteOutcomeUnknown(audit.operation ?? "", "cancelled")
+                          : DISCONNECTED,
+                      };
                 if (
                   "approvalId" in request &&
                   (live(flight) || flight.reached) &&
                   !flight.accounted
                 ) {
                   flight.accounted = "line";
+                  const answer = answerNow();
                   await audited(
                     flight,
                     () => ({ turnId: null, sessionId, actor: "user" }),
@@ -2958,7 +2967,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                     }),
                   );
                 }
-                return answer;
+                // Disconnect can take this flight while the audit is being recorded.
+                return answerNow();
               } finally {
                 flight.end();
               }

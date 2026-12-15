@@ -35,6 +35,7 @@ import { join, resolve } from "node:path";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import * as sdk from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import * as hostModule from "../src/google/host.js";
 import * as writeEngine from "../src/google/write-engine.js";
 import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config";
@@ -2891,6 +2892,32 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
                 message: expect.stringContaining("Check Calendar"),
               },
             });
+            // The original create had no target id before dispatch. The
+            // verified snapshot still identifies the event after a lost delete.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.result.id')",
+              ),
+            );
+            const row = app.db
+              .query(
+                "SELECT brain_id,account_identity,json_extract(inverse_json,'$.result.fingerprint') AS fingerprint FROM google_inverses",
+              )
+              .get() as { brain_id: string; account_identity: string; fingerprint: string };
+            const { createGoogleInverseReader } = await import("../src/google/undo.js");
+            const reader = createGoogleInverseReader(app.db);
+            const changed = (id: string, fingerprint: string) =>
+              reader.calendarChanged(
+                row.brain_id,
+                row.account_identity,
+                "primary",
+                id,
+                fingerprint,
+              );
+            expect(changed(assembly.id, row.fingerprint), "CALENDAR_LOST_DELETE_SNAPSHOT").toBe(
+              true,
+            );
+            expect(changed("unrelated", "0".repeat(64))).toBe(false);
           }
           expect(await request(path, exact)).toMatchObject({ ok: false });
         },
@@ -3420,7 +3447,7 @@ for (const tainted of [false, true])
     expect(fake.callsOf("create_event")).toHaveLength(1);
   }, 60_000);
 
-for (const fault of ["busy", "disconnect", "purge"] as const)
+for (const fault of ["busy", "disconnect", "purge", "audit"] as const)
   test(`calendar journal accounts for a compensation interrupted by ${fault}`, async () => {
     const held = Promise.withResolvers<void>();
     if (fault === "busy") {
@@ -3431,6 +3458,21 @@ for (const fault of ["busy", "disconnect", "purge"] as const)
           throw new Error("account lock timed out");
         };
         return engine;
+      });
+      cleanups.push(() => spy.mockRestore());
+    }
+    let fencedDuringAudit: Promise<void> | undefined;
+    if (fault === "audit") {
+      const make = hostModule.createGoogleToolsHost;
+      const spy = spyOn(hostModule, "createGoogleToolsHost").mockImplementation((options) => {
+        const tools = make({
+          ...options,
+          async audit(scope, line, generation) {
+            await options.audit!(scope, line, generation);
+            if (line.operation === "calendar.event.delete") fencedDuringAudit = tools.fence();
+          },
+        });
+        return tools;
       });
       cleanups.push(() => spy.mockRestore());
     }
@@ -3475,6 +3517,18 @@ for (const fault of ["busy", "disconnect", "purge"] as const)
             return;
           }
           const tools = app.wsHost.googleTools!;
+          if (fault === "audit") {
+            held.resolve();
+            const answer = await pending;
+            expect(fencedDuringAudit).toBeDefined();
+            await fencedDuringAudit;
+            count = tools.purge().unrecordedWrites;
+            expect(answer, "CALENDAR_COMPENSATION_AUDIT_FENCE").toMatchObject({
+              ok: false,
+              error: { code: "outcome_unknown", reason: "cancelled" },
+            });
+            return;
+          }
           try {
             await until(
               () => calls.callsOf("delete_event").length === 1,
@@ -3502,7 +3556,8 @@ for (const fault of ["busy", "disconnect", "purge"] as const)
     expect([lines.length, count], "CALENDAR_COMPENSATION_ACCOUNTED").toEqual(
       fault === "purge" ? [0, 1] : [1, 0],
     );
-    if (fault !== "purge")
+    if (fault === "audit") expect(lines[0]).toMatchObject({ outcome: "returned" });
+    else if (fault !== "purge")
       expect(lines[0]).toMatchObject({
         outcome: "refused",
         code: fault === "busy" ? "unavailable" : "outcome_unknown",
@@ -3992,51 +4047,68 @@ for (const stage of ["refresh", "audit"] as const)
   }, 60000);
 
 for (const failure of ["handle", "journal"] as const)
-  test(`calendar confirmed ${failure} failure rechecks the audience after audit`, async () => {
-    const { fake, audit } = await hostedTurn(
-      "pi",
-      async (call) => {
-        const answer = await call(calendarEvent, createAssembly);
-        expect(answer, "CALENDAR_AUDIT_AUDIENCE").toMatchObject({
-          ok: false,
-          error: {
-            code: "recording_unavailable",
-            reason: "chat_not_marked",
-            message: expect.stringContaining("Check Calendar before trying again"),
+  for (const gap of ["audit", "covered", "marked"] as const)
+    test(`calendar confirmed ${failure} failure rechecks the audience during ${gap}`, async () => {
+      const { fake, audit } = await hostedTurn(
+        "pi",
+        async (call) => {
+          const answer = await call(calendarEvent, createAssembly);
+          expect(answer, "CALENDAR_AUDIT_AUDIENCE").toMatchObject({
+            ok: false,
+            error: {
+              code: "recording_unavailable",
+              reason: gap === "covered" ? "note_record_unavailable" : "chat_not_marked",
+              message: expect.stringContaining("Check Calendar before trying again"),
+            },
+          });
+        },
+        {
+          calendarScopes: calendarWrites,
+          policy: writePolicy,
+          answer: approveCalendar,
+          scenario: { create_event: { data: savedAssembly } },
+          prepare(app) {
+            seedServingDb(app.db, (db) =>
+              db.run(
+                failure === "handle"
+                  ? "CREATE TRIGGER refuse_handle BEFORE INSERT ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Loom busy'); END"
+                  : "CREATE TRIGGER refuse_result BEFORE UPDATE ON google_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
+              ),
+            );
+            if (gap !== "audit") {
+              const table = gap === "covered" ? "google_note_prints" : "google_chat_markers";
+              seedServingDb(app.db, (db) =>
+                db.run(
+                  `CREATE TRIGGER refuse_record BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'Loom busy'); END`,
+                ),
+              );
+              return;
+            }
+            const tools = app.wsHost.googleTools!;
+            const invoke = tools.call.bind(tools);
+            const audited = app.db.query(
+              "SELECT 1 FROM governance_events WHERE kind='google_call'",
+            );
+            const spy = spyOn(tools, "call").mockImplementation((turn, call) =>
+              invoke({ ...turn, sessionId: () => (audited.get() ? null : turn.sessionId()) }, call),
+            );
+            cleanups.push(() => {
+              spy.mockRestore();
+            });
           },
-        });
-      },
-      {
-        calendarScopes: calendarWrites,
-        policy: writePolicy,
-        answer: approveCalendar,
-        scenario: { create_event: { data: savedAssembly } },
-        prepare(app) {
-          seedServingDb(app.db, (db) =>
-            db.run(
-              failure === "handle"
-                ? "CREATE TRIGGER refuse_handle BEFORE INSERT ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Loom busy'); END"
-                : "CREATE TRIGGER refuse_result BEFORE UPDATE ON google_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
-            ),
-          );
-          const tools = app.wsHost.googleTools!;
-          const invoke = tools.call.bind(tools);
-          const audited = app.db.query("SELECT 1 FROM governance_events WHERE kind='google_call'");
-          const spy = spyOn(tools, "call").mockImplementation((turn, call) =>
-            invoke({ ...turn, sessionId: () => (audited.get() ? null : turn.sessionId()) }, call),
-          );
-          cleanups.push(() => {
-            spy.mockRestore();
-          });
+          async inspect(app) {
+            expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
+              state: failure === "handle" ? "confirmed" : "unknown",
+            });
+          },
         },
-        async inspect(app) {
-          expect(app.db.query("SELECT state FROM google_inverses").get()).toEqual({
-            state: failure === "handle" ? "confirmed" : "unknown",
-          });
-        },
-      },
-    );
-    expect(audit.map((e) => e.payload.outcome)).toEqual(["refused", "withheld"]);
-    expect(audit[1]!.payload.callId, "CALENDAR_AUDIT_CORRECTION").toBe(audit[0]!.payload.callId);
-    expect(fake.calls).toEqual(["create_event"]);
-  }, 60000);
+      );
+      expect(audit.map((e) => e.payload.outcome)).toEqual(
+        gap === "audit" ? ["refused", "withheld"] : ["refused"],
+      );
+      if (gap === "audit")
+        expect(audit[1]!.payload.callId, "CALENDAR_AUDIT_CORRECTION").toBe(
+          audit[0]!.payload.callId,
+        );
+      expect(fake.calls).toEqual(["create_event"]);
+    }, 60000);

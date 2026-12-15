@@ -225,6 +225,8 @@ export function createGoogleInverseReader(db: Database) {
       const alias = calendar === "primary" ? account : calendar === account ? "primary" : calendar;
       // Also search the independent precondition. A lost reply leaves no
       // result id, and damage to the inverse can remove its target entirely.
+      // For a compensating delete the create had no preassigned id. Its
+      // full result fingerprint can still identify an unresolved change.
       const target = calendarTargetDigest(account, calendar, eventId);
       type Evidence = Pick<
         InverseRow,
@@ -241,7 +243,13 @@ export function createGoogleInverseReader(db: Database) {
           WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
         ) ELSE 0 END
         OR (${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN
-          (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
+          (state <> 'confirmed' AND EXISTS (
+            SELECT 1 FROM json_each(inverse_json) AS field
+            WHERE CASE WHEN field.key='result' AND field.type='object' THEN
+              EXISTS (SELECT 1 FROM json_each(field.value) WHERE key='fingerprint' AND value=?)
+            ELSE 0 END
+          ))
+          OR (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
             OR NOT EXISTS (SELECT 1 FROM json_each(inverse_json)
               WHERE key='calendar' AND type='text' AND length(trim(value)) BETWEEN 1 AND 2048))
           AND EXISTS (
@@ -252,7 +260,7 @@ export function createGoogleInverseReader(db: Database) {
               ELSE 0 END
           )
         ELSE 0 END))`)
-        .all(brainId, account, target, fingerprint, calendar, alias, eventId, eventId);
+        .all(brainId, account, target, fingerprint, fingerprint, calendar, alias, eventId, eventId);
       // A compensation changes the original row in place. Its own decision
       // orders that effect. An unknown or in-flight change has no safe order.
       let latest = 0;

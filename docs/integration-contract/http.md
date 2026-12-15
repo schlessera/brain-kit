@@ -2540,7 +2540,9 @@ change even if Google still shows the earlier snapshot. A confirmed
 compensation takes its place in the sequence at its own approval. The journal checks
 the stored identifiers, the approved snapshot and a separate digest of
 the edit target. A damaged operation or missing event ID cannot hide
-an uncertain edit that the remaining evidence identifies.
+an uncertain edit that the remaining evidence identifies. The full result
+fingerprint can also identify an uncertain compensating deletion if the
+create receipt lost its event ID.
 An explicit rate refusal (HTTP 429) or missing endpoint (HTTP 404) consumes
 the approval but leaves the entry eligible for a fresh preview.
 If Google asks permission for the read, only a separate, valid event-read
@@ -2550,7 +2552,9 @@ If the account lock times out, the host returns `unavailable/account_busy`
 and records the refusal. Request a fresh preview to try again.
 An uncertain dispatch consumes the entry. Only local journal cleanup can
 be retried. No notification can be recalled. Disconnect accounts for a
-dispatched compensation under the same rule as a Calendar write.
+dispatched compensation under the same rule as a Calendar write. Even
+during the final audit, a disconnect withholds the result and returns
+`outcome_unknown/cancelled` without dispatching again.
 
 <a id="google-disconnect"></a>
 

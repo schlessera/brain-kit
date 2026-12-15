@@ -2014,7 +2014,11 @@ recorded snapshot. If the chat cannot save the event handle after a
 confirmed change, or if either handle expires before release, only the
 original audience receives `unavailable/calendar_handle_not_saved` with
 confirmation that the change succeeded. Read the event again for a new
-handle. The journal keeps the confirmed effect. A lost or unverifiable reply returns
+handle. The journal keeps the confirmed effect. If the note record or
+chat marker fails, the host withholds confirmation even when a local
+handle or journal error would otherwise report success. It returns
+`recording_unavailable` and advises checking Calendar before trying again.
+A lost or unverifiable reply returns
 `outcome_unknown` and must be checked before another request. The host
 never retries a write. A rate refusal (`rate_limited/http_429`) or missing
 endpoint (`transport_incompatible/http_404`) leaves no uncertain change.
