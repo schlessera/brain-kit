@@ -3274,6 +3274,8 @@ export interface FileContentResponse {
   mtime: number;
   mime?: string;
   content?: string; // omitted for binary
+  /** SHA-256 of the original HTML bytes, before decoding text. */
+  htmlSha256?: string;
 }
 
 export interface FileResolveResponse {

@@ -1134,8 +1134,11 @@ test("export protects both a linked source entry and its physical database", asy
 });
 
 test("interrupted staging holds runtime, claim and acquisition gates, then resumes exactly once", async () => {
-  const f = await world(),
-    snapshot = await exportInboxSnapshot(f.db, f.root, AT),
+  const f = await world();
+  f.db
+    .exec(`INSERT INTO file_links VALUES ('voyage','token','ithaca','https://share.example','voyage.html',3,1);
+    INSERT INTO file_link_parts VALUES ('voyage',0,X'010203')`);
+  const snapshot = await exportInboxSnapshot(f.db, f.root, AT),
     target = directory(),
     path = join(target, "ui.sqlite");
   const original = fs.link;
@@ -1186,6 +1189,11 @@ test("interrupted staging holds runtime, claim and acquisition gates, then resum
   );
   expect(starts).toBe(0);
   expect(createInboxStore(db).exportState()).toEqual(before);
+  db.exec("UPDATE file_link_parts SET bytes = X'010204'");
+  await expect(restoreInboxSnapshot(snapshot, path, target, AT)).rejects.toThrow(
+    "inbox_restore_nonempty",
+  );
+  db.exec("UPDATE file_link_parts SET bytes = X'010203'");
   expect(await restoreInboxSnapshot(snapshot, path, target, AT)).toEqual({
     resumed: true,
     recovered: 1,

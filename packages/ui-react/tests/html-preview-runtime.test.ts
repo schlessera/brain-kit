@@ -12,6 +12,7 @@ import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 // itself anywhere, carrying what it can read, and a tab shows untrusted content
 // under the app's host. A change to either is meant to be a reviewed diff.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -851,7 +852,10 @@ describe.skipIf(!executablePath)(
             expect(framed.parentTitle).toBe("threw:SecurityError");
 
             const tab = await openInTab(opened);
-            expect(tab.url()).toBe(`${app.origin}/api/files/html?path=voyage%2Freport.html`);
+            const sha256 = createHash("sha256").update(REPORT).digest("hex");
+            const pinned = `${app.origin}/api/files/html?path=voyage%2Freport.html&sha256=${sha256}`;
+            expect(frame.url()).toBe(pinned);
+            expect(tab.url()).toBe(pinned);
             expect(await tab.locator("#ran").textContent()).toBe("Script ran in the tab");
             const tabbed = await report(tab);
             expect(tabbed.ctx).toBe("tab");

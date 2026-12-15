@@ -54,11 +54,8 @@ export function setup(db: Database, scope: { authMode: AuthMode; brain: string; 
       return db
         .transaction(() => {
           if (!owner(principal, Date.now())) return false;
-          db.query("DELETE FROM file_links WHERE id = ? AND brain = ? AND origin = ?").run(
-            id,
-            scope.brain,
-            scope.origin,
-          );
+          // A hostname change disables old links but must not prevent the owner reclaiming space.
+          db.query("DELETE FROM file_links WHERE id = ? AND brain = ?").run(id, scope.brain);
           return true;
         })
         .immediate();

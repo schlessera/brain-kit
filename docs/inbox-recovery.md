@@ -46,6 +46,12 @@ carries them inside the UI database, as earlier releases kept them, and a
 restored installation moves them out again on its first start. Restore needs
 no journal file at the target.
 
+[Public HTML links](http-api.md#public-html-links) include their frozen
+bytes and access tokens in this image. A backup predating a revocation
+predates the deletion of that token. Keep the public listener inaccessible
+after a rollback until the owner has reconciled Shared links and revoked
+any that should no longer work.
+
 Session drafts (#979) are in the same image: their text, image bytes,
 revisions, tombstones, idempotency receipts and accepted-send records.
 Restore returns them to the capture point. A draft deleted or sent after the

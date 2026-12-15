@@ -396,3 +396,77 @@ test("the private operator behind a trusted TLS proxy can publish and revoke wit
     await t.teardown();
   }
 });
+
+test("the HTML content digest identifies the original UTF-16 bytes including the BOM", async () => {
+  const path = "loom.html";
+  const bytes = Buffer.from("\uFEFF" + HTML, "utf16le");
+  const source = join(app.brainPath, path);
+  writeFileSync(source, bytes);
+  const headers = requestHeaders(owner.cookie);
+  const response = await app.fetch("/api/files/content?path=" + path, { headers });
+  expect(response.status).toBe(200);
+  const { htmlSha256 } = (await response.json()) as { htmlSha256: string };
+  expect(htmlSha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+  const preview = () => app.fetch(`/api/files/html?path=${path}&sha256=${htmlSha256}`, { headers });
+  const create = () => manage("POST", "", JSON.stringify({ path, sha256: htmlSha256 }));
+  expect(Buffer.from(await (await preview()).arrayBuffer())).toEqual(bytes);
+
+  writeFileSync(source, Buffer.from("\uFEFF" + HTML.replace("lit", "dim"), "utf16le"));
+  for (const result of [await preview(), await create()]) {
+    expect(result.status).toBe(409);
+    expect(await result.json()).toEqual({ error: "file_changed" });
+  }
+  writeFileSync(source, bytes);
+  expect(Buffer.from(await (await preview()).arrayBuffer())).toEqual(bytes);
+  const created = await create();
+  expect(created.status).toBe(201);
+  const link = (await created.json()) as { url: string };
+  expect(Buffer.from(await recipient(link.url).arrayBuffer())).toEqual(bytes);
+});
+
+test("after a hostname change the owner can revoke inactive links to reclaim quota", async () => {
+  const link = await publish();
+  seedServingDb(app.app.db, (db) =>
+    db
+      .query("UPDATE file_links SET origin = ?, size = ? WHERE id = ?")
+      .run("https://old.example", 128 * 1024 * 1024, link.id),
+  );
+  expect(recipient(link.url).status).toBe(404);
+  expect((await manage("POST", "", reviewed())).status).toBe(429);
+  expect(await (await manage("GET")).json()).toEqual({
+    enabled: true,
+    links: [{ id: link.id, path: link.path, createdAt: link.createdAt, inactive: true }],
+  });
+  expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [] });
+  const replacement = await publish();
+  expect(await recipient(replacement.url).text()).toBe(HTML);
+});
+
+test("a link from another brain is hidden, unavailable and cannot be revoked here", async () => {
+  const local = await publish();
+  const foreign = await publish();
+  seedServingDb(app.app.db, (db) =>
+    db.query("UPDATE file_links SET brain = ? WHERE id = ?").run("another-brain", foreign.id),
+  );
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [local] });
+  expect(recipient(foreign.url).status).toBe(404);
+  expect((await manage("DELETE", "/" + foreign.id)).status).toBe(204);
+  expect(app.app.db.query("SELECT brain FROM file_links WHERE id = ?").get(foreign.id)).toEqual({
+    brain: "another-brain",
+  });
+  expect(await recipient(local.url).text()).toBe(HTML);
+});
+
+test("the HTML preview refuses bytes different from the version reviewed in Files", async () => {
+  const sha256 = createHash("sha256").update(HTML.replace("lit", "dim")).digest("hex");
+  const url = `/api/files/html?path=${PATH}&sha256=${sha256}`;
+  const headers = requestHeaders(owner.cookie);
+  const mismatch = await app.fetch(url, { headers });
+  expect(mismatch.status).toBe(409);
+  expect(await mismatch.json()).toEqual({ error: "file_changed" });
+  const head = await app.fetch(url, { method: "HEAD", headers });
+  expect(head.status).toBe(409);
+  expect(await head.text()).toBe("");
+  expect(await (await app.fetch("/api/files/html?path=" + PATH, { headers })).text()).toBe(HTML);
+});

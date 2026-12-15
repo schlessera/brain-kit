@@ -15,4 +15,4 @@ CREATE TABLE file_link_parts (
   part INTEGER NOT NULL,
   bytes BLOB NOT NULL,
   PRIMARY KEY (link_id, part)
-) STRICT, WITHOUT ROWID;
+) STRICT;

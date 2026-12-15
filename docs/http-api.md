@@ -926,7 +926,8 @@ caller on all of these and on `/api/files/tree`, and the tree and
 
 Default response is `FileContentResponse`:
 `{ path, kind: "markdown" | "html" | "text" | "binary", size, mtime, mime,
-content?: string }`. Binary files return metadata at any size. When the
+content?: string, htmlSha256?: string }`. HTML carries a lowercase hex
+SHA-256 of the file bytes before text decoding. Binary files return metadata at any size. When the
 extension does not determine the kind, classification reads at most the first
 4 KiB. Text content is limited to 25 MiB (26,214,400 bytes).
 
@@ -1628,7 +1629,10 @@ knowledge-base content or narrow existing generic `/api/share` intake.
 `GET /api/files/html?path=…` is protected and serves an `.html`/`.htm` file
 (extension matched case-insensitively, on the requested path and on the file
 it resolves to) under the same path and auth rules as the raw file route.
-The preview accepts files up to 25 MiB (26,214,400 bytes). Missing `path` is
+The preview accepts files up to 25 MiB (26,214,400 bytes). Files passes
+`htmlSha256` as the optional `sha256` query parameter to bind the iframe,
+new tab and preview check to the loaded version. A different digest on
+GET or HEAD returns 409 `file_changed`. Missing `path` is
 400 `missing_path`. Another extension or a symlink to a non-HTML file is 400
 `not_html`. An oversized HTML preview is 413 `{ error:"file_too_large", size }`.
 Path and missing-file errors follow the raw route. This is an internal UI
@@ -1671,7 +1675,9 @@ trusted TLS proxy, preserve Host and forward the scheme.
 
 - `GET /api/files/links?capability=1` returns only `{ enabled }`. Without the
   query it returns `{ enabled, links }` with each active snapshot's `id`, source
-  `path`, public `url` and `createdAt` in epoch milliseconds.
+  `path`, public `url` and `createdAt` in epoch milliseconds. Links from a
+  previous sharing origin have `inactive: true` in place of `url`. The owner
+  can still revoke them to release their storage.
 - `POST /api/files/links` accepts JSON `{ path, sha256 }` up to 16 KiB. The
   server checks the lowercase hex SHA-256 of the loaded file against the
   bytes it will publish. The preview path, extension and 25 MiB limit apply.

@@ -1,4 +1,5 @@
 import type { Logger } from "@opentelemetry/api-logs";
+import { createHash } from "node:crypto";
 import { closeSync, fstatSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { posix } from "node:path";
@@ -405,14 +406,21 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       if (!path) return c.json({ error: "missing_path" }, 400);
       if (!HTML_REQUEST.test(path)) return c.json({ error: "not_html" }, 400);
       try {
+        // A pinned preview and the public copy must match the same loaded file, even across edits.
+        const digest = c.req.query("sha256");
         const preview = await readHtmlPreview(
           path,
           brainRoot,
-          c.req.method === "HEAD",
+          c.req.method === "HEAD" && digest === undefined,
           admission(c, deps.attachmentReadable),
         );
         if (!preview) return c.json({ error: "not_html" }, 400);
-        return new Response(preview.bytes, {
+        if (
+          digest !== undefined &&
+          createHash("sha256").update(preview.bytes!).digest("hex") !== digest
+        )
+          return c.json({ error: "file_changed" }, 409);
+        return new Response(c.req.method === "HEAD" ? null : preview.bytes, {
           status: 200,
           headers: {
             "Content-Type": "text/html; charset=utf-8",

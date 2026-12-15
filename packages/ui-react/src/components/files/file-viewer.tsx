@@ -2,7 +2,7 @@ import type { BrainUiRoot } from "../../root.js";
 import type { FileState } from "../../stores/file-state.js";
 import { useLayoutEffect, useRef, useState } from "react";
 import { focusFileEntryHeading } from "../../lib/file-entry-focus.js";
-import { useFileStore } from "../../stores/file-store.js";
+import { htmlPreviewUrl, useFileStore } from "../../stores/file-store.js";
 import {
   useContentRendererDeclarations,
   ContentRendererSurface,
@@ -198,8 +198,8 @@ function ViewerBody({
   }
   return (
     <FileViewerHtml
-      key={`${content.path}@${content.mtime}`}
-      src={htmlPreviewUrl(root, content.path)}
+      key={fileVersion(content)}
+      src={htmlPreviewUrl(root.apiBase(), content)}
       onCheck={() => {
         void root.stores.file.getState().checkPreview(content, true);
       }}
@@ -207,9 +207,8 @@ function ViewerBody({
   );
 }
 
-/** The sandboxed, script-running HTML route (#1084), for the iframe and a new tab. */
-export function htmlPreviewUrl(root: BrainUiRoot, path: string): string {
-  return `${root.apiBase()}/files/html?path=${encodeURIComponent(path)}`;
+function fileVersion(content: FileContentResponse): string {
+  return `${content.path}@${content.mtime}:${content.htmlSha256 ?? ""}`;
 }
 
 function Toolbar({
@@ -253,14 +252,16 @@ function Toolbar({
         content && shareOptions.length > 0 ? (
           // Keyed by the file: a prepared share is dropped when the viewer shows another one.
           <FileShareMenu
-            key={`${content.path}@${content.mtime}`}
+            key={fileVersion(content)}
             file={markLoaded && !tooLarge ? content : null}
             options={shareOptions}
           />
         ) : null
       }
       openInTab={
-        !tooLarge && content?.kind === "html" ? htmlPreviewUrl(root, content.path) : undefined
+        markLoaded && !tooLarge && content?.kind === "html"
+          ? htmlPreviewUrl(root.apiBase(), content)
+          : undefined
       }
       untrusted={untrusted.control}
       untrustedCue={untrusted.cue}

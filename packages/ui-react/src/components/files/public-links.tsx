@@ -17,14 +17,18 @@ import { watchSignIn } from "../../lib/auth-lock.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { ShareMenu, type ShareMenuOption } from "../share/share-menu.js";
 
-const link = z.object({
+const details = z.object({
   id: z.string().min(1),
   path: z.string(),
-  url: z.url({ protocol: /^https?$/ }),
   createdAt: z.number(),
 });
-type PublicLink = z.infer<typeof link>;
-const list = z.object({ enabled: z.literal(true), links: z.array(link) });
+const link = details.extend({
+  url: z.url({ protocol: /^https?$/ }),
+  inactive: z.literal(false).optional(),
+});
+const listedLink = z.union([link, details.extend({ inactive: z.literal(true) })]);
+type PublicLink = z.infer<typeof listedLink>;
+const list = z.object({ enabled: z.literal(true), links: z.array(listedLink) });
 const privateRequest = { credentials: "include", cache: "no-store" } as const;
 
 const Enabled = createContext<boolean | undefined>(undefined);
@@ -114,9 +118,10 @@ export function FileShareMenu({
     enabled &&
     file?.kind === "html" &&
     typeof file.content === "string" &&
+    typeof file.htmlSha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(file.htmlSha256) &&
     /\.html?$/i.test(file.path) &&
-    !isOriginal(file.path) &&
-    !!globalThis.crypto?.subtle;
+    !isOriginal(file.path);
   if (selected && (!eligible || selected !== file)) setSelected(null);
   if (eligible) {
     options = [
@@ -161,6 +166,7 @@ function LinksDialog({
 }) {
   const root = useBrainUiRoot();
   const endpoint = `${root.apiBase()}/files/links`;
+  const signedOut = useMemo(() => watchSignIn(root.authLock), [root]);
   const [display, setDisplay] = useState<Display>({ kind: source ? "confirm" : "loading" });
   const lifetime = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
@@ -185,26 +191,25 @@ function LinksDialog({
 
   async function create() {
     const signal = lifetime.current?.signal;
-    if (!source || source.content === undefined || !signal || display.kind !== "confirm") return;
-    const signedOut = watchSignIn(root.authLock);
+    const file = root.stores.file.getState();
+    if (
+      !source?.htmlSha256 ||
+      !signal ||
+      signal.aborted ||
+      display.kind !== "confirm" ||
+      signedOut() ||
+      file.currentContent !== source ||
+      file.currentPath !== source.path
+    )
+      return;
     setDisplay({ kind: "creating" });
     try {
-      const digest = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(source.content),
-      );
-      // Hash the loaded version. Never start a publication for a replaced view or sign-in.
-      if (signal.aborted || signedOut() || root.stores.file.getState().currentContent !== source)
-        return;
-      const sha256 = Array.from(new Uint8Array(digest), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join("");
       const body = await requestJson(root.request, endpoint, {
         ...privateRequest,
         signal,
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: source.path, sha256 }),
+        body: JSON.stringify({ path: source.path, sha256: source.htmlSha256 }),
       });
       if (!signal.aborted) setDisplay({ kind: "ready", links: [link.parse(body)] });
     } catch (error) {
@@ -285,10 +290,10 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
     if (created) field.current?.focus();
   }, [created]);
   const busy = status === "revoking";
-  async function copy() {
+  async function copy(url: string) {
     setStatus("copying");
     try {
-      await navigator.clipboard.writeText(item.url);
+      await navigator.clipboard.writeText(url);
       // Revoke stays available during a clipboard prompt. A late reply cannot restore a revoked URL.
       setStatus((current) => (current === "copying" ? "copied" : current));
     } catch {
@@ -320,15 +325,19 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
       <p className="text-xs text-muted-foreground">
         Shared {new Date(item.createdAt).toLocaleString()}
       </p>
-      <input
-        ref={field}
-        aria-label="Public URL"
-        readOnly
-        disabled={busy}
-        value={item.url}
-        onFocus={(event) => event.currentTarget.select()}
-        className="w-full min-w-0 rounded border border-border bg-background px-3 py-2 font-mono text-xs"
-      />
+      {item.inactive ? (
+        <p>Previous share hostname. This link is inactive.</p>
+      ) : (
+        <input
+          ref={field}
+          aria-label="Public URL"
+          readOnly
+          disabled={busy}
+          value={item.url}
+          onFocus={(event) => event.currentTarget.select()}
+          className="w-full min-w-0 rounded border border-border bg-background px-3 py-2 font-mono text-xs"
+        />
+      )}
       <div role="status" className="text-xs">
         {status === "copied" && "Link copied."}
         {status === "manual" && "Copy the selected URL manually."}
@@ -343,13 +352,15 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
           onClick={() => void revoke()}
           disabled={busy}
         />
-        <Button
-          label="Copy link"
-          block={false}
-          reach
-          onClick={() => void copy()}
-          disabled={busy || status === "copying"}
-        />
+        {!item.inactive && (
+          <Button
+            label="Copy link"
+            block={false}
+            reach
+            onClick={() => void copy(item.url)}
+            disabled={busy || status === "copying"}
+          />
+        )}
       </div>
     </div>
   );

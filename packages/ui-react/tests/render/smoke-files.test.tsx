@@ -16,7 +16,7 @@ import {
   supportingInput,
 } from "./smoke-harness.js";
 import { describe, expect, mock, test } from "bun:test";
-import { act, fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { FileTree } from "../../src/components/files/file-tree.js";
@@ -45,6 +45,7 @@ describe("public HTML links", () => {
   const url = "https://links.example/s/ithaca";
   const createdAt = Date.parse("2026-07-12T09:00:00Z");
   const link = { id: "raft", path, url, createdAt };
+  const htmlSha256 = Bun.SHA256.hash("Ithaca", "hex");
 
   test("Files only reads shared URLs on demand and can revoke one after its scratch file is gone", async () => {
     const calls: string[] = [];
@@ -102,8 +103,134 @@ describe("public HTML links", () => {
     }
   });
 
-  test("a changed file refuses the confirmed HTML version and never offers a URL", async () => {
-    const body = "<p>Ithaca — the crossing.</p>";
+  test("a link from a previous hostname can still be revoked without exposing its URL", async () => {
+    const previous = { id: "sail", path: "voyage/sail.html", createdAt, inactive: true };
+    const deleted: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (target, init) => {
+        if (target === "/api/files/links?capability=1") return Response.json({ enabled: true });
+        if (target === "/api/files/links")
+          return Response.json({ enabled: true, links: [previous, link] });
+        if (init?.method === "DELETE") {
+          deleted.push(target);
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ entries: [] });
+      },
+    });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FilePanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      fireEvent.click(await view.findByRole("button", { name: "Shared links" }));
+      const row = within(await view.findByRole("group", { name: previous.path }));
+      expect(row.getByText(previous.path)).toBeTruthy();
+      expect(row.getByText(`Shared ${new Date(createdAt).toLocaleString()}`)).toBeTruthy();
+      expect(row.getByText("Previous share hostname. This link is inactive.")).toBeTruthy();
+      expect(row.queryByRole("textbox")).toBeNull();
+      expect(row.queryByRole("button", { name: "Copy link" })).toBeNull();
+      fireEvent.click(row.getByRole("button", { name: "Revoke link" }));
+      await view.findByText("Link revoked.");
+      expect(deleted).toEqual(["/api/files/links/sail"]);
+      expect((view.getByRole("textbox", { name: "Public URL" }) as HTMLInputElement).value).toBe(
+        url,
+      );
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("the iframe and new tab track replacement HTML with the same path and mtime", async () => {
+    const root = createBrainUiRoot({ storage: null, request: async () => Response.json({}) });
+    const content = { kind: "html" as const, path, content: "Ithaca", size: 6, mtime: createdAt };
+    root.stores.file.setState({ currentPath: path, currentContent: { ...content, htmlSha256 } });
+    // Keep the frame detached. The browser suite exercises the actual navigation.
+    const container = document.createElement("div");
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FileViewer />
+      </BrainUiProvider>,
+      { container, baseElement: container },
+    );
+    const preview = (digest: string) => {
+      const src = `/api/files/html?path=${encodeURIComponent(path)}&sha256=${digest}`;
+      const frame = view.getByTitle("HTML preview");
+      expect(frame.getAttribute("src")).toBe(src);
+      expect(view.getByTitle("Open in new tab").getAttribute("href")).toBe(src);
+      return frame;
+    };
+    try {
+      const first = preview(htmlSha256);
+      const next = Bun.SHA256.hash("Athena", "hex");
+      await act(() =>
+        root.stores.file.setState({
+          currentContent: { ...content, content: "Athena", htmlSha256: next },
+        }),
+      );
+      expect(preview(next).isSameNode(first)).toBe(false);
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("confirming a stale dialog cannot publish the replaced HTML", async () => {
+    const submitted: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (target, init) => {
+        if (target === "/api/files/links?capability=1") return Response.json({ enabled: true });
+        if (init?.method === "POST") submitted.push(target);
+        return Response.json({});
+      },
+    });
+    const currentContent = {
+      kind: "html" as const,
+      path,
+      content: "Ithaca",
+      size: 6,
+      mtime: createdAt,
+      htmlSha256,
+    };
+    root.stores.file.setState({ currentPath: path, currentContent, viewMode: "raw" });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FileViewer />
+      </BrainUiProvider>,
+    );
+    try {
+      fireEvent.click(view.getByRole("button", { name: "Share" }));
+      fireEvent.click(await view.findByRole("menuitem", { name: "Create public link" }));
+      const create = await view.findByRole("button", { name: "Create link" });
+      // The store changes before React has removed the previous confirmation.
+      create.addEventListener(
+        "click",
+        () =>
+          root.stores.file.setState({
+            currentContent: {
+              ...currentContent,
+              content: "Athena",
+              htmlSha256: Bun.SHA256.hash("Athena", "hex"),
+            },
+          }),
+        { once: true },
+      );
+      fireEvent.click(create);
+      expect(view.queryByRole("dialog", { name: "Create public link" })).toBeNull();
+      expect(submitted).toEqual([]);
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("a changed file refuses the confirmed UTF-16 byte digest and never offers a URL", async () => {
+    const bytes = Buffer.from("\uFEFF<p>Ithaca — the crossing.</p>", "utf16le");
+    const sha256 = Bun.SHA256.hash(bytes, "hex");
     const submitted: unknown[] = [];
     const root = createBrainUiRoot({
       storage: null,
@@ -121,8 +248,9 @@ describe("public HTML links", () => {
       currentContent: {
         kind: "html",
         path,
-        content: body,
-        size: Buffer.byteLength(body),
+        content: bytes.toString("utf8"),
+        size: bytes.length,
+        htmlSha256: sha256,
         mtime: createdAt,
       },
       viewMode: "raw",
@@ -145,9 +273,7 @@ describe("public HTML links", () => {
       expect((await view.findByRole("alert")).textContent).toBe(
         "This file changed. Reopen it before sharing.",
       );
-      expect(submitted).toEqual([
-        { path, sha256: "212aecf48a47e7f98158825450294f767a64b4c29a05edaf8c2c9fc0aac58c7e" },
-      ]);
+      expect(submitted).toEqual([{ path, sha256 }]);
       expect(view.queryByRole("textbox", { name: "Public URL" })).toBeNull();
     } finally {
       view.unmount();
@@ -196,7 +322,7 @@ describe("public HTML links", () => {
     }
   });
 
-  test.each(["disabled", "refused", "unsupported"])(
+  test.each(["disabled", "refused", "unsupported", "missing digest"])(
     "the %s host keeps local HTML sharing only",
     async (host) => {
       const root = createBrainUiRoot({
@@ -212,7 +338,14 @@ describe("public HTML links", () => {
       });
       root.stores.file.setState({
         currentPath: path,
-        currentContent: { kind: "html", path, content: "Ithaca", size: 6, mtime: createdAt },
+        currentContent: {
+          kind: "html",
+          path,
+          content: "Ithaca",
+          size: 6,
+          mtime: createdAt,
+          ...(host === "missing digest" ? {} : { htmlSha256 }),
+        },
         viewMode: "raw",
       });
       const view = render(
