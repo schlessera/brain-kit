@@ -12,32 +12,19 @@ import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from
 import { dirname, join, resolve } from "path";
 import { parseFrontmatter } from "@schlessera/brain/module";
 
+import { runCli } from "../../core/tests/cli-harness";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner";
 import { bindContentIndexQueries } from "../../core/src/queries/bound";
 import { openDatabase } from "../src/db";
 import { checkOpportunityStages, ensurePipelineIndex } from "../src/pipeline";
 import { ingestJobs } from "../src/scrape";
+import type { RawJob } from "../src/types";
 
 const tempDir = tempDirs({ scope: "file" });
 
-const BRAIN_BIN = resolve(import.meta.dir, "../../core/src/cli/brain.ts");
-
-async function brain(
-  root: string,
-  ...args: string[]
-): Promise<{ stdout: string; stderr: string; code: number }> {
-  const proc = Bun.spawn(["bun", BRAIN_BIN, ...args], {
-    env: { ...process.env, BRAIN_ROOT: root, GEMINI_API_KEY: "", ANTHROPIC_API_KEY: "" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { stdout, stderr, code };
-}
-
+// Keep real exits and streams for scaffold, pipeline success and refusal,
+// and separate processes for the registry and index-to-audit handoffs.
+// Repeated command variants use the same CLI entry point serially.
 function makeBrain(files: Record<string, string> = {}): string {
   const root = tempDir("jobs-pipeline-");
   symlinkSync(resolve(import.meta.dir, "../../../node_modules"), join(root, "node_modules"));
@@ -57,28 +44,90 @@ const opportunity = (company: string, stage: string | null, updated = "2026-06-0
   `tags: [job-search]\nstatus: active\nrelevance: primary\n${stage ? `stage: ${stage}\n` : ""}${extra}---\n\n## Overview\n`;
 
 describe("jobs scaffold", () => {
+  function seed(root: string, job: RawJob, score?: { total: number; [key: string]: number }) {
+    const db = openDatabase(join(root, "jobs.db"));
+    try {
+      ingestJobs(db, [job]);
+      if (score)
+        db.query("UPDATE jobs SET relevance_score = ?, score_breakdown = ?").run(
+          score.total,
+          JSON.stringify(score),
+        );
+      return db.query<{ id: number }, []>("SELECT id FROM jobs").get()!.id;
+    } finally {
+      db.close();
+    }
+  }
+
   test("writes stage: researching, tags [job-search] and the research sections", async () => {
     const root = makeBrain();
-    const db = openDatabase(join(root, "jobs.db"));
-    ingestJobs(db, [
+    const id = seed(
+      root,
       {
         source: "remoteok",
         source_id: "1",
         title: "Trail Systems Engineer",
         company: "Ridge Works",
         url: "https://jobs.example/ridge-works/1",
+        source_url: "https://jobs.example/board/1",
+        location: "Ithaca",
+        description: "  Guide the fleet.  ",
+        salary_raw: "Negotiable",
+        salary_currency: "EUR",
+        salary_max: 150000,
       },
-    ]);
-    const id = (db.query("SELECT id FROM jobs").get() as { id: number }).id;
-    db.close();
+      { "sea-travel": 35, rank: 0, sailing_skill: 30.7, total: 65.7 },
+    );
 
-    const { code, stderr } = await brain(root, "jobs", "scaffold", String(id), "--json");
+    const { code, stderr, stdout } = await runCli(root, ["jobs", "scaffold", String(id), "--json"]);
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    const text = readFileSync(join(root, "career/opportunities/ridge-works/status.md"), "utf8");
-    const data = parseFrontmatter(text).data;
-    expect(data.stage).toBe("researching");
-    expect(data.tags).toEqual(["job-search"]);
-    for (const section of [
+    const path = join(root, "career/opportunities/ridge-works/status.md");
+    expect(JSON.parse(stdout)).toEqual({
+      created: path,
+      slug: "ridge-works",
+      jobId: id,
+      status: "interested",
+    });
+    const text = readFileSync(path, "utf8");
+    const { data } = parseFrontmatter(text);
+    const day = /^created: (.+)$/m.exec(text)?.[1];
+    expect(day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(data).toMatchObject({
+      type: "opportunity",
+      title: "Ridge Works — Trail Systems Engineer",
+      tags: ["job-search"],
+      status: "active",
+      relevance: "primary",
+      stage: "researching",
+      summary: "Trail Systems Engineer at Ridge Works",
+    });
+    expect(text).toContain(`\nupdated: ${day}\n`);
+    expect(text).toContain(`- ${day} — Scaffolded from the job scraper`);
+    expect(text.split("## Overview\n\n")[1]?.split("\n\n")[0]).toBe(
+      [
+        "- **Company:** Ridge Works",
+        "- **Role:** Trail Systems Engineer",
+        "- **Location:** Ithaca",
+        `- **Source:** remoteok (job id ${id})`,
+        "- **Listing:** https://jobs.example/ridge-works/1",
+        "- **Salary:** Negotiable",
+        "- **Relevance score:** 66/100 (sea travel 35, sailing skill 30.7)",
+      ].join("\n"),
+    );
+    expect(text).toEndWith("## Full Job Description\n\nGuide the fleet.\n");
+    const saved = openDatabase(join(root, "jobs.db"));
+    try {
+      expect(
+        saved.query("SELECT review_status,review_notes,reviewed_at FROM jobs WHERE id=?").get(id),
+      ).toEqual({
+        review_status: "interested",
+        review_notes: `Scaffolded opportunity directory career/opportunities/ridge-works/ on ${day}`,
+        reviewed_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      });
+    } finally {
+      saved.close();
+    }
+    expect(Array.from(text.matchAll(/^## (.+)$/gm), (match) => match[1])).toEqual([
       "Overview",
       "Fit Assessment",
       "Materials Sent",
@@ -86,24 +135,33 @@ describe("jobs scaffold", () => {
       "Timeline",
       "Notes",
       "Full Job Description",
-    ]) {
-      expect(text).toContain(`\n## ${section}\n`);
-    }
+    ]);
   });
 
   test("writes a salary known only by its bounds as an annual EUR range", async () => {
     const root = makeBrain();
-    const db = openDatabase(join(root, "jobs.db"));
-    ingestJobs(db, [
-      { source: "remoteok", source_id: "2", title: "Helm Engineer", company: "Ithaca Fleet" },
-    ]);
-    db.exec("UPDATE jobs SET salary_min = 12000000, salary_max = 15000000, salary_raw = NULL");
-    const id = (db.query("SELECT id FROM jobs").get() as { id: number }).id;
-    db.close();
+    const id = seed(root, {
+      source: "remoteok",
+      source_id: "2",
+      title: "Helm Engineer",
+      company: "Ithaca Fleet",
+      salary_min: 120000,
+      salary_max: 150000,
+      salary_currency: "EUR",
+    });
 
-    const { code, stderr } = await brain(root, "jobs", "scaffold", String(id), "--json");
+    const { code, stderr } = await runCliInProcess(root, [
+      "jobs",
+      "scaffold",
+      String(id),
+      "--json",
+    ]);
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const text = readFileSync(join(root, "career/opportunities/ithaca-fleet/status.md"), "utf8");
+    expect(text).not.toContain("**Location:**");
+    expect(text).not.toContain("**Listing:**");
+    expect(text).toContain("- **Relevance score:** 0/100\n");
+    expect(text).toContain("[TODO: paste the full listing; listings get taken down]");
     expect(text).toContain("- **Salary:** €120,000 - €150,000 (EUR, annual)\n");
   });
 });
@@ -146,10 +204,24 @@ describe("jobs pipeline", () => {
     const prose = "Where I track applications. Hand-written notes stay put.\n";
     const head = `---\ntype: index\ntitle: "Pipeline"\ncreated: 2026-01-01\nupdated: 2026-01-01\ntags: [job-search] # kept as written\n`;
     const root = makeBrain({ ...FILES, [INDEX]: `${head}---\n\n${prose}` });
-    const { code, stderr } = await brain(root, "jobs", "pipeline", "--json");
+    const { code, stderr, stdout } = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
 
+    expect(JSON.parse(stdout)).toEqual({
+      index: INDEX,
+      spec: "added",
+      written: [INDEX],
+      stale: [],
+      invalid: [],
+    });
     const text = readFileSync(join(root, INDEX), "utf8");
+    const activeStages = ["researching", "applied", "screening", "interviewing", "offer"];
+    expect(parseFrontmatter(text).data.registry).toEqual({
+      columns: ["link", "stage", "fit", "next_step", "deadline", "updated"],
+      where: { stage: [...activeStages, "closed"] },
+      sort: "-updated",
+      split: { key: "stage", tables: { Active: activeStages, Closed: ["closed"] } },
+    });
     // Every byte of the old frontmatter survives, the spec appended after it;
     // only `updated` moves, because the region changed.
     expect(text.replace(/^updated: \S+$/m, "updated: 2026-01-01")).toStartWith(
@@ -157,8 +229,6 @@ describe("jobs pipeline", () => {
     );
     expect(text).toContain(`\n---\n\n${prose}\n<!-- brain:generated:registry -->`);
     const { active, closed } = tables(text);
-    expect(active.length).toBeGreaterThan(0);
-    expect(closed.length).toBeGreaterThan(0);
     expect(active).toEqual([
       "| [[career/opportunities/birch/status]] | interviewing | — | Panel interview | 2026-07-02 | 2026-06-20 |",
       "| [[career/opportunities/aspen/status]] | researching | — | — | — | 2026-06-10 |",
@@ -170,29 +240,83 @@ describe("jobs pipeline", () => {
 
   test("creates the index when there is none, and a second run changes nothing", async () => {
     const root = makeBrain(FILES);
-    expect((await brain(root, "jobs", "pipeline")).code).toBe(0);
+    const created = await runCli(root, ["jobs", "pipeline"]);
+    expect(created.code, created.stderr).toBe(0);
+    expect(JSON.parse(created.stdout)).toEqual({
+      index: INDEX,
+      spec: "created",
+      written: [INDEX],
+      stale: [],
+      invalid: [],
+    });
     const first = readFileSync(join(root, INDEX), "utf8");
     expect(tables(first).active).toHaveLength(2);
-    const again = JSON.parse((await brain(root, "jobs", "pipeline", "--json")).stdout);
-    expect(again).toMatchObject({ spec: "kept", written: [] });
+    expect(parseFrontmatter(first).data).toMatchObject({
+      type: "index",
+      title: "Opportunity Pipeline",
+      tags: ["job-search"],
+      status: "active",
+      relevance: "primary",
+      summary: "Every tracked opportunity, by stage",
+    });
+    const again = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(JSON.parse(again.stdout)).toEqual({
+      index: INDEX,
+      spec: "kept",
+      written: [],
+      stale: [],
+      invalid: [],
+    });
     expect(readFileSync(join(root, INDEX), "utf8")).toBe(first);
     // From then on, `brain registry` keeps it current.
     writeFileSync(
       join(root, "career/opportunities/aspen/status.md"),
       opportunity("Aspen", "closed", "2026-06-25"),
     );
-    expect((await brain(root, "registry")).code).toBe(0);
-    expect(tables(readFileSync(join(root, INDEX), "utf8")).closed).toHaveLength(2);
+    const registry = await runCli(root, ["registry"]);
+    expect(registry.code, registry.stderr).toBe(0);
+    expect(tables(readFileSync(join(root, INDEX), "utf8"))).toEqual({
+      active: [
+        "| [[career/opportunities/birch/status]] | interviewing | — | Panel interview | 2026-07-02 | 2026-06-20 |",
+      ],
+      closed: [
+        "| [[career/opportunities/aspen/status]] | closed | — | — | — | 2026-06-25 |",
+        "| [[career/opportunities/cedar/status]] | closed | — | — | — | 2026-05-15 |",
+      ],
+    });
   });
 });
 
 describe("jobs pipeline refuses to guess", () => {
   const INDEX = "career/opportunities/_index.md";
 
+  test("adding the registry preserves CRLF and a custom spec is kept byte for byte", () => {
+    const head = "---\r\ntype: index\r\ntitle: Ithaca # keep\r\n";
+    const tail = "---\r\n\r\nCrew.\r\n";
+    const root = makeBrain({ [INDEX]: head + tail });
+    const full = join(root, INDEX);
+    expect(ensurePipelineIndex(root, "career/opportunities", "2026-07-12")).toEqual({
+      path: INDEX,
+      action: "added",
+    });
+    const added = readFileSync(full, "utf8");
+    expect(added).toStartWith(head + "registry:\r\n");
+    expect(added).toEndWith(tail);
+    expect(added).not.toMatch(/(?<!\r)\n/);
+    const custom = head + "registry: {columns: [link, fit]}\r\n" + tail;
+    writeFileSync(full, custom);
+    expect(ensurePipelineIndex(root, "career/opportunities", "2026-07-12")).toEqual({
+      path: INDEX,
+      action: "kept",
+    });
+    expect(readFileSync(full, "utf8")).toBe(custom);
+  });
+
   test("an index whose frontmatter never closes is reported and left as it is", async () => {
     const broken = "---\ntype: index\ntitle: Pipeline\n\nThe fence above is never closed.\n";
     const root = makeBrain({ [INDEX]: broken });
-    const { code, stderr } = await brain(root, "jobs", "pipeline");
+    const { code, stderr } = await runCli(root, ["jobs", "pipeline"]);
     expect(code).not.toBe(0);
     expect(stderr).toContain("frontmatter has no closing --- line");
     expect(readFileSync(join(root, INDEX), "utf8")).toBe(broken);
@@ -205,7 +329,7 @@ describe("jobs pipeline refuses to guess", () => {
     // The premise: the index is valid as it stands.
     expect(parseFrontmatter(text).data).toMatchObject({ type: "index", title: "Pipeline" });
     const root = makeBrain({ [INDEX]: text });
-    const { code, stderr } = await brain(root, "jobs", "pipeline");
+    const { code, stderr } = await runCliInProcess(root, ["jobs", "pipeline"]);
     expect(readFileSync(join(root, INDEX), "utf8")).toBe(text);
     expect(code).not.toBe(0);
     expect(stderr).toContain("its frontmatter layout cannot take the registry spec");
@@ -215,7 +339,7 @@ describe("jobs pipeline refuses to guess", () => {
     const root = makeBrain();
     const outside = tempDir("jobs-outside-");
     symlinkSync(outside, join(root, "career"));
-    const { code, stderr } = await brain(root, "jobs", "pipeline");
+    const { code, stderr } = await runCliInProcess(root, ["jobs", "pipeline"]);
     expect(readdirSync(outside)).toEqual([]);
     expect(code).not.toBe(0);
     expect(stderr).toContain("leaves the brain root");
@@ -252,7 +376,7 @@ describe("jobs pipeline refuses to guess", () => {
 describe("hygiene checks", () => {
   async function issues(files: Record<string, string>, now: Date) {
     const root = makeBrain(files);
-    expect((await brain(root, "index", "--json")).code).toBe(0);
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
     return checkOpportunityStages(
       { queries: bindContentIndexQueries(root), root, config: {} as never },
       now,
@@ -269,11 +393,14 @@ describe("hygiene checks", () => {
       NOW,
     );
     expect(found).toEqual([
-      expect.objectContaining({
+      {
         path: "career/opportunities/aspen/status.md",
         severity: "info",
+        category: "jobs-stage",
         message: "Opportunity has no `stage`",
-      }),
+        suggestion:
+          "Set stage: one of researching, applied, screening, interviewing, offer, closed",
+      },
     ]);
   });
 
@@ -286,15 +413,45 @@ describe("hygiene checks", () => {
       },
       NOW,
     );
-    expect(found.map((i) => i.path)).toEqual(["career/opportunities/old/status.md"]);
-    expect(found[0]).toMatchObject({ severity: "info", category: "jobs-stage" });
-    expect(found[0].message).toContain("92 days");
+    expect(found).toEqual([
+      expect.objectContaining({
+        path: "career/opportunities/old/status.md",
+        severity: "info",
+        category: "jobs-stage",
+        message: "Still researching, last updated 92 days ago (over 60)",
+      }),
+    ]);
+  });
+
+  test("only active status files beyond sixty full days get a stale suggestion", async () => {
+    const found = await issues(
+      {
+        "status.md": opportunity("Ithaca", "researching", "2026-05-12"),
+        "crew/status.md": opportunity("Crew", "researching", "2026-05-13"),
+        "crew/notstatus.md": opportunity("Sail", null),
+        "fleet/status.md": opportunity("Fleet", null).replace("status: active", "status: archived"),
+        "deck/status.md": opportunity("Deck", null).replace("type: opportunity", "type: note"),
+        "helm/status.md": opportunity("Helm", "researching", "2026-05-14"),
+      },
+      new Date("2026-07-12T23:59:59Z"),
+    );
+    expect(found).toEqual([
+      {
+        path: "status.md",
+        severity: "info",
+        category: "jobs-stage",
+        message: "Still researching, last updated 61 days ago (over 60)",
+        suggestion: "Close or advance it: set stage (and closed_reason when closing)",
+      },
+    ]);
   });
 
   test("brain audit reports the checks through the module", async () => {
     const root = makeBrain({ "career/opportunities/aspen/status.md": opportunity("Aspen", null) });
-    expect((await brain(root, "index", "--json")).code).toBe(0);
-    const out = JSON.parse((await brain(root, "audit", "--json")).stdout);
+    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    const audit = await runCli(root, ["audit", "--json"]);
+    expect(audit.code, audit.stderr).toBe(0);
+    const out = JSON.parse(audit.stdout);
     expect(out.issues).toContainEqual(
       expect.objectContaining({
         path: "career/opportunities/aspen/status.md",
