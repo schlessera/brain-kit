@@ -2036,3 +2036,58 @@ for (const damaged of ["confirmed", "undone"])
       "CALENDAR_CONFLICTING_EXPIRY",
     ).toEqual({ inverse_json: record, snapshot: null });
   });
+
+for (const damage of [
+  "duplicate inverse",
+  "malformed inverse",
+  "duplicate precondition",
+  "malformed precondition",
+]) {
+  test(`calendar unknown create keeps independent target evidence with a ${damage}`, async () => {
+    const { db, state, event, inverse } = fixture();
+    const { calendarTargetDigest } = await import("../src/google/calendar-writes.js");
+    const { createGoogleInverseReader } = await import("../src/google/undo.js");
+    const digest = (eventId: string | null) =>
+      calendarTargetDigest(inverse.accountIdentity, "primary", eventId);
+    const original = JSON.stringify({
+      kind: "calendar.remove",
+      calendar: "primary",
+      eventId: null,
+    });
+    const pre = JSON.stringify({ target: digest(null), binding: "b".repeat(64), snapshot: null });
+    const bad = damage.startsWith("duplicate") ? '{"key":"first","key":"last"}' : '{"key":';
+    const badInverse = damage.endsWith("inverse");
+    await state.commitGoogleDecision(event, inverse);
+    db.exec("PRAGMA ignore_check_constraints=ON");
+    try {
+      db.query(
+        "UPDATE google_inverses SET operation='calendar.event.create',inverse_json=?,precondition_json=?",
+      ).run(badInverse ? bad : original, badInverse ? pre : bad);
+    } finally {
+      db.exec("PRAGMA ignore_check_constraints=OFF");
+    }
+    await state.markInverseUnknown("ithaca", inverse.inverseId, {
+      id: "raft",
+      fingerprint: "a".repeat(64),
+      returnedTarget: digest("raft"),
+    });
+    const row = db
+      .query("SELECT state,inverse_json,precondition_json FROM google_inverses")
+      .get() as { state: string; inverse_json: string; precondition_json: string };
+    expect(row.state).toBe("unknown");
+    expect(badInverse ? row.inverse_json : row.precondition_json, "CALENDAR_KEEP_DAMAGED").toBe(
+      bad,
+    );
+    const reader = createGoogleInverseReader(db);
+    const changed = (id: string) =>
+      reader.calendarChanged(
+        inverse.brainId,
+        inverse.accountIdentity,
+        "primary",
+        id,
+        "0".repeat(64),
+      );
+    expect(changed("raft"), "CALENDAR_INDEPENDENT_TARGET").toBe(true);
+    expect(changed("other")).toBe(false);
+  });
+}

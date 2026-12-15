@@ -827,24 +827,29 @@ export function setup(db: Database) {
           if (!Array.isArray(confirmed)) {
             const { returnedTarget, ...result } = inverseResultSchema.parse(confirmed);
             const row = db
-              .query("SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?")
-              .get(sessionId, inverseId) as { inverse_json: string } | null;
-            if (row && storedRecord(row.inverse_json) !== null) {
-              db.query(`UPDATE google_inverses SET state='unknown',
-                precondition_json=CASE WHEN ? IS NULL OR NOT json_valid(precondition_json) THEN precondition_json ELSE json_set(precondition_json,'$.returnedTarget',?) END,
-                inverse_json=json_set(inverse_json,'$.result',json(?))
+              .query(
+                "SELECT inverse_json,precondition_json FROM google_inverses WHERE session_id=? AND inverse_id=?",
+              )
+              .get(sessionId, inverseId) as {
+              inverse_json: string;
+              precondition_json: string;
+            } | null;
+            if (!row) return;
+            // Keep each readable source independently, in this transaction.
+            // Even naming a malformed column in SET re-runs its CHECK.
+            db.query(
+              "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=?",
+            ).run(sessionId, inverseId);
+            if (returnedTarget && storedRecord(row.precondition_json) !== null)
+              db.query(`UPDATE google_inverses SET precondition_json=json_set(precondition_json,'$.returnedTarget',?)
+                WHERE session_id=? AND inverse_id=?`).run(returnedTarget, sessionId, inverseId);
+            if (storedRecord(row.inverse_json) !== null)
+              db.query(`UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result',json(?))
                 WHERE session_id=? AND inverse_id=?`).run(
-                returnedTarget ?? null,
-                returnedTarget ?? null,
                 JSON.stringify(result),
                 sessionId,
                 inverseId,
               );
-            } else {
-              db.query(
-                "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=?",
-              ).run(sessionId, inverseId);
-            }
             return;
           }
           const known = z.array(id).max(25).parse(confirmed);
