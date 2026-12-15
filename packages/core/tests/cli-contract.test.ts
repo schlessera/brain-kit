@@ -1292,11 +1292,27 @@ describe("output mode + exit codes", () => {
     }));
 
   test.concurrent("global surface is discoverable and unknown commands exit 1", async () => {
-    const [help, vLong, vShort, nestedVersion, bogus] = await Promise.all([
+    const [help, vLong, vShort, nestedContent, bogus] = await Promise.all([
       withCliSlot(() => runCli(root, ["--help"])),
       withCliSlot(() => runCli(root, ["--version"])),
       withCliSlot(() => runCli(root, ["-v"])),
-      withCliSlot(() => runCli(root, ["add", "-v"])),
+      withCliSlot(async () => {
+        // After the command, -v is note content. Keep the write and reindex
+        // away from concurrent readers of the shared corpus.
+        const brain = makeTempBrain();
+        try {
+          const result = await runCli(brain, ["add", "-v"]);
+          expect(result.code).toBe(0);
+          expect(JSON.parse(result.stdout)).toMatchObject({
+            action: "created",
+            path: "notes/v.md",
+          });
+          expect(existsSync(join(root, "notes/v.md"))).toBe(false);
+          return readFileSync(join(brain, "notes/v.md"), "utf8");
+        } finally {
+          cleanup(brain);
+        }
+      }),
       withCliSlot(() => runCli(root, ["bogus-command"])),
     ]);
     expect(help.code).toBe(0);
@@ -1309,8 +1325,7 @@ describe("output mode + exit codes", () => {
       expect(version.stdout).toBe(`${packageVersion()}\n`);
     }
 
-    expect(nestedVersion.stdout.trim()).not.toMatch(/^\d+\.\d+\.\d+$/);
-
+    expect(nestedContent).toMatch(/^-v$/m);
     expect(bogus.code).toBe(1);
     expect(bogus.stderr).toContain("Unknown command");
   });
