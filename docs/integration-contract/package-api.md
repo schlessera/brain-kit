@@ -1095,6 +1095,24 @@ changes here.
   them renders as before.
 - The icon map adds `mail`, `trash` and `hidden-copy`.
 
+## UI-kit Calendar approval cards
+
+`@schlessera/brain-ui-kit` exports `GoogleCalendarApprovalCard`,
+`GoogleCalendarApprovalCardProps` and `CalendarApprovalFields`. The caller
+supplies a validated [Calendar approval](wire.md#calendar-write-approval-additive-4226)
+as display props, with a calendar label, account, guest list including
+removals, notification choice, taint state and optional `onAllow` and
+`onDeny` callbacks. The owner is separate from guests. `ownerListed`
+indicates membership. Optional `guestTimes` holds preformatted lines
+for known differing zones.
+
+`operation` selects creation (`after`), update (`before` and `after`),
+deletion (`before`) or RSVP (`before`, organizer, prior and proposed
+responses and comments). Each event contains title, formatted `when`,
+location, description and visibility. Existing targets have scope
+`instance`. Updates and deletions accept `compensation` for a separate
+decision. The component offers no standing choice.
+
 ## UI-kit Google journal calls (additive, 0.46.0, #4216)
 
 `@schlessera/brain-ui-kit` exports `GoogleJournalCalls`, the presentational

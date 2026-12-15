@@ -415,13 +415,34 @@ function FullAddress({ href, host, domain }: { href: string; host: string; domai
   );
 }
 
+// These nodes belong to this render. Mark visible words after parsing so
+// neither Markdown boundaries nor the addresses sent to readLink change.
+function revealWords(nodes: (Block | Inline)[], reveal: (text: string) => string) {
+  for (const node of nodes) {
+    if ("text" in node) node.text = reveal(node.text);
+    if ("children" in node) revealWords(node.children, reveal);
+    if (node.type === "image") node.alt = reveal(node.alt);
+    if (node.type === "list") {
+      for (const item of node.items) revealWords(item.children, reveal);
+    }
+  }
+}
+
 export function UntrustedText(p: UntrustedTextProps) {
+  return <UntrustedTextView {...p} reveal={undefined} />;
+}
+
+// Internal rendering path for approval cards that reveal hidden characters.
+export function UntrustedTextView(
+  p: UntrustedTextProps & { reveal: ((text: string) => string) | undefined },
+) {
   const frame = p.frame ?? "box";
   const max = p.maxChars ?? Number.POSITIVE_INFINITY;
   const chars = Array.from(p.text);
   const cut = chars.length > max;
   const shown = cut ? chars.slice(0, max).join("") : p.text;
   const blocks = parseUntrusted(shown);
+  if (p.reveal) revealWords(blocks, p.reveal);
 
   const [active, setActive] = useState<Extract<LinkReading, { kind: "asks" }> | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
