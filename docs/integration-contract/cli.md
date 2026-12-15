@@ -285,8 +285,11 @@ printed plain text. Remove the flag to keep the original output, including
 in a pipe. The local briefing in `text` excludes the final newline added by
 the command. Only the explicit JSON form can contact Google.
 
-`calendar` is `{ date, time_zone, complete, events }`. The day runs between
-local midnights in the primary calendar's IANA zone. Each overlapping event
+`calendar` is `{ date, time_zone, complete, events }`. The day runs from the
+first instant of that date to the first instant of the next date in the
+primary calendar's IANA zone. If midnight repeats, use its first occurrence.
+If clocks skip midnight, use the first instant after the gap. These bounds
+also apply to all-day busy intervals. Each overlapping event
 has `{ start, end, all_day, untrusted: { title, truncated } }`. All-day dates
 have exclusive ends. Timed events have RFC 3339 timestamps. A missing title
 is null. The command checks up to ten calendar pages for the primary zone

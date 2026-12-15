@@ -423,3 +423,40 @@ test("Calendar-only catalog discovery checks just Calendar and cannot admit a Gm
   expect(gmail.error.reason).toBe("service_not_enabled");
   expect(fake.requests.map((r) => r.method)).toEqual(["tools/list"]);
 });
+
+// Havana moves its clocks at midnight. The first instant may be 01:00,
+// or the earlier of two occurrences of 00:00.
+for (const [date, from, to] of [
+  ["2026-03-07", "2026-03-07T05:00:00Z", "2026-03-08T05:00:00Z"],
+  ["2026-03-08", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z"],
+  ["2026-10-31", "2026-10-31T04:00:00Z", "2026-11-01T04:00:00Z"],
+  ["2026-11-01", "2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z"],
+] as const)
+  test(`Calendar briefing and busy intervals include the first instant around a midnight change on ${date}`, async () => {
+    const timeZone = "America/Havana";
+    const page = {
+      events: [{ ...event, start: { date }, end: { date: to.slice(0, 10) } }],
+      timeZone,
+      accessRole: "owner",
+    };
+    install({
+      steps: {
+        list_calendars: [{ data: { calendars: [{ ...primary, timeZone }] } }],
+        list_events: [{ data: page }, { data: page }],
+      },
+    });
+    await indexFixture(brain);
+    setSystemTime(new Date(from));
+    const result = await briefing();
+    expect(result.calendar).toMatchObject({
+      date,
+      complete: true,
+      events: [{ start: date, all_day: true }],
+    });
+    expect(fake.requests.at(-1)?.params.arguments).toMatchObject({ startTime: from, endTime: to });
+    const busy = await calendar(["freebusy", "--start", from, "--end", to]);
+    expect(busy.data.groups[0]).toMatchObject({
+      complete: true,
+      intervals: [{ start: from, end: to, all_day: true }],
+    });
+  });
