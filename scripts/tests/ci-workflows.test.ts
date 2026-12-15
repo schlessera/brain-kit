@@ -340,7 +340,7 @@ describe("runtime environment setup and proof budgets", () => {
     const setup = job.steps.find(
       (s) =>
         s.run ===
-        `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? "" : " --native"}`,
+        `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? " --wait" : " --native"}`,
     )!;
     const proof = job.steps.find((s) => s.id === "runtime_proof")!;
     test(`${name} retains a full proof budget after bounded environment setup`, () => {
@@ -366,6 +366,25 @@ describe("runtime environment setup and proof budgets", () => {
         return workflowProblems(Bun.YAML.stringify(workflow), "ci.yml");
       };
       expect(workflowProblems(source, "ci.yml")).toEqual([]);
+      if (name === "unit" || name === "determinism") {
+        const start = "bash scripts/ci-runtime-setup.sh --start";
+        expect(job.steps.findIndex((s) => s.run === start)).toBe(
+          job.steps.findIndex(
+            (s) => command(s) === "bun install --frozen-lockfile --backend=copyfile",
+          ) + 1,
+        );
+        expect(
+          mutate((j) => {
+            const [launch] = j.steps.splice(
+              j.steps.findIndex((s) => s.run === start),
+              1,
+            );
+            j.steps.push(launch!);
+          }),
+        ).toContain(
+          `ci.yml: ${name}: start runtime setup after installation and join after planning before proof`,
+        );
+      }
       expect(
         mutate((j) => {
           delete j.steps.find((s) => s.run === setup.run)!["timeout-minutes"];
@@ -1593,13 +1612,13 @@ test("the determinism job has the unit job's prerequisites and both aggregates o
   for (const prerequisite of [
     "bun install --frozen-lockfile --backend=copyfile",
     "bun scripts/ci-plan.ts",
-    "bash scripts/ci-runtime-setup.sh",
+    "bash scripts/ci-runtime-setup.sh --wait",
   ]) {
     expect(runs(unit.steps), prerequisite).toContain(prerequisite);
     expect(runs(job.steps), `UNIT_PREREQUISITE:${prerequisite}`).toContain(prerequisite);
   }
   expect(
-    runs(job.steps).indexOf("bash scripts/ci-runtime-setup.sh"),
+    runs(job.steps).indexOf("bash scripts/ci-runtime-setup.sh --wait"),
     "SETUP_BEFORE_REPETITION",
   ).toBeLessThan(runs(job.steps).indexOf(REPEAT));
   expect(runs(job.steps), "THE_PARTITION_COMMAND").toContain(REPEAT);
@@ -1645,7 +1664,7 @@ test("the determinism job has the unit job's prerequisites and both aggregates o
     original
       .slice(original.indexOf("  determinism:\n"))
       .replace(
-        "run: bash scripts/ci-runtime-setup.sh\n",
+        "run: bash scripts/ci-runtime-setup.sh --wait\n",
         "run: bash scripts/ci-runtime-setup.sh --native\n",
       );
   expect(workflowProblems(withoutSetup, "ci.yml"), "UNIT_SETUP_REQUIRED").toContain(
