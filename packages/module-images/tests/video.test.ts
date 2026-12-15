@@ -11,10 +11,13 @@ import { availableModels } from "../src/providers/index";
 import { configSchema } from "../src/module";
 import type { ImageInput, ImageRequest } from "../src/types";
 import { INLINE_VIDEO_MAX_BYTES, uploadVideo } from "../src/video";
+import { png, rgbaMask } from "./image-bytes";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 const UPLOAD = "https://generativelanguage.googleapis.com/upload/v1beta/files";
-const SESSION = `${UPLOAD}?upload_id=ithaca-1`;
+const session = (id: number) => `${UPLOAD}?upload_id=ithaca-${id}`;
+const file = (id: number) => `${BASE}/files/harbour${id}`;
+const interaction = `${BASE}/interactions`;
 const PNG_B64 = Buffer.from("fake-png-bytes").toString("base64");
 const clip = (bytes: number, mime = "video/webm"): ImageInput => ({
   data: new Uint8Array(bytes),
@@ -26,39 +29,63 @@ interface Call {
   method: string;
   url: string;
   headers: Headers;
+  body: RequestInit["body"];
 }
 
-/** A Files API and Interactions stand-in that records every request. */
+// The provider poll case runs through the real delay. Uploads that exercise
+// other behavior return ACTIVE on finalize, as the Files API also allows.
 function files(
-  states: string[] = ["PROCESSING", "ACTIVE"],
-  opts: { noUploadUrl?: boolean; deleteStatus?: number } = {},
+  opts: {
+    states?: string[];
+    noUploadUrl?: boolean;
+    noUri?: boolean;
+    failUpload?: number;
+    pollStatus?: number;
+    deleteStatus?: number;
+    interactionStatus?: number;
+  } = {},
 ) {
   const calls: Call[] = [];
-  let polls = 0;
+  const states = opts.states ?? ["ACTIVE"];
+  let uploads = 0;
+  const polls = new Map<number, number>();
+  function status(id: number, index: number) {
+    const state = states[index];
+    return {
+      name: `files/harbour${id}`,
+      state,
+      uri: state === "ACTIVE" && !opts.noUri ? file(id) : undefined,
+    };
+  }
   const send = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
-    calls.push({ method, url, headers: new Headers(init?.headers) });
-    if (url === UPLOAD) {
+    calls.push({ method, url, headers: new Headers(init?.headers), body: init?.body });
+    if (url === UPLOAD && method === "POST") {
+      uploads++;
       return new Response("{}", {
-        headers: opts.noUploadUrl ? {} : { "x-goog-upload-url": SESSION },
+        headers: opts.noUploadUrl ? {} : { "x-goog-upload-url": session(uploads) },
       });
     }
-    if (url === SESSION) {
-      return Response.json({ file: { name: "files/harbour1", state: states[0] } });
+    if (url === session(uploads) && method === "POST") {
+      if (opts.failUpload === uploads) return new Response(null, { status: 503 });
+      return Response.json({ file: status(uploads, 0) });
     }
-    if (url === `${BASE}/files/harbour1` && method === "GET") {
-      polls = Math.min(polls + 1, states.length - 1);
-      return Response.json({
-        name: "files/harbour1",
-        state: states[polls],
-        uri: `${BASE}/files/harbour1`,
-      });
+    for (let id = 1; id <= uploads; id++) {
+      if (url !== file(id)) continue;
+      if (method === "GET") {
+        const index = (polls.get(id) ?? 0) + 1;
+        polls.set(id, index);
+        return Response.json(status(id, index), { status: opts.pollStatus ?? 200 });
+      }
+      if (method === "DELETE") return Response.json({}, { status: opts.deleteStatus ?? 200 });
     }
-    if (url === `${BASE}/files/harbour1` && method === "DELETE") {
-      return Response.json({}, { status: opts.deleteStatus ?? 200 });
-    }
-    if (url === `${BASE}/interactions`) {
+    if (url === interaction && method === "POST") {
+      if (opts.interactionStatus)
+        return Response.json(
+          { error: { message: "fixture failure" } },
+          { status: opts.interactionStatus },
+        );
       return Response.json({
         steps: [
           {
@@ -74,118 +101,166 @@ function files(
 }
 
 const noWait = async () => {};
+const requests = (calls: Call[]) => calls.map(({ method, url }) => `${method} ${url}`);
+const start = [`POST ${UPLOAD}`, `POST ${session(1)}`];
+const immediateUpload = [...start, `POST ${interaction}`, `DELETE ${file(1)}`];
+function inputBlocks(calls: Call[]) {
+  const interactions = calls.filter((call) => call.url === interaction);
+  expect(interactions, "VIDEO_ONE_INTERACTION").toHaveLength(1);
+  return JSON.parse(String(interactions[0].body)).input;
+}
 
 describe("uploadVideo: the Files API lifecycle (#5790)", () => {
   test("starts a resumable upload, sends the bytes, waits for ACTIVE and can delete", async () => {
-    const { calls, send } = files();
-    const uploaded = await uploadVideo(clip(64), BASE, "k", send, noWait);
+    const { calls, send } = files({ states: ["PROCESSING", "PROCESSING", "ACTIVE"] });
+    const video = clip(64);
+    video.data.set([1, 23, 45, 67], 60);
+    const expectedBytes = Uint8Array.from(video.data);
+    const waits: number[][] = [];
+    const uploaded = await uploadVideo(video, BASE, "k", send, async (ms) => {
+      waits.push([calls.length, ms]);
+    });
+    expect(waits, "VIDEO_POLL_CADENCE").toEqual([
+      [2, 2_000],
+      [3, 2_000],
+    ]);
+    expect(JSON.parse(String(calls[0].body)), "VIDEO_DISPLAY_NAME").toEqual({
+      file: { display_name: "harbour.webm" },
+    });
     expect(uploaded.uri).toBe(`${BASE}/files/harbour1`);
-    expect(calls[0], "VIDEO_UPLOAD_START").toMatchObject({ method: "POST", url: UPLOAD });
     expect(calls[0].headers.get("x-goog-upload-protocol")).toBe("resumable");
     expect(calls[0].headers.get("x-goog-upload-command")).toBe("start");
     expect(calls[0].headers.get("x-goog-upload-header-content-type")).toBe("video/webm");
     expect(calls[0].headers.get("x-goog-upload-header-content-length")).toBe("64");
-    expect(calls[1]).toMatchObject({ method: "POST", url: SESSION });
     expect(calls[1].headers.get("x-goog-upload-command")).toBe("upload, finalize");
-    expect(calls[2], "VIDEO_UPLOAD_POLLED").toMatchObject({
-      method: "GET",
-      url: `${BASE}/files/harbour1`,
-    });
+    expect(calls[1].headers.get("x-goog-upload-offset"), "VIDEO_UPLOAD_OFFSET").toBe("0");
+    expect(calls[1].headers.get("content-length"), "VIDEO_UPLOAD_LENGTH").toBe("64");
+    const payload = calls[1].body as Blob;
+    expect(payload.type, "VIDEO_UPLOAD_MIME").toBe("video/webm");
+    expect(new Uint8Array(await payload.arrayBuffer()), "VIDEO_UPLOAD_BYTES").toEqual(
+      expectedBytes,
+    );
     expect(await uploaded.remove(), "VIDEO_UPLOAD_REMOVED").toBeNull();
-    expect(calls.at(-1), "VIDEO_UPLOAD_DELETED").toMatchObject({
-      method: "DELETE",
-      url: `${BASE}/files/harbour1`,
-    });
+    expect(requests(calls), "VIDEO_POLL_SEQUENCE").toEqual([
+      ...start,
+      `GET ${file(1)}`,
+      `GET ${file(1)}`,
+      `DELETE ${file(1)}`,
+    ]);
   });
 
   test("a clip that fails processing is deleted before the error surfaces", async () => {
-    const { calls, send } = files(["PROCESSING", "FAILED"]);
+    const { calls, send } = files({ states: ["PROCESSING", "FAILED"] });
     await expect(uploadVideo(clip(64), BASE, "k", send, noWait)).rejects.toThrow(
       /did not become ACTIVE \(FAILED\)/,
     );
-    expect(calls.at(-1), "VIDEO_FAILED_DELETED").toMatchObject({ method: "DELETE" });
+    expect(requests(calls), "VIDEO_FAILED_DELETED").toEqual([
+      ...start,
+      `GET ${file(1)}`,
+      `DELETE ${file(1)}`,
+    ]);
   });
 
   test("an upload that does not start is an error, with nothing to delete", async () => {
-    const { calls, send } = files(undefined, { noUploadUrl: true });
+    const { calls, send } = files({ noUploadUrl: true });
     await expect(uploadVideo(clip(64), BASE, "k", send, noWait)).rejects.toThrow(/did not start/);
-    expect(calls).toHaveLength(1);
+    expect(requests(calls)).toEqual([`POST ${UPLOAD}`]);
+  });
+
+  test("a poll error deletes the uploaded clip before rejecting", async () => {
+    const { calls, send } = files({ states: ["PROCESSING", "ACTIVE"], pollStatus: 503 });
+    await expect(
+      uploadVideo(clip(64), BASE, "k", send, noWait),
+      "VIDEO_POLL_ERROR",
+    ).rejects.toThrow(/reading files\/harbour1 failed \(503\)/);
+    expect(requests(calls), "VIDEO_POLL_ERROR_CLEANUP").toEqual([
+      ...start,
+      `GET ${file(1)}`,
+      `DELETE ${file(1)}`,
+    ]);
+  });
+
+  test("ACTIVE without a URI is unusable and still needs cleanup", async () => {
+    const { calls, send } = files({ noUri: true });
+    await expect(
+      uploadVideo(clip(64), BASE, "k", send, noWait),
+      "VIDEO_URI_REQUIRED",
+    ).rejects.toThrow(/did not become ACTIVE/);
+    expect(requests(calls), "VIDEO_URI_CLEANUP").toEqual([...start, `DELETE ${file(1)}`]);
   });
 });
 
-describe("gemini provider — video references (#5790)", () => {
-  const realFetch = globalThis.fetch;
+describe.serial("gemini provider — video references (#5790)", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
   afterEach(() => {
-    globalThis.fetch = realFetch;
+    Object.defineProperty(globalThis, "fetch", descriptor);
   });
   const NB3 = "gemini-nano-banana-3";
-  const interaction = (calls: Call[]) => calls.find((c) => c.url.endsWith("/interactions"));
-  let bodies: string[] = [];
   const install = (stand: ReturnType<typeof files>) => {
-    bodies = [];
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (String(input).endsWith("/interactions")) bodies.push(init?.body as string);
-      return stand.send(input, init);
-    }) as typeof fetch;
+    globalThis.fetch = stand.send;
     return stand.calls;
   };
 
   test("a small clip goes inline as a video block", async () => {
     const calls = install(files());
-    await geminiProvider.generate(NB3, { prompt: "a poster of this", references: [clip(32)] }, "k");
+    const video = clip(32);
+    video.data.set([1, 2, 3]);
+    await geminiProvider.generate(NB3, { prompt: "a poster of this", references: [video] }, "k");
     expect(
       calls.map((c) => c.url),
       "VIDEO_INLINE_NO_UPLOAD",
     ).toEqual([`${BASE}/interactions`]);
-    expect(JSON.parse(bodies[0]).input[1], "VIDEO_INLINE_BLOCK").toEqual({
+    expect(inputBlocks(calls)[1], "VIDEO_INLINE_BLOCK").toEqual({
       type: "video",
       mime_type: "video/webm",
-      data: Buffer.from(new Uint8Array(32)).toString("base64"),
+      data: Buffer.from(video.data).toString("base64"),
     });
   });
 
   test("a large clip is uploaded, sent by URI, and deleted after the call", async () => {
-    const calls = install(files());
+    const calls = install(files({ states: ["PROCESSING", "ACTIVE"] }));
     await geminiProvider.generate(
       NB3,
       { prompt: "a poster of this", references: [clip(INLINE_VIDEO_MAX_BYTES + 1, "video/mp4")] },
       "k",
     );
-    expect(JSON.parse(bodies[0]).input[1], "VIDEO_UPLOADED_BLOCK").toEqual({
+    expect(inputBlocks(calls)[1], "VIDEO_UPLOADED_BLOCK").toEqual({
       type: "video",
       mime_type: "video/mp4",
       uri: `${BASE}/files/harbour1`,
     });
-    const order = calls.map(
-      (c) => `${c.method} ${c.url.replace(BASE, "").replace(UPLOAD, "upload")}`,
-    );
-    expect(order.indexOf(`POST /interactions`)).toBeLessThan(
-      order.lastIndexOf(`DELETE /files/harbour1`),
-    );
-    expect(order.at(-1), "VIDEO_DELETED_AFTER_CALL").toBe("DELETE /files/harbour1");
-    expect(interaction(calls)).toBeDefined();
+    expect(requests(calls), "VIDEO_DELETED_AFTER_CALL").toEqual([
+      ...start,
+      `GET ${file(1)}`,
+      `POST ${interaction}`,
+      `DELETE ${file(1)}`,
+    ]);
   });
 
   test("clips share one inline budget: the one past it is uploaded", async () => {
     const calls = install(files());
     const half = Math.floor(INLINE_VIDEO_MAX_BYTES / 2) + 1;
+    const first = clip(half);
+    first.data[0] = 123;
     await geminiProvider.generate(
       NB3,
-      { prompt: "a poster of these", references: [clip(half), clip(half)] },
+      { prompt: "a poster of these", references: [first, clip(half)] },
       "k",
     );
-    const input = JSON.parse(bodies[0]).input;
-    expect(input[1], "VIDEO_INLINE_FIRST").toHaveProperty("data");
+    const input = inputBlocks(calls);
+    expect(Buffer.from(input[1].data, "base64").equals(first.data), "VIDEO_INLINE_FIRST").toBe(
+      true,
+    );
     expect(input[2], "VIDEO_UPLOADED_PAST_BUDGET").toEqual({
       type: "video",
       mime_type: "video/webm",
       uri: `${BASE}/files/harbour1`,
     });
-    expect(calls.at(-1)).toMatchObject({ method: "DELETE" });
+    expect(requests(calls)).toEqual(immediateUpload);
   });
 
   test("the images beside a clip count against the same budget", async () => {
-    install(files());
+    const calls = install(files());
     const half = Math.floor(INLINE_VIDEO_MAX_BYTES / 2) + 1;
     await geminiProvider.generate(
       NB3,
@@ -195,27 +270,110 @@ describe("gemini provider — video references (#5790)", () => {
       },
       "k",
     );
-    expect(JSON.parse(bodies[0]).input[2], "VIDEO_UPLOADED_BESIDE_IMAGE").toEqual({
+    expect(inputBlocks(calls)[2], "VIDEO_UPLOADED_BESIDE_IMAGE").toEqual({
       type: "video",
       mime_type: "video/webm",
       uri: `${BASE}/files/harbour1`,
     });
+    expect(requests(calls)).toEqual(immediateUpload);
   });
 
   test("a clip Google did not delete is named in the note", async () => {
-    install(files(undefined, { deleteStatus: 500 }));
+    const calls = install(files({ deleteStatus: 500 }));
     const result = await geminiProvider.generate(
       NB3,
       { prompt: "a poster of this", references: [clip(INLINE_VIDEO_MAX_BYTES + 1)] },
       "k",
     );
+    expect(requests(calls), "VIDEO_RETAINED_DELETE_ONCE").toEqual(immediateUpload);
     expect(result.note, "VIDEO_RETAINED_NAMED").toMatch(
       /files\/harbour1 was not deleted \(500\).*48 hours/,
     );
   });
 
+  test("a clip exactly at the inline limit never opens an upload", async () => {
+    const calls = install(files());
+    const video = clip(12 * 1024 * 1024);
+    video.data[video.data.length - 1] = 123;
+    await geminiProvider.generate(NB3, { prompt: "Ithaca", references: [video] }, "k");
+    expect(requests(calls), "VIDEO_EXACT_INLINE_LIMIT").toEqual([`POST ${interaction}`]);
+    const block = inputBlocks(calls)[1];
+    expect(Buffer.from(block.data, "base64").equals(video.data), "VIDEO_INLINE_BYTES").toBe(true);
+  });
+
+  test("distinct uploads keep their URI and MIME pairing and are both released", async () => {
+    const calls = install(files());
+    const size = INLINE_VIDEO_MAX_BYTES + 1;
+    await geminiProvider.generate(
+      NB3,
+      { prompt: "Ithaca", references: [clip(size), clip(size, "video/mp4"), clip(8)] },
+      "k",
+    );
+    expect(inputBlocks(calls), "VIDEO_INPUT_ORDER").toEqual([
+      { type: "text", text: "Ithaca" },
+      { type: "video", mime_type: "video/webm", uri: file(1) },
+      { type: "video", mime_type: "video/mp4", uri: file(2) },
+      { type: "video", mime_type: "video/webm", data: Buffer.alloc(8).toString("base64") },
+    ]);
+    expect(requests(calls).slice(0, 5)).toEqual([
+      ...start,
+      `POST ${UPLOAD}`,
+      `POST ${session(2)}`,
+      `POST ${interaction}`,
+    ]);
+    expect(requests(calls).slice(5).sort(), "VIDEO_ALL_RELEASED").toEqual([
+      `DELETE ${file(1)}`,
+      `DELETE ${file(2)}`,
+    ]);
+  });
+
+  test("a failed second upload releases the first without generating", async () => {
+    const calls = install(files({ failUpload: 2 }));
+    const video = clip(INLINE_VIDEO_MAX_BYTES + 1);
+    await expect(
+      geminiProvider.generate(NB3, { prompt: "Ithaca", references: [video, video] }, "k"),
+      "VIDEO_SECOND_UPLOAD_FAILURE",
+    ).rejects.toThrow(/upload failed \(503\)/);
+    expect(requests(calls), "VIDEO_FIRST_RELEASED").toEqual([
+      ...start,
+      `POST ${UPLOAD}`,
+      `POST ${session(2)}`,
+      `DELETE ${file(1)}`,
+    ]);
+  });
+
+  test("a refused interaction releases the clip and preserves the provider error", async () => {
+    const calls = install(files({ interactionStatus: 400 }));
+    await expect(
+      geminiProvider.generate(
+        NB3,
+        { prompt: "Ithaca", references: [clip(INLINE_VIDEO_MAX_BYTES + 1)] },
+        "k",
+      ),
+      "VIDEO_INTERACTION_FAILURE",
+    ).rejects.toThrow("Gemini: fixture failure");
+    expect(requests(calls), "VIDEO_INTERACTION_CLEANUP").toEqual(immediateUpload);
+  });
+
   test("a clip on Pro, with SVG or with a mask, and on OpenAI, is refused before any request", async () => {
+    const base = { data: png(512, 512), mime: "image/png" };
+    const layer = { data: rgbaMask(512, 512, (x, y) => x === 0 && y === 0), mime: "image/png" };
     const cases: [string, ImageRequest, RegExp][] = [
+      [
+        NB3,
+        { prompt: "x", references: [base, clip(8)], mask: layer },
+        /takes no mask, markup, SVG or upscale/,
+      ],
+      [
+        NB3,
+        { prompt: "x", references: [base, clip(8)], markup: layer },
+        /takes no mask, markup, SVG or upscale/,
+      ],
+      [
+        NB3,
+        { prompt: "x", references: [clip(8)], upscale: true },
+        /takes no mask, markup, SVG or upscale/,
+      ],
       ["gemini-3-pro-image", { prompt: "x", references: [clip(8)] }, /takes no video reference/],
       [
         NB3,
@@ -231,6 +389,7 @@ describe("gemini provider — video references (#5790)", () => {
       ).rejects.toThrow(why);
       expect(calls).toHaveLength(0);
     }
+    const calls = install(files());
     await expect(
       openaiProvider.generate(
         "gpt-image-2.6-sunburst",
@@ -238,6 +397,7 @@ describe("gemini provider — video references (#5790)", () => {
         "k",
       ),
     ).rejects.toThrow(/takes no video reference/);
+    expect(calls, "VIDEO_OPENAI_NO_REQUEST").toHaveLength(0);
   });
 });
 
