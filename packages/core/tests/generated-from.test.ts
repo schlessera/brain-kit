@@ -13,6 +13,7 @@ import { join } from "path";
 import { openDatabase, SCHEMA_VERSION } from "../src/lib/db";
 import { hybridSearch } from "../src/lib/search-engine";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const doc = (title: string, extra = "") =>
   `---\ntype: note\ntitle: ${title}\ncreated: 2026-01-01\nupdated: 2026-06-01\ntags: [t]\nstatus: active\nrelevance: secondary\n${extra}---\n\nThe lantern wick.\n`;
@@ -30,7 +31,7 @@ describe("over a temp brain", () => {
       join(root, "notes/generated.md"),
       doc("Lantern B", "generated_from: notes/written.md\n"),
     );
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    await indexFixture(root);
   });
 
   afterAll(() => cleanup(root));
@@ -83,7 +84,7 @@ describe("over a temp brain", () => {
     );
     try {
       const { stdout, code } = await runCli(root, ["validate", "--json"]);
-      expect(code).not.toBe(2);
+      expect(code).toBe(1);
       const issues = JSON.parse(stdout).issues as {
         file: string;
         level: string;
@@ -110,7 +111,8 @@ describe("over a temp brain", () => {
   test("validate reports a generated_from that is not a non-empty string", async () => {
     writeFileSync(join(root, "notes/bad.md"), doc("Bad", "generated_from: []\n"));
     try {
-      const { stdout } = await runCli(root, ["validate", "--json"]);
+      const { stdout, code } = await runCli(root, ["validate", "--json"]);
+      expect(code).toBe(1);
       const issues = (
         JSON.parse(stdout).issues as { file: string; level: string; message: string }[]
       ).filter((i) => i.file === "notes/bad.md" && i.message.includes("generated_from"));
@@ -167,7 +169,7 @@ test("a schema 10 index serves search, audit and stats read-only before anything
     writeFileSync(join(root, "brain.config.ts"), "export default {};\n");
     mkdirSync(join(root, "notes"), { recursive: true });
     writeFileSync(join(root, "notes/lamp.md"), doc("Lantern"));
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    await indexFixture(root);
     // Put the database back the way schema 10 left it.
     const db = openDatabase(join(root, ".brain-index", "brain.db"));
     db.run("ALTER TABLE documents DROP COLUMN generated_from");
@@ -207,7 +209,7 @@ test("a reader kept open across the migration sees the new column", async () => 
     writeFileSync(join(root, "brain.config.ts"), "export default {};\n");
     mkdirSync(join(root, "notes"), { recursive: true });
     writeFileSync(join(root, "notes/lamp.md"), doc("Lantern", "generated_from: notes/source.md\n"));
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    await indexFixture(root);
     const db = openDatabase(join(root, ".brain-index", "brain.db"));
     db.run("ALTER TABLE documents DROP COLUMN generated_from");
     db.run("INSERT OR REPLACE INTO index_metadata (key, value) VALUES ('schema_version', '10')");

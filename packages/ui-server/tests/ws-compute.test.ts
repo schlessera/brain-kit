@@ -15,9 +15,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { ComputeToolResult } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createBoatProvider } from "../../compute-boat/src/provider.js";
 import { fakeBoat } from "../../compute-boat/tests/helpers/fake-boat.js";
 import { createApp } from "../src/app.js";
@@ -41,12 +42,18 @@ type Script = (
 async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
   const root = await mkdtemp(resolve(tmpdir(), `odysseus-hosted-compute-${backendId}-`)),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Governed needs a brain with no dependency link (#6216); these turns run no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   const session = `sess-ithaca-${backendId}`;
   let turn = 0;
+  const requests: StartTurnRequest[] = [];
   const backend = makeFakeBackend({
     id: backendId,
-    startTurn: async ({ bridge, signal }) => {
+    startTurn: async (request) => {
+      const { bridge, signal } = request;
+      requests.push(request);
       const index = turn++;
       bridge.emit({ type: "session_info", sessionId: session, isNew: index === 0 });
       await scripts[index]!(bridge, signal, index);
@@ -119,6 +126,11 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
   return {
     app,
     fake,
+    /** Every turn so far ran governed, as this file's turns claim. */
+    expectGoverned: () => {
+      expect(requests.length, "COMPUTE_TURNS_STARTED").toBeGreaterThan(0);
+      for (const request of requests) expectRanGoverned(request, "COMPUTE_TURN_GOVERNED");
+    },
     vendor,
     session,
     frames,
@@ -243,6 +255,7 @@ for (const backendId of ["claude", "pi"] as const) {
         events.find((event) => event.kind === "outward_action")!.payload,
         "COMPUTE_OUTWARD_ACTION",
       ).toContain('"action":"compute_run"');
+      h.expectGoverned();
     } finally {
       await h.close();
     }
@@ -287,6 +300,7 @@ for (const backendId of ["claude", "pi"] as const) {
         `${backendId.toUpperCase()}_ABORT_CANCELS_JOB`,
       ).toEqual({ outcome: "cancelled", cleanup: "released" });
       expect(h.fake.liveSandboxes()).toBe(0);
+      h.expectGoverned();
     } finally {
       await h.close();
     }

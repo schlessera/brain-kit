@@ -243,6 +243,7 @@ export function createReferenceTools(options: {
         egress: input.egress,
         pendingRecording: input.pendingRecording,
         current: () => current(turnId, access) && input.current(),
+        ...(input.recordInput ? { recordInput: input.recordInput } : {}),
       };
     },
     /**

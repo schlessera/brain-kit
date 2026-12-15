@@ -115,13 +115,18 @@ export async function inspectModuleTool(
 async function loadModuleTools(
   module: LoadedModule,
 ): Promise<Array<{ name: string; tool: ModuleTool }>> {
+  const entries = Object.entries(module.manifest.tools ?? {});
+  // Overlap independent tool imports while keeping declaration order for errors and registration.
+  const inspected = await Promise.all(
+    entries.map(async ([localName, load]) => {
+      const name = `${module.manifest.name}_${localName}`;
+      return { name, result: await inspectModuleTool(name, load) };
+    }),
+  );
   const tools: Array<{ name: string; tool: ModuleTool }> = [];
-  for (const [localName, load] of Object.entries(module.manifest.tools ?? {})) {
-    const name = `${module.manifest.name}_${localName}`;
-    const inspected = await inspectModuleTool(name, load);
-    if (!inspected.tool)
-      throw new Error(inspected.problems.map((problem) => problem.message).join("; "));
-    tools.push({ name, tool: inspected.tool });
+  for (const { name, result } of inspected) {
+    if (!result.tool) throw new Error(result.problems.map((problem) => problem.message).join("; "));
+    tools.push({ name, tool: result.tool });
   }
   return tools;
 }
@@ -137,11 +142,21 @@ export async function registerModuleTools(
   owners: Map<string, string | null>,
 ): Promise<string[]> {
   const warnings: string[] = [];
-  for (const module of modules) {
-    // Use the startup snapshot; a running process keeps its registered tools.
-    if (module.state === "dormant") continue;
+  const active = modules.filter((module) => module.state !== "dormant");
+  // Overlap independent active module loads; register and check collisions in config order.
+  const loaded = await Promise.all(
+    active.map((module) =>
+      loadModuleTools(module).then(
+        (tools) => ({ ok: true as const, module, tools }),
+        (error: unknown) => ({ ok: false as const, module, error }),
+      ),
+    ),
+  );
+  for (const entry of loaded) {
+    const { module } = entry;
     try {
-      const tools = await loadModuleTools(module);
+      if (!entry.ok) throw entry.error;
+      const { tools } = entry;
       for (const { name } of tools) {
         if (owners.has(name)) {
           const owner = owners.get(name);

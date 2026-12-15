@@ -8,7 +8,7 @@ const sha = "a".repeat(40),
   tree = "b".repeat(40),
   parent = "c".repeat(40),
   digest = `sha256:${"d".repeat(64)}`;
-function fixture(event = "push", partitions = 8) {
+function fixture(event = "push", partitions = 12) {
   const run = {
     id: 42,
     run_attempt: 1,
@@ -114,7 +114,7 @@ test("complete immutable hosted observations refresh every measured file with ex
     parents: [parent],
   });
   expect(result.measurement.jobs.map((j) => j.elapsedSeconds)).toEqual(f.jobs.map(() => 120));
-  expect(result.measurement.jobs).toHaveLength(8);
+  expect(result.measurement.jobs).toHaveLength(12);
 });
 for (const [name, corrupt] of [
   [
@@ -255,21 +255,19 @@ for (const [name, corrupt] of [
     corrupt(f);
     await expect(f.refresh()).rejects.toThrow();
   });
-test("a ready confirmation (#4108) and a main or exhaustive run (#5808) each refresh from their eight partitions", async () => {
-  const confirmation = await fixture("pull_request", 8).refresh();
-  expect(confirmation.measurement.jobs.map((j) => j.shard)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-  expect(Object.keys(confirmation.seconds)).toHaveLength(8);
-  for (const event of ["push", "schedule", "workflow_dispatch"])
-    expect((await fixture(event, 8).refresh()).measurement.jobs).toHaveLength(8);
-  // The count is the cadence's cap, never whatever the run happens to contain.
-  await expect(
-    fixture("pull_request", 4).refresh(),
-    "CONFIRMATION_WITH_FORMER_MAIN_COUNT",
-  ).rejects.toThrow("Exactly 8 fresh successful unit jobs required");
-  for (const event of ["push", "schedule", "workflow_dispatch"])
-    await expect(fixture(event, 4).refresh(), `MAIN_WITH_FORMER_COUNT:${event}`).rejects.toThrow(
-      "Exactly 8 fresh successful unit jobs required",
+test("unit weight refresh requires the complete matrix for its cadence (#6195)", async () => {
+  for (const event of ["pull_request", "push", "schedule", "workflow_dispatch"]) {
+    const cap = event === "pull_request" ? 16 : 12;
+    const result = await fixture(event, cap).refresh();
+    expect(result.measurement.jobs.map((j) => j.shard)).toEqual(
+      Array.from({ length: cap }, (_, i) => i + 1),
     );
+    expect(Object.keys(result.seconds)).toHaveLength(cap);
+    for (const wrong of [8, cap === 12 ? 16 : 12])
+      await expect(fixture(event, wrong).refresh(), event).rejects.toThrow(
+        `Exactly ${cap} fresh successful unit jobs required`,
+      );
+  }
 });
 test("missing-weight guard names the unweighted 120 second file and passes after weighting", () => {
   const file = "tests/odysseus-long.test.ts",

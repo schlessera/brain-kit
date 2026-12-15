@@ -8,7 +8,8 @@ import type { Database } from "bun:sqlite";
 
 import { openDatabase } from "../src/lib/db";
 import { walkLinks } from "../src/lib/link-walk";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, makeTempBrain } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 let root: string;
 let reader: Database;
@@ -16,7 +17,7 @@ let writer: Database;
 
 beforeAll(async () => {
   root = makeTempBrain();
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   reader = openDatabase(`${root}/.brain-index/brain.db`);
   writer = openDatabase(`${root}/.brain-index/brain.db`);
 });
@@ -46,11 +47,21 @@ test("a document deleted between the traversal and the node lookup still has its
     },
   );
   expect(deletedMidWalk).toBe(true);
+  expect(edges).toHaveLength(2);
+  expect(edges).toContainEqual({
+    source: "me/identity.md",
+    target: "me/basics/short-bio.md",
+    resolved: true,
+  });
   expect(edges).toContainEqual({
     source: "me/identity.md",
     target: "context/current-focus.md",
     resolved: true,
   });
+  // Once the walk ends the same reader must see the writer's deletion.
+  expect(
+    reader.query("SELECT path FROM documents WHERE path = ?").get("context/current-focus.md"),
+  ).toBeNull();
   expect(nodes.map((n) => n.path)).toEqual([
     "context/current-focus.md",
     "me/basics/short-bio.md",

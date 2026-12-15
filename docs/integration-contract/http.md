@@ -2036,6 +2036,12 @@ The cursor and subsequent subscription retain that choice. Omitting it keeps
 the original strict version-1 record shape. This metadata grants no authority
 and never infers attribution for opaque transport.
 
+Additively for #3615, `repositories=1` requests `github_read` provenance and
+the trusted admission of an immutable repository read, as
+[the wire contract](wire.md#historical-admission-evidence-additive-3609)
+describes. No other value or duplicate parameter is accepted; without it those
+records carry null provenance and no admission.
+
 Additively for #4513, `attribution=1` requests the host's attribution
 verdicts. The host decides attribution: its collector notes every tool name it
 observes under each tool-use ID of a turn (from any hook, result or loss

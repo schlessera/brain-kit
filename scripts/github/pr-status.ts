@@ -293,6 +293,23 @@ export async function main(argv: readonly string[], io: StatusIo): Promise<numbe
     return 0;
   }
 
+  // The merge workflow compares the REST PR's recorded base with the branch
+  // tip. Even a current synthetic merge ref cannot substitute for that read.
+  const [head, baseRef, recordedBase] = JSON.parse(
+    must(gh, [
+      "api",
+      `repos/${repo}/pulls/${number}`,
+      "--jq",
+      "[.head.sha, .base.ref, .base.sha] | tojson",
+    ]),
+  );
+  if (
+    head !== pr.headRefOid ||
+    baseRef !== pr.baseRefName ||
+    typeof recordedBase !== "string" ||
+    !/^[a-f0-9]{40}$/.test(recordedBase)
+  )
+    throw new Error("Cannot establish the recorded base for this PR head and branch");
   const liveBase = must(gh, [
     "api",
     `repos/${repo}/git/ref/heads/${pr.baseRefName}`,
@@ -340,6 +357,7 @@ export async function main(argv: readonly string[], io: StatusIo): Promise<numbe
     draft: pr.isDraft,
     head: pr.headRefOid,
     baseRef: pr.baseRefName,
+    recordedBase,
     liveBase,
     mergeable: pr.mergeable,
     mergeState: pr.mergeStateStatus,
@@ -361,33 +379,36 @@ export async function main(argv: readonly string[], io: StatusIo): Promise<numbe
     };
     status.unchanged = unchanged;
     moved = !unchanged.head || !unchanged.base;
-    if (expectBase && !unchanged.base) {
-      const gained = JSON.parse(
-        must(gh, [
-          "api",
-          `repos/${repo}/compare/${expectBase}...${liveBase}`,
-          "--jq",
-          "[.files[].filename] | tojson",
-        ]),
-      ) as string[];
-      const mine = changedFiles(gh, repo, number),
-        changed = new Set(mine.flat());
-      // Either list can be cut short by GitHub. An overlap read from part of a list is not the whole overlap.
-      const incomplete: string[] = [];
-      if (gained.length >= COMPARE_FILE_LIMIT)
-        incomplete.push(
-          `the base gained ${COMPARE_FILE_LIMIT} files or more, and GitHub's comparison lists only the first ${COMPARE_FILE_LIMIT}`,
-        );
-      if (mine.length < pr.changedFiles)
-        incomplete.push(
-          `read ${mine.length} of the ${pr.changedFiles} files this pull request changes`,
-        );
-      status.baseGained = {
-        files: gained.length,
-        overlapsThisPr: gained.filter((file) => changed.has(file)),
-        ...(incomplete.length ? { overlapIncomplete: incomplete } : {}),
-      };
-    }
+  }
+  // Surface overlap on the first read, while qualification may still be
+  // running. Only explicit expectations affect the recheck exit status.
+  const compareFrom = expectBase ?? (pr.state === "OPEN" ? recordedBase : undefined);
+  if (compareFrom && compareFrom !== liveBase) {
+    const gained = JSON.parse(
+      must(gh, [
+        "api",
+        `repos/${repo}/compare/${compareFrom}...${liveBase}`,
+        "--jq",
+        "[.files[].filename] | tojson",
+      ]),
+    ) as string[];
+    const mine = changedFiles(gh, repo, number),
+      changed = new Set(mine.flat());
+    // Either list can be cut short by GitHub. An overlap read from part of a list is not the whole overlap.
+    const incomplete: string[] = [];
+    if (gained.length >= COMPARE_FILE_LIMIT)
+      incomplete.push(
+        `the base gained ${COMPARE_FILE_LIMIT} files or more, and GitHub's comparison lists only the first ${COMPARE_FILE_LIMIT}`,
+      );
+    if (mine.length < pr.changedFiles)
+      incomplete.push(
+        `read ${mine.length} of the ${pr.changedFiles} files this pull request changes`,
+      );
+    status.baseGained = {
+      files: gained.length,
+      overlapsThisPr: gained.filter((file) => changed.has(file)),
+      ...(incomplete.length ? { overlapIncomplete: incomplete } : {}),
+    };
   }
   print(status);
   return moved ? 1 : 0;

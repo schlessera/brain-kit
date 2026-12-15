@@ -26,6 +26,7 @@ import { observeOutwardPlan, prepareOutwardPlan } from "@schlessera/brain-host-r
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
@@ -117,7 +118,10 @@ async function hostedApp(release: () => Promise<void> = async () => {}) {
   const storage = spyOn(startup, "isManagedWorkerStartupView").mockReturnValue(true);
   const root = await mkdtemp(resolve(tmpdir(), "odysseus-github-network-")),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Governed needs a brain with no dependency link (#6216); these turns run no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
     resolve(brain, "context/policies/governance.md"),
@@ -239,12 +243,14 @@ async function hostedApp(release: () => Promise<void> = async () => {}) {
     queryGovernanceEvents(app.db, { kinds: ["egress_connection"], limit: 20 })
       .map((event) => event.payload as Record<string, unknown>)
       .filter((payload) => payload.host === "api.github.com");
-  const finished = (count: number) =>
-    until(
+  const finished = async (count: number) => {
+    await until(
       () => seen.length === count && !app.wsHost.coordinator.isTurnActive(),
       () => ({ seen, records: records() }),
       15_000,
     );
+    for (const turn of seen) expectRanGoverned(turn.request, "GITHUB_NETWORK_TURN_GOVERNED");
+  };
   return {
     app,
     github,

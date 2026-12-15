@@ -41,8 +41,8 @@
     "owner": "packages/core/src/lib/module-loader.ts",
     "inputs": [
       {
-        "expression": "Bun.resolveSync(specifier, root)",
-        "scope": "importManifest",
+        "expression": "Bun.resolveSync(`${key}/module`, configRoot)",
+        "scope": "resolveManifestTarget",
         "targets": [
           "packages/module-diagrams/package.json",
           "packages/module-diagrams/src/module.ts",
@@ -70,8 +70,8 @@
         ]
       },
       {
-        "expression": "import(specifier.startsWith(\"/\") ? specifier : Bun.resolveSync(specifier, root))",
-        "scope": "importManifest",
+        "expression": "import(target.resolvedEntry)",
+        "scope": "importResolvedManifest",
         "targets": [
           "packages/module-diagrams/package.json",
           "packages/module-diagrams/src/module.ts",

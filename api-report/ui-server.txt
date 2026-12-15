@@ -1439,6 +1439,22 @@ signatures (every public export and the types it is made of)
                         }, z.core.$strict>;
                         kind: z.ZodLiteral<"tunnel_authority">;
                         verifiedBy: z.ZodLiteral<"host_proxy">;
+                    }, z.core.$strict>, z.ZodObject<{
+                        acquisitionId: z.ZodString;
+                        commit: z.ZodString;
+                        contentHash: z.ZodString;
+                        immutable: z.ZodLiteral<true>;
+                        kind: z.ZodLiteral<"github_read">;
+                        ownerId: z.ZodString;
+                        ref: z.ZodString;
+                        repository: z.ZodObject<{
+                            host: z.ZodLiteral<"github.com">;
+                            kind: z.ZodLiteral<"github_repository">;
+                            owner: z.ZodString;
+                            repository: z.ZodString;
+                            repositoryId: z.ZodString;
+                        }, z.core.$strict>;
+                        verifiedBy: z.ZodLiteral<"managed_acquisition">;
                     }, z.core.$strict>]>;
                     signalId: z.ZodString;
                 }, z.core.$strict>>;

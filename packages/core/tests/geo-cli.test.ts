@@ -13,18 +13,24 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { SCRATCH_MAX_BYTES } from "../src/lib/scratch.js";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness.js";
+import { runCliInProcess } from "./cli-in-process-runner";
 
+// Keep process boundaries for cross-command caches, root discovery, actual
+// exit codes, large writes and human output. Exercise variants in process.
 let root: string, server: Server, endpoint: string;
 let requests: { path: string; body: string; userAgent: string | undefined }[];
 let onRequest: (() => void) | undefined;
-const gpx =
+const firstSection =
   '<gpx version="1.1"><trk><trkseg>' +
   '<trkpt lat="0" lon="0"><ele>0</ele><time>2026-07-01T08:00:00Z</time></trkpt>' +
-  '<trkpt lat="0" lon="0.001"><ele>0</ele><time>2026-07-01T08:01:00Z</time></trkpt>' +
+  '<trkpt lat="0" lon="0.001"><ele>0</ele><time>2026-07-01T08:01:00Z</time></trkpt>';
+const endTrack = "</trkseg></trk></gpx>";
+const gpx =
+  firstSection +
   '<trkpt lat="95" lon="0.003"/>' +
   '<trkpt lat="0" lon="0.004"><ele>0</ele><time>2026-07-01T09:00:00Z</time></trkpt>' +
   '<trkpt lat="0" lon="0.005"><ele>0</ele><time>2026-07-01T09:02:00Z</time></trkpt>' +
-  "</trkseg></trk></gpx>";
+  endTrack;
 
 beforeEach(async () => {
   root = makeTempBrain({ empty: true });
@@ -122,32 +128,55 @@ afterEach(async () => {
 describe("actual brain geo command contracts", () => {
   test("forward geocoding emits one nonempty qualified JSON document and shares the disk cache across commands", async () => {
     const first = await runCli(root, ["geo", "geocode", "Harbour", "--json"]);
-    // Failing-first assertion observes the real command envelope before any JSON parsing or request assertion.
-    expect(first.stdout).toContain('"operation": "geocode"');
-    expect(first.code).toBe(0);
+    expect(first.code, first.stderr).toBe(0);
     const result = JSON.parse(first.stdout);
-    expect(result.value).toHaveLength(2);
+    expect(result.operation).toBe("geocode");
+    expect(result.value).toMatchObject([
+      { displayName: "Harbour, Ithaca", point: { lat: 38.36, lon: 20.72 }, accuracyM: null },
+      { displayName: "Harbour, Other Island", point: { lat: 38.4, lon: 20.8 }, accuracyM: null },
+    ]);
     expect(result.status).toBe("ambiguous");
     expect(result.request).toEqual({ query: "Harbour" });
-    expect(result.value[0].accuracyM).toBeNull();
-    expect(result.source.transfer.sent).toBe(true);
+    expect(result.source.transfer).toEqual({ data: "text_query", sent: true });
     const cached = await runCli(root, ["geo", "geocode", "Harbour"]);
-    expect(JSON.parse(cached.stdout).source.fromCache).toBe(true);
+    expect(cached.code, cached.stderr).toBe(0);
+    const hit = JSON.parse(cached.stdout);
+    expect(hit.value).toEqual(result.value);
+    expect(hit.source).toMatchObject({
+      fromCache: true,
+      requestSent: false,
+      transfer: { data: "text_query", sent: false },
+    });
     expect(requests).toHaveLength(1);
+    expect(new URL(requests[0]!.path, endpoint).searchParams.get("q")).toBe("Harbour");
     expect(requests[0]!.userAgent).toBe("brain-geo-cli-fixture/1.0");
     expect(existsSync(join(root, ".brain-index", "brain.db"))).toBe(false);
   });
 
   test("reverse geocoding retains explicit coordinates, unknown accuracy and actual coordinate transfer", async () => {
-    const response = await runCli(root, ["geo", "geocode", "--reverse", "38.36,20.72", "--json"]);
+    const response = await runCliInProcess(root, [
+      "geo",
+      "geocode",
+      "--reverse",
+      "38.36,20.72",
+      "--json",
+    ]);
     expect(response.code).toBe(0);
     const result = JSON.parse(response.stdout);
     expect(result.operation).toBe("reverse");
     expect(result.request).toEqual({ lat: 38.36, lon: 20.72 });
     expect(result.value).toHaveLength(1);
     expect(result.value[0].point).toEqual({ lat: 38.36, lon: 20.72 });
+    expect(result.value[0]).toMatchObject({
+      accuracyM: null,
+      unknown: [{ field: "accuracyM", reason: "not_provided" }],
+    });
     expect(result.source.transfer).toEqual({ data: "coordinates", sent: true });
-    expect(requests[0]!.path).toContain("lat=38.36");
+    expect(requests).toHaveLength(1);
+    const url = new URL(requests[0]!.path, endpoint);
+    expect(url.pathname).toBe("/reverse");
+    expect(url.searchParams.get("lat")).toBe("38.36");
+    expect(url.searchParams.get("lon")).toBe("20.72");
   });
 
   test("routing preserves all requested legs, declared foot dataset, source and actual zero estimates", async () => {
@@ -164,12 +193,22 @@ describe("actual brain geo command contracts", () => {
     expect(response.code).toBe(0);
     const result = JSON.parse(response.stdout);
     expect(result.operation).toBe("route");
-    expect(result.request.mode).toBe("foot");
-    expect(result.value.geometry[0]).toHaveLength(3);
-    expect(result.value.legs).toHaveLength(2);
-    expect(result.value.legs[1].distanceM).toBe(0);
+    const start = { lat: 0, lon: 0 };
+    const via = { lat: 0, lon: 0.001 };
+    const end = { lat: 0, lon: 0.002 };
+    expect(result.request).toMatchObject({ mode: "foot", points: [start, via, end] });
+    expect(result.value.geometry).toMatchObject([[start, via, end]]);
+    expect(result.value.legs).toEqual([
+      { index: 0, from: start, to: via, distanceM: 0, durationS: 0 },
+      { index: 1, from: via, to: end, distanceM: 0, durationS: 0 },
+    ]);
+    expect(result.value.measurements.distance).toEqual({ value: 0, unit: "m" });
     expect(result.value.measurements.duration).toEqual({ value: 0, unit: "s" });
-    expect(result.source.dataset.preparedMode).toBe("foot");
+    expect(result.source.dataset).toMatchObject({
+      name: "recorded foot fixture",
+      preparedMode: "foot",
+      profile: "driving",
+    });
     expect(result.source.fallback.used).toBe(false);
     expect(requests).toHaveLength(1);
     expect(requests[0]!.path).toContain("/driving/0,0;0.001,0;0.002,0");
@@ -194,16 +233,30 @@ describe("actual brain geo command contracts", () => {
     const result = JSON.parse(response.stdout);
     expect(result.operation).toBe("poi");
     expect(result.value).toHaveLength(1);
+    expect(result.query).toMatchObject({ kind: "near", radiusM: 100 });
     expect(result.query.tags).toEqual({ amenity: "cafe", name: true });
+    expect(result.value[0]).toMatchObject({
+      osm: { type: "node", id: 42 },
+      name: "Harbour café",
+      distance: { value: 0, unit: "m", to: "query_point" },
+    });
     expect(result.value[0].openingHours).toEqual({ value: null, interpreted: false });
-    expect(JSON.parse((await runCli(root, args)).stdout).source.fromCache).toBe(true);
+    const cached = await runCli(root, args);
+    expect(cached.code, cached.stderr).toBe(0);
+    const hit = JSON.parse(cached.stdout);
+    expect(hit.value).toEqual(result.value);
+    expect(hit.source).toMatchObject({
+      fromCache: true,
+      requestSent: false,
+      transfer: { data: "query_geometry", sent: false },
+    });
     expect(requests).toHaveLength(1);
     const query = new URLSearchParams(requests[0]!.body).get("data")!;
-    expect(query).toContain('["amenity"="cafe"]["name"]');
+    expect(query).toContain('["amenity"="cafe"]["name"](around:100,0,0)');
   });
 
   test("along-track POIs preserve recovered counts and separate query sections without changing the source", async () => {
-    const response = await runCli(root, [
+    const response = await runCliInProcess(root, [
       "geo",
       "poi",
       "--along",
@@ -219,9 +272,20 @@ describe("actual brain geo command contracts", () => {
     expect(result.value).toHaveLength(1);
     expect(result.track.partial).toBe(true);
     expect(result.track.counts).toEqual({ input: 5, retained: 4, omitted: 1, segments: 2 });
-    expect(result.query.sections).toBe(2);
+    expect(result.sourceFile).toBe("walk.gpx");
+    expect(result.query).toMatchObject({
+      kind: "along_track",
+      sections: 2,
+      points: 4,
+      radiusM: 50,
+    });
+    expect(result.value[0].distance).toMatchObject({ value: 0, unit: "m", to: "retained_track" });
+    expect(requests).toHaveLength(1);
     const query = new URLSearchParams(requests[0]!.body).get("data")!;
-    expect(query.match(/around:/g)).toHaveLength(2);
+    expect(query.match(/around:[^)]+/g)?.sort()).toEqual([
+      "around:50,0,0,0,0.001",
+      "around:50,0,0.004,0,0.005",
+    ]);
     expect(readFileSync(join(root, "walk.gpx"), "utf8")).toBe(gpx);
   });
 
@@ -243,12 +307,21 @@ describe("actual brain geo command contracts", () => {
     expect(result.operation).toBe("track");
     expect(result.status).toBe("partial");
     expect(result.source).toEqual({ kind: "file", path: "walk.gpx" });
-    expect(result.geometry).toHaveLength(2);
+    expect(result.geometry).toMatchObject([
+      [
+        { lat: 0, lon: 0 },
+        { lat: 0, lon: 0.001 },
+      ],
+      [
+        { lat: 0, lon: 0.004 },
+        { lat: 0, lon: 0.005 },
+      ],
+    ]);
     expect(result.counts).toEqual({ input: 5, retained: 4, omitted: 1, segments: 2 });
-    expect(result.omissions).toHaveLength(1);
-    expect(result.omissions[0].index).toBe(2);
-    expect(result.measurements.distance.value).toBeGreaterThan(200);
-    expect(result.measurements.distance.value).toBeLessThan(230);
+    expect(result.omissions).toMatchObject([{ index: 2, reason: "latitude_out_of_range" }]);
+    // Two 0.001-degree equatorial arcs, excluding the gap across the bad point.
+    expect(result.measurements.distance).toMatchObject({ unit: "m", scope: "usable_sections" });
+    expect(result.measurements.distance.value).toBeCloseTo(222.39, 2);
     expect(result.measurements.elapsed).toEqual({
       value: 180,
       unit: "s",
@@ -257,10 +330,32 @@ describe("actual brain geo command contracts", () => {
     expect(result.measurements.ascent.value).toBe(0);
     expect(result.measurements.descent.value).toBe(0);
     expect(result.measurements.movingTime.value).toBeNull();
-    expect(result.nearest.distance.value).toBeLessThan(0.001);
-    expect(result.nearest.location.fraction).toBeCloseTo(0.5);
+    expect(result.nearest.distance.value).toBeCloseTo(0, 3);
+    expect(result.nearest).toMatchObject({
+      point: { lat: 0, lon: expect.closeTo(0.0005, 7) },
+      location: { section: 0, index: 0, fraction: expect.closeTo(0.5) },
+      withinTolerance: true,
+    });
     expect(result.comparison.coverage.direction).toBe("A_relative_to_B");
-    expect(result.comparison.coverage.ratio).toBeGreaterThanOrEqual(0.99);
+    expect(result.comparison.coverage.ratio).toBeCloseTo(1, 2);
+
+    // Self-comparison cannot expose swapped inputs. Only the first of
+    // walk's two equally long sections is covered by this shorter track.
+    writeFileSync(join(root, "first.gpx"), firstSection + endTrack);
+    const partial = await runCliInProcess(root, [
+      "geo",
+      "track",
+      "walk.gpx",
+      "--compare",
+      "first.gpx",
+      "--tolerance-m",
+      "5",
+      "--json",
+    ]);
+    expect(partial.code, partial.stderr).toBe(0);
+    const { comparison } = JSON.parse(partial.stdout);
+    expect(comparison.summary.source.path).toBe("first.gpx");
+    expect(comparison.coverage.ratio).toBeCloseTo(0.5, 3);
     expect(readFileSync(join(root, "walk.gpx"), "utf8")).toBe(gpx);
     expect(requests).toHaveLength(0);
   });
@@ -292,8 +387,12 @@ describe("actual brain geo command contracts", () => {
       omitted: 1,
       segments: 2,
     });
-    expect(result.pins).toHaveLength(2);
+    expect(result.pins).toMatchObject([
+      { index: 1, label: "Departure, harbour", lat: 0, lon: 0, drawn: true },
+      { index: 2, label: "Viewpoint", lat: 0, lon: 0.005, drawn: true },
+    ]);
     expect(result.text).toContain("Stop 1: Departure, harbour");
+    expect(result.text).toContain("Stop 2: Viewpoint");
     expect(result.artifact).toMatchObject({ path: "walk.png", format: "png" });
     const png = readFileSync(join(root, "walk.png"));
     expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -321,7 +420,7 @@ describe("actual brain geo command contracts", () => {
         sessions: { "claude:odysseus": [".brain/scratch/voyage-log.bin"] },
       }),
     );
-    const response = await runCli(root, [
+    const response = await runCliInProcess(root, [
       "geo",
       "map",
       "walk.gpx",
@@ -342,7 +441,7 @@ describe("actual brain geo command contracts", () => {
 
   test("map resolves requested routing before rasterization and retains every missing leg and cropped stop", async () => {
     writeFileSync(join(root, "brain.config.json"), "{}");
-    const response = await runCli(root, [
+    const response = await runCliInProcess(root, [
       "geo",
       "map",
       "--point",
@@ -362,17 +461,38 @@ describe("actual brain geo command contracts", () => {
     ]);
     expect(response.code).toBe(0);
     const result = JSON.parse(response.stdout);
-    expect(result.legs).toHaveLength(2);
-    expect(result.pins).toHaveLength(3);
-    expect(result.legs.map((leg: { available: boolean }) => leg.available)).toEqual([false, false]);
-    expect(result.pins[2].drawn).toBe(false);
+    expect(result.legs).toMatchObject([
+      {
+        index: 1,
+        available: false,
+        distanceM: null,
+        durationS: null,
+        from: { lon: 0 },
+        to: { lon: 0.001 },
+      },
+      {
+        index: 2,
+        available: false,
+        distanceM: null,
+        durationS: null,
+        from: { lon: 0.001 },
+        to: { lon: 0.3 },
+      },
+    ]);
+    expect(result.pins).toMatchObject([
+      { lon: 0, drawn: true },
+      { lon: 0.001, drawn: true },
+      { lon: 0.3, drawn: false, reason: "outside_viewport" },
+    ]);
     expect(result.text).toContain("Route 1 leg 2");
+    expect(result.artifact.path).toBe("missing.png");
+    expect(result.artifact.bytes).toBe(statSync(join(root, "missing.png")).size);
     expect(result.artifact.bytes).toBeGreaterThan(1000);
     expect(requests).toHaveLength(0);
   });
 
   test("map resolves actual routing once and renders the calculated geometry and zero estimates", async () => {
-    const response = await runCli(root, [
+    const response = await runCliInProcess(root, [
       "geo",
       "map",
       "--point",
@@ -393,7 +513,9 @@ describe("actual brain geo command contracts", () => {
     expect(result.legs[0]).toMatchObject({ available: true, distanceM: 0, durationS: 0 });
     expect(result.text).toContain("dataset recorded foot fixture");
     expect(result.text).toContain("calculated geometry available");
-    expect(result.attribution).toHaveLength(1);
+    expect(result.attribution).toMatchObject([{ url: "https://www.openstreetmap.org/copyright" }]);
+    expect(result.artifact.path).toBe("calculated.png");
+    expect(result.artifact.bytes).toBe(statSync(join(root, "calculated.png")).size);
     expect(result.artifact.bytes).toBeGreaterThan(1000);
     expect(requests).toHaveLength(1);
   });
@@ -420,7 +542,7 @@ describe("actual brain geo command contracts", () => {
         "assets/race.png",
         "--json",
       ]);
-      expect(existsSync(join(outside, "race.png"))).toBe(false);
+      expect(response.stdout).toBe("");
       expect(response.code).toBe(1);
       expect(response.stderr).toContain("no longer remains inside");
       expect(requests).toHaveLength(1);
@@ -478,7 +600,7 @@ describe("actual brain geo command contracts", () => {
     const polar =
       '<gpx version="1.1"><trk><trkseg><trkpt lat="90" lon="0"/><trkpt lat="89" lon="1"/></trkseg></trk></gpx>';
     writeFileSync(join(root, "polar.gpx"), polar);
-    const response = await runCli(root, [
+    const response = await runCliInProcess(root, [
       "geo",
       "map",
       "polar.gpx",
@@ -491,7 +613,12 @@ describe("actual brain geo command contracts", () => {
     expect(result.kind).toBe("none");
     expect(result.reason).toBe("unsupported_projection");
     expect(result.artifact).toBeNull();
-    expect(result.tracks[0].summary.geometry[0][0].lat).toBe(90);
+    expect(result.tracks[0].summary.geometry).toMatchObject([
+      [
+        { lat: 90, lon: 0 },
+        { lat: 89, lon: 1 },
+      ],
+    ]);
     expect(result.text).toContain("polar.gpx");
     expect(existsSync(join(root, "polar.png"))).toBe(false);
     expect(requests).toHaveLength(0);
@@ -504,7 +631,9 @@ describe("actual brain geo command contracts", () => {
     expect(response.stdout).toContain("walk.gpx");
     expect(response.stdout).toContain("partial");
     expect(response.stdout).toContain("Moving time: unknown");
-    expect(response.stdout).toContain("usable sections");
+    expect(response.stdout).toContain("Counts: 4/5 retained, 1 omitted, 2 usable sections");
+    expect(response.stdout).toContain("Point 3 omitted: latitude_out_of_range");
+    expect(response.stdout).toContain("elapsed: 180 s");
     expect(response.stdout).toContain("does not prove travel");
     expect(response.stdout).not.toStartWith("{");
   });
@@ -515,27 +644,45 @@ describe("actual brain geo command contracts", () => {
       `<gpx version="1.1"><trk><trkseg>${'<trkpt lat="0" lon="0"/>'.repeat(5000)}</trkseg></trk></gpx>`,
     );
     const response = await runCli(root, ["geo", "track", "large.gpx", "--json"]);
-    expect(response.stdout.trimEnd().slice(-60)).toEndWith('  "comparison": null\n}');
     expect(response.code).toBe(0);
     const result = JSON.parse(response.stdout);
+    expect(result.geometry).toHaveLength(1);
     expect(result.geometry[0]).toHaveLength(5000);
-    expect(result.counts.retained).toBe(5000);
+    expect(result.counts).toEqual({ input: 5000, retained: 5000, omitted: 0, segments: 1 });
+    expect(result.comparison).toBeNull();
   });
 
   test("invalid coordinates, mixed query forms and irrelevant options are usage failures without service traffic", async () => {
-    for (const args of [
-      ["geocode", "--reverse", "91,0"],
-      ["geocode", "Harbour", "--reverse", "0,0"],
-      ["route", "0,0", "0,1"],
-      ["route", "0,0", "0,1", "--mode", "foot", "--near", "0,0"],
-      ["poi", "--near", "0,0", "--along", "walk.gpx", "--radius-m", "10", "--tag", "amenity=cafe"],
-      ["track", "walk.gpx", "--near", "0,0"],
-      ["map", "walk.gpx"],
-      ["map", "walk.gpx", "--out", "../escape.png"],
-    ]) {
-      const response = await runCli(root, ["geo", ...args, "--json"]);
-      expect(response.code).toBe(1);
+    const cases: [string[], string][] = [
+      [["geocode", "--reverse", "91,0"], "valid ranges"],
+      [["geocode", "Harbour", "--reverse", "0,0"], "Choose a forward query or --reverse"],
+      [
+        ["route", "0,0", "0,1", "--mode", "foot", "--near", "0,0"],
+        "--near is not an option for geo route",
+      ],
+      [
+        [
+          "poi",
+          "--near",
+          "0,0",
+          "--along",
+          "walk.gpx",
+          "--radius-m",
+          "10",
+          "--tag",
+          "amenity=cafe",
+        ],
+        "exactly one of --near or --along",
+      ],
+      [["track", "walk.gpx", "--near", "0,0"], "requires --tolerance-m"],
+      [["map", "walk.gpx"], "--out requires a value"],
+      [["map", "walk.gpx", "--out", "../escape.png"], "Map output must remain inside"],
+    ];
+    for (const [args, diagnostic] of cases) {
+      const response = await runCliInProcess(root, ["geo", ...args, "--json"]);
+      expect(response.code, args.join(" ")).toBe(1);
       expect(response.stdout).toBe("");
+      expect(response.stderr).toContain(diagnostic);
     }
     expect(requests).toHaveLength(0);
   });
@@ -545,6 +692,7 @@ describe("actual brain geo command contracts", () => {
     expect(requests).toHaveLength(0);
     expect(response.code).toBe(1);
     expect(response.stdout).toBe("");
+    expect(response.stderr).toContain("--mode requires a value");
   });
 
   test("a symlinked source/output cannot leave the brain and no-config map cannot write", async () => {
@@ -566,7 +714,7 @@ describe("actual brain geo command contracts", () => {
         ["geo", "--json", "--out", "out.png", "--no-background", "--", "map", "original.gpx"],
       ]) {
         const response = await runCli(outside, args);
-        expect(existsSync(join(outside, "out.png"))).toBe(false);
+        expect(response.stdout).toBe("");
         expect(response.code).toBe(1);
         expect(response.stderr).toContain("uninitialized");
         expect(existsSync(join(outside, "out.png"))).toBe(false);

@@ -73,11 +73,12 @@ export function assertPartition(
   }
 }
 
-/** Longest files first, placing each in the lightest shard; stable path ties. */
+/** Longest files first, placing each in the lightest eligible shard; stable path ties. */
 export function balanceTests(
   files: readonly string[],
   total: number,
   costs: Readonly<Record<string, number>> = FILE_COST_SECONDS,
+  separate: readonly string[] = [],
 ): string[][] {
   if (!Number.isSafeInteger(total) || total < 1) throw new Error("Invalid test shard count");
   if (files.length < total) throw new Error("Test shards must be non-empty");
@@ -88,15 +89,23 @@ export function balanceTests(
   const shards: string[][] = Array.from({ length: total }, () => []);
   const seconds = Array<number>(total).fill(0);
   const ordered = [...files].sort((a, b) => cost(b) - cost(a) || comparePaths(a, b));
+  const occupied = new Set<number>();
   for (const file of ordered) {
-    let lightest = 0;
-    for (let i = 1; i < total; i++) {
+    // Spread CPU-heavy suites across all available runners before reusing one.
+    // Regular files still take the lightest shard, including occupied ones.
+    const isolate = separate.includes(file);
+    if (isolate && occupied.size === total) occupied.clear();
+    let lightest = -1;
+    for (let i = 0; i < total; i++) {
+      if (isolate && occupied.has(i)) continue;
       if (
+        lightest === -1 ||
         seconds[i]! < seconds[lightest]! ||
         (seconds[i] === seconds[lightest] && shards[i]!.length < shards[lightest]!.length)
       )
         lightest = i;
     }
+    if (isolate) occupied.add(lightest);
     shards[lightest]!.push(file);
     seconds[lightest]! += cost(file);
   }

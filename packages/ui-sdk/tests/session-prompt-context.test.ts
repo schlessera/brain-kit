@@ -86,6 +86,74 @@ test("authoritative brain paths and aliased storage refuse", () => {
   expect(() => sessionPromptContext(join(root, "alias"), brain, "session")).toThrow("outside");
 });
 
+for (const winner of ["session", "alias", "file"] as const)
+  test(`session prompt first writes recheck a directory created by a competing ${winner}`, () => {
+    const { root, brain, store } = fixture();
+    const home = join(root, "host");
+    // Open both contexts before the race. During the first write, let the
+    // other actor win just after the missing ancestor was observed.
+    const first = store();
+    const other = sessionPromptContext(home, brain, "penelope-session");
+    const exists = fs.existsSync;
+    let raced = false;
+    const check = spyOn(fs, "existsSync").mockImplementation((path) => {
+      const present = exists(path);
+      if (path === home && !present && !raced) {
+        raced = true;
+        if (winner === "session") other.retainAppend("Weave");
+        else if (winner === "alias") symlinkSync(brain, home);
+        else writeFileSync(home, "Loom");
+      }
+      return present;
+    });
+    try {
+      const write = () => first.retainAppend("Sail");
+      if (winner === "session") {
+        expect(write(), "SESSION_CONCURRENT_FIRST_WRITE").toBe("Sail");
+        expect(store().append()).toBe("Sail");
+        expect(other.append()).toBe("Weave");
+      } else if (winner === "alias") {
+        expect(write, "SESSION_REJECT_RACED_ALIAS").toThrow("directory aliases");
+        expect(exists(join(brain, "prompt-context"))).toBe(false);
+      } else {
+        expect(write, "SESSION_REJECT_RACED_FILE").toThrow(
+          "Session prompt storage path is not a directory",
+        );
+        expect(readFileSync(home, "utf8")).toBe("Loom");
+      }
+      expect(raced).toBe(true);
+      if (winner !== "session") {
+        const independent = sessionPromptContext(
+          join(root, "harbour"),
+          brain,
+          "telemachus-session",
+        );
+        expect(independent.retainAppend("Row")).toBe("Row");
+        rmSync(home);
+        expect(write()).toBe("Sail");
+      }
+    } finally {
+      check.mockRestore();
+    }
+  });
+
+test("session prompt first writes propagate other creation errors even if a directory appears", () => {
+  const { root, store } = fixture();
+  const first = store();
+  const create = fs.mkdirSync;
+  const fault = Object.assign(new Error("Cannot create storage"), { code: "EACCES" });
+  const mkdir = spyOn(fs, "mkdirSync").mockImplementationOnce(() => {
+    create(join(root, "host"), { mode: 0o700 });
+    throw fault;
+  });
+  try {
+    expect(() => first.retainAppend("Sail"), "SESSION_OTHER_MKDIR_FAILURE").toThrow(fault);
+    expect(fs.existsSync(join(root, "host", "prompt-context"))).toBe(false);
+  } finally {
+    mkdir.mockRestore();
+  }
+});
+
 test("configured limits are delivered once in the append; changed limits and cleared warnings use new context", () => {
   const { store } = fixture();
   store().retainAppend("static limits: warn 1, stop 2", { limits: "warn 1, stop 2" });

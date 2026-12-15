@@ -136,6 +136,11 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 sessionSafetyAdmissionEvidence: true,
                 sessionSafetyNonDelivery: true,
                 sessionSafetyAttribution: true,
+                // Repository read provenance on request (#3615).
+                sessionSafetyRepositoryProvenance: true,
+                // "Trust this repository" from one verified immutable read (#3615).
+                sessionSafetyRepositoryRules:
+                  host.ownerSafetyReviews?.repositoryRules(principal) ?? false,
                 sessionSafetyFutureRules: host.ownerSafetyReviews?.futureRules(principal) ?? false,
                 // "Save rule" for one host (#5985): future rules plus the per-host review.
                 sessionSafetyHostFutureRules:

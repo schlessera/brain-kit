@@ -200,6 +200,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           backend: copyfile
+      - name: Start runtime setup beside planning
+        timeout-minutes: 12
+        run: bash scripts/ci-runtime-setup.sh --start
       # The prepared tree's private build otherwise starts only after planning,
       # runtime setup and Chrome warm-up; it reuses what this build verifiably matches (#5808).
       - name: Start the workspace build beside setup
@@ -215,7 +218,7 @@ jobs:
       - name: Real Chrome and offline Linux namespace prerequisites
         id: runtime_setup
         timeout-minutes: 12
-        run: bash scripts/ci-runtime-setup.sh
+        run: bash scripts/ci-runtime-setup.sh --wait
       - name: Offline command boundary controls
         if: matrix.shard == 1
         timeout-minutes: 3
@@ -514,6 +517,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           backend: copyfile
+      - name: Start runtime setup beside planning
+        timeout-minutes: 12
+        run: bash scripts/ci-runtime-setup.sh --start
       - name: Recompute affected proof on the actual checkout
         uses: ./.github/actions/plan
         with:
@@ -524,7 +530,7 @@ jobs:
       - name: Real Chrome and offline Linux namespace prerequisites
         id: runtime_setup
         timeout-minutes: 12
-        run: bash scripts/ci-runtime-setup.sh
+        run: bash scripts/ci-runtime-setup.sh --wait
       - name: Docker-driving tests in network-disabled containers
         timeout-minutes: 40
         env:

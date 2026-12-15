@@ -19,44 +19,75 @@ export function linkWalk(
   const edges: LinkWalk["edges"] = [];
   const visited = new Set<string>();
   let frontier = new Set<string>([opts.path]);
-  for (let hop = 0; hop < opts.depth; hop++) {
-    const nextFrontier = new Set<string>();
-    for (const currentPath of frontier) {
-      if (visited.has(currentPath)) continue;
-      visited.add(currentPath);
-      if (opts.direction === "outgoing" || opts.direction === "both") {
-        // A target_id whose document is gone reads as unresolved, with
-        // the raw link text as its target.
-        const outgoing = db
-          .query(`SELECT d.path AS source, COALESCE(t.path, l.target) AS target,
+  const outgoingStmt =
+    opts.direction === "outgoing" || opts.direction === "both"
+      ? db.query<
+          { source: string; target: string; resolved: number },
+          [string]
+        >(`SELECT d.path AS source, COALESCE(t.path, l.target) AS target,
           t.id IS NOT NULL AS resolved
        FROM links l
        JOIN documents d ON d.id = l.source_id
        LEFT JOIN documents t ON t.id = l.target_id
-       WHERE d.path = ?`)
-          .all(currentPath) as Array<{
-          source: string;
-          target: string;
-          resolved: number;
-        }>;
-        for (const row of outgoing) {
+       WHERE d.path IN (SELECT value FROM json_each(CASE WHEN json_valid(?1) AND json_type(?1) = 'array' THEN ?1 ELSE json_array(?1) END))`)
+      : null;
+  const incomingStmt =
+    opts.direction === "incoming" || opts.direction === "both"
+      ? db.query<
+          { source: string; target: string },
+          [string]
+        >(`SELECT d2.path AS source, d.path AS target
+       FROM links l
+       JOIN documents d ON d.id = l.target_id
+       JOIN documents d2 ON d2.id = l.source_id
+       WHERE d.path IN (SELECT value FROM json_each(CASE WHEN json_valid(?1) AND json_type(?1) = 'array' THEN ?1 ELSE json_array(?1) END))`)
+      : null;
+
+  for (let hop = 0; hop < opts.depth; hop++) {
+    const batch: string[] = [];
+    for (const currentPath of frontier) {
+      if (visited.has(currentPath)) continue;
+      visited.add(currentPath);
+      batch.push(currentPath);
+    }
+    if (batch.length === 0) break;
+
+    const batchJson = JSON.stringify(batch);
+    let outBySource: Map<
+      string,
+      Array<{ source: string; target: string; resolved: number }>
+    > | null = null;
+    if (outgoingStmt) {
+      outBySource = new Map();
+      // A target_id whose document is gone reads as unresolved, with
+      // the raw link text as its target.
+      for (const row of outgoingStmt.all(batchJson)) {
+        const list = outBySource.get(row.source);
+        if (list) list.push(row);
+        else outBySource.set(row.source, [row]);
+      }
+    }
+    let inByTarget: Map<string, Array<{ source: string; target: string }>> | null = null;
+    if (incomingStmt) {
+      inByTarget = new Map();
+      for (const row of incomingStmt.all(batchJson)) {
+        const list = inByTarget.get(row.target);
+        if (list) list.push(row);
+        else inByTarget.set(row.target, [row]);
+      }
+    }
+
+    const nextFrontier = new Set<string>();
+    for (const currentPath of batch) {
+      if (outBySource) {
+        for (const row of outBySource.get(currentPath) ?? []) {
           const resolved = row.resolved === 1;
           edges.push({ source: row.source, target: row.target, resolved });
           if (resolved) nextFrontier.add(row.target);
         }
       }
-      if (opts.direction === "incoming" || opts.direction === "both") {
-        const incoming = db
-          .query(`SELECT d2.path AS source, d.path AS target
-       FROM links l
-       JOIN documents d ON d.id = l.target_id
-       JOIN documents d2 ON d2.id = l.source_id
-       WHERE d.path = ?`)
-          .all(currentPath) as Array<{
-          source: string;
-          target: string;
-        }>;
-        for (const row of incoming) {
+      if (inByTarget) {
+        for (const row of inByTarget.get(currentPath) ?? []) {
           edges.push({ source: row.source, target: row.target, resolved: true });
           nextFrontier.add(row.source);
         }
@@ -78,10 +109,13 @@ export function linkWalk(
     touched.add(e.source);
     if (e.resolved) touched.add(e.target);
   }
-  const nodes = db
-    .query(`SELECT path, title, type, summary, updated FROM documents
+  const nodes =
+    touched.size === 0
+      ? []
+      : (db
+          .query(`SELECT path, title, type, summary, updated FROM documents
      WHERE path IN (SELECT value FROM json_each(?))
      ORDER BY path`)
-    .all(JSON.stringify([...touched])) as LinkWalk["nodes"];
+          .all(JSON.stringify([...touched])) as LinkWalk["nodes"]);
   return { edges: uniqueEdges, nodes };
 }

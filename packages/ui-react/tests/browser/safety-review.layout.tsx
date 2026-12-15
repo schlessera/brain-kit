@@ -1163,6 +1163,122 @@ for (const width of [320, 1280])
       ).toBeLessThanOrEqual(initialWidth);
     });
 
+for (const width of [320, 1280])
+  for (const theme of ["light", "dark"])
+    test(`${width} ${theme}: an immutable repository read trusted by its rule names its repository and commit`, async () => {
+      await scene(width, theme);
+      const initialWidth = document.documentElement.scrollWidth;
+      const records = { ...ui!.stores.safety.getState().records };
+      for (const [id, r] of Object.entries(records))
+        if (r.kind === "occurrence")
+          records[id] = {
+            ...r,
+            source: "workspace_read",
+            detector: "tool_file_input",
+            provenance: {
+              kind: "github_read" as const,
+              repository: {
+                kind: "github_repository" as const,
+                host: "github.com" as const,
+                owner: "odysseus",
+                repository: "ithaca",
+                repositoryId: "101",
+              },
+              ownerId: "201",
+              ref: "refs/heads/main",
+              commit: "c".repeat(40),
+              acquisitionId: "acquisition_ithaca",
+              contentHash: "d".repeat(64),
+              immutable: true as const,
+              verifiedBy: "managed_acquisition" as const,
+            },
+            admission: {
+              trusted: true as const,
+              ruleId: "ithaca",
+              policyHash: "a".repeat(64),
+              trustRevision: "7",
+              collectionRevision: "3",
+            },
+          };
+      flushSync(() => ui!.stores.safety.setState({ records }));
+      const mark = marks().find((b) =>
+        b.getAttribute("aria-label")?.includes("trusted at admission"),
+      )!;
+      expect(mark, "REPOSITORY_READ_NEVER_READS_AS_UNRESOLVED").toBeTruthy();
+      const opened = await markDetail(mark);
+      expect(opened.textContent, "REPOSITORY_READ_NAMES_REPOSITORY_AND_COMMIT").toContain(
+        "github.com/odysseus/ithaca @ cccccccccccc",
+      );
+      expect(opened.textContent).toContain("source rule ithaca · trust revision 7");
+      expect(action("Accept")).toBeNull();
+      const bounds = panel()!.getBoundingClientRect();
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(innerWidth);
+      expect(
+        document.documentElement.scrollWidth,
+        "REPOSITORY_DETAILS_ADD_NO_PAGE_OVERFLOW",
+      ).toBeLessThanOrEqual(initialWidth);
+    });
+
+for (const width of [320, 1280])
+  for (const theme of ["light", "dark"])
+    test(`${width} ${theme}: Trust this repository opens its rule screen from one verified read`, async () => {
+      await scene(width, theme);
+      const initialWidth = document.documentElement.scrollWidth;
+      const state = ui!.stores.safety.getState();
+      const [id, first] = Object.entries(state.records).find(([, r]) => r.kind === "occurrence")!;
+      flushSync(() =>
+        ui!.stores.safety.setState({
+          records: {
+            [id]: {
+              ...first,
+              source: "workspace_read",
+              detector: "tool_file_input",
+              exposure: "finalized",
+              provenance: {
+                kind: "github_read" as const,
+                repository: {
+                  kind: "github_repository" as const,
+                  host: "github.com" as const,
+                  owner: "odysseus",
+                  repository: "ithaca",
+                  repositoryId: "101",
+                },
+                ownerId: "201",
+                ref: "refs/heads/main",
+                commit: "c".repeat(40),
+                acquisitionId: "acquisition_ithaca",
+                contentHash: "d".repeat(64),
+                immutable: true as const,
+                verifiedBy: "managed_acquisition" as const,
+              },
+              admission: { trusted: false as const, policyHash: null, trustRevision: "7" },
+            } as (typeof state.records)[string],
+          },
+          capabilities: { ...state.capabilities!, repositoryFutureRules: true },
+        }),
+      );
+      await openPanel();
+      await openRow("Workspace read");
+      const always = action("Always allow…");
+      expect(always?.getAttribute("aria-label"), "REPOSITORY_ROW_OFFERS_ITS_REPOSITORY_RULE").toBe(
+        "Always allow github.com/odysseus/ithaca…",
+      );
+      await userEvent.click(always!);
+      await expect.poll(() => panel()?.querySelector("[data-policy-rule]") ?? null).not.toBeNull();
+      expect(
+        panel()!.querySelector("[data-policy-rule]")!.textContent,
+        "RULE_SCREEN_NAMES_THE_REPOSITORY",
+      ).toContain("github.com/odysseus/ithaca");
+      const bounds = panel()!.getBoundingClientRect();
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(innerWidth);
+      expect(
+        document.documentElement.scrollWidth,
+        "REPOSITORY_RULE_SCREEN_ADDS_NO_PAGE_OVERFLOW",
+      ).toBeLessThanOrEqual(initialWidth);
+    });
+
 for (const theme of ["light", "dark"])
   test(`${theme}: a mixed reviewed group names its remaining input to review`, async () => {
     await scene(320, theme);

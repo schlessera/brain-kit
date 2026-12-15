@@ -1,6 +1,39 @@
 #!/usr/bin/env bash
 # Ephemeral hosted runner only: preserve the pre-existing real-runtime CI setup.
 set -euo pipefail
+# Unit and determinism run this same setup beside planning. Take the lock
+# before forking so even an immediate wait observes the worker's exit.
+case "${1:-}" in
+  --start)
+    dir=$(mktemp -d "$RUNNER_TEMP/runtime.XXXXXXXX")
+    exec 9> "$dir/lock"
+    flock 9
+    # The launch step's GITHUB_ENV expires when it returns. Stage Chrome's
+    # path privately and publish it only after the whole setup succeeds.
+    setsid bash -c '
+      status=0
+      GITHUB_ENV="$2/env" timeout --kill-after=5 720 bash "$1" 9>&- || status=$?
+      echo "$status" > "$2/status"
+    ' setup "$0" "$dir" < /dev/null > "$dir/log" 2>&1 &
+    echo "BRAIN_RUNTIME_DIR=$dir" >> "$GITHUB_ENV"
+    exit 0
+    ;;
+  --wait)
+    dir=${BRAIN_RUNTIME_DIR:?}
+    exec 9< "$dir/lock"
+    flock --shared 9
+    cat "$dir/log" >&2
+    status=$(< "$dir/status")
+    if ! [[ $status =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( status > 255 )); then
+      echo "Invalid runtime setup result" >&2
+      exit 1
+    fi
+    if (( status != 0 )); then exit "$status"; fi
+    cat "$dir/env" >> "$GITHUB_ENV"
+    exit 0
+    ;;
+esac
+
 RECLAIM_PID=""
 if [ "${1:-}" != "--native" ]; then
   # Unit turn fixtures keep their brains on the root filesystem and need its

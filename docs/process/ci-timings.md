@@ -325,11 +325,19 @@ CI run and attempt:
 bun scripts/refresh-unit-costs.ts <run-id> <attempt>
 ```
 
-It writes `scripts/test-shard-costs.json` in seconds and
+For hosted unit placement, append `--hosted-only`. This writes the weights
+and source receipt together in `scripts/unit-hosted-costs.json`. Only
+`unitFiles` in `scripts/ci-proof.ts` uses that table to distribute files
+across jobs. The repository import scan, concurrent policy probes and
+media review flows take separate runners when available to avoid competing
+for the same CPUs. This leaves changed-test repetition budgets, local admission
+and the worker queue within a job unchanged.
+
+Without the flag the command writes `scripts/test-shard-costs.json` in seconds and
 `scripts/unit-shard-measurement.json` with the run, attempt, actual checkout,
 immutable tree/parents, job/step durations, artifact IDs and archive digests.
-The command requires every planned partition as a successful unit job (eight,
-on a ready confirmation and on a main or exhaustive run), one attributed archive per
+The command requires every planned partition as a successful unit job (16 on
+a ready confirmation and 12 on a main or exhaustive run), one attributed archive per
 shard, complete matching JUnit/timing partitions, and exact source-discovery
 coverage. Failed, cancelled, partial or ambiguously attributed evidence is
 refused. A successful workflow summary alone does not qualify a run; duplicate

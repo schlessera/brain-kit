@@ -11,6 +11,9 @@ import { join } from "path";
 import { generateBriefing, type BriefingOptions } from "../src/cli/commands/briefing";
 import { initContext } from "../src/lib/context";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { hygieneCliClock } from "./hygiene-clock";
+import { indexFixture } from "./index-fixture";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-07-01T12:00:00Z");
@@ -29,9 +32,11 @@ async function makeBrain(files: Record<string, string>, fromCorpus = false): Pro
     mkdirSync(join(root, rel, ".."), { recursive: true });
     writeFileSync(join(root, rel), text);
   }
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  const added = await indexFixture(root);
   // The copies' mtimes are today's; keep Silently Modified out of the picture.
-  expect((await runCli(root, ["accept-mtime", "--json"])).code).toBe(0);
+  const accepted = await runCliInProcess(root, ["accept-mtime", "--json"]);
+  expect(accepted.code, accepted.stderr).toBe(0);
+  expect(JSON.parse(accepted.stdout)).toEqual({ accepted: added, path: "(all)" });
   return root;
 }
 
@@ -176,8 +181,9 @@ describe("Overdue Reviews", () => {
       await brief(await makeBrain(SEVEN), { reviewLimit: 7 }),
       "Overdue Reviews",
     );
-    expect(lines).toHaveLength(7);
-    expect(lines.filter((l) => l.includes("more (brain audit)"))).toEqual([]);
+    expect(lines).toEqual(
+      [7, 6, 5, 4, 3, 2, 1].map((n) => `- ${daysAgo(n)} | notes/r${n}.md | Review ${n}`),
+    );
   });
 
   test("--limit-reviews reaches the briefing, and must be a non-negative integer", async () => {
@@ -266,7 +272,15 @@ describe("review round 1", () => {
     const listed = section(await brief(root), "Overdue Reviews").filter(
       (l) => !l.includes("more (brain audit)"),
     );
-    const { stdout } = await runCli(root, ["audit", "--json"]);
+    const scratch = makeTempBrain({ empty: true });
+    brains.push(scratch);
+    const { stdout, code, stderr } = await hygieneCliClock(scratch)(
+      root,
+      ["audit", "--json"],
+      NOW.toISOString(),
+    );
+    expect(code, stderr).toBe(0);
+    expect(listed).toHaveLength(5);
     const audited = new Set(
       (JSON.parse(stdout).issues as Array<{ path: string; category: string }>)
         .filter((i) => i.category === "review-overdue")

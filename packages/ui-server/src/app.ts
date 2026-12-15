@@ -3210,6 +3210,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       writer,
       lock: workerLock,
       originEnforcement: true,
+      ...(referenceTools ? { repositoryEnforcement: true as const } : {}),
       github: createTrustGitHubIdentity({ root: config.brainPath, access: githubReferenceAccess }),
       authority: (id) => {
         if (authMode !== "password") return null;

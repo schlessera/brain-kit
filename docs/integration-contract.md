@@ -2070,8 +2070,11 @@ Both backends gain `reference_read`, a bounded regular-file read from a
 host-acquired GitHub commit. The [MCP contract](integration-contract/mcp.md#immutable-reference-read-additive-0450-3613)
 defines its strict inputs and byte-preserving content result. The
 [package API](integration-contract/package-api.md#immutable-reference-read-additive-0450-3613)
-records the additive shared contracts and runtime call identity. Host-only
-acquisition/read/result evidence supplies no repository trust exemption.
+records the additive shared contracts and runtime call identity. A saved
+repository or owner rule trusts a read's verified immutable bytes and nothing
+else, a pre-1.0 break of G6 stickiness under the
+[session-safety ruling](decisions/session-safety-reviews.md); see
+[repository rules](decisions/repository-rules-immutable-reads.md).
 
 ## Reference and worktree tools (additive, 0.44.0, #2432)
 

@@ -215,9 +215,9 @@ export async function refreshUnitCosts(run: number, attempt: number, api: UnitEv
 if (import.meta.main) {
   let directory: string | undefined;
   try {
-    const [run, attempt] = process.argv.slice(2);
+    const [run, attempt, mode] = process.argv.slice(2);
     if (
-      process.argv.length !== 4 ||
+      (process.argv.length !== 4 && !(process.argv.length === 5 && mode === "--hosted-only")) ||
       !run ||
       !attempt ||
       !/^[1-9]\d*$/.test(run) ||
@@ -225,7 +225,9 @@ if (import.meta.main) {
       !Number.isSafeInteger(Number(run)) ||
       !Number.isSafeInteger(Number(attempt))
     )
-      throw new Error("usage: bun scripts/refresh-unit-costs.ts <run-id> <attempt>");
+      throw new Error(
+        "usage: bun scripts/refresh-unit-costs.ts <run-id> <attempt> [--hosted-only]",
+      );
     directory = await mkdtemp(join(tmpdir(), "brain-unit-costs-"));
     const invoke = async (args: string[]) => {
       const p = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
@@ -255,14 +257,21 @@ if (import.meta.main) {
       },
     };
     const result = await refreshUnitCosts(Number(run), Number(attempt), api);
-    await Bun.write(
-      join(import.meta.dir, "test-shard-costs.json"),
-      JSON.stringify(result.seconds, null, 2) + "\n",
-    );
-    await Bun.write(
-      join(import.meta.dir, "unit-shard-measurement.json"),
-      JSON.stringify(result.measurement, null, 2) + "\n",
-    );
+    if (mode === "--hosted-only") {
+      await Bun.write(
+        join(import.meta.dir, "unit-hosted-costs.json"),
+        JSON.stringify(result, null, 2) + "\n",
+      );
+    } else {
+      await Bun.write(
+        join(import.meta.dir, "test-shard-costs.json"),
+        JSON.stringify(result.seconds, null, 2) + "\n",
+      );
+      await Bun.write(
+        join(import.meta.dir, "unit-shard-measurement.json"),
+        JSON.stringify(result.measurement, null, 2) + "\n",
+      );
+    }
     console.log(
       `Recorded ${Object.keys(result.seconds).length} reviewed unit weights from run ${run} attempt ${attempt}`,
     );

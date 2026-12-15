@@ -236,6 +236,24 @@ function inventoryDiagnostic(inventory: any, run: any, head: string): string {
   });
 }
 
+/** The changeset and aggregate jobs both record the event and exact pair.
+ * Only the aggregate with the complete job inventory can authorize a merge. */
+export function candidateReceipt(line: string, candidate: Candidate) {
+  const receipt = JSON.parse(line.split("BRAIN_CANDIDATE_RECEIPT ")[1]!) as {
+    event: string;
+    head: string;
+    base: string;
+    checkout: Checkout;
+  };
+  if (
+    !["opened", "reopened", "ready_for_review"].includes(receipt.event) ||
+    receipt.head !== candidate.head ||
+    receipt.base !== candidate.base
+  )
+    return undefined;
+  return receipt;
+}
+
 export async function verifyIntegrationProof(
   root: string,
   repository: string,
@@ -363,24 +381,23 @@ export async function verifyIntegrationProof(
     JSON.stringify(expected.sort())
   )
     throw new Error("Actual selected job inventory differs from the validated selection");
-  const receipt = JSON.parse(receipts[0]!.split("BRAIN_CANDIDATE_RECEIPT ")[1]!) as {
-    event: string;
-    head: string;
-    base: string;
-    checkout: Checkout;
-  };
-  if (
-    !["opened", "reopened", "ready_for_review"].includes(receipt.event) ||
-    receipt.head !== candidate.head ||
-    receipt.base !== candidate.base
-  )
-    throw new Error("Proof does not bind this requested candidate");
-  for (const job of jobs.filter((job) => job.conclusion === "success")) {
-    if (
-      checkoutFromJob(job.id === proofs[0].id ? proofLog : await api.log(job.id)) !==
-      receipt.checkout.sha
-    )
-      throw new Error("Selected job ran a different checkout");
+  const receipt = candidateReceipt(receipts[0]!, candidate);
+  if (!receipt) throw new Error("Proof does not bind this requested candidate");
+  // Keep the FIFO slot short without fetching the entire matrix at once.
+  // Drain a batch before reporting its first error in inventory order.
+  if (checkoutFromJob(proofLog) !== receipt.checkout.sha)
+    throw new Error("Selected job ran a different checkout");
+  const passed = jobs.filter((job) => job.conclusion === "success" && job !== proofs[0]);
+  const batchSize = 4;
+  for (let i = 0; i < passed.length; i += batchSize) {
+    const results = await Promise.allSettled(
+      passed.slice(i, i + batchSize).map(async (job) => {
+        const log = await api.log(job.id);
+        if (checkoutFromJob(log) !== receipt.checkout.sha)
+          throw new Error("Selected job ran a different checkout");
+      }),
+    );
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   }
   fetchCheckout(receipt.checkout.sha);
   if (JSON.stringify(checkout(root, receipt.checkout.sha)) !== JSON.stringify(receipt.checkout))

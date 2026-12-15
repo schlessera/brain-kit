@@ -542,7 +542,7 @@ export function workflowProblems(
       const setup = job?.steps?.find(
         (step) =>
           step.run ===
-          `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? "" : " --native"}`,
+          `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? " --wait" : " --native"}`,
       );
       const command = `bun scripts/ci-proof.ts ${name}`;
       const proof = job?.steps?.find(
@@ -550,6 +550,29 @@ export function workflowProblems(
           (step.run === command || step.run?.startsWith(`${command} `)) &&
           !step.run?.includes("--docker-drivers"),
       );
+      if (name === "unit" || name === "determinism") {
+        const steps = job?.steps ?? [];
+        const install = steps.findIndex((s) => s.run?.startsWith("bun install --frozen-lockfile"));
+        const launch = steps[install + 1];
+        const plan = steps.findIndex((s) => s.run === "bun scripts/ci-plan.ts");
+        const firstProof = steps.findIndex((s) => s.run?.startsWith(command));
+        if (
+          launch?.run !== "bash scripts/ci-runtime-setup.sh --start" ||
+          launch.if !== undefined ||
+          launch["continue-on-error"] !== undefined ||
+          launch["timeout-minutes"] !== 12 ||
+          install < 0 ||
+          !setup ||
+          setup.if !== undefined ||
+          setup["continue-on-error"] !== undefined ||
+          plan <= install + 1 ||
+          steps.indexOf(setup) <= plan ||
+          steps.indexOf(setup) >= firstProof
+        )
+          fail(
+            `${name}: start runtime setup after installation and join after planning before proof`,
+          );
+      }
       if (setup?.["timeout-minutes"] !== 12)
         fail(`${name}: environment setup must have its separate 12-minute limit`);
       if (proof?.["timeout-minutes"] !== proofMinutes)

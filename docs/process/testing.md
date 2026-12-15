@@ -1110,9 +1110,9 @@ after successful setup belongs to the proof phase. Both leave the job and
 selected aggregate nonpassing. Browser/layout do not call this setup script
 and retain their existing pinned-container proof budgets.
 
-The unit tier runs in up to eight partitions on a ready confirmation, on
-draft heavy feedback, on main pushes and on exhaustive runs
-([ruling](../decisions/hosted-proof-topology.md)).
+The unit tier runs in up to 16 partitions on ready confirmation and 12 on
+draft heavy feedback, main pushes and exhaustive runs. The latter share
+runners with heavy proof ([scheduling decision](../decisions/merge-latency.md)).
 A selected inventory with fewer files than the cap gets one partition per
 file. `UNIT_PARTITIONS` in `scripts/proof-shards.ts` is the only place the
 counts are written: the planner publishes the partition numbers, the `unit`

@@ -12,6 +12,7 @@ import {
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
 import { workerCommand } from "../../host-runtime/src/server/worker-launcher";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
@@ -37,11 +38,14 @@ test("a WebFetch taints the session: outward asks, a non-listed host asks and, d
   const storage = spyOn(startup, "isManagedWorkerStartupView").mockReturnValue(true);
   const root = await mkdtemp(resolve(tmpdir(), "odysseus-session-taint-")),
     brain = resolve(root, "brain");
-  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain);
+  // Governed needs a brain with no dependency link (#6216); these turns run no brain CLI.
+  await createFixtureBrain(resolve(import.meta.dir, "../../.."), brain, {
+    linkDependencies: false,
+  });
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(
     resolve(brain, "context/policies/governance.md"),
-    "---\nschema_version: 1\nprofiles: { interactive: governed, voice: governed }\nrelease: [node_modules]\n" +
+    "---\nschema_version: 1\nprofiles: { interactive: governed, voice: governed }\n" +
       'outward:\n  allow:\n    - { command: "^git push ", remotes: ["github.com/odysseus/*"] }\n---\nAthena allows pushes to the voyage repository.\n',
   );
   const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("Ithaca") });
@@ -223,6 +227,7 @@ test("a WebFetch taints the session: outward asks, a non-listed host asks and, d
       10_000,
     );
     handlers.onClose({ code: 1000 } as CloseEvent, ws);
+    expectRanGoverned(seen.at(-1)!.request, "G6_TURN_GOVERNED");
     return seen.at(-1)!;
   }
   const events = (sessionId: string, kind: "taint" | "egress_denial" | "outward_action") =>
