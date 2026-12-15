@@ -46,17 +46,19 @@ function refuse(reason: string): never {
 }
 /** Match organizer mailbox semantics in the journal. Keep the provider's
  * original ID for the owner, the snapshot and every MCP request. */
-export function calendarJournalKey(account: string, calendar: string) {
-  const id = calendar === "primary" ? account : calendar;
-  const parsed = parseGoogleMailbox(id);
-  return parsed.ok ? parsed.mailbox.address : id;
+export function calendarJournalKey(calendar: string) {
+  // executeCalendarRead already maps the verified mailbox to "primary".
+  // The folded storage identity can name a different calendar.
+  if (calendar === "primary") return calendar;
+  const parsed = parseGoogleMailbox(calendar);
+  return parsed.ok ? parsed.mailbox.address : calendar;
 }
 
 /** Independent of the response, session handle and mutable event contents.
  * An update whose reply is lost still identifies the event it could affect. */
 export function calendarTargetDigest(account: string, calendar: string, eventId: string | null) {
   return createHash("sha256")
-    .update(JSON.stringify([account, calendarJournalKey(account, calendar), eventId]))
+    .update(JSON.stringify([account, calendarJournalKey(calendar), eventId]))
     .digest("hex");
 }
 export function eventFingerprint(event: Event) {

@@ -223,7 +223,7 @@ export function createGoogleInverseReader(db: Database) {
       // occurrence so storedRecord can reject ambiguous evidence for
       // either target without blocking an unrelated event. A matching
       // event id with no usable calendar cannot rule out this calendar.
-      const key = calendarJournalKey(account, calendar);
+      const key = calendarJournalKey(calendar);
       // Also search the independent precondition. A lost reply leaves no
       // result id, and damage to the inverse can remove its target entirely.
       // For a compensating delete the create had no preassigned id. Its
@@ -268,7 +268,7 @@ export function createGoogleInverseReader(db: Database) {
         // Never discard independent evidence from the target or snapshot.
         const id = record?.calendar;
         if (typeof id !== "string" || !id.trim() || id.length > 2048) return true;
-        if (calendarJournalKey(account, id) !== key) {
+        if (calendarJournalKey(id) !== key) {
           if (row.digest_match) return true;
           continue;
         }

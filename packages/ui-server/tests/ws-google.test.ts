@@ -2285,6 +2285,58 @@ for (const backend of ["pi", "claude"] as const)
     });
   }, 60_000);
 
+test("calendar keeps primary separate from a secondary ID matching only the folded account", async () => {
+  const email = "Odysseus@example.com";
+  const primary = { ...savedAssembly, organizer: { email } };
+  const secondary = savedAssembly;
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const list = await call(calendarRead, { target: "calendars" });
+      const calendars = list.result!.calendars as { calendar: string }[];
+      expect(calendars[0]!.calendar).toBe("primary");
+      const calendar = calendars[1]!.calendar;
+      expect(calendar).toMatch(/^cal_/);
+      const edit = async (target: string) => {
+        const events = await call(calendarRead, {
+          target: "events",
+          calendar: target,
+          ...windowAtIthaca,
+        });
+        const event = (events.result!.events as { event: string }[])[0]!.event;
+        return call(calendarEvent, {
+          action: "update",
+          calendar: target,
+          event,
+          scope: "instance",
+          location: "Hall",
+        });
+      };
+      expect(await edit("primary")).toMatchObject({
+        ok: false,
+        error: { code: "outcome_unknown" },
+      });
+      expect(await edit(calendar), "CALENDAR_DISTINCT_PRIMARY").toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      connectedEmail: email,
+      policy: writePolicy.replace("odysseus@example.com", email),
+      answer: approveCalendar,
+      scenario: {
+        list_calendars: { data: { calendars: [{ id: email }, { id: secondary.organizer.email }] } },
+        list_events: [primary, secondary].map((event) => ({ data: { events: [event] } })),
+        get_event: [primary, primary, secondary, secondary].map((data) => ({ data })),
+        update_event: [{ status: 503 }, { data: { ...secondary, location: "Hall" } }],
+      },
+    },
+  );
+  const calls = fake.callsOf("update_event").map((c) => c.params.arguments);
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).not.toHaveProperty("calendarId");
+  expect(calls[1]).toHaveProperty("calendarId", secondary.organizer.email);
+}, 60000);
+
 test("calendar preserves the verified local part across writes and journal compensation", async () => {
   const email = "Odysseus@example.com";
   const original = { ...savedAssembly, organizer: { email }, attendees: [{ email }] };
