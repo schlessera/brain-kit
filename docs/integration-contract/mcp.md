@@ -1982,7 +1982,9 @@ takes `calendar`, `event`, `scope`, `response` (`accepted`, `declined` or
 (`none`, `external_only` or `all`). Direct deletion and RSVP currently refuse
 `unavailable`. Create and update support a no-guest event with default or
 private visibility, notification `none` (sent explicitly as `NONE`), and
-`instance` for a non-recurring edit. Supply RFC 3339 offsets or two dates
+`instance` for a non-recurring edit. An existing public event must change
+to private or default visibility in that edit. Its journal entry cannot
+republish the event. Supply RFC 3339 offsets or two dates
 with an exclusive end. The host refuses time changes that would lose the
 original named time zone. Unsupported recurrence, guest changes, special
 event types, attachments and conferencing refuse before dispatch.

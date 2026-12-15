@@ -4004,11 +4004,13 @@ and the following strict `payload`.
 
 - `account`, `calendar` and `eventId` identify the account and actual target
   for the owner. `privacy: "unverified"`, `notification: "none"` and boolean
-  `compensation` describe the effect. The resulting `attendees` list is empty
-  except when an edit or restoration retains the account as its sole attendee.
-  In that case the list contains exactly the `account` address.
+  `compensation` describe the effect. The `attendees` list is empty except
+  when an edit or restoration retains the account as its sole attendee or a
+  removal would delete an event with that attendee. In those cases the list
+  contains exactly the `account` address.
 - `before` and `after` contain `title`, `description`, `location`, `start`, `end`
-  and `visibility`. Create has null `before`, deletion null `after`.
+  and `visibility`. Only the `before` value on an ordinary edit may be
+  `public`. Create has null `before`, deletion null `after`.
 - `scope: "instance"` and `snapshot` (SHA-256 of the entire event serialized
   with sorted object keys) bind an edit or deletion. Create has null
   `scope`, `eventId` and `snapshot`.

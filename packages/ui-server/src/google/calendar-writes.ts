@@ -36,7 +36,7 @@ export interface CalendarWriteContext {
   save(row: CalendarRecord): Promise<void>;
 }
 type Event = McpValue<"calendar.events.get">;
-type Fields = NonNullable<GoogleCalendarApproval["payload"]["after"]>;
+type Fields = NonNullable<GoogleCalendarApproval["payload"]["before"]>;
 function refuse(reason: string): never {
   throw new GooglePreparationError({
     code: "policy_denied",
@@ -145,6 +145,7 @@ export function eventPatch(
   before: Fields,
   after: Fields,
 ): McpWriteInput<"update_event"> {
+  if (after.visibility === "public") refuse("event_ineligible");
   return {
     ...calendarTarget(calendar),
     eventId,
@@ -232,6 +233,8 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     snapshot = eventFingerprint(read.value);
   }
   const after = apply(input, before);
+  const visibility = after.visibility;
+  if (visibility === "public") refuse("event_ineligible");
   // An offset cannot restore a named time zone. Leave the times untouched.
   if (namedZone && before && (before.start !== after.start || before.end !== after.end))
     refuse("event_time_zone");
@@ -322,7 +325,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           notificationLevel: "NONE",
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.location !== undefined ? { location: input.location } : {}),
-          ...(input.visibility ? { visibility: after.visibility } : {}),
+          ...(input.visibility ? { visibility } : {}),
         };
         return client.write(
           "create_event",
@@ -360,7 +363,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         return {
           ok: true,
           result: { calendar: input.calendar, event: handle },
-          inverseResult,
+          inverseResult: { ...inverseResult, calendarSelfAttendee: saved.attendees?.length === 1 },
           saveHandle: () =>
             ctx.save({
               handle,

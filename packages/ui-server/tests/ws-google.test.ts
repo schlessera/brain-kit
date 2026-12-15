@@ -2337,6 +2337,106 @@ test("calendar keeps primary separate from a secondary ID matching only the fold
   expect(calls[1]).toHaveProperty("calendarId", secondary.organizer.email);
 }, 60000);
 
+test("calendar removal rechecks the approved audience against the locked read", async () => {
+  const saved = { ...savedAssembly, attendees: [savedAssembly.organizer] };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: saved },
+        get_event: { data: saved },
+        delete_event: { data: { id: saved.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        expect(await request(path, { inverseId })).toMatchObject({
+          ok: true,
+          card: { payload: { attendees: [saved.organizer.email] } },
+        });
+        // Damage only the cached membership, keeping the correct full event digest.
+        seedServingDb(app.db, (db) =>
+          db.run(
+            "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.result.calendarSelfAttendee',json('false'))",
+          ),
+        );
+        const preview = await request(path, { inverseId });
+        expect(preview).toMatchObject({ ok: true, card: { payload: { attendees: [] } } });
+        expect(
+          await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          }),
+          "CALENDAR_DELETE_AUDIENCE",
+        ).toMatchObject({ ok: false, error: { reason: "event_changed" } });
+      },
+    },
+  );
+  expect(fake.callsOf("delete_event")).toHaveLength(0);
+}, 60000);
+
+test("calendar can narrow public visibility without offering a public restoration", async () => {
+  const original = { ...savedAssembly, visibility: "public" };
+  const edited = { ...original, visibility: "private" };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const events = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      const event = (events.result!.events as { event: string }[])[0]!.event;
+      const target = { action: "update", calendar: "primary", scope: "instance", event };
+      expect(await call(calendarEvent, { ...target, location: "Hall" })).toMatchObject({
+        ok: false,
+      });
+      expect(
+        await call(calendarEvent, { ...target, visibility: "private" }),
+        "CALENDAR_NARROW_PUBLIC",
+      ).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [original] } },
+        get_event: [original, original, original].map((data) => ({ data })),
+        update_event: { data: edited },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const listing = await request();
+        expect(listing.inverses).toMatchObject([
+          { compensation: false, undo: { reason: "snapshot_not_restorable" } },
+        ]);
+        const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
+        expect(await request("/compensation", { inverseId })).toMatchObject({ ok: false });
+      },
+    },
+  );
+  expect(cards).toMatchObject([
+    { payload: { before: { visibility: "public" }, after: { visibility: "private" } } },
+  ]);
+  expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
+    { eventId: original.id, visibility: "private", notificationLevel: "NONE" },
+  ]);
+}, 60000);
+
 test("calendar preserves the verified local part across writes and journal compensation", async () => {
   const email = "Odysseus@example.com";
   const original = { ...savedAssembly, organizer: { email }, attendees: [{ email }] };
@@ -2385,7 +2485,7 @@ test("calendar preserves the verified local part across writes and journal compe
           const preview = await request(path, { inverseId });
           expect(preview, "CALENDAR_MAILBOX_PREVIEW").toMatchObject({
             ok: true,
-            card: { payload: { account: email } },
+            card: { payload: { account: email, attendees: [email] } },
           });
           expect(
             await request(path, {
@@ -4671,6 +4771,7 @@ for (const failure of ["handle", "journal"] as const)
               expect(changed("unrelated")).toBe(false);
               expect(JSON.parse(row.inverse_json).result).toEqual({
                 id: assembly.id,
+                calendarSelfAttendee: false,
                 fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
               });
             }

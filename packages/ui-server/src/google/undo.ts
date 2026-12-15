@@ -469,7 +469,9 @@ function availability(
     case "confirmed": {
       if (row.operation.startsWith("calendar.")) {
         if (row.expires_at <= now) return { reason: "expired" };
-        return { reason: compensationOf(row) ? "separate_approval" : "record_unreadable" };
+        const proposal = compensationOf(row);
+        if (proposal === "snapshot_not_restorable") return { reason: proposal };
+        return { reason: proposal ? "separate_approval" : "record_unreadable" };
       }
       const target = targetOf(row);
       // A permanent reason says more than expiry does.

@@ -45,7 +45,7 @@ const recordSchema = z.strictObject({
   calendar: id,
   eventId: id.nullable(),
   binding: digest,
-  result: z.strictObject({ id, fingerprint: digest }),
+  result: z.strictObject({ id, fingerprint: digest, calendarSelfAttendee: z.boolean() }),
 });
 const fieldsSchema = z.strictObject({
   before: CALENDAR_CHANGE_FIELDS.nullable(),
@@ -105,10 +105,15 @@ export function compensationOf(row: Row, mailbox = row.account_identity) {
     if (
       (remove ? "calendar.event.create" : "calendar.event.update") !== row.operation ||
       remove !== (fields.before === null) ||
+      (remove ? fields.selfAttendee : fields.selfAttendee !== record.result.calendarSelfAttendee) ||
+      fields.after.visibility === "public" ||
       (remove ? record.eventId !== null : record.eventId !== record.result.id) ||
       (record.calendar === "primary") !== (fields.calendar === "primary")
     )
       return null;
+    // A public event may be made private. Re-publishing its contents
+    // would exceed the no-guest path even with a fresh approval.
+    if (fields.before?.visibility === "public") return "snapshot_not_restorable" as const;
     const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse({
       operation: remove ? "calendar.event.delete" : "calendar.event.update",
       effect: "irreversible",
@@ -123,7 +128,7 @@ export function compensationOf(row: Row, mailbox = row.account_identity) {
         scope: "instance",
         notification: "none",
         privacy: "unverified",
-        attendees: fields.selfAttendee ? [mailbox] : [],
+        attendees: record.result.calendarSelfAttendee ? [mailbox] : [],
         before: fields.after,
         after: fields.before,
         snapshot: record.result.fingerprint,
@@ -193,7 +198,7 @@ export function createCalendarCompensation(options: Options) {
     if (!policy?.account) return fail();
     const alias = policy.account;
     const target = compensationOf(row, alias);
-    if (!target) return fail();
+    if (!target || target === "snapshot_not_restorable") return fail();
     const { card, record, fields } = target;
     const { operation } = card;
     const account = row.account_identity;
@@ -324,7 +329,7 @@ export function createCalendarCompensation(options: Options) {
       if (!read.ok) return fail(read.error);
       if (
         read.value.id !== eventId ||
-        (fields.before && read.value.attendees?.length !== card.payload.attendees.length) ||
+        read.value.attendees?.length !== card.payload.attendees.length ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
         !matchesCalendarFields(noGuestFields(read.value, alias, record.calendar), fields.after)
       )

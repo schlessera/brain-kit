@@ -92,7 +92,12 @@ const inverseSchema = z
     "inverse lifetime exceeded",
   );
 export type GoogleInversePrepared = z.infer<typeof inverseSchema>;
-const inverseResultSchema = z.strictObject({ id, fingerprint: z.string().regex(/^[a-f0-9]{64}$/) });
+const inverseResultSchema = z.strictObject({
+  id,
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  // Only verified Calendar replies establish the audience of a later removal.
+  calendarSelfAttendee: z.boolean().optional(),
+});
 export type GoogleInverseResult = z.infer<typeof inverseResultSchema>;
 const targets = z.array(id).max(25);
 /** At most this many of an undo's answered reads are kept: a modify's 25 targets and their 25 threads, twice. */
@@ -485,14 +490,15 @@ export function setup(db: Database) {
       // The whole record, read one way (#5599 item 47), before its result is.
       const record = storedRecord(row.inverse_json);
       if (record === null) return "unknown";
-      const stored = (record.result ?? null) as { id?: unknown; fingerprint?: unknown } | null;
+      const stored = (record.result ?? null) as Partial<GoogleInverseResult> | null;
       const own =
         result === null
           ? stored === null
           : typeof stored === "object" &&
             stored !== null &&
             stored.id === result.id &&
-            stored.fingerprint === result.fingerprint;
+            stored.fingerprint === result.fingerprint &&
+            stored.calendarSelfAttendee === result.calendarSelfAttendee;
       return own ? "confirmed" : "unknown";
     },
     /**

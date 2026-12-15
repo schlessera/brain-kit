@@ -1032,7 +1032,7 @@ export const CALENDAR_CHANGE_FIELDS = z
     location: z.string().max(CALENDAR_LIMITS.location),
     start: calendarTime,
     end: calendarTime,
-    visibility: z.enum(["default", "private"]),
+    visibility: z.enum(["default", "private", "public"]),
   })
   .refine(
     (row) =>
@@ -1055,7 +1055,9 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
       privacy: z.literal("unverified"),
       attendees: z.array(calendarAddress).max(1),
       before: CALENDAR_CHANGE_FIELDS.nullable(),
-      after: CALENDAR_CHANGE_FIELDS.nullable(),
+      after: CALENDAR_CHANGE_FIELDS.safeExtend({
+        visibility: z.enum(["default", "private"]),
+      }).nullable(),
       snapshot: fingerprint.nullable(),
     }),
   })
@@ -1063,8 +1065,8 @@ export const GOOGLE_CALENDAR_APPROVAL_SCHEMA = z
     const create = operation === "calendar.event.create",
       remove = operation === "calendar.event.delete";
     return (
-      (p.attendees.length === 0 ||
-        (operation === "calendar.event.update" && p.attendees[0] === p.account)) &&
+      (p.attendees.length === 0 || (!create && p.attendees[0] === p.account)) &&
+      (!p.compensation || p.before?.visibility !== "public") &&
       (p.before === null) === create &&
       (p.after === null) === remove &&
       (p.eventId === null) === create &&

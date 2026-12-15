@@ -7848,6 +7848,7 @@ signatures (every public export and the types it is made of)
         visibility: z.ZodEnum<{
             default: "default";
             private: "private";
+            public: "public";
         }>;
     }, z.core.$strict>;
   CALENDAR_EVENT_CONTRACT (packages/ui-sdk/src/tool-contracts/google.ts)
@@ -12406,6 +12407,7 @@ signatures (every public export and the types it is made of)
                 visibility: z.ZodEnum<{
                     default: "default";
                     private: "private";
+                    public: "public";
                 }>;
             }, z.core.$strict>>;
             calendar: z.ZodString;
@@ -14994,6 +14996,7 @@ signatures (every public export and the types it is made of)
                 visibility: z.ZodEnum<{
                     default: "default";
                     private: "private";
+                    public: "public";
                 }>;
             }, z.core.$strict>>;
             calendar: z.ZodString;
