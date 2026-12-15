@@ -89,6 +89,7 @@ const person = z.object({
   email: text.optional(),
   displayName: text.optional(),
   self: z.boolean().optional(),
+  organizer: z.boolean().optional(),
   additionalGuests: z.int().nonnegative().optional(),
   resource: z.boolean().optional(),
   responseStatus: text.optional(),

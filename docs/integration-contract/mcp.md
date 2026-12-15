@@ -1999,6 +1999,8 @@ account for primary. RSVP requires an invitation on primary from another
 organizer with the connected account among the attendees. The host sends
 `respond_to_event` the exact `responseStatus` and any `responseComment`. An
 unverified response, comment or audience leaves the outcome uncertain.
+Omitting the comment requires the original comment to remain unchanged.
+Explicit attendee organizer flags must agree with the organizer address.
 
 Organizer and attendee emails must be bare addresses. The host preserves
 the verified mailbox’s local part, including case. An explicit `attendees`
@@ -2008,8 +2010,9 @@ are invalid input. The host checks both lists against `google.calendar.invite`,
 including retained and removed attendees, before showing an edit or deletion
 card. A mismatch refuses with `policy_denied/invitee_not_allowed`. The host
 sends only email objects on creation and only the differences as
-`addedAttendees` and `removedAttendeeEmails` on update. Google can add the
-owner automatically on primary. An edit cannot add or remove that owner.
+`addedAttendees` and `removedAttendeeEmails` on update. On primary, the 50 addresses
+include the owner Google adds automatically on an invitation. A create
+with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
 Restorations recheck a retained self attendee against today's list.
 A reply that changes self membership during an edit or restoration leaves
 the outcome uncertain. A cancellation can omit the organizer, but a supplied

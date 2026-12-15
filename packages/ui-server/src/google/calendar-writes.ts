@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  CALENDAR_LIMITS,
   calendarAddress,
   calendarAttendees,
   googleAccountsMatch,
@@ -98,6 +99,11 @@ function eventFields(event: Event, organizer: string): Fields {
     !event.id ||
     event.id.length > 2048 ||
     !calendarAddressMatches(organizer, event.organizer?.email) ||
+    event.attendees?.some(
+      (person) =>
+        person.organizer !== undefined &&
+        person.organizer !== googleAccountsMatch(organizer, person.email),
+    ) ||
     event.status !== "confirmed" ||
     (event.eventType !== "DEFAULT" && event.eventType !== "EVENT_TYPE_UNSPECIFIED") ||
     event.conferenceData ||
@@ -313,6 +319,15 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   }
   const after = reply ? before : change && action !== "delete" ? apply(change, before) : null;
   const attendees = action === "delete" ? [] : (change?.attendees ?? previousAttendees);
+  // Google adds the account on primary invitations. Reserve its place
+  // before requesting approval so the result remains readable and editable.
+  if (
+    action === "create" &&
+    calendar === "primary" &&
+    attendees.length === CALENDAR_LIMITS.attendees &&
+    !attendees.some(self)
+  )
+    refuse("event_ineligible");
   const added = difference(attendees, previousAttendees);
   const removed = difference(previousAttendees, attendees);
   if (action === "update") {
@@ -531,10 +546,14 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
             const mine = saved.attendees?.find((person) =>
               googleAccountsMatch(account, person.email),
             );
+            const prior = original?.attendees?.find((person) =>
+              googleAccountsMatch(account, person.email),
+            );
             if (
               !mine ||
+              !prior ||
               mine.responseStatus !== reply.response ||
-              (reply.comment !== undefined && (mine.comment ?? "") !== reply.comment)
+              (mine.comment ?? "") !== (reply.comment ?? prior.comment ?? "")
             )
               return uncertain;
           }
