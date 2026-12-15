@@ -2535,8 +2535,9 @@ in two steps.
 Malformed input returns 400. A refused step returns `{ ok: false, error }`
 with the Google error shape. The host rechecks ownership, policy, account,
 connection and the recorded post-write event under the account lock.
-An ambiguous target or a newer uncertain write to that event blocks the
-change even if Google still shows the earlier snapshot. The journal checks
+An ambiguous target or any unresolved change to that event blocks the
+change even if Google still shows the earlier snapshot. A confirmed
+compensation takes its place in the sequence at its own approval. The journal checks
 the stored identifiers, the approved snapshot and a separate digest of
 the edit target. A damaged operation or missing event ID cannot hide
 an uncertain edit that the remaining evidence identifies.

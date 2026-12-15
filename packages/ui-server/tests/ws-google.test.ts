@@ -3650,3 +3650,84 @@ for (const [status, code, reason] of [
     expect(fake.callsOf("delete_event")).toHaveLength(2);
   }, 60000);
 }
+
+for (const lost of [true, false])
+  test(`calendar journal honors the last compensation of an older create after restoring an edit (lost=${lost})`, async () => {
+    const edited = { ...savedAssembly, location: "Hall" };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        expect(
+          await call(calendarEvent, {
+            action: "update",
+            calendar: "primary",
+            scope: "instance",
+            event: created.result!.event,
+            location: "Hall",
+          }),
+        ).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [savedAssembly, savedAssembly, edited, savedAssembly].map((data) => ({
+            data,
+          })),
+          update_event: [{ data: edited }, { data: savedAssembly }],
+          delete_event: lost ? { status: 503 } : { data: { id: assembly.id, status: "cancelled" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const compensate = async (inverseId: string) => {
+            const preview = await request("/compensation", { inverseId });
+            expect(preview).toMatchObject({ ok: true });
+            return request("/compensation", {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            });
+          };
+          const rows = app.db
+            .query(
+              "SELECT brain_id,account_identity,inverse_id,inverse_json FROM google_inverses ORDER BY decision_event_id",
+            )
+            .all() as {
+            brain_id: string;
+            account_identity: string;
+            inverse_id: string;
+            inverse_json: string;
+          }[];
+          expect(rows).toHaveLength(2);
+          const create = rows[0]!,
+            edit = rows[1]!;
+          const { createGoogleInverseReader } = await import("../src/google/undo.js");
+          const reader = createGoogleInverseReader(app.db);
+          const changed = (target = assembly.id) =>
+            reader.calendarChanged(
+              create.brain_id,
+              create.account_identity,
+              "primary",
+              target,
+              target === assembly.id
+                ? JSON.parse(create.inverse_json).result.fingerprint
+                : "a".repeat(64),
+            );
+          expect(changed()).toBe(true);
+          expect(await compensate(edit.inverse_id)).toMatchObject({ ok: true });
+          expect(changed()).toBe(false);
+          expect(await compensate(create.inverse_id)).toMatchObject(
+            lost ? { ok: false, error: { code: "outcome_unknown" } } : { ok: true },
+          );
+          expect(changed(), "CALENDAR_LAST_COMPENSATION").toBe(true);
+          expect(changed("unrelated")).toBe(false);
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(1);
+  }, 60000);

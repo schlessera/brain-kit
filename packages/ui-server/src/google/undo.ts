@@ -209,8 +209,8 @@ export function createGoogleInverseReader(db: Database) {
           `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND inverse_id=?`,
         )
         .get(sessionId, brainId, inverseId) as InverseRow | null,
-    /** Latest retained write for this exact account and event, including other
-     * chats. The opaque handle alone cannot establish what was last recorded. */
+    /** Any unresolved effect blocks this event. Otherwise compare the most
+     * recent confirmed change across chats, including later compensations. */
     calendarChanged(
       brainId: string,
       account: string,
@@ -226,8 +226,15 @@ export function createGoogleInverseReader(db: Database) {
       // Also search the independent precondition. A lost reply leaves no
       // result id, and damage to the inverse can remove its target entirely.
       const target = calendarTargetDigest(account, calendar, eventId);
-      const row = db
-        .query(`SELECT inverse_json,precondition_json,state,operation FROM google_inverses
+      type Evidence = Pick<
+        InverseRow,
+        "inverse_json" | "precondition_json" | "state" | "operation"
+      > & { decision_event_id: number };
+      const rows = db
+        .query<
+          Evidence,
+          string[]
+        >(`SELECT inverse_json,precondition_json,state,operation,decision_event_id FROM google_inverses
         WHERE brain_id=? AND account_identity=? AND (
         CASE WHEN json_valid(precondition_json) THEN EXISTS (
           SELECT 1 FROM json_each(precondition_json)
@@ -244,39 +251,56 @@ export function createGoogleInverseReader(db: Database) {
                 EXISTS (SELECT 1 FROM json_each(field.value) WHERE key='id' AND value=?)
               ELSE 0 END
           )
-        ELSE 0 END))
-        ORDER BY decision_event_id DESC LIMIT 1`)
-        .get(brainId, account, target, fingerprint, calendar, alias, eventId, eventId) as Pick<
-        InverseRow,
-        "inverse_json" | "precondition_json" | "state" | "operation"
-      > | null;
-      if (!row) return false;
-      const record = storedRecord(row.inverse_json);
-      // An update names its target twice. Match either id above so a
-      // contradiction cannot hide the latest write behind an older one.
-      const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
-      const create = row.operation === "calendar.event.create";
-      if (
-        !record ||
-        (!create && row.operation !== "calendar.event.update") ||
-        (record.calendar !== calendar && record.calendar !== alias) ||
-        record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
-        record.eventId !== (create ? null : eventId) ||
-        result?.id !== eventId ||
-        !calendarPreconditionMatches(
-          row.precondition_json,
-          account,
-          calendar,
-          create ? null : eventId,
-          record.binding,
+        ELSE 0 END))`)
+        .all(brainId, account, target, fingerprint, calendar, alias, eventId, eventId);
+      // A compensation changes the original row in place. Its own decision
+      // orders that effect. An unknown or in-flight change has no safe order.
+      let latest = 0;
+      let baseline: unknown;
+      for (const row of rows) {
+        if (row.state !== "confirmed" && row.state !== "undone") return true;
+        const record = storedRecord(row.inverse_json);
+        // An update names its target twice. Match either id above so a
+        // contradiction cannot hide the latest write behind an older one.
+        const result = record?.result as { id?: unknown; fingerprint?: unknown } | undefined;
+        const create = row.operation === "calendar.event.create";
+        if (
+          !record ||
+          (!create && row.operation !== "calendar.event.update") ||
+          (record.calendar !== calendar && record.calendar !== alias) ||
+          record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
+          record.eventId !== (create ? null : eventId) ||
+          result?.id !== eventId ||
+          !calendarPreconditionMatches(
+            row.precondition_json,
+            account,
+            calendar,
+            create ? null : eventId,
+            record.binding,
+          )
         )
-      )
-        return true;
-      if (row.state === "undone") {
-        const undo = record.undo as { calendarFingerprint?: unknown } | undefined;
-        return undo?.calendarFingerprint !== fingerprint;
+          return true;
+        let decision = row.decision_event_id;
+        let after: unknown = result.fingerprint;
+        if (!Number.isSafeInteger(decision) || decision <= 0) return true;
+        if (row.state === "undone") {
+          const undo = record.undo as
+            | { outcome?: unknown; calendarDecisionId?: number; calendarFingerprint?: unknown }
+            | undefined;
+          const id = undo?.calendarDecisionId;
+          if (undo?.outcome !== "done" || !id || !Number.isSafeInteger(id) || id <= decision)
+            return true;
+          decision = id;
+          // A confirmed removal has no live snapshot that can match.
+          after = create ? null : undo.calendarFingerprint;
+        }
+        if (decision === latest) return true;
+        if (decision > latest) {
+          latest = decision;
+          baseline = after;
+        }
       }
-      return row.state !== "confirmed" || result.fingerprint !== fingerprint;
+      return latest !== 0 && baseline !== fingerprint;
     },
     /** The newest `limit` + 1, and every unknown one. */
     rows: (sessionId: string, brainId: string, limit: number) => ({

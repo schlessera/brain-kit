@@ -280,6 +280,7 @@ export function createCalendarCompensation(options: Options) {
       });
     }
     let restoredFingerprint: string | undefined;
+    let calendarDecisionId: number | undefined;
     let claimed = false,
       sent = false,
       done = false;
@@ -350,6 +351,7 @@ export function createCalendarCompensation(options: Options) {
       );
       if (!Number.isSafeInteger(receipt.eventId) || receipt.inverseId !== null || check())
         return fail();
+      calendarDecisionId = receipt.eventId;
       audit.decisionEventId = receipt.eventId;
       await writes.state.markUndoDispatching(sessionId, inverseId, callId);
       const hooks = {
@@ -418,6 +420,7 @@ export function createCalendarCompensation(options: Options) {
             unchanged: [],
             unknown: [],
             partial: false,
+            calendarDecisionId,
             ...(restoredFingerprint ? { calendarFingerprint: restoredFingerprint } : {}),
           });
         });

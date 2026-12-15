@@ -119,6 +119,8 @@ const settlementSchema = z.strictObject({
   /** The undo reached Google but was stopped before every target was restored. */
   partial: z.boolean(),
   reads: googleUndoReadsSchema.optional(),
+  /** An earlier write can be compensated after a later one. */
+  calendarDecisionId: z.int().positive().optional(),
   /** A confirmed Calendar restoration becomes the new baseline for later edits. */
   calendarFingerprint: z
     .string()
