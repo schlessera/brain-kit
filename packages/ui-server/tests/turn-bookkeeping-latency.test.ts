@@ -1,21 +1,28 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
+import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { registerInboxWrites } from "../src/inbox/write-runtime.js";
+import type { SqliteWriter } from "../src/db/write-worker.js";
 import { createJournalAccounting } from "../src/brain/journal-accounting.js";
 import { createJournalObjects } from "../src/brain/journal-objects.js";
 import { journalStatement, setup as setupJournalStore } from "../src/brain/journal-store.js";
 import { createTurnJournal, turnJournalState } from "../src/brain/turn-journal.js";
-import { createTurnScope } from "../src/brain/turn-scope.js";
+import { createTurnScope, SCOPE_FREE_BYTES } from "../src/brain/turn-scope.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createInteractiveShares } from "../src/inbox/interactive-share.js";
+import { createInboxStore } from "../src/inbox/store.js";
 import { createPolicyProposals } from "../src/brain/policy-proposal.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
+import { recordGovernanceEvent } from "../src/governance/events.js";
+import { contactedHosts } from "../src/governance/session-taint.js";
+import { safetyQueue } from "../src/governance/safety-queue.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createEmission, createTurnTranscript } from "../src/ws/bridge-capabilities/emission.js";
 
@@ -72,43 +79,96 @@ function planDetails(db: Database, sql: string, ...args: unknown[]): string[] {
 }
 
 describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => {
-  test("SQLite query plans use dedicated indexes for contactedHosts, unbound prune, and turn_journal_turns open/ended scans", () => {
-    const db = createUiDb(":memory:");
+  test("SQLite query plans executed by contactedHosts, insertGovernanceEvent, and turn-journal use dedicated indexes", async () => {
+    const raw = createUiDb(":memory:");
     try {
-      const contacted = planDetails(
-        db,
-        "SELECT payload FROM governance_events WHERE session_id = ? AND kind = 'egress_connection' ORDER BY id ASC",
-        "ithaca",
-      ).join(" | ");
+      const inst = instrumentDb(raw);
+
+      // Capture the actual SQL executed by contactedHosts().
+      inst.reset();
+      contactedHosts(inst.db, "ithaca");
+      const contactedSql = inst.statements.find(
+        (s) => s.includes("governance_events") && s.includes("egress_connection"),
+      );
+      expect(contactedSql, "CONTACTED_HOSTS_EXECUTED_QUERY").toBeDefined();
+      const contacted = planDetails(raw, contactedSql!, "ithaca").join(" | ");
       expect(contacted, "CONTACTED_HOSTS_USES_SESSION_KIND_INDEX").toContain(
         "idx_governance_events_session_kind",
       );
 
-      const prune = planDetails(
-        db,
-        "DELETE FROM governance_events INDEXED BY idx_governance_events_unbound WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ? AND id IS NOT (SELECT MAX(id) FROM governance_events WHERE kind = 'google_availability')",
-        1000,
-      ).join(" | ");
+      // Populate unbound events and capture the actual DELETE SQL executed by insertGovernanceEvent().
+      inst.reset();
+      recordGovernanceEvent(inst.db, {
+        kind: "egress_connection",
+        turnId: "turn-prune-1",
+        sessionId: null,
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        payload: {
+          host: "ithaca.example",
+          port: 443,
+          method: "GET",
+          bytes: 128,
+          accounting: "http_wire_bound",
+          durationMs: 5,
+          outcome: "completed",
+        },
+      });
+      const pruneSql = inst.statements.find((s) => s.includes("DELETE FROM governance_events"));
+      expect(pruneSql, "INSERT_GOVERNANCE_EVENT_EXECUTED_PRUNE").toBeDefined();
+      const prune = planDetails(raw, pruneSql!, 1000).join(" | ");
       expect(prune, "UNBOUND_PRUNE_USES_PARTIAL_INDEX").toContain("idx_governance_events_unbound");
 
-      const openTurns = planDetails(
-        db,
-        "SELECT turn_id FROM turn_journal_turns WHERE ended_at IS NULL ORDER BY started_at ASC",
-      ).join(" | ");
-      expect(openTurns, "JOURNAL_OPEN_TURNS_USES_PARTIAL_INDEX").toContain(
-        "turn_journal_turns_open",
-      );
+      // Capture the actual SQL queries executed by turn-journal startup/recovery & retention.
+      const root = mkdtempSync(join(tmpdir(), "odysseus-plan6205-"));
+      try {
+        const brain = join(root, "brain");
+        fs.mkdirSync(join(brain, ".brain/scratch"), { recursive: true });
+        writeFileSync(join(brain, "log.md"), "Day 1: Left Troy.\n");
+        const dbPath = join(root, "ui.db");
+        const jRaw = createUiDb(dbPath);
+        const native = createNativeJournalFixture(brain, root);
+        try {
+          const jInst = instrumentDb(jRaw);
+          const journal = createTurnJournal(jInst.db, {
+            nativeManager: native.manager,
+            brainPath: brain,
+            dbPath,
+            objectsRoot: join(root, "objects"),
+          });
+          await journal.ready;
+          await journal.maintain();
+          const openSql = jInst.statements.find(
+            (s) => s.includes("FROM turn_journal_turns") && s.includes("ended_at IS NULL"),
+          );
+          expect(openSql, "JOURNAL_EXECUTED_OPEN_TURNS_QUERY").toBeDefined();
+          const openTurns = planDetails(jRaw, openSql!).join(" | ");
+          expect(openTurns, "JOURNAL_OPEN_TURNS_USES_PARTIAL_INDEX").toContain(
+            "turn_journal_turns_open",
+          );
 
-      const endedTurns = planDetails(
-        db,
-        "SELECT turn_id FROM turn_journal_turns WHERE ended_at IS NOT NULL AND ended_at < ? ORDER BY ended_at ASC",
-        1000,
-      ).join(" | ");
-      expect(endedTurns, "JOURNAL_ENDED_TURNS_USES_PARTIAL_INDEX").toContain(
-        "turn_journal_turns_ended",
-      );
+          const endedSql = jInst.statements.find(
+            (s) =>
+              s.includes("FROM turn_journal_turns") &&
+              s.includes("ended_at IS NOT NULL") &&
+              s.includes("ended_at<?"),
+          );
+          expect(endedSql, "JOURNAL_EXECUTED_ENDED_TURNS_QUERY").toBeDefined();
+          const endedTurns = planDetails(jRaw, endedSql!, 1000).join(" | ");
+          expect(endedTurns, "JOURNAL_ENDED_TURNS_USES_PARTIAL_INDEX").toContain(
+            "turn_journal_turns_ended",
+          );
+          await journal.close();
+        } finally {
+          await native.close();
+          jRaw.close();
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     } finally {
-      db.close();
+      raw.close();
     }
   });
 
@@ -419,49 +479,271 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
     }
   });
 
-  test("TurnScope coalesces routine saves and finishes in a single UPDATE", async () => {
+  test("commitSessionInfo tracks safety inflight guard, widens notifications on brain latch, and interactive-share tracks in-flight bind", async () => {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-guard6205-"));
+    try {
+      const raw = createUiDb(":memory:");
+      const owner = createPrincipal(raw, {
+        authMethod: "password",
+        label: "Odysseus",
+        ttlSeconds: 3600,
+      });
+      const gate = Promise.withResolvers<void>();
+      let releaseFirst = false;
+      const gatedWriter: SqliteWriter = {
+        offloop: false,
+        channel(mod, opts) {
+          const procs = mod.setup(raw, opts);
+          return {
+            ready: Promise.resolve(),
+            async call(name, ...args) {
+              if (name === "commitSessionInfo" && !releaseFirst) {
+                releaseFirst = true;
+                await gate.promise;
+              }
+              return (procs[name as string] as (...a: unknown[]) => unknown)(...args) as never;
+            },
+            close: () => Promise.resolve(),
+          };
+        },
+        idle: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      };
+      const govWrites = createGovernanceWrites(raw);
+      const actStore = createActivityStore(raw);
+      const catalog = createSessionCatalog(() => raw, undefined, undefined, {
+        pricing: { price: () => null } as never,
+        store: actStore,
+        governance: govWrites,
+        writer: gatedWriter,
+      });
+      await govWrites.safetyBegin({
+        turnId: "turn-inflight-1",
+        bindingId: crypto.randomUUID(),
+        principalId: owner.id,
+        sessionId: null,
+        backendId: "claude",
+        at: 1000,
+      });
+
+      const notified: Array<string | undefined | null> = [];
+      const listener = (sid?: string | null) => {
+        notified.push(sid);
+      };
+      safetyQueue(raw).listeners.add(listener);
+      try {
+        // Latch the brain before commitSessionInfo finishes; while in-flight,
+        // owner recovery must see inflight > 0 and refuse.
+        raw.exec("UPDATE safety_meta SET failed = 1 WHERE singleton = 1");
+        catalog.commitSessionInfo!({
+          sessionId: "ithaca-latched",
+          promptText: "Return to Ithaca",
+          providerId: "anthropic",
+          backendId: "claude",
+          turnId: "turn-inflight-1",
+          ownerPrincipalId: owner.id,
+          creatorTurnId: "turn-inflight-1",
+          bindGovernance: true,
+        });
+        await expect(
+          govWrites.recoverRecording("odysseus"),
+          "COMMIT_SESSION_INFO_TRACKS_SAFETY_INFLIGHT",
+        ).rejects.toThrow("Stop all safety producers before recovery");
+
+        gate.resolve();
+        await catalog.settled!();
+        expect(notified, "COMMIT_SESSION_INFO_WIDENS_NOTIFY_ON_LATCH").toContain(undefined);
+      } finally {
+        safetyQueue(raw).listeners.delete(listener);
+      }
+
+      // Interactive shares: concurrent start/apply while bind() is in-flight must NOT bypass inboxWriter.
+      const bindGate = Promise.withResolvers<void>();
+      const shareCalls: string[] = [];
+      const shareWriter: SqliteWriter = {
+        offloop: false,
+        channel(mod, opts) {
+          const procs = mod.setup(raw, opts);
+          return {
+            ready: Promise.resolve(),
+            async call(name, ...args) {
+              shareCalls.push(String(name));
+              if (name === "bind") await bindGate.promise;
+              return (procs[name as string] as (...a: unknown[]) => unknown)(...args) as never;
+            },
+            close: () => Promise.resolve(),
+          };
+        },
+        idle: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      };
+      // Create a valid inbox item and synthetic share row for run-share-1 (unbound session_id = NULL).
+      const inboxStore = createInboxStore(raw);
+      inboxStore.ingest({
+        threadId: "thread-share-race-1",
+        itemId: "item-1",
+        dedupKey: "share-race-1",
+        source: "share",
+        stagingId: "stg-1",
+        stakes: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+      raw
+        .query(
+          "INSERT INTO inbox_interactive_shares (item_id, staging_id, principal_id, session_id, run_id) VALUES (?, ?, ?, NULL, ?)",
+        )
+        .run("item-1", "stg-1", owner.id, "run-share-1");
+      registerInboxWrites(raw, shareWriter);
+      const shares = createInteractiveShares(raw, root);
+      const binding = shares.bind("run-share-1", "session-bound-race");
+      // While bind is still uncommitted on shareWriter, apply() for session-bound-race
+      // must queue reserveApplication on shareWriter instead of bypassing to apply().
+      const applying = shares
+        .apply(
+          owner.id,
+          "run-other",
+          "session-bound-race",
+          () => true,
+          { operation: "write", path: "notes/x.md", expectedBaseHash: null, content: "x" },
+          async () => ({ ok: true, message: "ok", changes: [] }),
+        )
+        .catch(() => {});
+      await Promise.resolve();
+      expect(shareCalls, "CONCURRENT_APPLY_DOES_NOT_BYPASS_INFLIGHT_BIND").toContain(
+        "reserveApplication",
+      );
+      bindGate.resolve();
+      await Promise.all([binding, applying]);
+      raw.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("TurnScope coalesces routine saves, recovers from throwing changed(), caches statfsSync within 500ms TTL, and finishes in a single UPDATE", async () => {
     const root = mkdtempSync(join(tmpdir(), "odysseus-scope6205-"));
     try {
       const raw = createUiDb(":memory:");
       raw.exec("INSERT INTO sessions(id,created_at,last_active_at) VALUES('ithaca',0,0)");
       const inst = instrumentDb(raw);
-      const fakeJournal = {
-        onObservation: () => () => {},
-        inferenceInFlight: () => false,
-      } as never;
-      const scope = createTurnScope(inst.db, {
-        brainPath: root,
-        journal: fakeJournal,
-        connected: () => true,
-        changed: () => {},
-        space: () => ({ total: 100 * 1024 ** 3, free: 50 * 1024 ** 3 }),
-      });
-      const policy = {
-        scope: {
-          max_files_changed: 50,
-          max_minutes: 30,
-          max_tool_calls: 50,
-          max_bytes_written: 10 * 1024 * 1024,
-        },
-      } as never;
-      await scope.begin("turn-scope-1", {
-        sessionId: "ithaca",
-        principalId: "odysseus",
-        origin: "interactive",
-        profile: "governed",
-        policy,
-        source: "default",
-        hardTimeoutMs: 60_000,
-        current: () => true,
-        stop: () => {},
-      });
 
-      inst.reset();
-      const finished = await scope.finish("turn-scope-1");
-      expect(finished).toBe(true);
-      const scopeUpdates = inst.statements.filter((s) => s.includes("UPDATE turn_scope"));
-      expect(scopeUpdates.length, "TURN_SCOPE_FINISH_SINGLE_UPDATE").toBe(1);
-      scope.close();
+      // 1. Routine save coalescing + recovery when options.changed throws.
+      const saveGate = Promise.withResolvers<void>();
+      let saveCalls = 0;
+      let throwChangedOnce = true;
+      const slowWriter: SqliteWriter = {
+        offloop: false,
+        channel(mod, opts) {
+          const procs = mod.setup(inst.db, opts);
+          return {
+            ready: Promise.resolve(),
+            async call(name, ...args) {
+              if (name === "save") {
+                saveCalls++;
+                if (saveCalls === 1) await saveGate.promise;
+              }
+              return (procs[name as string] as (...a: unknown[]) => unknown)(...args) as never;
+            },
+            close: () => Promise.resolve(),
+          };
+        },
+        idle: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      };
+      let currentNow = 10_000;
+      let freeBytes = SCOPE_FREE_BYTES * 4;
+      const statfsSpy = spyOn(fs, "statfsSync").mockImplementation((() => ({
+        blocks: 1024 * 1024,
+        bsize: 4096,
+        bavail: Math.floor(freeBytes / 4096),
+      })) as unknown as typeof fs.statfsSync);
+      try {
+        const fakeJournal = {
+          onObservation: () => () => {},
+          inferenceInFlight: () => false,
+        } as never;
+        const scope = createTurnScope(inst.db, {
+          brainPath: root,
+          journal: fakeJournal,
+          connected: () => true,
+          changed: () => {
+            if (throwChangedOnce) {
+              throwChangedOnce = false;
+              throw new Error("transient changed failure");
+            }
+          },
+          now: () => currentNow,
+          writer: slowWriter,
+        });
+        const policy = {
+          scope: {
+            max_files_changed: 50,
+            max_minutes: 30,
+            max_tool_calls: 50,
+            max_bytes_written: 10 * 1024 * 1024,
+          },
+        } as never;
+        await scope.begin("turn-scope-1", {
+          sessionId: "ithaca",
+          principalId: "odysseus",
+          origin: "interactive",
+          profile: "governed",
+          policy,
+          source: "default",
+          hardTimeoutMs: 60_000,
+          current: () => true,
+          stop: () => {},
+        });
+
+        // Fire 5 tool calls rapidly within 100ms while save #1 is paused.
+        statfsSpy.mockClear();
+        saveCalls = 0;
+        for (let i = 1; i <= 5; i++) {
+          currentNow += 10;
+          scope.toolCall("turn-scope-1", `call-${i}`);
+        }
+        // Only 1 statfsSync within the 500ms TTL when free >= 2 * SCOPE_FREE_BYTES!
+        expect(statfsSpy.mock.calls.length, "TURN_SCOPE_STATFS_CACHED_WITHIN_TTL").toBe(1);
+        // Only 1 save dispatched while in-flight; 4 coalesced into saveDirty.
+        expect(saveCalls, "TURN_SCOPE_COALESCES_ROUTINE_SAVES_INFLIGHT").toBe(1);
+
+        // Release save #1 (whose options.changed throws once!): saveInFlight must reset
+        // and the single trailing dirty save must still flush all 5 tool calls!
+        saveGate.resolve();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(saveCalls, "TURN_SCOPE_FLUSHES_ONE_TRAILING_SAVE_AFTER_CHANGED_THROW").toBe(2);
+        const persisted = JSON.parse(
+          (
+            raw.query("SELECT summary FROM turn_scope WHERE turn_id = ?").get("turn-scope-1") as {
+              summary: string;
+            }
+          ).summary,
+        ) as { calls: number };
+        expect(persisted.calls, "TURN_SCOPE_PERSISTS_ALL_COALESCED_CALLS").toBe(5);
+
+        // After 500ms TTL expires, statfsSync refreshes once.
+        currentNow += 600;
+        scope.toolCall("turn-scope-1", "call-6");
+        expect(statfsSpy.mock.calls.length, "TURN_SCOPE_STATFS_REFRESHES_AFTER_TTL").toBe(2);
+
+        // Below 2 * SCOPE_FREE_BYTES, TTL is bypassed so every check reads live free space.
+        freeBytes = SCOPE_FREE_BYTES + 4096;
+        currentNow += 600;
+        scope.toolCall("turn-scope-1", "call-7");
+        currentNow += 10;
+        scope.toolCall("turn-scope-1", "call-8");
+        expect(statfsSpy.mock.calls.length, "TURN_SCOPE_STATFS_BYPASSES_TTL_NEAR_FLOOR").toBe(4);
+
+        // Single UPDATE on finish().
+        inst.reset();
+        const finished = await scope.finish("turn-scope-1");
+        expect(finished).toBe(true);
+        const scopeUpdates = inst.statements.filter((s) => s.includes("UPDATE turn_scope"));
+        expect(scopeUpdates.length, "TURN_SCOPE_FINISH_SINGLE_UPDATE").toBe(1);
+        scope.close();
+      } finally {
+        statfsSpy.mockRestore();
+      }
       raw.close();
     } finally {
       rmSync(root, { recursive: true, force: true });

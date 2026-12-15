@@ -10,8 +10,12 @@ import { createCausalAdmissionSafety } from "../src/governance/causal-admission.
 import {
   acknowledgeSafety,
   beginSafetyCollection,
+  reserveSafetyWriteBatch,
+  SafetyCapacityExhausted,
   safetyProjection,
 } from "../src/governance/safety-store.js";
+import { governanceEventRow } from "../src/governance/events.js";
+import { occurrence } from "../src/governance/occurrence.js";
 import { recordStatements } from "./helpers/statement-recorder.js";
 
 function instrumentDb(db: Database) {
@@ -300,6 +304,130 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
       const c3 = causal.read();
       expect(c3.restricted, "CAUSAL_INVALIDATES_ON_NEW_TAINT").toBe(true);
       expect(effective.read().restricted, "EFFECTIVE_INVALIDATES_ON_NEW_TAINT").toBe(true);
+    } finally {
+      raw.close();
+    }
+  });
+
+  test("reserveSafetyWriteBatch accounts cross-collection shared-session pending limits and recordBatch separates mixed turns", async () => {
+    const raw = createUiDb(":memory:");
+    try {
+      const owner = createPrincipal(raw, {
+        authMethod: "password",
+        label: "Odysseus",
+        ttlSeconds: 3600,
+      });
+      raw.exec("INSERT INTO sessions(id,created_at,last_active_at) VALUES('ithaca',0,0)");
+      beginSafetyCollection(raw, {
+        turnId: "turn-s1",
+        bindingId: "bind-s1",
+        principalId: owner.id,
+        sessionId: "ithaca",
+        backendId: "claude",
+        at: 1000,
+      });
+      beginSafetyCollection(raw, {
+        turnId: "turn-s2",
+        bindingId: "bind-s2",
+        principalId: owner.id,
+        sessionId: "ithaca",
+        backendId: "claude",
+        at: 1001,
+      });
+
+      const makeItem = (turnId: string, bindingId: string, i: number, bytes: number) => {
+        const occ = occurrence(bindingId, "tool_web_input", `tu-${turnId}-${i}`, "open");
+        const row = governanceEventRow({
+          kind: "taint",
+          turnId,
+          sessionId: "ithaca",
+          actor: "interactive",
+          model: null,
+          profile: "governed",
+          dedupeKey: occ.id,
+          payload: {
+            source: "web_fetch",
+            tool: "WebFetch",
+            detail: "https://ithaca.example/a",
+            occurrence: occ,
+          },
+        });
+        return { row, id: `res-${turnId}-${i}`, bytes, occurrenceId: occ.id };
+      };
+
+      const halfLimit = 640 * 1024;
+      expect(
+        () =>
+          reserveSafetyWriteBatch(raw, [
+            makeItem("turn-s1", "bind-s1", 1, halfLimit),
+            makeItem("turn-s2", "bind-s2", 1, halfLimit),
+          ]),
+        "RESERVE_BATCH_COUNTS_SHARED_SESSION_PENDING_ACROSS_COLLECTIONS",
+      ).toThrow(SafetyCapacityExhausted);
+      expect(
+        (raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }).n,
+        "RESERVE_BATCH_ROLLS_BACK_ATOMICALLY",
+      ).toBe(0);
+
+      const writes = createGovernanceWrites(raw);
+      await writes.safetyBegin({
+        turnId: "turn-restricted",
+        bindingId: "bind-restricted",
+        principalId: owner.id,
+        sessionId: null,
+        backendId: "claude",
+        at: 1002,
+        restricted: true,
+      });
+      await writes.safetyBegin({
+        turnId: "turn-failed",
+        bindingId: "bind-failed",
+        principalId: owner.id,
+        sessionId: null,
+        backendId: "claude",
+        at: 1003,
+      });
+      await writes.safetyFail("turn-failed", new Error("forced failure"));
+      const occ1 = occurrence("bind-restricted", "tool_web_input", "tu-mix-1", "open");
+      const occ2 = occurrence("bind-failed", "tool_web_input", "tu-mix-2", "open");
+      await expect(
+        writes.recordBatch!(
+          [
+            {
+              kind: "taint",
+              turnId: "turn-restricted",
+              sessionId: null,
+              actor: "interactive",
+              model: null,
+              profile: "governed",
+              dedupeKey: occ1.id,
+              payload: {
+                source: "web_fetch",
+                tool: "WebFetch",
+                detail: "https://ithaca.example/mix1",
+                occurrence: occ1,
+              },
+            },
+            {
+              kind: "taint",
+              turnId: "turn-failed",
+              sessionId: null,
+              actor: "interactive",
+              model: null,
+              profile: "governed",
+              dedupeKey: occ2.id,
+              payload: {
+                source: "web_fetch",
+                tool: "WebFetch",
+                detail: "https://ithaca.example/mix2",
+                occurrence: occ2,
+              },
+            },
+          ],
+          { beforeDelivery: true },
+        ),
+        "RECORD_BATCH_CHECKS_EACH_TURN_SCOPE",
+      ).rejects.toThrow();
     } finally {
       raw.close();
     }

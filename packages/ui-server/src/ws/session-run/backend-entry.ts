@@ -852,7 +852,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
   const recording = Boolean(
     governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
-  const budget = governedHold && host.budgets?.receipt(turn.turnId);
+  const budget = governedHold && (held.admissionBudget ?? host.budgets?.receipt(turn.turnId));
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,

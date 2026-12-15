@@ -1,7 +1,7 @@
 /** Concrete per-turn scope monitor; shared journal observations drive filesystem and lifetime checks. */
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { statfsSync } from "node:fs";
+import * as fs from "node:fs";
 import type { EffectiveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type {
@@ -86,8 +86,8 @@ export function createTurnScope(
       ) {
         return cachedSpace.value;
       }
-      const fs = statfsSync(options.brainPath);
-      const value = { total: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize };
+      const stat = fs.statfsSync(options.brainPath);
+      const value = { total: stat.blocks * stat.bsize, free: stat.bavail * stat.bsize };
       cachedSpace = { value, at: t };
       return value;
     });
@@ -153,11 +153,20 @@ export function createTurnScope(
     turn.saveDirty = false;
     return track(turnId, submit("save", turnId, sessionId, JSON.stringify(turn.summary))).then(
       (stored) => {
-        if (sessionId) options.changed(turnId, sessionId);
         turn.saveInFlight = false;
-        if (turn.saveDirty && active.get(turnId) === turn) {
-          turn.saveDirty = false;
-          void save(turnId, turn, false);
+        try {
+          if (sessionId) options.changed(turnId, sessionId);
+        } catch (error) {
+          options.log?.emit({
+            severityText: "WARN",
+            body: `turn scope notification failed: ${error instanceof Error ? error.message : String(error)}`,
+            attributes: { "turn.id": turnId },
+          });
+        } finally {
+          if (turn.saveDirty && !turn.saveInFlight && active.get(turnId) === turn) {
+            turn.saveDirty = false;
+            void save(turnId, turn, false);
+          }
         }
         return stored === true;
       },

@@ -85,9 +85,10 @@ import {
   createGovernanceWrites,
   governanceWriteDb,
   refusalSettlement,
+  trackBatchedSafetyWrite,
   type GovernanceWrites,
 } from "../governance/event-writes.js";
-import { notifySafetyChanged, safetyQueue } from "../governance/safety-queue.js";
+import { safetyQueue } from "../governance/safety-queue.js";
 
 /**
  * Persistence seam for session ownership + accounting. The ws coordinator only
@@ -1157,6 +1158,23 @@ export function createSessionCatalog(
         input.effectiveThinkingLevel !== undefined
           ? { turnId: input.turnId, level: input.effectiveThinkingLevel }
           : null;
+      const submitted = submit(
+        "commitSessionInfo",
+        row,
+        canBatchBind ? input.turnId : null,
+        thinking,
+      );
+      const tracked = canBatchBind
+        ? trackBatchedSafetyWrite(db(), input.sessionId, submitted, (res) => {
+            if (res?.bindError) {
+              reportWriteFailure(input.sessionId, new Error(res.bindError));
+            } else {
+              const queue = safetyQueue(db());
+              for (const pending of queue.pending)
+                if (pending.turnId === input.turnId) pending.sessionId = input.sessionId;
+            }
+          })
+        : submitted;
       trackPendingEffect(
         rowEffects,
         input.sessionId,
@@ -1168,20 +1186,7 @@ export function createSessionCatalog(
             ...(input.ownerPrincipalId ? { creator: input.ownerPrincipalId } : {}),
           },
         },
-        submit("commitSessionInfo", row, canBatchBind ? input.turnId : null, thinking).then(
-          (res) => {
-            if (canBatchBind) {
-              if (res?.bindError) {
-                reportWriteFailure(input.sessionId, new Error(res.bindError));
-              } else {
-                const queue = safetyQueue(db());
-                for (const pending of queue.pending)
-                  if (pending.turnId === input.turnId) pending.sessionId = input.sessionId;
-                notifySafetyChanged(db(), input.sessionId);
-              }
-            }
-          },
-        ),
+        tracked,
       ).catch((err) => reportWriteFailure(input.sessionId, err));
       if (input.bindGovernance && !canBatchBind) {
         try {
@@ -1230,6 +1235,28 @@ export function createSessionCatalog(
       const canBatchWarning =
         Boolean(input.stateRoomWarningEvent) &&
         governanceWriteDb(governance(), ["record"]) === db();
+      const submitted = submit(
+        "commitTurnResult",
+        row,
+        input.claudeUsage
+          ? {
+              backendId: input.backendId,
+              turnId: input.turnId,
+              evidence: input.claudeUsage.evidence,
+              resumed: input.claudeUsage.resumed,
+              context: input.claudeUsage.context,
+            }
+          : null,
+        parsedStateRoom,
+        canBatchWarning ? (input.stateRoomWarningEvent ?? null) : null,
+      );
+      const tracked = canBatchWarning
+        ? trackBatchedSafetyWrite(
+            db(),
+            input.stateRoomWarningEvent?.sessionId ?? undefined,
+            submitted,
+          )
+        : submitted;
       trackPendingEffect(
         rowEffects,
         input.sessionId,
@@ -1239,21 +1266,7 @@ export function createSessionCatalog(
             backendId: input.backendId,
           },
         },
-        submit(
-          "commitTurnResult",
-          row,
-          input.claudeUsage
-            ? {
-                backendId: input.backendId,
-                turnId: input.turnId,
-                evidence: input.claudeUsage.evidence,
-                resumed: input.claudeUsage.resumed,
-                context: input.claudeUsage.context,
-              }
-            : null,
-          parsedStateRoom,
-          canBatchWarning ? (input.stateRoomWarningEvent ?? null) : null,
-        ).then((res) => {
+        tracked.then((res) => {
           if (res?.warningError && input.stateRoomWarningEvent) {
             log?.emit({
               severityText: "WARN",

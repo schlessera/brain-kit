@@ -18,9 +18,20 @@ import * as writes from "./interactive-share-writes.js";
 export function createInteractiveShares(db: Database, root: string) {
   const call = procedureCaller(db, writes, { root }, inboxWriter(db));
   const startedRuns = new Set<string>();
+  const pendingSessions = new Map<string, number>();
+  const trackSession = <T>(sessionId: string | undefined, promise: Promise<T>): Promise<T> => {
+    if (!sessionId) return promise;
+    pendingSessions.set(sessionId, (pendingSessions.get(sessionId) ?? 0) + 1);
+    return promise.finally(() => {
+      const next = (pendingSessions.get(sessionId) ?? 1) - 1;
+      if (next <= 0) pendingSessions.delete(sessionId);
+      else pendingSessions.set(sessionId, next);
+    });
+  };
   const hasShareRowForRun = (runId: string) =>
     db.query("SELECT 1 FROM inbox_interactive_shares WHERE run_id = ?").get(runId) !== null;
   const hasShareRowForSession = (sessionId: string) =>
+    pendingSessions.has(sessionId) ||
     db.query("SELECT 1 FROM inbox_interactive_shares WHERE session_id = ?").get(sessionId) !== null;
   const authorize = (current: () => boolean) => {
     if (!current()) throw new Error("Share principal or turn is no longer authorized");
@@ -38,10 +49,13 @@ export function createInteractiveShares(db: Database, root: string) {
         return Promise.resolve();
       }
       startedRuns.add(runId);
-      return call("start", principalId, runId, sessionId, stagingId).catch((error) => {
-        startedRuns.delete(runId);
-        throw error;
-      });
+      return trackSession(
+        sessionId,
+        call("start", principalId, runId, sessionId, stagingId).catch((error) => {
+          startedRuns.delete(runId);
+          throw error;
+        }),
+      );
     },
     resolveSession(
       principalId: string,
@@ -54,7 +68,7 @@ export function createInteractiveShares(db: Database, root: string) {
     },
     bind: (runId: string, sessionId: string) => {
       if (!startedRuns.has(runId) && !hasShareRowForRun(runId)) return Promise.resolve();
-      return call("bind", runId, sessionId);
+      return trackSession(sessionId, call("bind", runId, sessionId));
     },
     end: (runId: string) => {
       const wasStarted = startedRuns.delete(runId);

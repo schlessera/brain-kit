@@ -264,6 +264,7 @@ export function createPolicyProposals(options: {
       requestId: string,
       raw: PolicyChangeInput,
     ): Promise<PolicyChangeReview> {
+      proposedTurns.add(turn.turnId);
       const held = () => !turn.signal.aborted && !turn.isAuthorized() && !!turn.hold?.active();
       const authority = (waits = true) => {
         if (waits && held()) throw new AuthorityHeld();
@@ -291,7 +292,6 @@ export function createPolicyProposals(options: {
       const input = PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(raw);
       const inputHash = hash(JSON.stringify(input)),
         key = `${turn.turnId}:${requestId}`;
-      proposedTurns.add(turn.turnId);
       const pending = pendingInputs.get(key);
       if (pending) {
         if (pending.hash !== inputHash || pending.principalId !== turn.principalId)

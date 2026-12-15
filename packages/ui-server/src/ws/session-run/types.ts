@@ -8,6 +8,7 @@ import type {
   MessageSource,
   OutputSpeed,
   ThinkingLevel,
+  TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type {
@@ -112,6 +113,7 @@ export interface TurnStops {
 /** What admission and backend entry acquired, which teardown releases. */
 interface TurnHeld {
   governedHold?: GovernedTurnHold;
+  admissionBudget?: TurnBudgetReceipt;
   worktreeGeneration?: ReferenceWorktreeGeneration;
   referenceViews: { public: string; private: string } | null;
   referenceTurn: boolean;

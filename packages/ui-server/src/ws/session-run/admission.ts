@@ -311,6 +311,7 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
         billing?.pricingRoute,
         turn.outputSpeed ?? undefined,
       );
+      held.admissionBudget = begun;
       admissionWarnings = begun?.warnings ?? [];
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
@@ -367,44 +368,52 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
     lifecycle?.mark("journalBeganAt");
   }
   abortController.signal.throwIfAborted();
-  // Managed worktrees (#2430): a journaled turn's workers bind one empty generation.
-  // A worktree reaches it only through an access that first covers it in this journal.
-  if (
-    governedHold &&
-    host.journal &&
-    host.referenceWorktreeAccess &&
-    host.referenceWorktrees &&
-    turnJournalState(host.journal, turn.turnId) === "recording"
-  ) {
-    try {
-      held.worktreeGeneration = await host.referenceWorktrees.openGeneration({
+  // Managed worktrees (#2430), reference tools (#2432), and per-turn scope caps
+  // are independent after journal admission: overlap scope setup with worktree
+  // generation + reference tool binding (#6206).
+  const referencesTask = async () => {
+    if (
+      governedHold &&
+      host.journal &&
+      host.referenceWorktreeAccess &&
+      host.referenceWorktrees &&
+      turnJournalState(host.journal, turn.turnId) === "recording"
+    ) {
+      // Managed worktrees (#2430): a journaled turn's workers bind one empty generation.
+      try {
+        held.worktreeGeneration = await host.referenceWorktrees.openGeneration({
+          principalId: turn.principalId,
+          turnId: turn.turnId,
+          profile: heldProfile(run),
+          signal: abortController.signal,
+        });
+        host.referenceWorktreeGenerations.set(turn.turnId, held.worktreeGeneration);
+      } catch (error) {
+        // The turn runs without worktree access; nothing was granted.
+        if (abortController.signal.aborted) throw error;
+        host.log.emit({
+          severityText: "WARN",
+          body: `managed worktree generation unavailable for this turn: ${String(error)}`,
+        });
+      }
+    }
+    // Reference tools (#2432): the turn's workers bind the principal's source
+    // views and the generation above; the tools report only what they bind.
+    if (governedHold && host.referenceTools) {
+      held.referenceTurn = true;
+      held.referenceViews = await host.referenceTools.begin(turn.turnId, {
         principalId: turn.principalId,
-        turnId: turn.turnId,
-        profile: heldProfile(run),
+        posture: origin,
+        generation: held.worktreeGeneration ?? null,
         signal: abortController.signal,
       });
-      host.referenceWorktreeGenerations.set(turn.turnId, held.worktreeGeneration);
-    } catch (error) {
-      // The turn runs without worktree access; nothing was granted.
-      if (abortController.signal.aborted) throw error;
-      host.log.emit({
-        severityText: "WARN",
-        body: `managed worktree generation unavailable for this turn: ${String(error)}`,
-      });
     }
+  };
+  const scopeTask = governedHold && host.scope ? beginTurnScope(run) : undefined;
+  const settled = await Promise.allSettled([referencesTask(), scopeTask ?? Promise.resolve()]);
+  for (const result of settled) {
+    if (result.status === "rejected") throw result.reason;
   }
-  // Reference tools (#2432): the turn's workers bind the principal's source
-  // views and the generation above; the tools report only what they bind.
-  if (governedHold && host.referenceTools) {
-    held.referenceTurn = true;
-    held.referenceViews = await host.referenceTools.begin(turn.turnId, {
-      principalId: turn.principalId,
-      posture: origin,
-      generation: held.worktreeGeneration ?? null,
-      signal: abortController.signal,
-    });
-  }
-  if (governedHold && host.scope) await beginTurnScope(run);
   return { preference };
 }
 

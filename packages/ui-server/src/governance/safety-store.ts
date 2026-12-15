@@ -2550,6 +2550,7 @@ export function reserveSafetyWriteBatch(
     const collections = new Map<string, Collection>();
     const checkedLive = new Set<string>();
     const batchOccurrences = new Map<string, Set<string>>();
+    const seenIds = new Map<string, number>();
     const pendingToInsert: Array<{
       id: string;
       collectionId: string;
@@ -2588,6 +2589,11 @@ export function reserveSafetyWriteBatch(
         if (!created) batchOccurrences.set(c.id, (created = new Set()));
         created.add(item.occurrenceId);
       }
+      const seenBytes = seenIds.get(item.id);
+      if (seenBytes !== undefined) {
+        if (seenBytes !== item.bytes) throw new SafetyUnavailable("Conflicting safety reservation");
+        continue;
+      }
       const prior = one<{ bytes: number } | null>(
         db,
         "SELECT bytes FROM safety_pending WHERE id=?",
@@ -2596,8 +2602,10 @@ export function reserveSafetyWriteBatch(
       if (prior) {
         if (prior.bytes !== item.bytes)
           throw new SafetyUnavailable("Conflicting safety reservation");
+        seenIds.set(item.id, item.bytes);
         continue;
       }
+      seenIds.set(item.id, item.bytes);
       const rows = isTerminal ? 0 : 4;
       const reserved = isTerminal ? 0 : item.bytes + VERDICT_BYTES + 2 * TERMINAL_BYTES;
       pendingToInsert.push({
@@ -2621,22 +2629,41 @@ export function reserveSafetyWriteBatch(
       global.bytes + totalPendingBytes > SAFETY_LIMITS.brainPendingBytes
     )
       throw new SafetyCapacityExhausted("Safety pending capacity exhausted", "turn");
-    // Group pending/ledger capacity checks by collection (usually a single collection per call).
+    // Group pending/ledger capacity checks by collection and insert each
+    // collection's rows immediately after its check so subsequent collections
+    // in a multi-collection batch see earlier reservations against shared-session
+    // and brain-wide limits; any throw rolls back the enclosing transaction.
     const byCollection = new Map<
       string,
-      { collection: Collection; count: number; bytes: number; rows: number; reserved: number }
+      {
+        collection: Collection;
+        count: number;
+        bytes: number;
+        rows: number;
+        reserved: number;
+        items: typeof pendingToInsert;
+      }
     >();
     for (const item of pendingToInsert) {
       let group = byCollection.get(item.collectionId);
       if (!group) {
-        group = { collection: item.collection, count: 0, bytes: 0, rows: 0, reserved: 0 };
+        group = {
+          collection: item.collection,
+          count: 0,
+          bytes: 0,
+          rows: 0,
+          reserved: 0,
+          items: [],
+        };
         byCollection.set(item.collectionId, group);
       }
       group.count++;
       group.bytes += item.bytes;
       group.rows += item.rows;
       group.reserved += item.reserved;
+      group.items.push(item);
     }
+    const insert = db.query("INSERT INTO safety_pending VALUES(?,?,?,?,?)");
     for (const group of byCollection.values()) {
       const c = group.collection;
       const { scope, args } = safetyScope(db, c.turn_id, c.session_id);
@@ -2652,10 +2679,9 @@ export function reserveSafetyWriteBatch(
       )
         throw new SafetyCapacityExhausted("Safety pending capacity exhausted", "turn");
       capacity(db, c, group.rows, group.reserved);
-    }
-    const insert = db.query("INSERT INTO safety_pending VALUES(?,?,?,?,?)");
-    for (const item of pendingToInsert) {
-      insert.run(item.id, item.collectionId, item.bytes, item.rows, item.reserved);
+      for (const item of group.items) {
+        insert.run(item.id, item.collectionId, item.bytes, item.rows, item.reserved);
+      }
     }
     advance(db);
   }).immediate();

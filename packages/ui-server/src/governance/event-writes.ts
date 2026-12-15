@@ -628,6 +628,44 @@ export function governanceWriteDb(
 }
 
 /**
+ * Tracks a governance/safety write batched onto another write channel so
+ * `runWorkerSafetyRecovery` sees the in-flight producer, schedules automatic
+ * recovery if the brain latch is set, and widens notifications on latch (#6205).
+ * @internal
+ */
+export function trackBatchedSafetyWrite<T>(
+  db: Database,
+  sessionId: string | undefined,
+  write: Promise<T>,
+  onSuccess?: (result: T) => void,
+): Promise<T> {
+  const shared = safetyQueue(db);
+  shared.inflight++;
+  return write
+    .then((result) => {
+      onSuccess?.(result);
+      return result;
+    })
+    .finally(() => {
+      shared.inflight--;
+      let brainLatched = false;
+      try {
+        brainLatched =
+          shared.failed ||
+          !!(
+            db.query("SELECT failed FROM safety_meta WHERE singleton=1").get() as {
+              failed: number;
+            } | null
+          )?.failed;
+        if (!shared.recovery.timer && brainLatched) scheduleSafetyRecovery(db);
+      } catch {
+        brainLatched = true;
+      }
+      notifySafetyChanged(db, brainLatched ? undefined : sessionId);
+    });
+}
+
+/**
  * `hostEpoch`, when given, is the host every safety collection this writer begins names, unless its input names one
  * (#5604 item 65): one shared writer, so every holder of it sees the same methods and state.
  */
@@ -1090,15 +1128,25 @@ export function createGovernanceWrites(
     const chunks: Array<{ start: number; end: number }> = [];
     let start = 0;
     let chunkBytes = 0;
+    let chunkTurnId: string | null = inputs[0]!.turnId ?? null;
+    let chunkSessionId: string | null = inputs[0]!.sessionId ?? null;
     for (let i = 0; i < inputs.length; i++) {
-      const est = Buffer.byteLength(JSON.stringify(inputs[i])) + 1280;
+      const input = inputs[i]!;
+      const turnId = input.turnId ?? null;
+      const sessionId = input.sessionId ?? null;
+      const est = Buffer.byteLength(JSON.stringify(input)) + 1280;
       if (
         i > start &&
-        (i - start >= MAX_BATCH_CHUNK_ITEMS || chunkBytes + est > MAX_BATCH_CHUNK_BYTES)
+        (turnId !== chunkTurnId ||
+          sessionId !== chunkSessionId ||
+          i - start >= MAX_BATCH_CHUNK_ITEMS ||
+          chunkBytes + est > MAX_BATCH_CHUNK_BYTES)
       ) {
         chunks.push({ start, end: i });
         start = i;
         chunkBytes = est;
+        chunkTurnId = turnId;
+        chunkSessionId = sessionId;
       } else {
         chunkBytes += est;
       }

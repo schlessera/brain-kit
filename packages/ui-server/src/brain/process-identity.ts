@@ -20,15 +20,14 @@ export function processStart(pid: number): string | null {
   }
 }
 
+export const SELF = { pid: process.pid, start: processStart(process.pid) ?? "" };
+
 /**
- * Whether the process that wrote a row is still the one running under its
- * pid: `true` for a confirmed match, or a live pid with no readable procfs;
- * `false` once it is gone or its start time differs; `null` when its stat line
- * cannot be parsed. An unknown process is neither dead nor confirmed: it keeps
- * every lease, gate and row, and is never signalled (#5068). It ends by
- * itself, since a process that exits fails the probe.
+ * Probes the kernel directly (`kill(pid, 0)` + `/proc/<pid>/stat`) without
+ * short-circuiting on `SELF`. Used for child worker verification/reaping where
+ * the target is never trusted to be the coordinator itself (#5068).
  */
-export function processLiveness(pid: number, start: string): boolean | null {
+export function verifyProcessLiveness(pid: number, start: string): boolean | null {
   try {
     process.kill(pid, 0);
   } catch (error) {
@@ -46,9 +45,21 @@ export function processLiveness(pid: number, start: string): boolean | null {
   return now === null || now === start;
 }
 
+/**
+ * Whether the process that wrote a row is still the one running under its
+ * pid: `true` for a confirmed match (including `SELF` when procfs supplied a
+ * start time at init), or a live pid with no readable procfs; `false` once it
+ * is gone or its start time differs; `null` when its stat line cannot be
+ * parsed. An unknown process is neither dead nor confirmed: it keeps every
+ * lease, gate and row, and is never signalled (#5068). It ends by itself,
+ * since a process that exits fails the probe.
+ */
+export function processLiveness(pid: number, start: string): boolean | null {
+  if (SELF.start !== "" && pid === SELF.pid && start === SELF.start) return true;
+  return verifyProcessLiveness(pid, start);
+}
+
 /** Whether the process may still be the one that wrote a row: alive or unknown (`processLiveness`). */
 export function processAlive(pid: number, start: string): boolean {
   return processLiveness(pid, start) !== false;
 }
-
-export const SELF = { pid: process.pid, start: processStart(process.pid) ?? "" };
