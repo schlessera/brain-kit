@@ -1,0 +1,88 @@
+import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
+import { PUBLIC_HTML_CSP } from "../routes/files.js";
+
+const HEADERS = {
+  "Cache-Control": "private, no-store",
+  "Content-Security-Policy": PUBLIC_HTML_CSP,
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "X-Robots-Tag": "noindex, nofollow, noarchive",
+};
+
+export function artifactOrigin(raw: string | undefined): URL | undefined {
+  if (!raw) return;
+  const url = URL.parse(raw);
+  if (!url || (raw !== url.origin && raw !== url.origin + "/")) return;
+  if (url.protocol === "https:") return url;
+  if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    return url;
+}
+
+/** Serve only snapshots. No app routes, static fallback, cookies or request-path logging. */
+export function publicArtifactHandler(db: Database, origin: URL, brain: string, log: Logger) {
+  return (request: Request): Response => {
+    const missing = () =>
+      new Response(request.method === "HEAD" ? null : "This shared link is unavailable.", {
+        status: 404,
+        headers: { ...HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+      });
+    const url = new URL(request.url);
+    const token = /^\/s\/([a-zA-Z0-9_-]{43})$/.exec(url.pathname)?.[1];
+    // TLS may terminate at the front proxy. It must preserve the public Host.
+    if (
+      !token ||
+      url.host !== origin.host ||
+      (request.headers.get("host") ?? url.host) !== origin.host ||
+      (request.method !== "GET" && request.method !== "HEAD")
+    )
+      return missing();
+
+    try {
+      const row = db
+        .query<{ id: string; size: number }, [string, string, string]>(
+          "SELECT id, size FROM file_links WHERE token = ? AND brain = ? AND origin = ?",
+        )
+        .get(token, brain, origin.origin);
+      if (!row) return missing();
+      let part = 0;
+      let remaining = row.size;
+      const body =
+        request.method === "HEAD" || !remaining
+          ? null
+          : new ReadableStream<Uint8Array>({
+              pull(controller) {
+                // A revoke deletes the parts atomically. Never pin a read transaction for a slow client.
+                const chunk = db
+                  .query<{ bytes: Uint8Array }, [string, number]>(
+                    "SELECT bytes FROM file_link_parts WHERE link_id = ? AND part = ?",
+                  )
+                  .get(row.id, part++);
+                if (!chunk?.bytes.length || chunk.bytes.length > remaining) {
+                  controller.error(new Error("Shared file no longer available"));
+                  return;
+                }
+                remaining -= chunk.bytes.length;
+                controller.enqueue(chunk.bytes);
+                if (!remaining) controller.close();
+              },
+            });
+      return new Response(body, {
+        headers: {
+          ...HEADERS,
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(row.size),
+        },
+      });
+    } catch (error) {
+      log.emit({
+        severityText: "ERROR",
+        body: "Shared file could not be read",
+        attributes: { "error.class": error instanceof Error ? error.name : "unknown" },
+      });
+      return missing();
+    }
+  };
+}

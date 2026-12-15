@@ -1,0 +1,67 @@
+import type { Database } from "bun:sqlite";
+import { randomBytes, randomUUID } from "node:crypto";
+import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
+import { accountScope } from "../middleware/account-partition.js";
+import type { AuthMode } from "../middleware/auth.js";
+
+const MAX_LINKS = 100;
+const MAX_BYTES = 128 * 1024 * 1024;
+const PART_BYTES = 64 * 1024;
+
+export const url = import.meta.url;
+
+export function setup(db: Database, scope: { authMode: AuthMode; brain: string; origin: string }) {
+  // Body reads and the writer queue may outlive the session that admitted the request.
+  function owner(id: string, now: number) {
+    const principal = resolvePrincipal(db, id);
+    return (
+      principal &&
+      isUsablePrincipal(principal, now) &&
+      accountScope(principal, scope.authMode) === "owner"
+    );
+  }
+
+  return {
+    publish(principal: string, path: string, bytes: Uint8Array) {
+      return db
+        .transaction(() => {
+          const createdAt = Date.now();
+          if (!owner(principal, createdAt)) return "forbidden" as const;
+          const usage = db
+            .query<{ count: number; total: number }, []>(
+              "SELECT count(*) AS count, coalesce(sum(size), 0) AS total FROM file_links",
+            )
+            .get()!;
+          if (usage.count >= MAX_LINKS || usage.total + bytes.length > MAX_BYTES)
+            return "link_limit" as const;
+
+          const id = randomUUID();
+          const token = randomBytes(32).toString("base64url");
+          db.query(
+            `INSERT INTO file_links (id, token, brain, origin, path, size, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).run(id, token, scope.brain, scope.origin, path, bytes.length, createdAt);
+          const insert = db.query(
+            "INSERT INTO file_link_parts (link_id, part, bytes) VALUES (?, ?, ?)",
+          );
+          for (let offset = 0; offset < bytes.length; offset += PART_BYTES)
+            insert.run(id, offset / PART_BYTES, bytes.subarray(offset, offset + PART_BYTES));
+          return { id, token, path, createdAt };
+        })
+        .immediate();
+    },
+    revoke(principal: string, id: string) {
+      return db
+        .transaction(() => {
+          if (!owner(principal, Date.now())) return false;
+          db.query("DELETE FROM file_links WHERE id = ? AND brain = ? AND origin = ?").run(
+            id,
+            scope.brain,
+            scope.origin,
+          );
+          return true;
+        })
+        .immediate();
+    },
+  };
+}

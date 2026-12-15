@@ -1400,6 +1400,12 @@ real-Chrome test fails on it. `GET /api/files/content?raw=1` and its CSP are
 unchanged. The SDK's default service-worker policy never answers an `/api`
 navigation from the app shell.
 
+[Public HTML links](../http-api.md#public-html-links) use an opt-in, separate
+handler for the public copy and retain the same script and network isolation.
+The host owner manages links through internal Files routes. A recipient can
+read only the selected snapshot, including after the original changes, until
+the owner revokes the link.
+
 <a id="account-partition-key-additive-1014"></a>
 
 ### Account partition key (additive, #1014)

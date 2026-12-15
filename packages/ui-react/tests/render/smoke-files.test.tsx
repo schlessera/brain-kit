@@ -11,6 +11,7 @@ registerSmokeFilesDom();
 import {
   installSmokeHarness,
   changeControlledInput,
+  deferred,
   render,
   supportingInput,
 } from "./smoke-harness.js";
@@ -19,6 +20,7 @@ import { act, fireEvent, waitFor } from "@testing-library/react";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { FileTree } from "../../src/components/files/file-tree.js";
+import { FilePanel } from "../../src/components/files/file-panel.js";
 import { FileViewer } from "../../src/components/files/file-viewer.js";
 import { FileTreeView, TreeRow, fileKind } from "../../src/components/files/file-tree-view.js";
 import { FrontmatterChips } from "../../src/components/files/frontmatter-chips.js";
@@ -37,6 +39,203 @@ import type { Block as SupportingBlock } from "@schlessera/brain-ui-sdk/client";
 installSmokeHarness(unregisterSmokeFilesDom);
 
 /* ── S7 (files): the tree renders from props; the container reads the store ─ */
+
+describe("public HTML links", () => {
+  const path = ".brain/scratch/ithaca.html";
+  const url = "https://links.example/s/ithaca";
+  const createdAt = Date.parse("2026-07-12T09:00:00Z");
+  const link = { id: "raft", path, url, createdAt };
+
+  test("Files only reads shared URLs on demand and can revoke one after its scratch file is gone", async () => {
+    const calls: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca.example" },
+      request: async (target, init) => {
+        if (target.includes("/files/tree")) return Response.json({ entries: [] });
+        if (target.includes("/files/untrusted"))
+          return Response.json({ marks: [], canClear: true });
+        if (target.endsWith("/api/status")) return Response.json({});
+        const method = init?.method ?? "GET";
+        const route = target.replace("https://ithaca.example/api/files/", "");
+        calls.push(`${method} ${route}`);
+        if (route === "links?capability=1") return Response.json({ enabled: true });
+        if (route === "links") return Response.json({ enabled: true, links: [link] });
+        if (route === "links/raft" && method === "DELETE")
+          return new Response(null, { status: 204 });
+        return Response.json({ error: "not_found" }, { status: 404 });
+      },
+    });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FilePanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const copy = deferred<void>();
+    try {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: () => copy.promise },
+      });
+      const manage = await view.findByRole("button", { name: "Shared links" });
+      expect(calls).toEqual(["GET links?capability=1"]);
+      fireEvent.click(manage);
+      const field = await view.findByRole("textbox", { name: "Public URL" });
+      expect((field as HTMLInputElement).value).toBe(url);
+      expect(field.hasAttribute("readonly")).toBe(true);
+      expect(view.getByRole("dialog", { name: "Shared links" }).textContent).toContain(path);
+      expect(view.getByText(`Shared ${new Date(createdAt).toLocaleString()}`)).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: "Copy link" }));
+      fireEvent.click(view.getByRole("button", { name: "Revoke link" }));
+      await view.findByText("Link revoked.");
+      await act(async () => {
+        copy.resolve();
+      });
+      expect(view.queryByRole("textbox", { name: "Public URL" })).toBeNull();
+      expect(calls).toEqual(["GET links?capability=1", "GET links", "DELETE links/raft"]);
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("a changed file refuses the confirmed HTML version and never offers a URL", async () => {
+    const body = "<p>Ithaca — the crossing.</p>";
+    const submitted: unknown[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (target, init) => {
+        if (target === "/api/files/links?capability=1") return Response.json({ enabled: true });
+        if (target === "/api/files/links" && init?.method === "POST") {
+          submitted.push(JSON.parse(String(init.body)));
+          return Response.json({ error: "file_changed" }, { status: 409 });
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.file.setState({
+      currentPath: path,
+      currentContent: {
+        kind: "html",
+        path,
+        content: body,
+        size: Buffer.byteLength(body),
+        mtime: createdAt,
+      },
+      viewMode: "raw",
+    });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FileViewer />
+      </BrainUiProvider>,
+    );
+    try {
+      fireEvent.click(view.getByRole("button", { name: "Share" }));
+      fireEvent.click(await view.findByRole("menuitem", { name: "Create public link" }));
+      const confirm = await view.findByRole("dialog", { name: "Create public link" });
+      expect(confirm.textContent).toContain(
+        "Anyone with the link can open this copy until you revoke it",
+      );
+      expect(confirm.textContent).toContain("see and copy the entire HTML source");
+      expect(submitted).toEqual([]);
+      fireEvent.click(view.getByRole("button", { name: "Create link" }));
+      expect((await view.findByRole("alert")).textContent).toBe(
+        "This file changed. Reopen it before sharing.",
+      );
+      expect(submitted).toEqual([
+        { path, sha256: "212aecf48a47e7f98158825450294f767a64b4c29a05edaf8c2c9fc0aac58c7e" },
+      ]);
+      expect(view.queryByRole("textbox", { name: "Public URL" })).toBeNull();
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("a refused clipboard leaves the address selected until the owner signs out", async () => {
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (target) => {
+        if (target === "/api/files/links?capability=1") return Response.json({ enabled: true });
+        if (target === "/api/files/links") return Response.json({ enabled: true, links: [link] });
+        return Response.json({ entries: [] });
+      },
+    });
+    root.stores.connection.getState().setVpnStatus("connected", "odysseus");
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FilePanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    try {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new DOMException("Denied", "NotAllowedError");
+          },
+        },
+      });
+      fireEvent.click(await view.findByRole("button", { name: "Shared links" }));
+      const field = (await view.findByRole("textbox", { name: "Public URL" })) as HTMLInputElement;
+      fireEvent.click(view.getByRole("button", { name: "Copy link" }));
+      await view.findByText("Copy the selected URL manually.");
+      expect([field.value, field.selectionStart, field.selectionEnd]).toEqual([url, 0, url.length]);
+      await act(() => root.authLock.expire());
+      expect(view.queryByRole("textbox", { name: "Public URL" })).toBeNull();
+      expect(view.queryByRole("button", { name: "Shared links" })).toBeNull();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test.each(["disabled", "refused", "unsupported"])(
+    "the %s host keeps local HTML sharing only",
+    async (host) => {
+      const root = createBrainUiRoot({
+        storage: null,
+        request: async (target) => {
+          if (!target.includes("/files/links")) return Response.json({});
+          if (host === "unsupported") return new Response("<main>Ithaca</main>");
+          return Response.json(
+            { enabled: host !== "disabled" },
+            { status: host === "refused" ? 403 : 200 },
+          );
+        },
+      });
+      root.stores.file.setState({
+        currentPath: path,
+        currentContent: { kind: "html", path, content: "Ithaca", size: 6, mtime: createdAt },
+        viewMode: "raw",
+      });
+      const view = render(
+        <BrainUiProvider root={root}>
+          <FileViewer />
+        </BrainUiProvider>,
+      );
+      try {
+        await act(async () => {
+          fireEvent.click(view.getByRole("button", { name: "Share" }));
+        });
+        expect(view.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+          "Share as .html file",
+          "Share as image",
+          "Share as PDF",
+        ]);
+      } finally {
+        view.unmount();
+        root.dispose();
+      }
+    },
+  );
+});
 
 test.each([
   ["penelopes-log.md", "text/markdown; charset=utf-8"],

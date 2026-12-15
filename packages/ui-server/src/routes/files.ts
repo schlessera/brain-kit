@@ -52,12 +52,14 @@ export const HTML_PREVIEW_PATH = "/api/files/html";
  * under the app's host. `tests/html-preview-runtime.test.ts` in ui-react
  * asserts both, so a change to either is a reviewed diff.
  */
-export const HTML_PREVIEW_CSP =
-  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; frame-ancestors 'self'";
+const HTML_SANDBOX =
+  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'";
+export const HTML_PREVIEW_CSP = `${HTML_SANDBOX}; frame-ancestors 'self'`;
+export const PUBLIC_HTML_CSP = `${HTML_SANDBOX}; frame-ancestors 'none'; base-uri 'none'`;
 
-const HTML_REQUEST = /\.html?$/i;
+export const HTML_REQUEST = /\.html?$/i;
 
-function errorResponse(
+export function errorResponse(
   err: unknown,
   log?: Logger,
 ): { body: { error: string; size?: number; mtime?: number }; status: 400 | 404 | 413 | 500 } {

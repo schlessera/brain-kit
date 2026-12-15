@@ -1,0 +1,398 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { generateSignedCookie } from "hono/cookie";
+import { createPrincipal } from "../src/db/principals.js";
+import { createRecordingObservability } from "../src/observability/index.js";
+import { seedServingDb } from "./helpers/serving-seed.js";
+import { createTestApp, type TestApp } from "./helpers/test-app.js";
+
+const SECRET = "file-links-fixture-secret-0123456789";
+const env = {
+  AUTH_MODE: "password",
+  BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
+  COOKIE_SECRET: SECRET,
+};
+const publicArtifactOrigin = "https://share.example";
+const API = "/api/files/links";
+const PATH = ".brain/scratch/beacon.html";
+const HTML = "<!doctype html><title>Ithaca</title><script>document.title += ' lit'</script>\n";
+const reviewed = (path = PATH, html = HTML) =>
+  JSON.stringify({ path, sha256: createHash("sha256").update(html).digest("hex") });
+const requestHeaders = (cookie: string) => ({
+  cookie,
+  host: "localhost",
+  origin: "http://localhost",
+  "content-type": "application/json",
+});
+
+async function signIn(t: TestApp, createdBy?: string) {
+  const principal = seedServingDb(t.app.db, (db) =>
+    createPrincipal(db, {
+      ...(createdBy
+        ? { authMethod: "delegated" as const, createdBy, label: "Telemachus" }
+        : { authMethod: "password" as const, label: "Penelope" }),
+      ttlSeconds: 3600,
+    }),
+  );
+  const cookie = (await generateSignedCookie("brain_ui_session", principal.id, SECRET)).split(
+    ";",
+  )[0]!;
+  return { id: principal.id, cookie };
+}
+
+const observability = createRecordingObservability();
+let app: TestApp;
+let owner: Awaited<ReturnType<typeof signIn>>;
+beforeAll(async () => {
+  app = await createTestApp({ env, appOptions: { publicArtifactOrigin, observability } });
+  owner = await signIn(app);
+  mkdirSync(join(app.brainPath, ".brain/scratch"), { recursive: true });
+  writeFileSync(join(app.brainPath, PATH), HTML);
+});
+afterEach(() => {
+  seedServingDb(app.app.db, (db) => db.exec("DELETE FROM file_links"));
+});
+afterAll(() => app.teardown());
+
+async function manage(
+  method: string,
+  suffix = "",
+  body?: string,
+  headers = requestHeaders(owner.cookie),
+) {
+  const response = await app.fetch(API + suffix, { method, body, headers });
+  expect(response.headers.get("cache-control"), method + " " + API + suffix).toBe(
+    "private, no-store",
+  );
+  return response;
+}
+const recipient = (url: string, method = "GET") =>
+  app.app.publicArtifactFetch!(new Request(url, { method }));
+async function publish(path = PATH, html = HTML) {
+  const response = await manage("POST", "", reviewed(path, html));
+  expect(response.status).toBe(201);
+  return (await response.json()) as {
+    id: string;
+    url: string;
+    path: string;
+    createdAt: number;
+  };
+}
+
+test("the owner can publish a reviewed HTML snapshot to the configured share origin", async () => {
+  const link = await publish();
+  expect(link.path).toBe(PATH);
+  expect(link.url).toMatch(/^https:\/\/share\.example\/s\/[a-zA-Z0-9_-]{43}$/);
+  expect(Object.keys(link).sort()).toEqual(["createdAt", "id", "path", "url"]);
+  expect(link.createdAt).toBeGreaterThan(0);
+  expect(await (await manage("GET", "?capability=1")).json()).toEqual({ enabled: true });
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [link] });
+  expect(await recipient(link.url).text()).toBe(HTML);
+});
+
+test("even a link sent to the private listener cannot serve the snapshot or log its token", async () => {
+  observability.logs.clear();
+  const link = await publish();
+  const path = new URL(link.url).pathname;
+  expect(await recipient(link.url).text()).toBe(HTML);
+  expect((await app.fetch(path)).status).toBe(404);
+  const logs = observability.logs;
+  expect(logs.find({ scope: "http" }).map((row) => row.attributes.path)).toEqual([
+    API,
+    "/s/[redacted]",
+  ]);
+  expect(JSON.stringify(logs.records())).not.toContain(path.slice(3));
+});
+
+test("public GET and HEAD sandbox inline interaction and keep the path and app session private", async () => {
+  const link = await publish();
+  for (const method of ["GET", "HEAD"]) {
+    const response = recipient(link.url, method);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(response.headers.get("content-length")).toBe(String(Buffer.byteLength(HTML)));
+    expect(response.headers.get("content-security-policy")).toBe(
+      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+    );
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    expect(response.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(JSON.stringify([...response.headers])).not.toContain(PATH);
+    expect(await response.text()).toBe(method === "GET" ? HTML : "");
+  }
+});
+
+test("a link keeps every reviewed byte after edits and deletion, then revocation removes the copy", async () => {
+  const path = "sail.HTM";
+  const source = join(app.brainPath, path);
+  // Cross two storage part boundaries and leave a short final part.
+  const page = HTML + "<p>" + "Ἰθάκη ".repeat(14000) + "</p>";
+  writeFileSync(source, page);
+  const link = await publish(path, page);
+  writeFileSync(source, HTML);
+  expect(await recipient(link.url).text()).toBe(page);
+  unlinkSync(source);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [link] });
+  expect(await recipient(link.url).text()).toBe(page);
+  expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [] });
+  expect(recipient(link.url).status).toBe(404);
+  expect(app.app.db.query("SELECT count(*) AS n FROM file_link_parts").get()).toEqual({ n: 0 });
+});
+
+test("an old snapshot stays listed and readable until the owner revokes it", async () => {
+  const link = await publish();
+  seedServingDb(app.app.db, (db) =>
+    db.query("UPDATE file_links SET created_at = 1 WHERE id = ?").run(link.id),
+  );
+  expect(await (await manage("GET")).json()).toEqual({
+    enabled: true,
+    links: [{ ...link, createdAt: 1 }],
+  });
+  expect(await recipient(link.url).text()).toBe(HTML);
+  expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
+  expect(recipient(link.url).status).toBe(404);
+});
+
+test("the public handler answers revoked and unknown links and unrelated requests alike", async () => {
+  const revoked = await publish();
+  const active = await publish();
+  expect(revoked.url).not.toBe(active.url);
+  expect((await manage("DELETE", "/" + revoked.id)).status).toBe(204);
+  const unavailable = recipient(publicArtifactOrigin + "/s/" + "a".repeat(43));
+  expect(unavailable.status).toBe(404);
+  const message = "This shared link is unavailable.";
+  expect(await unavailable.text()).toBe(message);
+  for (const request of [
+    recipient(revoked.url),
+    recipient(active.url, "POST"),
+    app.app.publicArtifactFetch!(new Request(active.url, { headers: { host: "other.example" } })),
+    recipient(active.url.replace(publicArtifactOrigin, "https://other.example")),
+    recipient(publicArtifactOrigin + "/s/" + active.id),
+    recipient(publicArtifactOrigin + "/api/files/html?path=" + PATH),
+    recipient(publicArtifactOrigin + "/api/health"),
+    recipient(publicArtifactOrigin + "/"),
+  ]) {
+    expect(request.status).toBe(404);
+    expect(await request.text()).toBe(message);
+  }
+  const head = recipient(revoked.url, "HEAD");
+  expect(head.status).toBe(404);
+  expect(await head.text()).toBe("");
+  expect(await recipient(active.url).text()).toBe(HTML);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [active] });
+});
+
+test("only the authenticated owner can discover, list, create or revoke public links", async () => {
+  const link = await publish();
+  const agent = await signIn(app, owner.id);
+  for (const [cookie, status] of [
+    ["", 401],
+    [agent.cookie, 403],
+  ] as const) {
+    const headers = requestHeaders(cookie);
+    expect((await manage("GET", "?capability=1", undefined, headers)).status).toBe(status);
+    expect((await manage("GET", "", undefined, headers)).status).toBe(status);
+    expect((await manage("POST", "", reviewed(), headers)).status).toBe(status);
+    expect((await manage("DELETE", "/" + link.id, undefined, headers)).status).toBe(status);
+  }
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [link] });
+});
+
+test("an owner session revoked during the request body cannot publish the file", async () => {
+  const device = await signIn(app);
+  let revocationStatus = 0;
+  // With no read-ahead, pull runs only once the admitted request needs its body.
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const revoked = await app.fetch("/api/auth/principals/" + device.id, {
+          method: "DELETE",
+          headers: requestHeaders(owner.cookie),
+        });
+        revocationStatus = revoked.status;
+        controller.enqueue(new TextEncoder().encode(reviewed()));
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const result = await app.fetch(API, {
+    method: "POST",
+    headers: requestHeaders(device.cookie),
+    body,
+  });
+  expect(revocationStatus).toBe(200);
+  expect(result.status).toBe(403);
+  expect(await result.json()).toEqual({ error: "forbidden" });
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [] });
+});
+
+test("both mutations require the exact Origin even when fetch metadata claims same origin", async () => {
+  const link = await publish();
+  for (const origin of ["", "https://other.example"]) {
+    const headers = { ...requestHeaders(owner.cookie), origin, "sec-fetch-site": "same-origin" };
+    expect((await manage("POST", "", reviewed(), headers)).status).toBe(403);
+    expect((await manage("DELETE", "/" + link.id, undefined, headers)).status).toBe(403);
+  }
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [link] });
+});
+
+test("publication requires JSON and a matching digest of the current file", async () => {
+  const text = { ...requestHeaders(owner.cookie), "content-type": "text/plain" };
+  expect((await manage("POST", "", reviewed(), text)).status).toBe(415);
+  expect((await manage("POST", "", JSON.stringify({ path: PATH }))).status).toBe(400);
+  const inline = JSON.stringify({ ...JSON.parse(reviewed()), html: HTML });
+  expect((await manage("POST", "", inline)).status).toBe(400);
+  expect((await manage("POST", "", reviewed().padEnd(16 * 1024 + 1))).status).toBe(413);
+  const stale = await manage("POST", "", reviewed(PATH, HTML.replace("lit", "dim")));
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: "file_changed" });
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [] });
+});
+
+test("the owner can share only bounded HTML inside the brain and cannot publish an attachment by alias", async () => {
+  const root = app.brainPath;
+  writeFileSync(join(root, "arrival.md"), HTML);
+  symlinkSync("arrival.md", join(root, "disguised.html"));
+  const originals = ".brain-ui/attachments/11111111-2222-4333-8444-555555555555";
+  mkdirSync(join(root, originals), { recursive: true });
+  writeFileSync(join(root, originals, "original.html"), HTML);
+  symlinkSync(originals + "/original.html", join(root, "alias.html"));
+  writeFileSync(join(root, "large.html"), HTML);
+  truncateSync(join(root, "large.html"), 25 * 1024 * 1024 + 1);
+  for (const [path, status, error] of [
+    ["arrival.md", 400, "not_html"],
+    ["disguised.html", 400, "not_html"],
+    ["../outside.html", 400, "invalid_path"],
+    ["missing.html", 404, "not_found"],
+    ["alias.html", 404, "not_found"],
+    ["large.html", 413, "file_too_large"],
+  ] as const) {
+    const response = await manage("POST", "", reviewed(path));
+    expect({ path, status: response.status }).toEqual({ path, status });
+    expect(await response.json()).toMatchObject({ error });
+  }
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [] });
+});
+
+test("a split-origin client cannot create a link or see an existing one", async () => {
+  const link = await publish();
+  const headers = { ...requestHeaders(owner.cookie), origin: "https://other.example" };
+  expect(await (await manage("GET", "", undefined, headers)).json()).toEqual({
+    enabled: false,
+    links: [],
+  });
+  expect((await manage("POST", "", reviewed(), headers)).status).toBe(403);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [link] });
+});
+
+test("the share origin cannot double as the private app host", async () => {
+  const headers = {
+    ...requestHeaders(owner.cookie),
+    host: "share.example",
+    origin: publicArtifactOrigin,
+  };
+  const get = await app.fetch(publicArtifactOrigin + API, { headers });
+  expect(await get.json()).toEqual({ enabled: false, links: [] });
+  expect(
+    (await app.fetch(publicArtifactOrigin + API, { headers, method: "POST", body: reviewed() }))
+      .status,
+  ).toBe(404);
+});
+
+for (const [name, origin, password] of [
+  ["missing origin", undefined, true],
+  ["insecure origin", "http://share.example", true],
+  ["unauthenticated app", publicArtifactOrigin, false],
+] as const) {
+  test(
+    "sharing is disabled without affecting private previews on a host with " + name,
+    async () => {
+      const t = await createTestApp({
+        env: password ? env : {},
+        appOptions: { publicArtifactOrigin: origin, observability: createRecordingObservability() },
+      });
+      try {
+        const headers = requestHeaders(password ? (await signIn(t)).cookie : "");
+        writeFileSync(join(t.brainPath, "voyage.html"), HTML);
+        expect(t.app.publicArtifactFetch).toBeUndefined();
+        expect(await (await t.fetch(API, { headers })).json()).toEqual({
+          enabled: false,
+          links: [],
+        });
+        expect(
+          (await t.fetch(API, { method: "POST", headers, body: reviewed("voyage.html") })).status,
+        ).toBe(404);
+        const preview = await t.fetch("/api/files/html?path=voyage.html", { headers });
+        expect(await preview.text()).toBe(HTML);
+      } finally {
+        await t.teardown();
+      }
+    },
+  );
+}
+
+test.each(["count", "bytes"] as const)(
+  "the %s limit admits exactly its capacity and revocation makes room again",
+  async (limit) => {
+    const first = await publish();
+    // Seed the already-charged usage so the two real writes exercise the exact
+    // limit without allocating 128 MiB of payloads or issuing 100 requests.
+    seedServingDb(app.app.db, (db) => {
+      if (limit === "bytes") {
+        db.query("UPDATE file_links SET size = ? WHERE id = ?").run(
+          128 * 1024 * 1024 - Buffer.byteLength(HTML),
+          first.id,
+        );
+      } else {
+        db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 98)
+        INSERT INTO file_links (id,token,brain,origin,path,size,created_at)
+        SELECT 'row-'||i,'link-'||i,brain,origin,path,size,created_at FROM file_links, n`);
+      }
+    });
+    const last = await publish();
+    const over = await manage("POST", "", reviewed());
+    expect(over.status).toBe(429);
+    expect(await over.json()).toEqual({ error: "link_limit" });
+    expect((await manage("DELETE", "/" + first.id)).status).toBe(204);
+    const next = await publish();
+    expect(await recipient(last.url).text()).toBe(HTML);
+    expect(await recipient(next.url).text()).toBe(HTML);
+  },
+);
+
+test("the private operator behind a trusted TLS proxy can publish and revoke with Tailscale auth", async () => {
+  const t = await createTestApp({
+    env: { AUTH_MODE: "tailscale", TRUST_PROXY: "1" },
+    appOptions: { publicArtifactOrigin, observability: createRecordingObservability() },
+  });
+  const headers = {
+    host: "app.example",
+    origin: "https://app.example",
+    "x-forwarded-proto": "https",
+    "x-forwarded-for": "100.64.0.7",
+    "content-type": "application/json",
+  };
+  try {
+    writeFileSync(join(t.brainPath, "voyage.html"), HTML);
+    expect(
+      (await t.fetch(API, { headers: { ...headers, "x-forwarded-for": "192.0.2.1" } })).status,
+    ).toBe(403);
+    const created = await t.fetch(API, { method: "POST", headers, body: reviewed("voyage.html") });
+    expect(created.status).toBe(201);
+    const link = (await created.json()) as { id: string; url: string };
+    const open = () => t.app.publicArtifactFetch!(new Request(link.url));
+    expect(await open().text()).toBe(HTML);
+    expect((await t.fetch(API + "/" + link.id, { method: "DELETE", headers })).status).toBe(204);
+    expect(open().status).toBe(404);
+  } finally {
+    await t.teardown();
+  }
+});

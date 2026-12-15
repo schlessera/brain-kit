@@ -14,7 +14,8 @@ import { FileViewerHtml } from "./file-viewer-html.js";
 import { SvgSource } from "./svg-source.js";
 import { FileViewerRaw } from "./file-viewer-raw.js";
 import { FileDownload, FileViewerBinary } from "./file-viewer-binary.js";
-import { ShareMenu, type ShareMenuOption } from "../share/share-menu.js";
+import type { ShareMenuOption } from "../share/share-menu.js";
+import { FileShareMenu, PublicLinksScope } from "./public-links.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import {
   fetchAsFile,
@@ -49,9 +50,11 @@ import { UntrustedMarksScope, useUntrustedToolbar } from "./untrusted-marks.js";
  */
 export function FileViewer() {
   return (
-    <UntrustedMarksScope>
-      <FileViewerContent />
-    </UntrustedMarksScope>
+    <PublicLinksScope>
+      <UntrustedMarksScope>
+        <FileViewerContent />
+      </UntrustedMarksScope>
+    </PublicLinksScope>
   );
 }
 
@@ -249,10 +252,10 @@ function Toolbar({
       share={
         content && shareOptions.length > 0 ? (
           // Keyed by the file: a prepared share is dropped when the viewer shows another one.
-          <ShareMenu
+          <FileShareMenu
             key={`${content.path}@${content.mtime}`}
+            file={markLoaded && !tooLarge ? content : null}
             options={shareOptions}
-            title="Share"
           />
         ) : null
       }
