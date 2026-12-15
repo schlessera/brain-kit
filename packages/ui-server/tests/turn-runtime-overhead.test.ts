@@ -441,6 +441,22 @@ describe("turn runtime overhead optimizations (#6206)", () => {
       guard.restoreFull();
       raw.exec('DETACH DATABASE "aux"');
 
+      // Lazy ATTACH DATABASE iterator created BEFORE an intervening clean commit and stepped AFTER
+      // must mark schemasDirty on .next() so subsequent PRAGMA on the new schema cannot escape (#6206).
+      const lazyAttach = raw.prepare(`ATTACH DATABASE '${auxPath}' AS aux2`);
+      const lazyAttachIter = lazyAttach.iterate();
+      // Intervening clean tx clears schemasDirty before lazyAttachIter.next() actually attaches aux2.
+      cleanTx.immediate();
+      guard.assertFull();
+      lazyAttachIter.next();
+      lazyAttach.finalize();
+      raw.exec('PRAGMA "aux2".synchronous = OFF');
+      expect(() => auxTx.immediate(), "FULL_SYNC_GUARD_REFUSES_LAZY_ATTACH_STEP").toThrow(
+        "SQLITE_WRITE_BELOW_FULL",
+      );
+      guard.restoreFull();
+      raw.exec('DETACH DATABASE "aux2"');
+
       raw.close();
 
       // Off-loop write worker thread still enforces FULL and catches lowered commits.

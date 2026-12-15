@@ -1063,6 +1063,9 @@ export function createGovernanceWrites(
     });
     return stored
       .then((res) => {
+        if (!Array.isArray(res?.results) || res.results.length !== commitItems.length) {
+          throw new Error("Malformed recording acknowledgment");
+        }
         if (!res.obligationError || !options.oblige) {
           return {
             results: res.results,

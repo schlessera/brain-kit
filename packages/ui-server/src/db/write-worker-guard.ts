@@ -56,6 +56,42 @@ export function installFullSyncGuard(
   ): T => {
     if ((!pragma && !attach) || wrappedStmts.has(stmt)) return stmt;
     wrappedStmts.add(stmt);
+    const markDirty = () => {
+      if (pragma) syncDirty = true;
+      if (attach) {
+        schemasDirty = true;
+        syncDirty = true;
+      }
+    };
+    const wrapIterator = (iter: unknown) => {
+      if (!iter || typeof iter !== "object") return iter;
+      const source = iter as Iterator<unknown> & Partial<Iterable<unknown>>;
+      return {
+        next(...args: [] | [unknown]) {
+          markDirty();
+          return source.next(...args);
+        },
+        ...(typeof source.return === "function"
+          ? {
+              return(value?: unknown) {
+                markDirty();
+                return source.return!(value);
+              },
+            }
+          : {}),
+        ...(typeof source.throw === "function"
+          ? {
+              throw(error?: unknown) {
+                markDirty();
+                return source.throw!(error);
+              },
+            }
+          : {}),
+        [Symbol.iterator]() {
+          return this;
+        },
+      };
+    };
     const record = stmt as Record<PropertyKey, unknown>;
     for (const method of [
       "run",
@@ -68,13 +104,11 @@ export function installFullSyncGuard(
     ] as const) {
       const orig = record[method];
       if (typeof orig !== "function") continue;
+      const lazy = method === "iterate" || method === Symbol.iterator;
       record[method] = function (this: unknown, ...args: unknown[]) {
-        if (pragma) syncDirty = true;
-        if (attach) {
-          schemasDirty = true;
-          syncDirty = true;
-        }
-        return (orig as (...a: unknown[]) => unknown).apply(this, args);
+        markDirty();
+        const result = (orig as (...a: unknown[]) => unknown).apply(this, args);
+        return lazy ? wrapIterator(result) : result;
       };
     }
     return stmt;

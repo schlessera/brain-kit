@@ -735,6 +735,8 @@ export function createSafetyCollector(
                   : {}),
               },
             );
+            if (!Array.isArray(batch?.results) || batch.results.length !== newBeginSignals.length)
+              throw new Error("Malformed recording acknowledgment");
             const gapped = readRecordingGap(db, options.turnId) === true;
             for (const res of batch.results) acceptRecordReply(res, { gapped });
             for (const { signal, item } of newBeginSignals) {
@@ -1067,6 +1069,8 @@ export function createSafetyCollector(
                     batchInputs,
                     shouldDischarge ? { discharge: op.id } : undefined,
                   );
+                  if (!Array.isArray(batch?.results) || batch.results.length !== batchInputs.length)
+                    throw new Error("Malformed recording acknowledgment");
                   const gapped = readRecordingGap(db, options.turnId) === true;
                   for (const stored of batch.results) acceptRecordReply(stored, { gapped });
                 } catch (error) {

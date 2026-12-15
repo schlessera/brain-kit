@@ -432,4 +432,86 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
       raw.close();
     }
   });
+
+  test("safety collector refuses truncated recordBatch replies in begin() and result() and reopens obligation", async () => {
+    const raw = createUiDb(":memory:");
+    try {
+      const owner = createPrincipal(raw, {
+        authMethod: "password",
+        label: "Odysseus",
+        ttlSeconds: 3600,
+      });
+      raw.exec("INSERT INTO sessions(id,created_at,last_active_at) VALUES('ithaca',0,0)");
+      const realWrites = createGovernanceWrites(raw);
+      const origRecordBatch = realWrites.recordBatch!.bind(realWrites);
+      let truncateNext = false;
+      realWrites.recordBatch = async (inputs, opts) => {
+        const res = await origRecordBatch(inputs, opts);
+        if (truncateNext) {
+          truncateNext = false;
+          return { ...res, results: res.results.slice(0, Math.max(0, res.results.length - 1)) };
+        }
+        return res;
+      };
+
+      // 1. Truncated reply in begin() must fail instead of silently accepting missing acknowledgments.
+      await realWrites.safetyBegin({
+        turnId: "turn-trunc-1",
+        bindingId: "bind-trunc-1",
+        principalId: owner.id,
+        sessionId: "ithaca",
+        backendId: "claude",
+        at: 1000,
+      });
+      await realWrites.safetyReady("turn-trunc-1", "claude", 1);
+      const abort1 = new AbortController();
+      const collector = createSafetyCollector(raw, realWrites, {
+        turnId: "turn-trunc-1",
+        bindingId: "bind-trunc-1",
+        backendId: "claude",
+        sessionId: () => "ithaca",
+        shellProxied: () => true,
+        signal: abort1.signal,
+      });
+      truncateNext = true;
+      await expect(
+        collector.begin("tu-trunc-begin", "WebFetch", { url: "https://ithaca.example/a" }),
+        "BEGIN_BATCH_REFUSES_TRUNCATED_RESULTS",
+      ).rejects.toThrow("Malformed recording acknowledgment");
+
+      // 2. Fresh turn: begin succeeds, then result() receives truncated results -> must fail and reopen obligation.
+      await realWrites.safetyBegin({
+        turnId: "turn-trunc-2",
+        bindingId: "bind-trunc-2",
+        principalId: owner.id,
+        sessionId: "ithaca",
+        backendId: "claude",
+        at: 1001,
+      });
+      await realWrites.safetyReady("turn-trunc-2", "claude", 1);
+      const abort2 = new AbortController();
+      const collector2 = createSafetyCollector(raw, realWrites, {
+        turnId: "turn-trunc-2",
+        bindingId: "bind-trunc-2",
+        backendId: "claude",
+        sessionId: () => "ithaca",
+        shellProxied: () => true,
+        signal: abort2.signal,
+      });
+      await collector2.begin("tu-trunc-res", "WebFetch", { url: "https://ithaca.example/b" });
+      truncateNext = true;
+      await expect(
+        collector2.result("tu-trunc-res", "WebFetch", "Odysseus sailed past Scylla", true),
+        "RESULT_BATCH_REFUSES_TRUNCATED_RESULTS",
+      ).rejects.toThrow("Malformed recording acknowledgment");
+      const openObligations = (
+        raw
+          .query("SELECT COUNT(*) AS n FROM safety_obligations WHERE tool_use_id = ?")
+          .get("tu-trunc-res") as { n: number }
+      ).n;
+      expect(openObligations, "RESULT_BATCH_REOPENS_OBLIGATION_ON_TRUNCATED_RESULTS").toBe(1);
+    } finally {
+      raw.close();
+    }
+  });
 });
