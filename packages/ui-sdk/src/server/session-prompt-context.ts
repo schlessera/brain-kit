@@ -6,6 +6,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -50,13 +51,20 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
 /** Refuse redirected ancestors, including a storage root aliased into the brain. */
 function directory(path: string): void {
-  if (existsSync(path)) {
-    if (realpathSync(path) !== path)
-      throw new Error("Session prompt storage must not contain directory aliases");
-    return;
+  if (!existsSync(path)) {
+    directory(dirname(path));
+    try {
+      mkdirSync(path, { mode: 0o700 });
+      return;
+    } catch (error) {
+      // Another session may have created this ancestor after the check.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
-  directory(dirname(path));
-  mkdirSync(path, { mode: 0o700 });
+  if (realpathSync(path) !== path)
+    throw new Error("Session prompt storage must not contain directory aliases");
+  if (!lstatSync(path).isDirectory())
+    throw new Error("Session prompt storage path is not a directory");
 }
 
 /**
