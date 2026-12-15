@@ -2313,7 +2313,10 @@ test("calendar journal requires a separate exact owner card, rechecks the full e
           ],
         });
         const { inverseId } = (listing.inverses as { inverseId: string }[])[0]!;
-        expect(await request("/undo", { inverseId })).toMatchObject({ ok: false });
+        expect(await request("/undo", { inverseId })).toMatchObject({
+          ok: false,
+          error: { reason: "separate_approval" },
+        });
         const review = async () => {
           const preview = await request("/compensation", { inverseId });
           expect(preview).toMatchObject({
@@ -2345,6 +2348,16 @@ test("calendar journal requires a separate exact owner card, rechecks the full e
         expect(await request("/compensation", exact)).toMatchObject({ ok: false });
       },
     },
+  );
+  expect(
+    audit.map((e) => e.payload),
+    "CALENDAR_DIRECT_UNDO_AUDIT",
+  ).toContainEqual(
+    expect.objectContaining({
+      operation: "calendar.event.create",
+      reason: "separate_approval",
+      effect: "irreversible",
+    }),
   );
   expect(
     audit.map((e) => e.payload),
@@ -2511,7 +2524,7 @@ test("calendar refuses an edited card, standing choices, voice and a missing ech
 test("calendar tainted creates still require the exact card and never retry a lost reply", async () => {
   const cards: unknown[] = [],
     results: Result[] = [];
-  const { fake } = await hostedTurn(
+  const { fake, audit } = await hostedTurn(
     "pi",
     async (call) => {
       results.push(
@@ -2535,10 +2548,16 @@ test("calendar tainted creates still require the exact card and never retry a lo
         if (frame.type === "tool_approval_request") cards.push(frame.input);
         return approveCalendar(frame);
       },
-      inspect(app) {
+      async inspect(app, _reload, _frames, principal) {
         expect(app.db.query("SELECT operation,state FROM google_inverses").all()).toEqual([
           { operation: "calendar.event.create", state: "unknown" },
         ]);
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        expect(await request("/undo", { inverseId }), "CALENDAR_UNKNOWN_WRITE_UNDO").toMatchObject({
+          ok: false,
+          error: { reason: "outcome_unknown", message: expect.stringContaining("Check Calendar") },
+        });
       },
     },
   );
@@ -2550,6 +2569,16 @@ test("calendar tainted creates still require the exact card and never retry a lo
       offers: { allow_always: false, allow_for_session: false },
     },
   ]);
+  expect(
+    audit.map((e) => e.payload),
+    "CALENDAR_UNKNOWN_WRITE_AUDIT",
+  ).toContainEqual(
+    expect.objectContaining({
+      operation: "calendar.event.create",
+      reason: "outcome_unknown",
+      effect: "irreversible",
+    }),
+  );
   expect(fake.calls).toEqual(["list_events", "create_event"]);
 }, 60_000);
 
@@ -2846,6 +2875,16 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
             expect(await request()).toMatchObject({
               inverses: [{ compensation: false }],
               unknown: { count: 1, changes: [{ cause: "undo", count: 1 }] },
+            });
+            expect(
+              await request("/undo", { inverseId }),
+              "CALENDAR_UNKNOWN_COMPENSATION_UNDO",
+            ).toMatchObject({
+              ok: false,
+              error: {
+                reason: "undo_outcome_unknown",
+                message: expect.stringContaining("Check Calendar"),
+              },
             });
           }
           expect(await request(path, exact)).toMatchObject({ ok: false });
@@ -3171,19 +3210,29 @@ test("calendar journal refuses an older create after an uncertain edit even when
             "SELECT inverse_id AS inverseId FROM google_inverses WHERE operation='calendar.event.create'",
           )
           .get() as { inverseId: string };
-        const path = "/compensation";
-        const preview = await request(path, { inverseId });
-        expect(preview).toMatchObject({ ok: true });
-        const answer = await request(path, {
-          inverseId,
-          channel: "card",
-          approvalId: preview.approvalId,
-          card: preview.card,
-        });
-        expect(answer, "CALENDAR_NEWER_UNCERTAIN").toMatchObject({
-          ok: false,
-          error: { reason: "event_changed" },
-        });
+        const { inverse_json } = app.db
+          .query("SELECT inverse_json FROM google_inverses WHERE state='unknown'")
+          .get() as { inverse_json: string };
+        for (const calendar of ["primary", undefined, null, "", 42]) {
+          seedServingDb(app.db, (db) =>
+            db
+              .query("UPDATE google_inverses SET inverse_json=? WHERE state='unknown'")
+              .run(JSON.stringify({ ...JSON.parse(inverse_json), calendar })),
+          );
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview).toMatchObject({ ok: true });
+          const answer = await request(path, {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          expect(answer, "CALENDAR_NEWER_UNCERTAIN " + String(calendar)).toMatchObject({
+            ok: false,
+            error: { reason: "event_changed" },
+          });
+        }
         expect(
           app.db.query("SELECT state FROM google_inverses ORDER BY decision_event_id").all(),
         ).toEqual([{ state: "confirmed" }, { state: "unknown" }]);
@@ -3409,3 +3458,43 @@ for (const fault of ["busy", "disconnect", "purge"] as const)
       });
     expect(fake.callsOf("delete_event")).toHaveLength(fault === "busy" ? 0 : 1);
   }, 60_000);
+
+test("calendar refuses duplicate audience keys on the locked read before updating", async () => {
+  const rawStructuredContent = JSON.stringify(savedAssembly).replace(
+    '"attendees":[]',
+    '"attendees":[{"email":"penelope@example.com"}],"attendees":[]',
+  );
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      expect(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+        "CALENDAR_DUPLICATE_AUDIENCE",
+      ).toMatchObject({ ok: false });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: [{ data: savedAssembly }, { rawStructuredContent }],
+        update_event: { data: { ...savedAssembly, location: "Hall" } },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards).toHaveLength(2);
+  expect(fake.calls).toEqual(["create_event", "get_event", "get_event"]);
+}, 60_000);

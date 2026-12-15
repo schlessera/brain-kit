@@ -1,3 +1,4 @@
+import { namesAKeyTwice } from "./json-keys.js";
 import { isWithin } from "../safe-path.js";
 /** Private Google approvals, outside the index and worker mounts. No session or mail content. */
 import { Database } from "bun:sqlite";
@@ -104,44 +105,6 @@ export function unknownGmailModifyInverse(
       .map((change) => change.message_id)
       .filter((id) => !recorded.has(id)),
   };
-}
-
-/**
- * Whether a record names one key twice in an object, at any depth (#5599).
- * `JSON.parse` keeps the last of them and SQLite's JSON functions the first,
- * so such a record reads two ways and nothing may act on either reading: host
- * start's settlement and the CLI's (`settledGmailInverse`) keep it as stored,
- * and the undo refuses it (`packages/ui-server/src/google/undo.ts`).
- * `text` is a record `JSON.parse` already read. Private to `storedRecord`, the one
- * reading every reader uses (#5599 item 58).
- */
-function namesAKeyTwice(text: string): boolean {
-  // One entry per open container: an object's keys so far, or null for an array.
-  const open: (Set<string> | null)[] = [];
-  let atKey = false;
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at];
-    if (char === '"') {
-      let end = at + 1;
-      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
-      if (atKey) {
-        const keys = open.at(-1)!;
-        const key = JSON.parse(text.slice(at, end + 1)) as string;
-        if (keys.has(key)) return true;
-        keys.add(key);
-        atKey = false;
-      }
-      at = end;
-    } else if (char === "{") {
-      open.push(new Set());
-      atKey = true;
-    } else if (char === "[") open.push(null);
-    else if (char === "}" || char === "]") {
-      open.pop();
-      atKey = false;
-    } else if (char === ",") atKey = open.at(-1) instanceof Set;
-  }
-  return false;
 }
 
 /**

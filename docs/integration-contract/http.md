@@ -2511,7 +2511,10 @@ an approval's and a confirmation's since #5599.
 ## Calendar compensation (additive, #4226)
 
 The same owner, chat, JSON origin and private response rules apply.
-Calendar entries never offer direct Undo. A confirmed, eligible create or
+Calendar entries never offer direct Undo. Posting one to the Undo route
+records an irreversible refusal. An unknown outcome directs the owner to
+check Calendar, including after an uncertain compensating change.
+A confirmed, eligible create or
 edit can have `compensation: true` and `undo.reason: "separate_approval"`
 for seven days. Unknown Calendar changes count as one per entry, with
 no mail ids. Use `POST /api/sessions/:id/google/inverses/compensation`

@@ -217,12 +217,16 @@ export function createGoogleInverseReader(db: Database) {
     ) {
       // json_extract takes the first occurrence of a key. Match every
       // occurrence so storedRecord can reject ambiguous evidence for
-      // either target without blocking an unrelated event.
+      // either target without blocking an unrelated event. A matching
+      // event id with no usable calendar cannot rule out this calendar.
+      const alias = calendar === "primary" ? account : calendar === account ? "primary" : calendar;
       const row = db
         .query(`SELECT inverse_json,state,operation FROM google_inverses
         WHERE brain_id=? AND account_identity=? AND operation IN ('calendar.event.create','calendar.event.update')
         AND CASE WHEN json_valid(inverse_json) THEN
-          EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
+          (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
+            OR NOT EXISTS (SELECT 1 FROM json_each(inverse_json)
+              WHERE key='calendar' AND type='text' AND length(trim(value)) BETWEEN 1 AND 2048))
           AND EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE (field.key='eventId' AND field.value=?)
@@ -232,14 +236,10 @@ export function createGoogleInverseReader(db: Database) {
           )
         ELSE 0 END
         ORDER BY decision_event_id DESC LIMIT 1`)
-        .get(
-          brainId,
-          account,
-          calendar,
-          calendar === "primary" ? account : calendar === account ? "primary" : calendar,
-          eventId,
-          eventId,
-        ) as Pick<InverseRow, "inverse_json" | "state" | "operation"> | null;
+        .get(brainId, account, calendar, alias, eventId, eventId) as Pick<
+        InverseRow,
+        "inverse_json" | "state" | "operation"
+      > | null;
       if (!row) return false;
       const record = storedRecord(row.inverse_json);
       // An update names its target twice. Match either id above so a
@@ -248,6 +248,7 @@ export function createGoogleInverseReader(db: Database) {
       const create = row.operation === "calendar.event.create";
       if (
         !record ||
+        (record.calendar !== calendar && record.calendar !== alias) ||
         record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
         record.eventId !== (create ? null : eventId) ||
         result?.id !== eventId
@@ -1157,6 +1158,23 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     Object.assign(audit, { operation: row.operation, target: row.call_id });
     // 2. Only a confirmed, live, unused inverse runs.
     const verdict = availability(row, now());
+    if (row.operation.startsWith("calendar.")) {
+      audit.effect = "irreversible";
+      const reason = "reason" in verdict ? verdict.reason : "record_unreadable";
+      if (row.state === "unknown")
+        return refuse(
+          refusal(
+            reason,
+            "This Calendar change may have happened. Check Calendar before requesting another change. Direct undo is unavailable.",
+          ),
+          { mayHaveChanged: unknownChange(row, now()) },
+        );
+      return refuse(
+        reason === "separate_approval"
+          ? REASON_ERRORS.separate_approval
+          : refusal(reason, "Calendar changes have no direct undo. No change was made."),
+      );
+    }
     if ("reason" in verdict)
       return refuse(
         REASON_ERRORS[verdict.reason],

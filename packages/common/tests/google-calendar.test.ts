@@ -822,7 +822,12 @@ test("calendar MCP writes pin the service, explicit notification level, complete
   const fake = fakeMcp({
     tools: calendarCatalog(),
     steps: {
-      create_event: [{ data: raw }],
+      create_event: [
+        { data: raw },
+        {
+          rawStructuredContent: String.raw`{"id":"raft","organizer":{"id":"other","\u0069d":"one"}}`,
+        },
+      ],
       get_event: [{ data: { ...raw, organizer: { email: guest, id: "two" } } }],
       update_event: [{ data: {} }],
     },
@@ -885,7 +890,15 @@ test("calendar MCP writes pin the service, explicit notification level, complete
         hooks,
       ),
     ).toMatchObject({ ok: false, dispatched: true, error: { code: "outcome_unknown" } });
-    expect(fake.calls).toEqual(["create_event", "get_event", "update_event"]);
+    expect(
+      await client.write("create_event", args, signal, hooks),
+      "CALENDAR_AMBIGUOUS_REPLY",
+    ).toMatchObject({
+      ok: false,
+      dispatched: true,
+      error: { code: "outcome_unknown", reason: "invalid_json" },
+    });
+    expect(fake.calls).toEqual(["create_event", "get_event", "update_event", "create_event"]);
   } finally {
     fake.stop();
   }

@@ -20,6 +20,8 @@ export type Step = {
   data?: unknown;
   status?: number;
   stream?: string[];
+  /** A raw payload can exercise duplicate keys that JSON.stringify would discard. */
+  rawStructuredContent?: string;
   wait?: Promise<void>;
 };
 export interface Scenario {
@@ -141,6 +143,11 @@ export function fakeMcp(
             { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } },
           );
         if (step?.status) return new Response(null, { status: step.status });
+        if (step?.rawStructuredContent !== undefined)
+          return new Response(
+            `{"jsonrpc":"2.0","id":${id},"result":{"structuredContent":${step.rawStructuredContent},"content":[]}}`,
+            { headers: { "content-type": "application/json" } },
+          );
         if (step?.stream) {
           const chunks = step.stream;
           return new Response(

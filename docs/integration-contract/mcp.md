@@ -1994,7 +1994,10 @@ a readable, confirmed event with matching organizer and explicit audience
 evidence. If the journal has a prior write for that event, a mismatch with
 its last recorded state refuses this no-guest path before the card.
 The locked re-read must match the full approved event, including
-fields outside the display. Changes to the snapshot refuse
+fields outside the display. Duplicate JSON keys in Calendar responses
+make the evidence ambiguous. The host refuses such reads as `invalid_json`
+and treats an ambiguous write reply as `outcome_unknown`.
+Changes to the snapshot refuse
 `prepared_changed` or a more specific refusal when the target is no longer
 eligible. An outside editor can still race dispatch.
 

@@ -2991,7 +2991,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                     reason: answer.ok ? null : answer.error.reason,
                     // Every line carries a call id (#5573): the undo's own once it has one, else this line's.
                     callId: audit.callId ?? randomUUID(),
-                    effect: "reversible",
+                    effect: audit.effect ?? "reversible",
                     target: audit.target ?? null,
                     ...(audit.confirmations ? { confirmations: audit.confirmations } : {}),
                     ...(approvalAudit.length ? { approvals: approvalAudit } : {}),
