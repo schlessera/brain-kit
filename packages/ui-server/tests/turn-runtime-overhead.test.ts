@@ -15,7 +15,6 @@ import { createReferenceTransport } from "../src/brain/reference-transport.js";
 import { attachmentRoot, readVerified, verifyAttachmentFile } from "../src/attachments/files.js";
 import { resolveAttachmentRefs } from "../src/attachments/resolve.js";
 import { createWriterGate } from "../src/brain/writer-gate.js";
-import { resolveTurnTarget } from "../src/ws/routing.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expectRejection } from "./helpers/expect-rejection.js";
 import * as writeWorkerProbe from "./fixtures/write-worker-probe.js";
@@ -423,6 +422,25 @@ describe("turn runtime overhead optimizations (#6206)", () => {
       guard.restoreFull();
       preparedLower.finalize();
 
+      // Prepared ATTACH executed via Symbol.iterator (for..of) or raw() must also re-verify attached schemas.
+      const auxPath = join(root, "aux.db");
+      const preparedAttach = raw.prepare(`ATTACH DATABASE '${auxPath}' AS aux`);
+      for (const _row of preparedAttach) {
+        // Consume via Symbol.iterator without calling .run()/.iterate().
+      }
+      preparedAttach.finalize();
+      const preparedAuxLower = raw.prepare('PRAGMA "aux".synchronous = OFF');
+      preparedAuxLower.raw();
+      preparedAuxLower.finalize();
+      const auxTx = raw.transaction(() => {
+        raw.query("INSERT INTO ww_probe VALUES ('bad-aux')").run();
+      });
+      expect(() => auxTx.immediate(), "FULL_SYNC_GUARD_REFUSES_ITERATED_ATTACH_LOWER").toThrow(
+        "SQLITE_WRITE_BELOW_FULL",
+      );
+      guard.restoreFull();
+      raw.exec('DETACH DATABASE "aux"');
+
       raw.close();
 
       // Off-loop write worker thread still enforces FULL and catches lowered commits.
@@ -647,7 +665,7 @@ describe("turn runtime overhead optimizations (#6206)", () => {
     }
   });
 
-  test("nested readSnapshot skips redundant inner total_changes() queries and resolveTurnTarget skips listProfiles when no stored provider pin", async () => {
+  test("nested readSnapshot skips redundant inner total_changes() queries", () => {
     const raw = createUiDb(":memory:");
     try {
       let totalChangesQueries = 0;
@@ -670,26 +688,6 @@ describe("turn runtime overhead optimizations (#6206)", () => {
       });
       // Outer readSnapshot runs before + after = 2; inner nested calls must add 0.
       expect(totalChangesQueries, "NESTED_READ_SNAPSHOT_SKIPS_INNER_TOTAL_CHANGES").toBe(2);
-
-      let listProfilesCalls = 0;
-      const fakeBackend = {
-        id: "claude",
-        listProfiles: async () => {
-          listProfilesCalls++;
-          return [];
-        },
-      };
-      const target = await resolveTurnTarget(
-        { getBackendForSession: async () => fakeBackend } as never,
-        {
-          getStoredBackendId: () => "claude",
-          getStoredProviderId: () => null,
-        } as never,
-        "ithaca-session",
-        undefined,
-      );
-      expect(target.backend).toBe(fakeBackend as never);
-      expect(listProfilesCalls, "ROUTING_RESUMED_NO_PIN_SKIPS_LIST_PROFILES").toBe(0);
     } finally {
       raw.close();
     }

@@ -276,8 +276,9 @@ export function createEmission(
       thinkingLevel !== undefined && msg.effectiveThinkingLevel !== undefined
         ? msg.effectiveThinkingLevel
         : undefined;
+    const deferEffectiveThinking = Boolean(pendingSessionNamed);
     // A new session's speed is stored with its row, in the same write; resumes read it back (#4310).
-    // Batch session stub + governance binding + effective thinking level into one commit when supported (#6205).
+    // Batch session stub + governance binding + effective thinking level (when message_sources already exists) into one commit (#6205).
     if (catalog.commitSessionInfo) {
       catalog.commitSessionInfo({
         sessionId: msg.sessionId,
@@ -289,7 +290,7 @@ export function createEmission(
         creatorTurnId: creator ? turnId : undefined,
         outputSpeed: !resumedSession && turn.outputSpeed ? turn.outputSpeed : undefined,
         bindGovernance: true,
-        effectiveThinkingLevel: effectiveLevel,
+        effectiveThinkingLevel: !deferEffectiveThinking ? effectiveLevel : undefined,
       });
     } else {
       catalog.persistSessionStub(
@@ -383,7 +384,7 @@ export function createEmission(
       pendingSessionNamed = undefined;
       named(msg.sessionId);
     }
-    if (!catalog.commitSessionInfo && effectiveLevel !== undefined) {
+    if ((!catalog.commitSessionInfo || deferEffectiveThinking) && effectiveLevel !== undefined) {
       host.catalog.recordEffectiveThinkingLevel?.(msg.sessionId, turnId, effectiveLevel);
     }
     return msg;

@@ -56,8 +56,16 @@ export function installFullSyncGuard(
   ): T => {
     if ((!pragma && !attach) || wrappedStmts.has(stmt)) return stmt;
     wrappedStmts.add(stmt);
-    const record = stmt as Record<string, unknown>;
-    for (const method of ["run", "get", "all", "values", "iterate"] as const) {
+    const record = stmt as Record<PropertyKey, unknown>;
+    for (const method of [
+      "run",
+      "get",
+      "all",
+      "values",
+      "raw",
+      "iterate",
+      Symbol.iterator,
+    ] as const) {
       const orig = record[method];
       if (typeof orig !== "function") continue;
       record[method] = function (this: unknown, ...args: unknown[]) {

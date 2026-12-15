@@ -246,14 +246,14 @@ export function createPolicyProposals(options: {
         }),
       }));
     },
-    bind(turnId: string, sessionId: string): Promise<unknown> {
+    async bind(turnId: string, sessionId: string): Promise<unknown> {
       if (
         !proposedTurns.has(turnId) &&
         !db
           .query("SELECT 1 FROM policy_proposals WHERE turn_id = ? AND session_id IS NULL LIMIT 1")
           .get(turnId)
       ) {
-        return Promise.resolve();
+        return;
       }
       return submit("bind", turnId, sessionId);
     },

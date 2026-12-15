@@ -403,7 +403,7 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       row: SessionRow,
       bindTurnId: string | null,
       thinking: { turnId: string; level: ThinkingLevel } | null,
-    ): { bindError?: string } {
+    ): { bindError?: string; thinkingError?: string } {
       return db
         .transaction(() => {
           live(row.id);
@@ -420,10 +420,22 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
               bindError = error instanceof Error ? error.message : String(error);
             }
           }
+          let thinkingError: string | undefined;
           if (thinking) {
-            saveEffectiveThinkingLevel(db, row.id, thinking.turnId, thinking.level);
+            db.exec("SAVEPOINT session_info_thinking");
+            try {
+              saveEffectiveThinkingLevel(db, row.id, thinking.turnId, thinking.level);
+              db.exec("RELEASE SAVEPOINT session_info_thinking");
+            } catch (error) {
+              db.exec("ROLLBACK TO SAVEPOINT session_info_thinking");
+              db.exec("RELEASE SAVEPOINT session_info_thinking");
+              thinkingError = error instanceof Error ? error.message : String(error);
+            }
           }
-          return bindError ? { bindError } : {};
+          return {
+            ...(bindError ? { bindError } : {}),
+            ...(thinkingError ? { thinkingError } : {}),
+          };
         })
         .immediate();
     },
@@ -443,29 +455,47 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       } | null,
       stateRoom: StateRoomObservation | null,
       stateRoomWarningEvent: GovernanceEventInput | null,
-    ): { warningError?: string } {
+    ): { claudeUsageError?: string; stateRoomError?: string; warningError?: string } {
       return db
         .transaction(() => {
           live(row.id);
           upsertSessionRow(row);
+          let claudeUsageError: string | undefined;
           if (claudeUsage) {
-            const { store, pricing } = account();
-            accountClaudeUsage(
-              db,
-              store,
-              pricing(),
-              row.id,
-              claudeUsage.backendId,
-              claudeUsage.turnId,
-              claudeUsage.evidence,
-              claudeUsage.resumed,
-              claudeUsage.context,
-            );
+            db.exec("SAVEPOINT claude_usage");
+            try {
+              const { store, pricing } = account();
+              accountClaudeUsage(
+                db,
+                store,
+                pricing(),
+                row.id,
+                claudeUsage.backendId,
+                claudeUsage.turnId,
+                claudeUsage.evidence,
+                claudeUsage.resumed,
+                claudeUsage.context,
+              );
+              db.exec("RELEASE SAVEPOINT claude_usage");
+            } catch (error) {
+              db.exec("ROLLBACK TO SAVEPOINT claude_usage");
+              db.exec("RELEASE SAVEPOINT claude_usage");
+              claudeUsageError = error instanceof Error ? error.message : String(error);
+            }
           }
+          let stateRoomError: string | undefined;
           if (stateRoom) {
-            db.query(
-              "INSERT INTO session_state_room (session_id, observation) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET observation = excluded.observation",
-            ).run(row.id, JSON.stringify(stateRoom));
+            db.exec("SAVEPOINT state_room");
+            try {
+              db.query(
+                "INSERT INTO session_state_room (session_id, observation) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET observation = excluded.observation",
+              ).run(row.id, JSON.stringify(stateRoom));
+              db.exec("RELEASE SAVEPOINT state_room");
+            } catch (error) {
+              db.exec("ROLLBACK TO SAVEPOINT state_room");
+              db.exec("RELEASE SAVEPOINT state_room");
+              stateRoomError = error instanceof Error ? error.message : String(error);
+            }
           }
           let warningError: string | undefined;
           if (stateRoomWarningEvent) {
@@ -479,7 +509,11 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
               warningError = error instanceof Error ? error.message : String(error);
             }
           }
-          return warningError ? { warningError } : {};
+          return {
+            ...(claudeUsageError ? { claudeUsageError } : {}),
+            ...(stateRoomError ? { stateRoomError } : {}),
+            ...(warningError ? { warningError } : {}),
+          };
         })
         .immediate();
     },

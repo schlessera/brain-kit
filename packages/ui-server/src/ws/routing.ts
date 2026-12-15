@@ -22,15 +22,14 @@ export async function resolveTurnTarget(
   if (sessionId) {
     const backend = await registry.getBackendForSession(catalog.getStoredBackendId(sessionId));
     const stored = catalog.getStoredProviderId(sessionId);
-    if (!stored) return { backend };
     const available = await backend.listProfiles();
-    if (available.some((profile) => profile.id === stored)) {
+    if (stored && available.some((profile) => profile.id === stored)) {
       return { backend, profileId: stored };
     }
     // A stored pin that no longer resolves: fall back to the default profile
     // but report it (droppedPin) so the caller can surface the switch instead
     // of silently changing model/endpoint/billing with nothing in the logs.
-    return { backend, droppedPin: stored };
+    return { backend, ...(stored ? { droppedPin: stored } : {}) };
   }
 
   if (requested) {

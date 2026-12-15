@@ -139,7 +139,7 @@ export function createJournalAccounting(
         .query(`SELECT 1 FROM ${JOURNAL_SCHEMA}.sqlite_schema WHERE type='table' AND name=?`)
         .get(JOURNAL_SCRUB_QUARANTINE.name),
     );
-    if (found) scrubSchemaPresent = true;
+    if (found && !db.inTransaction) scrubSchemaPresent = true;
     return found;
   };
   function measure(
@@ -415,6 +415,7 @@ export function createJournalAccounting(
         if (measure().pages > before.pages + pages)
           throw new JournalCapacityError("The scrub schema exceeded its admitted page allowance.");
       });
+      scrubSchemaPresent = true;
       return true;
     } catch (error) {
       if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))

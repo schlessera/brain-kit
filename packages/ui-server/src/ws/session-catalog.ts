@@ -1186,7 +1186,11 @@ export function createSessionCatalog(
             ...(input.ownerPrincipalId ? { creator: input.ownerPrincipalId } : {}),
           },
         },
-        tracked,
+        tracked.then((res) => {
+          if (res?.thinkingError) {
+            reportWriteFailure(input.sessionId, new Error(res.thinkingError));
+          }
+        }),
       ).catch((err) => reportWriteFailure(input.sessionId, err));
       if (input.bindGovernance && !canBatchBind) {
         try {
@@ -1201,6 +1205,13 @@ export function createSessionCatalog(
 
     commitTurnResult(input) {
       let mainCost: number | undefined;
+      let claudeUsageInput: {
+        backendId: string;
+        turnId: string;
+        evidence: ClaudeUsageEvidence;
+        resumed: boolean;
+        context?: NonNullable<typeof input.claudeUsage>["context"];
+      } | null = null;
       if (input.claudeUsage) {
         try {
           const { pricing } = getAccounting();
@@ -1211,6 +1222,13 @@ export function createSessionCatalog(
                 input.claudeUsage.context?.pricingRoute,
               )?.costUsd
             : undefined;
+          claudeUsageInput = {
+            backendId: input.backendId,
+            turnId: input.turnId,
+            evidence: input.claudeUsage.evidence,
+            resumed: input.claudeUsage.resumed,
+            context: input.claudeUsage.context,
+          };
         } catch (error) {
           reportWriteFailure(input.sessionId, error);
         }
@@ -1238,15 +1256,7 @@ export function createSessionCatalog(
       const submitted = submit(
         "commitTurnResult",
         row,
-        input.claudeUsage
-          ? {
-              backendId: input.backendId,
-              turnId: input.turnId,
-              evidence: input.claudeUsage.evidence,
-              resumed: input.claudeUsage.resumed,
-              context: input.claudeUsage.context,
-            }
-          : null,
+        claudeUsageInput,
         parsedStateRoom,
         canBatchWarning ? (input.stateRoomWarningEvent ?? null) : null,
       );
@@ -1267,6 +1277,12 @@ export function createSessionCatalog(
           },
         },
         tracked.then((res) => {
+          if (res?.claudeUsageError) {
+            reportWriteFailure(input.sessionId, new Error(res.claudeUsageError));
+          }
+          if (res?.stateRoomError) {
+            reportWriteFailure(input.sessionId, new Error(res.stateRoomError));
+          }
           if (res?.warningError && input.stateRoomWarningEvent) {
             log?.emit({
               severityText: "WARN",

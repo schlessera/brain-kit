@@ -750,50 +750,246 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
     }
   });
 
-  test("createEmission records effectiveThinkingLevel once (not twice) on resumed session_info", () => {
-    let thinkingCalls = 0;
-    const turn = {
-      turnId: "turn-emit-1",
-      sessionId: "ithaca-session",
-      principalId: "odysseus",
-      abortController: new AbortController(),
-      queue: [],
-      retryRequest: { thinkingLevel: "high" },
-    };
-    const host = {
-      coordinator: { bindSession() {} },
-      catalog: {
-        persistSessionStub() {},
-        bindGovernanceEvents() {},
-        recordEffectiveThinkingLevel() {
-          thinkingCalls++;
+  test("createEmission defers effectiveThinkingLevel past pendingSessionNamed on new sessions and batches on resumed sessions", () => {
+    const order: string[] = [];
+    const batchInputs: Array<Record<string, unknown>> = [];
+    const makeCtx = (onSessionNamed?: (sid: string) => void) => {
+      const turn = {
+        turnId: "turn-emit-1",
+        sessionId: onSessionNamed ? undefined : "ithaca-session",
+        principalId: "odysseus",
+        abortController: new AbortController(),
+        queue: [],
+        retryRequest: { thinkingLevel: "max" },
+      };
+      const host = {
+        coordinator: { bindSession() {} },
+        catalog: {
+          commitSessionInfo(input: Record<string, unknown>) {
+            order.push("commitSessionInfo");
+            batchInputs.push(input);
+          },
+          recordEffectiveThinkingLevel() {
+            order.push("recordEffectiveThinkingLevel");
+          },
         },
-      },
-      dialogue: { draftSource: () => null },
-      isPrincipalAuthorized: () => true,
-      sendToTurnAudience() {},
+        dialogue: { draftSource: () => null },
+        isPrincipalAuthorized: () => true,
+        sendToTurnAudience() {},
+      };
+      return {
+        host,
+        turn,
+        turnId: "turn-emit-1",
+        requestId: "req-1",
+        backendId: "claude",
+        principalId: "odysseus",
+        authorization: { valid: true },
+        signal: turn.abortController.signal,
+        sessionBinding: { failed: false },
+      } as never;
     };
-    const ctx = {
-      host,
-      turn,
-      turnId: "turn-emit-1",
-      requestId: "req-1",
-      backendId: "claude",
-      principalId: "odysseus",
-      authorization: { valid: true },
-      signal: turn.abortController.signal,
-      sessionBinding: { failed: false },
-    } as never;
-    const emission = createEmission(ctx, createTurnTranscript(ctx), {
+
+    // New session: pendingSessionNamed inserts message_sources before recordEffectiveThinkingLevel.
+    const newCtx = makeCtx((sid) => order.push(`named:${sid}`));
+    const newEmission = createEmission(newCtx, createTurnTranscript(newCtx), {
       promptText: "Return to Ithaca",
+      onSessionNamed: (sid) => order.push(`named:${sid}`),
     });
-    emission.emit({
+    newEmission.emit({
+      type: "session_info",
+      sessionId: "new-ithaca",
+      backendId: "claude",
+      isNew: true,
+      effectiveThinkingLevel: "high",
+    });
+    expect(
+      batchInputs[0]?.effectiveThinkingLevel,
+      "NEW_SESSION_DEFERS_THINKING_FROM_BATCH",
+    ).toBeUndefined();
+    expect(order, "NEW_SESSION_RECORDS_THINKING_AFTER_NAMED").toEqual([
+      "commitSessionInfo",
+      "named:new-ithaca",
+      "recordEffectiveThinkingLevel",
+    ]);
+
+    // Resumed session: message_sources already exists so commitSessionInfo batches it once.
+    order.length = 0;
+    batchInputs.length = 0;
+    const resumedCtx = makeCtx();
+    const resumedEmission = createEmission(resumedCtx, createTurnTranscript(resumedCtx), {
+      promptText: "Continue voyage",
+    });
+    resumedEmission.emit({
       type: "session_info",
       sessionId: "ithaca-session",
       backendId: "claude",
       isNew: false,
-      effectiveThinkingLevel: "high",
+      effectiveThinkingLevel: "low",
     });
-    expect(thinkingCalls, "EMISSION_RECORDS_EFFECTIVE_THINKING_LEVEL_ONCE").toBe(1);
+    expect(batchInputs[0]?.effectiveThinkingLevel, "RESUMED_SESSION_BATCHES_THINKING").toBe("low");
+    expect(order, "RESUMED_SESSION_SKIPS_DUPLICATE_THINKING_WRITE").toEqual(["commitSessionInfo"]);
+  });
+
+  test("journal accounting does not latch scrubSchemaPresent on rolled-back ensureScrubQuarantine, share/policy bind reject instead of throwing synchronously, and commitTurnResult isolates claudeUsage failures", async () => {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-r2-6205-"));
+    try {
+      // 1. Rolled-back ensureScrubQuarantine must NOT latch scrubSchemaPresent=true.
+      const jPath = join(root, "journal.db");
+      const jDb = createUiDb(jPath);
+      jDb.exec("DROP TABLE IF EXISTS journal.turn_journal_scrub_quarantine");
+      let createdInTx = false;
+      const rollbackDb = new Proxy(jDb, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (sql: string) => {
+              const res = target.exec(sql);
+              if (sql.includes("turn_journal_scrub_quarantine")) createdInTx = true;
+              return res;
+            };
+          }
+          if (prop === "query") {
+            return (sql: string) => {
+              const stmt = target.query(sql);
+              if (
+                createdInTx &&
+                target.inTransaction &&
+                sql.includes("PRAGMA journal.page_count")
+              ) {
+                return {
+                  get: () => ({ page_count: 99_999 }),
+                };
+              }
+              return stmt;
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const accounting = createJournalAccounting(rollbackDb, jPath);
+      // ensureScrubQuarantine creates the table, runs measure() inside the tx, then rolls back on page allowance.
+      expect(accounting.ensureScrubQuarantine(), "SCRUB_SCHEMA_ROLLED_BACK_ON_ALLOWANCE").toBe(
+        false,
+      );
+      createdInTx = false;
+      // Subsequent accounting.write() must NOT crash with "no such table: turn_journal_scrub_quarantine".
+      expect(
+        () => accounting.write(() => {}),
+        "SCRUB_SCHEMA_CACHE_NOT_LATCHED_ON_ROLLBACK",
+      ).not.toThrow();
+      jDb.close();
+
+      // 2. interactive-share start/bind/end and policy-proposal bind return rejected Promises on DB error.
+      const brokenDb = createUiDb(":memory:");
+      brokenDb.close();
+      const shares = createInteractiveShares(brokenDb, root);
+      const proposals = createPolicyProposals({
+        root,
+        db: brokenDb,
+        lock: { withLock: async (_k, fn) => fn() },
+        observeUserPolicy() {},
+        recordEvent() {},
+      });
+      let startSyncThrew = false;
+      let startPromise: Promise<unknown> | undefined;
+      try {
+        startPromise = shares.start("odysseus", "run-1", "sess-1", undefined, () => true);
+      } catch {
+        startSyncThrew = true;
+      }
+      expect(startSyncThrew, "INTERACTIVE_SHARE_START_NO_SYNC_THROW").toBe(false);
+      await expect(startPromise!).rejects.toThrow();
+
+      let syncThrew = false;
+      let bindPromise: Promise<unknown> | undefined;
+      try {
+        bindPromise = shares.bind("run-1", "sess-1");
+      } catch {
+        syncThrew = true;
+      }
+      expect(syncThrew, "INTERACTIVE_SHARE_BIND_NO_SYNC_THROW").toBe(false);
+      await expect(bindPromise!).rejects.toThrow();
+
+      let endSyncThrew = false;
+      let endPromise: Promise<unknown> | undefined;
+      try {
+        endPromise = shares.end("run-1");
+      } catch {
+        endSyncThrew = true;
+      }
+      expect(endSyncThrew, "INTERACTIVE_SHARE_END_NO_SYNC_THROW").toBe(false);
+      await expect(endPromise!).rejects.toThrow();
+
+      let propSyncThrew = false;
+      let propPromise: Promise<unknown> | undefined;
+      try {
+        propPromise = proposals.bind("turn-1", "sess-1");
+      } catch {
+        propSyncThrew = true;
+      }
+      expect(propSyncThrew, "POLICY_PROPOSAL_BIND_NO_SYNC_THROW").toBe(false);
+      await expect(propPromise!).rejects.toThrow();
+
+      // 3. commitTurnResult isolates claudeUsage failures inside SAVEPOINT and skips forwarding when getAccounting() throws.
+      const catDb = createUiDb(":memory:");
+      catDb.exec(
+        "CREATE TRIGGER fail_claude_usage BEFORE INSERT ON claude_usage_turns BEGIN SELECT RAISE(ABORT, 'forced usage failure'); END",
+      );
+      const loggedErrors: string[] = [];
+      const catalog = createSessionCatalog(
+        () => catDb,
+        {
+          emit(rec: { body?: string }) {
+            if (rec.body) loggedErrors.push(rec.body);
+          },
+        } as never,
+        undefined,
+        {
+          pricing: { price: () => null } as never,
+          store: createActivityStore(catDb),
+        },
+      );
+      catalog.commitTurnResult!({
+        sessionId: "ithaca-isolated",
+        promptText: "Return to Ithaca",
+        costUsd: 0.01,
+        numTurns: 1,
+        providerId: "anthropic",
+        backendId: "claude",
+        turnId: "turn-iso-1",
+        claudeUsage: {
+          evidence: {
+            completed: {
+              perModel: {
+                "claude-sonnet": {
+                  inputTokens: 10,
+                  outputTokens: 5,
+                  cacheReadTokens: 0,
+                  cacheCreationTokens: 0,
+                },
+              },
+            },
+          } as never,
+          resumed: false,
+        },
+        stateRoom: {
+          usedBytes: 1024,
+          allowanceBytes: 1_048_576,
+          observedAt: 2000,
+        },
+      });
+      await catalog.settled!();
+      const row = catDb.query("SELECT id FROM sessions WHERE id = ?").get("ithaca-isolated");
+      const sr = catDb
+        .query("SELECT session_id FROM session_state_room WHERE session_id = ?")
+        .get("ithaca-isolated");
+      expect(loggedErrors.length, "COMMIT_TURN_RESULT_REPORTS_USAGE_FAILURE").toBeGreaterThan(0);
+      expect(row, "COMMIT_TURN_RESULT_SAVES_SESSION_ON_USAGE_FAILURE").toBeTruthy();
+      expect(sr, "COMMIT_TURN_RESULT_SAVES_STATE_ROOM_ON_USAGE_FAILURE").toBeTruthy();
+      catDb.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
