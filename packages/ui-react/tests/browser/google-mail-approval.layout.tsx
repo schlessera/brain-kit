@@ -232,4 +232,9 @@ test("Calendar invitation in the timeline sends only an exact, current card", as
   expect(sent.filter((m) => m.type === "tool_approval")).toEqual([
     { type: "tool_approval", toolUseId: "second", channel: "card", updatedInput: invitation },
   ]);
+  const cancellation = calendarApproval("delete");
+  cancellation.payload.eventId = "raft".repeat(64);
+  flushSync(() => ask("cancellation", cancellation));
+  expect(card().textContent).toContain('Event ID "' + cancellation.payload.eventId + '"');
+  expect(card().scrollWidth, "CALENDAR_TARGET_FITS").toBeLessThanOrEqual(card().clientWidth + 1);
 });

@@ -2059,6 +2059,7 @@ for (const remove of [true, false]) {
     expect(posts).toEqual([{ inverseId: "inv-1" }]);
     expect(view.container.querySelector("[data-kit-approval-always]")).toBeNull();
     expect(view.container.textContent).toContain("separate approval");
+    expect(view.container.textContent, "CALENDAR_JOURNAL_TARGET").toContain('Event ID "raft"');
     expect(view.container.textContent).toContain("Ramla Bay");
     if (!remove) expect(view.container.textContent).toContain("The cave");
     fireEvent.click(controls()[1]!);

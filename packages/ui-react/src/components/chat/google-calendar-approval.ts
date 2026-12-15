@@ -46,10 +46,14 @@ export function googleCalendarApprovalProps({
       if (key(address) !== owner && !after.has(key(address)))
         guests.push({ address, change: "removed" });
     }
+  // Event titles and times can coincide. Quote both identifiers so even
+  // a separator inside an ID stays part of that ID in the kit's literal field.
+  const calendar =
+    p.calendar === "primary" ? "Primary calendar" : "Calendar ID " + JSON.stringify(p.calendar);
   const common = {
     tainted,
     account: p.account,
-    calendar: p.calendar === "primary" ? "Primary calendar" : p.calendar,
+    calendar: p.eventId === null ? calendar : calendar + " · Event ID " + JSON.stringify(p.eventId),
     notification: p.notification,
     ownerListed: audience.some((address) => key(address) === owner),
     guests,

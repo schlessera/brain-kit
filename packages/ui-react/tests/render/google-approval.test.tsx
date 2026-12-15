@@ -2959,7 +2959,10 @@ for (const surface of ["chat", "actions"] as const) {
       expect(body!.textContent).toContain("Google emails all attendees");
       expect(body!.textContent).toContain("1 guest");
       expect(body!.querySelector("[data-kit-approval-always]")).toBeNull();
-      if (action !== "create") expect(body!.textContent).toContain("This event only");
+      if (action !== "create") {
+        expect(body!.textContent).toContain("This event only");
+        expect(body!.textContent, "CALENDAR_EVENT_TARGET").toContain('Event ID "raft"');
+      } else expect(body!.textContent).not.toContain("Event ID");
       if (action === "update") {
         expect(
           body!.querySelector('[data-change="removed"]')?.parentElement?.textContent,
@@ -3119,4 +3122,16 @@ test("Calendar approval binds the requesting tool and revision", () => {
       updatedInput: input,
     },
   ]);
+});
+
+test("Calendar disambiguates otherwise identical events on the same calendar", () => {
+  const first = calendarApproval("delete");
+  first.payload.calendar = "loom@ithaca.example";
+  const second = structuredClone(first);
+  second.payload.eventId = "sail";
+  second.payload.snapshot = "b".repeat(64);
+  const target = (input: typeof first) => googleCalendarApprovalProps(input).calendar;
+  expect(target(first), "CALENDAR_DUPLICATE_TARGET").not.toBe(target(second));
+  expect(target(first)).toBe('Calendar ID "loom@ithaca.example" · Event ID "raft"');
+  expect(target(second)).toBe('Calendar ID "loom@ithaca.example" · Event ID "sail"');
 });
