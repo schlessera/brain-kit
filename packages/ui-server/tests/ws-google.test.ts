@@ -2471,7 +2471,9 @@ test("calendar preserves the verified local part across writes and journal compe
         create_event: { data: original },
         get_event: [original, original, edited, original].map((data) => ({ data })),
         update_event: [{ data: edited }, { data: original }],
-        delete_event: { data: { id: original.id, status: "cancelled", organizer: { email } } },
+        delete_event: {
+          data: { ...original, status: "cancelled", updated: "2026-07-12T08:00:00Z" },
+        },
       },
       async inspect(app, _reload, _frames, principal) {
         expect(app.db.query("SELECT DISTINCT account_identity FROM google_inverses").all()).toEqual(
@@ -4495,15 +4497,21 @@ test("calendar verified create keeps a journal proposal when saving its chat han
   expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
 }, 60000);
 
-for (const action of [
-  "edit",
-  "restore",
-  "delete",
-  "delete guest",
-  "delete resource",
-  "delete missing self",
-  "delete omitted",
-] as const)
+const cancellationConflicts: Record<string, Record<string, unknown>> = {
+  delete: { organizer: { email: "loom@example.com", self: true } },
+  "delete guest": { attendees: [{ email: "penelope@example.com" }] },
+  "delete resource": { attendees: [{ ...savedAssembly.organizer, resource: true }] },
+  "delete missing self": { attendees: [] },
+  "delete omitted": { attendeesOmitted: true },
+  "delete series": { recurrence: ["RRULE:FREQ=DAILY"] },
+  "delete instance": { recurringEventId: "series" },
+  "delete exception": { originalStartTime: assembly.start },
+  "delete changed title": { summary: "Loom" },
+  "delete special event": { eventType: "WORKING_LOCATION" },
+  "delete attachment": { attachments: [{ fileUrl: "https://example.com" }] },
+  "delete conference": { conferenceData: { videoEntryPoint: { uri: "https://example.com" } } },
+};
+for (const action of ["edit", "restore", ...Object.keys(cancellationConflicts)])
   test(`calendar refuses a conflicting ${action} reply even when the event id matches`, async () => {
     const deleting = action.startsWith("delete");
     const attending = { ...savedAssembly, attendees: [{ email: savedAssembly.organizer.email }] };
@@ -4544,15 +4552,7 @@ for (const action of [
             data: {
               id: assembly.id,
               status: "cancelled",
-              ...(action === "delete"
-                ? { organizer: { email: "loom@example.com", self: true } }
-                : action === "delete guest"
-                  ? { attendees: [{ email: "penelope@example.com" }] }
-                  : action === "delete resource"
-                    ? { attendees: [{ ...savedAssembly.organizer, resource: true }] }
-                    : action === "delete omitted"
-                      ? { attendeesOmitted: true }
-                      : { attendees: [] }),
+              ...cancellationConflicts[action],
             },
           },
         },

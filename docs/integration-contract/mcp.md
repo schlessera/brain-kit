@@ -2008,7 +2008,11 @@ A reply that changes self membership during an edit or restoration leaves
 the outcome uncertain. A cancellation can omit the organizer, but a supplied
 organizer must identify the selected calendar. A cancellation can omit
 the attendee list. An explicitly incomplete list or a list that contradicts
-the approved membership leaves the outcome uncertain.
+the approved membership leaves the outcome uncertain. A cancellation may
+omit event details and change the status and update time. Any other
+event fields it includes must agree with the locked snapshot. In particular,
+a reply identifying a series or a recurring instance leaves the deletion
+uncertain even when the event ID matches.
 If the journal has a prior
 write for that event, a mismatch with its last recorded state refuses this
 no-guest path before the card. The journal compares calendar mailbox IDs

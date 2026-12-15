@@ -40,6 +40,21 @@ import {
   type GoogleWriteOptions,
 } from "./write-engine.js";
 
+// A cancellation may omit the event details. Any it still reports must
+// agree with the locked event, including recurrence and unprojected fields.
+// Check the organizer and membership separately below because their
+// optional display details can be omitted too.
+function cancellationMatches(approved: string, cancelled: string) {
+  const prior: Record<string, unknown> = JSON.parse(approved);
+  const reply: Record<string, unknown> = JSON.parse(cancelled);
+  for (const [field, value] of Object.entries(reply)) {
+    if (["status", "updated", "attendees", "attendeesOmitted", "organizer"].includes(field))
+      continue;
+    if (!Object.hasOwn(prior, field) || !isDeepStrictEqual(prior[field], value)) return false;
+  }
+  return true;
+}
+
 const id = z.string().min(1).max(2048);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const recordSchema = z.strictObject({
@@ -443,6 +458,7 @@ export function createCalendarCompensation(options: Options) {
               fields.before,
             )
           : answer.value.status === "cancelled" &&
+            cancellationMatches(read.value.snapshot, answer.value.snapshot) &&
             !answer.value.attendeesOmitted &&
             (answer.value.attendees === undefined ||
               (answer.value.attendees.length === card.payload.attendees.length &&
