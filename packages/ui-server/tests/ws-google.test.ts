@@ -2790,3 +2790,57 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
       condition === "lost reply" ? ["create_event", "get_event", "delete_event"] : ["create_event"],
     );
   }, 60_000);
+
+test("calendar warns about a confirmed change when the session moves before release", async () => {
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      results.push(await call(calendarEvent, createAssembly));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: { create_event: { data: savedAssembly } },
+      prepare(app) {
+        const tools = app.wsHost.googleTools!;
+        const invoke = tools.call.bind(tools);
+        const confirmed = app.db.query("SELECT 1 FROM google_inverses WHERE state='confirmed'");
+        const spy = spyOn(tools, "call").mockImplementation((turn, call) =>
+          invoke(
+            {
+              ...turn,
+              sessionId: () => (confirmed.get() ? null : turn.sessionId()),
+            },
+            call,
+          ),
+        );
+        cleanups.push(() => {
+          spy.mockRestore();
+        });
+      },
+      answer(frame) {
+        if (frame.type !== "tool_approval_request") return;
+        return {
+          type: "tool_approval",
+          toolUseId: frame.toolUseId,
+          turnId: frame.turnId,
+          channel: "card",
+          updatedInput: frame.input,
+        };
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event"]);
+  expect(results, "CALENDAR_WITHHELD_AFTER_WRITE").toEqual([
+    {
+      ok: false,
+      tool: calendarEvent,
+      error: {
+        code: "recording_unavailable",
+        reason: "chat_not_marked",
+        message: expect.stringContaining("Check Calendar before trying again"),
+      },
+    },
+  ]);
+}, 60_000);

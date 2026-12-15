@@ -88,7 +88,7 @@
  * Google request, its pre-reads included; the admission travels with the call,
  * so the transport checks it before each request, the write's own included,
  * and `call` after each await. A write whose request may have reached Google,
- * or whose pre-read returned mail, covers and marks its chat as a read's
+ * or whose pre-read returned data, covers and marks its chat as a read's
  * result does, whatever its outcome, and the Gmail ids its answer returns are
  * committed to the note rule's record. The engine works on the call's fenced
  * view of the turn (`fenced`).
@@ -670,12 +670,11 @@ function realFenceClock(pass: () => void, ms: number): () => void {
   return () => clearTimeout(timer);
 }
 
-const WRITES_UNAVAILABLE: GoogleError = {
+const writesUnavailable = (tool: string): GoogleError => ({
   code: "transport_incompatible",
   reason: "writes_unavailable",
-  message:
-    "Gmail changes are not available on this host: it keeps no Google write state. Nothing was changed.",
-};
+  message: `${serviceName(tool)} changes are not available on this host: it keeps no Google write state. Nothing was changed.`,
+});
 const SHAPE: GoogleError = {
   code: "transport_incompatible",
   reason: "unexpected_shape",
@@ -739,18 +738,19 @@ const DISCONNECTED: GoogleError = {
     "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Reconnect the account to use Google tools.",
 };
 /**
- * A Gmail write whose model recipient changed after it was admitted (#5756): the transport sent none of its requests
+ * A Google write whose model recipient changed after it was admitted (#5756): the transport sent none of its requests
  * from then on (#5573), the write's own included.
  */
-const WRITE_RECIPIENT_CHANGED: GoogleError = {
+const writeRecipientChanged = (tool: string): GoogleError => ({
   code: "policy_denied",
   reason: "training_recipient_unknown",
-  message:
-    "The model provider this turn sends to changed while this change was prepared, so the host cannot say which provider its result would reach. Its next request to Gmail was not sent.",
-};
+  message: `The model provider this turn sends to changed while this change was prepared, so the host cannot say which provider its result would reach. Its next request to ${serviceName(tool)} was not sent.`,
+});
 /** A Gmail write's answer withheld because its chat could not be covered or marked (#5756): it may have been made. */
 const WRITE_UNRECORDED =
   "This Gmail change could not be recorded for this chat, so its result was withheld. It may have been made: check Gmail before trying it again.";
+const CALENDAR_WRITE_WITHHELD =
+  "The result of this Calendar change was withheld. The change may have been made. Check Calendar before trying again.";
 /** What a card a fenced call waited on answers, and why the coordinator withdrew it. */
 const CARD_WITHDRAWN = "Google was disconnected on this host; this request was withdrawn.";
 /** Google asked to approve the display route's read and the chat holds no session grant to answer with (#5278). */
@@ -1600,8 +1600,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   }
 
   /**
-   * A Gmail write's provenance (#5756), as a read result's: a write whose
-   * request may have reached Google, or whose pre-read returned mail, covers
+   * A Google write's provenance (#5756), as a read result's: a write whose
+   * request may have reached Google, or whose pre-read returned data, covers
    * its chat in the note rule's record and then marks it with the policy's
    * account, whether the write succeeded, failed or was refused, so disconnect
    * finds the chat. A failure withholds whatever Gmail ids the answer would
@@ -1615,14 +1615,28 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   ): Promise<GoogleToolResult> {
     const scope = approvalScope.getStore();
     if (!live(flight) || !(flight.reached || scope?.fetched)) return result;
+    // A Calendar card and its handles belong to the original chat. Even if the
+    // session moves after dispatch, record the exposure there and only there.
+    const sessionId = scope?.calendar?.sessionId;
+    const chat = sessionId
+      ? (Object.create(turn, { sessionId: { value: () => sessionId } }) as GoogleToolsTurn)
+      : turn;
     const carries = result.ok || "partial" in result || "draft_id" in result;
     const unrecorded = (error: GoogleError, cause: unknown): GoogleToolResult => {
-      report(() => `Gmail ${result.tool} not recorded for its chat: ${googleFailureClass(cause)}`);
-      return carries ? refusal(result.tool, { ...error, message: WRITE_UNRECORDED }) : result;
+      report(
+        () =>
+          `${serviceName(result.tool)} ${result.tool} not recorded for its chat: ${googleFailureClass(cause)}`,
+      );
+      return carries
+        ? refusal(result.tool, {
+            ...error,
+            message: scope?.calendar ? CALENDAR_WRITE_WITHHELD : WRITE_UNRECORDED,
+          })
+        : result;
     };
     if (options.covered) {
       try {
-        await options.covered(turn);
+        await options.covered(chat);
       } catch (error) {
         return unrecorded(NOT_NOTED, error);
       }
@@ -1642,7 +1656,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       }
       const mailbox = parseGoogleMailbox(account);
       try {
-        await options.marked(turn, mailbox.ok ? mailbox.mailbox.address : account);
+        await options.marked(chat, mailbox.ok ? mailbox.mailbox.address : account);
       } catch (error) {
         return unrecorded(NOT_MARKED, error);
       }
@@ -1996,7 +2010,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         message: "This Google tool is unavailable.",
       });
     if (tool !== CALENDAR_TOOL_NAMES.read && !isGmailReadToolName(tool)) {
-      if (!write) return refusal(tool, WRITES_UNAVAILABLE);
+      if (!write) return refusal(tool, writesUnavailable(tool));
       // The call's own reads, kept with its approval scope: the engine moves them through its phases (#5517).
       const reads = googleWriteReads();
       const scope = approvalScope.getStore();
@@ -2036,9 +2050,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         result.error.reason === "training_recipient_unknown";
       return provenance(
         turn,
-        withheld
-          ? ({ ...result, error: { ...WRITE_RECIPIENT_CHANGED } } as GoogleToolResult)
-          : result,
+        withheld ? ({ ...result, error: writeRecipientChanged(tool) } as GoogleToolResult) : result,
         flight,
       );
     }
@@ -2362,7 +2374,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           GMAIL_TOOL_NAMES.send,
         ].some((tool) => tool === call.tool)
       )
-        return settled(refusal(call.tool, WRITES_UNAVAILABLE), null);
+        return settled(refusal(call.tool, writesUnavailable(call.tool)), null);
       // Counted before anything is awaited: a fence raised from here on cancels this call and waits for it.
       const flight = enter();
       let takeBackNote: NoteRollback | void = undefined;
@@ -2452,7 +2464,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (flight.accounted === "count")
             report(
               () =>
-                `Gmail write ${String(tool)} ended after the disconnect's purge began; its outcome is unknown and no audit line of it is kept.`,
+                `${serviceName(tool)} write ${String(tool)} ended after the disconnect's purge began; its outcome is unknown and no audit line of it is kept.`,
             );
           else if (!flight.accounted) {
             // Claimed before the line is awaited: a purge from here on finds it on its way, and does not count it.
@@ -2500,18 +2512,27 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // at Google keeps its own error too (#5604 item 25), since it holds nothing to withhold; any other becomes
         // the training refusal, unless it already refuses for that reason.
         const released = (answer: GoogleToolResult): GoogleToolResult => {
-          if (!answer.ok && carriesOutcome(answer)) return answer;
+          // A Calendar refusal after dispatch carries only its status. Keep the
+          // warning even when the session moves. Gmail partials must still pass
+          // the recipient check below before their ids can leave the host.
+          const calendarWrite = answer.tool === CALENDAR_TOOL_NAMES.event && flight.reached;
+          if (calendarWrite && !answer.ok && !carriesIds(answer)) return answer;
+          const withhold = (error: GoogleError) =>
+            refusal(
+              answer.tool,
+              calendarWrite ? { ...error, message: CALENDAR_WRITE_WITHHELD } : error,
+            );
           if (callScope.calendar?.sessionId && !callScope.calendar.current())
-            return refusal(answer.tool, NOT_MARKED);
+            return withhold(NOT_MARKED);
           if (
             answer.ok &&
             callScope.calendar?.connection &&
             !sameConnection(currentConnection, callScope.calendar.connection)
           )
-            return refusal(answer.tool, CONNECTION_CHANGED);
+            return withhold(CONNECTION_CHANGED);
           const late = callScope.training?.recheck("release");
           if (!late) return answer;
-          if (answer.ok) return refusal(answer.tool, late);
+          if (answer.ok) return withhold(late);
           if (carriesIds(answer)) return refusal(answer.tool, answer.error);
           if (carriesOutcome(answer)) return answer;
           return answer.error.reason !== late.reason ? refusal(answer.tool, late) : answer;
