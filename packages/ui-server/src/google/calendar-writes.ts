@@ -254,6 +254,13 @@ function audience(event: Event) {
   if (!parsed.success) refuse("event_ineligible");
   return parsed.data;
 }
+// An attendee can see a restricted copy even with attendeesOmitted absent.
+function respondingAttendee(event: Event, account: string) {
+  if (event.guestPermissions?.guestsCanSeeGuests === false) refuse("event_ineligible");
+  const person = event.attendees?.find((person) => googleAccountsMatch(account, person.email));
+  if (!person) refuse("event_ineligible");
+  return person;
+}
 function difference(list: string[], other: string[]) {
   return list.filter((email) => !other.some((candidate) => googleAccountsMatch(email, candidate)));
 }
@@ -295,6 +302,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   let before: Fields | null = null;
   let snapshot: string | null = null;
   let original: Event | null = null;
+  let responseComment = reply?.comment;
   if (action !== "create") {
     if (!eventId || existing?.calendarId !== calendar) refuse("event_handle");
     const read = await client.execute(
@@ -310,7 +318,12 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       // A response acts as the connected attendee on their primary copy.
       // Never infer that identity from a self flag on a delegated calendar.
       const sender = original.organizer?.email;
-      if (calendar !== "primary" || !sender || self(sender) || !previousAttendees.some(self))
+      if (calendar !== "primary" || !sender || self(sender)) refuse("event_ineligible");
+      const prior = respondingAttendee(original, account);
+      // The card describes the resulting comment. Keep the actual request
+      // sparse so an omitted comment never becomes an instruction to write.
+      responseComment ??= prior.comment;
+      if (responseComment !== undefined && responseComment.length > CALENDAR_LIMITS.comment)
         refuse("event_ineligible");
       organizer = sender;
     }
@@ -369,7 +382,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         ? {
             organizer,
             response: reply.response,
-            ...(reply.comment !== undefined ? { comment: reply.comment } : {}),
+            ...(responseComment !== undefined ? { comment: responseComment } : {}),
           }
         : {}),
     },
@@ -539,17 +552,10 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           )
             return uncertain;
           if (reply) {
-            const mine = saved.attendees?.find((person) =>
-              googleAccountsMatch(account, person.email),
-            );
-            const prior = original?.attendees?.find((person) =>
-              googleAccountsMatch(account, person.email),
-            );
+            const mine = respondingAttendee(saved, account);
             if (
-              !mine ||
-              !prior ||
               mine.responseStatus !== reply.response ||
-              (mine.comment ?? "") !== (reply.comment ?? prior.comment ?? "")
+              (mine.comment ?? "") !== (responseComment ?? "")
             )
               return uncertain;
           }

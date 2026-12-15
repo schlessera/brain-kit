@@ -108,6 +108,7 @@ const event = z
     organizer: person.optional(),
     attendees: z.array(person).optional(),
     attendeesOmitted: z.boolean().optional(),
+    guestPermissions: z.object({ guestsCanSeeGuests: z.boolean().optional() }).optional(),
     workingLocationProperties: z.object({}).optional(),
     taskId: text.optional(),
     recurrence: strings.optional(),

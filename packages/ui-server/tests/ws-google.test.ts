@@ -5806,6 +5806,7 @@ test("calendar primary invitations reserve a place for the automatic owner befor
 }, 60000);
 
 test("calendar RSVP without a comment verifies the original comment on each reply", async () => {
+  const cards: unknown[] = [];
   const targets = [undefined, "At dawn", "At dawn"].map((comment, i) => ({
     ...invitation,
     id: "loom-" + i,
@@ -5836,7 +5837,10 @@ test("calendar RSVP without a comment verifies the original comment on each repl
     {
       calendarScopes: calendarWrites,
       policy: writePolicy,
-      answer: approveCalendar,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
       scenario: {
         list_events: { data: { events: targets } },
         get_event: targets.flatMap((data) => [{ data }, { data }]),
@@ -5856,7 +5860,18 @@ test("calendar RSVP without a comment verifies the original comment on each repl
       },
     },
   );
-  expect(fake.callsOf("respond_to_event")).toHaveLength(3);
+  expect(cards, "CALENDAR_RETAINED_COMMENT").toMatchObject([
+    { payload: { response: "accepted" } },
+    { payload: { response: "accepted", comment: "At dawn" } },
+    { payload: { response: "accepted", comment: "At dawn" } },
+  ]);
+  expect(fake.callsOf("respond_to_event").map((c) => c.params.arguments)).toEqual(
+    targets.map((target) => ({
+      eventId: target.id,
+      responseStatus: "accepted",
+      notificationLevel: "NONE",
+    })),
+  );
 }, 60000);
 
 test("calendar checks conflicting organizer flags before approval and in the RSVP receipt", async () => {
@@ -6005,4 +6020,44 @@ test("calendar secondary self flags identify the selected copy on reads and rece
   expect(cards).toHaveLength(2);
   expect(fake.callsOf("delete_event")).toHaveLength(0);
   expect(fake.callsOf("update_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar refuses hidden RSVP audiences before approval, under lock and on confirmation", async () => {
+  const cards: unknown[] = [];
+  const restricted = { ...invitation, guestPermissions: { guestsCanSeeGuests: false } };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const event = await calendarTargetHandle(call);
+      const input = { ...rsvp, event, notification: "all" };
+      for (const phase of ["initial", "locked"]) {
+        expect(await call(calendarRespond, input), "CALENDAR_HIDDEN_GUESTS_" + phase).toMatchObject(
+          { ok: false, error: { reason: "event_ineligible" } },
+        );
+      }
+      expect(await call(calendarRespond, input), "CALENDAR_HIDDEN_RECEIPT").toMatchObject({
+        ok: false,
+        error: { code: "outcome_unknown" },
+      });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [invitation] } },
+        get_event: [restricted, invitation, restricted, invitation, invitation].map((data) => ({
+          data,
+        })),
+        respond_to_event: {
+          data: { ...acceptedReply, guestPermissions: restricted.guestPermissions },
+        },
+      },
+    },
+  );
+  expect(cards).toHaveLength(2);
+  expect(fake.callsOf("respond_to_event")).toHaveLength(1);
 }, 60000);

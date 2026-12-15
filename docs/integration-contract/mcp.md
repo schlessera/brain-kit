@@ -1999,7 +1999,11 @@ account for primary. RSVP requires an invitation on primary from another
 organizer with the connected account among the attendees. The host sends
 `respond_to_event` the exact `responseStatus` and any `responseComment`. An
 unverified response, comment or audience leaves the outcome uncertain.
-Omitting the comment requires the original comment to remain unchanged.
+Omitting the comment preserves the original comment on the card and in
+the verified result. The request to Google omits `responseComment` in
+that case. An invitation with `guestPermissions.guestsCanSeeGuests: false`
+cannot establish the audience. The host refuses before dispatch or reports
+an uncertain outcome if the restriction appears in the reply.
 Explicit attendee organizer flags must agree with the organizer address.
 An organizer or attendee `self` flag must match the calendar holding the
 copy, using the account address for primary and the calendar ID otherwise.
