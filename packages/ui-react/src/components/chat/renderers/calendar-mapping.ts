@@ -160,6 +160,10 @@ export function calendarAgenda(
     label: start !== undefined && end !== undefined ? fmt.span(start, end) : "Search results",
     zone: fmt.zone,
     partial: Boolean(input.cursor || result.next_cursor),
+    emptyRange:
+      !result.events.length && input.start && input.end
+        ? `during ${fmt.range(instant(input.start), instant(input.end), true)} (${fmt.zone})`
+        : undefined,
   };
   function groups<T extends CalendarStructuredEvent>(
     events: readonly Event[],
@@ -230,24 +234,46 @@ export function calendarAgenda(
 // Validate the pair before any display, including the collapsed row and
 // Copy output. Event listings may overlap the window. A suggested meeting
 // must fit entirely inside it and match any explicitly requested duration.
-export function validCalendarIntervals(input: CalendarReadInput, result: Availability) {
-  if (!input.start || !input.end) return false;
-  if (result.kind === "busy")
-    return result.groups.every((group) =>
-      group.intervals.every((item) => instant(item.start) < instant(item.end)),
-    );
+export function checkedAvailability(
+  input: CalendarReadInput,
+  result: Availability,
+): Availability | null {
+  if (!input.start || !input.end) return null;
   const start = instant(input.start),
     end = instant(input.end);
-  return result.slots.every((slot) => {
-    const from = instant(slot.start),
-      to = instant(slot.end);
-    return (
-      from >= start &&
-      to <= end &&
-      to - from === BigInt(slot.duration_minutes) * minute &&
-      (input.duration_minutes === undefined || input.duration_minutes === slot.duration_minutes)
-    );
-  });
+  if (result.kind === "suggestions") {
+    for (const slot of result.slots) {
+      const from = instant(slot.start),
+        to = instant(slot.end);
+      if (
+        from < start ||
+        to > end ||
+        to - from !== BigInt(slot.duration_minutes) * minute ||
+        (input.duration_minutes !== undefined && input.duration_minutes !== slot.duration_minutes)
+      )
+        return null;
+    }
+    return result;
+  }
+
+  const groups = [];
+  for (const group of result.groups) {
+    // A wholly disjoint event contradicts coverage of this window. Keep
+    // other evidence, but do not infer free time for this calendar.
+    const intervals = [];
+    for (const item of group.intervals) {
+      const from = instant(item.start),
+        to = instant(item.end);
+      if (from >= to) return null;
+      if (from < end && to > start) intervals.push(item);
+    }
+    groups.push({
+      ...group,
+      intervals,
+      complete: group.complete && intervals.length === group.intervals.length,
+    });
+  }
+  return { ...result, groups };
 }
 
 export function calendarAvailability(

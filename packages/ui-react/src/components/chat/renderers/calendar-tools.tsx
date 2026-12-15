@@ -21,7 +21,7 @@ import {
   calendarAgenda,
   calendarAvailability,
   calendarEvent,
-  validCalendarIntervals,
+  checkedAvailability,
 } from "./calendar-mapping.js";
 import { cachedToolPayload } from "./payload-cache.js";
 
@@ -49,9 +49,7 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
         input.calendar === result.event.calendar
       );
     case "suggestions":
-      return (
-        input.target === "freebusy" && !!input.attendees && validCalendarIntervals(input, result)
-      );
+      return input.target === "freebusy" && !!input.attendees;
     case "busy":
       return (
         input.target === "freebusy" &&
@@ -60,8 +58,7 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
           (g, i) =>
             g.calendar === input.calendars?.[i] &&
             (g.label === undefined || g.calendar === "primary"),
-        ) &&
-        validCalendarIntervals(input, result)
+        )
       );
   }
 }
@@ -70,9 +67,12 @@ function record(tool: ToolCallView) {
   if (!payload || payload.tool !== read.name) return null;
   if (!payload.ok) return payload;
   const input = read.input.safeParse(tool.input);
-  return input.success && matches(input.data, payload.result)
-    ? { ...payload, input: input.data }
-    : null;
+  if (!input.success || !matches(input.data, payload.result)) return null;
+  const result =
+    payload.result.kind === "busy" || payload.result.kind === "suggestions"
+      ? checkedAvailability(input.data, payload.result)
+      : payload.result;
+  return result ? { ...payload, input: input.data, result } : null;
 }
 
 function Calendars({
@@ -123,16 +123,13 @@ function Output({ tool }: { tool: ToolCallView }) {
       return <CalendarEvent {...calendarEvent(result)} />;
     case "events":
     case "event_search":
-      if (!result.events.length && !input.cursor && !result.next_cursor)
-        return (
-          <Callout
-            text={
-              result.kind === "event_search"
-                ? "No matching events."
-                : "No events returned for the requested period."
-            }
-          />
-        );
+      if (
+        result.kind === "event_search" &&
+        !result.events.length &&
+        !input.cursor &&
+        !result.next_cursor
+      )
+        return <Callout text="No matching events." />;
       return <CalendarAgenda {...calendarAgenda(result, input)} />;
     case "busy":
     case "suggestions": {

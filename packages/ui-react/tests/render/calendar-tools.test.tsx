@@ -277,3 +277,39 @@ test("a secondary busy group cannot claim primary coverage in a retained result"
   expect(stale.html).not.toContain('data-kind="free"');
   expect(stale.copy).toContain("Cannot display");
 });
+
+test("a disjoint interval invalidates only its group's free gaps, including on copy", () => {
+  for (const disjoint of [
+    { start: "2026-07-12T05:30:00Z", end: busyInput.start, all_day: false },
+    { start: busyInput.end, end: "2026-07-12T16:30:00Z", all_day: false },
+  ]) {
+    const groups = [
+      busy.groups[0],
+      { ...busy.groups[1], complete: true, intervals: [disjoint, ...busy.groups[1].intervals] },
+    ];
+    const { html, copy } = draw(busyInput, output({ ...busy, groups }));
+    expect(html).toContain("Incomplete coverage");
+    expect(html.match(/data-kind="free"/g)).toHaveLength(2);
+    expect(html.match(/data-kind="busy"/g)).toHaveLength(2);
+    expect(JSON.parse(copy).groups.map((g: { complete: boolean }) => g.complete)).toEqual([
+      true,
+      false,
+    ]);
+    const stale = draw(
+      { ...busyInput, calendars: [calendar] },
+      output({ ...busy, groups: [{ calendar, complete: true, intervals: [disjoint] }] }),
+    );
+    expect(stale.html).toContain("free time unknown");
+    expect(stale.html).not.toContain('data-kind="free"');
+  }
+});
+test("an empty events result identifies the exact window, a partial page never says the calendar is empty", () => {
+  const empty = output({ kind: "events", view: "structured", events: [], next_cursor: null });
+  const { html } = draw(eventsInput, empty);
+  expect(html).toContain("Nothing on your calendar");
+  expect(html).toContain("Jul 2026");
+  expect(html).toContain(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const partial = draw({ ...eventsInput, cursor }, empty);
+  expect(partial.html).toContain("Partial results");
+  expect(partial.html).not.toContain("Nothing on your calendar");
+});
