@@ -6,7 +6,8 @@ CREATE TABLE file_links (
   origin TEXT NOT NULL,
   path TEXT NOT NULL,
   size INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  checksum_failed_at INTEGER
 ) STRICT;
 
 -- Keep memory per public reader bounded even for a slow client.
@@ -28,7 +29,7 @@ END;
 -- Check completeness on lookup and in the owner's list without loading the
 -- BLOBs into memory. Part numbers are unique, nonnegative and start at zero.
 CREATE VIEW file_link_status AS
-SELECT file_links.*, (
+SELECT file_links.*, checksum_failed_at IS NULL AND (
   SELECT coalesce(sum(length(bytes)), 0) = file_links.size
      AND count(*) = count(sha256)
      AND count(*) = coalesce(max(part), -1) + 1

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
 import { createPrincipal } from "../src/db/principals.js";
 import { createRecordingObservability } from "../src/observability/index.js";
+import { expectRejection } from "./helpers/expect-rejection.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 import { createTestApp, type TestApp } from "./helpers/test-app.js";
 
@@ -529,7 +530,7 @@ test("losing a snapshot part after headers ends the stream and logs the link id 
   const reader = response.body!.getReader();
   try {
     expect((await reader.read()).value?.length).toBe(64 * 1024);
-    await expect(reader.read()).rejects.toThrow("Shared file no longer available");
+    await expectRejection(reader.read(), "Shared file no longer available");
   } finally {
     reader.releaseLock();
   }
@@ -557,7 +558,7 @@ test("revoking a snapshot partway through a download interrupts the stream witho
         // Drain any bytes already enqueued before revocation.
       }
     };
-    await expect(finish()).rejects.toThrow("Shared file no longer available");
+    await expectRejection(finish(), "Shared file no longer available");
   } finally {
     reader.releaseLock();
   }
@@ -598,13 +599,33 @@ test("replacing stored HTML with different bytes of the same length cannot chang
   expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
 });
 
-test("the stream refuses a stored part whose SHA-256 no longer matches", async () => {
+test("a streamed checksum mismatch persists, hides only the broken URL and remains revocable", async () => {
   const link = await publish();
+  const healthy = await publish();
+  observability.logs.clear();
   seedServingDb(app.app.db, (db) =>
     db
       .query("UPDATE file_link_parts SET sha256 = ? WHERE link_id = ?")
       .run("0".repeat(64), link.id),
   );
   const response = recipient(link.url);
-  await expect(response.arrayBuffer()).rejects.toThrow("Shared file no longer available");
+  await expectRejection(response.arrayBuffer(), "Shared file no longer available");
+  expect(recipient(link.url, "HEAD").status).toBe(404);
+  expect(recipient(link.url).status).toBe(404);
+  const { links } = (await (await manage("GET")).json()) as { links: unknown[] };
+  expect(links).toHaveLength(2);
+  expect(links).toContainEqual({
+    id: link.id,
+    path: link.path,
+    createdAt: link.createdAt,
+    unavailable: true,
+    checksumFailedAt: expect.any(Number),
+  });
+  expect(links).toContainEqual(healthy);
+  expect(
+    observability.logs.find({ scope: "file-links", severity: "ERROR" })[0]!.attributes,
+  ).toMatchObject({ "error.class": "ChecksumMismatch", "link.id": link.id });
+  expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [healthy] });
+  expect(await recipient(healthy.url).text()).toBe(HTML);
 });

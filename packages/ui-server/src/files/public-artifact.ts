@@ -23,7 +23,13 @@ export function artifactOrigin(raw: string | undefined): URL | undefined {
 }
 
 /** Serve only snapshots. No app routes, static fallback, cookies or request-path logging. */
-export function publicArtifactHandler(db: Database, origin: URL, brain: string, log: Logger) {
+export function publicArtifactHandler(
+  db: Database,
+  origin: URL,
+  brain: string,
+  log: Logger,
+  checksumFailure: (id: string, part: number, sha256: string, bytes: Uint8Array) => Promise<void>,
+) {
   function report(errorClass: string, id?: string) {
     log.emit({
       severityText: "ERROR",
@@ -65,27 +71,34 @@ export function publicArtifactHandler(db: Database, origin: URL, brain: string, 
         request.method === "HEAD" || !remaining
           ? null
           : new ReadableStream<Uint8Array>({
-              pull(controller) {
+              async pull(controller) {
                 // A revoke deletes the parts atomically. Never pin a read transaction for a slow client.
                 try {
                   const chunk = db
                     .query<{ bytes: Uint8Array; sha256: string | null }, [string, number]>(
                       "SELECT bytes, sha256 FROM file_link_parts WHERE link_id = ? AND part = ?",
                     )
-                    .get(row.id, part++);
+                    .get(row.id, part);
                   if (
-                    chunk?.bytes.length &&
-                    chunk.bytes.length <= remaining &&
-                    createHash("sha256").update(chunk.bytes).digest("hex") === chunk.sha256
+                    chunk?.sha256 &&
+                    createHash("sha256").update(chunk.bytes).digest("hex") !== chunk.sha256
                   ) {
+                    report("ChecksumMismatch", row.id);
+                    await checksumFailure(row.id, part, chunk.sha256, chunk.bytes);
+                  } else if (
+                    chunk?.sha256 &&
+                    chunk.bytes.length &&
+                    chunk.bytes.length <= remaining
+                  ) {
+                    part++;
                     remaining -= chunk.bytes.length;
                     controller.enqueue(chunk.bytes);
                     if (!remaining) controller.close();
                     return;
-                  }
-                  // An owner revoking during a download is an ordinary cancellation.
-                  if (db.query("SELECT 1 FROM file_links WHERE id = ?").get(row.id))
+                  } else if (db.query("SELECT 1 FROM file_links WHERE id = ?").get(row.id)) {
+                    // An owner revoking during a download is an ordinary cancellation.
                     report("IncompleteSnapshot", row.id);
+                  }
                 } catch (error) {
                   report(error instanceof Error ? error.name : "unknown", row.id);
                 }

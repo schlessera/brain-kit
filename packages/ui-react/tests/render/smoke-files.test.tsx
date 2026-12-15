@@ -106,8 +106,16 @@ describe("public HTML links", () => {
   test.each([
     ["inactive", "Previous share hostname. This link is inactive."],
     ["unavailable", "This shared copy is unavailable. Revoke the link to free up space."],
-  ])("an %s link can still be revoked without exposing its URL", async (flag, message) => {
-    const previous = { id: "sail", path: "voyage/sail.html", createdAt, [flag]: true };
+    ["damaged", "This copy failed its integrity check. Revoke the link and share a new copy."],
+  ])("%s links can still be revoked without exposing their URLs", async (flag, message) => {
+    const previous = {
+      id: "sail",
+      path: "voyage/sail.html",
+      createdAt,
+      ...(flag === "damaged"
+        ? { unavailable: true, checksumFailedAt: createdAt }
+        : { [flag]: true }),
+    };
     const deleted: string[] = [];
     const root = createBrainUiRoot({
       storage: null,

@@ -1407,7 +1407,8 @@ it to pin preview requests and publication to the same file version.
 handler for the public copy and retain the same script and network isolation.
 The host owner manages links through internal Files routes. A recipient can
 read only the selected snapshot, including after the original changes, until
-the owner revokes the link.
+the owner revokes the link. A detected checksum mismatch stops delivery and
+the owner's list reports the failure time in place of the public URL.
 
 <a id="account-partition-key-additive-1014"></a>
 

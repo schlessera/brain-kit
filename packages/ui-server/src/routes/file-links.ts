@@ -79,13 +79,19 @@ export function createFileLinks(deps: {
     if (c.req.query("capability") === "1") return c.json({ enabled: active });
     const links = active
       ? db
-          .query<LinkRecord & { origin: string; complete: number }, [string]>(
-            `SELECT id, token, origin, path, created_at AS createdAt, complete FROM file_link_status
+          .query<
+            LinkRecord & { origin: string; complete: number; checksumFailedAt: number | null },
+            [string]
+          >(
+            `SELECT id, token, origin, path, created_at AS createdAt, complete,
+                    checksum_failed_at AS checksumFailedAt FROM file_link_status
              WHERE brain = ? ORDER BY created_at DESC, id`,
           )
           .all(brain)
-          .map(({ origin: publishedAt, complete, token, ...record }) => {
+          .map(({ origin: publishedAt, complete, checksumFailedAt, token, ...record }) => {
             if (publishedAt !== origin!.origin) return { ...record, inactive: true };
+            if (checksumFailedAt !== null)
+              return { ...record, unavailable: true, checksumFailedAt };
             if (!complete) return { ...record, unavailable: true };
             return view({ ...record, token });
           })
@@ -134,6 +140,11 @@ export function createFileLinks(deps: {
 
   return {
     routes,
-    fetch: origin ? publicArtifactHandler(db, origin, brain, log) : undefined,
+    fetch:
+      origin && write
+        ? publicArtifactHandler(db, origin, brain, log, (id, part, sha256, bytes) =>
+            write("checksumFailure", id, part, sha256, bytes),
+          )
+        : undefined,
   };
 }

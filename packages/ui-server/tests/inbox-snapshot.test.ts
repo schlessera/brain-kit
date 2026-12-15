@@ -1137,7 +1137,7 @@ test("interrupted staging holds runtime, claim and acquisition gates, then resum
   const f = await world();
   const digest = hash(Buffer.from([1, 2, 3]));
   f.db
-    .exec(`INSERT INTO file_links VALUES ('voyage','token','ithaca','https://share.example','voyage.html',3,1);
+    .exec(`INSERT INTO file_links VALUES ('voyage','token','ithaca','https://share.example','voyage.html',3,1,NULL);
     INSERT INTO file_link_parts VALUES ('voyage',0,X'010203','${digest}')`);
   const snapshot = await exportInboxSnapshot(f.db, f.root, AT),
     target = directory(),

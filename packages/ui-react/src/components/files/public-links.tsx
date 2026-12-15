@@ -28,7 +28,7 @@ const link = details.extend({
   unavailable: z.literal(false).optional(),
 });
 const listedLink = z.union([
-  details.extend({ unavailable: z.literal(true) }),
+  details.extend({ unavailable: z.literal(true), checksumFailedAt: z.number().optional() }),
   details.extend({ inactive: z.literal(true) }),
   link,
 ]);
@@ -337,6 +337,8 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
           onFocus={(event) => event.currentTarget.select()}
           className="w-full min-w-0 rounded border border-border bg-background px-3 py-2 font-mono text-xs"
         />
+      ) : "checksumFailedAt" in item ? (
+        <p>This copy failed its integrity check. Revoke the link and share a new copy.</p>
       ) : "unavailable" in item ? (
         <p>This shared copy is unavailable. Revoke the link to free up space.</p>
       ) : (
