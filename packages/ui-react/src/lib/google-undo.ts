@@ -131,7 +131,7 @@ const UNDO_ANSWER_LOST =
 const NOT_OFFERED = new Set([401, 403, 404]);
 /** How long after the earliest live inverse's `expiresAt` the listing is read again: the host's clock may run behind. */
 const EXPIRY_GRACE_MS = 250;
-/** The first pause before reading again while the host lists an undo running that this screen did not start; it doubles. */
+/** Initial delay for checking a pending host result. Each further delay doubles up to the cap. */
 const RUNNING_RECHECK_MS = 1_000;
 const MAX_RUNNING_RECHECK_MS = 30_000;
 /** The largest delay a timer takes. */
@@ -241,7 +241,7 @@ interface ChatUndo {
   trailing: boolean;
   undos: Map<string, Hold>;
   timer: ReturnType<typeof setTimeout> | null;
-  /** Consecutive reads that found an undo running which this screen did not start. */
+  /** Consecutive checks for a pending host result. */
   runningChecks: number;
   /** Expiries already past when read again: each is read again once, whatever the host's clock says. */
   expiriesChecked: Set<number>;
@@ -278,7 +278,7 @@ function update(chat: ChatUndo, patch: Partial<GoogleUndoView>) {
   for (const listener of [...chat.listeners]) listener();
 }
 
-/** The next read this chat's listing waits for, while anything shows it: an expiry, or an undo running elsewhere. */
+/** While the listing is visible, refresh at expiry or while the host still has a pending result. */
 function schedule(chat: ChatUndo) {
   if (chat.timer) clearTimeout(chat.timer);
   chat.timer = null;
@@ -292,12 +292,16 @@ function schedule(chat: ChatUndo) {
     )
     .map((entry) => entry.expiresAt!)
     .filter((at) => at > now || !chat.expiriesChecked.has(at));
-  const elsewhere = inverses.some(
-    (entry) => entry.undo.reason === "undo_running" && !chat.undos.has(entry.inverseId),
+  // A Calendar tool can return before the host has saved its final outcome.
+  // Refresh only the listing, never the change itself.
+  const pending = inverses.some(
+    (entry) =>
+      (entry.undo.reason === "undo_running" && !chat.undos.has(entry.inverseId)) ||
+      (entry.undo.reason === "write_in_progress" && entry.operation?.startsWith("calendar.")),
   );
-  if (!elsewhere) chat.runningChecks = 0;
+  if (!pending) chat.runningChecks = 0;
   let wait = expiries.length ? Math.max(0, Math.min(...expiries) - now) + EXPIRY_GRACE_MS : null;
-  if (elsewhere) {
+  if (pending) {
     const recheck = Math.min(RUNNING_RECHECK_MS * 2 ** chat.runningChecks, MAX_RUNNING_RECHECK_MS);
     wait = wait === null ? recheck : Math.min(wait, recheck);
   }
@@ -307,7 +311,7 @@ function schedule(chat: ChatUndo) {
       chat.timer = null;
       const at = Date.now();
       for (const expiry of expiries) if (expiry <= at) chat.expiriesChecked.add(expiry);
-      if (elsewhere) chat.runningChecks++;
+      if (pending) chat.runningChecks++;
       void readGoogleUndo(chat.root, chat.sessionId, { fresh: true });
     },
     Math.min(wait, MAX_TIMER_MS),

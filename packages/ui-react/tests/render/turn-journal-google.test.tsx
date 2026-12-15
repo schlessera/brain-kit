@@ -2389,3 +2389,54 @@ test.each([200, 400, 403])(
     expect(posts).toHaveLength(2);
   },
 );
+
+for (const uncertain of [true, false]) {
+  test(`pending Calendar write refreshes until ${uncertain ? "unknown" : "confirmed"} without a second write`, async () => {
+    const clock = ownClock();
+    const operation = "calendar.event.create";
+    const inverse = recorded(operation);
+    const pending = listing([
+      entry("call-1", "inv-1", unavailable("write_in_progress"), operation),
+    ]);
+    const settled = uncertain
+      ? listing(
+          [entry("call-1", "inv-1", unavailable("outcome_unknown"), operation)],
+          [{ ...unknownWrite, operation, messageIds: [] }],
+        )
+      : listing([inverse]);
+    let reads = 0;
+    let done = false;
+    const root = journalRoot(
+      { outwardActions: [outward(1, "approved", operation, operation)] },
+      {
+        list: () => {
+          reads++;
+          return Response.json(done ? settled : pending);
+        },
+        undo: () => {
+          throw new Error("No write expected");
+        },
+      },
+    );
+    const view = await openOnClock(root);
+    const { panel } = unknownChanges(root);
+    await settle();
+    expect(view.container.textContent).toContain("Awaiting confirmation.");
+    expect(panel.container.textContent).toBe("");
+    const initial = reads;
+    await clock.pass(1000);
+    expect(reads, "CALENDAR_PENDING_REFRESH").toBe(initial + 1);
+    done = true;
+    await clock.pass(1999);
+    expect(reads).toBe(initial + 1);
+    await clock.pass(1);
+    expect(reads).toBe(initial + 2);
+    expect(view.container.textContent).toContain(
+      uncertain ? "Outcome unknown. Check Calendar." : "Confirmed.",
+    );
+    expect(panel.container.textContent?.includes("Check Calendar")).toBe(uncertain);
+    expect(view.queryByRole("button", { name: /Review separate change/ }) === null).toBe(uncertain);
+    await clock.pass(10000);
+    expect(reads).toBe(initial + 2);
+  });
+}
