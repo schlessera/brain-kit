@@ -2539,7 +2539,8 @@ public visibility, deletion, RSVP and edits whose restoration would lose a
 named time zone have
 `compensation: false` and `undo.reason: "snapshot_not_restorable"`.
 A removal preview includes the account when Google recorded it as an
-attendee on creation. The locked read must confirm that membership.
+attendee on creation. The current invitation list must cover that account
+and the locked read must confirm that membership.
 Missing verification of the returned event, a confirmed state with a
 compensation claim, or a completed compensation without a successful
 outcome counts as unknown. A dispatch marker or a recorded compensation

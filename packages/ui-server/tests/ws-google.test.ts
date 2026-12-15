@@ -2346,7 +2346,7 @@ test("calendar removal rechecks the approved audience against the locked read", 
     },
     {
       calendarScopes: calendarWrites,
-      policy: writePolicy,
+      policy: writePolicy + "\n  calendar: {invite: [self]}",
       answer: approveCalendar,
       scenario: {
         create_event: { data: saved },
@@ -5902,4 +5902,56 @@ test("calendar checks conflicting organizer flags before approval and in the RSV
   );
   expect(cards).toHaveLength(1);
   expect(fake.callsOf("respond_to_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar requires the automatic owner in a primary invitation receipt", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect(
+        await call(calendarEvent, { ...createAssembly, attendees: [penelope] }),
+        "CALENDAR_MISSING_OWNER",
+      ).toMatchObject({ ok: false, error: { code: "outcome_unknown" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer: approveCalendar,
+      scenario: { create_event: { data: { ...invited, attendees: [{ email: penelope }] } } },
+    },
+  );
+  expect(fake.callsOf("create_event")).toHaveLength(1);
+}, 60000);
+
+test("calendar direct and compensating removal both check the recorded owner against the invite list", async () => {
+  const saved = { ...savedAssembly, attendees: [savedAssembly.organizer] };
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      expect(
+        await call(calendarEvent, {
+          action: "delete",
+          calendar: "primary",
+          event: created.result!.event,
+          scope: "instance",
+        }),
+      ).toMatchObject({ ok: false, error: { reason: "invitee_not_allowed" } });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: { create_event: { data: saved }, get_event: { data: saved } },
+      async inspect(app, _reload, _frames, principal) {
+        const journal = await calendarJournal(app, principal);
+        const { inverseId } = ((await journal()).inverses as { inverseId: string }[])[0]!;
+        expect(await journal("/compensation", { inverseId }), "CALENDAR_REMOVE_SELF").toMatchObject(
+          { ok: false, error: { reason: "compensation_unavailable" } },
+        );
+      },
+    },
+  );
+  expect(fake.calls).toEqual(["create_event", "get_event"]);
 }, 60000);

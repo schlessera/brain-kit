@@ -239,10 +239,10 @@ export function createCalendarCompensation(options: Options) {
         facts: {
           calendar: {
             account: alias,
-            // The only possible attendee on a removal is the verified
-            // owner added by Google. No invitation is being removed.
+            // Deletion ends with an empty list. The original owner
+            // still needs to pass today's policy, just as on direct deletion.
             attendees: fields.before ? card.payload.attendees : [],
-            previousAttendees: fields.before ? card.payload.attendees : [],
+            previousAttendees: card.payload.attendees,
             visibility: fields.after.visibility,
             conference: false,
             attachments: false,

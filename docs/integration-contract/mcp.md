@@ -2013,7 +2013,9 @@ sends only email objects on creation and only the differences as
 `addedAttendees` and `removedAttendeeEmails` on update. On primary, the 50 addresses
 include the owner Google adds automatically on an invitation. A create
 with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
-Restorations recheck a retained self attendee against today's list.
+A primary invitation receipt missing the owner leaves the outcome uncertain.
+Restorations and compensating deletions check a recorded self attendee
+against today's list.
 A reply that changes self membership during an edit or restoration leaves
 the outcome uncertain. A cancellation can omit the organizer, but a supplied
 organizer must identify the selected calendar. A cancellation can omit

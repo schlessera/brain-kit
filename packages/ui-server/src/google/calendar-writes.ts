@@ -321,13 +321,9 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   const attendees = action === "delete" ? [] : (change?.attendees ?? previousAttendees);
   // Google adds the account on primary invitations. Reserve its place
   // before requesting approval so the result remains readable and editable.
-  if (
-    action === "create" &&
-    calendar === "primary" &&
-    attendees.length === CALENDAR_LIMITS.attendees &&
-    !attendees.some(self)
-  )
-    refuse("event_ineligible");
+  const primaryCreate = action === "create" && calendar === "primary";
+  const automaticOwner = primaryCreate && attendees.length > 0 && !attendees.some(self);
+  if (automaticOwner && attendees.length === CALENDAR_LIMITS.attendees) refuse("event_ineligible");
   const added = difference(attendees, previousAttendees);
   const removed = difference(previousAttendees, attendees);
   if (action === "update") {
@@ -531,13 +527,12 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
             return uncertain;
         } else {
           const actual = audience(saved, calendar, account);
-          // Google may add the owner on a primary create. No other
-          // unsolicited attendee, including on an edit, is acceptable.
+          // A primary invitation always includes the owner. A no-guest
+          // create can also return the owner as its only attendee.
           if (
+            (automaticOwner && !actual.some(self)) ||
             difference(attendees, actual).length ||
-            difference(actual, attendees).some(
-              (email) => action !== "create" || calendar !== "primary" || !self(email),
-            ) ||
+            difference(actual, attendees).some((email) => !primaryCreate || !self(email)) ||
             !after ||
             !matchesCalendarFields(eventFields(saved, organizer), after)
           )
