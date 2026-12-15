@@ -3152,11 +3152,14 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
               });
             }
             seedServingDb(app.db, (db) => db.run("UPDATE google_inverses SET state='unknown'"));
+            const { precondition_json } = app.db
+              .query("SELECT precondition_json FROM google_inverses")
+              .get() as { precondition_json: string };
             // The target digest of a create covers the calendar alone.
             // Combine it with the event ID if the calendar field is damaged.
             seedServingDb(app.db, (db) =>
               db.run(
-                "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.calendar','loom@example.com')",
+                "UPDATE google_inverses SET precondition_json=json_remove(precondition_json,'$.returnedTarget'), inverse_json=json_set(inverse_json,'$.calendar','loom@example.com')",
               ),
             );
             expect(changed(assembly.id, "0".repeat(64)), "CALENDAR_LOST_DELETE_CALENDAR").toBe(
@@ -3173,15 +3176,26 @@ for (const condition of ["policy", "connection", "lost reply"] as const)
               ),
             ).toBe(false);
             seedServingDb(app.db, (db) =>
-              db.run(
-                "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.calendar','primary')",
-              ),
+              db
+                .query(
+                  "UPDATE google_inverses SET precondition_json=?,inverse_json=json_set(inverse_json,'$.calendar','primary')",
+                )
+                .run(precondition_json),
             );
             // The original create had no target id before dispatch. The
             // verified snapshot still identifies the event after a lost delete.
             seedServingDb(app.db, (db) =>
               db.run(
                 "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.result.id')",
+              ),
+            );
+            expect(changed(assembly.id, "0".repeat(64)), "CALENDAR_LOST_DELETE_TARGET").toBe(true);
+            expect(changed("unrelated", "0".repeat(64))).toBe(false);
+            // Without the independent result digest the original snapshot
+            // can still establish a possible match.
+            seedServingDb(app.db, (db) =>
+              db.run(
+                "UPDATE google_inverses SET precondition_json=json_remove(precondition_json,'$.returnedTarget')",
               ),
             );
             expect(changed(assembly.id, row.fingerprint), "CALENDAR_LOST_DELETE_SNAPSHOT").toBe(
@@ -3283,6 +3297,12 @@ for (const restore of [false, true])
           seedServingDb(app.db, (db) =>
             db.run(
               "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.undo.calendarEventId') WHERE state='unknown'",
+            ),
+          );
+          expect(changed(other), "CALENDAR_COMPENSATION_RETURNED_DIGEST").toBe(true);
+          seedServingDb(app.db, (db) =>
+            db.run(
+              "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.undo.calendarTarget') WHERE state='unknown'",
             ),
           );
           expect(
@@ -4232,8 +4252,17 @@ test("calendar verified create keeps a journal proposal when saving its chat han
   expect(fake.calls).toEqual(["create_event", "get_event", "delete_event"]);
 }, 60000);
 
-for (const action of ["edit", "restore", "delete"] as const)
+for (const action of [
+  "edit",
+  "restore",
+  "delete",
+  "delete guest",
+  "delete resource",
+  "delete missing self",
+  "delete omitted",
+] as const)
   test(`calendar refuses a conflicting ${action} reply even when the event id matches`, async () => {
+    const deleting = action.startsWith("delete");
     const attending = { ...savedAssembly, attendees: [{ email: savedAssembly.organizer.email }] };
     const original = action === "restore" ? savedAssembly : attending;
     const edited = { ...original, location: "Hall" };
@@ -4242,7 +4271,7 @@ for (const action of ["edit", "restore", "delete"] as const)
       async (call) => {
         const created = await call(calendarEvent, createAssembly);
         expect(created.ok).toBe(true);
-        if (action === "delete") return;
+        if (deleting) return;
         const change = await call(calendarEvent, {
           action: "update",
           calendar: "primary",
@@ -4272,7 +4301,15 @@ for (const action of ["edit", "restore", "delete"] as const)
             data: {
               id: assembly.id,
               status: "cancelled",
-              organizer: { email: "loom@example.com", self: true },
+              ...(action === "delete"
+                ? { organizer: { email: "loom@example.com", self: true } }
+                : action === "delete guest"
+                  ? { attendees: [{ email: "penelope@example.com" }] }
+                  : action === "delete resource"
+                    ? { attendees: [{ ...savedAssembly.organizer, resource: true }] }
+                    : action === "delete omitted"
+                      ? { attendeesOmitted: true }
+                      : { attendees: [] }),
             },
           },
         },
@@ -4304,7 +4341,7 @@ for (const action of ["edit", "restore", "delete"] as const)
         },
       },
     );
-    expect(fake.callsOf(action === "delete" ? "delete_event" : "update_event")).toHaveLength(
+    expect(fake.callsOf(deleting ? "delete_event" : "update_event")).toHaveLength(
       action === "restore" ? 2 : 1,
     );
   }, 60000);

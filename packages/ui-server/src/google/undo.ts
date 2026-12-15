@@ -246,7 +246,7 @@ export function createGoogleInverseReader(db: Database) {
           SELECT *,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
             SELECT 1 FROM json_each(precondition_json)
-            WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
+            WHERE (key IN ('target','returnedTarget') AND value=?) OR (key='snapshot' AND value=?)
           ) ELSE 0 END
           OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN
           -- A confirmed write with conflicting IDs names every candidate
@@ -258,7 +258,7 @@ export function createGoogleInverseReader(db: Database) {
           AND EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
-              EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?)
+              EXISTS (SELECT 1 FROM json_each(field.value) WHERE (key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?) OR (field.key='undo' AND key='calendarTarget' AND value=?))
             ELSE 0 END
           ) ELSE 0 END) AS digest_match,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
@@ -273,7 +273,17 @@ export function createGoogleInverseReader(db: Database) {
           ) ELSE 0 END AS id_match
           FROM journal
         ) SELECT * FROM candidates WHERE digest_match OR id_match`)
-        .all(brainId, account, target, fingerprint, fingerprint, createTarget, eventId, eventId);
+        .all(
+          brainId,
+          account,
+          target,
+          fingerprint,
+          fingerprint,
+          target,
+          createTarget,
+          eventId,
+          eventId,
+        );
       // A compensation changes the original row in place. Its own decision
       // orders that effect. An unknown or in-flight change has no safe order.
       let latest = 0;
@@ -305,6 +315,7 @@ export function createGoogleInverseReader(db: Database) {
             account,
             calendar,
             create ? null : eventId,
+            eventId,
             record.binding,
           )
         )

@@ -2006,7 +2006,9 @@ restorations even when the caller omits `attendees`. The patch omits that field.
 Adding or removing the self attendee is a membership change and refuses.
 A reply that changes self membership during an edit or restoration leaves
 the outcome uncertain. A cancellation can omit the organizer, but a supplied
-organizer must identify the selected calendar.
+organizer must identify the selected calendar. A cancellation can omit
+the attendee list. An explicitly incomplete list or a list that contradicts
+the approved membership leaves the outcome uncertain.
 If the journal has a prior
 write for that event, a mismatch with its last recorded state refuses this
 no-guest path before the card. The journal compares calendar mailbox IDs

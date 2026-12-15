@@ -128,6 +128,12 @@ const inverseResultSchema = z.strictObject({
   // Only verified Calendar replies establish the audience of a later removal.
   calendarSelfAttendee: z.boolean().optional(),
   calendarNamedZone: z.boolean().optional(),
+  // Store the target outside the result record. Losing the returned ID
+  // must not erase the identity of a later compensating deletion.
+  returnedTarget: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 export type GoogleInverseResult = z.infer<typeof inverseResultSchema>;
 const targets = z.array(id).max(25);
@@ -170,6 +176,10 @@ const settlementSchema = z.strictObject({
   calendarDecisionId: z.int().positive().optional(),
   /** An uncertain compensation can name a different event than the requested target. */
   calendarEventId: id.optional(),
+  calendarTarget: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   /** A confirmed restoration sets the baseline. An uncertain reply can only block changes. */
   calendarFingerprint: z
     .string()
@@ -479,13 +489,17 @@ export function setup(db: Database) {
           if (row?.state === "prepared" && storedRecord(row.inverse_json) === null)
             throw unreadableRecord();
           // A confirmed modify keeps its whole inverse and drops its record of the calls (#5520).
+          const { returnedTarget, ...reply } = result ?? {};
           const changed = db
             .query(`UPDATE google_inverses SET state='confirmed',
+        precondition_json=CASE WHEN ? IS NULL THEN precondition_json ELSE json_set(precondition_json,'$.returnedTarget',?) END,
         inverse_json=CASE WHEN ? IS NULL THEN json_remove(inverse_json,'$.changed_message_ids') ELSE json_set(inverse_json,'$.result',json(?)) END
         WHERE session_id=? AND inverse_id=? AND state='prepared' AND expires_at>?`)
             .run(
-              result === null ? null : JSON.stringify(result),
-              JSON.stringify(result),
+              returnedTarget ?? null,
+              returnedTarget ?? null,
+              result === null ? null : JSON.stringify(reply),
+              JSON.stringify(reply),
               sessionId,
               inverseId,
               Date.now(),
@@ -512,11 +526,12 @@ export function setup(db: Database) {
       const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
       const row = db
         .query(
-          `SELECT ${INVERSE_STATE_SQL} AS state,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?`,
+          `SELECT ${INVERSE_STATE_SQL} AS state,inverse_json,precondition_json FROM google_inverses WHERE session_id=? AND inverse_id=?`,
         )
         .get(sessionId, inverseId) as {
         state: "prepared" | "confirmed" | "unknown" | "undoing" | "undone";
         inverse_json: string;
+        precondition_json: string;
       } | null;
       if (!row) return null;
       if (row.state !== "confirmed") return row.state;
@@ -532,7 +547,9 @@ export function setup(db: Database) {
             stored.id === result.id &&
             stored.fingerprint === result.fingerprint &&
             stored.calendarSelfAttendee === result.calendarSelfAttendee &&
-            stored.calendarNamedZone === result.calendarNamedZone;
+            stored.calendarNamedZone === result.calendarNamedZone &&
+            (!result.returnedTarget ||
+              storedRecord(row.precondition_json)?.returnedTarget === result.returnedTarget);
       return own ? "confirmed" : "unknown";
     },
     /**
@@ -808,13 +825,17 @@ export function setup(db: Database) {
           // still leave evidence of which event might have changed.
           // Never repair or replace an ambiguous record.
           if (!Array.isArray(confirmed)) {
-            const result = inverseResultSchema.parse(confirmed);
+            const { returnedTarget, ...result } = inverseResultSchema.parse(confirmed);
             const row = db
               .query("SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?")
               .get(sessionId, inverseId) as { inverse_json: string } | null;
             if (row && storedRecord(row.inverse_json) !== null) {
-              db.query(`UPDATE google_inverses SET state='unknown', inverse_json=json_set(inverse_json,'$.result',json(?))
+              db.query(`UPDATE google_inverses SET state='unknown',
+                precondition_json=CASE WHEN ? IS NULL OR NOT json_valid(precondition_json) THEN precondition_json ELSE json_set(precondition_json,'$.returnedTarget',?) END,
+                inverse_json=json_set(inverse_json,'$.result',json(?))
                 WHERE session_id=? AND inverse_id=?`).run(
+                returnedTarget ?? null,
+                returnedTarget ?? null,
                 JSON.stringify(result),
                 sessionId,
                 inverseId,

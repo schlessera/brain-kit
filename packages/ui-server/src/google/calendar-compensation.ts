@@ -26,6 +26,7 @@ import {
   eventPatch,
   eventFingerprint,
   noGuestFields,
+  noGuestAudience,
   matchesCalendarFields,
   exactConfirmation,
   uncertainEvent,
@@ -65,12 +66,14 @@ const preconditionSchema = z.strictObject({
   snapshot: digest.nullable(),
   binding: digest,
   target: digest,
+  returnedTarget: digest,
 });
 export function calendarPreconditionMatches(
   text: string,
   account: string,
   calendar: string,
   eventId: string | null,
+  returnedId: string,
   binding: unknown,
 ) {
   const pre = preconditionSchema.safeParse(storedRecord(text));
@@ -78,7 +81,8 @@ export function calendarPreconditionMatches(
     pre.success &&
     pre.data.binding === binding &&
     (pre.data.snapshot === null) === (eventId === null) &&
-    pre.data.target === calendarTargetDigest(account, calendar, eventId)
+    pre.data.target === calendarTargetDigest(account, calendar, eventId) &&
+    pre.data.returnedTarget === calendarTargetDigest(account, calendar, returnedId)
   );
 }
 type Row = NonNullable<ReturnType<GoogleInverseReader["row"]>>;
@@ -100,6 +104,7 @@ export function compensationOf(row: Row, mailbox = row.account_identity) {
         row.account_identity,
         record.calendar,
         record.eventId,
+        record.result.id,
         record.binding,
       ) ||
       createHash("sha256").update(row.snapshot).digest("hex") !== record.detailsHash
@@ -433,6 +438,10 @@ export function createCalendarCompensation(options: Options) {
               fields.before,
             )
           : answer.value.status === "cancelled" &&
+            !answer.value.attendeesOmitted &&
+            (answer.value.attendees === undefined ||
+              (answer.value.attendees.length === card.payload.attendees.length &&
+                noGuestAudience(answer.value, alias))) &&
             (answer.value.organizer === undefined ||
               calendarAddressMatches(
                 record.calendar === "primary" ? alias : record.calendar,
@@ -457,7 +466,12 @@ export function createCalendarCompensation(options: Options) {
             unknown: [],
             partial: false,
             calendarDecisionId,
-            ...(!done && returnedEvent ? { calendarEventId: returnedEvent.id } : {}),
+            ...(!done && returnedEvent
+              ? {
+                  calendarEventId: returnedEvent.id,
+                  calendarTarget: calendarTargetDigest(account, record.calendar, returnedEvent.id),
+                }
+              : {}),
             ...(returnedEvent && (!done || fields.before)
               ? { calendarFingerprint: returnedEvent.fingerprint }
               : {}),

@@ -70,6 +70,20 @@ export function calendarAddressMatches(expected: string, actual: string | null |
   return calendarAddress.safeParse(actual).success && googleAccountsMatch(expected, actual);
 }
 
+export function noGuestAudience(event: Event, account: string) {
+  return (
+    !!event.attendees &&
+    !event.attendeesOmitted &&
+    event.attendees.length <= 1 &&
+    event.attendees.every(
+      (person) =>
+        calendarAddressMatches(account, person.email) &&
+        !person.additionalGuests &&
+        !person.resource,
+    )
+  );
+}
+
 /** Refuse missing evidence. The self flag alone can identify a different
  * calendar's copy. The organizer identifies the selected calendar. Only
  * the verified account counts as self when checking the attendee list. */
@@ -79,15 +93,7 @@ export function noGuestFields(event: Event, account: string, calendar: string): 
     !event.id ||
     event.id.length > 2048 ||
     !calendarAddressMatches(calendar === "primary" ? account : calendar, event.organizer?.email) ||
-    !event.attendees ||
-    event.attendees.length > 1 ||
-    event.attendees.some(
-      (person) =>
-        !calendarAddressMatches(account, person.email) ||
-        person.additionalGuests ||
-        person.resource,
-    ) ||
-    event.attendeesOmitted ||
+    !noGuestAudience(event, account) ||
     event.status !== "confirmed" ||
     (event.eventType !== "DEFAULT" && event.eventType !== "EVENT_TYPE_UNSPECIFIED") ||
     event.conferenceData ||
@@ -343,7 +349,18 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         return {
           ok: false,
           error: answer.error,
-          ...(answer.unverifiedEvent ? { unverifiedEvent: answer.unverifiedEvent } : {}),
+          ...(answer.unverifiedEvent
+            ? {
+                unverifiedEvent: {
+                  ...answer.unverifiedEvent,
+                  returnedTarget: calendarTargetDigest(
+                    identity,
+                    calendar,
+                    answer.unverifiedEvent.id,
+                  ),
+                },
+              }
+            : {}),
           ...(!answer.dispatched ? { notDispatched: true as const } : {}),
         };
       const saved = answer.value;
@@ -351,7 +368,11 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       // changed. Keep it as blocking evidence only, never as a handle.
       const inverseResult =
         saved.id && saved.id.length <= 2048 && saved.snapshot
-          ? { id: saved.id, fingerprint: eventFingerprint(saved) }
+          ? {
+              id: saved.id,
+              fingerprint: eventFingerprint(saved),
+              returnedTarget: calendarTargetDigest(identity, calendar, saved.id),
+            }
           : undefined;
       const uncertain = {
         ok: false as const,
