@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import type { Logger } from "@opentelemetry/api-logs";
 import { PUBLIC_HTML_CSP } from "../routes/files.js";
 
@@ -68,11 +69,15 @@ export function publicArtifactHandler(db: Database, origin: URL, brain: string, 
                 // A revoke deletes the parts atomically. Never pin a read transaction for a slow client.
                 try {
                   const chunk = db
-                    .query<{ bytes: Uint8Array }, [string, number]>(
-                      "SELECT bytes FROM file_link_parts WHERE link_id = ? AND part = ?",
+                    .query<{ bytes: Uint8Array; sha256: string | null }, [string, number]>(
+                      "SELECT bytes, sha256 FROM file_link_parts WHERE link_id = ? AND part = ?",
                     )
                     .get(row.id, part++);
-                  if (chunk?.bytes.length && chunk.bytes.length <= remaining) {
+                  if (
+                    chunk?.bytes.length &&
+                    chunk.bytes.length <= remaining &&
+                    createHash("sha256").update(chunk.bytes).digest("hex") === chunk.sha256
+                  ) {
                     remaining -= chunk.bytes.length;
                     controller.enqueue(chunk.bytes);
                     if (!remaining) controller.close();

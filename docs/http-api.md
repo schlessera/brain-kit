@@ -1677,7 +1677,7 @@ trusted TLS proxy, preserve Host and forward the scheme.
   query it returns `{ enabled, links }` with each active snapshot's `id`, source
   `path`, public `url` and `createdAt` in epoch milliseconds. Links from a
   previous sharing origin have `inactive: true` in place of `url`. A copy
-  with missing parts has `unavailable: true` in place of `url`. The owner
+  with missing or invalidated parts has `unavailable: true` in place of `url`. The owner
   can revoke either to release storage.
 - `POST /api/files/links` accepts JSON `{ path, sha256 }` up to 16 KiB. The
   server checks the lowercase hex SHA-256 of the loaded file against the
@@ -1691,7 +1691,9 @@ trusted TLS proxy, preserve Host and forward the scheme.
 The [separate public handler](integration-contract/package-api.md#asynchronous-ui-startup)
 accepts unauthenticated GET and HEAD at `/s/<token>`. The token contains 32
 random bytes encoded as base64url. The path never includes a file name.
-A valid link serves the frozen HTML inline until revoked.
+A valid link serves the frozen HTML inline until revoked. The reader
+checks the SHA-256 of each stored part before sending it. A failure during
+a download stops the stream without sending the affected part.
 The handler returns a common 404 for other methods, paths, hosts and unknown
 or revoked links. It has no application routes or fallback.
 

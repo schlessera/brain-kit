@@ -563,3 +563,48 @@ test("revoking a snapshot partway through a download interrupts the stream witho
   }
   expect(observability.logs.find({ scope: "file-links", severity: "ERROR" })).toEqual([]);
 });
+
+test("proxy authentication never opens a public listener without a managing owner", async () => {
+  const t = await createTestApp({
+    env: { AUTH_MODE: "proxy", TRUST_PROXY: "1", PROXY_AUTH_HEADER: "x-forwarded-user" },
+    appOptions: { publicArtifactOrigin, observability: createRecordingObservability() },
+  });
+  try {
+    expect(t.app.publicArtifactFetch).toBeUndefined();
+    const headers = { ...requestHeaders(""), "x-forwarded-user": "odysseus" };
+    expect((await t.fetch(API, { headers })).status).toBe(403);
+    writeFileSync(join(t.brainPath, "voyage.html"), HTML);
+    expect(await (await t.fetch("/api/files/html?path=voyage.html", { headers })).text()).toBe(
+      HTML,
+    );
+  } finally {
+    await t.teardown();
+  }
+});
+
+test("replacing stored HTML with different bytes of the same length cannot change the public page", async () => {
+  const link = await publish();
+  const replacement = Buffer.from(HTML.replace("lit", "dim"));
+  expect(replacement.length).toBe(Buffer.byteLength(HTML));
+  seedServingDb(app.app.db, (db) =>
+    db.query("UPDATE file_link_parts SET bytes = ? WHERE link_id = ?").run(replacement, link.id),
+  );
+  expect(recipient(link.url).status).toBe(404);
+  expect(recipient(link.url, "HEAD").status).toBe(404);
+  expect(await (await manage("GET")).json()).toEqual({
+    enabled: true,
+    links: [{ id: link.id, path: link.path, createdAt: link.createdAt, unavailable: true }],
+  });
+  expect((await manage("DELETE", "/" + link.id)).status).toBe(204);
+});
+
+test("the stream refuses a stored part whose SHA-256 no longer matches", async () => {
+  const link = await publish();
+  seedServingDb(app.app.db, (db) =>
+    db
+      .query("UPDATE file_link_parts SET sha256 = ? WHERE link_id = ?")
+      .run("0".repeat(64), link.id),
+  );
+  const response = recipient(link.url);
+  await expect(response.arrayBuffer()).rejects.toThrow("Shared file no longer available");
+});

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { accountScope } from "../middleware/account-partition.js";
 import type { AuthMode } from "../middleware/auth.js";
@@ -43,10 +43,18 @@ export function setup(db: Database, scope: { authMode: AuthMode; brain: string; 
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           ).run(id, token, scope.brain, scope.origin, path, bytes.length, createdAt);
           const insert = db.query(
-            "INSERT INTO file_link_parts (link_id, part, bytes) VALUES (?, ?, ?)",
+            "INSERT INTO file_link_parts (link_id, part, bytes, sha256) VALUES (?, ?, ?, ?)",
           );
-          for (let offset = 0; offset < bytes.length; offset += PART_BYTES)
-            insert.run(id, offset / PART_BYTES, bytes.subarray(offset, offset + PART_BYTES));
+          // Seal each part of the reviewed bytes so the reader can verify it before sending it.
+          for (let offset = 0; offset < bytes.length; offset += PART_BYTES) {
+            const part = bytes.subarray(offset, offset + PART_BYTES);
+            insert.run(
+              id,
+              offset / PART_BYTES,
+              part,
+              createHash("sha256").update(part).digest("hex"),
+            );
+          }
           return { id, token, path, createdAt };
         })
         .immediate();

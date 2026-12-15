@@ -39,7 +39,11 @@ export function createFileLinks(deps: {
   log: Logger;
 }) {
   const { db, brain, authMode, log } = deps;
-  const origin = authMode === "none" ? undefined : artifactOrigin(deps.publicOrigin);
+  // Only enable public serving in modes where an authenticated owner can revoke.
+  const origin =
+    authMode === "password" || authMode === "tailscale"
+      ? artifactOrigin(deps.publicOrigin)
+      : undefined;
   if (deps.publicOrigin && !origin)
     log.emit({
       severityText: "WARN",
