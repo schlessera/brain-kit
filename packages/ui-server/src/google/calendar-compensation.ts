@@ -206,6 +206,10 @@ export function createCalendarCompensation(options: Options) {
     purged: () => boolean,
   ): Promise<Answer> {
     const fail = (error: GoogleError = stopped): Answer => ({ ok: false, error });
+    // A refused answer must not become usable later if the policy or
+    // journal changes back. Consume the ticket before any mutable check.
+    const ticket = "approvalId" in request ? pending.get(request.approvalId) : undefined;
+    if ("approvalId" in request) pending.delete(request.approvalId);
     const { inverseId } = request;
     const row = options.inverses.row(sessionId, writes.brainId, inverseId);
     if (!row || row.created_at > now() || row.expires_at <= now() || !writes.ready() || !current())
@@ -275,8 +279,6 @@ export function createCalendarCompensation(options: Options) {
       pending.set(approvalId, { key, expires: now() + 300000 });
       return { ok: true, card, approvalId };
     }
-    const ticket = pending.get(request.approvalId);
-    pending.delete(request.approvalId);
     if (
       !ticket ||
       ticket.key !== key ||

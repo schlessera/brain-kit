@@ -2541,7 +2541,9 @@ in two steps.
    card }` with the exact [card](wire.md#calendar-write-approval-additive-4226).
    The single-use approval belongs to the login that requested the preview.
    After signing in again, the chat owner can request a fresh preview.
-   Approval expires in five minutes or on host restart.
+   The first submission to the compensation handler consumes the approval,
+   including a refusal after a policy change. An unused approval expires
+   in five minutes or on host restart.
    Success returns `{ ok: true, operation }`.
 
 Malformed input returns 400. A refused step returns `{ ok: false, error }`

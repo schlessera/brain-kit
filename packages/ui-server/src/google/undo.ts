@@ -237,16 +237,22 @@ export function createGoogleInverseReader(db: Database) {
       type Evidence = Pick<
         InverseRow,
         "inverse_json" | "precondition_json" | "state" | "operation"
-      > & { decision_event_id: number; digest_match: number; create_calendar_match: number };
+      > & {
+        decision_event_id: number;
+        digest_match: number;
+        create_calendar_match: number;
+        account_match: number;
+      };
       const rows = db
         .query<Evidence, string[]>(`WITH journal AS (
-          SELECT inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id
-          FROM google_inverses WHERE brain_id=? AND account_identity=?
+          SELECT inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id,
+            account_identity=? AS account_match
+          FROM google_inverses WHERE brain_id=?
         ), candidates AS (
           SELECT *,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
             SELECT 1 FROM json_each(precondition_json)
-            WHERE (key IN ('target','returnedTarget') AND value=?) OR (key='snapshot' AND value=?)
+            WHERE (key IN ('target','returnedTarget') AND value=?) OR (account_match AND key='snapshot' AND value=?)
           ) ELSE 0 END
           OR (${CALENDAR_INVERSE_SQL} AND state <> 'confirmed' AND CASE WHEN json_valid(inverse_json) THEN
           -- A confirmed write with conflicting IDs names every candidate
@@ -258,7 +264,7 @@ export function createGoogleInverseReader(db: Database) {
           AND EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
-              EXISTS (SELECT 1 FROM json_each(field.value) WHERE (key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?) OR (field.key='undo' AND key='calendarTarget' AND value=?))
+              EXISTS (SELECT 1 FROM json_each(field.value) WHERE (account_match AND key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?) OR (field.key='undo' AND key='calendarTarget' AND value=?))
             ELSE 0 END
           ) ELSE 0 END) AS digest_match,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
@@ -272,10 +278,10 @@ export function createGoogleInverseReader(db: Database) {
               ELSE 0 END
           ) ELSE 0 END AS id_match
           FROM journal
-        ) SELECT * FROM candidates WHERE digest_match OR id_match`)
+        ) SELECT * FROM candidates WHERE digest_match OR (account_match AND id_match)`)
         .all(
-          brainId,
           account,
+          brainId,
           target,
           fingerprint,
           fingerprint,
@@ -289,6 +295,9 @@ export function createGoogleInverseReader(db: Database) {
       let latest = 0;
       let baseline: unknown;
       for (const row of rows) {
+        // Only a digest of the account, calendar and event can contradict
+        // the stored account. It can block, never grant access to this row.
+        if (!row.account_match) return true;
         const record = storedRecord(row.inverse_json);
         // SQLite cannot normalize internationalized domains. Only an
         // unambiguous other calendar can exclude an event-ID match.

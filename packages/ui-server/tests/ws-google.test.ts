@@ -3062,6 +3062,50 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
   expect(fake.callsOf("update_event")).toHaveLength(0);
 }, 60_000);
 
+test("calendar consumes a rejected approval before a policy can change back", async () => {
+  let file: string;
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call, _bridge, _app, brain) => {
+      file = resolve(brain, "context/policies/governance.md");
+      expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: savedAssembly },
+        delete_event: { data: { id: savedAssembly.id, status: "cancelled" } },
+      },
+      async inspect(app, _reload, _frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        const path = "/compensation";
+        const review = async () => {
+          const preview = await request(path, { inverseId });
+          expect(preview.ok).toBe(true);
+          return { inverseId, channel: "card", approvalId: preview.approvalId, card: preview.card };
+        };
+        const approval = await review();
+        const original = await Bun.file(file).text();
+        await writeFile(
+          file,
+          original.replace("create: allow", "create: allow, calendar.event.delete: deny"),
+        );
+        expect(await request(path, approval)).toMatchObject({ ok: false });
+        await writeFile(file, original);
+        expect(await request(path, approval), "CALENDAR_REFUSED_REPLAY").toMatchObject({
+          ok: false,
+        });
+        expect(await request(path, await review())).toMatchObject({ ok: true });
+      },
+    },
+  );
+  expect(fake.callsOf("delete_event")).toHaveLength(1);
+}, 60000);
+
 for (const condition of ["policy", "connection", "lost reply"] as const)
   test(`calendar journal rechecks ${condition} and never dispatches twice`, async () => {
     const { fake, audit } = await hostedTurn(
@@ -3632,6 +3676,29 @@ test("calendar journal refuses an older create after an uncertain edit even when
         const reader = createGoogleInverseReader(app.db);
         const changed = (target: string, hash: string) =>
           reader.calendarChanged(row.brain_id, row.account_identity, "primary", target, hash);
+        for (const identity of ["", "loom@example.com"]) {
+          seedServingDb(app.db, (db) =>
+            db
+              .query("UPDATE google_inverses SET account_identity=? WHERE state='unknown'")
+              .run(identity),
+          );
+          expect(changed(assembly.id, pre.snapshot), "CALENDAR_ACCOUNT_EVIDENCE").toBe(true);
+          expect(changed("unrelated", "b".repeat(64))).toBe(false);
+          expect(
+            reader.calendarChanged(
+              row.brain_id,
+              "hall@example.com",
+              "primary",
+              assembly.id,
+              pre.snapshot,
+            ),
+          ).toBe(false);
+        }
+        seedServingDb(app.db, (db) =>
+          db
+            .query("UPDATE google_inverses SET account_identity=? WHERE state='unknown'")
+            .run(row.account_identity),
+        );
         for (const [operation, inverse, precondition = row.precondition_json] of [
           ...["primary", undefined, null, "", 42].map(
             (calendar) =>
