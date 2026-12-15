@@ -19,6 +19,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   calendarTarget,
+  calendarTargetDigest,
   eventPatch,
   eventFingerprint,
   noGuestFields,
@@ -50,6 +51,26 @@ const fieldsSchema = z.strictObject({
   calendar: calendarHandle,
   event: eventHandle,
 });
+const preconditionSchema = z.strictObject({
+  snapshot: digest.nullable(),
+  binding: digest,
+  target: digest,
+});
+export function calendarPreconditionMatches(
+  text: string,
+  account: string,
+  calendar: string,
+  eventId: string | null,
+  binding: unknown,
+) {
+  const pre = preconditionSchema.safeParse(storedRecord(text));
+  return (
+    pre.success &&
+    pre.data.binding === binding &&
+    (pre.data.snapshot === null) === (eventId === null) &&
+    pre.data.target === calendarTargetDigest(account, calendar, eventId)
+  );
+}
 type Row = NonNullable<ReturnType<GoogleInverseReader["row"]>>;
 export function compensationOf(row: Row) {
   if (
@@ -63,12 +84,14 @@ export function compensationOf(row: Row) {
     return null;
   try {
     const record = recordSchema.parse(storedRecord(row.inverse_json));
-    const pre = z
-      .strictObject({ snapshot: digest.nullable(), binding: digest })
-      .parse(storedRecord(row.precondition_json));
     if (
-      pre.binding !== record.binding ||
-      (pre.snapshot === null) !== (record.kind === "calendar.remove") ||
+      !calendarPreconditionMatches(
+        row.precondition_json,
+        row.account_identity,
+        record.calendar,
+        record.eventId,
+        record.binding,
+      ) ||
       createHash("sha256").update(row.snapshot).digest("hex") !== record.detailsHash
     )
       return null;

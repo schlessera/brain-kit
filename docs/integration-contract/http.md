@@ -2537,7 +2537,9 @@ with the Google error shape. The host rechecks ownership, policy, account,
 connection and the recorded post-write event under the account lock.
 An ambiguous target or a newer uncertain write to that event blocks the
 change even if Google still shows the earlier snapshot. The journal checks
-the stored event identifiers even when the operation field is damaged.
+the stored identifiers, the approved snapshot and a separate digest of
+the edit target. A damaged operation or missing event ID cannot hide
+an uncertain edit that the remaining evidence identifies.
 An explicit rate refusal (HTTP 429) or missing endpoint (HTTP 404) consumes
 the approval but leaves the entry eligible for a fresh preview.
 If Google asks permission for the read, only a separate, valid event-read

@@ -55,7 +55,8 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { compensationOf } from "./calendar-compensation.js";
+import { calendarPreconditionMatches, compensationOf } from "./calendar-compensation.js";
+import { calendarTargetDigest } from "./calendar-writes.js";
 import {
   GMAIL_UNDO_CONFIRMATION_DECLINED,
   gmailHiddenLabels,
@@ -222,10 +223,17 @@ export function createGoogleInverseReader(db: Database) {
       // either target without blocking an unrelated event. A matching
       // event id with no usable calendar cannot rule out this calendar.
       const alias = calendar === "primary" ? account : calendar === account ? "primary" : calendar;
+      // Also search the independent precondition. A lost reply leaves no
+      // result id, and damage to the inverse can remove its target entirely.
+      const target = calendarTargetDigest(account, calendar, eventId);
       const row = db
-        .query(`SELECT inverse_json,state,operation FROM google_inverses
-        WHERE brain_id=? AND account_identity=? AND ${CALENDAR_INVERSE_SQL}
-        AND CASE WHEN json_valid(inverse_json) THEN
+        .query(`SELECT inverse_json,precondition_json,state,operation FROM google_inverses
+        WHERE brain_id=? AND account_identity=? AND (
+        CASE WHEN json_valid(precondition_json) THEN EXISTS (
+          SELECT 1 FROM json_each(precondition_json)
+          WHERE (key='target' AND value=?) OR (key='snapshot' AND value=?)
+        ) ELSE 0 END
+        OR (${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN
           (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
             OR NOT EXISTS (SELECT 1 FROM json_each(inverse_json)
               WHERE key='calendar' AND type='text' AND length(trim(value)) BETWEEN 1 AND 2048))
@@ -236,11 +244,11 @@ export function createGoogleInverseReader(db: Database) {
                 EXISTS (SELECT 1 FROM json_each(field.value) WHERE key='id' AND value=?)
               ELSE 0 END
           )
-        ELSE 0 END
+        ELSE 0 END))
         ORDER BY decision_event_id DESC LIMIT 1`)
-        .get(brainId, account, calendar, alias, eventId, eventId) as Pick<
+        .get(brainId, account, target, fingerprint, calendar, alias, eventId, eventId) as Pick<
         InverseRow,
-        "inverse_json" | "state" | "operation"
+        "inverse_json" | "precondition_json" | "state" | "operation"
       > | null;
       if (!row) return false;
       const record = storedRecord(row.inverse_json);
@@ -254,7 +262,14 @@ export function createGoogleInverseReader(db: Database) {
         (record.calendar !== calendar && record.calendar !== alias) ||
         record.kind !== (create ? "calendar.remove" : "calendar.restore") ||
         record.eventId !== (create ? null : eventId) ||
-        result?.id !== eventId
+        result?.id !== eventId ||
+        !calendarPreconditionMatches(
+          row.precondition_json,
+          account,
+          calendar,
+          create ? null : eventId,
+          record.binding,
+        )
       )
         return true;
       if (row.state === "undone") {

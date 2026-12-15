@@ -2718,6 +2718,11 @@ test("calendar journal restores only the approved edit and rejects corrupted, ex
           );
         for (const [pre, expiry, bytes] of [
           ["{}", row.expires_at, row.snapshot],
+          [
+            JSON.stringify({ ...JSON.parse(row.precondition_json), target: "0".repeat(64) }),
+            row.expires_at,
+            row.snapshot,
+          ],
           [row.precondition_json, Date.now() - 1, row.snapshot],
           [
             row.precondition_json,
@@ -3210,22 +3215,48 @@ test("calendar journal refuses an older create after an uncertain edit even when
             "SELECT inverse_id AS inverseId FROM google_inverses WHERE operation='calendar.event.create'",
           )
           .get() as { inverseId: string };
-        const { inverse_json } = app.db
-          .query("SELECT inverse_json FROM google_inverses WHERE state='unknown'")
-          .get() as { inverse_json: string };
-        for (const [operation, calendar] of [
+        const row = app.db
+          .query(
+            "SELECT brain_id,account_identity,inverse_json,precondition_json FROM google_inverses WHERE state='unknown'",
+          )
+          .get() as {
+          brain_id: string;
+          account_identity: string;
+          inverse_json: string;
+          precondition_json: string;
+        };
+        const original = JSON.parse(row.inverse_json);
+        const pre = JSON.parse(row.precondition_json);
+        const { createGoogleInverseReader } = await import("../src/google/undo.js");
+        const reader = createGoogleInverseReader(app.db);
+        const changed = (target: string, hash: string) =>
+          reader.calendarChanged(row.brain_id, row.account_identity, "primary", target, hash);
+        for (const [operation, inverse, precondition = row.precondition_json] of [
           ...["primary", undefined, null, "", 42].map(
-            (calendar) => ["calendar.event.update", calendar] as const,
+            (calendar) =>
+              ["calendar.event.update", JSON.stringify({ ...original, calendar })] as const,
           ),
-          [new Uint8Array([0, 255]), "primary"],
-          ["unknown", "primary"],
-          ["gmail.draft.save", "primary"],
+          [new Uint8Array([0, 255]), row.inverse_json],
+          ["unknown", row.inverse_json],
+          ["gmail.draft.save", row.inverse_json],
+          ["calendar.event.update", JSON.stringify({ ...original, eventId: undefined })],
+          ["calendar.event.update", JSON.stringify({ ...original, eventId: "other" })],
+          ["calendar.event.update", JSON.stringify({ ...original, calendar: "other" })],
+          ["calendar.event.update", "{}"],
+          [
+            "calendar.event.update",
+            "{}",
+            JSON.stringify({ snapshot: pre.snapshot, binding: pre.binding }),
+          ],
         ] as const) {
           seedServingDb(app.db, (db) =>
             db
-              .query("UPDATE google_inverses SET operation=?,inverse_json=? WHERE state='unknown'")
-              .run(operation, JSON.stringify({ ...JSON.parse(inverse_json), calendar })),
+              .query(
+                "UPDATE google_inverses SET operation=?,inverse_json=?,precondition_json=? WHERE state='unknown'",
+              )
+              .run(operation, inverse, precondition),
           );
+          expect(changed("unrelated", "a".repeat(64))).toBe(false);
           const path = "/compensation";
           const preview = await request(path, { inverseId });
           expect(preview).toMatchObject({ ok: true });
@@ -3237,7 +3268,7 @@ test("calendar journal refuses an older create after an uncertain edit even when
           });
           expect(
             answer,
-            "CALENDAR_NEWER_UNCERTAIN " + String(operation) + " " + String(calendar),
+            "CALENDAR_NEWER_UNCERTAIN " + String(operation) + " " + inverse,
           ).toMatchObject({
             ok: false,
             error: { reason: "event_changed" },
@@ -3246,6 +3277,17 @@ test("calendar journal refuses an older create after an uncertain edit even when
         expect(
           app.db.query("SELECT state FROM google_inverses ORDER BY decision_event_id").all(),
         ).toEqual([{ state: "confirmed" }, { state: "unknown" }]);
+        // Eviction of a session handle and a later change to the live event
+        // must not erase the identity of an uncertain edit.
+        seedServingDb(app.db, (db) => {
+          db.query("DELETE FROM google_calendar_handles").run();
+          db.query("DELETE FROM google_inverses WHERE state='confirmed'").run();
+          db.query("UPDATE google_inverses SET inverse_json='{}',precondition_json=?").run(
+            row.precondition_json,
+          );
+        });
+        expect(changed(assembly.id, "b".repeat(64)), "CALENDAR_RETAINED_TARGET").toBe(true);
+        expect(changed("unrelated", "b".repeat(64))).toBe(false);
       },
     },
   );

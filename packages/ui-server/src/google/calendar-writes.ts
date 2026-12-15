@@ -41,6 +41,13 @@ function refuse(reason: string): never {
     message: "This Calendar change cannot be verified. Nothing was changed.",
   });
 }
+/** Independent of the response, session handle and mutable event contents.
+ * An update whose reply is lost still identifies the event it could affect. */
+export function calendarTargetDigest(account: string, calendar: string, eventId: string | null) {
+  return createHash("sha256")
+    .update(JSON.stringify([account, calendar === "primary" ? account : calendar, eventId]))
+    .digest("hex");
+}
 export function eventFingerprint(event: Event) {
   if (!event.snapshot) refuse("event_incomplete");
   return createHash("sha256").update(event.snapshot).digest("hex");
@@ -237,7 +244,11 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         eventId,
         binding: ctx.binding,
       },
-      precondition: { snapshot, binding: ctx.binding },
+      precondition: {
+        snapshot,
+        binding: ctx.binding,
+        target: calendarTargetDigest(account, calendar, eventId),
+      },
       snapshot: bytes,
     },
     async execute(admit, hooks) {
