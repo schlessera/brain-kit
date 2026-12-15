@@ -14,6 +14,7 @@ import type {
   GoogleHostTime,
   GoogleStandingAction,
 } from "@schlessera/brain-ui-kit";
+import { CALENDAR_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ChatMessage } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 import { ApiRequestError } from "./api-client.js";
@@ -312,11 +313,27 @@ export const GOOGLE_ALLOWANCE_WRITE_TOOLS: readonly string[] = [
  * whose input only finished streaming. The name may carry an MCP prefix.
  */
 export function completedAllowanceWrites(messages: readonly ChatMessage[] | undefined): number {
+  return completedWrites(messages, GOOGLE_ALLOWANCE_WRITE_TOOLS);
+}
+
+// The journal also tracks Calendar receipts. These never spend a Gmail allowance.
+const journalWrites = [
+  ...GOOGLE_ALLOWANCE_WRITE_TOOLS,
+  CALENDAR_TOOL_NAMES.event,
+  CALENDAR_TOOL_NAMES.respond,
+];
+export function completedGoogleWrites(messages: readonly ChatMessage[] | undefined): number {
+  return completedWrites(messages, journalWrites);
+}
+function completedWrites(
+  messages: readonly ChatMessage[] | undefined,
+  names: readonly string[],
+): number {
   let count = 0;
   for (const message of messages ?? []) {
     for (const tool of message.toolCalls) {
       const bare = tool.name.startsWith("mcp__") ? tool.name.split("__").at(-1)! : tool.name;
-      if (tool.output !== undefined && GOOGLE_ALLOWANCE_WRITE_TOOLS.includes(bare)) count++;
+      if (tool.output !== undefined && names.includes(bare)) count++;
     }
   }
   return count;
