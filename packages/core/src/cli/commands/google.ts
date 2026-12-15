@@ -21,6 +21,9 @@ const USAGE = `brain google <command> [--json]
   connect [address] [--write] [--remote [--auth-url URL]] [--credentials FILE]
                                                    Connect a Desktop OAuth client
   disconnect [--yes]                               Revoke the grant at Google and empty the home
+  calendar calendars [--view V] [--limit N] [--cursor C]
+  calendar events --start S --end E [--calendar HANDLE] [--view V] [--limit N] [--cursor C]
+  calendar freebusy --start S --end E [--calendar HANDLE,… | --attendees ADDR,… [--duration-minutes N]]
   gmail search <query…> [--view V] [--limit N]
   gmail read thread <id> [--view V] [--cursor C]
   gmail read message <id> [--view V] [--body-offset N]
@@ -30,6 +33,11 @@ const USAGE = `brain google <command> [--json]
   gmail draft create|update|reply [id] [--to ADDR,…] [--cc ADDR,…]
       [--bcc ADDR,…] [--subject TEXT] --body TEXT
   gmail send <draft-id> | trash <message-id…>
+
+Calendar defaults to primary and the structured view. Use RFC 3339 times with
+offsets. Calendar handles and page cursors expire after one hour. Reuse a
+cursor with the same options. Only calendars and events allow --view content.
+Incomplete busy intervals and suggestions cannot establish free time.
 
 gmail modify and gmail draft create run card-less only under the policy's
 google.standalone.reversible: allow, with BRAIN_GOOGLE_LEDGER set, in a
@@ -51,10 +59,10 @@ sends nothing while status says the credential is unavailable.
 Connect prints an authorization URL on stderr; open it in your browser.
 --remote saves a ten-minute attempt; finish it with the same command plus
 --auth-url URL. --credentials reads a Desktop client JSON; reconnect can reuse
-its saved client. Connect asks for read access; --write also asks for Gmail's
+its saved client. Connect asks for read access. With Gmail, --write also asks for its
 modify scope, which every Gmail write needs, and a write on a connection
 without it refuses. Reads use the governance policy and structured or content
-views (default content). Google approvals use the controlling terminal and
+views (default content for Gmail). Google approvals use the controlling terminal and
 decline without one. Search returns one page; --cursor refuses because host
 cursors require a server conversation. A thread read returns its first page,
 which lists every message id (messages_listed); --cursor refuses for the same
@@ -156,25 +164,30 @@ export const googleCommand: CoreCommand = {
     boolean: ["catalog", "remote", "write", "yes"],
     value: [
       "add",
+      "attendees",
       "auth-url",
       "bcc",
       "body",
       "body-offset",
+      "calendar",
       "cc",
       "credentials",
       "cursor",
+      "duration-minutes",
+      "end",
       "limit",
       "remove",
+      "start",
       "subject",
       "to",
       "view",
     ],
   },
   summary:
-    "Google Workspace: status, connect, disconnect, Gmail reads and reversible writes under the governance policy",
+    "Google Workspace: status, connect, disconnect, Calendar reads, Gmail reads and reversible Gmail writes",
   helpBlock: USAGE,
   async run(args, cli) {
-    const { args: positional, flags } = parseArgs(args);
+    const { args: positional, flags } = parseArgs(args, true, googleCommand.flags.value);
     const [word, ...rest] = positional;
     if (!word) throw new UsageError(`Usage: ${USAGE.split("\n")[0]}`);
     const service = () => googleCommandDeps.create(cli.brain.root);
@@ -240,6 +253,49 @@ export const googleCommand: CoreCommand = {
         if (rest.length) throw new UsageError("brain google disconnect takes no arguments.");
         envelope = await service().disconnect({ yes: flags.yes === true });
         break;
+      case "calendar": {
+        const [target, ...extra] = rest;
+        if (
+          extra.length ||
+          (target !== "calendars" && target !== "events" && target !== "freebusy")
+        )
+          throw new UsageError("Usage: brain google calendar calendars|events|freebusy …");
+        const page = ["view", "limit", "cursor"];
+        const range = ["start", "end", "calendar"];
+        only(
+          flags,
+          target === "calendars"
+            ? page
+            : target === "events"
+              ? [...range, ...page]
+              : [...range, "view", "attendees", "duration-minutes"],
+          "calendar " + target,
+        );
+        const calendar = text(flags, "calendar"),
+          attendees = text(flags, "attendees"),
+          duration = text(flags, "duration-minutes");
+        if (duration !== undefined && !/^\d{1,4}$/.test(duration))
+          throw new UsageError("--duration-minutes needs a whole number.");
+        const view = viewOf(flags),
+          limit = limitOf(flags),
+          cursor = text(flags, "cursor");
+        envelope = await service().calendar({
+          target,
+          ...(view !== undefined ? { view } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
+          ...(target === "calendars"
+            ? {}
+            : { start: text(flags, "start"), end: text(flags, "end") }),
+          ...(target === "events" ? { calendar: calendar ?? "primary" } : {}),
+          ...(target === "freebusy" && (calendar !== undefined || attendees === undefined)
+            ? { calendars: (calendar ?? "primary").split(",") }
+            : {}),
+          ...(attendees !== undefined ? { attendees: attendees.split(",") } : {}),
+          ...(duration !== undefined ? { duration_minutes: Number(duration) } : {}),
+        });
+        break;
+      }
       case "gmail": {
         const [verb, ...words] = rest;
         if (verb === "send" || verb === "trash") {

@@ -242,6 +242,19 @@ google:
     reversible: deny # what `brain google` may change without a card
 ```
 
+For Calendar alone set `services: [calendar]`. To keep mail as well, use
+`services: [gmail, calendar]`. Reconnect to grant the newly enabled scopes
+and check `brain google status --json`. A Calendar-only policy asks for no
+Gmail access, even with `--write`. Without configured services connect
+defaults to Gmail, and reads stay disabled until a service is enabled.
+
+From the owner’s shell, `brain google calendar calendars --json` lists CLI
+handles for the [standalone reads](../cli.md#google). These expire after one
+hour and are independent of chat handles. Explicit `brain briefing --json`
+can include today’s primary calendar. Google can request approval on the
+controlling terminal. Missing approval leaves the briefing local. Keep using
+plain `brain briefing` for local text in automation.
+
 With no `send_to` entry, nothing can be sent. `hidden_labels` keeps the threads
 carrying those labels out of every result and every write; any other mail a
 turn reads reaches the model provider. The
@@ -323,9 +336,12 @@ grants fewer or more (`googleConnectScopes`,
 
 | Scope | Asked | What brain-kit uses it for |
 | --- | --- | --- |
-| `https://www.googleapis.com/auth/gmail.readonly` | always | Searching and reading mail, drafts and labels. |
+| `https://www.googleapis.com/auth/gmail.readonly` | Gmail or default | Searching and reading mail, drafts and labels. |
+| `https://www.googleapis.com/auth/calendar.calendarlist.readonly` | Calendar | Calendar list and primary time zone. |
+| `https://www.googleapis.com/auth/calendar.events.readonly` | Calendar | Event reads and busy intervals. |
+| `https://www.googleapis.com/auth/calendar.events.freebusy` | Calendar | Suggested slots for attendees. |
 | `openid`, `email` | always | Naming the connected account, so the host can tell a reconnect to another account. |
-| `https://www.googleapis.com/auth/gmail.modify` | with `--write` | Every Gmail write: labels, drafts, send and trash. It allows no permanent delete. |
+| `https://www.googleapis.com/auth/gmail.modify` | Gmail or default with `--write` | Every Gmail write: labels, drafts, send and trash. It allows no permanent delete. |
 
 Connect never asks for `gmail.settings.basic`, so the grant never reaches
 filters, forwarding or delegates.

@@ -22,7 +22,7 @@ Commands:
   doctor        Run the health check battery (add --fix to auto-repair)
   eval          Score a retrieval query set against this brain's index
   geo           Geocode, route, find POIs, measure tracks and export static maps
-  google        Google Workspace: status, connect, disconnect, Gmail reads and reversible writes under the governance policy
+  google        Google Workspace: status, connect, disconnect, Calendar reads, Gmail reads and reversible Gmail writes
   graph         Inspect and rebuild the derived wiki-link graph
   hygiene       Reconcile, read and triage the content-hygiene log
   import        Mechanical frontmatter stamping for imported markdown
@@ -138,6 +138,7 @@ informational is infos.
     "stdout": 
 "brain briefing — mechanical daily status (no LLM)
 
+  --json                  Local text plus today’s primary Calendar events when available
   --limit <n>             Max recently-active docs (default: 15)
   --limit-reviews <n>     Overdue reviews to list before "… and N more" (default: 5)
 "
@@ -328,6 +329,9 @@ Exit 0: valid result/fallback; 1: usage/input; 2: service/storage/renderer failu
   connect [address] [--write] [--remote [--auth-url URL]] [--credentials FILE]
                                                    Connect a Desktop OAuth client
   disconnect [--yes]                               Revoke the grant at Google and empty the home
+  calendar calendars [--view V] [--limit N] [--cursor C]
+  calendar events --start S --end E [--calendar HANDLE] [--view V] [--limit N] [--cursor C]
+  calendar freebusy --start S --end E [--calendar HANDLE,… | --attendees ADDR,… [--duration-minutes N]]
   gmail search <query…> [--view V] [--limit N]
   gmail read thread <id> [--view V] [--cursor C]
   gmail read message <id> [--view V] [--body-offset N]
@@ -337,6 +341,11 @@ Exit 0: valid result/fallback; 1: usage/input; 2: service/storage/renderer failu
   gmail draft create|update|reply [id] [--to ADDR,…] [--cc ADDR,…]
       [--bcc ADDR,…] [--subject TEXT] --body TEXT
   gmail send <draft-id> | trash <message-id…>
+
+Calendar defaults to primary and the structured view. Use RFC 3339 times with
+offsets. Calendar handles and page cursors expire after one hour. Reuse a
+cursor with the same options. Only calendars and events allow --view content.
+Incomplete busy intervals and suggestions cannot establish free time.
 
 gmail modify and gmail draft create run card-less only under the policy's
 google.standalone.reversible: allow, with BRAIN_GOOGLE_LEDGER set, in a
@@ -358,10 +367,10 @@ sends nothing while status says the credential is unavailable.
 Connect prints an authorization URL on stderr; open it in your browser.
 --remote saves a ten-minute attempt; finish it with the same command plus
 --auth-url URL. --credentials reads a Desktop client JSON; reconnect can reuse
-its saved client. Connect asks for read access; --write also asks for Gmail's
+its saved client. Connect asks for read access. With Gmail, --write also asks for its
 modify scope, which every Gmail write needs, and a write on a connection
 without it refuses. Reads use the governance policy and structured or content
-views (default content). Google approvals use the controlling terminal and
+views (default content for Gmail). Google approvals use the controlling terminal and
 decline without one. Search returns one page; --cursor refuses because host
 cursors require a server conversation. A thread read returns its first page,
 which lists every message id (messages_listed); --cursor refuses for the same

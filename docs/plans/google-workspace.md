@@ -324,7 +324,7 @@ which keeps the last valid policy in force.
 google:
   enabled: true
   account: odysseus@example.com  # the connected account's address
-  services: [gmail, calendar]  # calendar: later, with the Calendar epic
+  services: [gmail, calendar]
   modes:                       # per effect class
     read: allow                # deny | allow
     reversible: ask            # deny | ask | allow
@@ -339,7 +339,7 @@ google:
       - penelope@example.com
     max_recipients: 10
     hidden_labels: []          # label ids whose threads no tool may see or touch
-  calendar:                    # later, with the Calendar epic
+  calendar:
     invite:                    # attendees an invitation may name
       - "*@example.com"
   standalone:
@@ -349,13 +349,9 @@ google:
     reversible_per_turn: 25    # card-less reversible items per turn before admission becomes ask
 ```
 
-The example shows the whole design. The `calendar` service and the `calendar`
-block arrive with the Calendar operations
-([#4220](https://github.com/schlessera/brain-kit/issues/4220)); until then the
-strict schema takes `gmail` as the only service and refuses a `calendar` key
-(`GOOGLE_SERVICES`, `packages/common/src/google/catalog.ts`; `GooglePolicySchema`,
-`packages/common/src/google/policy.ts`), so until then a policy lists
-`services: [gmail]` and has no `calendar` block.
+The service list may enable Gmail, Calendar or both. The
+[CLI contract](../integration-contract/cli.md#google-commands-additive-0460-4208)
+describes standalone Calendar handles, pagination and explicit JSON briefing.
 
 - **An operation override replaces the class mode for that operation, capped
   by the call's computed class.** With `reversible: ask`, `gmail.modify: allow`
@@ -902,17 +898,12 @@ flow itself (#4208):
   on the first offline grant. `--remote` prints the authorization URL and takes
   the redirected URL pasted back, for a host whose loopback the browser cannot
   reach.
-- **Scopes.** Read-only by default: `gmail.readonly`, plus the Calendar read
-  scopes when the policy enables Calendar. `--write` adds only what the
-  catalogued write tools' reference pages require; which of `gmail.modify` and
-  `gmail.compose` that means is settled with the write tools. Neither set asks
-  for `gmail.settings.basic`, which only filter creation needs, so the grant
-  never reaches filters, forwarding or delegates. #4208 proposes adding
-  `openid` and `email` to both sets, because the four read scopes gave no
-  identity (§8, §14). Connect verifies the granted scopes and fails if they are
-  broader.
-- **Identity.** Proposed (§14): the identity in a validated ID token names the
-  connected account, and is stored with the token. One account per home.
+- **Scopes.** Connect requests the [read scopes](../hosting/google.md#the-policy)
+  for enabled services, defaulting to Gmail with no services configured.
+  With Gmail, `--write` adds `gmail.modify`. Calendar alone asks for no mail
+  access. A grant missing a requested scope or including more is refused.
+- **Identity.** Connect requests `openid` and `email` and stores the identity
+  from the validated ID token with the token. Each home holds one account.
 - **Storage.** The token goes into the token file (below): in the host's Google
   home, or in the standalone home.
 

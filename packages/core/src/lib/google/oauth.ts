@@ -16,6 +16,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 import {
+  CALENDAR_READ_SCOPES,
   googleAccountsMatch,
   isGoogleAccountAddress,
 } from "@schlessera/brain-common/internal/google-operations";
@@ -94,24 +95,27 @@ export interface GoogleOAuthDeps {
   stderr?: (line: string) => void;
 }
 
-/** Calendar is reserved by the plan; its policy service is enabled by the Calendar increment. */
+/** An unconfigured connect keeps the original Gmail default. */
+const wantsGmail = (services: readonly string[]) => !services.length || services.includes("gmail");
 export function googleReadScopes(services: readonly string[]): string[] {
   return [
-    "https://www.googleapis.com/auth/gmail.readonly",
+    ...(wantsGmail(services) ? ["https://www.googleapis.com/auth/gmail.readonly"] : []),
     ...(services.includes("calendar")
       ? [
-          "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-          "https://www.googleapis.com/auth/calendar.events.freebusy",
-          "https://www.googleapis.com/auth/calendar.events.readonly",
+          CALENDAR_READ_SCOPES.calendars,
+          CALENDAR_READ_SCOPES.suggestions,
+          CALENDAR_READ_SCOPES.events,
         ]
       : []),
     "openid",
     "email",
   ];
 }
-/** What connect asks for: the read and identity scopes, and with `--write` Gmail's write scope (#5518). */
 export function googleConnectScopes(services: readonly string[], write: boolean): string[] {
-  return [...googleReadScopes(services), ...(write ? [GOOGLE_GMAIL_WRITE_SCOPE] : [])];
+  return [
+    ...googleReadScopes(services),
+    ...(write && wantsGmail(services) ? [GOOGLE_GMAIL_WRITE_SCOPE] : []),
+  ];
 }
 const scopeName = (scope: string) =>
   scope === "https://www.googleapis.com/auth/userinfo.email" ? "email" : scope;

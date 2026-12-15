@@ -33,11 +33,16 @@ export const GOOGLE_TEST_WRITE_RECORD: GoogleTokenRecord = {
   ...GOOGLE_TEST_RECORD,
   scopes: GOOGLE_TEST_WRITE_SCOPES,
 };
-export function googlePolicy(root: string, extra = "", account = "odysseus@example.com") {
+export function googlePolicy(
+  root: string,
+  extra = "",
+  account = "odysseus@example.com",
+  services = ["gmail"],
+) {
   mkdirSync(join(root, "context/policies"), { recursive: true });
   writeFileSync(
     join(root, "context/policies/governance.md"),
-    `---\nschema_version: 1\ngoogle:\n  enabled: true\n  account: ${account}\n  services: [gmail]\n${extra}---\n`,
+    `---\nschema_version: 1\ngoogle:\n  enabled: true\n  account: ${account}\n  services: [${services.join(", ")}]\n${extra}---\n`,
   );
 }
 export function googleFixture() {

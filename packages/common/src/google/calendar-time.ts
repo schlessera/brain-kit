@@ -17,9 +17,9 @@ function offsetAt(zone: Intl.DateTimeFormat, at: number) {
 }
 
 /** Find each offset either side of a possible transition, then round-trip
- * the proposed instant through the zone. Refuse missing and ambiguous times.
- * The minimum supported Bun lacks Temporal. */
-function localMillis(wall: number, zone: Intl.DateTimeFormat) {
+ * the proposed instant through the zone. Explicit local times have to be
+ * unambiguous. The minimum supported Bun lacks Temporal. */
+function localMillis(wall: number, zone: Intl.DateTimeFormat, startOfDay = false) {
   const day = 86400000;
   const offsets = new Set([
     offsetAt(zone, wall - day),
@@ -27,12 +27,26 @@ function localMillis(wall: number, zone: Intl.DateTimeFormat) {
     offsetAt(zone, wall + day),
   ]);
   const valid = [...offsets].filter((offset) => offsetAt(zone, wall - offset) === offset);
+  if (startOfDay) {
+    // When midnight repeats, the first occurrence starts the day. When
+    // clocks skip midnight, find the transition itself, even if the gap
+    // started on the previous date or was less than an hour.
+    if (valid.length) return wall - Math.max(...valid);
+    let before = wall - day,
+      after = wall + day;
+    while (after - before > 1) {
+      const probe = Math.floor((before + after) / 2);
+      if (probe + offsetAt(zone, probe) < wall) before = probe;
+      else after = probe;
+    }
+    return after;
+  }
   if (valid.length !== 1) throw new RangeError();
   return wall - valid[0]!;
 }
 
 export function calendarMidnight(date: string, zone: string) {
-  const at = localMillis(Date.parse(date + "T00:00:00Z"), formatter(zone));
+  const at = localMillis(Date.parse(date + "T00:00:00Z"), formatter(zone), true);
   return new Date(at).toISOString().replace(".000Z", "Z");
 }
 
@@ -80,4 +94,19 @@ export function calendarSlotMinutes(
   } catch {
     return null;
   }
+}
+
+/** Find today's wall date from the owner's zone. Advance the date on the
+ * calendar before converting either midnight, even on a 23- or 25-hour day. */
+export function calendarDay(now: number, zone: string) {
+  const local = new Date(now + offsetAt(formatter(zone), now));
+  const date = local.toISOString().slice(0, 10);
+  local.setUTCDate(local.getUTCDate() + 1);
+  const tomorrow = local.toISOString().slice(0, 10);
+  return {
+    date,
+    tomorrow,
+    start: calendarMidnight(date, zone),
+    end: calendarMidnight(tomorrow, zone),
+  };
 }

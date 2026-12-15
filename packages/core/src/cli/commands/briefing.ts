@@ -331,6 +331,7 @@ export const briefingCommand: CoreCommand = {
   flags: { boolean: [], value: ["limit", "limit-reviews"] },
   helpBlock: `brain briefing — mechanical daily status (no LLM)
 
+  --json                  Local text plus today’s primary Calendar events when available
   --limit <n>             Max recently-active docs (default: 15)
   --limit-reviews <n>     Overdue reviews to list before "… and N more" (default: 5)`,
   async run(args, cli) {
@@ -344,7 +345,21 @@ export const briefingCommand: CoreCommand = {
         throw new UsageError("--limit-reviews must be a non-negative integer");
       }
     }
-    // Briefing is plain text (contract). Errors surface as usage failures.
-    console.log(await generateBriefing(cli.brain, limit, { reviewLimit }));
+    const now = new Date();
+    const text = await generateBriefing(cli.brain, limit, { reviewLimit, now });
+    // A pipe selects JSON globally. Only the explicit flag opts into Google.
+    if (flags.json !== true) {
+      console.log(text);
+      return;
+    }
+    const { googleCommandDeps } = await import("./google.js");
+    const { printedGoogleJson } = await import("../../lib/google/standalone.js");
+    let calendar;
+    try {
+      calendar = await googleCommandDeps.create(cli.brain.root).briefing(now.getTime());
+    } catch {
+      // Unavailable Calendar data must never suppress the local briefing.
+    }
+    console.log(printedGoogleJson({ text, calendar }));
   },
 };
