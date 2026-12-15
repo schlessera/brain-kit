@@ -116,11 +116,6 @@ describe("pruneScratch", () => {
   });
 
   test("removes directories it empties, never the scratch root, and is fine when nothing exists", () => {
-    file("nested/deep/x.bin", 5, SCRATCH_TTL_MS + 1);
-    pruneScratch(root, NOW);
-    expect(existsSync(join(root, SCRATCH_DIR, "nested"))).toBe(false);
-    expect(existsSync(join(root, SCRATCH_DIR))).toBe(true);
-    fs.rmdirSync(join(root, SCRATCH_DIR));
     expect(pruneScratch(root, NOW)).toEqual({
       removed: [],
       failed: [],
@@ -129,7 +124,12 @@ describe("pruneScratch", () => {
       pinned: { files: 0, bytes: 0 },
       overageBytes: 0,
     });
-    expect(existsSync(join(root, SCRATCH_DIR))).toBe(false);
+    expect(existsSync(join(root, ".brain"))).toBe(false);
+
+    file("nested/deep/x.bin", 5, SCRATCH_TTL_MS + 1);
+    pruneScratch(root, NOW);
+    expect(existsSync(join(root, SCRATCH_DIR, "nested"))).toBe(false);
+    expect(existsSync(join(root, SCRATCH_DIR))).toBe(true);
   });
 });
 
