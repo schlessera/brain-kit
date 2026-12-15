@@ -25,8 +25,13 @@ const details = z.object({
 const link = details.extend({
   url: z.url({ protocol: /^https?$/ }),
   inactive: z.literal(false).optional(),
+  unavailable: z.literal(false).optional(),
 });
-const listedLink = z.union([link, details.extend({ inactive: z.literal(true) })]);
+const listedLink = z.union([
+  details.extend({ unavailable: z.literal(true) }),
+  details.extend({ inactive: z.literal(true) }),
+  link,
+]);
 type PublicLink = z.infer<typeof listedLink>;
 const list = z.object({ enabled: z.literal(true), links: z.array(listedLink) });
 const privateRequest = { credentials: "include", cache: "no-store" } as const;
@@ -168,12 +173,13 @@ function LinksDialog({
   const endpoint = `${root.apiBase()}/files/links`;
   const signedOut = useMemo(() => watchSignIn(root.authLock), [root]);
   const [display, setDisplay] = useState<Display>({ kind: source ? "confirm" : "loading" });
-  const lifetime = useRef<AbortController | null>(null);
+  const confirmation = useRef<AbortSignal | null>(null);
   useLayoutEffect(() => {
     const controller = new AbortController();
-    lifetime.current = controller;
     const { signal } = controller;
-    if (!source) {
+    if (source) {
+      confirmation.current = signal;
+    } else {
       void requestJson(root.request, endpoint, { ...privateRequest, signal })
         .then((body) => {
           if (!signal.aborted) setDisplay({ kind: "ready", links: list.parse(body).links });
@@ -190,7 +196,7 @@ function LinksDialog({
   }, [root, source, endpoint]);
 
   async function create() {
-    const signal = lifetime.current?.signal;
+    const signal = confirmation.current;
     const file = root.stores.file.getState();
     if (
       !source?.htmlSha256 ||
@@ -202,6 +208,8 @@ function LinksDialog({
       file.currentPath !== source.path
     )
       return;
+    // Consume this confirmation before a second activation can race the render.
+    confirmation.current = null;
     setDisplay({ kind: "creating" });
     try {
       const body = await requestJson(root.request, endpoint, {
@@ -224,7 +232,6 @@ function LinksDialog({
     }
   }
 
-  const busy = display.kind === "creating";
   return (
     <Overlay
       open
@@ -232,10 +239,9 @@ function LinksDialog({
       title={source ? "Create public link" : "Shared links"}
       onClose={onClose}
       returnFocus={returnFocus}
-      closedBy={busy ? "none" : "any"}
     >
       <div className="text-sm text-foreground [overflow-wrap:anywhere]">
-        {source && (display.kind === "confirm" || busy) && (
+        {source && display.kind === "confirm" && (
           <>
             <p className="font-medium">{source.path}</p>
             <p className="mt-3">
@@ -247,22 +253,18 @@ function LinksDialog({
               External resources are blocked.
             </p>
             <div className="mt-4 flex flex-wrap justify-end gap-3">
-              <Button
-                label="Cancel"
-                tone="ghost"
-                block={false}
-                reach
-                onClick={onClose}
-                disabled={busy}
-              />
-              <Button
-                label={busy ? "Creating…" : "Create link"}
-                block={false}
-                reach
-                onClick={() => void create()}
-                disabled={busy}
-              />
+              <Button label="Cancel" tone="ghost" block={false} reach onClick={onClose} />
+              <Button label="Create link" block={false} reach onClick={() => void create()} />
             </div>
+          </>
+        )}
+        {source && display.kind === "creating" && (
+          <>
+            <p className="font-medium">{source.path}</p>
+            <p className="mt-3" role="status">
+              Creating link… The link may still be created if you close now. Check Shared links in
+              Files before trying again.
+            </p>
           </>
         )}
         {display.kind === "loading" && <p role="status">Loading shared links…</p>}
@@ -325,9 +327,7 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
       <p className="text-xs text-muted-foreground">
         Shared {new Date(item.createdAt).toLocaleString()}
       </p>
-      {item.inactive ? (
-        <p>Previous share hostname. This link is inactive.</p>
-      ) : (
+      {"url" in item ? (
         <input
           ref={field}
           aria-label="Public URL"
@@ -337,6 +337,10 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
           onFocus={(event) => event.currentTarget.select()}
           className="w-full min-w-0 rounded border border-border bg-background px-3 py-2 font-mono text-xs"
         />
+      ) : "unavailable" in item ? (
+        <p>This shared copy is unavailable. Revoke the link to free up space.</p>
+      ) : (
+        <p>Previous share hostname. This link is inactive.</p>
       )}
       <div role="status" className="text-xs">
         {status === "copied" && "Link copied."}
@@ -352,7 +356,7 @@ function LinkRow({ item, created }: { item: PublicLink; created: boolean }) {
           onClick={() => void revoke()}
           disabled={busy}
         />
-        {!item.inactive && (
+        {"url" in item && (
           <Button
             label="Copy link"
             block={false}

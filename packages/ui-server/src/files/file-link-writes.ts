@@ -27,11 +27,12 @@ export function setup(db: Database, scope: { authMode: AuthMode; brain: string; 
         .transaction(() => {
           const createdAt = Date.now();
           if (!owner(principal, createdAt)) return "forbidden" as const;
+          // Charge the same links the owner can list and revoke, including former hostnames.
           const usage = db
-            .query<{ count: number; total: number }, []>(
-              "SELECT count(*) AS count, coalesce(sum(size), 0) AS total FROM file_links",
+            .query<{ count: number; total: number }, [string]>(
+              "SELECT count(*) AS count, coalesce(sum(size), 0) AS total FROM file_links WHERE brain = ?",
             )
-            .get()!;
+            .get(scope.brain)!;
           if (usage.count >= MAX_LINKS || usage.total + bytes.length > MAX_BYTES)
             return "link_limit" as const;
 

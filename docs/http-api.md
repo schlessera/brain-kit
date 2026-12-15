@@ -1676,14 +1676,15 @@ trusted TLS proxy, preserve Host and forward the scheme.
 - `GET /api/files/links?capability=1` returns only `{ enabled }`. Without the
   query it returns `{ enabled, links }` with each active snapshot's `id`, source
   `path`, public `url` and `createdAt` in epoch milliseconds. Links from a
-  previous sharing origin have `inactive: true` in place of `url`. The owner
-  can still revoke them to release their storage.
+  previous sharing origin have `inactive: true` in place of `url`. A copy
+  with missing parts has `unavailable: true` in place of `url`. The owner
+  can revoke either to release storage.
 - `POST /api/files/links` accepts JSON `{ path, sha256 }` up to 16 KiB. The
   server checks the lowercase hex SHA-256 of the loaded file against the
   bytes it will publish. The preview path, extension and 25 MiB limit apply.
   Composer originals are excluded. Success returns 201 with the link record.
   A changed file returns 409. The limit of 100 links or 128 MiB of snapshots
-  per UI database returns 429. Revoke a link to free space.
+  per brain returns 429. Revoke a link to free space.
 - `DELETE /api/files/links/:id` returns 204 even if the link is already gone.
   The id cannot be used to view the public file.
 

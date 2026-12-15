@@ -23,6 +23,13 @@ export function artifactOrigin(raw: string | undefined): URL | undefined {
 
 /** Serve only snapshots. No app routes, static fallback, cookies or request-path logging. */
 export function publicArtifactHandler(db: Database, origin: URL, brain: string, log: Logger) {
+  function report(errorClass: string, id?: string) {
+    log.emit({
+      severityText: "ERROR",
+      body: "Shared file could not be read",
+      attributes: { "error.class": errorClass, ...(id ? { "link.id": id } : {}) },
+    });
+  }
   return (request: Request): Response => {
     const missing = () =>
       new Response(request.method === "HEAD" ? null : "This shared link is unavailable.", {
@@ -42,11 +49,15 @@ export function publicArtifactHandler(db: Database, origin: URL, brain: string, 
 
     try {
       const row = db
-        .query<{ id: string; size: number }, [string, string, string]>(
-          "SELECT id, size FROM file_links WHERE token = ? AND brain = ? AND origin = ?",
+        .query<{ id: string; size: number; complete: number }, [string, string, string]>(
+          "SELECT id, size, complete FROM file_link_status WHERE token = ? AND brain = ? AND origin = ?",
         )
         .get(token, brain, origin.origin);
       if (!row) return missing();
+      if (!row.complete) {
+        report("IncompleteSnapshot", row.id);
+        return missing();
+      }
       let part = 0;
       let remaining = row.size;
       const body =
@@ -55,18 +66,25 @@ export function publicArtifactHandler(db: Database, origin: URL, brain: string, 
           : new ReadableStream<Uint8Array>({
               pull(controller) {
                 // A revoke deletes the parts atomically. Never pin a read transaction for a slow client.
-                const chunk = db
-                  .query<{ bytes: Uint8Array }, [string, number]>(
-                    "SELECT bytes FROM file_link_parts WHERE link_id = ? AND part = ?",
-                  )
-                  .get(row.id, part++);
-                if (!chunk?.bytes.length || chunk.bytes.length > remaining) {
-                  controller.error(new Error("Shared file no longer available"));
-                  return;
+                try {
+                  const chunk = db
+                    .query<{ bytes: Uint8Array }, [string, number]>(
+                      "SELECT bytes FROM file_link_parts WHERE link_id = ? AND part = ?",
+                    )
+                    .get(row.id, part++);
+                  if (chunk?.bytes.length && chunk.bytes.length <= remaining) {
+                    remaining -= chunk.bytes.length;
+                    controller.enqueue(chunk.bytes);
+                    if (!remaining) controller.close();
+                    return;
+                  }
+                  // An owner revoking during a download is an ordinary cancellation.
+                  if (db.query("SELECT 1 FROM file_links WHERE id = ?").get(row.id))
+                    report("IncompleteSnapshot", row.id);
+                } catch (error) {
+                  report(error instanceof Error ? error.name : "unknown", row.id);
                 }
-                remaining -= chunk.bytes.length;
-                controller.enqueue(chunk.bytes);
-                if (!remaining) controller.close();
+                controller.error(new Error("Shared file no longer available"));
               },
             });
       return new Response(body, {
@@ -77,11 +95,7 @@ export function publicArtifactHandler(db: Database, origin: URL, brain: string, 
         },
       });
     } catch (error) {
-      log.emit({
-        severityText: "ERROR",
-        body: "Shared file could not be read",
-        attributes: { "error.class": error instanceof Error ? error.name : "unknown" },
-      });
+      report(error instanceof Error ? error.name : "unknown");
       return missing();
     }
   };

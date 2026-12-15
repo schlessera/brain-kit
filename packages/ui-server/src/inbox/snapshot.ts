@@ -185,7 +185,7 @@ function logicalState(db: Database): unknown[] {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map(({ name }) => [
       name,
-      // Compare every part without expanding up to 128 MiB of binary data into JSON byte keys.
+      // Compare every part without expanding binary data into JSON byte keys.
       name === "file_link_parts"
         ? Array.from(
             db

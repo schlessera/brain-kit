@@ -443,6 +443,19 @@ test("after a hostname change the owner can revoke inactive links to reclaim quo
   expect(await recipient(replacement.url).text()).toBe(HTML);
 });
 
+test("restoring to a different brain cannot exhaust its quota with inaccessible links", async () => {
+  const prior = await publish();
+  seedServingDb(app.app.db, (db) =>
+    db
+      .query("UPDATE file_links SET brain = ?, size = ? WHERE id = ?")
+      .run("another-brain", 128 * 1024 * 1024, prior.id),
+  );
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [] });
+  const current = await publish();
+  expect(await recipient(current.url).text()).toBe(HTML);
+  expect(recipient(prior.url).status).toBe(404);
+});
+
 test("a link from another brain is hidden, unavailable and cannot be revoked here", async () => {
   const local = await publish();
   const foreign = await publish();
@@ -469,4 +482,84 @@ test("the HTML preview refuses bytes different from the version reviewed in File
   expect(head.status).toBe(409);
   expect(await head.text()).toBe("");
   expect(await (await app.fetch("/api/files/html?path=" + PATH, { headers })).text()).toBe(HTML);
+});
+
+async function publishChart() {
+  const page = HTML.padEnd(2 * 64 * 1024 + 1);
+  writeFileSync(join(app.brainPath, "chart.html"), page);
+  return publish("chart.html", page);
+}
+
+function removeMiddlePart(id: string) {
+  const result = seedServingDb(app.app.db, (db) =>
+    db.query("DELETE FROM file_link_parts WHERE link_id = ? AND part = 1").run(id),
+  );
+  expect(result.changes).toBe(1);
+}
+
+test("a missing snapshot part hides only that URL and leaves the unavailable copy revocable", async () => {
+  const broken = await publishChart();
+  const healthy = await publish();
+  removeMiddlePart(broken.id);
+
+  const missing = recipient(broken.url);
+  expect(missing.status).toBe(404);
+  expect(await missing.text()).toBe("This shared link is unavailable.");
+  expect(recipient(broken.url, "HEAD").status).toBe(404);
+  const { links } = (await (await manage("GET")).json()) as { links: unknown[] };
+  expect(links).toHaveLength(2);
+  expect(links).toContainEqual({
+    id: broken.id,
+    path: broken.path,
+    createdAt: broken.createdAt,
+    unavailable: true,
+  });
+  expect(links).toContainEqual(healthy);
+  expect(await recipient(healthy.url).text()).toBe(HTML);
+  expect((await manage("DELETE", "/" + broken.id)).status).toBe(204);
+  expect(await (await manage("GET")).json()).toEqual({ enabled: true, links: [healthy] });
+});
+
+test("losing a snapshot part after headers ends the stream and logs the link id without the path or token", async () => {
+  const chart = await publishChart();
+  observability.logs.clear();
+  const response = recipient(chart.url);
+  expect(response.status).toBe(200);
+  removeMiddlePart(chart.id);
+  const reader = response.body!.getReader();
+  try {
+    expect((await reader.read()).value?.length).toBe(64 * 1024);
+    await expect(reader.read()).rejects.toThrow("Shared file no longer available");
+  } finally {
+    reader.releaseLock();
+  }
+  const failures = observability.logs.find({ scope: "file-links", severity: "ERROR" });
+  expect(failures).toHaveLength(1);
+  expect(failures[0]!.attributes["link.id"]).toBe(chart.id);
+  expect(failures[0]!.attributes["error.class"]).toBe("IncompleteSnapshot");
+  const logs = JSON.stringify(observability.logs.records());
+  expect(logs).not.toContain(chart.path);
+  expect(logs).not.toContain(new URL(chart.url).pathname.slice(3));
+});
+
+test("revoking a snapshot partway through a download interrupts the stream without reporting corruption", async () => {
+  const chart = await publishChart();
+  observability.logs.clear();
+  const response = recipient(chart.url);
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  try {
+    expect((await reader.read()).value?.length).toBe(64 * 1024);
+    expect((await manage("DELETE", "/" + chart.id)).status).toBe(204);
+    // A buffered part may still arrive. The reader must not reach a successful EOF.
+    const finish = async () => {
+      while (!(await reader.read()).done) {
+        // Drain any bytes already enqueued before revocation.
+      }
+    };
+    await expect(finish()).rejects.toThrow("Shared file no longer available");
+  } finally {
+    reader.releaseLock();
+  }
+  expect(observability.logs.find({ scope: "file-links", severity: "ERROR" })).toEqual([]);
 });

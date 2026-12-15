@@ -75,16 +75,16 @@ export function createFileLinks(deps: {
     if (c.req.query("capability") === "1") return c.json({ enabled: active });
     const links = active
       ? db
-          .query<LinkRecord & { origin: string }, [string]>(
-            `SELECT id, token, origin, path, created_at AS createdAt FROM file_links
+          .query<LinkRecord & { origin: string; complete: number }, [string]>(
+            `SELECT id, token, origin, path, created_at AS createdAt, complete FROM file_link_status
              WHERE brain = ? ORDER BY created_at DESC, id`,
           )
           .all(brain)
-          .map(({ origin: publishedAt, ...record }) =>
-            publishedAt === origin!.origin
-              ? view(record)
-              : { id: record.id, path: record.path, createdAt: record.createdAt, inactive: true },
-          )
+          .map(({ origin: publishedAt, complete, token, ...record }) => {
+            if (publishedAt !== origin!.origin) return { ...record, inactive: true };
+            if (!complete) return { ...record, unavailable: true };
+            return view({ ...record, token });
+          })
       : [];
     return c.json({ enabled: active, links });
   });

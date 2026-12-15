@@ -103,8 +103,11 @@ describe("public HTML links", () => {
     }
   });
 
-  test("a link from a previous hostname can still be revoked without exposing its URL", async () => {
-    const previous = { id: "sail", path: "voyage/sail.html", createdAt, inactive: true };
+  test.each([
+    ["inactive", "Previous share hostname. This link is inactive."],
+    ["unavailable", "This shared copy is unavailable. Revoke the link to free up space."],
+  ])("an %s link can still be revoked without exposing its URL", async (flag, message) => {
+    const previous = { id: "sail", path: "voyage/sail.html", createdAt, [flag]: true };
     const deleted: string[] = [];
     const root = createBrainUiRoot({
       storage: null,
@@ -129,7 +132,7 @@ describe("public HTML links", () => {
       const row = within(await view.findByRole("group", { name: previous.path }));
       expect(row.getByText(previous.path)).toBeTruthy();
       expect(row.getByText(`Shared ${new Date(createdAt).toLocaleString()}`)).toBeTruthy();
-      expect(row.getByText("Previous share hostname. This link is inactive.")).toBeTruthy();
+      expect(row.getByText(message)).toBeTruthy();
       expect(row.queryByRole("textbox")).toBeNull();
       expect(row.queryByRole("button", { name: "Copy link" })).toBeNull();
       fireEvent.click(row.getByRole("button", { name: "Revoke link" }));
@@ -138,6 +141,77 @@ describe("public HTML links", () => {
       expect((view.getByRole("textbox", { name: "Public URL" }) as HTMLInputElement).value).toBe(
         url,
       );
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("a stalled creation can be closed and revoked in Shared links before its late reply", async () => {
+    const pending = deferred<Response>();
+    const calls: string[] = [];
+    let aborted = false;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (target, init) => {
+        if (target === "/api/files/links?capability=1") return Response.json({ enabled: true });
+        if (target === "/api/files/links") {
+          calls.push(init?.method ?? "GET");
+          if (init?.method === "POST") {
+            init.signal?.addEventListener("abort", () => {
+              aborted = true;
+            });
+            return pending.promise;
+          }
+          return Response.json({ enabled: true, links: [link] });
+        }
+        if (target === "/api/files/links/raft" && init?.method === "DELETE") {
+          calls.push("DELETE");
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ entries: [] });
+      },
+    });
+    root.stores.file.setState({
+      currentPath: path,
+      currentContent: {
+        kind: "html",
+        path,
+        content: "Ithaca",
+        size: 6,
+        mtime: createdAt,
+        htmlSha256,
+      },
+      viewMode: "raw",
+    });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FilePanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      fireEvent.click(await view.findByRole("button", { name: "Share" }));
+      fireEvent.click(await view.findByRole("menuitem", { name: "Create public link" }));
+      const create = await view.findByRole("button", { name: "Create link" });
+      act(() => {
+        create.click();
+        create.click();
+      });
+      const dialog = within(view.getByRole("dialog", { name: "Create public link" }));
+      expect(dialog.getByRole("status").textContent).toContain(
+        "The link may still be created if you close now. Check Shared links in Files before trying again.",
+      );
+      expect(dialog.queryByRole("button", { name: "Create link" })).toBeNull();
+      fireEvent.click(dialog.getByRole("button", { name: "Close Create public link" }));
+      expect(aborted).toBe(true);
+      fireEvent.click(view.getByRole("button", { name: "Shared links" }));
+      fireEvent.click(await view.findByRole("button", { name: "Revoke link" }));
+      await view.findByText("Link revoked.");
+      await act(async () => pending.resolve(Response.json(link, { status: 201 })));
+      expect(calls).toEqual(["POST", "GET", "DELETE"]);
+      expect(view.queryByRole("dialog", { name: "Create public link" })).toBeNull();
+      expect(view.queryByRole("textbox", { name: "Public URL" })).toBeNull();
+      expect(view.getByText("Link revoked.")).toBeTruthy();
     } finally {
       view.unmount();
       root.dispose();
