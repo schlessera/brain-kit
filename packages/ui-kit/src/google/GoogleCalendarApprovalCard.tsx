@@ -1,5 +1,5 @@
 import { ApprovalCardFrame } from "../decisions/ApprovalCard.js";
-import { UntrustedText } from "../evidence/UntrustedText.js";
+import { UntrustedTextView } from "../evidence/UntrustedText.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
 import { GOOGLE_TAINT_BANNER, googleBadge } from "./mail-approval.js";
@@ -230,9 +230,10 @@ function Value({
         <details className="bk-gca-links">
           <summary>Review links</summary>
           {/* Preserve line boundaries for Markdown. The literal above shows every control. */}
-          <UntrustedText
+          <UntrustedTextView
             source="Google Calendar"
-            text={spoken(text)}
+            text={text}
+            reveal={spoken}
             caption={proposed ? "Brain's draft · not sent" : undefined}
             sourcePhrase={proposed ? "in this draft" : undefined}
           />
@@ -247,11 +248,13 @@ function Change({
   before,
   after,
   prose,
+  restored = false,
 }: {
   name: string;
   before: string | null;
   after: string | null;
   prose?: boolean;
+  restored?: boolean;
 }) {
   return (
     <div className="bk-gca-change" data-calendar-change={name}>
@@ -265,7 +268,7 @@ function Change({
       <dd>
         <span>Now</span>
         <div>
-          <Value text={after} prose={prose} proposed />
+          <Value text={after} prose={prose} proposed={!restored && before !== after} />
         </div>
       </dd>
     </div>
@@ -309,6 +312,7 @@ function Body({ card: p }: { card: GoogleCalendarApprovalCardProps }) {
                 name={labels[key]}
                 before={p.before[key]}
                 after={p.after[key]}
+                restored={p.compensation}
                 prose={key === "description"}
               />
             ))}

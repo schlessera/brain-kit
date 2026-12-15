@@ -240,3 +240,26 @@ test("Calendar names preserve spacing and isolate control characters in the appr
   );
   expect(label?.textContent ?? "", "CALENDAR_LABEL").toContain("Ithaca  crew‹U+000D›");
 });
+test("Calendar link previews classify original destinations and mark only displayed text", () => {
+  const description =
+    "[Bearings](https://ithaca.example/bear\u200bings) and [W\u200batch](https://ithaca.example/watch)";
+  const body = render({ ...create, after: { ...event, description } });
+  const preview = body.querySelector(".bk-gca-links")!;
+  expect(preview.querySelectorAll("[data-untrusted-link]").length, "CALENDAR_ORIGINAL_LINK").toBe(
+    1,
+  );
+  expect(preview.querySelector('[data-untrusted-link-reason="removed"]')).toBeTruthy();
+  expect(preview.querySelector("[data-untrusted-link]")?.textContent).toContain("W‹U+200B›atch");
+  expect(preview.textContent).not.toContain("\u200b");
+});
+test("Calendar keeps the source of a retained RSVP comment and a restored description", () => {
+  const description = "[Bearings](https://ithaca.example/bearings)";
+  for (const card of [
+    { ...respond, previousComment: description, comment: description },
+    { ...update, compensation: true, after: { ...event, description } },
+  ]) {
+    const now = render(card).querySelector(".bk-gca-change dd:last-of-type .bk-gca-links");
+    expect(now?.textContent, "CALENDAR_ORIGINAL_SOURCE").toContain("Written on Google Calendar");
+    expect(now?.textContent).not.toContain("Brain's draft");
+  }
+});
