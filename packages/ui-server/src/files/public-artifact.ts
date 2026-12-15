@@ -31,6 +31,9 @@ export function publicArtifactHandler(
   pendingFailures: ReadonlyMap<string, number>,
   checksumFailure: (id: string, part: number, sha256: string, bytes: Uint8Array) => Promise<void>,
 ) {
+  const explicitHost = origin.port
+    ? origin.host
+    : origin.hostname + (origin.protocol === "https:" ? ":443" : ":80");
   function report(errorClass: string, id?: string) {
     log.emit({
       severityText: "ERROR",
@@ -46,11 +49,14 @@ export function publicArtifactHandler(
       });
     const url = new URL(request.url);
     const token = /^\/s\/([a-zA-Z0-9_-]{43})$/.exec(url.pathname)?.[1];
-    // TLS may terminate at the front proxy. It must preserve the public Host.
+    // Validate the preserved public Host first. A TLS proxy's internal HTTP
+    // URL drops :80 and retains :443, the reverse of the public HTTPS URL.
+    const host = (request.headers.get("host") ?? url.host).toLowerCase();
     if (
       !token ||
-      url.host !== origin.host ||
-      (request.headers.get("host") ?? url.host) !== origin.host ||
+      (host !== origin.host && host !== explicitHost) ||
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      (url.host !== origin.host && url.host !== new URL(`${url.protocol}//${host}`).host) ||
       (request.method !== "GET" && request.method !== "HEAD")
     )
       return missing();

@@ -477,34 +477,57 @@ test.each(["count", "bytes"] as const)(
   },
 );
 
-test("the private operator behind a trusted TLS proxy can publish and revoke with Tailscale auth", async () => {
-  const t = await createTestApp({
-    env: { AUTH_MODE: "tailscale", TRUST_PROXY: "1" },
-    appOptions: { publicArtifactOrigin, observability: createRecordingObservability() },
-  });
-  const headers = {
-    host: "app.example",
-    origin: "https://app.example",
-    "x-forwarded-proto": "https",
-    "x-forwarded-for": "100.64.0.7",
-    "content-type": "application/json",
-  };
-  try {
-    writeFileSync(join(t.brainPath, "voyage.html"), HTML);
-    expect(
-      (await t.fetch(API, { headers: { ...headers, "x-forwarded-for": "192.0.2.1" } })).status,
-    ).toBe(403);
-    const created = await t.fetch(API, { method: "POST", headers, body: reviewed("voyage.html") });
-    expect(created.status).toBe(201);
-    const link = (await created.json()) as { id: string; url: string };
-    const open = () => t.app.publicArtifactFetch!(new Request(link.url));
-    expect(await open().text()).toBe(HTML);
-    expect((await t.fetch(API + "/" + link.id, { method: "DELETE", headers })).status).toBe(204);
-    expect(open().status).toBe(404);
-  } finally {
-    await t.teardown();
-  }
-});
+test.each(["", ":80", ":8443"])(
+  "the private operator behind a trusted TLS proxy can publish and revoke with Tailscale auth on share.example%s",
+  async (port) => {
+    const authority = "share.example" + port;
+    const t = await createTestApp({
+      env: { AUTH_MODE: "tailscale", TRUST_PROXY: "1" },
+      appOptions: {
+        publicArtifactOrigin: "https://" + authority,
+        observability: createRecordingObservability(),
+      },
+    });
+    const headers = {
+      host: "app.example",
+      origin: "https://app.example",
+      "x-forwarded-proto": "https",
+      "x-forwarded-for": "100.64.0.7",
+      "content-type": "application/json",
+    };
+    try {
+      writeFileSync(join(t.brainPath, "voyage.html"), HTML);
+      expect(
+        (await t.fetch(API, { headers: { ...headers, "x-forwarded-for": "192.0.2.1" } })).status,
+      ).toBe(403);
+      const created = await t.fetch(API, {
+        method: "POST",
+        headers,
+        body: reviewed("voyage.html"),
+      });
+      expect(created.status).toBe(201);
+      const link = (await created.json()) as { id: string; url: string };
+      const open = () => t.app.publicArtifactFetch!(new Request(link.url));
+      expect(await open().text()).toBe(HTML);
+      const path = new URL(link.url).pathname;
+      const proxied = (host: string, internalHost = host) =>
+        t.app.publicArtifactFetch!(
+          new Request("http://" + internalHost + path, { headers: { host } }),
+        );
+      expect(await proxied(authority).text()).toBe(HTML);
+      if (!port) expect(await proxied("SHARE.example:443").text()).toBe(HTML);
+      expect(proxied("other.example", authority).status).toBe(404);
+      expect(proxied("share.example:8080", authority).status).toBe(404);
+      expect(proxied(authority, "share.example:8080").status).toBe(404);
+      if (port) expect(proxied("share.example", authority).status).toBe(404);
+      expect((await t.fetch(API + "/" + link.id, { method: "DELETE", headers })).status).toBe(204);
+      expect(open().status).toBe(404);
+      expect(proxied(authority).status).toBe(404);
+    } finally {
+      await t.teardown();
+    }
+  },
+);
 
 test("the HTML content digest identifies the original UTF-16 bytes including the BOM", async () => {
   const path = "loom.html";
