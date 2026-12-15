@@ -187,7 +187,7 @@ export const googleCommand: CoreCommand = {
     "Google Workspace: status, connect, disconnect, Calendar reads, Gmail reads and reversible Gmail writes",
   helpBlock: USAGE,
   async run(args, cli) {
-    const { args: positional, flags } = parseArgs(args);
+    const { args: positional, flags } = parseArgs(args, true, googleCommand.flags.value);
     const [word, ...rest] = positional;
     if (!word) throw new UsageError(`Usage: ${USAGE.split("\n")[0]}`);
     const service = () => googleCommandDeps.create(cli.brain.root);

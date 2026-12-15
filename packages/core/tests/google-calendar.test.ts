@@ -460,3 +460,68 @@ for (const [date, from, to] of [
       intervals: [{ start: from, end: to, all_day: true }],
     });
   });
+
+test("Calendar-only flags cannot consume a sync verb or be ignored by briefing", async () => {
+  for (const name of ["start", "end", "calendar", "attendees", "duration-minutes"]) {
+    for (const args of [
+      ["sync", "--" + name, "assess"],
+      ["briefing", "--" + name, "assess"],
+    ]) {
+      const run = await runCliInProcess(brain, args);
+      expect(run.code, run.stdout).toBe(1);
+      expect(run.stderr).toContain("Unknown flag: --" + name);
+      expect(run.stdout).toBe("");
+    }
+  }
+});
+
+test("Calendar briefing accepts zone aliases for the same day and omits conflicting bounds", async () => {
+  const listing = { data: { calendars: [{ ...primary, timeZone: "America/New_York" }] } };
+  install({
+    steps: {
+      list_calendars: [listing, listing],
+      list_events: ["US/Eastern", "Europe/Athens"].map((timeZone) => ({
+        data: { events: [event], accessRole: "owner", timeZone },
+      })),
+    },
+  });
+  await indexFixture(brain);
+  setSystemTime(new Date(start));
+  expect((await briefing()).calendar).toMatchObject({
+    date: "2026-07-12",
+    time_zone: "America/New_York",
+    complete: true,
+    events: [{ start, end }],
+  });
+  expect((await briefing()).calendar).toBeUndefined();
+  expect(fake.calls).toEqual(["list_calendars", "list_events", "list_calendars", "list_events"]);
+});
+
+test("Calendar briefing fits the escaped section without dropping events or shortening local text", async () => {
+  const events = Array.from({ length: 25 }, (_, i) => ({
+    ...event,
+    id: "raft" + i,
+    summary: "\u2028".repeat(1024),
+  }));
+  install({
+    steps: {
+      list_calendars: [{ data: { calendars } }],
+      list_events: [{ data: { events, accessRole: "owner" } }],
+    },
+  });
+  await indexFixture(brain);
+  setSystemTime(new Date(start));
+  const local = await cli(["briefing"]);
+  const raw = await cli(["briefing", "--json"]);
+  const out = JSON.parse(raw);
+  expect(out.text + "\n").toBe(local);
+  expect(out.calendar.events).toHaveLength(25);
+  expect(raw.length - JSON.stringify({ text: out.text }, null, 2).length).toBeLessThanOrEqual(
+    40000,
+  );
+  expect(raw).not.toContain("\u2028");
+  for (const row of out.calendar.events) {
+    expect(row.untrusted.truncated).toBe(true);
+    expect(row.untrusted.title.length).toBeGreaterThan(0);
+  }
+});

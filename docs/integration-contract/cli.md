@@ -257,7 +257,8 @@ Standalone has no session taint.
 **Calendar reads (additive, 0.46.0, #4223).** The commands use Google's Calendar
 MCP server and the [host read projections](mcp.md#reading-calendar). All
 default to structured output. Only `--view content` adds `untrusted` text.
-Ranges require `--start` and `--end` as ordered RFC 3339 timestamps with
+The new `--start`, `--end`, `--calendar`, `--attendees` and `--duration-minutes`
+flags belong to `brain google` alone. Ranges require `--start` and `--end` as ordered RFC 3339 timestamps with
 offsets. The default calendar is `primary`.
 
 | Command | Operation | Success data |
@@ -292,7 +293,10 @@ If clocks skip midnight, use the first instant after the gap. These bounds
 also apply to all-day busy intervals. Each overlapping event
 has `{ start, end, all_day, untrusted: { title, truncated } }`. All-day dates
 have exclusive ends. Timed events have RFC 3339 timestamps. A missing title
-is null. The command checks up to ten calendar pages for the primary zone
+is null. The printed Calendar section fits 40,000 characters including
+escapes. Titles can be shortened with `truncated: true` to fit, preserving
+all rows and the local text. Zone aliases are accepted when the date and
+both day boundaries agree. The command checks up to ten calendar pages for the primary zone
 and reads one event page (up to 25 entries). Cancelled events are excluded.
 A partial page or uncertain coverage gives `complete: false`. Disabled or
 disconnected Calendar, missing scopes, a refusal, an unresolved zone or a

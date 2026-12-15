@@ -694,7 +694,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         return;
       const { data, record, policy } = await inspect();
       if (data.state !== "available" || !record || !policy.services.includes("calendar")) return;
-      return calendarBriefing(now, calendarConnection(record, policy));
+      return calendarBriefing(now, calendarConnection(record, policy), printedGoogleJson);
     },
     /**
      * The reversible writes (#4213): `gmail.modify` and a draft create, card-less

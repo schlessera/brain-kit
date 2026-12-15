@@ -6,6 +6,7 @@ import {
 } from "@schlessera/brain-common/internal/google-mcp";
 import {
   CALENDAR_LIMITS,
+  GMAIL_RESULT_CHARS,
   calendarDay,
   calendarRange,
   calendarBusyIntervals,
@@ -49,7 +50,7 @@ function references(secret: string, brain: string, connection: string) {
       );
     },
     open(prefix: string, handle: string, purpose: string): string | null {
-      if (!handle.startsWith(prefix) || handle.length > 40000) return null;
+      if (!handle.startsWith(prefix) || handle.length > GMAIL_RESULT_CHARS) return null;
       try {
         const text = handle.slice(prefix.length);
         const bytes = Buffer.from(text, "base64url");
@@ -148,6 +149,7 @@ export async function standaloneCalendar(
 export async function calendarBriefing(
   now: number,
   { client, account, policy, facts }: Connection,
+  print: (value: unknown) => string,
 ) {
   if (
     effectiveGoogleMode(policy, "calendar.events.list", "read").mode !== "allow" ||
@@ -193,7 +195,12 @@ export async function calendarBriefing(
   });
   if (!read.ok || read.value.events.length > pageSize) return;
   const page = read.value;
-  if (page.timeZone && page.timeZone !== zone) return;
+  if (page.timeZone !== undefined && page.timeZone !== zone) {
+    // Google can return different IANA aliases for the same calendar.
+    // Compare the actual day we requested, including both boundaries.
+    const other = calendarDay(now, page.timeZone);
+    if (other.date !== date || other.start !== start || other.end !== end) return;
+  }
   let { complete } = calendarBusyIntervals({ ...page, timeZone: zone });
   const events = [];
   for (const item of page.events) {
@@ -219,5 +226,18 @@ export async function calendarBriefing(
       untrusted: { title, truncated: title !== null && title !== item.summary },
     });
   }
-  return { date, time_zone: zone, complete, events };
+  const calendar = { date, time_zone: zone, complete, events };
+  // Only the optional section counts against the Google result budget.
+  // Keep the entire local text and every event, reducing titles together.
+  let limit: number = CALENDAR_LIMITS.title;
+  while (print({ calendar }).length + 1 > GMAIL_RESULT_CHARS) {
+    if (limit === 0) return;
+    limit = Math.floor(limit / 2);
+    for (const { untrusted } of events) {
+      if (untrusted.title === null || untrusted.title.length <= limit) continue;
+      untrusted.title = untrusted.title.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
+      untrusted.truncated = true;
+    }
+  }
+  return calendar;
 }
