@@ -41,12 +41,17 @@ export const INVERSE_OPERATION_SQL = `CASE
   WHEN ${CALENDAR_INVERSE_SQL} THEN 'calendar.unknown'
   WHEN typeof(operation)='text' THEN operation ELSE 'unknown' END`;
 
+// A failed local settlement can leave this independent digest even if
+// the claim lost its dispatch marker. Never restore eligibility over it.
+const unsettledTarget = `CASE WHEN json_valid(precondition_json)
+  THEN json_type(precondition_json,'$.unsettledTarget') IS NOT NULL ELSE 0 END`;
+
 // A confirmed Calendar record never carries a compensation claim. A
 // completed one carries exactly one successful settlement. Treat conflicting
 // evidence as unresolved for lookup, journal display and expiry alike.
 export const INVERSE_STATE_SQL = `CASE
   WHEN state IN ('confirmed','undone') AND ${CALENDAR_INVERSE_SQL} AND (
-    set_aside_reason IS NOT NULL OR CASE WHEN json_valid(inverse_json) THEN
+    set_aside_reason IS NOT NULL OR ${unsettledTarget} OR CASE WHEN json_valid(inverse_json) THEN
       -- A target and digest can survive an unverified reply. Only
       -- verified replies also have the membership and zone evidence.
       (SELECT count(*) FROM json_each(inverse_json) WHERE key='result') <> 1
@@ -66,6 +71,12 @@ export const INVERSE_STATE_SQL = `CASE
         OR json_type(inverse_json,'$.undo') IS NOT 'object'
         OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='outcome') <> 1
         OR json_extract(inverse_json,'$.undo.outcome') IS NOT 'done'
+        OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='dispatching') <> 1
+        OR json_type(inverse_json,'$.undo.dispatching') IS NOT 'true'
+        OR EXISTS (
+          SELECT 1 FROM json_each(inverse_json,'$.undo')
+          WHERE key IN ('interrupted','calendarEventId','calendarTarget')
+        )
       ) END
     ELSE 1 END
   ) THEN 'unknown'
@@ -189,19 +200,17 @@ const settlementSchema = z.strictObject({
 export type GoogleUndoSettlement = z.infer<typeof settlementSchema>;
 /**
  * The undo record an inverse carries under `inverse_json.undo` (#4217): the
- * claiming call, when it started, whether a request may have left
- * (`dispatching`), and, once settled, its outcome. `interrupted`: a process
- * stopped while it ran, after a request may have left.
+ * claiming call, when it started and whether a request may have left.
+ * Only these three fields exist while a claim is running. Settlement
+ * evidence on an active claim contradicts its state, even when dispatching
+ * is false. Do not remove or overwrite it on release, recovery or retry.
  */
-const undoSchema = z
-  .strictObject({
-    call_id: id,
-    started_at: clock,
-    dispatching: z.boolean(),
-    at: clock.optional(),
-    interrupted: z.boolean().optional(),
-  })
-  .extend(settlementSchema.partial().shape);
+const claimSchema = z.strictObject({
+  call_id: id,
+  started_at: clock,
+  dispatching: z.boolean(),
+});
+const undoSchema = claimSchema.extend({ ...settlementSchema.shape, at: clock });
 /**
  * The code a procedure's failure carries when that failure is the stored record itself: it reads two ways or none
  * (`storedRecord`). No retry can mend it, so a caller stops retrying (#5599 item 52); host start sets the row aside.
@@ -221,8 +230,8 @@ export const failedOnRecord = (cause: unknown): boolean =>
  * The undo claim a stored record holds, read as the one object both JSON readers agree on (`storedRecord`); null when
  * the record is unreadable, reads two ways, or holds no claim that is one. Every reader of a claim reads it so (#5599).
  */
-function claimOf(text: string): z.infer<typeof undoSchema> | null {
-  const claim = undoSchema.safeParse(storedRecord(text)?.undo);
+function claimOf(text: string): z.infer<typeof claimSchema> | null {
+  const claim = claimSchema.safeParse(storedRecord(text)?.undo);
   return claim.success ? claim.data : null;
 }
 /**
@@ -246,7 +255,7 @@ export function setup(db: Database) {
   const claimedBy = (sessionId: string, inverseId: string): string | null => {
     const row = db
       .query(
-        "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='undoing'",
+        `SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='undoing' AND NOT (${unsettledTarget})`,
       )
       .get(sessionId, inverseId) as { inverse_json: string } | null;
     return row ? (claimOf(row.inverse_json)?.call_id ?? null) : null;
@@ -743,9 +752,9 @@ export function setup(db: Database) {
           // Its record is read raw and parsed here, as `settledGmailInverse` does (#5599).
           const undos = db
             .query(
-              `SELECT session_id,inverse_id,${INVERSE_OPERATION_SQL} AS operation,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
+              `SELECT session_id,inverse_id,${INVERSE_OPERATION_SQL} AS operation,inverse_json,${unsettledTarget} AS unsettled FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
             )
-            .all(now) as typeof rows;
+            .all(now) as ((typeof rows)[number] & { unsettled: number })[];
           const isCalendar = (row: (typeof rows)[number]) => row.operation.startsWith("calendar.");
           calendar.writes = rows.filter(isCalendar).length;
           calendar.compensations = undos.filter(isCalendar).length;
@@ -755,6 +764,7 @@ export function setup(db: Database) {
             // An unreadable record, or a claim that is not one, may have sent: nothing in it is replaced.
             if (!claim) return false;
             if (!claim.dispatching) {
+              if (row.unsettled) return false;
               db.query(
                 "UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo') WHERE session_id=? AND inverse_id=? AND state='undoing'",
               ).run(row.session_id, row.inverse_id);
@@ -1002,7 +1012,7 @@ export function setup(db: Database) {
           id.parse(inverseId);
           id.parse(callId);
           id.nullable().parse(hostEpoch);
-          const undo = undoSchema.parse({
+          const undo = claimSchema.parse({
             call_id: callId,
             started_at: Date.now(),
             dispatching: false,

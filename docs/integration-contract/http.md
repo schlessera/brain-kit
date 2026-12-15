@@ -2526,8 +2526,11 @@ A removal preview includes the account when Google recorded it as an
 attendee on creation. The locked read must confirm that membership.
 Missing verification of the returned event, a confirmed state with a
 compensation claim, or a completed compensation without a successful
-outcome counts as unknown. The journal keeps that
-evidence when it expires the event text.
+outcome counts as unknown. A dispatch marker or a recorded compensation
+reply identifies a possible compensating change even if the outcome is lost.
+The journal reports `cause: "undo"` and `undo.reason: "undo_outcome_unknown"`.
+Recovery preserves conflicting evidence and never offers the change again.
+The journal keeps that evidence when it expires the event text.
 Unknown Calendar changes count as one per entry, with
 no mail ids. When the stored operation is unreadable or names another
 service but the inverse or precondition identifies Calendar, the journal

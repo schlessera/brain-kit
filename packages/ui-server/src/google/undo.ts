@@ -196,9 +196,21 @@ interface InverseRow {
   expires_at: number;
   set_aside_reason: GoogleSetAsideReason | null;
   set_aside_at: number | null;
+  compensation_evidence: number;
 }
 
+// Inspect every claim, including duplicate keys. This marker can only
+// label an unknown change, never authorize one. A dispatch marker can
+// survive a lost outcome, and a reply can survive a lost dispatch marker.
 const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
+   CASE WHEN json_valid(inverse_json) THEN EXISTS (
+     SELECT 1 FROM json_each(inverse_json) AS claim
+     WHERE CASE WHEN claim.key='undo' AND claim.type='object' THEN EXISTS (
+       SELECT 1 FROM json_each(claim.value)
+       WHERE (key IN ('dispatching','interrupted') AND type='true')
+         OR key IN ('outcome','calendarDecisionId','calendarEventId','calendarTarget','calendarFingerprint')
+     ) ELSE 0 END
+   ) ELSE 0 END AS compensation_evidence,
    ${INVERSE_OPERATION_SQL} AS operation,
    ${INVERSE_STATE_SQL} AS state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
 
@@ -440,7 +452,9 @@ function readsOf(row: InverseRow): { reads?: GoogleUndoAnsweredRead[] } {
 const undoMayHaveRun = (row: InverseRow): boolean =>
   row.set_aside_reason !== null
     ? row.set_aside_reason === "undo_record_unreadable"
-    : undoOf(row)?.outcome === "unknown";
+    : row.operation.startsWith("calendar.")
+      ? !!row.compensation_evidence
+      : undoOf(row)?.outcome === "unknown";
 const sorted = (values: readonly string[]) => [...new Set(values)].sort();
 
 /** What a confirmed inverse would run, or why it cannot. */
