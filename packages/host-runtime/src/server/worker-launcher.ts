@@ -128,8 +128,9 @@ import {
   WORKER_PROVIDER_RELAY_SOCKET,
 } from "./provider-relay.js";
 
+import { WORKER_SCRATCH } from "./worker-constants.js";
 /** Concrete first-party worker boundary; not an optional exec wrapper. */
-export const WORKER_SCRATCH = "/tmp/brain-worker-scratch";
+export { WORKER_SCRATCH };
 // Runtime state lives with the other fixed mounts below `/tmp` (`WORKER_TMP_MOUNT_ROOTS`).
 export { WORKER_STATE };
 const TMPFS_MAGIC = 0x01021994;
@@ -758,20 +759,20 @@ function maintenanceMounts(
   const fileMasks = new Set<string>();
   // Every mask as asked, before nested ones fold into an ancestor.
   const resolved: string[] = [];
+  let resolvedReadPaths: string[] | undefined;
   const coverageRoot = (path: string): string => {
     const covered = envelope.exactMaskPaths?.includes(path)
       ? path
       : workerMaskCover(path, workerUid);
-    if (
-      covered !== path &&
-      (holds(covered, brain) ||
+    if (covered !== path) {
+      resolvedReadPaths ??= envelope.readPaths.map((requested) => realpathSync(requested));
+      if (
+        holds(covered, brain) ||
         holds(brain, covered) ||
-        envelope.readPaths.some((requested) => {
-          const runtime = realpathSync(requested);
-          return holds(covered, runtime) || holds(runtime, covered);
-        }))
-    )
-      throw new WorkerHostError("a private mask ancestor overlaps the brain or required runtime");
+        resolvedReadPaths.some((runtime) => holds(covered, runtime) || holds(runtime, covered))
+      )
+        throw new WorkerHostError("a private mask ancestor overlaps the brain or required runtime");
+    }
     return covered;
   };
   for (const requested of [...HOST_MASKS, ...HOST_FILE_MASKS, ...(envelope.maskPaths ?? [])]) {
@@ -1730,6 +1731,17 @@ export function workerTmpMounts(
 
 /** A narrow runtime bind cannot restore an operational secret beneath it. */
 function runtimeMaskOverlays(paths: readonly string[], masks: readonly string[]): string[] {
+  if (!paths.length || !masks.length) return [];
+  const resolvedMasks: Array<{ privatePath: string; directory: boolean }> = [];
+  for (const mask of masks) {
+    try {
+      const privatePath = realpathSync(mask);
+      resolvedMasks.push({ privatePath, directory: statSync(privatePath).isDirectory() });
+    } catch {
+      continue;
+    }
+  }
+  if (!resolvedMasks.length) return [];
   const overlays = new Map<string, boolean>();
   for (const requested of paths) {
     let real: string;
@@ -1738,19 +1750,14 @@ function runtimeMaskOverlays(paths: readonly string[], masks: readonly string[])
     } catch {
       continue;
     }
-    for (const mask of masks) {
-      let privatePath: string, directory: boolean;
-      try {
-        privatePath = realpathSync(mask);
-        directory = statSync(privatePath).isDirectory();
-      } catch {
-        continue;
-      }
+    const normalized = normalize(requested);
+    for (const { privatePath, directory } of resolvedMasks) {
       // Parent masks intentionally permit only the explicit runtime below
       // them. Private descendants and individual files must remain hidden.
       if (!within(real, privatePath) || (directory && real === privatePath)) continue;
-      for (const root of new Set([real, normalize(requested)]))
-        overlays.set(root + privatePath.slice(real.length), directory);
+      const suffix = privatePath.slice(real.length);
+      overlays.set(real + suffix, directory);
+      if (normalized !== real) overlays.set(normalized + suffix, directory);
     }
   }
   // Overlay children first so an empty read-only parent never requires a
@@ -2009,6 +2016,7 @@ function* prepareWorkerSandboxSteps(
   }
   // Qualification never creates its own prerequisite. Scratch cleanup precedes
   // the original writer alias scan, as before inspection became the default.
+  let codeWorkspacesChecked = false;
   if (
     options.codeChanges &&
     !workspaceMount.writable &&
@@ -2017,30 +2025,38 @@ function* prepareWorkerSandboxSteps(
   ) {
     const end = step("sandbox_code_workspaces");
     workspaceMount = resolveWorkspacesMount(brain, undefined, true);
+    codeWorkspacesChecked = true;
     end?.();
   }
   let legacyWorkspaces: typeof workspaceMount | undefined;
   if (options.legacyWorkspaceNote) {
     const end = step("sandbox_legacy_workspaces");
-    legacyWorkspaces = yield* workerStep(
-      () => resolveWorkspacesMount(brain, undefined, true),
-      async () => {
-        const module = Bun.resolveSync("./worker-mount-scan", import.meta.dir);
-        const program = `import {resolveWorkspacesMount} from ${JSON.stringify(module)}; console.log(JSON.stringify(resolveWorkspacesMount(process.argv[1],undefined,true)));`;
-        const process = Bun.spawn(
-          [globalThis.process.execPath, "--no-env-file", "--eval", program, brain],
-          { cwd: "/", env: {}, stdout: "pipe", stderr: "pipe" },
-        );
-        const [output, error, exit] = await Promise.all([
-          new Response(process.stdout).text(),
-          new Response(process.stderr).text(),
-          process.exited,
-        ]);
-        if (exit !== 0)
-          throw new WorkerHostError(`Historical workspace qualification failed: ${error}`);
-        return JSON.parse(output) as typeof workspaceMount;
-      },
-    );
+    // When codeChanges already ran the writable workspace qualification, or
+    // when workspaces/ failed before codeChanges (missing, symlink, or mount),
+    // the historical check produces the exact same mount without a child spawn.
+    if (codeWorkspacesChecked || (!workspaceMount.writable && !workspaceMount.readOnlyPath)) {
+      legacyWorkspaces = workspaceMount;
+    } else {
+      legacyWorkspaces = yield* workerStep(
+        () => resolveWorkspacesMount(brain, undefined, true),
+        async () => {
+          const module = Bun.resolveSync("./worker-mount-scan", import.meta.dir);
+          const program = `import {resolveWorkspacesMount} from ${JSON.stringify(module)}; console.log(JSON.stringify(resolveWorkspacesMount(process.argv[1],undefined,true)));`;
+          const process = Bun.spawn(
+            [globalThis.process.execPath, "--no-env-file", "--eval", program, brain],
+            { cwd: "/", env: {}, stdout: "pipe", stderr: "pipe" },
+          );
+          const [output, error, exit] = await Promise.all([
+            new Response(process.stdout).text(),
+            new Response(process.stderr).text(),
+            process.exited,
+          ]);
+          if (exit !== 0)
+            throw new WorkerHostError(`Historical workspace qualification failed: ${error}`);
+          return JSON.parse(output) as typeof workspaceMount;
+        },
+      );
+    }
     end?.();
   }
   const protectedMounts = options.profile === "governed" ? step("sandbox_protection") : undefined;

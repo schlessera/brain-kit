@@ -1,8 +1,8 @@
 /**
  * `brain eval`'s time-relative answers: a selector over frontmatter dates,
  * resolved at the run's pinned now (set header, then --now, then the clock),
- * and the stale-vs-current `current_first` rate. The real bin on a temp copy
- * of the fixture corpus, keyless, FTS lane.
+ * and the stale-vs-current `current_first` rate. Keep real bin successes and
+ * refusals, then vary inputs through the same CLI on the keyless FTS lane.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -10,6 +10,8 @@ import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { selectPaths } from "../src/lib/retrieval-eval";
 import { indexFixture } from "./index-fixture";
 
 let root: string;
@@ -28,15 +30,9 @@ function writeSet(name: string, lines: object[]): string {
   return path;
 }
 
-async function evalRun(set: string, ...flags: string[]) {
-  const run = await runCli(root, ["eval", "--mode", "fts", "--json", "--set", set, ...flags]);
-  let out;
-  try {
-    out = JSON.parse(run.stdout);
-  } catch {
-    out = undefined;
-  }
-  return { ...run, out };
+async function evalRun(set: string, flags: string[] = [], run = runCliInProcess) {
+  const result = await run(root, ["eval", "--mode", "fts", "--json", "--set", set, ...flags]);
+  return { ...result, out: result.code === 0 ? JSON.parse(result.stdout) : undefined };
 }
 
 // The raft status's deadline is 2026-07-29; no other fixture has one.
@@ -47,17 +43,23 @@ const DUE_NEXT = {
   expect: { select: { field: "deadline", after: "now", order: "asc", take: 1 } },
 };
 
-describe("selectors", () => {
+describe.serial("selectors", () => {
   test("the deadline selector resolves to the raft status at the header's now", async () => {
-    const { code, out } = await evalRun(writeSet("due.jsonl", [{ now: "2026-07-12" }, DUE_NEXT]));
-    expect(out?.per_query?.[0]?.expected).toEqual(["projects/active/raft/status.md"]);
+    const { code, out } = await evalRun(
+      writeSet("due.jsonl", [{ now: "2026-07-12" }, DUE_NEXT]),
+      [],
+      runCli,
+    );
     expect(code).toBe(0);
+    expect(out.per_query[0].expected).toEqual(["projects/active/raft/status.md"]);
     expect(out.meta.now).toBe("2026-07-12T00:00:00.000Z");
   });
 
   test("past the deadline it selects nothing, and the run is refused", async () => {
     const { code, stdout, stderr } = await evalRun(
       writeSet("due-late.jsonl", [{ now: "2026-09-01" }, DUE_NEXT]),
+      [],
+      runCli,
     );
     expect(stderr).toContain("1 selector(s) select no document");
     expect(stderr).toContain("due-next:");
@@ -67,11 +69,11 @@ describe("selectors", () => {
 
   test("--now pins the run when the header does not", async () => {
     const set = writeSet("due-flag.jsonl", [DUE_NEXT]);
-    const early = await evalRun(set, "--now", "2026-07-12");
+    const early = await evalRun(set, ["--now", "2026-07-12"], runCli);
     expect(early.code, early.stderr).toBe(0);
     expect(early.out?.per_query?.[0]?.expected).toEqual(["projects/active/raft/status.md"]);
     expect(early.out.meta.now).toBe("2026-07-12T00:00:00.000Z");
-    const late = await evalRun(set, "--now", "2026-09-01");
+    const late = await evalRun(set, ["--now", "2026-09-01"]);
     expect(late.code).toBe(2);
     expect(late.stdout).toBe("");
     expect(late.stderr).toContain("1 selector(s) select no document");
@@ -81,13 +83,51 @@ describe("selectors", () => {
   test("the header wins over --now, and the ignored flag is reported", async () => {
     const { code, out } = await evalRun(
       writeSet("due-both.jsonl", [{ now: "2026-07-12" }, DUE_NEXT]),
-      "--now",
-      "2026-09-01",
+      ["--now", "2026-09-01"],
     );
     expect(code).toBe(0);
     expect(out.meta.now).toBe("2026-07-12T00:00:00.000Z");
     expect(out.warnings).toEqual([
       "--now 2026-09-01 ignored: the set's header pins now to 2026-07-12",
+    ]);
+  });
+
+  test("equivalent instants in the header and flag produce no override warning", async () => {
+    const set = writeSet("equivalent.jsonl", [{ now: "2026-07-12" }, DUE_NEXT]);
+    const { code, stderr, out } = await evalRun(set, ["--now", "2026-07-12T02:00:00+02:00"]);
+    expect(code, stderr).toBe(0);
+    expect(out.meta.now).toBe("2026-07-12T00:00:00.000Z");
+    expect(out.warnings).toEqual([]);
+  });
+
+  test("selectors apply strict bounds before taking results and break equal dates by path", () => {
+    const now = new Date("2026-07-12T00:00:00Z");
+    const docs = [
+      { path: "notes/west.md", data: { type: "note", title: "West", deadline: "2026-07-13" } },
+      { path: "notes/today.md", data: { type: "note", title: "Today", deadline: "2026-07-12" } },
+      {
+        path: "notes/east.md",
+        data: { type: "note", title: "East", deadline: "2026-07-13T02:00:00+02:00" },
+      },
+      { path: "notes/draft.md", data: { type: "note", deadline: "2026-07-12T01:00:00Z" } },
+      { path: "notes/early.md", data: { type: "note", title: "Early", deadline: "2026-07-11" } },
+      { path: "notes/later.md", data: { type: "note", title: "Later", deadline: "2026-07-14" } },
+      {
+        path: "journal/sea.md",
+        data: { type: "journal", title: "Sea", deadline: "2026-07-12T01:00:00Z" },
+      },
+    ];
+    const select = { field: "deadline", type: "note", take: 2 };
+    expect(selectPaths({ ...select, after: "now", order: "asc" }, docs, now)).toEqual([
+      "notes/east.md",
+      "notes/west.md",
+    ]);
+    expect(selectPaths({ ...select, before: "now", order: "desc" }, docs, now)).toEqual([
+      "notes/early.md",
+    ]);
+    expect(selectPaths({ ...select, before: "2026-07-14", order: "desc" }, docs, now)).toEqual([
+      "notes/east.md",
+      "notes/west.md",
     ]);
   });
 
@@ -118,27 +158,34 @@ describe("selectors", () => {
   });
 
   test("an invalid or impossible --now is a usage error", async () => {
+    const set = writeSet("due-bad.jsonl", [DUE_NEXT]);
     for (const bad of ["soon", "2026-02-30"]) {
-      const { code, stderr } = await evalRun(writeSet("due-bad.jsonl", [DUE_NEXT]), "--now", bad);
+      const { code, stderr, stdout } = await evalRun(set, ["--now", bad]);
+      expect(stdout).toBe("");
       expect(stderr).toContain("--now takes an ISO date");
       expect(code).toBe(2);
     }
   });
 });
 
-describe("stale vs current", () => {
+describe.serial("stale vs current", () => {
   // For "short bio" the fixture ranks the lagging short-bio.md first and its
-  // source FACTS.md third.
+  // source FACTS.md fourth.
   const BIO = { id: "bio", q: "short bio", class: "stale-vs-current" };
+
+  const pinned = { now: "2026-07-12" };
 
   test("a stale path ranking first reports current_first = 0", async () => {
     const { code, out } = await evalRun(
       writeSet("stale.jsonl", [
+        pinned,
         { ...BIO, expected: ["me/basics/FACTS.md"], stale: ["me/basics/short-bio.md"] },
       ]),
     );
     expect(code).toBe(0);
     expect(out.per_query[0]).toMatchObject({ rank: 4, current_first: false });
+    expect(out.per_query[0].top[0]).toBe("me/basics/short-bio.md");
+    expect(out.per_query[0].top[3]).toBe("me/basics/FACTS.md");
     expect(
       out.rows.find((r: { class: string | null }) => r.class === "stale-vs-current").current_first,
     ).toBe(0);
@@ -147,6 +194,7 @@ describe("stale vs current", () => {
   test("swapping stale and expected reports current_first = 1", async () => {
     const { code, out } = await evalRun(
       writeSet("stale-swapped.jsonl", [
+        pinned,
         { ...BIO, expected: ["me/basics/short-bio.md"], stale: ["me/basics/FACTS.md"] },
       ]),
     );
@@ -159,7 +207,7 @@ describe("stale vs current", () => {
 
   test("queries without stale paths report current_first as null", async () => {
     const { out, code } = await evalRun(
-      writeSet("plain.jsonl", [{ ...BIO, expected: ["me/basics/short-bio.md"] }]),
+      writeSet("plain.jsonl", [pinned, { ...BIO, expected: ["me/basics/short-bio.md"] }]),
     );
     expect(code).toBe(0);
     expect(out.per_query[0].current_first).toBeNull();
@@ -173,12 +221,43 @@ describe("stale vs current", () => {
     ]);
   });
 
+  test("only judged queries count, and a stale result outside max(k) does not count against them", async () => {
+    const current = ["health/knee-injury.md"];
+    const set = writeSet("cutoff.jsonl", [
+      pinned,
+      { ...BIO, id: "outside", expected: current, stale: ["me/basics/FACTS.md"] },
+      { ...BIO, id: "first", expected: current, stale: ["me/basics/short-bio.md"] },
+      { ...BIO, id: "unjudged", expected: current },
+    ]);
+    const score = async (k: string) => {
+      const { code, stderr, out } = await evalRun(set, ["--k", k]);
+      expect(code, stderr).toBe(0);
+      return out;
+    };
+    const shallow = await score("1,3");
+    expect(shallow.per_query).toMatchObject([
+      { id: "outside", rank: null, current_first: true },
+      { id: "first", rank: null, current_first: false },
+      { id: "unjudged", rank: null, current_first: null },
+    ]);
+    expect(shallow.rows).toMatchObject([
+      { class: null, n: 3, current_first: 0.5 },
+      { class: BIO.class, n: 3, current_first: 0.5 },
+    ]);
+    const deep = await score("1,4");
+    expect(deep.per_query[0].top[3]).toBe("me/basics/FACTS.md");
+    expect(deep.per_query[0].current_first).toBe(false);
+    expect(deep.rows[0].current_first).toBe(0);
+  });
+
   test("a stale path that does not exist is refused like an expected one", async () => {
-    const { code, stderr } = await evalRun(
+    const { code, stderr, stdout } = await evalRun(
       writeSet("stale-missing.jsonl", [
+        pinned,
         { ...BIO, expected: ["me/basics/FACTS.md"], stale: ["me/basics/gone.md"] },
       ]),
     );
+    expect(stdout).toBe("");
     expect(stderr).toContain("bio: me/basics/gone.md");
     expect(code).toBe(2);
   });
@@ -252,15 +331,22 @@ describe("selectors over a brain with notes the indexer skips", () => {
 
   test("the deadline selector still resolves to the raft status", async () => {
     const set = join(messy, "evals", "due.jsonl");
-    writeFileSync(set, [{ now: "2026-07-12" }, DUE_NEXT].map((l) => JSON.stringify(l)).join("\n"));
+    const latest = {
+      ...DUE_NEXT,
+      id: "latest",
+      expect: { select: { field: "deadline", before: "2026-09-01", order: "desc", take: 1 } },
+    };
+    // July 32 rolls into August and would win the descending query. The
+    // untitled draft would win the ascending one.
+    writeFileSync(
+      set,
+      [{ now: "2026-07-12" }, DUE_NEXT, latest].map((l) => JSON.stringify(l)).join("\n"),
+    );
     const run = await runCli(messy, ["eval", "--mode", "fts", "--json", "--set", set]);
-    let out;
-    try {
-      out = JSON.parse(run.stdout);
-    } catch {
-      out = undefined;
-    }
-    expect(out?.per_query?.[0]?.expected).toEqual(["projects/active/raft/status.md"]);
-    expect(run.code).toBe(0);
+    expect(run.code, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout).per_query).toMatchObject([
+      { id: "due-next", expected: ["projects/active/raft/status.md"] },
+      { id: "latest", expected: ["projects/active/raft/status.md"] },
+    ]);
   });
 });

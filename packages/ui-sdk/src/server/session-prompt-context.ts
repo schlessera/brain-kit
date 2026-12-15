@@ -69,6 +69,17 @@ function directory(path: string): void {
     throw new Error("Session prompt storage path is not a directory");
 }
 
+function locationForResolvedBrain(
+  root: string,
+  brain: string,
+  sessionId: string,
+): { dir: string; name: string } {
+  return {
+    dir: resolve(root, "prompt-context", digest(brain)),
+    name: `${digest(sessionId)}.json`,
+  };
+}
+
 /**
  * Where one session's prompt context lives; removal (#3229) uses the same names.
  *
@@ -79,16 +90,13 @@ export function sessionPromptContextLocation(
   brainPath: string,
   sessionId: string,
 ): { dir: string; name: string } {
-  return {
-    dir: resolve(root, "prompt-context", digest(realpathSync(brainPath))),
-    name: `${digest(sessionId)}.json`,
-  };
+  return locationForResolvedBrain(root, realpathSync(brainPath), sessionId);
 }
 
 /** @experimental Backend toolkit (#5256); may change before 1.0. */
 export function sessionPromptContext(root: string, brainPath: string, sessionId: string) {
   const brain = realpathSync(brainPath);
-  const { dir, name } = sessionPromptContextLocation(root, brainPath, sessionId);
+  const { dir, name } = locationForResolvedBrain(root, brain, sessionId);
   // Walk ancestors without creating them first.
   let ancestor = dir;
   while (!existsSync(ancestor)) ancestor = dirname(ancestor);
@@ -120,11 +128,13 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       throw new Error("Session prompt context exceeds its 64 MiB storage limit; write refused.");
     directory(dir);
     const temp = `${path}.${randomUUID()}.tmp`;
+    let renamed = false;
     try {
       writeFileSync(temp, encoded, { flag: "wx", mode: 0o600 });
       renameSync(temp, path);
+      renamed = true;
     } finally {
-      rmSync(temp, { force: true });
+      if (!renamed) rmSync(temp, { force: true });
     }
   }
   return {
@@ -218,19 +228,27 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     },
     userText(providerId: string, wire: string): string {
       const turns = read().turns;
-      const owned = Object.entries(turns).find(
-        ([id, turn]) => (turn.providerId ?? id) === providerId && turn.wireDigest === digest(wire),
-      );
-      return owned ? owned[1].original : wire;
+      let wireHash: string | undefined;
+      for (const [id, turn] of Object.entries(turns)) {
+        if ((turn.providerId ?? id) !== providerId) continue;
+        wireHash ??= digest(wire);
+        if (turn.wireDigest === wireHash) return turn.original;
+      }
+      return wire;
     },
     /** `userText` for a whole history read: one read, then the first owning turn in stored order. */
     userTexts(): (providerId: string, wire: string) => string {
       const owned = new Map<string, string>();
+      const ownedIds = new Set<string>();
       for (const [id, turn] of Object.entries(read().turns)) {
-        const key = `${turn.providerId ?? id}\n${turn.wireDigest}`;
+        const ownerId = turn.providerId ?? id;
+        ownedIds.add(ownerId);
+        const key = `${ownerId}\n${turn.wireDigest}`;
         if (!owned.has(key)) owned.set(key, turn.original);
       }
-      return (providerId, wire) => owned.get(`${providerId}\n${digest(wire)}`) ?? wire;
+      if (owned.size === 0) return (_providerId, wire) => wire;
+      return (providerId, wire) =>
+        ownedIds.has(providerId) ? (owned.get(`${providerId}\n${digest(wire)}`) ?? wire) : wire;
     },
   };
 }

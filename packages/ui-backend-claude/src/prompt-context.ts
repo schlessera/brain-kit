@@ -1,6 +1,16 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { directory, regular } from "./worker-state.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -78,26 +88,31 @@ export function claudePromptContext(
   };
 }
 
-/** A successful send becomes delivered only after its exact UUID/bytes survive native copy-out. */
-export function acknowledgeClaudeContext(
-  brainPath: string,
-  sessionId: string,
+const ACK_MAX_BYTES = 64 * 1024 * 1024;
+const ACK_TAIL_BYTES = 256 * 1024;
+
+function readExact(fd: number, offset: number, length: number): Buffer {
+  const buf = Buffer.allocUnsafe(length);
+  let total = 0;
+  while (total < length) {
+    const read = readSync(fd, buf, total, length - total, offset + total);
+    if (read <= 0) break;
+    total += read;
+  }
+  return total === length ? buf : buf.subarray(0, total);
+}
+
+function scanOwnedEntry(
+  bytes: Buffer,
+  minOffset: number,
+  uuid: Buffer,
   owned: { id: string; text: string },
-  env: Record<string, string | undefined>,
-) {
-  if (!existsSync(brainPath)) return;
-  const root = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
-  const project = `projects/${realpathSync(brainPath).replace(/[^a-zA-Z0-9]/g, "-")}`;
-  const path = join(root, project, `${sessionId}.jsonl`);
-  if (!existsSync(path)) return;
-  const bytes = regular(path, 64 * 1024 * 1024);
-  const uuid = Buffer.from(owned.id);
-  // The owned entry is near the end. LF and UUIDs are ASCII, so find
-  // candidate lines before decoding any of the earlier conversation.
-  for (let end = bytes.length; end > 0;) {
+): boolean {
+  for (let end = bytes.length; end > minOffset;) {
     const match = bytes.lastIndexOf(uuid, end - 1);
-    if (match < 0) return;
-    const start = bytes.lastIndexOf(10, match) + 1;
+    if (match < minOffset) return false;
+    const prevNewline = bytes.lastIndexOf(10, match);
+    const start = prevNewline < minOffset ? minOffset : prevNewline + 1;
     const newline = bytes.indexOf(10, match);
     end = start - 1;
     let entry;
@@ -114,9 +129,60 @@ export function acknowledgeClaudeContext(
         : Array.isArray(content)
           ? textOfParts(content, "")
           : undefined;
-    if (text === owned.text) {
-      claudePromptContext(brainPath, sessionId).acknowledge(owned.id);
-      return;
-    }
+    if (text === owned.text) return true;
   }
+  return false;
+}
+
+/** A successful send becomes delivered only after its exact UUID/bytes survive native copy-out. */
+export function acknowledgeClaudeContext(
+  brainPath: string,
+  sessionId: string,
+  owned: { id: string; text: string },
+  env: Record<string, string | undefined>,
+) {
+  if (!existsSync(brainPath)) return;
+  const uuid = Buffer.from(owned.id);
+  if (uuid.length === 0) return;
+  const root = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
+  const project = `projects/${realpathSync(brainPath).replace(/[^a-zA-Z0-9]/g, "-")}`;
+  const path = join(root, project, `${sessionId}.jsonl`);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  let matched = false;
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1 || info.size > ACK_MAX_BYTES)
+      throw new WorkerHostError("runtime state contains an alias, special file or oversized file");
+    if (info.size === 0) return;
+    // The owned entry is almost always near EOF. Read only the trailing window
+    // first, trusting only complete lines after the first newline, and fall back
+    // to the remaining prefix on the same descriptor without re-reading or
+    // re-scanning the tail.
+    if (info.size <= ACK_TAIL_BYTES) {
+      matched = scanOwnedEntry(readExact(fd, 0, info.size), 0, uuid, owned);
+    } else {
+      const tailOffset = info.size - ACK_TAIL_BYTES;
+      const tail = readExact(fd, tailOffset, ACK_TAIL_BYTES);
+      const firstNewline = tail.indexOf(10);
+      const completeStart = firstNewline < 0 ? tail.length : firstNewline + 1;
+      if (completeStart < tail.length) {
+        matched = scanOwnedEntry(tail, completeStart, uuid, owned);
+      }
+      if (!matched) {
+        const head = readExact(fd, 0, tailOffset);
+        const remaining =
+          completeStart > 0 ? Buffer.concat([head, tail.subarray(0, completeStart)]) : head;
+        matched = scanOwnedEntry(remaining, 0, uuid, owned);
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  if (matched) claudePromptContext(brainPath, sessionId).acknowledge(owned.id);
 }

@@ -34,7 +34,26 @@ const RTK_TIMEOUT_MS = 2000;
 export function rtkAvailable(env: NodeJS.ProcessEnv): Promise<boolean> {
   return available("rtk", env);
 }
+function hasExplicitPathWithoutCwd(pathEnv: string | undefined): pathEnv is string {
+  return (
+    typeof pathEnv === "string" &&
+    pathEnv.length > 0 &&
+    !pathEnv.startsWith(":") &&
+    !pathEnv.endsWith(":") &&
+    !pathEnv.includes("::")
+  );
+}
+
 function available(binary: string, env: NodeJS.ProcessEnv, cwd?: string): Promise<boolean> {
+  if (
+    binary === "rtk" &&
+    typeof Bun !== "undefined" &&
+    typeof Bun.which === "function" &&
+    hasExplicitPathWithoutCwd(env.PATH) &&
+    !Bun.which("rtk", { PATH: env.PATH })
+  ) {
+    return Promise.resolve(false);
+  }
   return new Promise((resolve) => {
     try {
       execFile(

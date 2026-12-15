@@ -2,7 +2,7 @@ import type { BrainUiRoot } from "../../root.js";
 import type { FileState } from "../../stores/file-state.js";
 import { useLayoutEffect, useRef, useState } from "react";
 import { focusFileEntryHeading } from "../../lib/file-entry-focus.js";
-import { useFileStore } from "../../stores/file-store.js";
+import { htmlPreviewUrl, useFileStore } from "../../stores/file-store.js";
 import {
   useContentRendererDeclarations,
   ContentRendererSurface,
@@ -14,7 +14,8 @@ import { FileViewerHtml } from "./file-viewer-html.js";
 import { SvgSource } from "./svg-source.js";
 import { FileViewerRaw } from "./file-viewer-raw.js";
 import { FileDownload, FileViewerBinary } from "./file-viewer-binary.js";
-import { ShareMenu, type ShareMenuOption } from "../share/share-menu.js";
+import type { ShareMenuOption } from "../share/share-menu.js";
+import { FileShareMenu, PublicLinksScope } from "./public-links.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import {
   fetchAsFile,
@@ -49,9 +50,11 @@ import { UntrustedMarksScope, useUntrustedToolbar } from "./untrusted-marks.js";
  */
 export function FileViewer() {
   return (
-    <UntrustedMarksScope>
-      <FileViewerContent />
-    </UntrustedMarksScope>
+    <PublicLinksScope>
+      <UntrustedMarksScope>
+        <FileViewerContent />
+      </UntrustedMarksScope>
+    </PublicLinksScope>
   );
 }
 
@@ -195,8 +198,8 @@ function ViewerBody({
   }
   return (
     <FileViewerHtml
-      key={`${content.path}@${content.mtime}`}
-      src={htmlPreviewUrl(root, content.path)}
+      key={fileVersion(content)}
+      src={htmlPreviewUrl(root.apiBase(), content)}
       onCheck={() => {
         void root.stores.file.getState().checkPreview(content, true);
       }}
@@ -204,9 +207,8 @@ function ViewerBody({
   );
 }
 
-/** The sandboxed, script-running HTML route (#1084), for the iframe and a new tab. */
-export function htmlPreviewUrl(root: BrainUiRoot, path: string): string {
-  return `${root.apiBase()}/files/html?path=${encodeURIComponent(path)}`;
+function fileVersion(content: FileContentResponse): string {
+  return `${content.path}@${content.mtime}:${content.htmlSha256 ?? ""}`;
 }
 
 function Toolbar({
@@ -249,15 +251,17 @@ function Toolbar({
       share={
         content && shareOptions.length > 0 ? (
           // Keyed by the file: a prepared share is dropped when the viewer shows another one.
-          <ShareMenu
-            key={`${content.path}@${content.mtime}`}
+          <FileShareMenu
+            key={fileVersion(content)}
+            file={markLoaded && !tooLarge ? content : null}
             options={shareOptions}
-            title="Share"
           />
         ) : null
       }
       openInTab={
-        !tooLarge && content?.kind === "html" ? htmlPreviewUrl(root, content.path) : undefined
+        markLoaded && !tooLarge && content?.kind === "html"
+          ? htmlPreviewUrl(root.apiBase(), content)
+          : undefined
       }
       untrusted={untrusted.control}
       untrustedCue={untrusted.cue}

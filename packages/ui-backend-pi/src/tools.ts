@@ -324,19 +324,23 @@ export function createBrainTools(deps: BrainToolDeps): ToolDefinition[] {
     brainListTool(kit),
     brainGraphTool(kit),
     brainReadManyTool(kit),
-    writeFileTool(kit),
-    editFileTool(kit),
+    ...(deps.directWrites ? [writeFileTool(kit), editFileTool(kit)] : []),
     bashTool(kit),
-    brainAddTool(kit),
-    brainUpdateTool(kit),
-    brainArchiveTool(kit),
     ...createPiBridgeTools({
       brainPath: deps.brain.root,
       turn: deps.turn,
       capabilities: deps.capabilities,
     }),
   ];
-  const routed = routedApplicationTools(kit, tools);
+  // Construct replaced legacy mutating tools only if an execution actually falls
+  // back without a server application route (#6301).
+  const routed = routedApplicationTools(kit, {
+    write_file: { label: "Write file", create: () => writeFileTool(kit) },
+    edit_file: { label: "Edit file", create: () => editFileTool(kit) },
+    brain_add: { label: "Add to brain", create: () => brainAddTool(kit) },
+    brain_update: { label: "Update brain document", create: () => brainUpdateTool(kit) },
+    brain_archive: { label: "Archive brain document", create: () => brainArchiveTool(kit) },
+  });
   const readBase = brainReadBaseTool(kit);
-  return [...tools.filter((t) => !routed.some((r) => r.name === t.name)), ...routed, readBase];
+  return [...tools, ...routed, readBase];
 }

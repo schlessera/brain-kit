@@ -58,7 +58,6 @@ import {
   TURN_TEMP_TOOL_NAME,
 } from "@schlessera/brain-ui-sdk/server";
 import { handleTurnTemp } from "@schlessera/brain-ui-sdk/server";
-import { piMaskFilename, piReportedMaskPath } from "@schlessera/brain-host-runtime/internal";
 import {
   handleAskUser,
   handleAskUserList,
@@ -70,7 +69,6 @@ import {
   handleShowBlock,
   type LocationHandlerOptions,
 } from "@schlessera/brain-ui-sdk/server";
-import { handleRequestImageMask } from "@schlessera/brain-host-runtime";
 import { z } from "zod";
 
 import { resolveEnv } from "./config/env.js";
@@ -195,6 +193,11 @@ export function createRequestImageMaskTool(
         );
       }
       const parsed = REQUEST_IMAGE_MASK_INPUT_SCHEMA.parse(input);
+      const [{ handleRequestImageMask }, { piMaskFilename, piReportedMaskPath }] =
+        await Promise.all([
+          import("@schlessera/brain-host-runtime"),
+          import("@schlessera/brain-host-runtime/internal"),
+        ]);
       const payload = await handleRequestImageMask(parsed, turn.bridge, {
         brainPath,
         maskFilename: piMaskFilename,

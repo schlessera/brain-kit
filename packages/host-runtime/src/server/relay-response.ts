@@ -36,14 +36,23 @@ function receivedHeadBytes(
   rawHeaders: readonly string[],
   allowance: number,
 ): number {
-  let bytes = Buffer.byteLength(first + "\r\n") + 2 + allowance;
+  let bytes = Buffer.byteLength(first) + 4 + allowance;
   for (let i = 0; i < rawHeaders.length; i += 2)
-    bytes += Buffer.byteLength(`${rawHeaders[i]}: ${rawHeaders[i + 1] ?? ""}\r\n`);
+    bytes +=
+      Buffer.byteLength(rawHeaders[i] ?? "") + Buffer.byteLength(rawHeaders[i + 1] ?? "") + 4;
+  return bytes;
+}
+/** Direct `Headers` byte count matching `receivedHeadBytes` without flattening to an array. */
+function headersHeadBytes(first: string, headers: Headers, allowance: number): number {
+  let bytes = Buffer.byteLength(first) + 4 + allowance;
+  headers.forEach((value, name) => {
+    bytes += Buffer.byteLength(name) + Buffer.byteLength(value) + 4;
+  });
   return bytes;
 }
 /** Parsed fetch headers retain all observable fields; reserve runtime framing too. */
 export function relayHeaderBytes(first: string, headers: Headers): number {
-  return receivedHeadBytes(first, [...headers].flat(), 1024);
+  return headersHeadBytes(first, headers, 1024);
 }
 /** Node supplies raw pairs (including duplicate and hop-by-hop fields); fetch supplies its unfiltered observable pairs. */
 export function readReceivedHead(
@@ -61,7 +70,7 @@ export function readRelayRequestHead(
   options: Parameters<typeof chargeReceivedBytes>[1],
 ) {
   const receivedBytes = relayHeaderBytes(first, headers);
-  const failure = readReceivedHead(first, [...headers].flat(), options, 1024);
+  const failure = chargeReceivedBytes(receivedBytes, options);
   return {
     failure,
     forward(first: string, headers: Headers) {
@@ -95,11 +104,9 @@ export function readRelayResponse(
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
     size = 0;
   const received = (count: number) => chargeReceivedBytes(count, options);
-  const headerFailure = readReceivedHead(
-    `HTTP/1.1 ${response.status} ${response.statusText}`,
-    [...response.headers].flat(),
+  const headerFailure = chargeReceivedBytes(
+    headersHeadBytes(`HTTP/1.1 ${response.status} ${response.statusText}`, response.headers, 1024),
     options,
-    1024,
   );
   const fence = () => options.charge(0);
   const deliver = (send: () => void) => {

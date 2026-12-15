@@ -13,7 +13,7 @@ export function inferenceUsageObserver(record: (usage: InferenceUsage) => void) 
     done = false,
     skipLF = false,
     event: string | undefined;
-  let line: string[] = [],
+  let lineParts: string[] = [],
     data: string[] = [];
   const frame = () => {
     const label = event,
@@ -46,33 +46,62 @@ export function inferenceUsageObserver(record: (usage: InferenceUsage) => void) 
     }
     if (Object.keys(result).length) record(result);
   };
-  const endLine = () => {
-    const text = line.join("");
-    line = [];
+  const processLine = (text: string) => {
     if (!text) {
       frame();
       return;
     }
-    if (text.startsWith(":")) return;
+    if (text.charCodeAt(0) === 58 /* ':' */) return;
     const colon = text.indexOf(":"),
       field = colon < 0 ? text : text.slice(0, colon);
-    const value = colon < 0 ? "" : text.slice(colon + 1).replace(/^ /, "");
+    let value = colon < 0 ? "" : text.slice(colon + 1);
+    if (value.charCodeAt(0) === 32 /* ' ' */) value = value.slice(1);
     if (field === "event") event = value; // SSE: the last event field wins.
     else if (field === "data") data.push(value);
   };
   const parse = (chunk: Uint8Array) => {
     if (done) return;
     try {
-      // Consume each decoded character once. No retained-prefix delimiter rescans.
-      for (const char of decoder.decode(chunk, { stream: true })) {
-        if (skipLF && char === "\n") {
-          skipLF = false;
-          continue;
+      // Slice between delimiters directly; each delimiter is scanned at most once per chunk.
+      const decoded = decoder.decode(chunk, { stream: true });
+      const len = decoded.length;
+      if (len === 0) return;
+      let start = 0;
+      if (skipLF) {
+        skipLF = false;
+        if (decoded.charCodeAt(0) === 10 /* '\n' */) start = 1;
+      }
+      let nextLF = decoded.indexOf("\n", start);
+      let nextCR = decoded.indexOf("\r", start);
+      while (start < len && !done) {
+        const delim = nextLF < 0 ? nextCR : nextCR < 0 ? nextLF : nextLF < nextCR ? nextLF : nextCR;
+        if (delim < 0) {
+          lineParts.push(start === 0 ? decoded : decoded.slice(start));
+          return;
         }
-        skipLF = char === "\r";
-        if (skipLF || char === "\n") endLine();
-        else line.push(char);
+        const segment = decoded.slice(start, delim);
+        let fullLine: string;
+        if (lineParts.length) {
+          lineParts.push(segment);
+          fullLine = lineParts.join("");
+          lineParts = [];
+        } else {
+          fullLine = segment;
+        }
+        if (delim === nextCR) {
+          if (delim + 1 < len) {
+            start = decoded.charCodeAt(delim + 1) === 10 ? delim + 2 : delim + 1;
+          } else {
+            skipLF = true;
+            start = len;
+          }
+        } else {
+          start = delim + 1;
+        }
+        processLine(fullLine);
         if (done) break;
+        if (nextLF >= 0 && nextLF < start) nextLF = decoded.indexOf("\n", start);
+        if (nextCR >= 0 && nextCR < start) nextCR = decoded.indexOf("\r", start);
       }
     } catch {
       done = true; /* Diagnostics never break the response. */

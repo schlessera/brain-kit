@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { FileViewer } from "../../src/components/files/file-viewer.js";
+import { FilePanel } from "../../src/components/files/file-panel.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 
@@ -19,7 +20,9 @@ const root = createBrainUiRoot({ storage: null });
 createRoot(mount).render(
   <BrainUiProvider root={root}>
     <main>
-      <section aria-label="File viewer"><FileViewer /></section>
+      {params.get("surface") === "panel"
+        ? <FilePanel open onClose={() => {}} />
+        : <section aria-label="File viewer"><FileViewer /></section>}
     </main>
   </BrainUiProvider>,
 );

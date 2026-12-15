@@ -27,6 +27,7 @@ import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { splitFrontmatter } from "../../lib/frontmatter.js";
 import { cn } from "../../lib/utils.js";
 import { formatSize } from "./file-viewer-frame.js";
+import { PublicLinksScope, SharedLinksEntry } from "./public-links.js";
 import {
   MarkedUntrustedEntry,
   MarkedUntrustedList,
@@ -57,6 +58,14 @@ const FileTree = lazyChunk(() => import("./file-tree.js").then((m) => ({ default
 const FileViewer = lazyChunk(() =>
   import("./file-viewer.js").then((m) => ({ default: m.FileViewer })),
 );
+
+function FilesScope({ children }: { children: ReactNode }) {
+  return (
+    <PublicLinksScope>
+      <UntrustedMarksProvider>{children}</UntrustedMarksProvider>
+    </PublicLinksScope>
+  );
+}
 
 export function FilePanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const root = useBrainUiRoot();
@@ -189,7 +198,7 @@ export function FilePanel({ open, onClose }: { open: boolean; onClose: () => voi
       surfaceRef={panelRef}
       returnFocus={hasFileEntry(root) ? returnTarget : undefined}
     >
-      <UntrustedMarksProvider>
+      <FilesScope>
         <div className="flex flex-1 flex-col overflow-hidden">
           {/* Tree toggle strip — visible when a file is open */}
           {showContent && currentPath && (
@@ -251,7 +260,7 @@ export function FilePanel({ open, onClose }: { open: boolean; onClose: () => voi
             </div>
           )}
         </div>
-      </UntrustedMarksProvider>
+      </FilesScope>
     </Overlay>
   );
 }
@@ -290,6 +299,7 @@ function MarksTreeArea({
   return (
     <>
       <div className="shrink-0 border-b border-border">
+        <SharedLinksEntry />
         <MarkedUntrustedEntry
           entryRef={entry}
           onOpen={() => {
@@ -367,7 +377,7 @@ function FilePanes({
   const [listShown, setListShown] = useState(false);
 
   return (
-    <UntrustedMarksProvider>
+    <FilesScope>
       <section
         ref={panelRef}
         aria-label="Files"
@@ -501,6 +511,6 @@ function FilePanes({
             so neither is drawn: an evidence rail shows what is known. */}
         </aside>
       </section>
-    </UntrustedMarksProvider>
+    </FilesScope>
   );
 }

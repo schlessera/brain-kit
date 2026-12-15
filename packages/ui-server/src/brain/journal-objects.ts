@@ -129,6 +129,18 @@ export function createJournalObjects(
       if (fd !== undefined) closeSync(fd);
     }
   };
+  const hasWithSize = (hash: string, expectedBytes: number): boolean => {
+    let fd: number | undefined;
+    try {
+      fd = openObject(hash);
+      return fstatSync(fd).size === expectedBytes;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  };
   return {
     has,
     async putBytes(bytes, turnIds) {
@@ -141,6 +153,10 @@ export function createJournalObjects(
           created = false,
           published = false;
         try {
+          if (hasWithSize(digest, bytes.length)) {
+            await reservation.finish(digest, bytes.length, true);
+            return digest;
+          }
           output = openSync(
             path(temporary),
             constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
@@ -245,6 +261,10 @@ export function createJournalObjects(
           present = false,
           published = false;
         try {
+          if (hasWithSize(expectedHash, size)) {
+            await reservation.finish(expectedHash, size, true);
+            return expectedHash;
+          }
           output = await openAsync(
             path(name),
             constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,

@@ -4,16 +4,17 @@ import { resolve } from "node:path";
 import { checkDiagram, diagramSource } from "../src/check.js";
 import {
   AXIS_TYPES,
-  DIAGRAM_SIZES,
-  FIXED_LAYOUT_TYPES,
   FREE_LAYOUT_TYPES,
+  FIXED_LAYOUT_TYPES,
+  DIAGRAM_SIZES,
   diagramSpecJsonSchema,
 } from "../src/spec.js";
 import { parse } from "yaml";
 const fixture = (name: string) =>
   readFileSync(resolve(import.meta.dir, "fixtures", name + ".diagram.yaml"), "utf8");
 const check = (value: unknown) => checkDiagram(JSON.stringify(value));
-const base = () => parse(fixture("free-valid"));
+const free = parse(fixture("free-valid"));
+const base = () => structuredClone(free);
 
 test("valid and invalid family fixtures have pinned result envelopes", () => {
   const expected = JSON.parse(
@@ -29,29 +30,64 @@ test("valid and invalid family fixtures have pinned result envelopes", () => {
   ])
     expect(checkDiagram(fixture(name)), name).toEqual(expected[name]);
 });
-for (const [family, types, source] of [
-  ["free", FREE_LAYOUT_TYPES, "free-valid"],
-  ["axis", AXIS_TYPES, "axis-valid"],
-  ["fixed", FIXED_LAYOUT_TYPES, "fixed-valid"],
-] as const) {
-  for (const type of types)
+// Keep the supported types independent of the production discriminators:
+// dropping one must fail its case, not silently stop registering it.
+const positional = { path: "$.positional", code: "positional" };
+const layers = { path: "$.nodes", code: "budget" };
+const stations = { path: "$.positional.loop.stations", code: "budget" };
+const families = [
+  [
+    "free",
+    FREE_LAYOUT_TYPES,
+    [
+      ["architecture", []],
+      ["flowchart", []],
+      ["state-machine", []],
+      ["tree", []],
+      ["er", []],
+      ["dependency", [{ path: "$.nodes", code: "rank_missing" }]],
+    ],
+  ],
+  [
+    "axis",
+    AXIS_TYPES,
+    [
+      ["sequence", []],
+      ["swimlane", []],
+      ["timeline", []],
+      ["gantt", []],
+    ],
+  ],
+  [
+    "fixed",
+    FIXED_LAYOUT_TYPES,
+    [
+      ["quadrant", [positional]],
+      ["layer-stack", [positional, layers]],
+      ["pyramid", [positional, layers]],
+      ["funnel", [positional, layers]],
+      ["loop", [positional, stations]],
+      ["flywheel", [positional, stations]],
+      ["venn", [positional]],
+    ],
+  ],
+] as const;
+test("the v1 grammar matrix covers every advertised family member", () => {
+  for (const [family, advertised, cases] of families) {
+    expect([...advertised].sort(), family).toEqual(cases.map(([type]) => type).sort());
+  }
+});
+
+for (const [family, , cases] of families) {
+  const spec = family === "free" ? free : parse(fixture(family + "-valid"));
+  for (const [type, warnings] of cases)
     test(`v1 common ${family} grammar validates ${type}`, () => {
-      const spec = parse(fixture(source));
-      spec.type = type;
-      const checked = check(spec);
-      expect({ ...checked, warnings: [] }).toEqual({
-        schema_version: 1,
-        valid: true,
-        type,
-        errors: [],
-        warnings: [],
-      });
-      expect(
-        checked.warnings.every(
-          (item) =>
-            item.code === "budget" || item.code === "positional" || item.code === "rank_missing",
-        ),
-      ).toBe(true);
+      const checked = check({ ...spec, type });
+      const { warnings: actual, ...result } = checked;
+      expect(result).toEqual({ schema_version: 1, valid: true, type, errors: [] });
+      const findings = actual.map(({ path, code }) => ({ path, code }));
+      expect(findings).toHaveLength(warnings.length);
+      expect(findings).toEqual(expect.arrayContaining([...warnings]));
     });
 }
 test("the structural JSON schema is regenerated from the actual strict zod union", () => {

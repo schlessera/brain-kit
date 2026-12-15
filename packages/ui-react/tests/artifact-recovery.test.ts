@@ -109,6 +109,34 @@ test("a superseded secondary preview 404 cannot expire the newer open or its ref
   expect(file.getState().scratchFiles).toEqual({});
 });
 
+test("a stale HTML preview check invalidates the displayed version until retry", async () => {
+  const path = ".brain/scratch/raft/overview.html";
+  let htmlSha256 = Bun.SHA256.hash("Ithaca", "hex");
+  const checks: string[] = [];
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url, init) => {
+      if (url.includes("/files/resolve")) return Response.json({ ancestors: [] });
+      if (url.includes("/files/tree")) return Response.json({ entries: [] });
+      if (init?.method === "HEAD") {
+        checks.push(url);
+        return new Response(null, { status: 409 });
+      }
+      return Response.json({ path, kind: "html", size: 6, mtime: 0, htmlSha256 });
+    },
+  });
+  roots.push(root);
+  const file = root.stores.file;
+  await file.getState().openFile(path);
+  expect(await file.getState().checkPreview(file.getState().currentContent!, true)).toBe(false);
+  expect(checks).toEqual([`/api/files/html?path=${encodeURIComponent(path)}&sha256=${htmlSha256}`]);
+  expect(file.getState().currentContent).toBeNull();
+  expect(file.getState().contentExpired).toBe(false);
+  htmlSha256 = Bun.SHA256.hash("Athena", "hex");
+  await file.getState().retryFile();
+  expect(file.getState().currentContent?.htmlSha256).toBe(htmlSha256);
+});
+
 for (const status of [200, 404, 403, 413, 500]) {
   test(`secondary preview status ${status} carries evidence without arbitrary copy`, async () => {
     const root = createBrainUiRoot({

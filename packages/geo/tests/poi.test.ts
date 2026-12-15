@@ -9,6 +9,7 @@ import { normalizeTrack } from "../src/track.js";
 import type { GeoConfigInput } from "../src/config.js";
 import type { PoiQuery } from "../src/server/poi.js";
 import type { GeoRuntimeOptions } from "../src/server/io.js";
+import { stalledPrimary, timeoutError } from "./helpers/stalled-primary.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -301,57 +302,70 @@ describe("bounded shared Overpass POI queries", () => {
       });
   }
 
-  test("a genuinely stalled primary observes abort and then exactly one secondary succeeds within a bounded settlement", async () => {
-    const timeoutMs = 5_000,
-      watchdogHeadroomMs = 1_500;
-    const urls: string[] = [];
-    let aborted = false,
-      releaseStalled: (() => void) | undefined;
-    const { geo } = await setup(
-      async (url, init) => {
-        urls.push(url);
-        if (url === secondary) return Response.json({ elements: [cafe] });
-        return new Promise<Response>((resolve, reject) => {
-          releaseStalled = () => resolve(Response.json({ elements: [cafe] }));
-          init.signal!.addEventListener(
-            "abort",
-            () => {
-              aborted = true;
-              reject(new Error("aborted"));
-            },
-            { once: true },
-          );
-        });
-      },
-      { timeoutMs },
-    );
-    const pending = geo.poi(query);
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const result = await Promise.race([
-        pending,
-        new Promise<null>((resolve) => {
-          watchdog = setTimeout(() => resolve(null), timeoutMs + watchdogHeadroomMs);
-        }),
+  for (const stallFallback of [false, true]) {
+    const title = stallFallback
+      ? "a stalled Overpass fallback has its own deadline and reports both timeouts"
+      : "a genuinely stalled primary observes abort and then exactly one secondary succeeds within a bounded settlement";
+    test.serial(title, async () => {
+      const stall = stalledPrimary(
+        "POI",
+        stallFallback ? undefined : () => Response.json({ elements: [cafe] }),
+      );
+      const { geo } = await setup(stall.fetchImpl, { timeoutMs: stall.timeoutMs });
+      const result = await stall.run(() => geo.poi(query));
+      expect(
+        stall.requests.map((r) => r.url),
+        "POI_TIMEOUT_EXACTLY_ONCE_ENDPOINT_ORDER",
+      ).toEqual([primary, secondary]);
+      const [first, retry] = stall.requests.map(({ init }) => ({
+        method: init.method,
+        body: init.body,
+      }));
+      expect(first.method).toBe("POST");
+      const data = new URLSearchParams(String(first.body)).get("data");
+      expect(data, "POI_TIMEOUT_QUERY_BUDGET").toContain("[timeout:5]");
+      expect(data, "POI_TIMEOUT_QUERY_GEOMETRY").toContain(
+        'nwr["amenity"="cafe"](around:100,38.36,20.71)',
+      );
+      expect(retry, "POI_TIMEOUT_REPLAY").toEqual(first);
+      expect(result.attempts, "POI_TIMEOUT_ATTEMPTS").toEqual([
+        { endpoint: primary, fromCache: false, requestSent: true, error: timeoutError },
+        {
+          endpoint: secondary,
+          fromCache: false,
+          requestSent: true,
+          error: stallFallback ? timeoutError : null,
+        },
       ]);
-      expect(result, "POI_CHAIN_SETTLED_WITHIN_BUDGET").not.toBeNull();
-      expect(aborted, "POI_PRIMARY_ABORT_OBSERVED").toBe(true);
-      expect(result!.attempts[0]?.error?.code).toBe("timeout");
-      expect(result!.value, "POI_TIMEOUT_NONEMPTY_FALLBACK").toHaveLength(1);
-      expect(urls, "POI_TIMEOUT_EXACTLY_ONCE_ENDPOINT_ORDER").toEqual([primary, secondary]);
-      expect(result!.attempts.map((a) => a.requestSent)).toEqual([true, true]);
-      expect(result!.source).toMatchObject({
+      expect(result.source, "POI_TIMEOUT_SOURCE").toMatchObject({
+        service: "overpass",
         endpoint: secondary,
+        fromCache: false,
         fallback: { used: true, reason: "timeout", primaryEndpoint: primary },
+        transfer: { data: "query_geometry", sent: true },
       });
-    } finally {
-      clearTimeout(watchdog);
-      // A missing timeout guard must fail its named settlement assertion,
-      // then release the real request before afterEach removes owned state.
-      releaseStalled?.();
-      await pending;
-    }
-  });
+      if (stallFallback) {
+        expect(result, "POI_TIMEOUT_EXHAUSTED").toMatchObject({
+          status: "error",
+          error: timeoutError,
+          value: null,
+          attribution: [],
+        });
+        return;
+      }
+      expect(result, "POI_TIMEOUT_RECOVERED").toMatchObject({
+        status: "ok",
+        error: null,
+        counts: { input: 1, retained: 1, omitted: 0 },
+      });
+      expect(result.value, "POI_TIMEOUT_NONEMPTY_FALLBACK").toHaveLength(1);
+      expect(result.value![0], "POI_TIMEOUT_FEATURE").toMatchObject({
+        osm: { type: "node", id: cafe.id },
+        name: cafe.tags.name,
+        point: { lat: cafe.lat, lon: cafe.lon },
+      });
+    });
+  }
 
   test("denials stop fallback even to an already cached endpoint and persist across clients", async () => {
     for (const status of [401, 403, 429, 504]) {

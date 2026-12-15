@@ -1,7 +1,7 @@
 /** Shared scan transactions run unchanged on the FULL write connection. */
 import type { Database } from "bun:sqlite";
 import { readProcStat } from "@schlessera/brain-host-runtime/internal/proc-identity";
-import { processAlive } from "../brain/process-identity.js";
+import { verifyProcessLiveness } from "../brain/process-identity.js";
 import { isHumanOwner, isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { bucket, type Source } from "./history-model.js";
 export const url = import.meta.url;
@@ -33,7 +33,7 @@ export interface SharedScan {
   inherited: Worker[];
 }
 export function alive(worker: Worker) {
-  if (!processAlive(worker.pid, worker.start)) return false;
+  if (verifyProcessLiveness(worker.pid, worker.start) === false) return false;
   try {
     // A zombie has exited: only its parent's wait is left (`readProcStat`, #5068). The start is
     // read again with it, so a PID recycled since `processAlive` is not the leased worker.

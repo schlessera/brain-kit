@@ -5,21 +5,23 @@
  * snapshot. Managed workers use the outer Agent hooks and host RPC for
  * permission enforcement; construction-only doubles retain the inline gate.
  */
-import {
+import type {
   DefaultResourceLoader,
+  InlineExtension,
   SettingsManager,
-  type InlineExtension,
 } from "@earendil-works/pi-coding-agent";
 import type { AutonomousTurnOptions } from "@schlessera/brain-ui-sdk/server";
+import { loadPiCore } from "./pi-core.js";
 
 export async function restrictedResources(
   brainPath: string,
   agentDir: string,
   autonomous: AutonomousTurnOptions,
   sandboxNote: string | undefined,
-  permissionGate: InlineExtension,
+  permissionGate: InlineExtension | undefined,
   managedToolSafety = false,
 ): Promise<{ loader: DefaultResourceLoader; settingsManager: SettingsManager }> {
+  const { DefaultResourceLoader, SettingsManager } = await loadPiCore();
   const settingsManager = SettingsManager.inMemory({});
   // The server's snapshot, then the note it rendered from the worker's mounts (#1626).
   const append = [autonomous.systemPromptAppend, sandboxNote].filter(Boolean).join("\n\n");
@@ -32,7 +34,7 @@ export async function restrictedResources(
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    extensionFactories: managedToolSafety ? [] : [permissionGate],
+    extensionFactories: managedToolSafety || !permissionGate ? [] : [permissionGate],
     systemPromptOverride: () => undefined,
     appendSystemPromptOverride: () => (append ? [append] : []),
   });

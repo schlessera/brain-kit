@@ -49,6 +49,7 @@ import { loadConversation } from "./conversation-storage.js";
 import type { HostChatStore } from "./chat-store-cleanup.js";
 import {
   authorizedToRetire,
+  ChatRetiredError,
   chatOwnedBy,
   chatRetirement,
   retirableBy,
@@ -83,9 +84,12 @@ import {
 import type { GovernanceEventInput } from "../governance/events.js";
 import {
   createGovernanceWrites,
+  governanceWriteDb,
   refusalSettlement,
+  trackBatchedSafetyWrite,
   type GovernanceWrites,
 } from "../governance/event-writes.js";
+import { safetyQueue } from "../governance/safety-queue.js";
 
 /**
  * Persistence seam for session ownership + accounting. The ws coordinator only
@@ -318,6 +322,48 @@ export interface SessionCatalog {
     providerId: string | null,
     backendId: string,
   ): void;
+  /**
+   * @internal Batched `session_info` commit: session stub upsert, optional governance
+   * event/safety binding, and optional effective thinking level in one transaction (#6205).
+   */
+  commitSessionInfo?(input: {
+    sessionId: string;
+    promptText: string;
+    providerId: string | null;
+    backendId: string;
+    turnId: string;
+    ownerPrincipalId?: string;
+    creatorTurnId?: string;
+    outputSpeed?: OutputSpeed;
+    bindGovernance?: boolean;
+    effectiveThinkingLevel?: ThinkingLevel;
+  }): void;
+  /**
+   * @internal Batched terminal `result` commit: session accounting upsert, optional Claude
+   * usage reconciliation, optional state room, and optional warning event in one
+   * transaction (#6205). Returns priced main turn cost when `claudeUsage` is given.
+   */
+  commitTurnResult?(input: {
+    sessionId: string;
+    promptText: string;
+    providerId: string | null;
+    backendId: string;
+    turnId: string;
+    costUsd?: number;
+    numTurns: number;
+    claudeUsage?: {
+      evidence: ClaudeUsageEvidence;
+      resumed: boolean;
+      context?: {
+        billingMode?: BillingMode;
+        pricingRoute?: PricingRoute;
+        principalId?: string;
+        outputSpeed?: "fast";
+      };
+    };
+    stateRoom?: StateRoomObservation;
+    stateRoomWarningEvent?: GovernanceEventInput;
+  }): number | undefined;
   /**
    * Record how a user message was produced, at the moment its text is handed
    * to the backend for a known session, so replay can say so again. Optional
@@ -1090,6 +1136,195 @@ export function createSessionCatalog(
         msg.costUsd ?? 0,
         msg.numTurns,
       ).catch((err) => reportWriteFailure(msg.sessionId, err));
+    },
+
+    commitSessionInfo(input) {
+      const gov = governance();
+      const canBatchBind =
+        Boolean(input.bindGovernance) && governanceWriteDb(gov, ["bind"]) === db();
+      const row: writes.SessionRow = {
+        id: input.sessionId,
+        title: input.promptText.slice(0, 100),
+        at: Date.now(),
+        costUsd: 0,
+        turns: 0,
+        providerId: input.providerId,
+        backendId: input.backendId,
+        ...(input.ownerPrincipalId
+          ? { ownerPrincipalId: input.ownerPrincipalId, creatorTurnId: input.creatorTurnId }
+          : {}),
+        ...(input.outputSpeed ? { outputSpeed: input.outputSpeed } : {}),
+      };
+      const thinking =
+        input.effectiveThinkingLevel !== undefined
+          ? { turnId: input.turnId, level: input.effectiveThinkingLevel }
+          : null;
+      const submitted = submit(
+        "commitSessionInfo",
+        row,
+        canBatchBind ? input.turnId : null,
+        thinking,
+      );
+      const tracked = canBatchBind
+        ? trackBatchedSafetyWrite(db(), input.sessionId, submitted, (res) => {
+            if (res?.bindError) {
+              reportWriteFailure(input.sessionId, new Error(res.bindError));
+            } else {
+              const queue = safetyQueue(db());
+              for (const pending of queue.pending)
+                if (pending.turnId === input.turnId) pending.sessionId = input.sessionId;
+            }
+          })
+        : submitted;
+      trackPendingEffect(
+        rowEffects,
+        input.sessionId,
+        {
+          upsert: {
+            providerId: input.providerId,
+            backendId: input.backendId,
+            ...(input.outputSpeed ? { outputSpeed: input.outputSpeed } : {}),
+            ...(input.ownerPrincipalId ? { creator: input.ownerPrincipalId } : {}),
+          },
+        },
+        tracked.then((res) => {
+          if (res?.thinkingError) {
+            reportWriteFailure(input.sessionId, new Error(res.thinkingError));
+          }
+        }),
+      ).catch((err) => reportWriteFailure(input.sessionId, err));
+      if (input.bindGovernance && !canBatchBind) {
+        try {
+          const bound = gov.bind(input.turnId, input.sessionId);
+          settle(bound);
+          void bound.catch((err: unknown) => reportWriteFailure(input.sessionId, err));
+        } catch (err) {
+          reportWriteFailure(input.sessionId, err);
+        }
+      }
+    },
+
+    commitTurnResult(input) {
+      let mainCost: number | undefined;
+      let claudeUsageInput: {
+        backendId: string;
+        turnId: string;
+        evidence: ClaudeUsageEvidence;
+        resumed: boolean;
+        context?: NonNullable<typeof input.claudeUsage>["context"];
+      } | null = null;
+      if (input.claudeUsage) {
+        try {
+          const { pricing } = getAccounting();
+          mainCost = input.claudeUsage.evidence.completed?.perModel
+            ? priceUsage(
+                input.claudeUsage.evidence.completed.perModel,
+                pricingForSpeed(pricing, input.claudeUsage.context?.outputSpeed),
+                input.claudeUsage.context?.pricingRoute,
+              )?.costUsd
+            : undefined;
+          claudeUsageInput = {
+            backendId: input.backendId,
+            turnId: input.turnId,
+            evidence: input.claudeUsage.evidence,
+            resumed: input.claudeUsage.resumed,
+            context: input.claudeUsage.context,
+          };
+        } catch (error) {
+          reportWriteFailure(input.sessionId, error);
+        }
+      }
+      let parsedStateRoom: StateRoomObservation | null = null;
+      if (input.stateRoom) {
+        try {
+          parsedStateRoom = stateRoomObservationSchema.parse(input.stateRoom);
+        } catch (error) {
+          reportWriteFailure(input.sessionId, error);
+        }
+      }
+      const row: writes.SessionRow = {
+        id: input.sessionId,
+        title: input.promptText.slice(0, 100),
+        at: Date.now(),
+        costUsd: input.claudeUsage ? (mainCost ?? 0) : (input.costUsd ?? 0),
+        turns: input.numTurns,
+        providerId: input.providerId,
+        backendId: input.backendId,
+      };
+      const canBatchWarning =
+        Boolean(input.stateRoomWarningEvent) &&
+        governanceWriteDb(governance(), ["record"]) === db();
+      const submitted = submit(
+        "commitTurnResult",
+        row,
+        claudeUsageInput,
+        parsedStateRoom,
+        canBatchWarning ? (input.stateRoomWarningEvent ?? null) : null,
+      );
+      const tracked = canBatchWarning
+        ? trackBatchedSafetyWrite(
+            db(),
+            input.stateRoomWarningEvent?.sessionId ?? undefined,
+            submitted,
+          )
+        : submitted;
+      trackPendingEffect(
+        rowEffects,
+        input.sessionId,
+        {
+          upsert: {
+            providerId: input.providerId,
+            backendId: input.backendId,
+          },
+        },
+        tracked.then((res) => {
+          if (res?.claudeUsageError) {
+            reportWriteFailure(input.sessionId, new Error(res.claudeUsageError));
+          }
+          if (res?.stateRoomError) {
+            reportWriteFailure(input.sessionId, new Error(res.stateRoomError));
+          }
+          if (res?.warningError && input.stateRoomWarningEvent) {
+            log?.emit({
+              severityText: "WARN",
+              body: "governance event not recorded",
+              attributes: {
+                "governance.kind": String(input.stateRoomWarningEvent.kind),
+                ...(input.stateRoomWarningEvent.sessionId
+                  ? { "session.id": input.stateRoomWarningEvent.sessionId }
+                  : {}),
+                ...(input.stateRoomWarningEvent.turnId
+                  ? { "turn.id": input.stateRoomWarningEvent.turnId }
+                  : {}),
+                error: res.warningError,
+              },
+            });
+          }
+          if (res?.retired) {
+            throw new ChatRetiredError();
+          }
+        }),
+      ).catch((err) => reportWriteFailure(input.sessionId, err));
+      if (input.stateRoomWarningEvent && !canBatchWarning) {
+        try {
+          const recorded = governance().record(input.stateRoomWarningEvent);
+          settle(recorded);
+          recorded.catch((err) =>
+            log?.emit({
+              severityText: "WARN",
+              body: "governance event not recorded",
+              attributes: {
+                "governance.kind": String(input.stateRoomWarningEvent!.kind),
+                error: err instanceof Error ? err.message : String(err),
+              },
+            }),
+          );
+        } catch (err) {
+          const started = refusalSettlement(err);
+          if (started) settle(started);
+        }
+      }
+      return mainCost;
     },
 
     recordMessageSource(sessionId, text, source, effort) {

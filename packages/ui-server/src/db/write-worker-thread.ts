@@ -6,35 +6,13 @@
 import { Database } from "bun:sqlite";
 
 import { encodeError, type WriteModule, type WriteProcedures } from "./write-worker.js";
+import { installFullSyncGuard, type FullSyncGuard } from "./write-worker-guard.js";
 
 declare const self: Worker;
 
-const FULL = 2;
 let db: Database | undefined;
+let guard: FullSyncGuard | undefined;
 const channels = new Map<number, WriteProcedures | { failed: unknown }>();
-
-/** Every database file this connection writes: `main` and each attached schema, as last checked. */
-let schemas = ["main"];
-
-/**
- * A commit below FULL, in any of the connection's files, is refused before it
- * happens: the transaction rolls back. The files are read each time, so one a
- * procedure attaches itself (the journal ledger attaches `journal.db`) counts.
- */
-function assertFull(connection: Database) {
-  schemas = (connection.query("PRAGMA database_list").all() as { name: string }[])
-    .map((row) => row.name)
-    .filter((name) => name !== "temp");
-  for (const schema of schemas) {
-    const level = (
-      connection.query(`PRAGMA "${schema}".synchronous`).get() as { synchronous: number }
-    ).synchronous;
-    if (level !== FULL)
-      throw new Error(
-        `SQLITE_WRITE_BELOW_FULL: a write-worker commit would run at synchronous=${level} in ${schema}.`,
-      );
-  }
-}
 
 function open(path: string, attach: { schema: string; path: string }[]): Database {
   const connection = new Database(path, { readwrite: true, create: false });
@@ -45,22 +23,15 @@ function open(path: string, attach: { schema: string; path: string }[]): Databas
         throw new Error("Invalid attached schema name.");
       connection.query(`ATTACH DATABASE ? AS "${database.schema}"`).run(database.path);
     }
-    schemas = ["main", ...attach.map((database) => database.schema)];
+    const schemas = ["main", ...attach.map((database) => database.schema)];
     for (const schema of schemas) {
       connection.exec(`PRAGMA "${schema}".journal_mode = WAL`);
       connection.exec(`PRAGMA "${schema}".synchronous = FULL`);
     }
     connection.exec("PRAGMA foreign_keys = ON");
-    assertFull(connection);
-    // Every transaction checks its level last, just before COMMIT.
-    const transaction = connection.transaction.bind(connection);
-    connection.transaction = ((run: (...args: unknown[]) => unknown) =>
-      transaction(function (this: unknown, ...args: unknown[]) {
-        const value = run.apply(this, args);
-        assertFull(connection);
-        return value;
-      })) as Database["transaction"];
+    guard = installFullSyncGuard(connection, schemas);
   } catch (error) {
+    guard = undefined;
     connection.close();
     throw error;
   }
@@ -128,10 +99,9 @@ async function handle(
       // An autocommit statement has no transaction wrapper to check; a
       // procedure that lowered the level fails and the next call is FULL again.
       try {
-        assertFull(db!);
+        guard?.assertFull();
       } catch (error) {
-        if (!db!.inTransaction)
-          for (const schema of schemas) db!.exec(`PRAGMA "${schema}".synchronous = FULL`);
+        if (!db!.inTransaction) guard?.restoreFull();
         throw error;
       }
       if (failure) throw failure.error;
@@ -160,6 +130,7 @@ async function handle(
       channels.clear();
       db?.close();
       db = undefined;
+      guard = undefined;
       return undefined;
     default:
       throw new Error(`Unknown write worker message ${message.kind}.`);

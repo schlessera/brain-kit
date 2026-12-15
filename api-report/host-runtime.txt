@@ -277,6 +277,17 @@ export "./internal/proc-identity" (./src/server/proc-identity.ts)
   procTasks
   readProcStat
 
+export "./internal/worker-runtime" (./src/worker-runtime.ts)
+  NativeFileVersions
+  RTK_WORKER_ENV
+  WORKER_DATA_ROOT
+  WORKER_EGRESS_TRANSPORT_ENV
+  WORKER_INFERENCE_DIR
+  WORKER_INFERENCE_SOCKET
+  WORKER_SCRATCH
+  createTurnTempPressure
+  nativeFileVersion
+
 export "./package.json" (./package.json) [asset]
 
 signatures (every public export and the types it is made of)

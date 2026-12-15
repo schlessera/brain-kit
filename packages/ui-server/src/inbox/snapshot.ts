@@ -185,7 +185,18 @@ function logicalState(db: Database): unknown[] {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map(({ name }) => [
       name,
-      db.query(`SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY rowid`).all(),
+      // Compare every part without expanding binary data into JSON byte keys.
+      name === "file_link_parts"
+        ? Array.from(
+            db
+              .query<
+                { link_id: string; part: number; bytes: Uint8Array; sha256: string | null },
+                []
+              >("SELECT link_id, part, bytes, sha256 FROM file_link_parts ORDER BY rowid")
+              .iterate(),
+            ({ link_id, part, bytes, sha256 }) => [link_id, part, hash(bytes), sha256],
+          )
+        : db.query(`SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY rowid`).all(),
     ]);
 }
 function validateDatabase(db: Database): void {

@@ -12,6 +12,7 @@ import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 // itself anywhere, carrying what it can read, and a tab shows untrusted content
 // under the app's host. A change to either is meant to be a reviewed diff.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,6 +60,8 @@ let fixture: string | undefined;
 let browser: Browser | undefined;
 let attacker: ReturnType<typeof Bun.serve> | undefined;
 let attackerOrigin = "";
+let publicServer: ReturnType<typeof Bun.serve> | undefined;
+let publicFetch: ((request: Request) => Response) | undefined;
 const attackerHits: string[] = [];
 const served: Record<"password" | "none", Served | undefined> = {
   password: undefined,
@@ -163,11 +166,15 @@ async function serve(mode: "password" | "none", brain: string, assets: string): 
           : {}),
       },
     ),
+    ...(mode === "password"
+      ? { publicArtifactOrigin: `http://localhost:${publicServer!.port}` }
+      : {}),
     registry: createStaticBackendRegistry([backend], backend.id),
     staticRoot: assets,
     observability: createRecordingObservability(),
   });
   if (mode === "password") {
+    publicFetch = app.publicArtifactFetch;
     const principal = seedServingDb(app.db, (seeding) =>
       createPrincipal(seeding, { authMethod: "password", label: "Penelope", ttlSeconds: 3600 }),
     );
@@ -218,6 +225,11 @@ beforeAll(
       // The client bundle uses fresh source plus ordinary package resolution.
       await runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook);
       fixture = await mkdtemp(resolve(tmpdir(), "odysseus-html-preview-"));
+      publicServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request) => publicFetch!(request),
+      });
       attacker = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
@@ -283,6 +295,7 @@ afterAll(() =>
     } finally {
       console.log("[measure] HTML native observation", JSON.stringify(observationMetrics));
       await browser?.close();
+      publicServer?.stop(true);
       await served.password?.stop();
       await served.none?.stop();
       attacker?.stop(true);
@@ -299,12 +312,21 @@ type Opened = {
   downloads: string[];
 };
 
+async function appPublicLinks(page: Page) {
+  return page.evaluate(async () => {
+    const response = await fetch("/api/files/links");
+    if (!response.ok) throw new Error("Could not read the owner's links");
+    return (await response.json()).links.map((link: { url: string }) => link.url);
+  });
+}
+
 /** The real viewer on one file. Only the app and the stand-in attacker are reachable. */
 async function openViewer(
   mode: "password" | "none",
   file: string,
   theme = "dark",
   width = 1280,
+  surface: "viewer" | "panel" = "viewer",
 ): Promise<Opened> {
   const app = served[mode]!;
   const context = await browser!.newContext({
@@ -343,12 +365,108 @@ async function openViewer(
     page.on("download", (download) => downloads.push(download.suggestedFilename())),
   );
   const page = await context.newPage();
-  await page.goto(`${app.origin}/?${new URLSearchParams({ file, theme })}`);
+  await page.goto(`${app.origin}/?${new URLSearchParams({ file, theme, surface })}`);
   await page.waitForFunction("window.__htmlPreviewFixture?.state().loading === false");
   return { page, context, app, outside, downloads };
 }
 
 if (executablePath) {
+  test("a public link opens interactive HTML in a signed-out browser and stops working on revoke", async () => {
+    const { page, context, app } = await openViewer(
+      "password",
+      "voyage/report.html",
+      "dark",
+      320,
+      "panel",
+    );
+    const recipient = await browser!.newContext();
+    try {
+      await page.getByRole("button", { name: "Share", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Create public link" }).click();
+      const dialog = page.getByRole("dialog", { name: "Create public link" });
+      expect(await dialog.innerText()).toContain("Anyone with the link");
+      expect(await appPublicLinks(page)).toEqual([]);
+      await dialog.getByRole("button", { name: "Create link" }).click();
+      const url = await dialog.getByRole("textbox", { name: "Public URL" }).inputValue();
+      expect(new URL(url).origin).toBe(`http://localhost:${publicServer!.port}`);
+      expect(await appPublicLinks(page)).toEqual([url]);
+      await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: app.origin });
+      await dialog.getByRole("button", { name: "Copy link" }).click();
+      await dialog.getByText("Link copied.").waitFor();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+
+      const tab = await recipient.newPage();
+      expect(
+        (await tab.goto(`${app.origin}/api/files/html?path=voyage/report.html`))?.status(),
+      ).toBe(401);
+      expect((await tab.goto(url))?.status()).toBe(200);
+      expect(await tab.locator("#ran").textContent()).toBe("Script ran in the tab");
+      expectIsolated(await report(tab));
+      expect(await recipient.cookies()).toEqual([]);
+      await dialog.getByRole("button", { name: "Revoke link" }).click();
+      await dialog.getByText("Link revoked.").waitFor();
+      expect((await tab.reload())?.status()).toBe(404);
+      expect(await tab.locator("body").innerText()).toContain("This shared link is unavailable");
+      expect(await appPublicLinks(page)).toEqual([]);
+    } finally {
+      await recipient.close();
+      await context.close();
+    }
+  });
+
+  test.each([320, 768])(
+    "the %d px Files drawer can scroll to revoke the last link",
+    async (width) => {
+      const path = "voyage/report.html";
+      const { page, context, app } = await openViewer("password", path, "dark", width, "panel");
+      const endpoint = app.origin + "/api/files/links";
+      const headers = { origin: app.origin };
+      const ids: string[] = [];
+      try {
+        await page.setViewportSize({ width, height: 640 });
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        const sha256 = createHash("sha256").update(REPORT).digest("hex");
+        for (let i = 0; i < 10; i++) {
+          const reply = await context.request.post(endpoint, { headers, data: { path, sha256 } });
+          expect(reply.status()).toBe(201);
+          ids.push((await reply.json()).id);
+        }
+        await page.getByRole("button", { name: "Close file", exact: true }).click();
+        await page.getByRole("button", { name: "Shared links" }).click();
+        const dialog = page.getByRole("dialog", { name: "Shared links" });
+        const buttons = dialog.getByRole("button", { name: "Revoke link" });
+        await buttons.nth(9).waitFor({ state: "attached" });
+        const last = buttons.last();
+        expect((await last.boundingBox())!.y).toBeGreaterThan(640);
+        const body = dialog.locator(".bk-overlay-body");
+        expect(await body.evaluate((el) => getComputedStyle(el).overflowY)).toMatch(
+          /^(auto|scroll)$/,
+        );
+        // Playwright's click scrolls hidden overflow programmatically. First
+        // prove a real wheel gesture puts the button under the pointer.
+        await body.hover();
+        await page.mouse.wheel(0, 5000);
+        await page.waitForFunction(
+          (button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          },
+          await last.elementHandle(),
+          { timeout: watchdogMs(10_000) },
+        );
+        await last.click();
+        await dialog.getByText("Link revoked.").waitFor();
+        expect(await appPublicLinks(page)).toHaveLength(9);
+      } finally {
+        try {
+          for (const id of ids) await context.request.delete(endpoint + "/" + id, { headers });
+        } finally {
+          await context.close();
+        }
+      }
+    },
+  );
+
   test.each(["svg", "png"])("a 20 MiB %s decodes in the file viewer", async (extension) => {
     const path = `voyage/ithaca.${extension}`;
     const { page, context } = await openViewer("none", path);
@@ -794,7 +912,10 @@ describe.skipIf(!executablePath)(
             expect(framed.parentTitle).toBe("threw:SecurityError");
 
             const tab = await openInTab(opened);
-            expect(tab.url()).toBe(`${app.origin}/api/files/html?path=voyage%2Freport.html`);
+            const sha256 = createHash("sha256").update(REPORT).digest("hex");
+            const pinned = `${app.origin}/api/files/html?path=voyage%2Freport.html&sha256=${sha256}`;
+            expect(frame.url()).toBe(pinned);
+            expect(tab.url()).toBe(pinned);
             expect(await tab.locator("#ran").textContent()).toBe("Script ran in the tab");
             const tabbed = await report(tab);
             expect(tabbed.ctx).toBe("tab");

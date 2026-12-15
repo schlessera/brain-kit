@@ -16,7 +16,7 @@
  * links made before the turn.
  */
 import { closeSync, existsSync, lstatSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   BRAIN_SCRATCH_DIR,
   BRAIN_WORKSPACES_DIR,
@@ -91,13 +91,14 @@ export const WORKER_AREA_ROOT = "/tmp/brain-worker-areas";
 export const WORKER_WORKTREE_ROOT = "/tmp/brain-worktrees";
 /** Where a worker reads shared reference source (#2432): `public/` and `private/`, one entry per published source. */
 export const WORKER_REFERENCE_ROOT = "/tmp/brain-reference";
+import { WORKER_DATA_ROOT } from "./worker-constants.js";
 /**
  * Where a strict worker reads its turn's data tree (#2848): the startup
  * documents plus this turn's own committed applications, with the turn's
  * search index at `.brain-index/`. Fixed, so the sandbox note naming it stays
  * byte-identical from turn to turn.
  */
-export const WORKER_DATA_ROOT = "/tmp/brain-worker-data";
+export { WORKER_DATA_ROOT };
 /**
  * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
  * (#1625). Only that worker's mount namespace holds it.
@@ -156,6 +157,14 @@ function unlinkScanned(dir: string, alias: ScannedAlias): void {
  * credential-free maintenance worker (#1648), which names the brain a safe
  * directory itself; a worker that cannot run leaves scratch read-only.
  */
+function hasAncestorGit(brain: string): boolean {
+  for (let dir = dirname(brain); ; dir = dirname(dir)) {
+    if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+  }
+}
+
 function* scratchIgnoredByGit(
   brain: string,
   maintenance?: import("./maintenance-worker.js").MaintenanceHost,
@@ -163,8 +172,37 @@ function* scratchIgnoredByGit(
   const git = Bun.which("git");
   const own = Boolean(lstatSync(join(brain, ".git"), { throwIfNoEntry: false }));
   const deadline = Date.now() + (maintenance?.admissionWaitMs ?? SCRATCH_ADMISSION_WAIT_MS);
-  if (!own) {
-    if (!git) return true;
+  if (!git) {
+    return own
+      ? { refused: "git is not available to confirm .brain/scratch/ is gitignored" }
+      : true;
+  }
+  // Query check-ignore directly first: inside either an own repo or a parent
+  // repo, exit 0 (ignored) and exit 1 (not ignored) settle in one maintenance
+  // worker instead of running rev-parse first. Only exit 128 without a local
+  // `.git` needs parent-repo disambiguation.
+  const exitCode = yield* admittedGitSteps(
+    brain,
+    ["check-ignore", "-q", "--no-index", "--", BRAIN_SCRATCH_DIR],
+    deadline,
+    maintenance,
+  );
+  if (exitCode === 0) return true;
+  if (exitCode === 1) {
+    return {
+      refused:
+        ".brain/scratch/ is not gitignored, so a file written there could be committed; run `brain doctor --fix` outside a hosted turn",
+    };
+  }
+  if (exitCode === 127) {
+    return {
+      refused: own
+        ? "git could not confirm .brain/scratch/ is gitignored"
+        : "git could not run to confirm .brain/scratch/ is gitignored",
+    };
+  }
+  if (!own && exitCode === 128) {
+    if (!hasAncestorGit(brain)) return true;
     const inRepo = yield* admittedGitSteps(
       brain,
       ["rev-parse", "--git-dir"],
@@ -175,20 +213,7 @@ function* scratchIgnoredByGit(
       return { refused: "git could not run to confirm .brain/scratch/ is gitignored" };
     if (inRepo !== 0) return true;
   }
-  if (!git) return { refused: "git is not available to confirm .brain/scratch/ is gitignored" };
-  const exitCode = yield* admittedGitSteps(
-    brain,
-    ["check-ignore", "-q", "--no-index", "--", BRAIN_SCRATCH_DIR],
-    deadline,
-    maintenance,
-  );
-  if (exitCode === 0) return true;
-  return {
-    refused:
-      exitCode === 1
-        ? ".brain/scratch/ is not gitignored, so a file written there could be committed; run `brain doctor --fix` outside a hosted turn"
-        : "git could not confirm .brain/scratch/ is gitignored",
-  };
+  return { refused: "git could not confirm .brain/scratch/ is gitignored" };
 }
 
 /**

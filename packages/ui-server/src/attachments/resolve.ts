@@ -4,7 +4,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
 import type { MessageAttachment } from "./context.js";
-import { readVerified } from "./files.js";
+import { attachmentRoot, verifyAttachmentFile } from "./files.js";
 import { FILE_ID, toAttachmentFile } from "./store.js";
 
 /**
@@ -37,7 +37,7 @@ export async function resolveAttachmentRefs(
   // Read after every earlier save and acceptance on the write channel.
   await store.settled?.();
   const rows = store.attachments(ids);
-  const result: MessageAttachment[] = [];
+  const validated: Array<{ id: string; row: NonNullable<ReturnType<typeof rows.get>> }> = [];
   for (const id of ids) {
     const row = rows.get(id);
     if (!row || row.state !== "stored")
@@ -48,13 +48,25 @@ export async function resolveAttachmentRefs(
           store.attachmentRef(id, "outgoing", scope.draftId))
       : scope.sessionId !== undefined && store.attachmentRef(id, "message", scope.sessionId);
     if (!bound) throw Error("An attached file does not belong to this draft. Attach it again.");
-    const read = await readVerified(brainRoot, row);
-    if (!read.ok)
+    validated.push({ id, row });
+  }
+  let root: string;
+  try {
+    root = await attachmentRoot(brainRoot);
+  } catch {
+    throw Error("An attached original is missing. Attach it again.");
+  }
+  const checks = await Promise.all(validated.map(({ row }) => verifyAttachmentFile(root, row)));
+  const result: MessageAttachment[] = [];
+  for (let i = 0; i < validated.length; i++) {
+    const check = checks[i]!;
+    if (!check.ok)
       throw Error(
-        read.reason === "changed"
+        check.reason === "changed"
           ? "An attached original changed since it was stored. Attach it again."
           : "An attached original is missing. Attach it again.",
       );
+    const { id, row } = validated[i]!;
     result.push({
       ...toAttachmentFile(row),
       ...(row.kind === "image" ? { inline: frameIds.includes(id) } : {}),

@@ -23,9 +23,9 @@ import type { CreatePiBackendOptions, SessionEnv } from "./backend-options.js";
 import type { TurnContext } from "./turn-context.js";
 import {
   appendedFrameBytes,
+  parsePiWorkerMessage,
   PI_PIPE_MAX_BYTES,
   pipeMessages,
-  piWorkerMessage,
   PiInputSafetyUnavailableError,
   SessionTooLargeError,
   snapshotFrameBytes,
@@ -150,7 +150,7 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
   for await (const raw of pipeMessages(child.stdout)) {
     let msg: PiWorkerMessage;
     try {
-      msg = piWorkerMessage.parse(raw);
+      msg = parsePiWorkerMessage(raw);
       if (state.ended) throw new Error("Pi worker sent a message after turn completion");
     } catch (error) {
       // The dispatcher never sees a frame refused here. Retain loss for an
@@ -264,13 +264,14 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
       receipts.persist();
     } else if (msg.type === "transcript_append") {
       if (!state.active) throw new Error("Pi worker sent transcript state outside the turn");
-      const held = receipts.latestEntries;
-      if (!held.length || msg.base !== held.length)
+      const heldLength = receipts.entryCount ?? receipts.latestEntries.length;
+      if (!heldLength || msg.base !== heldLength)
         throw new Error("Pi worker sent a transcript append that does not extend its transcript");
       const bytes = transcriptBytes + appendedFrameBytes(msg.entries);
       if (bytes > PI_PIPE_MAX_BYTES) throw new SessionTooLargeError();
       transcriptBytes = bytes;
-      for (const entry of msg.entries) held.push(entry);
+      if (receipts.appendEntries) receipts.appendEntries(msg.entries);
+      else for (const entry of msg.entries) receipts.latestEntries.push(entry);
       acknowledgePrompt(msg.entries);
       receipts.persist();
     } else if (msg.type === "done") {

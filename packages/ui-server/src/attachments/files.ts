@@ -28,6 +28,59 @@ export async function attachmentRoot(brainRoot: string): Promise<string> {
 }
 
 type VerifiedRead = { ok: true; bytes: Uint8Array } | { ok: false; reason: "missing" | "changed" };
+type VerifiedCheck = { ok: true } | { ok: false; reason: "missing" | "changed" };
+
+const VERIFY_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Verify one recorded original against a pre-resolved attachment root by
+ * streaming its bytes through SHA-256 without buffering the full file (#6206).
+ */
+export async function verifyAttachmentFile(
+  root: string,
+  row: Pick<AttachmentRow, "file_id" | "stored_name" | "bytes" | "sha256">,
+): Promise<VerifiedCheck> {
+  if (
+    !FILE_ID.test(row.file_id) ||
+    row.stored_name.includes("/") ||
+    row.stored_name.startsWith(".")
+  )
+    return { ok: false, reason: "changed" };
+  const dir = join(root, row.file_id);
+  const abs = join(dir, row.stored_name);
+  let file;
+  try {
+    const dirInfo = await lstat(dir);
+    if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) return { ok: false, reason: "changed" };
+    if ((await realpath(abs)) !== abs) return { ok: false, reason: "changed" };
+    file = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { ok: false, reason: code === "ENOENT" ? "missing" : "changed" };
+  }
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size !== row.bytes || stat.size > ATTACHMENT_MAX_FILE_BYTES)
+      return { ok: false, reason: "changed" };
+    const hash = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(Math.min(VERIFY_CHUNK_BYTES, row.bytes + 1));
+    let total = 0;
+    const limit = row.bytes + 1;
+    while (total < limit) {
+      const toRead = Math.min(chunk.length, limit - total);
+      const read = await file.read(chunk, 0, toRead, total);
+      if (!read.bytesRead) break;
+      total += read.bytesRead;
+      if (total > row.bytes) return { ok: false, reason: "changed" };
+      hash.update(chunk.subarray(0, read.bytesRead));
+    }
+    if (total !== row.bytes) return { ok: false, reason: "changed" };
+    if (hash.digest("hex") !== row.sha256) return { ok: false, reason: "changed" };
+    return { ok: true };
+  } finally {
+    await file.close();
+  }
+}
 
 /**
  * Read one recorded original, verified against its record: a regular file
@@ -67,7 +120,7 @@ export async function readVerified(
     if (!stat.isFile() || stat.size !== row.bytes || stat.size > ATTACHMENT_MAX_FILE_BYTES)
       return { ok: false, reason: "changed" };
     // One byte more than recorded proves growth after stat.
-    const buffer = Buffer.alloc(row.bytes + 1);
+    const buffer = Buffer.allocUnsafe(row.bytes + 1);
     let size = 0;
     while (size < buffer.length) {
       const read = await file.read(buffer, size, buffer.length - size, size);
@@ -78,7 +131,7 @@ export async function readVerified(
     const bytes = buffer.subarray(0, size);
     if (createHash("sha256").update(bytes).digest("hex") !== row.sha256)
       return { ok: false, reason: "changed" };
-    return { ok: true, bytes: new Uint8Array(bytes) };
+    return { ok: true, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   } finally {
     await file.close();
   }

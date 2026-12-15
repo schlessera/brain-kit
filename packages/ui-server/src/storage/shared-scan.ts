@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { processLiveness, processStart, SELF } from "../brain/process-identity.js";
+import { processStart, SELF, verifyProcessLiveness } from "../brain/process-identity.js";
 import type { Source } from "./history-model.js";
 import { storageBrainKey } from "./history-store.js";
 import { STORAGE_SERVER_LIMITS, type StorageCollection } from "./collect.js";
@@ -81,7 +81,7 @@ function sharedStorageScan(
       // processes stop. Never signal a reused PID, a different owner, or a
       // process whose identity cannot be confirmed (`processLiveness`).
       const confirmed = (worker: SharedScan["inherited"][number]) =>
-        alive(worker) && processLiveness(worker.pid, worker.start) === true;
+        alive(worker) && verifyProcessLiveness(worker.pid, worker.start) === true;
       for (const worker of scan.inherited) {
         if (!confirmed(worker)) continue;
         try {

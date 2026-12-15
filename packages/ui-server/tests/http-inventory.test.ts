@@ -41,6 +41,7 @@ test("real app method/path inventory equals the complete classified HTTP specifi
         "/api/brain/search",
         "/api/brain/stats",
         "/api/brain/stats/history",
+        "/api/files/links/*",
         "/api/google/*",
         "/api/google/approvals*",
         "/api/google/training-confirmations*",

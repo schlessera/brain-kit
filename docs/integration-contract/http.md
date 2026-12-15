@@ -1400,6 +1400,21 @@ real-Chrome test fails on it. `GET /api/files/content?raw=1` and its CSP are
 unchanged. The SDK's default service-worker policy never answers an `/api`
 navigation from the app shell.
 
+For HTML, the JSON content response adds `FileContentResponse.htmlSha256?: string`
+(#6256), the lowercase SHA-256 hex digest of the original bytes. Files uses
+it to pin preview requests and publication to the same file version.
+[Public HTML links](../http-api.md#public-html-links) use an opt-in, separate
+handler for the public copy and retain the same script and network isolation.
+The host owner manages links through internal Files routes. A recipient can
+read only the selected snapshot, including after the original changes, until
+the owner revokes the link. A detected checksum mismatch stops delivery and
+the owner's list reports the failure time in place of the public URL.
+The owner's capability request distinguishes an invalid configured origin
+or a temporary database from an unconfigured host without disclosing
+configuration values.
+If the private and public hostnames coincide, the owner can still list
+and revoke copies. The app withholds URLs and refuses new publications.
+
 <a id="account-partition-key-additive-1014"></a>
 
 ### Account partition key (additive, #1014)

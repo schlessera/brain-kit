@@ -17,6 +17,31 @@ import * as writes from "./interactive-share-writes.js";
 
 export function createInteractiveShares(db: Database, root: string) {
   const call = procedureCaller(db, writes, { root }, inboxWriter(db));
+  const pendingRuns = new Map<string, number>();
+  const pendingSessions = new Map<string, number>();
+  const trackRun = <T>(runId: string, promise: Promise<T>): Promise<T> => {
+    pendingRuns.set(runId, (pendingRuns.get(runId) ?? 0) + 1);
+    return promise.finally(() => {
+      const next = (pendingRuns.get(runId) ?? 1) - 1;
+      if (next <= 0) pendingRuns.delete(runId);
+      else pendingRuns.set(runId, next);
+    });
+  };
+  const trackSession = <T>(sessionId: string | undefined, promise: Promise<T>): Promise<T> => {
+    if (!sessionId) return promise;
+    pendingSessions.set(sessionId, (pendingSessions.get(sessionId) ?? 0) + 1);
+    return promise.finally(() => {
+      const next = (pendingSessions.get(sessionId) ?? 1) - 1;
+      if (next <= 0) pendingSessions.delete(sessionId);
+      else pendingSessions.set(sessionId, next);
+    });
+  };
+  const hasShareRowForRun = (runId: string) =>
+    pendingRuns.has(runId) ||
+    db.query("SELECT 1 FROM inbox_interactive_shares WHERE run_id = ?").get(runId) !== null;
+  const hasShareRowForSession = (sessionId: string) =>
+    pendingSessions.has(sessionId) ||
+    db.query("SELECT 1 FROM inbox_interactive_shares WHERE session_id = ?").get(sessionId) !== null;
   const authorize = (current: () => boolean) => {
     if (!current()) throw new Error("Share principal or turn is no longer authorized");
   };
@@ -29,7 +54,10 @@ export function createInteractiveShares(db: Database, root: string) {
       current: () => boolean,
     ) {
       authorize(current);
-      return call("start", principalId, runId, sessionId, stagingId);
+      return trackRun(
+        runId,
+        trackSession(sessionId, call("start", principalId, runId, sessionId, stagingId)),
+      );
     },
     resolveSession(
       principalId: string,
@@ -40,8 +68,14 @@ export function createInteractiveShares(db: Database, root: string) {
       authorize(current);
       return call("resolveSession", principalId, stagingId, requested);
     },
-    bind: (runId: string, sessionId: string) => call("bind", runId, sessionId),
-    end: (runId: string) => call("end", runId),
+    async bind(runId: string, sessionId: string) {
+      if (!hasShareRowForRun(runId)) return;
+      return trackSession(sessionId, call("bind", runId, sessionId));
+    },
+    async end(runId: string) {
+      if (!hasShareRowForRun(runId)) return;
+      return call("end", runId);
+    },
     async apply(
       principalId: string,
       runId: string,
@@ -51,6 +85,9 @@ export function createInteractiveShares(db: Database, root: string) {
       apply: () => Promise<BrainApplicationResult>,
     ): Promise<BrainApplicationResult> {
       authorize(current);
+      if (!hasShareRowForRun(runId) && (!sessionId || !hasShareRowForSession(sessionId))) {
+        return apply();
+      }
       const reserved = await call("reserveApplication", principalId, runId, sessionId, input);
       if (reserved.kind === "replay") return reserved.result;
       authorize(current);

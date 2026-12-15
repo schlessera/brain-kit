@@ -450,10 +450,12 @@ export function createTurnRecorder(
   // Read here, once the writers it records through exist.
   holdsGoogle();
 
-  function ensureRoot(includeSessionAttr = false) {
+  let rootSessionId: string | undefined;
+  function ensureRoot(_includeSessionAttr = false) {
     if (rootStarted) return;
     turn.lifecycle?.firstFrame(null);
     rootStarted = true;
+    rootSessionId = sessionId;
     store.startSpan({
       spanId: rootSpanId,
       runId,
@@ -470,7 +472,7 @@ export function createTurnRecorder(
       // from the environment.
       attrs: {
         "gen_ai.operation.name": SPAN_OP_INVOKE_AGENT,
-        ...(includeSessionAttr && sessionId ? { "session.id": sessionId } : {}),
+        ...(sessionId ? { "session.id": sessionId } : {}),
         ...(turn.profileId ? { "brain.profile_id": turn.profileId } : {}),
         ...(turn.billingMode ? { "brain.billing_mode": turn.billingMode } : {}),
         ...(turn.pricingRoute ? { "brain.pricing_route": turn.pricingRoute } : {}),
@@ -531,7 +533,8 @@ export function createTurnRecorder(
             const wasStarted = rootStarted;
             ensureRoot(true);
             // The root may have been opened before the session had a name.
-            if (wasStarted) {
+            if (wasStarted && rootSessionId !== msg.sessionId) {
+              rootSessionId = msg.sessionId;
               store.patchSpan(rootSpanId, {
                 sessionId: msg.sessionId,
                 attrs: { "session.id": msg.sessionId },

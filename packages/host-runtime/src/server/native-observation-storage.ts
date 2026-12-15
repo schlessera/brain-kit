@@ -58,14 +58,14 @@ export function nativeObservationIdentity(realBrainPath: string, sessionId: stri
 }
 async function location(
   storage: NativeObservationStorage,
-): Promise<{ path: string; identity: string }> {
+): Promise<{ path: string; identity: string; brain: string }> {
   const brain = await realpath(storage.brainPath),
     root = resolve(storage.directory);
   if (isWithin(root, brain))
     throw new Error("Native observation storage must not contain the brain.");
   await directory(root, brain);
   const identity = nativeObservationIdentity(brain, storage.sessionId);
-  return { path: join(root, identity + ".json"), identity };
+  return { path: join(root, identity + ".json"), identity, brain };
 }
 function validVersion(value: unknown): value is NativeFileVersion {
   if (!value || typeof value !== "object") return false;
@@ -117,11 +117,12 @@ export async function saveNativeObservations(
   storage: NativeObservationStorage,
   value: RecordData,
 ): Promise<void> {
-  const { path, identity } = await location(storage);
+  const { path, identity, brain } = await location(storage);
   const bytes = JSON.stringify({ schema: 1, identity, ...value });
   if (Buffer.byteLength(bytes) > MAX_BYTES)
     throw new Error("Native observation storage exceeds its byte bound.");
   const temp = path + "." + randomUUID() + ".tmp";
+  let renamed = false;
   try {
     const handle = await open(
       temp,
@@ -135,10 +136,11 @@ export async function saveNativeObservations(
       await handle.close();
     }
     // Replacing a leaf never mutates a linked inode or follows a symlink.
-    await directory(dirname(path), await realpath(storage.brainPath));
+    await directory(dirname(path), brain);
     await rename(temp, path);
+    renamed = true;
     await syncDirectory(dirname(path));
   } finally {
-    await rm(temp, { force: true });
+    if (!renamed) await rm(temp, { force: true });
   }
 }

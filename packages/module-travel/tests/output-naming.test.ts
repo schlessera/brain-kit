@@ -3,21 +3,25 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import { join } from "path";
 import sharp from "sharp";
 import * as exifr from "exifr";
-import { cleanup, makeTempBrain, runCli } from "../../core/tests/cli-harness.js";
+import { cleanup, makeTempBrain, runCli, type CliResult } from "../../core/tests/cli-harness.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
+import type { PhotoReport, PhotoResult } from "../src/photo.js";
+import { parseGpx } from "../src/route-gpx.js";
 import { taggedPhoto } from "./photo-fixtures.js";
 import { validateOutputNaming } from "../src/output-naming.js";
 
 const roots: string[] = [];
 const hash = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 const track = readFileSync(join(import.meta.dir, "fixtures/routes/odysseus.gpx"));
-let plain: Buffer, tagged: Buffer, invalid: Buffer;
+let plain: Buffer, portrait: Buffer, tagged: Buffer, invalid: Buffer;
 beforeAll(async () => {
   plain = await sharp({ create: { width: 24, height: 12, channels: 3, background: "white" } })
     .jpeg()
     .toBuffer();
+  portrait = await sharp(plain).rotate(90).jpeg().toBuffer();
   tagged = await taggedPhoto({ date: "2026:09:27 00:30:00", offset: "+14:00", fraction: "123" });
   invalid = await taggedPhoto({ date: "2026:02:30 12:00:00" });
-  expect(plain.length).toBeGreaterThan(0);
+  expect((await sharp(plain).metadata()).format).toBe("jpeg");
   expect((await exifr.parse(tagged, { reviveValues: false })).DateTimeOriginal).toBe(
     "2026:09:27 00:30:00",
   );
@@ -31,7 +35,7 @@ function brain(): string {
   );
   mkdirSync(join(root, "inputs"));
   writeFileSync(join(root, "inputs/IMG_4711.jpg"), plain);
-  writeFileSync(join(root, "inputs/IMG_4712.jpg"), plain);
+  writeFileSync(join(root, "inputs/IMG_4712.jpg"), portrait);
   writeFileSync(join(root, "inputs/camera.jpg"), tagged);
   writeFileSync(join(root, "inputs/invalid.jpg"), invalid);
   writeFileSync(join(root, "inputs/Recorded.GPX"), track);
@@ -40,10 +44,71 @@ function brain(): string {
 afterEach(() => {
   for (const root of roots.splice(0)) cleanup(root);
 });
-const photo = (root: string, flags: string[] = [], input = "inputs/IMG_4711.jpg", env = {}) =>
-  runCli(root, ["travel", "photo", input, "--to", "copies", ...flags, "--json"], env);
-const route = (root: string, flags: string[] = []) =>
-  runCli(root, ["travel", "route", "inputs/Recorded.GPX", "--to", "routes", ...flags, "--json"]);
+// Keep actual process timezones, stdio and exit statuses at the bin boundary.
+// Other combinations run the same CLI serially with a fresh brain context.
+const photo = (
+  root: string,
+  flags: string[],
+  input = "inputs/IMG_4711.jpg",
+  run = runCliInProcess,
+) => run(root, ["travel", "photo", input, "--to", "copies", ...flags, "--json"]);
+const route = (root: string, flags: string[], run = runCliInProcess) =>
+  run(root, ["travel", "route", "inputs/Recorded.GPX", "--to", "routes", ...flags, "--json"]);
+
+async function checkCopy(root: string, file: PhotoResult) {
+  const bytes = readFileSync(join(root, file.output));
+  expect(file.bytes, "PHOTO_SAVED_BYTES").toBe(bytes.length);
+  const info = await sharp(bytes).metadata();
+  expect(info.format, "PHOTO_SAVED_FORMAT").toBe("jpeg");
+  expect([file.width, file.height], "PHOTO_SAVED_DIMENSIONS").toEqual([info.width, info.height]);
+}
+
+async function savedPhoto(root: string, result: CliResult, input: string) {
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  const report: PhotoReport = JSON.parse(result.stdout).photo;
+  expect(report.errors, "PHOTO_UNEXPECTED_ERRORS").toEqual([]);
+  expect(report.files, "PHOTO_SINGLE_RESULT").toHaveLength(1);
+  const file = report.files[0];
+  expect(file.source, "PHOTO_INPUT_PATH").toBe(input);
+  await checkCopy(root, file);
+  return file;
+}
+
+function savedRoute(root: string, result: CliResult, path: string, dateSource: "flag" | "none") {
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  const saved = JSON.parse(result.stdout).route;
+  expect(saved.gpx, "ROUTE_NAMED_PATH").toBe(path);
+  expect(saved.date_source, "ROUTE_DATE_SOURCE").toBe(dateSource);
+  expect(saved, "ROUTE_LOCAL_REPORT").toEqual(
+    expect.objectContaining({
+      source_kind: "local_gpx",
+      points: 4,
+      segments: 1,
+      recorded_duration_s: 180,
+      ascent_m: 20,
+      trim: { start_m: 0, end_m: 0 },
+    }),
+  );
+  expect(saved.distance_km, "ROUTE_DISTANCE").toBeCloseTo(0.333585, 6);
+  expect(existsSync(join(root, path)), "ROUTE_FILE_PUBLISHED").toBe(true);
+  const written = readFileSync(join(root, path), "utf8");
+  expect(parseGpx(written).segments, "ROUTE_SAVED_POINTS").toEqual(
+    parseGpx(track.toString()).segments,
+  );
+  expect(written, "ROUTE_SOURCE_METADATA").not.toContain("Departure to be trimmed");
+  return written;
+}
+
+function refused(root: string, command: "photo" | "route", result: CliResult, message: string) {
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr.trim(), "NAMING_DIAGNOSTIC").toBe(
+    command === "route" ? "Route import failed: " + message : message,
+  );
+  expect(existsSync(join(root, command === "photo" ? "copies" : "routes"))).toBe(false);
+}
 
 const DATE_REFUSAL = "--date requires a valid calendar date in YYYY-MM-DD form.";
 const SLUG_REFUSAL =
@@ -113,69 +178,57 @@ describe("output naming rules", () => {
   });
 });
 
-describe("real CLI output naming", () => {
+describe.serial("real CLI output naming", () => {
+  const camera = "inputs/camera.jpg";
+  const captured = "2026-09-27T00:30:00.123+14:00";
+
   test("legacy names report no applied naming date with nonempty capture metadata", async () => {
     const root = brain();
-    const p = await photo(root, [], "inputs/camera.jpg");
-    expect(p.code).toBe(0);
-    const file = JSON.parse(p.stdout).photo.files[0];
-    expect(file.captured_at).toBe("2026-09-27T00:30:00.123+14:00");
-    expect(file.output).toBe("copies/camera.jpg");
-    expect(file.date_source).toBe("none");
-    for (const flags of [
-      ["--date", "2026-09-28"],
-      ["--date", "2026-09-28", "--force-date"],
-    ]) {
-      const p = await photo(root, flags, "inputs/camera.jpg");
-      expect(p.code).toBe(0);
-      expect(JSON.parse(p.stdout).photo.files[0]).toMatchObject({
-        date_source: "none",
-        captured_at: file.captured_at,
-      });
+    for (const [flags, name] of [
+      [[], "camera.jpg"],
+      [["--date", "2026-09-28"], "camera-2.jpg"],
+      [["--date", "2026-09-28", "--force-date"], "camera-3.jpg"],
+    ] as const) {
+      const file = await savedPhoto(root, await photo(root, [...flags], camera), camera);
+      expect(file.output, "LEGACY_PHOTO_SUFFIX").toBe("copies/" + name);
+      expect(file.captured_at).toBe(captured);
+      expect(file.date_source).toBe("none");
     }
-    const r = await route(root, ["--date", "2026-09-28"]);
-    expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout).route).toMatchObject({
-      gpx: "routes/recorded.gpx",
-      date_source: "none",
-    });
-    expect(hash(readFileSync(join(root, "inputs/camera.jpg")))).toBe(hash(tagged));
+    savedRoute(root, await route(root, ["--date", "2026-09-28"]), "routes/recorded.gpx", "none");
+    expect(hash(readFileSync(join(root, camera)))).toBe(hash(tagged));
     expect(hash(readFileSync(join(root, "inputs/Recorded.GPX")))).toBe(hash(track));
   });
 
   test("named photos use camera calendar date unless a valid flag is forced", async () => {
     const root = brain();
-    for (const tz of ["Pacific/Honolulu", "Pacific/Kiritimati"]) {
-      const p = await photo(
+    const flags = ["--name", "Ferry to Scheria", "--date", "2026-09-28"];
+    for (const [tz, suffix] of [
+      ["Pacific/Honolulu", ""],
+      ["Pacific/Kiritimati", "-2"],
+    ]) {
+      const p = await runCli(
         root,
-        ["--name", "Ferry to Scheria", "--date", "2026-09-28"],
-        "inputs/camera.jpg",
+        ["travel", "photo", camera, "--to", "copies", ...flags, "--json"],
         { TZ: tz },
       );
-      expect(p.code).toBe(0);
-      const file = JSON.parse(p.stdout).photo.files[0];
-      expect(file.captured_at).toBe("2026-09-27T00:30:00.123+14:00");
-      expect(file.output).toMatch(/^copies\/2026-09-27-ferry-to-scheria(?:-2)?\.jpg$/);
+      const file = await savedPhoto(root, p, camera);
+      expect(file.captured_at).toBe(captured);
+      expect(file.output).toBe("copies/2026-09-27-ferry-to-scheria" + suffix + ".jpg");
       expect(file.date_source).toBe("exif");
     }
-    const forced = await photo(
-      root,
-      ["--name", "Ferry to Scheria", "--date", "2026-09-28", "--force-date"],
-      "inputs/camera.jpg",
-    );
-    expect(forced.code).toBe(0);
-    expect(JSON.parse(forced.stdout).photo.files[0]).toMatchObject({
+    const forced = await photo(root, [...flags, "--force-date"], camera, runCli);
+    expect(await savedPhoto(root, forced, camera)).toMatchObject({
       output: "copies/2026-09-28-ferry-to-scheria.jpg",
       date_source: "flag",
-      captured_at: "2026-09-27T00:30:00.123+14:00",
+      captured_at: captured,
     });
-    const exifOnly = await photo(root, ["--name", "Camera date"], "inputs/camera.jpg");
-    expect(exifOnly.code).toBe(0);
-    expect(JSON.parse(exifOnly.stdout).photo.files[0]).toMatchObject({
+    const exifOnly = await photo(root, ["--name", "Camera date"], camera);
+    expect(await savedPhoto(root, exifOnly, camera)).toMatchObject({
       output: "copies/2026-09-27-camera-date.jpg",
       date_source: "exif",
+      captured_at: captured,
     });
-    expect(hash(readFileSync(join(root, "inputs/camera.jpg")))).toBe(hash(tagged));
+    expect(hash(readFileSync(join(root, camera)))).toBe(hash(tagged));
   });
 
   test("missing or invalid EXIF falls back to the flag or undated", async () => {
@@ -190,14 +243,12 @@ describe("real CLI output naming", () => {
         [["--name", "Ferry to Scheria"], "undated-ferry-to-scheria.jpg", "none"],
       ] as const) {
         const result = await photo(root, [...flags], input);
-        expect(result.code).toBe(0);
-        const file = JSON.parse(result.stdout).photo.files[0];
+        const file = await savedPhoto(root, result, input);
         expect(file).toMatchObject({
           output: "copies/" + expected,
           date_source: source,
           captured_at: null,
         });
-        expect(readFileSync(join(root, file.output)).length).toBeGreaterThan(0);
       }
     }
   });
@@ -205,161 +256,179 @@ describe("real CLI output naming", () => {
   test("batch naming and existing outputs retain non-overwriting suffixes", async () => {
     const root = brain();
     mkdirSync(join(root, "copies"));
-    const occupied = join(root, "copies/2026-09-27-ferry-to-scheria.jpg");
+    const stem = "2026-09-27-ferry-to-scheria";
+    const occupied = join(root, "copies", stem + ".jpg");
     writeFileSync(occupied, "Odysseus keeps the existing copy");
-    const result = await runCli(root, [
+    const inputs = ["inputs/IMG_4711.jpg", "inputs/IMG_4712.jpg"];
+    for (const [to, suffixes] of [
+      ["copies", ["-2", "-3"]],
+      ["fresh-copies", ["", "-2"]],
+    ] as const) {
+      const result = await runCliInProcess(root, [
+        "travel",
+        "photo",
+        ...inputs,
+        "--to",
+        to,
+        "--name",
+        "Ferry to Scheria",
+        "--date",
+        "2026-09-27",
+        "--json",
+      ]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      const report: PhotoReport = JSON.parse(result.stdout).photo;
+      expect(report.errors).toEqual([]);
+      const paths = suffixes.map((suffix) => stem + suffix + ".jpg");
+      expect(report.files.map((f) => f.output)).toEqual(paths.map((name) => to + "/" + name));
+      expect(
+        report.files.map((f) => f.source),
+        "BATCH_SOURCE_ORDER",
+      ).toEqual(inputs);
+      expect(report.files.map((f) => f.date_source)).toEqual(["flag", "flag"]);
+      expect(
+        report.files.map((f) => [f.width, f.height]),
+        "BATCH_INPUT_IDENTITY",
+      ).toEqual([
+        [24, 12],
+        [12, 24],
+      ]);
+      for (const file of report.files) await checkCopy(root, file);
+      expect(readdirSync(join(root, to)).sort(), "BATCH_PUBLISHED_FILES").toEqual(
+        (to === "copies" ? [stem + ".jpg", ...paths] : paths).sort(),
+      );
+    }
+    expect(readFileSync(occupied, "utf8")).toBe("Odysseus keeps the existing copy");
+    expect(hash(readFileSync(join(root, inputs[0])))).toBe(hash(plain));
+    expect(hash(readFileSync(join(root, inputs[1])))).toBe(hash(portrait));
+  });
+
+  test("a failed middle input consumes no suffix and keeps both successful copies", async () => {
+    const root = brain();
+    const result = await runCliInProcess(root, [
       "travel",
       "photo",
       "inputs/IMG_4711.jpg",
+      "inputs/Recorded.GPX",
       "inputs/IMG_4712.jpg",
       "--to",
       "copies",
       "--name",
-      "Ferry to Scheria",
-      "--date",
-      "2026-09-27",
+      "Ferry",
       "--json",
     ]);
-    expect(result.code).toBe(0);
-    const report = JSON.parse(result.stdout).photo;
-    expect(report.errors).toEqual([]);
-    expect(report.files).toHaveLength(2);
-    expect(report.files.map((f: any) => f.output)).toEqual([
-      "copies/2026-09-27-ferry-to-scheria-2.jpg",
-      "copies/2026-09-27-ferry-to-scheria-3.jpg",
+    expect(result.code, "PARTIAL_PHOTO_EXIT").toBe(2);
+    expect(result.stderr).toBe("");
+    const report: PhotoReport = JSON.parse(result.stdout).photo;
+    expect(
+      report.errors.map((e) => e.source),
+      "PARTIAL_PHOTO_ERRORS",
+    ).toEqual(["inputs/Recorded.GPX"]);
+    expect(
+      report.files.map((f) => [f.source, f.output]),
+      "PARTIAL_PHOTO_OUTPUTS",
+    ).toEqual([
+      ["inputs/IMG_4711.jpg", "copies/undated-ferry.jpg"],
+      ["inputs/IMG_4712.jpg", "copies/undated-ferry-2.jpg"],
     ]);
-    expect(report.files.map((f: any) => f.date_source)).toEqual(["flag", "flag"]);
-    expect(readFileSync(occupied, "utf8")).toBe("Odysseus keeps the existing copy");
-    expect(hash(readFileSync(join(root, "inputs/IMG_4711.jpg")))).toBe(hash(plain));
-    expect(hash(readFileSync(join(root, "inputs/IMG_4712.jpg")))).toBe(hash(plain));
-    for (const file of report.files)
-      expect((await sharp(join(root, file.output)).metadata()).format).toBe("jpeg");
-    const fresh = await runCli(root, [
-      "travel",
-      "photo",
-      "inputs/IMG_4711.jpg",
-      "inputs/IMG_4712.jpg",
-      "--to",
-      "fresh-copies",
-      "--name",
-      "Ferry to Scheria",
-      "--date",
-      "2026-09-27",
-      "--json",
-    ]);
-    expect(fresh.code).toBe(0);
-    expect(JSON.parse(fresh.stdout).photo.files.map((f: any) => f.output)).toEqual([
-      "fresh-copies/2026-09-27-ferry-to-scheria.jpg",
-      "fresh-copies/2026-09-27-ferry-to-scheria-2.jpg",
+    for (const file of report.files) await checkCopy(root, file);
+    expect(readdirSync(join(root, "copies")).sort()).toEqual([
+      "undated-ferry-2.jpg",
+      "undated-ferry.jpg",
     ]);
   });
 
   test("named local routes report the applied flag date without using track timestamps", async () => {
     const root = brain();
-    for (const [flags, expected, source] of [
-      [
-        ["--name", "Ferry to Scheria", "--date", "2026-09-27"],
-        "2026-09-27-ferry-to-scheria.gpx",
-        "flag",
-      ],
-      [["--name", "Ferry to Scheria"], "ferry-to-scheria.gpx", "none"],
-    ] as const) {
-      const r = await route(root, [...flags]);
-      expect(r.code).toBe(0);
-      const saved = JSON.parse(r.stdout).route;
-      expect(saved).toMatchObject({
-        gpx: "routes/" + expected,
-        date_source: source,
-        source_kind: "local_gpx",
-        points: 4,
-      });
-      expect(saved.distance_km).toBeGreaterThan(0);
-      expect(readFileSync(join(root, saved.gpx), "utf8")).toContain("<trkpt");
-    }
-    const repeated = await route(root, ["--name", "Ferry to Scheria", "--date", "2026-09-27"]);
-    expect(repeated.code).toBe(0);
-    expect(JSON.parse(repeated.stdout).route.gpx).toBe("routes/2026-09-27-ferry-to-scheria-2.gpx");
+    const name = ["--name", "Ferry to Scheria"];
+    const dated = [...name, "--date", "2026-09-27"];
+    const path = "routes/2026-09-27-ferry-to-scheria.gpx";
+    const first = savedRoute(root, await route(root, dated), path, "flag");
+    savedRoute(root, await route(root, name), "routes/ferry-to-scheria.gpx", "none");
+    const repeated = savedRoute(
+      root,
+      await route(root, dated),
+      "routes/2026-09-27-ferry-to-scheria-2.gpx",
+      "flag",
+    );
+    expect(repeated).toBe(first);
+    expect(readFileSync(join(root, path), "utf8"), "ROUTE_ORIGINAL_PRESERVED").toBe(first);
     expect(hash(readFileSync(join(root, "inputs/Recorded.GPX")))).toBe(hash(track));
   });
 
+  test("a route skips consecutive occupied names without replacing either file", async () => {
+    const root = brain();
+    mkdirSync(join(root, "routes"));
+    const occupied = ["ferry.gpx", "ferry-2.gpx"];
+    for (const name of occupied) writeFileSync(join(root, "routes", name), "Existing " + name);
+    savedRoute(root, await route(root, ["--name", "Ferry"]), "routes/ferry-3.gpx", "none");
+    for (const name of occupied)
+      expect(readFileSync(join(root, "routes", name), "utf8")).toBe("Existing " + name);
+  });
+
   test("complete descriptors use exactly approved accent folding in both real commands", async () => {
-    // The rule table is owned by "output naming rules"; one combining-accent label proves both commands apply it.
-    const root = brain(),
-      label = "Cafe\u0301 in Ithaca";
-    const p = await photo(root, ["--name", label, "--date", "2026-09-27"]);
-    expect(p.code).toBe(0);
-    expect(JSON.parse(p.stdout).photo.files[0]).toMatchObject({
-      output: "copies/2026-09-27-cafe-in-ithaca.jpg",
-      date_source: "flag",
-    });
-    const r = await route(root, ["--name", label, "--date", "2026-09-27"]);
-    expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout).route).toMatchObject({
-      gpx: "routes/2026-09-27-cafe-in-ithaca.gpx",
-      date_source: "flag",
-    });
+    const root = brain();
+    for (const [label, slug, run] of [
+      ["Cafe\u0301 in Ithaca", "cafe-in-ithaca", runCli],
+      ["Café.v2", "cafe-v2", runCliInProcess],
+    ] as const) {
+      const flags = ["--name", label, "--date", "2026-09-27"];
+      const p = await photo(root, flags, "inputs/IMG_4711.jpg", run);
+      const file = await savedPhoto(root, p, "inputs/IMG_4711.jpg");
+      expect(file.output, "PHOTO_COMPLETE_DESCRIPTOR").toBe("copies/2026-09-27-" + slug + ".jpg");
+      expect(file.date_source).toBe("flag");
+      const r = await route(root, flags, run);
+      savedRoute(root, r, "routes/2026-09-27-" + slug + ".gpx", "flag");
+    }
   });
 
   test("invalid calendar dates and empty slugs refuse before any output directory", async () => {
-    // One date and one slug refusal per command; "output naming rules" owns the full tables.
-    for (const flags of [
-      ["--date", "2026-02-30"],
-      ["--name", "Αθήνα"],
-    ]) {
+    for (const [flags, message, run] of [
+      [["--date", "2026-02-30"], DATE_REFUSAL, runCli],
+      [["--name", "Αθήνα"], SLUG_REFUSAL, runCliInProcess],
+    ] as const) {
       const root = brain();
-      for (const [result, out] of [
-        [await photo(root, flags), "copies"],
-        [await route(root, flags), "routes"],
-      ] as const) {
-        expect(result.code).toBe(1);
-        expect(result.stdout).toBe("");
-        expect(result.stderr).toMatch(/calendar date|descriptor/i);
-        expect(existsSync(join(root, out))).toBe(false);
-      }
+      refused(root, "photo", await photo(root, [...flags], "inputs/IMG_4711.jpg", run), message);
+      refused(root, "route", await route(root, [...flags], run), message);
       expect(hash(readFileSync(join(root, "inputs/IMG_4711.jpg")))).toBe(hash(plain));
       expect(hash(readFileSync(join(root, "inputs/Recorded.GPX")))).toBe(hash(track));
     }
   });
 
   test("force requires a valid date even without a name; option values and duplicates refuse", async () => {
-    for (const flags of [
-      ["--force-date"],
-      ["--force-date", "--date", "2026-02-30"],
-      ["--name"],
-      ["--date"],
-      ["--name", "Ferry", "--name", "Scheria"],
-      ["--date", "2026-09-27", "--date", "2026-09-28"],
-      ["--date", "2026-09-27", "--force-date", "--force-date"],
-    ]) {
-      const root = brain(),
-        result = await photo(root, flags);
-      expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(existsSync(join(root, "copies"))).toBe(false);
+    for (const [flags, message] of [
+      [["--name"], "--name requires a value."],
+      [["--date"], "--date requires a value."],
+      [["--name", "Ferry", "--name", "Scheria"], "Duplicate --name."],
+      [["--date", "2026-09-27", "--date", "2026-09-28"], "Duplicate --date."],
+      [["--to", "elsewhere"], "Duplicate --to."],
+    ] as const) {
+      const root = brain();
+      refused(root, "photo", await photo(root, [...flags]), message);
+      refused(root, "route", await route(root, [...flags]), message);
     }
-    for (const flags of [
-      ["--name"],
-      ["--date"],
-      ["--force-date"],
-      ["--name", "Ferry", "--name", "Scheria"],
-      ["--date", "2026-09-27", "--date", "2026-09-28"],
-    ]) {
-      const root = brain(),
-        result = await route(root, flags);
-      expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(existsSync(join(root, "routes"))).toBe(false);
+    for (const [flags, message] of [
+      [["--force-date"], "--force-date requires a valid --date calendar date."],
+      [["--force-date", "--date", "2026-02-30"], DATE_REFUSAL],
+      [["--date", "2026-09-27", "--force-date", "--force-date"], "Duplicate --force-date."],
+    ] as const) {
+      const root = brain();
+      refused(root, "photo", await photo(root, [...flags]), message);
     }
+    const root = brain();
+    refused(
+      root,
+      "route",
+      await route(root, ["--force-date"]),
+      "Unknown route argument: --force-date",
+    );
   });
 
   test("a date before year 100 keeps its exact supplied calendar in the route name", async () => {
     const root = brain();
     const r = await route(root, ["--name", "Ferry", "--date", "0001-01-01"]);
-    expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout).route).toMatchObject({
-      gpx: "routes/0001-01-01-ferry.gpx",
-      date_source: "flag",
-    });
+    savedRoute(root, r, "routes/0001-01-01-ferry.gpx", "flag");
   });
 
   test("named output containment and symlink guards remain active", async () => {
@@ -369,7 +438,7 @@ describe("real CLI output naming", () => {
     for (const sub of ["photo", "route"]) {
       const source = sub === "photo" ? "inputs/IMG_4711.jpg" : "inputs/Recorded.GPX";
       for (const to of ["../escaped", "linked/copies"]) {
-        const r = await runCli(root, [
+        const r = await runCliInProcess(root, [
           "travel",
           sub,
           source,
@@ -382,6 +451,12 @@ describe("real CLI output naming", () => {
           "--json",
         ]);
         expect(r.code).toBe(1);
+        expect(r.stdout).toBe("");
+        expect(r.stderr).toContain(
+          sub === "photo"
+            ? "Photo output must stay inside the brain root"
+            : "Route output directory escapes the brain root.",
+        );
       }
     }
     expect(readdirSync(outside)).not.toContain("copies");
@@ -389,9 +464,19 @@ describe("real CLI output naming", () => {
     const retained = join(outside, "retained.jpg");
     writeFileSync(retained, "Odysseus keeps the target");
     symlinkSync(retained, join(root, "copies/2026-09-27-ferry.jpg"));
-    const r = await photo(root, ["--name", "Ferry", "--date", "2026-09-27"]);
+    const r = await photo(
+      root,
+      ["--name", "Ferry", "--date", "2026-09-27"],
+      "inputs/IMG_4711.jpg",
+      runCli,
+    );
     expect(r.code).toBe(2);
-    expect(JSON.parse(r.stdout).photo.errors[0].message).toMatch(/symlink/);
+    const report: PhotoReport = JSON.parse(r.stdout).photo;
+    expect(report.files, "REFUSED_PHOTO_FILES").toEqual([]);
+    expect(report.errors).toHaveLength(1);
+    expect(report.errors[0].source, "REFUSED_PHOTO_SOURCE").toBe("inputs/IMG_4711.jpg");
+    expect(report.errors[0].message).toMatch(/symlink/);
+    expect(readdirSync(join(root, "copies"))).toEqual(["2026-09-27-ferry.jpg"]);
     expect(readFileSync(retained, "utf8")).toBe("Odysseus keeps the target");
   });
 });

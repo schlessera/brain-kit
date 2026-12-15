@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, makeTempBrain, runCli } from "../../core/tests/cli-harness.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
 
 test("diagram check validates an actual standalone v1 spec through the enabled CLI", async () => {
   const root = makeTempBrain({ empty: true });
@@ -51,7 +52,9 @@ test("real CLI family fixtures preserve invalid envelopes and read one fence fro
       const fixture = new URL(`./fixtures/${name}.diagram.yaml`, import.meta.url).pathname;
       const dest = join(root, `${name}.diagram.yaml`);
       copyFileSync(fixture, dest);
-      const result = await runCli(root, ["diagram", "check", `${name}.diagram.yaml`, "--json"]);
+      // Keep a failing bin invocation alongside the standalone success and piped stdin.
+      const run = name === "free-invalid" ? runCli : runCliInProcess;
+      const result = await run(root, ["diagram", "check", `${name}.diagram.yaml`, "--json"]);
       expect(result.code, name + result.stderr).toBe(expected[name].valid ? 0 : 1);
       expect(JSON.parse(result.stdout), name).toEqual(expected[name]);
     }

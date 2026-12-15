@@ -18,11 +18,11 @@ import {
   wrapCommand,
 } from "@schlessera/brain-ui-sdk/server";
 import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/internal";
-import { RTK_WORKER_ENV } from "@schlessera/brain-host-runtime";
 import {
+  RTK_WORKER_ENV,
   WORKER_DATA_ROOT,
   WORKER_EGRESS_TRANSPORT_ENV,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime/internal/worker-runtime";
 
 import { resolveEnabledWebSearchEnvNames, ambientExecConfig, subprocessEnv } from "./config/env.js";
 import {
@@ -32,7 +32,49 @@ import {
   textResult,
   type BrainToolKit,
 } from "./tool-kit.js";
-import { pendingPiAdmission, revalidatePiAdmission, forgetPiAdmission } from "./tool-admission.js";
+
+let toolAdmissionPromise: Promise<typeof import("./tool-admission.js")> | undefined;
+function loadToolAdmission(): Promise<typeof import("./tool-admission.js")> {
+  return (toolAdmissionPromise ??= import("./tool-admission.js").catch((error) => {
+    toolAdmissionPromise = undefined;
+    throw error;
+  }));
+}
+
+const READ_FILE_PARAMETERS = Type.Object({
+  path: Type.String({ description: "Repo-relative file path." }),
+});
+const GREP_PARAMETERS = Type.Object({
+  pattern: Type.String({ description: "Regular expression to search for." }),
+  path: Type.Optional(
+    Type.String({ description: "Repo-relative subtree to search (default: whole repo)." }),
+  ),
+});
+const WRITE_FILE_PARAMETERS = Type.Object({
+  path: Type.String({ description: "Repo-relative file path." }),
+  content: Type.String({ description: "Full file contents to write." }),
+});
+const EDIT_FILE_PARAMETERS = Type.Object({
+  path: Type.String({ description: "Repo-relative file path." }),
+  old_string: Type.String({ description: "Exact text to replace (must be unique)." }),
+  new_string: Type.String({ description: "Replacement text." }),
+});
+const BASH_PARAMETERS = Type.Object({
+  command: Type.String({ description: "The bash command line to execute." }),
+});
+
+/** Count non-overlapping occurrences matching `raw.split(needle).length - 1` without allocating a split array. */
+function countOccurrences(haystack: string, needle: string): number {
+  if (needle === "") return Math.max(0, haystack.length - 1);
+  let count = 0;
+  let pos = 0;
+  while (true) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) return count;
+    count++;
+    pos = idx + needle.length;
+  }
+}
 
 /** `read_file`: one repo-contained UTF-8 file, remembered as a same-turn base. */
 export function readFileTool(kit: BrainToolKit): ToolDefinition {
@@ -42,9 +84,7 @@ export function readFileTool(kit: BrainToolKit): ToolDefinition {
     label: "Read file",
     description:
       "Read a UTF-8 text file from the brain repository. Path is relative to the repo root.",
-    parameters: Type.Object({
-      path: Type.String({ description: "Repo-relative file path." }),
-    }),
+    parameters: READ_FILE_PARAMETERS,
     async execute(_id: string, params: { path: string }) {
       const abs = resolveOrThrow(params.path);
       await deps.nativeFileObservation?.("read_start", params.path, _id);
@@ -68,12 +108,7 @@ export function grepTool(kit: BrainToolKit): ToolDefinition {
     description:
       "Search file contents in the brain repository with a regular expression. " +
       "Returns matching lines as `path:line: text`.",
-    parameters: Type.Object({
-      pattern: Type.String({ description: "Regular expression to search for." }),
-      path: Type.Optional(
-        Type.String({ description: "Repo-relative subtree to search (default: whole repo)." }),
-      ),
-    }),
+    parameters: GREP_PARAMETERS,
     async execute(_id: string, params: { pattern: string; path?: string }, signal?: AbortSignal) {
       signal =
         signal && turn.signal
@@ -179,10 +214,7 @@ export function writeFileTool(kit: BrainToolKit): ToolDefinition {
     label: "Write file",
     description:
       "Create or overwrite a UTF-8 text file in the brain repository. Path is relative to the repo root.",
-    parameters: Type.Object({
-      path: Type.String({ description: "Repo-relative file path." }),
-      content: Type.String({ description: "Full file contents to write." }),
-    }),
+    parameters: WRITE_FILE_PARAMETERS,
     async execute(_id: string, params: { path: string; content: string }) {
       // Per-path lock: writes to the same file serialize, different files run
       // in parallel. Approval (when the gate requires one) already happened
@@ -211,11 +243,7 @@ export function editFileTool(kit: BrainToolKit): ToolDefinition {
     label: "Edit file",
     description:
       "Replace an exact, unique string in a brain-repo file. old_string must occur exactly once.",
-    parameters: Type.Object({
-      path: Type.String({ description: "Repo-relative file path." }),
-      old_string: Type.String({ description: "Exact text to replace (must be unique)." }),
-      new_string: Type.String({ description: "Replacement text." }),
-    }),
+    parameters: EDIT_FILE_PARAMETERS,
     async execute(_id: string, params: { path: string; old_string: string; new_string: string }) {
       // Read-modify-write is atomic under the file's own lock key.
       const abs = resolveOrThrow(params.path);
@@ -223,7 +251,7 @@ export function editFileTool(kit: BrainToolKit): ToolDefinition {
         await deps.nativeFileObservation?.("write_check", params.path, _id);
         assertDirectBase(abs);
         const raw = readFileSync(abs, "utf-8");
-        const occurrences = raw.split(params.old_string).length - 1;
+        const occurrences = countOccurrences(raw, params.old_string);
         if (occurrences === 0) throw new Error(`old_string not found in ${params.path}.`);
         if (occurrences > 1) {
           throw new Error(
@@ -257,9 +285,7 @@ export function bashTool(kit: BrainToolKit): ToolDefinition {
       "Combined stdout+stderr is " +
       "returned. Destructive command shapes (recursive delete, history rewrites, " +
       "brain archive) raise a confirmation card before running.",
-    parameters: Type.Object({
-      command: Type.String({ description: "The bash command line to execute." }),
-    }),
+    parameters: BASH_PARAMETERS,
     async execute(_id: string, params: { command: string }, signal?: AbortSignal) {
       try {
         signal =
@@ -291,21 +317,22 @@ export function bashTool(kit: BrainToolKit): ToolDefinition {
           if (turn.bridge?.commitToolAdmission)
             await turn.bridge.commitToolAdmission(_id, "bash", params);
           else {
+            const admission = await loadToolAdmission();
             try {
               const validate = () => {
                 signal?.throwIfAborted();
-                return revalidatePiAdmission(turn, "bash", _id, params);
+                return admission.revalidatePiAdmission(turn, "bash", _id, params);
               };
               await admitToolDispatch({
                 inputSafety: turn.bridge?.inputSafety,
                 toolUseId: _id,
                 validate,
-                pending: () => pendingPiAdmission(turn, "bash", _id),
+                pending: () => admission.pendingPiAdmission(turn, "bash", _id),
                 dispatchesNow: true,
               });
-              forgetPiAdmission(turn, "bash", _id);
+              admission.forgetPiAdmission(turn, "bash", _id);
             } catch (error) {
-              forgetPiAdmission(turn, "bash", _id);
+              admission.forgetPiAdmission(turn, "bash", _id);
               await turn.bridge?.inputSafety?.refused?.(_id, true);
               throw error;
             }
@@ -357,7 +384,10 @@ export function bashTool(kit: BrainToolKit): ToolDefinition {
           }
         });
       } catch (error) {
-        forgetPiAdmission(turn, "bash", _id);
+        if (!turn.bridge?.commitToolAdmission) {
+          const admission = await loadToolAdmission();
+          admission.forgetPiAdmission(turn, "bash", _id);
+        }
         await turn.bridge?.inputSafety?.refused?.(_id, true);
         throw error;
       }
