@@ -44,6 +44,13 @@ function directory(path: string): void {
   directory(dirname(path));
   mkdirSync(path, { mode: 0o700 });
 }
+function locationForResolvedBrain(
+  root: string,
+  brain: string,
+  sessionId: string,
+): { dir: string; name: string } {
+  return { dir: resolve(root, "session-replay", digest(brain)), name: `${digest(sessionId)}.json` };
+}
 /**
  * Where one session's display metadata lives; removal (#3229) uses the same names.
  *
@@ -55,7 +62,7 @@ export function sessionReplayLocation(
   sessionId: string,
 ): { dir: string; name: string } {
   const brain = existsSync(brainPath) ? realpathSync(brainPath) : resolve(brainPath);
-  return { dir: resolve(root, "session-replay", digest(brain)), name: `${digest(sessionId)}.json` };
+  return locationForResolvedBrain(root, brain, sessionId);
 }
 /**
  * Concrete first-party storage, keyed by native session, message and text part.
@@ -64,7 +71,7 @@ export function sessionReplayLocation(
  */
 export function sessionReplay(root: string, brainPath: string, sessionId: string) {
   const brain = existsSync(brainPath) ? realpathSync(brainPath) : resolve(brainPath),
-    { dir, name } = sessionReplayLocation(root, brainPath, sessionId);
+    { dir, name } = locationForResolvedBrain(root, brain, sessionId);
   let ancestor = dir;
   while (!existsSync(ancestor)) ancestor = dirname(ancestor);
   const actual = resolve(realpathSync(ancestor), dir.slice(ancestor.length).replace(/^\//, ""));
@@ -102,11 +109,13 @@ export function sessionReplay(root: string, brainPath: string, sessionId: string
       throw new Error("Session replay storage exceeds its byte bound");
     directory(dir);
     const temp = `${path}.${randomUUID()}.tmp`;
+    let renamed = false;
     try {
       writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
       renameSync(temp, path);
+      renamed = true;
     } finally {
-      rmSync(temp, { force: true });
+      if (!renamed) rmSync(temp, { force: true });
     }
   }
   return {
@@ -118,8 +127,10 @@ export function sessionReplay(root: string, brainPath: string, sessionId: string
       write(state);
     },
     /** A changed/reused native identity never receives another message's mapping. */
-    texts() {
+    texts(): (messageId: string, part: number, original: string) => string {
       const state = read();
+      if (Object.keys(state.texts).length === 0)
+        return (_messageId: string, _part: number, original: string): string => original;
       return (messageId: string, part: number, original: string): string => {
         const mapping = state.texts[digest(messageId)]?.[part];
         return mapping?.digest === digest(original) ? mapping.text : original;

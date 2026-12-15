@@ -120,6 +120,7 @@ function durableDirectory(path: string) {
 function atomic(path: string, bytes: Uint8Array | string) {
   durableDirectory(dirname(path));
   const temp = `${path}.${crypto.randomUUID()}.tmp`;
+  let renamed = false;
   try {
     const fd = openSync(temp, "wx", 0o600);
     try {
@@ -130,9 +131,10 @@ function atomic(path: string, bytes: Uint8Array | string) {
     }
     directory(dirname(path));
     renameSync(temp, path);
+    renamed = true;
     syncDirectory(dirname(path));
   } finally {
-    rmSync(temp, { force: true });
+    if (!renamed) rmSync(temp, { force: true });
   }
 }
 /**
@@ -174,6 +176,7 @@ async function durableDirectoryAsync(path: string): Promise<void> {
 async function atomicAsync(path: string, bytes: Uint8Array | string) {
   await durableDirectoryAsync(dirname(path));
   const temp = `${path}.${crypto.randomUUID()}.tmp`;
+  let renamed = false;
   try {
     const handle = await open(temp, "wx", 0o600);
     try {
@@ -184,9 +187,10 @@ async function atomicAsync(path: string, bytes: Uint8Array | string) {
     }
     directory(dirname(path));
     await rename(temp, path);
+    renamed = true;
     await syncDirectoryAsync(dirname(path));
   } finally {
-    await rm(temp, { force: true });
+    if (!renamed) await rm(temp, { force: true });
   }
 }
 function manifest(root: string, id: string): Manifest {
@@ -494,6 +498,7 @@ export async function archiveIdleSessions(options: ArchiveOptions): Promise<void
       };
       const staging = join(archive, `.pending-${id}-${crypto.randomUUID()}`);
       directory(staging);
+      let committed = false;
       try {
         for (const name of names) {
           const bytes = regular(join(live, name), Infinity);
@@ -511,6 +516,7 @@ export async function archiveIdleSessions(options: ArchiveOptions): Promise<void
         )
           continue;
         renameSync(staging, join(archive, id));
+        committed = true;
         await syncDirectoryAsync(archive);
         options.checkpoint?.("archive");
         await reindexAsync(archive, options.log);
@@ -518,7 +524,7 @@ export async function archiveIdleSessions(options: ArchiveOptions): Promise<void
         if ((await removeSource(live, archive, record, options)) === false)
           await setAsideAsync(archive, id, options);
       } finally {
-        rmSync(staging, { recursive: true, force: true });
+        if (!committed) rmSync(staging, { recursive: true, force: true });
       }
     }
   } catch (error) {
