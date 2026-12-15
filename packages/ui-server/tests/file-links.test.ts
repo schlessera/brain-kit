@@ -389,11 +389,12 @@ for (const [name, origin, password] of [
           });
           expect(JSON.stringify(cause)).not.toContain(origin);
         } else expect(cause).toBeNull();
-        if (password)
-          expect(await (await t.fetch(API + "?capability=1", { headers })).json()).toEqual({
-            enabled: false,
-            ...(origin ? { configurationError: "invalid_origin" } : {}),
-          });
+        expect(await (await t.fetch(API + "?capability=1", { headers })).json()).toEqual({
+          enabled: false,
+          ...(origin
+            ? { configurationError: password ? "invalid_origin" : "unsupported_auth" }
+            : {}),
+        });
       } finally {
         await t.teardown();
       }

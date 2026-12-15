@@ -43,7 +43,13 @@ const list = z.union([
 type PublicLink = z.infer<typeof list>["links"][number];
 const privateRequest = { credentials: "include", cache: "no-store" } as const;
 
-type Sharing = boolean | "invalid_origin" | "ephemeral_database" | "same_hostname";
+const configurationMessages = {
+  invalid_origin: "Public links disabled. Check the sharing origin on the host.",
+  unsupported_auth: "Public links require password or Tailscale authentication.",
+  ephemeral_database: "Public links require a persistent database on the host.",
+  same_hostname: "Use a separate sharing hostname. Existing links may still be public.",
+};
+type Sharing = boolean | keyof typeof configurationMessages;
 const Enabled = createContext<Sharing | undefined>(undefined);
 
 /** One capability check per Files surface, including a viewer mounted on its own.
@@ -73,6 +79,7 @@ function CheckSharing({ children }: { children: ReactNode }) {
         if (reply?.enabled === true) setAvailable({ session, value: true });
         else if (
           reply?.configurationError === "invalid_origin" ||
+          reply?.configurationError === "unsupported_auth" ||
           reply?.configurationError === "same_hostname" ||
           reply?.configurationError === "ephemeral_database"
         )
@@ -92,22 +99,14 @@ function CheckSharing({ children }: { children: ReactNode }) {
 
 export function SharedLinksEntry() {
   const sharing = useContext(Enabled);
-  if (sharing === "same_hostname")
+  if (typeof sharing === "string")
     return (
       <>
         <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          Use a separate sharing hostname. Existing links may still be public.
+          {configurationMessages[sharing]}
         </p>
-        <SharedLinksButton />
+        {sharing === "same_hostname" && <SharedLinksButton />}
       </>
-    );
-  if (typeof sharing === "string")
-    return (
-      <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-        {sharing === "ephemeral_database"
-          ? "Public links require a persistent database on the host."
-          : "Public links disabled. Check the sharing origin on the host."}
-      </p>
     );
   return sharing ? <SharedLinksButton /> : null;
 }

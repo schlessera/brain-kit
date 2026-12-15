@@ -80,11 +80,13 @@ export async function createFileLinks(deps: {
   const ephemeral = !db.filename || db.filename === ":memory:";
   const origin = supported && !ephemeral ? artifactOrigin(deps.publicOrigin) : undefined;
   const configurationError =
-    supported && deps.publicOrigin !== undefined && !origin
-      ? ephemeral
-        ? "ephemeral_database"
-        : "invalid_origin"
-      : undefined;
+    deps.publicOrigin === undefined || origin
+      ? undefined
+      : !supported
+        ? "unsupported_auth"
+        : ephemeral
+          ? "ephemeral_database"
+          : "invalid_origin";
   const messages = {
     unsupported_auth: "Public links require password or Tailscale authentication.",
     ephemeral_database: "Public links require a persistent database on the host.",
@@ -104,8 +106,7 @@ export async function createFileLinks(deps: {
       return deps.settingsWrites.setSetting("fileLinks.lastConfigurationFailure", { ...cause, at });
     });
   }
-  if (deps.publicOrigin !== undefined && !origin)
-    await warn(configurationError ?? "unsupported_auth");
+  if (configurationError) await warn(configurationError);
   const write = origin
     ? procedureCaller(db, linkWrites, { authMode, brain, origin: origin.origin }, deps.writer)
     : undefined;

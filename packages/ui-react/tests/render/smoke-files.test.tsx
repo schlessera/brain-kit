@@ -49,6 +49,7 @@ describe("public HTML links", () => {
 
   test.each([
     ["invalid_origin", "Public links disabled. Check the sharing origin on the host."],
+    ["unsupported_auth", "Public links require password or Tailscale authentication."],
     ["ephemeral_database", "Public links require a persistent database on the host."],
   ])(
     "%s explains why sharing is disabled without offering a link",

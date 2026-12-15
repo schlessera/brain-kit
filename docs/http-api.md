@@ -1675,7 +1675,9 @@ trusted TLS proxy, preserve Host and forward the scheme.
 
 - `GET /api/files/links?capability=1` returns `{ enabled }` without any links.
   An invalid configured origin adds `configurationError: "invalid_origin"`
-  for the authenticated owner. A temporary UI database reports
+  for the authenticated owner. With sharing configured under an unsupported
+  authentication mode, the host operator sees `configurationError: "unsupported_auth"`
+  if the host recognizes that operator as its owner. A temporary UI database reports
   `configurationError: "ephemeral_database"` because it loses snapshots
   on restart. An unconfigured host stays silent. Without
   the query it returns `{ enabled, links }` with each active snapshot's `id`, source
