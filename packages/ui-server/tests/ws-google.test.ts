@@ -2439,7 +2439,11 @@ test("calendar can narrow public visibility without offering a public restoratio
 
 test("calendar preserves the verified local part across writes and journal compensation", async () => {
   const email = "Odysseus@example.com";
-  const original = { ...savedAssembly, organizer: { email }, attendees: [{ email }] };
+  const original = {
+    ...savedAssembly,
+    organizer: { email, id: "owner" },
+    attendees: [{ email, id: "owner", responseStatus: "accepted" }],
+  };
   const edited = { ...original, location: "Hall" };
   const cards: unknown[] = [];
   const { fake } = await hostedTurn(
@@ -2472,7 +2476,13 @@ test("calendar preserves the verified local part across writes and journal compe
         get_event: [original, original, edited, original].map((data) => ({ data })),
         update_event: [{ data: edited }, { data: original }],
         delete_event: {
-          data: { ...original, status: "cancelled", updated: "2026-07-12T08:00:00Z" },
+          data: {
+            ...original,
+            organizer: { email },
+            attendees: [{ email }],
+            status: "cancelled",
+            updated: "2026-07-12T08:00:00Z",
+          },
         },
       },
       async inspect(app, _reload, _frames, principal) {
@@ -4499,6 +4509,11 @@ test("calendar verified create keeps a journal proposal when saving its chat han
 
 const cancellationConflicts: Record<string, Record<string, unknown>> = {
   delete: { organizer: { email: "loom@example.com", self: true } },
+  "delete organizer ID": { organizer: { ...savedAssembly.organizer, id: "loom" } },
+  "delete attendee ID": { attendees: [{ ...savedAssembly.organizer, id: "loom" }] },
+  "delete attendee response": {
+    attendees: [{ ...savedAssembly.organizer, responseStatus: "declined" }],
+  },
   "delete guest": { attendees: [{ email: "penelope@example.com" }] },
   "delete resource": { attendees: [{ ...savedAssembly.organizer, resource: true }] },
   "delete missing self": { attendees: [] },
@@ -4514,7 +4529,13 @@ const cancellationConflicts: Record<string, Record<string, unknown>> = {
 for (const action of ["edit", "restore", ...Object.keys(cancellationConflicts)])
   test(`calendar refuses a conflicting ${action} reply even when the event id matches`, async () => {
     const deleting = action.startsWith("delete");
-    const attending = { ...savedAssembly, attendees: [{ email: savedAssembly.organizer.email }] };
+    const attending = {
+      ...savedAssembly,
+      organizer: { ...savedAssembly.organizer, id: "owner" },
+      attendees: [
+        { email: savedAssembly.organizer.email, id: "owner", responseStatus: "accepted" },
+      ],
+    };
     const original = action === "restore" ? savedAssembly : attending;
     const edited = { ...original, location: "Hall" };
     const { fake } = await hostedTurn(

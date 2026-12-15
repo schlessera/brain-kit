@@ -42,11 +42,22 @@ import {
 
 // A cancellation may omit the event details. Any it still reports must
 // agree with the locked event, including recurrence and unprojected fields.
-// Check the organizer and membership separately below because their
-// optional display details can be omitted too.
+// The locked event has at most one attendee, the owner. Count and
+// normalized mailbox checks are separate. Compare the other supplied
+// profile fields directly, including IDs outside the read projection.
 function cancellationMatches(approved: string, cancelled: string) {
-  const prior: Record<string, unknown> = JSON.parse(approved);
-  const reply: Record<string, unknown> = JSON.parse(cancelled);
+  type Profile = Record<string, unknown>;
+  type Snapshot = Record<string, unknown> & { organizer?: Profile; attendees?: Profile[] };
+  const prior: Snapshot = JSON.parse(approved);
+  const reply: Snapshot = JSON.parse(cancelled);
+  const matches = (before: Profile | undefined, after: Profile) =>
+    !!before &&
+    Object.entries(after).every(
+      ([key, value]) =>
+        key === "email" || (Object.hasOwn(before, key) && isDeepStrictEqual(before[key], value)),
+    );
+  if (reply.organizer && !matches(prior.organizer, reply.organizer)) return false;
+  if (reply.attendees?.some((person, i) => !matches(prior.attendees?.[i], person))) return false;
   for (const [field, value] of Object.entries(reply)) {
     if (["status", "updated", "attendees", "attendeesOmitted", "organizer"].includes(field))
       continue;

@@ -2010,7 +2010,8 @@ organizer must identify the selected calendar. A cancellation can omit
 the attendee list. An explicitly incomplete list or a list that contradicts
 the approved membership leaves the outcome uncertain. A cancellation may
 omit event details and change the status and update time. Any other
-event fields it includes must agree with the locked snapshot. In particular,
+event fields it includes must agree with the locked snapshot, including
+supplied organizer and attendee IDs and response status. In particular,
 a reply identifying a series or a recurring instance leaves the deletion
 uncertain even when the event ID matches.
 If the journal has a prior
