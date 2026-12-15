@@ -228,6 +228,7 @@ export function createGoogleInverseReader(db: Database) {
       // result id, and damage to the inverse can remove its target entirely.
       // For a compensating delete the create had no preassigned id. Its
       // full result fingerprint can still identify an unresolved change.
+      // Check the compensation's own reply as well as the original result.
       const target = calendarTargetDigest(account, calendar, eventId);
       type Evidence = Pick<
         InverseRow,
@@ -246,8 +247,8 @@ export function createGoogleInverseReader(db: Database) {
         OR (${CALENDAR_INVERSE_SQL} AND CASE WHEN json_valid(inverse_json) THEN
           (state <> 'confirmed' AND EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
-            WHERE CASE WHEN field.key='result' AND field.type='object' THEN
-              EXISTS (SELECT 1 FROM json_each(field.value) WHERE key='fingerprint' AND value=?)
+            WHERE CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
+              EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'fingerprint' ELSE 'calendarFingerprint' END AND value=?)
             ELSE 0 END
           ))
           OR (EXISTS (SELECT 1 FROM json_each(inverse_json) WHERE key='calendar' AND value IN (?,?))
@@ -256,8 +257,8 @@ export function createGoogleInverseReader(db: Database) {
           AND EXISTS (
             SELECT 1 FROM json_each(inverse_json) AS field
             WHERE (field.key='eventId' AND field.value=?)
-              OR CASE WHEN field.key='result' AND field.type='object' THEN
-                EXISTS (SELECT 1 FROM json_each(field.value) WHERE key='id' AND value=?)
+              OR CASE WHEN field.key IN ('result','undo') AND field.type='object' THEN
+                EXISTS (SELECT 1 FROM json_each(field.value) WHERE key=CASE field.key WHEN 'result' THEN 'id' ELSE 'calendarEventId' END AND value=?)
               ELSE 0 END
           )
         ELSE 0 END))`)

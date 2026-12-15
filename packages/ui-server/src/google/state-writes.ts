@@ -132,7 +132,9 @@ const settlementSchema = z.strictObject({
   reads: googleUndoReadsSchema.optional(),
   /** An earlier write can be compensated after a later one. */
   calendarDecisionId: z.int().positive().optional(),
-  /** A confirmed Calendar restoration becomes the new baseline for later edits. */
+  /** An uncertain compensation can name a different event than the requested target. */
+  calendarEventId: id.optional(),
+  /** A confirmed restoration sets the baseline. An uncertain reply can only block changes. */
   calendarFingerprint: z
     .string()
     .regex(/^[a-f0-9]{64}$/)

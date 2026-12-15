@@ -280,7 +280,7 @@ export function createCalendarCompensation(options: Options) {
           "The Google account is busy. Nothing changed. Request a fresh preview to try again.",
       });
     }
-    let restoredFingerprint: string | undefined;
+    let returnedEvent: { id: string; fingerprint: string } | undefined;
     let calendarDecisionId: number | undefined;
     let claimed = false,
       sent = false,
@@ -393,11 +393,16 @@ export function createCalendarCompensation(options: Options) {
         );
       })();
       if (!answer.ok) {
+        returnedEvent = answer.unverifiedEvent;
         sent = answer.dispatched && !calendarRefusedOutright(answer.error);
         options.dispatched(sent);
         return fail(sent ? uncertainEvent : answer.error);
       }
+      // Keep a contradictory target even if checking its fields fails.
+      if (answer.value.id && answer.value.id.length <= 2048 && answer.value.snapshot)
+        returnedEvent = { id: answer.value.id, fingerprint: eventFingerprint(answer.value) };
       done =
+        !!returnedEvent &&
         answer.value.id === eventId &&
         (fields.before
           ? matchesCalendarFields(
@@ -405,7 +410,6 @@ export function createCalendarCompensation(options: Options) {
               fields.before,
             )
           : answer.value.status === "cancelled");
-      if (done && fields.before) restoredFingerprint = eventFingerprint(answer.value);
       return done ? { ok: true, operation } : fail(uncertainEvent);
     };
     try {
@@ -425,7 +429,10 @@ export function createCalendarCompensation(options: Options) {
             unknown: [],
             partial: false,
             calendarDecisionId,
-            ...(restoredFingerprint ? { calendarFingerprint: restoredFingerprint } : {}),
+            ...(!done && returnedEvent ? { calendarEventId: returnedEvent.id } : {}),
+            ...(returnedEvent && (!done || fields.before)
+              ? { calendarFingerprint: returnedEvent.fingerprint }
+              : {}),
           });
         });
       }

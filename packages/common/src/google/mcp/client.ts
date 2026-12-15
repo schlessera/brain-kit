@@ -648,7 +648,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       // event interval must not erase the identity of a possible change.
       const raw = envelope.data.structuredContent;
       if (
-        (tool === "create_event" || tool === "update_event") &&
+        (tool === "create_event" || tool === "update_event" || tool === "delete_event") &&
         typeof raw.id === "string" &&
         raw.id.length > 0 &&
         raw.id.length <= 2048

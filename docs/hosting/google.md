@@ -717,7 +717,9 @@ place mail can end up.
 | Answered reads and named mail | Google's approval dialog for each read the host answered without a card; the subject, sender and date of up to 1,000 mails per chat, so a later card can name them | The chat's life | Deleted, except a kept chat's |
 | The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in Gmail bodies and Calendar content results. It holds no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
-| Undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
+| Calendar handles | Calendar and event identifiers, bounded titles and start times used on approval cards | Until eviction or chat deletion | Deleted even for chats you keep |
+| Calendar change records | Account, calendar and event identifiers, handles and fingerprints. A create stores proposed fields. An edit stores both previous and proposed titles, descriptions, locations, times and visibility, even when only one field changes. | Seven days, pruned hourly. A settled compensation clears the event text. An uncertain entry keeps identifiers and fingerprints after the text expires until chat deletion or disconnect. A running change stays until it settles. | Deleted for the account even for chats you keep |
+| Gmail undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
 | Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |
 | Draft reservations | Which draft a save or undo is changing, by Gmail's draft id; no account and no content | From its last lock check until its request settles; ten minutes at most | Nothing to purge: each ends with its call |
 | Remembered approvals (Google ledger) | The operation and target you allowed for good | Until you revoke it | The account's deleted |
@@ -728,7 +730,7 @@ place mail can end up.
 | Notes in the brain | Your own notes: facts, a summary, short quotes, a source line; a whole mail only when you approved its card | Your git history | Left alone: disconnect cannot reach them |
 
 Session-keyed stores (the marks, answered reads, named mail, the note rule's
-record, read grants, allowances, undo records and send locks) are also deleted
+record, read grants, allowances, Calendar handles and change records, Gmail undo records and send locks) are also deleted
 when their chat is deleted (`PROJECTION_TABLES`,
 `packages/ui-server/src/ws/chat-store-cleanup.ts`).
 

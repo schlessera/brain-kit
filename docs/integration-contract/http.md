@@ -2545,7 +2545,9 @@ the stored identifiers, the approved snapshot and a separate digest of
 the edit target. A damaged operation or missing event ID cannot hide
 an uncertain edit that the remaining evidence identifies. The full result
 fingerprint can also identify an uncertain compensating deletion if the
-create receipt lost its event ID.
+create receipt lost its event ID. If the compensation reply names a
+different event, both targets remain blocked. The journal keeps the
+returned identifier and fingerprint as evidence of the uncertainty.
 A definite HTTP refusal, including 400, 404, 422 or 429, consumes the
 approval but leaves the entry eligible for a fresh preview. A timeout
 or server error after dispatch still leaves the outcome uncertain.
