@@ -2526,7 +2526,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           // warning even when the session moves. Gmail partials must still pass
           // the recipient check below before their ids can leave the host.
           const calendarWrite = answer.tool === CALENDAR_TOOL_NAMES.event && flight.reached;
-          if (calendarWrite && !answer.ok && !carriesIds(answer)) return answer;
+          // A failed handle delivery still represents a confirmed effect.
+          // Recheck the audience before reporting that success to the chat.
+          const confirmed =
+            answer.ok || (calendarWrite && answer.error.reason === "calendar_handle_not_saved");
+          if (calendarWrite && !confirmed && !carriesIds(answer)) return answer;
           const withhold = (error: GoogleError) =>
             refusal(
               answer.tool,
@@ -2535,14 +2539,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (callScope.calendar?.sessionId && !callScope.calendar.current())
             return withhold(NOT_MARKED);
           if (
-            answer.ok &&
+            confirmed &&
             callScope.calendar?.connection &&
             !sameConnection(currentConnection, callScope.calendar.connection)
           )
             return withhold(CONNECTION_CHANGED);
           const late = callScope.training?.recheck("release");
           if (!late) return answer;
-          if (answer.ok) return withhold(late);
+          if (confirmed) return withhold(late);
           if (carriesIds(answer)) return refusal(answer.tool, answer.error);
           if (carriesOutcome(answer)) return answer;
           return answer.error.reason !== late.reason ? refusal(answer.tool, late) : answer;

@@ -2005,7 +2005,13 @@ eligible. An outside editor can still race dispatch.
 Success is `{ ok: true, tool: "brain_google_calendar_event", operation,
 effect: "irreversible", admission: "card", result: { calendar, event } }`
 with operation `calendar.event.create` or `calendar.event.update` and only
-chat handles in the result. A lost or unverifiable reply returns
+chat handles in the result. Google can display a returned time in another
+zone. Verification compares timed fields by exact instant through nanoseconds
+and dates by exact date. The locked comparison still requires the complete
+recorded snapshot. If the chat cannot save the event handle after a
+confirmed change, `unavailable/calendar_handle_not_saved` reports that the
+change succeeded. Read the event again for a new handle. The journal keeps
+the confirmed effect. A lost or unverifiable reply returns
 `outcome_unknown` and must be checked before another request. The host
 never retries a write. A rate refusal (`rate_limited/http_429`) or missing
 endpoint (`transport_incompatible/http_404`) leaves no uncertain change.

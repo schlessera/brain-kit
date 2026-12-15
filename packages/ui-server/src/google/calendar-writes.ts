@@ -7,6 +7,7 @@ import {
   googleAccountsMatch,
   GooglePreparationError,
   isRfc3339Timestamp,
+  sameCalendarTime,
   type CalendarEventInput,
   type GoogleError,
 } from "@schlessera/brain-common/internal/google-operations";
@@ -87,6 +88,16 @@ export function noGuestFields(event: Event, account: string): Fields {
     end: event.end?.date ?? event.end?.dateTime,
     visibility: event.visibility ?? "default",
   });
+}
+/** Google may render the exact same instant in another display zone.
+ * This only verifies returned fields. Approval and locked snapshot
+ * comparisons still cover the complete, unmodified response. */
+export function matchesCalendarFields(actual: Fields, expected: Fields) {
+  const { start, end, ...other } = actual;
+  const { start: from, end: to, ...rest } = expected;
+  return (
+    sameCalendarTime(start, from) && sameCalendarTime(end, to) && isDeepStrictEqual(other, rest)
+  );
 }
 function fields(raw: unknown) {
   const parsed = CALENDAR_CHANGE_FIELDS.safeParse(raw);
@@ -289,20 +300,21 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
       try {
         if (
           (eventId && saved.id !== eventId) ||
-          !isDeepStrictEqual(noGuestFields(saved, account), after)
+          !matchesCalendarFields(noGuestFields(saved, account), after)
         )
           return { ok: false, error: uncertainEvent };
-        await ctx.save({
-          handle,
-          calendarId: calendar,
-          eventId: saved.id,
-          item: null,
-          ...(input.event ? { refresh: true as const } : {}),
-        });
         return {
           ok: true,
           result: { calendar: input.calendar, event: handle },
           inverseResult: { id: saved.id, fingerprint: eventFingerprint(saved) },
+          saveHandle: () =>
+            ctx.save({
+              handle,
+              calendarId: calendar,
+              eventId: saved.id,
+              item: null,
+              ...(input.event ? { refresh: true as const } : {}),
+            }),
         };
       } catch {
         return { ok: false, error: uncertainEvent };

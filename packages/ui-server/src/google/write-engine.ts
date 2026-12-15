@@ -190,7 +190,13 @@ export interface PreparedGoogleWrite {
     finalAdmission: () => GoogleError | null,
     hooks?: GoogleWriteHooks,
   ): Promise<
-    | { ok: true; result: GoogleWriteSuccess["result"]; inverseResult?: GoogleInverseResult }
+    | {
+        ok: true;
+        result: GoogleWriteSuccess["result"];
+        inverseResult?: GoogleInverseResult;
+        /** Publish the chat handle only after recording the verified effect. */
+        saveHandle?: () => Promise<void>;
+      }
     | {
         ok: false;
         error: GoogleError;
@@ -1799,6 +1805,22 @@ export function createGoogleWriteEngine(
         result: outcome.result,
         ...(standingChoiceNotKept ? { standingChoice: "not_kept" } : {}),
       });
+      const { saveHandle } = outcome;
+      const deliver = async () => {
+        if (saveHandle && !fenced()) {
+          try {
+            await saveHandle();
+          } catch {
+            return refuse({
+              code: "unavailable",
+              reason: "calendar_handle_not_saved",
+              message:
+                "Calendar made this change, but the chat could not save its event reference. Do not repeat the change. Read the event again for a new reference.",
+            });
+          }
+        }
+        return result;
+      };
       // A call the fence took confirms nothing (#5604 B item 19); the host answers it.
       if (inverseId && !fenced()) {
         const id = inverseId;
@@ -1816,7 +1838,7 @@ export function createGoogleWriteEngine(
                 () => false,
               )
           )
-            return result;
+            return await deliver();
           // A write that sent nothing (a modify whose messages already held the change) withdraws as before.
           if (!dispatched) throw cause;
           // Google confirmed the change; only its undo record failed, which is no ambiguity about the write (#5577).
@@ -1853,7 +1875,7 @@ export function createGoogleWriteEngine(
               );
         }
       }
-      return result;
+      return await deliver();
     } catch (cause) {
       // The fixed line only (#6013): a thrown message can name an id, a subject or an address.
       logGoogleCall(
