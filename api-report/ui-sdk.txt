@@ -1627,6 +1627,7 @@ export "./client" (./src/client/index.ts)
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
+  googleSessionContracts
   googleTrainingRecipientKey
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
@@ -3955,6 +3956,7 @@ export "./server" (./src/server/index.ts)
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
+  googleSessionContracts
   googleTrainingRecipientKey
   handleApifyTool
   handleAskUser
@@ -4515,6 +4517,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
+  googleSessionContracts
   googleTrainingRecipientKey
   isGithubDetailPart
   isGithubRepositoryName
@@ -21817,6 +21820,8 @@ signatures (every public export and the types it is made of)
         owner: string;
         repo: string;
     } | null, q: string): string | null;
+  googleSessionContracts (packages/ui-sdk/src/tool-contracts/google.ts)
+    export function googleSessionContracts(calendar?: boolean | "reads"): readonly ToolContract<GoogleToolName>[];
   googleTrainingRecipientKey (packages/ui-sdk/src/tool-contracts/google.ts)
     export function googleTrainingRecipientKey(recipient: GoogleTrainingRecipient): string;
   handleApifyTool (packages/ui-sdk/src/server/bridge-tools/apify.ts)
@@ -24990,6 +24995,7 @@ signatures (every public export and the types it is made of)
     export function sessionPromptContext(root: string, brainPath: string, sessionId: string): {
         acknowledge(id: string, providerId?: string, observedWire?: string): void;
         append(): string | undefined;
+        calendarRoster(): "reads" | boolean;
         calendarTools(): boolean;
         prepare(original: string, facts: SessionPromptFacts): {
             id: string;

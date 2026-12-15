@@ -2530,19 +2530,30 @@ test("calendar tainted creates still require the exact card and never retry a lo
 }, 60_000);
 
 test("calendar declines a different Google confirmation and answers the exact one once", async () => {
+  const exact = prompt();
+  const params = exact.inputRequests.approval_choice.params;
+  Reflect.deleteProperty(params, "message");
+  Reflect.deleteProperty(params.requestedSchema.properties.approval_choice, "title");
+  const conflicting = structuredClone(exact);
+  conflicting.inputRequests.approval_choice.params.message = "Delete the assembly?";
+  const titled = structuredClone(exact);
+  titled.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.title =
+    "Delete the assembly?";
   const results: Result[] = [];
   const { fake } = await hostedTurn(
     "pi",
     async (call) => {
-      for (let i = 0; i < 2; i++) results.push(await call(calendarEvent, createAssembly));
+      for (let i = 0; i < 4; i++) results.push(await call(calendarEvent, createAssembly));
     },
     {
       calendarScopes: calendarWrites,
       policy: writePolicy,
       scenario: {
         create_event: [
-          { result: { ...prompt(), arguments: { summary: "Changed" } } },
-          { result: prompt() },
+          { result: { ...exact, arguments: { summary: "Changed" } } },
+          { result: conflicting },
+          { result: titled },
+          { result: exact },
           { data: savedAssembly },
         ],
       },
@@ -2551,16 +2562,20 @@ test("calendar declines a different Google confirmation and answers the exact on
   );
   expect(results, "CALENDAR_CONFIRMATION_BOUND").toMatchObject([
     { ok: false, error: { code: "approval_denied" } },
+    { ok: false, error: { code: "approval_denied" } },
+    { ok: false, error: { code: "approval_denied" } },
     { ok: true },
   ]);
   const calls = fake.callsOf("create_event");
   expect(calls.map((c) => c.params.requestState)).toEqual([
     undefined,
     undefined,
-    prompt().requestState,
+    undefined,
+    undefined,
+    exact.requestState,
   ]);
-  expect(calls[2]?.params.arguments).toEqual(calls[1]?.params.arguments);
-  expect(calls[2]?.params.inputResponses).toMatchObject({
+  expect(calls[4]?.params.arguments).toEqual(calls[3]?.params.arguments);
+  expect(calls[4]?.params.inputResponses).toMatchObject({
     approval_choice: { content: { approval_choice: "ALLOW_ONCE" } },
   });
 }, 60_000);
@@ -2672,6 +2687,23 @@ test("calendar journal restores only the approved edit and rejects corrupted, ex
           state: "undone",
           snapshot: null,
         });
+        const restored = app.db
+          .query("SELECT brain_id,account_identity,inverse_json FROM google_inverses")
+          .get() as { brain_id: string; account_identity: string; inverse_json: string };
+        const { result, undo } = JSON.parse(restored.inverse_json);
+        expect(undo.calendarFingerprint, "CALENDAR_RESTORED_FINGERPRINT").toMatch(/^[a-f0-9]{64}$/);
+        const { createGoogleInverseReader } = await import("../src/google/undo.js");
+        const reader = createGoogleInverseReader(app.db);
+        const changed = (hash: string) =>
+          reader.calendarChanged(
+            restored.brain_id,
+            restored.account_identity,
+            "primary",
+            assembly.id,
+            hash,
+          );
+        expect(changed(undo.calendarFingerprint)).toBe(false);
+        expect(changed(result.fingerprint)).toBe(true);
       },
     },
   );
@@ -2844,3 +2876,179 @@ test("calendar warns about a confirmed change when the session moves before rele
     },
   ]);
 }, 60_000);
+
+test("calendar detects a stable external change since the preceding recorded write", async () => {
+  const changed = { ...savedAssembly, colorId: "2" };
+  let cards = 0;
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      expect(created.ok).toBe(true);
+      results.push(
+        await call(calendarEvent, {
+          action: "update",
+          calendar: "primary",
+          scope: "instance",
+          event: created.result!.event,
+          location: "Hall",
+        }),
+      );
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: changed },
+        update_event: { data: { ...changed, location: "Hall" } },
+      },
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards++;
+        return approveCalendar(frame);
+      },
+    },
+  );
+  expect(cards, "CALENDAR_RECORDED_DRIFT").toBe(1);
+  expect(results[0]).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+  expect(fake.calls).toEqual(["create_event", "get_event"]);
+}, 60000);
+
+for (const grant of [false, true])
+  test(`calendar compensation read uses only a separate matching session grant (${grant})`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created.ok).toBe(true);
+        expect(
+          (
+            await call(calendarRead, {
+              target: "event",
+              calendar: "primary",
+              event: created.result!.event,
+            })
+          ).ok,
+        ).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: [
+            { result: prompt() },
+            { data: savedAssembly },
+            { result: prompt() },
+            { data: savedAssembly },
+          ],
+          delete_event: { data: { id: assembly.id, status: "cancelled" } },
+        },
+        answer(frame) {
+          if (frame.type !== "tool_approval_request") return;
+          if (frame.input.operation !== "calendar.events.get") return approveCalendar(frame);
+          return {
+            type: "tool_approval",
+            toolUseId: frame.toolUseId,
+            turnId: frame.turnId,
+            channel: "card",
+            forSession: grant,
+            updatedInput: { choice: "ALLOW_ONCE" },
+          };
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = await request("/compensation", { inverseId });
+          const answer = await request("/compensation", {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          expect(answer, "CALENDAR_COMPENSATION_READ_GRANT").toMatchObject({ ok: grant });
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(grant ? 1 : 0);
+    expect(fake.callsOf("get_event")).toHaveLength(grant ? 4 : 3);
+  }, 60000);
+
+for (const sent of [false, true])
+  test(`calendar retries only local journal cleanup after a transient storage failure (sent=${sent})`, async () => {
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect((await call(calendarEvent, createAssembly)).ok).toBe(true);
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: { data: sent ? savedAssembly : { ...savedAssembly, colorId: "4" } },
+          delete_event: { status: 503 },
+        },
+        answer: approveCalendar,
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = await request("/compensation", { inverseId });
+          seedServingDb(app.db, (db) =>
+            db.run(
+              "CREATE TRIGGER refuse_cleanup BEFORE UPDATE ON google_inverses WHEN OLD.state='undoing' AND NEW.state!='undoing' BEGIN SELECT RAISE(ABORT,'Loom busy'); END",
+            ),
+          );
+          const answer = await request("/compensation", {
+            inverseId,
+            channel: "card",
+            approvalId: preview.approvalId,
+            card: preview.card,
+          });
+          expect(answer).toMatchObject({ ok: false });
+          const row = () =>
+            app.db.query("SELECT state FROM google_inverses").get() as { state: string };
+          expect(row().state).toBe("undoing");
+          seedServingDb(app.db, (db) => db.run("DROP TRIGGER refuse_cleanup"));
+          await until(() => row().state !== "undoing", "CALENDAR_LOCAL_RECOVERY");
+          expect(row().state).toBe(sent ? "unknown" : "confirmed");
+          expect(await request()).toMatchObject({ unknown: { count: sent ? 1 : 0 } });
+        },
+      },
+    );
+    expect(fake.callsOf("delete_event")).toHaveLength(sent ? 1 : 0);
+  }, 60000);
+
+test("calendar read-only sessions retain the original event tool bytes in both backends", async () => {
+  const { createPiBridgeTools } = await import("../../ui-backend-pi/src/bridge-tools.js");
+  const { createTurnContext } = await import("../../ui-backend-pi/src/turn-context.js");
+  const { createBrainUiMcpServer } = await import("../../ui-backend-claude/src/ask-user-tool.js");
+  const original =
+    "Create, update or delete a Google Calendar event by handle. Calendar changes are unavailable. On an unavailable or policy_denied error, tell the user and stop.";
+  const pi = createPiBridgeTools({
+    brainPath: ROOT,
+    turn: createTurnContext(),
+    capabilities: { google: true, calendarTools: "reads" },
+  });
+  let roster: unknown[] = [];
+  const server = createBrainUiMcpServer({
+    google: {},
+    calendarTools: "reads",
+    stableRoster: true,
+    brainPath: ROOT,
+    observeTools: (tools) => {
+      roster = tools;
+    },
+  });
+  try {
+    expect(pi.find((t) => t.name === calendarEvent)?.description, "CALENDAR_RETAINED_PI").toBe(
+      original,
+    );
+    expect(roster, "CALENDAR_RETAINED_CLAUDE").toContainEqual(
+      expect.objectContaining({ description: original }),
+    );
+  } finally {
+    await server.instance.close();
+  }
+});

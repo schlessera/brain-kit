@@ -1991,7 +1991,9 @@ The owner needs the `calendar.events` scope. Missing write access refuses
 `unavailable/write_scope_missing` before preparation. Each change needs an
 [exact card](wire.md#calendar-write-approval-additive-4226). Each edit needs
 a readable, confirmed event with matching organizer and explicit audience
-evidence. The locked re-read must match the full approved event, including
+evidence. If the journal has a prior write for that event, a mismatch with
+its last recorded state refuses this no-guest path before the card.
+The locked re-read must match the full approved event, including
 fields outside the display. Changes to the snapshot refuse
 `prepared_changed` or a more specific refusal when the target is no longer
 eligible. An outside editor can still race dispatch.
@@ -2001,7 +2003,10 @@ effect: "irreversible", admission: "card", result: { calendar, event } }`
 with operation `calendar.event.create` or `calendar.event.update` and only
 chat handles in the result. A lost or unverifiable reply returns
 `outcome_unknown` and must be checked before another request. The host
-never retries a write. The MCP write shapes have offline reference coverage
+never retries a write. A Google approval form can continue only the exact
+request with `ALLOW_ONCE`. The host declines extra instructions, free-form
+questions and alternate choice labels that the owner did not review.
+The MCP write shapes have offline reference coverage
 only.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)

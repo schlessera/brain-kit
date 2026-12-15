@@ -2527,7 +2527,11 @@ in two steps.
 Malformed input returns 400. A refused step returns `{ ok: false, error }`
 with the Google error shape. The host rechecks ownership, policy, account,
 connection and the recorded post-write event under the account lock.
-An uncertain dispatch consumes the entry. No notification can be recalled.
+If Google asks permission for the read, only a separate, valid event-read
+grant in the same chat can answer. Without one the request refuses. The owner
+can approve an event read for the session and request another preview.
+An uncertain dispatch consumes the entry. Only local journal cleanup can
+be retried. No notification can be recalled.
 
 <a id="google-disconnect"></a>
 

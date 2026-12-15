@@ -138,7 +138,7 @@ export async function openPiWorkerSession(
     ? undefined
     : sessionPromptContext(sessionDir, backend.brainPath, sessionId);
   if (promptContext) {
-    const calendarTools = !resumeId || promptContext.calendarTools();
+    const calendarTools = !resumeId || promptContext.calendarRoster();
     env = { ...env, caps: { ...env.caps, calendarTools } };
   }
   const observationStorage = {

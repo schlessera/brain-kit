@@ -207,6 +207,39 @@ export function createGoogleInverseReader(db: Database) {
           `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND inverse_id=?`,
         )
         .get(sessionId, brainId, inverseId) as InverseRow | null,
+    /** Latest retained write for this exact account and event, including other
+     * chats. The opaque handle alone cannot establish what was last recorded. */
+    calendarChanged(
+      brainId: string,
+      account: string,
+      calendar: string,
+      eventId: string,
+      fingerprint: string,
+    ) {
+      const row = db
+        .query(`SELECT inverse_json,state FROM google_inverses
+        WHERE brain_id=? AND account_identity=? AND operation IN ('calendar.event.create','calendar.event.update')
+        AND CASE WHEN json_valid(inverse_json) THEN
+          json_extract(inverse_json,'$.calendar') IN (?,?) AND
+          coalesce(json_extract(inverse_json,'$.result.id'),json_extract(inverse_json,'$.eventId'))=?
+        ELSE 0 END
+        ORDER BY decision_event_id DESC LIMIT 1`)
+        .get(
+          brainId,
+          account,
+          calendar,
+          calendar === "primary" ? account : calendar === account ? "primary" : calendar,
+          eventId,
+        ) as { inverse_json: string; state: string } | null;
+      if (!row) return false;
+      const record = storedRecord(row.inverse_json);
+      if (row.state === "undone") {
+        const undo = record?.undo as { calendarFingerprint?: unknown } | undefined;
+        return undo?.calendarFingerprint !== fingerprint;
+      }
+      const result = record?.result as { fingerprint?: unknown } | undefined;
+      return row.state !== "confirmed" || result?.fingerprint !== fingerprint;
+    },
     /** The newest `limit` + 1, and every unknown one. */
     rows: (sessionId: string, brainId: string, limit: number) => ({
       recent: db
@@ -1435,6 +1468,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
   return {
     list,
     undo,
+    cleanup,
     close: () => {
       closed = true;
       for (const controller of controllers) controller.abort();

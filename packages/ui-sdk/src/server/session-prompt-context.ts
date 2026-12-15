@@ -43,11 +43,12 @@ interface OwnedTurn {
 interface Snapshot {
   append?: string;
   calendarTools?: true;
+  calendarWrites?: true;
   delivered: SessionPromptFacts;
   turns: Record<string, OwnedTurn>;
   [carried: string]: unknown;
 }
-const OWN_KEYS = new Set(["append", "delivered", "turns", "calendarTools"]);
+const OWN_KEYS = new Set(["append", "delivered", "turns", "calendarTools", "calendarWrites"]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Refuse redirected ancestors, including a storage root aliased into the brain. */
@@ -135,6 +136,12 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     calendarTools(): boolean {
       return read().calendarTools === true;
     },
+    // C1 already advertised all three Calendar tools with read-only
+    // descriptions. Keep those exact bytes when reopening its snapshots.
+    calendarRoster(): boolean | "reads" {
+      const state = read();
+      return state.calendarTools === true && (state.calendarWrites === true ? true : "reads");
+    },
     retainAppend(
       candidate: string,
       initialFacts: SessionPromptFacts = {},
@@ -143,7 +150,10 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       const state = read();
       if (state.append === undefined) {
         state.append = candidate;
-        if (calendarTools) state.calendarTools = true;
+        if (calendarTools) {
+          state.calendarTools = true;
+          state.calendarWrites = true;
+        }
         state.delivered = { ...initialFacts };
         write(state);
       }

@@ -135,6 +135,7 @@ interface Options {
   writes: GoogleWriteOptions;
   inverses: GoogleInverseReader;
   now(): number;
+  cleanup(label: string, work: () => Promise<unknown>): Promise<void>;
   lock(account: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<() => void>;
   open(
     account: string,
@@ -153,6 +154,7 @@ export function createCalendarCompensation(options: Options) {
     current: () => boolean,
     signal: AbortSignal,
     audit: Partial<GoogleCallAudit>,
+    purged: () => boolean,
   ): Promise<Answer> {
     const fail = (error: GoogleError = stopped): Answer => ({ ok: false, error });
     const { inverseId } = request;
@@ -250,6 +252,7 @@ export function createCalendarCompensation(options: Options) {
     });
     const check = (): GoogleError | null => (valid() && ticket.expires > now() ? null : stopped);
     const unlock = await options.lock(account, { signal, timeoutMs: GOOGLE_UNDO_LOCK_WAIT_MS });
+    let restoredFingerprint: string | undefined;
     let claimed = false,
       sent = false,
       done = false;
@@ -263,6 +266,9 @@ export function createCalendarCompensation(options: Options) {
       const { client } = opened;
       const fresh = options.inverses.row(sessionId, writes.brainId, inverseId);
       if (!fresh || !isDeepStrictEqual(row, fresh) || check()) return fail();
+      // A claim can commit before its reply is lost. A release only
+      // affects this call's own claim, including on that path.
+      claimed = true;
       claimed = await writes.state.claimInverseUndo(sessionId, inverseId, callId);
       if (!claimed || check()) return fail();
       const eventId = record.result.id;
@@ -357,20 +363,28 @@ export function createCalendarCompensation(options: Options) {
         (fields.before
           ? isDeepStrictEqual(noGuestFields(answer.value, account), fields.before)
           : answer.value.status === "cancelled");
+      if (done && fields.before) restoredFingerprint = eventFingerprint(answer.value);
       return done ? { ok: true, operation } : fail(uncertainEvent);
     };
     try {
       const result = await dispatch().catch(() => fail(sent ? uncertainEvent : stopped));
       if (claimed) {
-        if (!sent) await writes.state.releaseInverseUndo(sessionId, inverseId, callId);
-        else
+        // Retry only the local transition. A lost commit reply can mean
+        // settlement has already completed. Never repeat the Google call.
+        await options.cleanup("Calendar compensation cleanup", async () => {
+          if (purged()) return;
+          if (!sent) return writes.state.releaseInverseUndo(sessionId, inverseId, callId);
+          const latest = options.inverses.row(sessionId, writes.brainId, inverseId);
+          if (!latest || latest.state !== "undoing") return;
           await writes.state.settleInverseUndo(sessionId, inverseId, callId, {
             outcome: done ? "done" : "unknown",
             restored: [],
             unchanged: [],
             unknown: [],
             partial: false,
+            ...(restoredFingerprint ? { calendarFingerprint: restoredFingerprint } : {}),
           });
+        });
       }
       return result;
     } catch {

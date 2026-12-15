@@ -230,11 +230,33 @@ const approvalForm = z.object({
 // A Calendar answer may only continue the original request. Refuse any
 // additional instructions or alternative arguments, including nested fields
 // that the general approval form would otherwise discard.
-const calendarConfirmation = approvalForm.extend({
-  resultType: z.literal("input_required"),
-  content: z.array(z.never()).optional(),
-  isError: z.literal(false).optional(),
-});
+const calendarConfirmation = approvalForm
+  .extend({
+    resultType: z.literal("input_required"),
+    content: z.array(z.never()).optional(),
+    isError: z.literal(false).optional(),
+  })
+  .refine((form) => {
+    // Free-form wording is not evidence that the question concerns this write.
+    // Only accept the bare, single-choice continuation without alternate labels.
+    const params = form.inputRequests.approval_choice.params;
+    const choice = params.requestedSchema.properties.approval_choice;
+    return (
+      params.message === undefined &&
+      choice.title === undefined &&
+      choice.enumNames === undefined &&
+      new Set(choice.enum).size === choice.enum.length &&
+      choice.enum.every((value) =>
+        [
+          "ALLOW_ONCE",
+          "DENY_ONCE",
+          "ALLOW_TOOL_ALWAYS",
+          "ALLOW_RESOURCE_ALWAYS",
+          "ALLOW_OWNER_ALWAYS",
+        ].includes(value),
+      )
+    );
+  });
 const complete = z.object({
   resultType: z.literal("complete").optional(),
   isError: z.literal(false).optional(),

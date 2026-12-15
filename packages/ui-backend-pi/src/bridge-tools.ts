@@ -6,7 +6,7 @@ import {
   APIFY_TOOL_CONTRACTS,
   COMPUTE_TOOL_CONTRACTS,
   GITHUB_TOOL_CONTRACTS,
-  GOOGLE_TOOL_CONTRACTS,
+  googleSessionContracts,
   handleGithubTool,
   handleGoogleTool,
   INBOX_TOOL_CONTRACTS,
@@ -132,7 +132,7 @@ export interface PiBridgeToolOptions {
     github?: boolean;
     /** The host Gmail tools (#4207). */
     google?: boolean;
-    calendarTools?: boolean;
+    calendarTools?: boolean | "reads";
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
@@ -140,11 +140,7 @@ export interface PiBridgeToolOptions {
 
 function googleContracts(capabilities: PiBridgeToolOptions["capabilities"]) {
   if (!capabilities?.google) return [];
-  return capabilities.calendarTools === false
-    ? GOOGLE_TOOL_CONTRACTS.filter(
-        (contract) => !contract.name.startsWith("brain_google_calendar_"),
-      )
-    : GOOGLE_TOOL_CONTRACTS;
+  return googleSessionContracts(capabilities.calendarTools);
 }
 
 /** Tool names registered by `createPiBridgeTools` for the given capabilities, without building tools or schemas. */

@@ -28,6 +28,7 @@ import type { GoogleWriteFactories } from "./write-engine.js";
 export interface CalendarWriteContext {
   client: GoogleMcpClient;
   binding: string;
+  changed(calendar: string, eventId: string, fingerprint: string): boolean;
   lookup(handle: string): CalendarRecord | null;
   save(row: CalendarRecord): Promise<void>;
 }
@@ -192,7 +193,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     conference: false,
     attachments: false,
     eventType: "DEFAULT",
-    changed: false,
+    changed: eventId && snapshot ? ctx.changed(calendar, eventId, snapshot) : false,
   };
   if (calendarEscalations(input, facts).length !== 1) refuse("event_ineligible");
   const operation = before ? "calendar.event.update" : "calendar.event.create";

@@ -1444,6 +1444,10 @@ with the three visible tool names. Omitting it preserves the Gmail brief.
 On the experimental `sessionPromptContext` store, `retainAppend` takes a third
 optional boolean for Calendar roster membership. It defaults to false. Only
 the first append sets the choice, and `calendarTools()` reads it on resume.
+Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
+descriptions that the session opened with. The value is `false` for Gmail
+only, `"reads"` for the original Calendar roster or `true` for new sessions
+with Calendar writes. An existing session keeps its first system brief.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 

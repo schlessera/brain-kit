@@ -1057,6 +1057,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             return {
               client: opened.transport,
               binding,
+              changed(calendarId, eventId, fingerprint) {
+                return (
+                  options.inverses?.calendarChanged(
+                    storage.brainId,
+                    account,
+                    calendarId,
+                    eventId,
+                    fingerprint,
+                  ) ?? true
+                );
+              },
               lookup(handle) {
                 if (handle.startsWith("ev_"))
                   calendar.item = () => storage.store.calendarHandle(owner, handle)?.item;
@@ -1094,30 +1105,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         (refusal) => factsOf(approvalScope.getStore(), refusal),
       )
     : undefined;
-  const compensation =
-    options.writes && options.inverses && write
-      ? createCalendarCompensation({
-          writes: options.writes,
-          inverses: options.inverses,
-          now,
-          lock: (account, opts) => write.accountLock(account, opts),
-          dispatched(sent) {
-            const flight = approvalScope.getStore()?.flight;
-            if (flight) flight.reached = sent;
-          },
-          open: async (account, current) => {
-            const scope = approvalScope.getStore();
-            if (!scope?.compensationCurrent || !current()) return null;
-            const opened = await transportFor(account, "events");
-            if (!opened.ok || !current()) return null;
-            scope.compensationCurrent = () =>
-              current() && sameConnection(currentConnection, opened.connection);
-            return typeof opened.connection.generation === "string"
-              ? { client: opened.transport, binding: calendarBinding(opened.connection) }
-              : null;
-          },
-        })
-      : undefined;
   // The owner's undo (#4217) opens the account's client exactly as the writes do, and holds their account lock.
   const undo =
     options.writes && options.inverses && write
@@ -1135,6 +1122,32 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           transport: async (alias) => {
             const opened = await transportFor(alias);
             return opened.ok ? { ok: true, client: opened.transport } : opened;
+          },
+        })
+      : undefined;
+  const compensation =
+    options.writes && options.inverses && write && undo
+      ? createCalendarCompensation({
+          writes: options.writes,
+          inverses: options.inverses,
+          now,
+          cleanup: undo.cleanup,
+          lock: (account, opts) => write.accountLock(account, opts),
+          dispatched(sent) {
+            const flight = approvalScope.getStore()?.flight;
+            if (flight) flight.reached = sent;
+          },
+          open: async (account, current) => {
+            const scope = approvalScope.getStore();
+            if (!scope?.compensationCurrent || !current()) return null;
+            const opened = await transportFor(account, "events");
+            if (!opened.ok || !current()) return null;
+            scope.compensationCurrent = () =>
+              current() && sameConnection(currentConnection, opened.connection);
+            if (scope.calendar) scope.calendar.connection = opened.connection;
+            return typeof opened.connection.generation === "string"
+              ? { client: opened.transport, binding: calendarBinding(opened.connection) }
+              : null;
           },
         })
       : undefined;
@@ -1814,9 +1827,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             // (#6038) the read belongs to.
             approve: (request, signal) => {
               const scope = approvalScope.getStore();
-              // A compensation card grants only the write shown on it. Do not
-              // answer a separate Google read permission in the background.
-              if (scope?.compensationCurrent) return null;
               if (scope?.undo)
                 return answerUndoRead(scope.undo, request, scope.audit, scope.undoRead);
               return approvals.approve(
@@ -2839,8 +2849,28 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 if (!compensation || !(await admitted(flight)) || !current())
                   return { ok: false, error: { ...DISCONNECTED } };
                 const audit: Partial<GoogleCallAudit> = {};
+                // No card handler here. The recheck can answer Google only
+                // with a separately granted event read for this chat.
+                const approvalAudit: GoogleReadApprovalAudit[] = [];
+                const policyHash = options.writes!.currentPolicyHash();
+                const policy = options.writes!.currentPolicy();
                 const answer = await approvalScope.run(
-                  { audit: [], flight, compensationCurrent: current },
+                  {
+                    audit: approvalAudit,
+                    flight,
+                    compensationCurrent: current,
+                    calendar: { sessionId, current },
+                    turn: {
+                      turnId: randomUUID(),
+                      principalId,
+                      posture: "interactive",
+                      sessionId: () => sessionId,
+                      isCurrent: current,
+                      signal: flight.controller.signal,
+                      policy: () => policy,
+                      policyHash: () => policyHash,
+                    },
+                  },
                   () =>
                     compensation(
                       principalId,
@@ -2849,6 +2879,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                       current,
                       flight.controller.signal,
                       audit,
+                      () => flight.epoch < purgedEpoch,
                     ),
                 );
                 if ("approvalId" in request && live(flight)) {
@@ -2865,6 +2896,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                       code: answer.ok ? null : answer.error.code,
                       reason: answer.ok ? null : answer.error.reason,
                       ...audit,
+                      ...(approvalAudit.length ? { approvals: approvalsNow(approvalAudit) } : {}),
                     }),
                   );
                 }

@@ -33,6 +33,12 @@ and bounded event titles and start times in the UI database for the chat's
 approval cards. Reading an event again refreshes its title and start for
 later cards in that chat. Deleting a chat clears its handles. Disconnect clears them
 even for chats you keep. Partial coverage cannot establish free time.
+If Google requests a read during a compensating change, the host uses only
+a separate session grant for reading event details in this chat. Without
+one, open the event through the chat, choose to allow the read for this
+session and review the proposed change again. A new chat receives the
+current Calendar instructions. Older chats keep their original tools and
+instructions.
 See [Calendar tools](../integration-contract/mcp.md#host-calendar-tools-additive-0460-4222).
 
 The tools serve the brain's owner only: an owner login in `password` mode, or

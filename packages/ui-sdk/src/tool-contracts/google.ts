@@ -786,6 +786,25 @@ export const GOOGLE_TOOL_CONTRACTS = [
   CALENDAR_RESPOND_CONTRACT,
 ] as const satisfies readonly ToolContract<GoogleToolName>[];
 
+/** The Calendar description is part of the session's immutable provider history. */
+export function googleSessionContracts(
+  calendar: boolean | "reads" = true,
+): readonly ToolContract<GoogleToolName>[] {
+  if (!calendar)
+    return GOOGLE_TOOL_CONTRACTS.filter((tool) => !tool.name.startsWith("brain_google_calendar_"));
+  if (calendar === "reads")
+    return GOOGLE_TOOL_CONTRACTS.map((tool) =>
+      tool.name === CALENDAR_TOOL_NAMES.event
+        ? {
+            ...tool,
+            description: `Create, update or delete a Google Calendar event by handle. Calendar changes are unavailable. ${refusals}`,
+            brief: (name: string) => `- Calendar event changes with \`${name}\` are unavailable.`,
+          }
+        : tool,
+    );
+  return GOOGLE_TOOL_CONTRACTS;
+}
+
 // ------------------------------------------------------- display detail
 
 /** The bound of the display-only full body (#4207): far above what a model's result holds, still bounded. */

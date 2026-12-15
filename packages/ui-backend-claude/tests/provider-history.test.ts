@@ -155,6 +155,7 @@ test("Claude lists all nine Google tools throughout sessions opened with the cur
       );
       for (const name of ["read", "event", "respond"])
         expect(text, "CALENDAR_NEW_BRIEF").toContain("brain_google_calendar_" + name);
+      expect(text, "CALENDAR_WRITE_BRIEF").toContain("Create or edit a no-guest event");
       expect(text, "GOOGLE_NEW_BRIEF_DENIAL").toContain("approval_denied");
       expect(text, `GMAIL_TOOLS_NOTE_NAMES ${name}`).toContain(
         "`mcp__brain-ui__brain_google_gmail_search`",

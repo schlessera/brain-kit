@@ -738,7 +738,7 @@ export function assemblePromptContext(
   const context = req.autonomous
     ? undefined
     : claudePromptContext(backend.brainPath, contextId, undefined, req.sessionId !== undefined);
-  const calendarTools = !!context && (req.sessionId === undefined || context.calendarTools());
+  const calendarTools = !!context && (req.sessionId === undefined || context.calendarRoster());
   let append: string;
   if (context) {
     append = context.retainAppend(
@@ -772,7 +772,7 @@ export function assemblePromptContext(
         .filter(Boolean)
         .join("\n\n"),
       req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
-      calendarTools,
+      Boolean(calendarTools),
     );
   } else {
     const brief =
@@ -1270,7 +1270,7 @@ function turnMcpServer(
   req: StartTurnRequest,
   roster: ClaudeToolRoster,
   turnTemp: TurnTempAccess,
-  calendarTools: boolean,
+  calendarTools: boolean | "reads",
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1418,7 +1418,7 @@ function buildAppend(
     compute: boolean;
     github: boolean;
     google: boolean;
-    calendarTools?: boolean;
+    calendarTools?: boolean | "reads";
   },
   turnBudgetMs: number | undefined,
 ): string {
