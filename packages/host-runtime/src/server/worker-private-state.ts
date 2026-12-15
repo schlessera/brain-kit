@@ -18,6 +18,7 @@ import { resolve } from "node:path";
 import {
   evaluateNamespace,
   holdsPath,
+  mountRowById,
   namespaceComplete,
   parseMountinfo,
   resolveMount,
@@ -210,7 +211,7 @@ function hostRow(path: string, rows: readonly MountRow[]): MountRow {
     const id = Number(
       /^mnt_id:\s*(\d+)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1],
     );
-    const row = rows.find((candidate) => candidate.id === id);
+    const row = mountRowById(rows, id);
     if (!row) throw new Error(`the host mount of ${path} is not in its mount table`);
     return row;
   } finally {
@@ -244,7 +245,7 @@ export function routeDirectory(
     const id = Number(
       /^mnt_id:\s*(\d+)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1],
     );
-    const row = rows.find((candidate) => candidate.id === id);
+    const row = mountRowById(rows, id);
     if (!row) return undefined;
     return {
       ...coordinates(path, row),
@@ -303,8 +304,9 @@ function coordinates(path: string, row: MountRow): { sb: string; fspath: string 
  */
 export function observeStateRoots(
   roots: readonly { setting: string; path: string }[],
+  preloadedHostRows?: readonly MountRow[],
 ): StateRootObservation[] {
-  const rows = parseMountinfo(readFileSync("/proc/self/mountinfo", "utf8"));
+  const rows = preloadedHostRows ?? parseMountinfo(readFileSync("/proc/self/mountinfo", "utf8"));
   if (!rows) throw new Error("the host mount table is empty");
   const observed: StateRootObservation[] = [];
   for (const root of roots) {
@@ -590,7 +592,16 @@ export function* qualifyWorkerNamespaceSteps(
     }
     // Observed against the final table, never before it: a root that appears
     // while the sandbox finishes its mounts is judged (#4973 r4 F45).
-    const roots = observeStateRoots(registered.flatMap((provider) => provider.roots()));
+    // Reuse this initial host mount snapshot across observeStateRoots, overlay
+    // layers and the first evaluateWithRoutes snapshot; any ownership_only
+    // route recheck still reads a fresh host mountinfo table.
+    const initialHostRows = parseMountinfo(readFileSync("/proc/self/mountinfo", "utf8"));
+    if (!initialHostRows) throw new Error("the host mount table is empty");
+    let reusedInitialHostRows = false;
+    const roots = observeStateRoots(
+      registered.flatMap((provider) => provider.roots()),
+      initialHostRows,
+    );
     const verdict = evaluateWithRoutes(
       rows,
       roots,
@@ -606,15 +617,18 @@ export function* qualifyWorkerNamespaceSteps(
         },
         layer: (path) => {
           try {
-            const real = kernelRealpath(path),
-              host = parseMountinfo(readFileSync("/proc/self/mountinfo", "utf8"));
-            return host ? coordinates(real, hostRow(real, host)) : undefined;
+            const real = kernelRealpath(path);
+            return coordinates(real, hostRow(real, initialHostRows));
           } catch {
             return undefined;
           }
         },
       },
       () => {
+        if (!reusedInitialHostRows) {
+          reusedInitialHostRows = true;
+          return initialHostRows;
+        }
         try {
           return parseMountinfo(readFileSync("/proc/self/mountinfo", "utf8"));
         } catch {

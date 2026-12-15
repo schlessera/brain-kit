@@ -79,21 +79,19 @@ function checkTree(
   allowPackageBins = true,
 ): void {
   if (depth > 256) throw new Error(`${rel} is nested too deeply to verify`);
-  for (const name of readdirSync(at(fd, "."))) {
+  const dirPrefix = `/proc/self/fd/${fd}/`;
+  const inNodeModules = allowPackageBins && rel.startsWith("node_modules");
+  const nodeModulesPrefix = inNodeModules ? `${brain}/node_modules/` : "";
+  for (const name of readdirSync(`${dirPrefix}.`)) {
     if (++count.value > WORKER_MOUNT_SCAN_LIMIT)
       throw new Error(`${rel} has too many entries to verify`);
-    const path = at(fd, name);
+    const path = `${dirPrefix}${name}`;
     const info = lstatSync(path);
     if (info.isSymbolicLink()) {
       // Package bins link to other files inside the same read-only mount.
       // Such a link cannot provide a writable alias. Cross-boundary links
       // still select strict, and a linked protected root is always refused.
-      if (
-        allowPackageBins &&
-        rel.startsWith("node_modules") &&
-        realpathSync(path).startsWith(`${brain}/node_modules/`)
-      )
-        continue;
+      if (inNodeModules && realpathSync(path).startsWith(nodeModulesPrefix)) continue;
       throw new Error(`${rel}/${name} is a symlink`);
     }
     if (info.isFile() && info.nlink > 1) throw new Error(`${rel}/${name} is hardlinked`);
@@ -164,7 +162,8 @@ export function resolveWorkerProtection(
       )
         throw new Error("invalid protected path");
       const segments = rel.split("/");
-      let fd = openDirectory(at(root, "."));
+      let fd = root;
+      let ownsFd = false;
       try {
         for (let i = 0; i < segments.length - 1; i++) {
           const path = at(fd, segments[i]!);
@@ -183,8 +182,9 @@ export function resolveWorkerProtection(
             mkdirSync(path, { mode: 0o755 });
           }
           const next = openDirectory(path);
-          closeSync(fd);
+          if (ownsFd) closeSync(fd);
           fd = next;
+          ownsFd = true;
           ancestors.add(segments.slice(0, i + 1).join("/"));
         }
         const path = at(fd, segments.at(-1)!);
@@ -226,7 +226,7 @@ export function resolveWorkerProtection(
                   : "added by governance policy",
         });
       } finally {
-        closeSync(fd);
+        if (ownsFd) closeSync(fd);
       }
     }
     const folderPins = new Map<string, { rel: string; device: string; inode: string }>();
