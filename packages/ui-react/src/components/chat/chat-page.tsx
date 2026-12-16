@@ -5,6 +5,7 @@ import {
   type TranscriptEntry,
 } from "../../lib/transcript-timeline.js";
 import { useStore } from "zustand";
+import { loadingEarlierDialogue } from "../../voice/conversation-client.js";
 import {
   ConversationCoverageNotice,
   ConversationOutput,
@@ -279,6 +280,10 @@ export function ChatPage() {
   const [earlierRead, setEarlierRead] = useState<{ cursor: string; firstKey?: string } | null>(
     null,
   );
+  const loadingEarlier = useStore(
+    root.connection.conversation.state,
+    () => earlierRead && loadingEarlierDialogue(root.connection.conversation.state, dialogueKey),
+  );
   // At most one canonical row is retained in addition to the ordinary window
   // while its details/legend is read, including the return-focus stop.
   const [readingKey, setReadingKey] = useState<string | null>(null);
@@ -296,11 +301,11 @@ export function ChatPage() {
   } else if (earlierRead) {
     const { cursor, firstKey } = earlierRead;
     const received = cursor !== earlierCursor;
-    if (!connected || received) setEarlierRead(null);
+    if (!connected || !loadingEarlier || received) setEarlierRead(null);
     // Keep the first row mounted across live arrivals. Once the saved page
     // arrives, reveal up to one step before it, even in a mixed transcript.
     const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
-    if (connected && first >= 0) {
+    if (connected && first >= 0 && (loadingEarlier || received)) {
       const start = received ? Math.max(0, first - WINDOW_STEP) : first;
       activeVisibleCount = Math.max(received ? WINDOW_SIZE : visibleCount, entries.length - start);
       if (received) setVisibleCount(activeVisibleCount);
@@ -487,12 +492,10 @@ export function ChatPage() {
     const source = first && (textOffsets(first)?.keys().next().value ?? first.key);
     if (hiddenCount === 0 && earlierCursor) {
       // A refused or failed read leaves the same cursor available for retry.
-      const read = { cursor: earlierCursor, firstKey: source };
-      const sent = root.connection.conversation.loadDialogue(dialogueKey, true, () =>
-        setEarlierRead((pending) => (pending === read ? null : pending)),
-      );
-      if (!sent) return;
-      setEarlierRead(read);
+      const client = root.connection.conversation;
+      client.loadDialogue(dialogueKey, true);
+      if (!loadingEarlierDialogue(client.state, dialogueKey)) return;
+      setEarlierRead({ cursor: earlierCursor, firstKey: source });
     } else {
       setVisibleCount((n) => n + WINDOW_STEP);
     }

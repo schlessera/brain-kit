@@ -1,6 +1,6 @@
 import { createConversationRecovery } from "./conversation-recovery.js";
 import { createConversationPermissions } from "./conversation-permissions.js";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { CONVERSATION_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   ClientMessage,
@@ -179,6 +179,17 @@ function outputInSession(output: ConversationClientOutput, sessionId: string) {
   return next;
 }
 
+// Chat needs the lifetime of the actual request. A failed read leaves the
+// cursor unchanged, and an unsolicited live frame can replace the page.
+type DialogueRead = { key: string; ownerId?: string; older: boolean };
+const readsByClient = new WeakMap<StoreApi<ConversationClientState>, Map<string, DialogueRead>>();
+export function loadingEarlierDialogue(state: StoreApi<ConversationClientState>, key: string) {
+  for (const read of readsByClient.get(state)?.values() ?? []) {
+    if (read.key === key && read.older) return true;
+  }
+  return false;
+}
+
 /** Concrete root-owned orchestration; ordinary chat frames keep their existing path. */
 export function createConversationClient(
   root: BrainUiServices,
@@ -221,20 +232,18 @@ export function createConversationClient(
   }));
   let durableAvailable = false;
   let dialoguePrincipalKey: string | undefined;
-  const dialogueReads = new Map<
-    string,
-    { key: string; ownerId?: string; older: boolean; onFailure?: () => void }
-  >();
+  const dialogueReads = new Map<string, DialogueRead>();
+  readsByClient.set(state, dialogueReads);
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
-  function loadDialogue(key: string, older: boolean = false, onFailure?: () => void) {
-    if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return false;
+  function loadDialogue(key: string, older: boolean = false) {
+    if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
     const page = state.getState().dialogue[key];
-    if (older && !page?.before) return false;
+    if (older && !page?.before) return;
     const requestId = crypto.randomUUID();
     const ownerId = historyOwnerFor(key);
-    dialogueReads.set(requestId, { key, ownerId, older, onFailure });
+    dialogueReads.set(requestId, { key, ownerId, older });
     const sent = send({
       type: "dialogue_read",
       requestId,
@@ -242,7 +251,6 @@ export function createConversationClient(
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
     if (!sent) dialogueReads.delete(requestId);
-    return sent;
   }
   let generation = 0;
   let disposed = false;
@@ -1524,7 +1532,6 @@ export function createConversationClient(
     ) {
       const read = dialogueReads.get(message.requestId)!;
       dialogueReads.delete(message.requestId);
-      read.onFailure?.();
       state.setState((current) => ({
         dialogue: Object.fromEntries(
           Object.entries(current.dialogue).filter(([key]) => key !== read.key),
@@ -1544,11 +1551,7 @@ export function createConversationClient(
         message.code === "DIALOGUE_PENDING_PRESSURE" ||
         message.code === "DIALOGUE_INDETERMINATE")
     ) {
-      if (message.requestId) {
-        const read = dialogueReads.get(message.requestId);
-        dialogueReads.delete(message.requestId);
-        read?.onFailure?.();
-      }
+      if (message.requestId) dialogueReads.delete(message.requestId);
       if (
         (message.code === "DIALOGUE_STORAGE" ||
           message.code === "DIALOGUE_PENDING_PRESSURE" ||
@@ -1739,7 +1742,7 @@ export function createConversationClient(
     const key = message.sessionId ?? read?.key ?? `dialogue:${message.ownerId}`;
     // Native reads cannot change target. Owner-addressed reads may return
     // the host's canonical owner after a merge; the request pins the source.
-    if (read && !read.ownerId && key !== read.key) return read.onFailure?.();
+    if (read && !read.ownerId && key !== read.key) return;
     const previousPage =
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
