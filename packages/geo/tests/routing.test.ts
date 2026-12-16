@@ -1,14 +1,16 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { GeoConfigInput, RoutingDataset, RoutingMode } from "../src/config.js";
+import { tryAdmissionLock } from "../src/server/admission-lock.js";
 import { GeoClient } from "../src/server/client.js";
 import type { GeoRuntimeOptions } from "../src/server/io.js";
 import { stalledPrimary, timeoutError } from "./helpers/stalled-primary.js";
 
+// Concurrent fallback cases own distinct roots. Keep each alive until its last replay.
 const roots: string[] = [];
-afterEach(async () => {
+afterAll(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 async function setup(
@@ -123,24 +125,80 @@ describe("configured OSRM routing and explicit demo fallback", () => {
       { endpoints: { foot: primary }, demo: eligible },
     );
     const result = await geo.route(points, "foot");
-    expect(result.value!.geometry[0]).toHaveLength(3);
-    expect(result.value!.waypoints[0]).toMatchObject({
-      requested: points[0],
-      snapped: { lat: 38.361, lon: 20.711 },
+    expect(result).toMatchObject({
+      status: "ok",
+      error: null,
+      request: { mode: "foot", points },
+      value: {
+        kind: "calculated",
+        unknown: [],
+        method: {
+          distance: "provider_route_network",
+          duration: "provider_estimate",
+          geometry: "provider_geojson_full",
+        },
+      },
+      attribution: [
+        {
+          text: "© OpenStreetMap contributors (ODbL)",
+          url: "https://www.openstreetmap.org/copyright",
+        },
+      ],
     });
+    expect(result.warnings).toEqual([expect.stringContaining("planning estimates")]);
+    expect(result.value!.geometry).toEqual([
+      [
+        { lat: 38.361, lon: 20.711, time: null, elevation_m: null },
+        { lat: 38.366, lon: 20.716, time: null, elevation_m: null },
+        { lat: 38.371, lon: 20.721, time: null, elevation_m: null },
+      ],
+    ]);
+    expect(result.value!.waypoints).toEqual([
+      {
+        requested: points[0],
+        snapped: { lat: 38.361, lon: 20.711 },
+        name: "First stop",
+        snapDistanceM: 10,
+      },
+      {
+        requested: points[1],
+        snapped: { lat: 38.371, lon: 20.721 },
+        name: "Last stop",
+        snapDistanceM: 15,
+      },
+    ]);
     expect(result.value!.measurements).toEqual({
       distance: { value: 1_667, unit: "m" },
       duration: { value: 60, unit: "s" },
     });
     expect(result.source).toMatchObject({
       endpoint: primary.url,
-      dataset: { name: primary.dataset, preparedMode: "foot", profile: "driving" },
-      fallback: { used: false },
+      service: "osrm",
+      fromCache: false,
+      transfer: { data: "coordinates", sent: true },
+      dataset: {
+        name: primary.dataset,
+        preparedMode: "foot",
+        profile: "driving",
+        verification: primary.verification,
+      },
+      fallback: { used: false, reason: null, primaryEndpoint: primary.url },
     });
-    expect(result.attempts).toHaveLength(1);
+    expect(result.attempts).toEqual([
+      { endpoint: primary.url, fromCache: false, requestSent: true, error: null },
+    ]);
     expect(new URL(urls[0]!).pathname).toBe("/foot/route/v1/driving/20.71,38.36;20.72,38.37");
-    expect(new URL(urls[0]!).searchParams.get("geometries")).toBe("geojson");
+    expect(Object.fromEntries(new URL(urls[0]!).searchParams)).toEqual({
+      geometries: "geojson",
+      overview: "full",
+      steps: "false",
+      alternatives: "false",
+    });
     const cached = await geo.route(points, "foot");
+    expect(cached.value).toEqual(result.value);
+    expect(cached.attempts).toEqual([
+      { endpoint: primary.url, fromCache: true, requestSent: false, error: null },
+    ]);
     expect(cached.source).toMatchObject({
       fromCache: true,
       dataset: { preparedMode: "foot" },
@@ -148,6 +206,87 @@ describe("configured OSRM routing and explicit demo fallback", () => {
       transfer: { sent: false },
     });
     expect(urls).toHaveLength(1);
+  });
+
+  test("legs follow requested stops and keep zero, absent and invalid measurements distinct", async () => {
+    const stops = [points[0]!, { lat: 38.365, lon: 20.715 }, points[1]!];
+    const first = {
+      ...reply.routes[0],
+      distance: -1,
+      duration: "120",
+      legs: [{ distance: 0, duration: -1 }, { duration: 0 }],
+    };
+    const alternative = { ...first, distance: 250, duration: 100 };
+    const geo = await client(
+      async () =>
+        Response.json({
+          code: "Ok",
+          waypoints: [reply.waypoints[0], { location: [20.716, 38.366] }, reply.waypoints[1]],
+          routes: [first, alternative, alternative],
+        }),
+      { endpoints: { car: dataset("car") } },
+    );
+    const result = await geo.route(stops, "car");
+    expect(result.status).toBe("partial");
+    const route = result.value!;
+    expect(route.legs).toEqual([
+      { index: 0, from: stops[0], to: stops[1], distanceM: 0, durationS: null },
+      { index: 1, from: stops[1], to: stops[2], distanceM: null, durationS: 0 },
+    ]);
+    expect(route.waypoints[1]).toEqual({
+      requested: stops[1],
+      snapped: { lat: 38.366, lon: 20.716 },
+      name: "",
+      snapDistanceM: null,
+    });
+    expect(route.measurements).toEqual({
+      distance: { value: null, unit: "m" },
+      duration: { value: null, unit: "s" },
+    });
+    expect(route.unknown.map((u) => u.field).sort()).toEqual([
+      "distance",
+      "duration",
+      "legs.0.durationS",
+      "legs.1.distanceM",
+      "waypoints.1.snapDistanceM",
+    ]);
+    for (const entry of route.unknown) expect(entry.reason).toBe("provider_missing_or_invalid");
+    route.legs[0]!.to.lat = 0;
+    route.legs[1]!.from.lon = 0;
+    route.waypoints[1]!.requested.lat = 1;
+    expect(result.request.points).toEqual(stops);
+  });
+
+  test("malformed route shapes are rejected and never cached over a valid retry", async () => {
+    const route = reply.routes[0]!;
+    const badReplies = [
+      { routes: [] },
+      { routes: Array(4).fill(route) },
+      { routes: [{ ...route, legs: [] }] },
+      { routes: [{ ...route, legs: [...route.legs, ...route.legs] }] },
+      { routes: [{ ...route, geometry: { ...route.geometry, type: "Polygon" } }] },
+      { routes: [{ ...route, geometry: { ...route.geometry, coordinates: [[0, 0]] } }] },
+      { waypoints: reply.waypoints.slice(1) },
+      { waypoints: [reply.waypoints[0], { location: [0, 91] }] },
+      { waypoints: [reply.waypoints[0], { location: [0, 0], distance: -1 }] },
+    ];
+    let requests = 0;
+    const geo = await client(async () => Response.json({ ...reply, ...badReplies[requests++] }), {
+      endpoints: { car: dataset("car") },
+    });
+    for (const bad of badReplies) {
+      expect(await geo.route(points, "car"), JSON.stringify(bad)).toMatchObject({
+        status: "error",
+        error: { code: "bad_response" },
+        value: null,
+        source: { fromCache: false, requestSent: true },
+      });
+    }
+    expect(await geo.route(points, "car")).toMatchObject({
+      status: "ok",
+      source: { fromCache: false },
+    });
+    expect(requests).toBe(badReplies.length + 1);
   });
 
   test("disabled demo emits zero public traffic after a genuine primary failure", async () => {
@@ -186,9 +325,13 @@ describe("configured OSRM routing and explicit demo fallback", () => {
       transfer: { sent: true },
     });
     expect(result.attempts).toHaveLength(2);
-    expect(result.attribution.map((a) => a.url)).toContainEqual(
-      expect.stringMatching(/\/fixthemap$/),
-    );
+    expect(result.attribution.map((a) => a.url)).toEqual([
+      "https://www.openstreetmap.org/copyright",
+      "https://www.openstreetmap.org/fixthemap",
+      "https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/",
+    ]);
+    expect(result.warnings).toContainEqual(expect.stringContaining("no availability"));
+    expect(result.warnings).toContainEqual(expect.stringContaining("demo fallback"));
     const cached = await geo.route(points, "bike");
     expect(cached.source).toMatchObject({
       fromCache: true,
@@ -216,10 +359,18 @@ describe("configured OSRM routing and explicit demo fallback", () => {
       expect(new URL(urls[0]!).pathname).toBe(
         `/routed-${mode}/route/v1/driving/20.71,38.36;20.72,38.37`,
       );
-      expect(result.source!.dataset.preparedMode).toBe(mode);
+      expect(result.source!.dataset).toMatchObject({
+        preparedMode: mode,
+        name: "FOSSGIS " + mode,
+        profile: "driving",
+      });
+      expect(result.source!.endpoint).toBe(
+        "https://routing.openstreetmap.de/routed-" + mode + "/route/v1",
+      );
       expect(result.source!.fallback).toMatchObject({
         used: true,
         reason: "primary_not_configured",
+        primaryEndpoint: null,
       });
     }
   });
@@ -276,8 +427,13 @@ describe("configured OSRM routing and explicit demo fallback", () => {
         return Response.json(reply);
       }, routing);
       const result = await geo.route(points, mode);
-      expect(result.error).toMatchObject({ code });
-      expect(result.value).toBeNull();
+      expect(result).toMatchObject({
+        status: code === "disabled" ? "disabled" : "error",
+        error: { code },
+        value: null,
+        attempts: [],
+        source: null,
+      });
     }
     expect(requests).toBe(0);
   });
@@ -308,6 +464,59 @@ describe("configured OSRM routing and explicit demo fallback", () => {
         expect(requests).toBe(2);
       }
     }
+  });
+
+  test("input, unsupported services and missing segments never authorize a public retry", async () => {
+    for (const [serviceCode, code] of [
+      ["InvalidValue", "input"],
+      ["InvalidQuery", "input"],
+      ["InvalidUrl", "input"],
+      ["TooBig", "input"],
+      ["InvalidService", "capability"],
+      ["InvalidVersion", "capability"],
+      ["NotImplemented", "capability"],
+      ["NoSegment", "no_segment"],
+    ] as const) {
+      const urls: string[] = [];
+      const geo = await client(
+        async (url) => {
+          urls.push(url);
+          return Response.json({ code: serviceCode }, { status: 404 });
+        },
+        { endpoints: { foot: dataset("foot") }, demo: eligible },
+      );
+      const result = await geo.route(points, "foot");
+      expect(urls).toEqual([footUrls[0]!]);
+      expect(result).toMatchObject({
+        status: "error",
+        value: null,
+        error: { code, serviceCode, httpStatus: 404 },
+        source: { endpoint: dataset("foot").url, fallback: { used: false } },
+        attempts: [{ error: { code, serviceCode } }],
+      });
+    }
+  });
+
+  test("an ineligible fallback discloses the failed primary without sending points again", async () => {
+    const urls: string[] = [];
+    const primary = dataset("foot");
+    const geo = await client(
+      async (url) => {
+        urls.push(url);
+        return new Response("down", { status: 408 });
+      },
+      { endpoints: { foot: primary }, demo: { enabled: true, noncommercialLightUse: false } },
+    );
+    const result = await geo.route(points, "foot");
+    expect(urls).toEqual([footUrls[0]!]);
+    expect(result).toMatchObject({
+      status: "error",
+      error: { code: "ineligible" },
+      value: null,
+      source: { endpoint: primary.url, transfer: { data: "coordinates", sent: true } },
+      attempts: [{ endpoint: primary.url, error: { code: "http", httpStatus: 408 } }],
+    });
+    expect(result.warnings).toEqual([expect.stringContaining("fallback is ineligible")]);
   });
 
   test("admission/denial and no-route never escape to another service, even with cached demo data", async () => {
@@ -418,7 +627,7 @@ describe("configured OSRM routing and explicit demo fallback", () => {
         response: () => Response.json({ code: "DisabledDataset" }, { status: 400 }),
       },
     ] as const)
-      test(`${failure.name} keeps classification and exactly one matching fallback after ${admissionDelayMs}ms persistence`, async () => {
+      test.concurrent(`${failure.name} keeps classification and exactly one matching fallback after ${admissionDelayMs}ms persistence`, async () => {
         const urls: string[] = [],
           primary = dataset("foot");
         const { geo, runtime } = await setup(
@@ -467,9 +676,15 @@ describe("configured OSRM routing and explicit demo fallback", () => {
             expect(persistence.writes.get(path)).toBe(2);
             expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ blockedUntil: 0 });
           }
-          expect(
-            (await readdir(runtime.admissionDir)).filter((name) => name.endsWith(".lock")),
-          ).toEqual([]);
+          const files = await readdir(runtime.admissionDir);
+          expect(files.filter((name) => name.endsWith(".lock"))).toEqual([]);
+          const locks = files.filter((name) => name.endsWith(".lock.db"));
+          expect(locks).toHaveLength(2);
+          for (const file of locks) {
+            const lock = await tryAdmissionLock(join(runtime.admissionDir, file));
+            lock?.release();
+            expect(lock).toBeDefined();
+          }
         } finally {
           persistence.restore();
         }

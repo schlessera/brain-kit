@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spatialWork } from "../src/arcs.js";
+import { nearestOnEdges, spatialWork, trackEdges } from "../src/arcs.js";
+import { tryAdmissionLock } from "../src/server/admission-lock.js";
 import { GeoClient } from "../src/server/client.js";
 import { nearestTrackPoint } from "../src/spatial.js";
 import { normalizeTrack } from "../src/track.js";
@@ -11,8 +12,9 @@ import type { PoiQuery } from "../src/server/poi.js";
 import type { GeoRuntimeOptions } from "../src/server/io.js";
 import { stalledPrimary, timeoutError } from "./helpers/stalled-primary.js";
 
+// Concurrent fallback cases own distinct roots. Keep each alive until its last replay.
 const roots: string[] = [];
-afterEach(async () => {
+afterAll(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 const primary = "https://overpass.example.invalid/api/interpreter",
@@ -82,12 +84,50 @@ describe("bounded shared Overpass POI queries", () => {
       return Response.json({ elements: [cafe, park] });
     });
     const result = await geo.poi(query);
+    expect(result).toMatchObject({
+      status: "ok",
+      error: null,
+      track: null,
+      truncated: false,
+      counts: { input: 2, retained: 2, omitted: 0 },
+      query: { kind: "near", radiusM: 100, tags: { amenity: "cafe" }, sections: 1, points: 1 },
+      method: {
+        selection: "overpass_around_geometry",
+        distance: "great_circle_representative_point",
+        earthRadiusM: 6_371_008.8,
+        maxRadiusM: 5_000,
+        maxPoints: 2_000,
+        maxSections: 100,
+        maxQueryBytes: 65_536,
+        maxResults: 1_000,
+        maxSpanDegrees: 5,
+      },
+      attribution: [
+        {
+          text: "© OpenStreetMap contributors (ODbL)",
+          url: "https://www.openstreetmap.org/copyright",
+        },
+      ],
+      attempts: [{ endpoint: primary, requestSent: true, fromCache: false, error: null }],
+    });
+    expect(result.warnings).toContainEqual(expect.stringContaining("unverified"));
+    expect(result.warnings).toContainEqual(expect.stringContaining("outside the requested radius"));
     expect(result.value).toHaveLength(2);
     expect(result.value![0]).toMatchObject({
+      osm: { type: "node", id: 123 },
+      position: "node",
+      point: { lat: 38.3601, lon: 20.7101 },
+      tags: cafe.tags,
+      unknown: [],
+      distance: { unit: "m", to: "query_point", position: "representative_point" },
       name: "Ithaca café",
       openingHours: { value: "Mo-Fr 09:00-17:00", interpreted: false },
     });
     expect(result.value![1]).toMatchObject({
+      osm: { type: "way", id: 124 },
+      name: null,
+      point: park.center,
+      tags: park.tags,
       position: "bounding_box_center",
       openingHours: { value: null, interpreted: false },
       unknown: [{ field: "openingHours", reason: "not_mapped" }],
@@ -100,18 +140,66 @@ describe("bounded shared Overpass POI queries", () => {
     });
     const request = requests[0]!,
       text = new URLSearchParams(String(request.init.body)).get("data")!;
+    expect(request.init.method).toBe("POST");
+    expect(new Headers(request.init.headers).get("Content-Type")).toBe(
+      "application/x-www-form-urlencoded",
+    );
     expect(text).toContain('nwr["amenity"="cafe"](around:100,38.36,20.71)');
     expect(text).toContain("[maxsize:33554432]");
     expect(text).toEndWith("out center 1001;");
     expect(new Headers(request.init.headers).get("User-Agent")).toBe("brain-geo-fixture/1.0");
     const cached = await new GeoClient(config, runtime).poi(query);
-    expect(cached.value).toHaveLength(2);
+    expect(cached.value).toEqual(result.value);
+    expect(cached.attempts).toEqual([
+      { endpoint: primary, fromCache: true, requestSent: false, error: null },
+    ]);
     expect(cached.source).toMatchObject({
       fromCache: true,
       fetchedAt: result.source!.fetchedAt,
       transfer: { sent: false },
     });
     expect(requests).toHaveLength(1);
+  });
+
+  test("OSM type scopes the id and distances use each representative point", async () => {
+    const { geo } = await setup(async () =>
+      Response.json({
+        elements: [
+          { ...cafe, lat: 0, lon: 0 },
+          { ...cafe, lat: 0, lon: 0.01 },
+          { ...park, id: cafe.id, center: { lat: 0, lon: 0.002 } },
+          {
+            type: "relation",
+            id: cafe.id,
+            center: { lat: -0.003, lon: 0 },
+            tags: { name: " ", opening_hours: " " },
+          },
+          { ...park, id: 125, center: undefined },
+        ],
+      }),
+    );
+    const result = await geo.poi({ ...query, near: { lat: 0, lon: 0 }, radiusM: 5_000 });
+    expect(result).toMatchObject({
+      status: "partial",
+      counts: { input: 5, retained: 3, omitted: 2 },
+    });
+    expect(result.warnings).toContainEqual(expect.stringContaining("2 response element"));
+    expect(result.value?.map((item) => item.osm)).toEqual([
+      { type: "node", id: 123 },
+      { type: "way", id: 123 },
+      { type: "relation", id: 123 },
+    ]);
+    // On the equator and on a meridian the arc is the coordinate angle.
+    const metresPerDegree = (6_371_008.8 * Math.PI) / 180;
+    expect(result.value![0]!.distance.value).toBe(0);
+    expect(result.value![1]!.distance.value).toBeCloseTo(0.002 * metresPerDegree, 6);
+    expect(result.value![2]!.distance.value).toBeCloseTo(0.003 * metresPerDegree, 6);
+    expect(result.value![2]).toMatchObject({
+      name: null,
+      position: "bounding_box_center",
+      openingHours: { value: null, interpreted: false },
+      unknown: [{ field: "openingHours", reason: "not_mapped" }],
+    });
   });
 
   test("along-track queries keep gaps, complete recovery metadata and unsimplified coordinates", async () => {
@@ -132,7 +220,16 @@ describe("bounded shared Overpass POI queries", () => {
     });
     const result = await geo.poi({ alongTrack: track, tags: { amenity: "cafe" }, radiusM: 50 });
     expect(result.value).toHaveLength(1);
-    expect(result.value![0]!.distance.value!).toBeGreaterThan(110);
+    expect(result.value![0]!.distance.to).toBe("retained_track");
+    expect(result.value![0]!.distance.value).toBeCloseTo(111.19508, 4);
+    expect(result.query).toEqual({
+      kind: "along_track",
+      radiusM: 50,
+      tags: query.tags,
+      sections: 2,
+      points: 4,
+    });
+    expect(result.warnings).toContainEqual(expect.stringContaining("omission gaps"));
     expect(text.match(/nwr/g)).toHaveLength(2);
     expect(text).toContain("(around:50,0,0,0,0.001)");
     expect(text).toContain("(around:50,0,0.003,0,0.004)");
@@ -141,6 +238,8 @@ describe("bounded shared Overpass POI queries", () => {
       track: { partial: true, counts: { input: 5, retained: 4, omitted: 1, segments: 2 } },
     });
     expect(result.track!.omissions).toEqual(track.omissions);
+    result.track!.omissions[0]!.reasons.length = 0;
+    result.track!.counts.retained = 0;
     expect(JSON.stringify(track)).toBe(original);
   });
 
@@ -155,8 +254,7 @@ describe("bounded shared Overpass POI queries", () => {
     const value = 'cafe"];out;("\\';
     const first = await geo.poi({ ...query, tags: { name: value, amenity: true } });
     expect(first.value).toHaveLength(1);
-    expect(text).toContain(`["name"=${JSON.stringify(value)}]`);
-    expect(text).toContain('["amenity"]');
+    expect(text).toContain(`nwr["amenity"]["name"=${JSON.stringify(value)}](around:`);
     expect(
       (await geo.poi({ ...query, tags: { amenity: true, name: value } })).source!.fromCache,
     ).toBe(true);
@@ -188,6 +286,32 @@ describe("bounded shared Overpass POI queries", () => {
       { ...query, radiusM: 0 },
       { ...query, radiusM: 5_001 },
       { ...query, tags: {} },
+      {
+        ...query,
+        tags: Object.fromEntries(Array.from({ length: 11 }, (_, i) => ["key" + i, true])),
+      },
+      { ...query, tags: { name: "x".repeat(201) } },
+      { ...query, near: { lat: -89.9999, lon: 0 } },
+      {
+        alongTrack: normalizeTrack([
+          [
+            { lat: 0, lon: 0 },
+            { lat: 4.999, lon: 0 },
+          ],
+        ]),
+        tags: query.tags,
+        radiusM: 100,
+      },
+      {
+        alongTrack: normalizeTrack([
+          [
+            { lat: 0, lon: 0 },
+            { lat: 0, lon: 4.999 },
+          ],
+        ]),
+        tags: query.tags,
+        radiusM: 100,
+      },
       { ...query, tags: { name: "raw\ncontrol" } },
       { ...query, near: { lat: 91, lon: 0 } },
       { ...query, near: { lat: 90, lon: 0 } },
@@ -232,6 +356,15 @@ describe("bounded shared Overpass POI queries", () => {
       })),
     ]);
     expect(await geo.poi(huge)).toMatchObject({ error: { message: "POI query exceeds 64 KiB." } });
+    // The filters repeat in all 100 sections. Under 64 Ki characters, over 64 KiB.
+    const multi = input(Array.from({ length: 100 }, () => [{ lat: 0, lon: 0 }]));
+    const text = "λ".repeat(200);
+    expect(await geo.poi({ ...multi, tags: { name: text, description: text } })).toMatchObject({
+      error: { code: "input", message: "POI query exceeds 64 KiB." },
+      query: { points: 100, sections: 100 },
+      attempts: [],
+      source: null,
+    });
     expect(requests).toBe(0);
   });
 
@@ -253,7 +386,7 @@ describe("bounded shared Overpass POI queries", () => {
         response: () => Response.json({ elements: [], remark: "runtime error: Query timed out" }),
       },
     ] as const)
-      test(`${failure.name} keeps classification, ordered fallback and cache provenance after ${admissionDelayMs}ms persistence`, async () => {
+      test.concurrent(`${failure.name} keeps classification, ordered fallback and cache provenance after ${admissionDelayMs}ms persistence`, async () => {
         const urls: string[] = [];
         const { geo, runtime } = await setup(
           async (url) => {
@@ -281,9 +414,15 @@ describe("bounded shared Overpass POI queries", () => {
             expect(persistence.writes.get(path)).toBe(2);
             expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ blockedUntil: 0 });
           }
-          expect(
-            (await readdir(runtime.admissionDir)).filter((name) => name.endsWith(".lock")),
-          ).toEqual([]);
+          const files = await readdir(runtime.admissionDir);
+          expect(files.filter((name) => name.endsWith(".lock"))).toEqual([]);
+          const locks = files.filter((name) => name.endsWith(".lock.db"));
+          expect(locks).toHaveLength(2);
+          for (const file of locks) {
+            const lock = await tryAdmissionLock(join(runtime.admissionDir, file));
+            lock?.release();
+            expect(lock).toBeDefined();
+          }
           const cached = await geo.poi(query);
           expect(cached.value).toEqual(result.value);
           expect(cached.source).toMatchObject({
@@ -437,6 +576,7 @@ describe("bounded shared Overpass POI queries", () => {
     );
     const cap = await capped.poi(query);
     expect(cap.value).toHaveLength(1_000);
+    expect(cap.value!.at(-1)!.osm.id).toBe(1_000);
     expect(cap).toMatchObject({
       status: "partial",
       truncated: true,
@@ -451,11 +591,29 @@ describe("bounded shared Overpass POI queries", () => {
     const { geo } = await setup(
       async (url) => {
         urls.push(url);
-        return new Response("down", { status: 503 });
+        if (url === primary) return new Response("down", { status: 408 });
+        if (url === secondary)
+          return Response.json({ elements: [cafe], remark: "incomplete response" });
+        return new Response("down", { status: 500 });
       },
       { overpass: { enabled: true, endpoints: [primary, secondary, third] } },
     );
-    expect((await geo.poi(query)).error!.code).toBe("http");
+    const exhausted = await geo.poi(query);
+    expect(exhausted).toMatchObject({
+      status: "error",
+      value: null,
+      error: { code: "http", httpStatus: 500 },
+      attribution: [],
+      source: {
+        endpoint: third,
+        fallback: { used: true, reason: "http", primaryEndpoint: primary },
+      },
+    });
+    expect(exhausted.attempts.map((a) => [a.endpoint, a.error?.code])).toEqual([
+      [primary, "http"],
+      [secondary, "bad_response"],
+      [third, "http"],
+    ]);
     expect(urls).toEqual([primary, secondary, third]);
     const { geo: duplicate } = await setup(
       async (url) => {
@@ -467,6 +625,40 @@ describe("bounded shared Overpass POI queries", () => {
     urls.length = 0;
     await duplicate.poi(query);
     expect(urls).toEqual([primary, secondary]);
+  });
+
+  test("only retryable HTTP failures reach the attributed public fallback", async () => {
+    const fallback = "https://overpass-api.de/api/interpreter";
+    for (const status of [422, 500]) {
+      const urls: string[] = [];
+      const { geo } = await setup(
+        async (url) => {
+          urls.push(url);
+          return url === primary
+            ? new Response("failed", { status })
+            : Response.json({ elements: [cafe], remark: " " });
+        },
+        { overpass: { enabled: true, endpoints: [primary, fallback] } },
+      );
+      const result = await geo.poi(query);
+      if (status === 422) {
+        expect(urls).toEqual([primary]);
+        expect(result).toMatchObject({
+          status: "error",
+          error: { code: "http", httpStatus: 422 },
+          attribution: [],
+        });
+        continue;
+      }
+      expect(urls).toEqual([primary, fallback]);
+      expect(result.status).toBe("ok");
+      expect(result.warnings).toContainEqual(expect.stringContaining("Overpass fallback"));
+      expect(result.attribution.map((a) => a.url)).toEqual([
+        "https://www.openstreetmap.org/copyright",
+        "https://www.openstreetmap.org/fixthemap",
+        "https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/",
+      ]);
+    }
   });
 
   test("zero coordinates, isolated retained evidence and malformed representative points stay explicit", async () => {
@@ -500,28 +692,44 @@ describe("bounded shared Overpass POI queries", () => {
     expect(bodies[0]).toContain("(around:100,0,0)");
   });
 
-  test("one reply builds the track's edge list once, whatever its element count", async () => {
-    const track = normalizeTrack([
-      Array.from({ length: 2_000 }, (_, i) => ({
-        lat: 38.36 + i / 200_000,
-        lon: 20.71 + Math.sin(i / 50) / 5_000,
-      })),
-    ]);
-    const elements = Array.from({ length: 1_000 }, (_, i) => ({
-      ...cafe,
-      id: i + 1,
-      lat: 38.36 + i / 100_000,
-      lon: 20.71 + (i % 7) / 10_000,
-    }));
-    const { geo } = await setup(async () => Response.json({ elements }));
-    spatialWork.edgeBuilds = 0;
-    const result = await geo.poi({ alongTrack: track, tags: { amenity: "cafe" }, radiusM: 50 });
-    expect(spatialWork.edgeBuilds).toBe(1);
-    expect(result.value).toHaveLength(1_000);
-    expect(result.value!.map((item) => item.distance.value)).toEqual(
-      elements.map((element) => nearestTrackPoint(track, element, 0).distance.value),
-    );
-  });
+  test.serial(
+    "one reply builds the track's edge list once, whatever its element count",
+    async () => {
+      const track = normalizeTrack([
+        Array.from({ length: 2_000 }, (_, i) => ({
+          lat: 38.36 + i / 200_000,
+          lon: 20.71 + Math.sin(i / 50) / 5_000,
+        })),
+      ]);
+      const elements = Array.from({ length: 1_000 }, (_, i) => ({
+        ...cafe,
+        id: i + 1,
+        lat: 38.36 + i / 100_000,
+        lon: 20.71 + (i % 7) / 10_000,
+      }));
+      const { geo } = await setup(async () => Response.json({ elements }));
+      const before = spatialWork.edgeBuilds;
+      const result = await geo.poi({ alongTrack: track, tags: { amenity: "cafe" }, radiusM: 50 });
+      expect(spatialWork.edgeBuilds - before).toBe(1);
+      expect(result).toMatchObject({
+        status: "ok",
+        truncated: false,
+        counts: { input: 1_000, retained: 1_000, omitted: 0 },
+      });
+      // Build the reference from the original track once for all 1,000 comparisons.
+      const edges = trackEdges(track);
+      expect(result.value).toHaveLength(1_000);
+      expect(result.value!.map((item) => item.distance.value)).toEqual(
+        elements.map((element) => nearestOnEdges(track, edges, element, 0).distance.value),
+      );
+      // Also cross-check both ends and the interior through the public spatial API.
+      for (const i of [0, 500, 999]) {
+        expect(result.value![i]!.distance.value).toBe(
+          nearestTrackPoint(track, elements[i]!, 0).distance.value,
+        );
+      }
+    },
+  );
 
   test("responses beyond the sentinel fail distinctly without becoming cached matches", async () => {
     let count = 0;
