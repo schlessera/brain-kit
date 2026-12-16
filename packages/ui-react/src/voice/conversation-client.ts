@@ -185,13 +185,18 @@ function outputInSession(output: ConversationClientOutput, sessionId: string) {
 const MAX_RUNS = 2000;
 const MAX_WITNESSES = 16000;
 const MAX_BACKEND_CHARS = 4 * 1024 * 1024;
-function dialogueWindow(records: DialogueRecord[], older: boolean) {
+function dialogueWindow(records: DialogueRecord[], older: boolean, liveCount = 0) {
   let runs = 0,
     chars = 0,
     previous: DialogueRecord["evidence"] | undefined;
   let count = 0;
   for (; count < records.length && count < MAX_WITNESSES; count++) {
-    const current = records[older ? count : records.length - 1 - count]!.evidence;
+    // Manual paging keeps arrivals above the snapshot first, then spends
+    // the remaining budget on the requested end of the snapshot.
+    if (count === liveCount) previous = undefined;
+    const current =
+      records[older && count >= liveCount ? count - liveCount : records.length - 1 - count]!
+        .evidence;
     if (current.kind === "backend") chars += current.text.length;
     if (
       current.kind !== "backend" ||
@@ -1830,7 +1835,10 @@ export function createConversationClient(
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
       const preferOlder = !!read?.older && !read.automatic;
-      const window = dialogueWindow(records, preferOlder);
+      const liveCount = preferOlder
+        ? records.length - 1 - records.findLastIndex((r) => r.sequence <= message.through)
+        : 0;
+      const window = dialogueWindow(records, preferOlder, liveCount);
       const overflow = records.length > window.count;
       // Live arrivals can consume the reserved room during an automatic read.
       // Keep the entire prior window and its cursor so manual paging retries
@@ -1843,8 +1851,11 @@ export function createConversationClient(
         !!message.before &&
         (read.before === undefined || message.before < read.before);
       if (overflow && !read) refreshCursor = true;
-      if (overflow)
-        records = preferOlder ? records.slice(0, window.count) : records.slice(-window.count);
+      if (overflow && preferOlder) {
+        const available = window.count - liveCount;
+        if (available < message.records.length) return current;
+        records = records.slice(0, available).concat(records.slice(records.length - liveCount));
+      } else if (overflow) records = records.slice(-window.count);
       const page = {
         ...message,
         through: Math.max(

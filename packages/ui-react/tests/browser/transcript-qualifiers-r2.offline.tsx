@@ -162,6 +162,27 @@ test("review: task request offers exact View result", async (ctx) => {
   }));
   flushSync(() =>
     s.ui.connection.conversation.state.setState({
+      dialogue: {
+        [SESSION]: {
+          sessionId: SESSION,
+          ownerId: "ithaca",
+          generation: 1,
+          through: 2,
+          coverage: "complete",
+          records: [
+            {
+              sequence: 1,
+              identity: "request",
+              evidence: { kind: "request", turnId: "raft-turn" },
+            },
+            {
+              sequence: 2,
+              identity: "tool",
+              evidence: { kind: "tool", turnId: "raft-turn", toolUseId: "rope", phase: "call" },
+            },
+          ],
+        },
+      },
       work: {
         "raft-request": {
           conversationId: "odysseus-voice",
@@ -187,8 +208,20 @@ test("review: task request offers exact View result", async (ctx) => {
     role: "assistant" as const,
     source: undefined,
     content: "The raft notes are ready.",
-    parts: [{ kind: "text" as const, text: "The raft notes are ready." }],
-    toolCalls: [],
+    parts: [
+      { kind: "tool" as const, toolIndex: 0 },
+      { kind: "text" as const, text: "The raft notes are ready." },
+    ],
+    toolCalls: [
+      {
+        id: "rope",
+        name: "Read",
+        input: {},
+        inputJson: "",
+        status: "complete" as const,
+        output: "Raft",
+      },
+    ],
     isStreaming: false,
   };
   flushSync(() =>
@@ -231,7 +264,7 @@ test("review: task request offers exact View result", async (ctx) => {
   const answerEntry = transcriptTimelineFor(s.ui.stores.chat)
     .state.getState()
     .entries.find(
-      (e) => e.kind === "message" && e.message.id === answer.id && e.section !== "progress",
+      (e) => e.kind === "message" && e.message.id === answer.id && e.section === "answer",
     )!;
   await userEvent.click(page.getByRole("button", { name: "View result", exact: true }));
   await expect

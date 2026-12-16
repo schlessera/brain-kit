@@ -712,9 +712,12 @@ export function createTranscriptTimeline(
         const occurrence = occurrences.get(identity) ?? 0;
         occurrences.set(identity, occurrence + 1);
         const at = toolPositions.get(JSON.stringify([turnId, tool.id, occurrence]));
-        if (!at?.call) continue;
+        // The call can be on an older page. Its retained result still
+        // places the interactive card, without inventing a start marker.
+        const position = at?.call ?? at?.result;
+        if (!position) continue;
         const boundaries = cuts.get(m) ?? [];
-        boundaries.push({ offset, sequence: at.call });
+        boundaries.push({ offset, sequence: position });
         cuts.set(m, boundaries);
         (entry.positionedTools ??= []).push(part.toolIndex);
         const addTool = (section: "tool" | "tool-start", sequence: number) => {
@@ -732,10 +735,10 @@ export function createTranscriptTimeline(
         };
         // One interactive card. A separated result shows its originating
         // call at the earlier position without duplicating any controls.
-        if (at.result && at.separate) {
+        if (at?.call && at.result && at.separate) {
           addTool("tool-start", at.call);
           addTool("tool", at.result);
-        } else addTool("tool", at.call);
+        } else addTool("tool", position);
       }
     }
     // A range is only a position witness for exact backend-owned text.

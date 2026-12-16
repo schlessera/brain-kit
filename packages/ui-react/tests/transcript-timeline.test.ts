@@ -1667,6 +1667,11 @@ test("tool start, intervening speech, result and answer have distinct positions 
       );
     expect(failed).toEqual(["dialogue:7"]);
     expect(cards.map((e) => e.requestId)).toEqual(["rope"]);
+    const page = voice.getState().dialogue.voyage!;
+    voice.setState({
+      dialogue: { voyage: { ...page, records: page.records.filter((r) => r.sequence !== 3) } },
+    });
+    expect(rows()).toEqual(expected.filter((label) => label !== "call"));
   } finally {
     root.dispose();
   }

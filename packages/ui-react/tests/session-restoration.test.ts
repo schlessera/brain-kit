@@ -883,10 +883,14 @@ test("an automatic page displaced by a live arrival stays available to manual pa
   client.loadDialogue(OGYGIA, true);
   const retry = socket.frames("dialogue_read").at(-1)!;
   expect(retry.cursor).toBe("page-1");
+  socket.deliver({ ...page, through: 2002, records: [row(2002)] });
   socket.deliver({
     ...page,
     requestId: retry.requestId,
     records: Array.from({ length: 200 }, (_, i) => row(i + 1)),
   });
   expect(client.state.getState().dialogue[OGYGIA]?.records[0]?.sequence).toBe(1);
+  const retained = client.state.getState().dialogue[OGYGIA]!.records;
+  expect(retained.slice(-2).map((r) => r.sequence)).toEqual([2001, 2002]);
+  expect(retained.length).toBe(2000);
 });
