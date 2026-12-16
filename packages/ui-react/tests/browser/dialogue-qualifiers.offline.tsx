@@ -895,6 +895,78 @@ for (const [mixed, kind] of [
     expect(position(true)).toBeCloseTo(y, 0);
   });
 
+for (const kind of ["input", "output"] as const)
+  test(`scrolling during an older read follows the visible ${kind} fragment across a typed reply`, async (ctx) => {
+    const { host, ui, conversation, deliver, earlier, latest } = await pagedChat(ctx, 5);
+    const chat = ui.stores.chat.getState();
+    const part = "Check the sail.\n\n".repeat(12);
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(part)),
+    ).toHex();
+    const backend = (sequence: number, start: number): DialogueRecord => ({
+      sequence,
+      identity: `text:answer:${start}`,
+      evidence: {
+        kind: "backend",
+        turnId: "answer",
+        start,
+        end: start + part.length,
+        text: part,
+        digest,
+      },
+    });
+    chat.addUserMessage(VOYAGE, "Read the sailing orders.", "typed", undefined, {
+      requestId: "orders",
+    });
+    chat.startAssistantMessage(VOYAGE, "answer");
+    chat.appendText(VOYAGE, part + part);
+    chat.finishAssistantMessage(VOYAGE);
+    conversation.loadDialogue(VOYAGE);
+    deliver(
+      [
+        retained(3, "Raise the sail.\n".repeat(10), kind),
+        backend(4, part.length),
+        retained(5, "Sail on.\n".repeat(90), kind),
+      ],
+      3,
+    );
+    const words = () => host.querySelectorAll("[data-generated-text], [data-recognized-text]");
+    await expect.poll(() => words().length).toBe(1);
+    await expect.poll(() => host.querySelectorAll(".chat-message-body p").length).toBe(24);
+    const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
+    scroll.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    const line = () => {
+      const text = [...words()].at(-1)!.lastChild!;
+      const range = document.createRange();
+      const at = text.textContent!.indexOf("Sail on.") + 180;
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range.getBoundingClientRect().top;
+    };
+    const scrolled = new Promise<void>((resolve) =>
+      scroll.addEventListener("scroll", () => resolve(), { once: true }),
+    );
+    scroll.scrollTop += line() - scroll.getBoundingClientRect().top + 2;
+    await scrolled;
+    const y = line();
+    expect(y).toBeCloseTo(scroll.getBoundingClientRect().top - 2, 0);
+    deliver([
+      {
+        sequence: 1,
+        identity: "orders",
+        evidence: { kind: "request", turnId: "answer", requestId: "orders" },
+      },
+      backend(2, 0),
+    ]);
+    await expect.poll(() => words().length).toBe(2);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    expect(line()).toBeCloseTo(y, 0);
+  });
+
 for (const [change, readProgress, motion = false] of [
   ["progress", false],
   ["interleaved speech", false],

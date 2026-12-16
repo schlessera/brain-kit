@@ -237,6 +237,17 @@ function spokenText(row: HTMLElement) {
   return row.querySelector<HTMLElement>("[data-generated-text], [data-recognized-text]");
 }
 
+// A restored typed answer can split a spoken row between any two fragments.
+// Measure the line relative to the fragment containing it in both layouts.
+function* spokenStarts(entry: TranscriptEntry, body: HTMLElement) {
+  let offset = 0;
+  for (const [source, start] of textOffsets(entry) ?? []) {
+    if (entry.kind === "speech") offset = start;
+    else if (start > 0) offset += body.childNodes[start - 1]?.textContent?.length ?? 0;
+    yield { source, offset };
+  }
+}
+
 function readingPosition(
   row: HTMLElement,
   entry: TranscriptEntry,
@@ -247,10 +258,12 @@ function readingPosition(
   if (entry.kind === "message") return row.getBoundingClientRect().top;
   const body = spokenText(row);
   if (body) {
-    const start = textOffsets(entry)?.get(source) ?? 0;
     let offset = character;
-    if (entry.kind === "speech") offset += start;
-    else for (let i = 0; i < start; i++) offset += body.childNodes[i]?.textContent?.length ?? 0;
+    for (const fragment of spokenStarts(entry, body)) {
+      if (fragment.source !== source) continue;
+      offset += fragment.offset;
+      break;
+    }
     const point = textPoint([body], { offset });
     if (point) return point.y;
   }
@@ -293,14 +306,22 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
         return { dialogueKey, source, y: bottom };
       }
     }
-    const source = textOffsets(entry)?.keys().next().value ?? entry.key;
     const body = spokenText(row);
     const point = body && textPoint([body], { top });
     if (body && !point && body.getBoundingClientRect().bottom <= top) continue;
+    let source = entry.key;
+    let character = point?.offset ?? 0;
+    if (body && point) {
+      for (const fragment of spokenStarts(entry, body)) {
+        if (fragment.offset > point.offset) break;
+        source = fragment.source;
+        character = point.offset - fragment.offset;
+      }
+    }
     return {
       dialogueKey,
       source,
-      character: point?.offset ?? 0,
+      character,
       y: point?.y ?? readingPosition(row, entry, source, 0),
     };
   }
