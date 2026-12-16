@@ -2017,11 +2017,16 @@ export function createConversationClient(
         evictedPrefixes.add(page);
       if (manualThrough !== undefined) {
         manualSnapshots.set(page, manualThrough);
+        // Live arrivals can bridge the clicked snapshot and the refresh.
+        // Only count an unbroken run; a newer last sequence can hide a gap.
+        let next = manualThrough + 1;
+        if (queuedThrough !== undefined && before !== undefined)
+          while (next < before && merged.has(next)) next++;
         if (
           lostWindow ||
           overflow ||
           (old && displacedPages.has(old)) ||
-          (queuedThrough !== undefined && (message.before ?? 0) > queuedThrough + 1)
+          (queuedThrough !== undefined && before !== undefined && next < before)
         )
           displacedPages.add(page);
       }
