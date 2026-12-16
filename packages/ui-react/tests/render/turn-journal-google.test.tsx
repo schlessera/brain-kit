@@ -2562,3 +2562,138 @@ for (const evidence of [
     expect(posts).toBe(2);
   });
 }
+
+for (const outcome of ["busy", "success", "lost", "timeout"] as const) {
+  test(`Calendar confirmation waits through account contention (${outcome}) and never resubmits`, async () => {
+    const clock = ownClock();
+    const operation = "calendar.event.update";
+    const inverse = { ...recorded(operation), expiresAt: Date.now() + 600000 };
+    let finished = false;
+    let posts = 0;
+    const held = Promise.withResolvers<Response>();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const root = journalRoot(
+      { outwardActions: [outward(1, "approved", operation, operation)] },
+      {
+        list: () =>
+          Response.json(
+            listing([
+              finished ? { ...inverse, compensation: false, undo: unavailable("undone") } : inverse,
+            ]),
+          ),
+        undo: () => {
+          throw new Error("No Gmail undo expected");
+        },
+        compensate: (_, init) => {
+          signals.push(init?.signal);
+          return ++posts === 1
+            ? Response.json({ ok: true, approvalId, card: compensation(false) })
+            : held.promise;
+        },
+      },
+    );
+    const view = await openOnClock(root);
+    const review = () => view.queryByRole("button", { name: /Review separate change/ });
+    fireEvent.click(review()!);
+    await settle();
+    fireEvent.click(
+      view.container.querySelector(
+        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      )!,
+    );
+    await settle();
+    if (outcome === "lost" || outcome === "timeout") {
+      if (outcome === "timeout") {
+        await clock.pass(180000);
+        expect(signals[1]?.aborted).toBe(true);
+      } else await act(async () => held.reject(new Error("Lost connection")));
+      await settle();
+      expect(view.container.textContent).toContain("Separate change uncertain.");
+      finished = true;
+      await clock.pass(1000);
+    } else {
+      await clock.pass(31000);
+      expect(signals[1]?.aborted, "CALENDAR_LOCK_WAIT").toBe(false);
+      finished = outcome === "success";
+      await act(async () =>
+        held.resolve(
+          Response.json(
+            finished
+              ? { ok: true, operation }
+              : {
+                  ok: false,
+                  error: { code: "unavailable", reason: "account_busy", message: "Busy." },
+                },
+          ),
+        ),
+      );
+      await settle();
+    }
+    expect(view.container.textContent, "CALENDAR_LATE_SETTLEMENT").toContain(
+      finished ? "Separate change confirmed." : "Separate change refused.",
+    );
+    expect(review() === null).toBe(finished);
+    expect(posts).toBe(2);
+  });
+}
+
+test("Calendar refresh recovers after a transient listing failure with no earlier rows", async () => {
+  const clock = ownClock();
+  let reads = 0;
+  const root = journalRoot(
+    {},
+    {
+      list: () => {
+        reads++;
+        if (reads === 1) return Response.json(listing([]));
+        if (reads < 4) return new Response(null, { status: 503 });
+        return Response.json(
+          listing([], [{ ...unknownWrite, operation: "calendar.event.respond", messageIds: [] }]),
+        );
+      },
+      undo: () => {
+        throw new Error("No write expected");
+      },
+    },
+  );
+  const { panel } = unknownChanges(root);
+  await settle();
+  const result = { ...gmailWrite("{}"), name: "brain_google_calendar_respond" };
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(result)]));
+  await settle();
+  expect(reads).toBe(2);
+  await clock.pass(1000);
+  expect(reads, "CALENDAR_LIST_RECOVERY").toBe(3);
+  await clock.pass(1999);
+  expect(reads).toBe(3);
+  await clock.pass(1);
+  expect(panel.container.textContent).toContain("Calendar RSVP");
+  await clock.pass(60000);
+  expect(reads).toBe(4);
+});
+
+test("Calendar listing recovery stops after access is refused or the chat closes", async () => {
+  const clock = ownClock();
+  for (const status of [403, 503]) {
+    let reads = 0;
+    const root = journalRoot(
+      {},
+      {
+        list: () => {
+          reads++;
+          return new Response(null, { status });
+        },
+        undo: () => {
+          throw new Error("No write expected");
+        },
+      },
+    );
+    const { panel } = unknownChanges(root);
+    await settle();
+    expect(reads).toBe(1);
+    if (status === 503) panel.unmount();
+    await clock.pass(60000);
+    expect(reads).toBe(1);
+    cleanup();
+  }
+});

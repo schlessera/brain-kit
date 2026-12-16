@@ -32,9 +32,8 @@ import { ApiRequestError, requestJson } from "./api-client.js";
  * appears (joining a read already in flight), again whenever what a
  * component shows it for may have changed it (a Google write's result in the
  * chat), after every undo whatever it answered, just after the earliest
- * live inverse's `expiresAt`, and, while the host lists an undo running that
- * this screen did not start, again after a growing pause until it has
- * finished. Nothing is read while nothing on screen shows the chat's undo.
+ * live inverse's `expiresAt`, and on a backoff while a result is pending
+ * or a listing read failed transiently. Nothing is read while nothing on screen shows the chat's undo.
  * A write's result never cuts a read in flight short or moves its deadline:
  * however many results come while it is in flight, one more read follows it
  * once it settles, so a listing settles while results keep coming (#5599).
@@ -150,6 +149,9 @@ const READ_DEADLINE_MS = 10_000;
  * watchdog, not a timing the screen promises.
  */
 const UNDO_DEADLINE_MS = 20_000;
+// Allow for the account lock (30s), full event read (30s), change (60s)
+// and connection setup. This bounds the UI wait, never the host's approval.
+const CALENDAR_CONFIRM_DEADLINE_MS = 180_000;
 /** What a request that outlived its deadline answers: nothing waits for it any more. */
 const LATE = Symbol("late");
 
@@ -176,7 +178,10 @@ interface CalendarSubmission {
   operation: string;
   inverseId: string;
 }
-type CalendarAnswer = CalendarSubmission & { status: "pending" | "confirmed" | "uncertain" };
+type CalendarAnswer = CalendarSubmission & {
+  status: "pending" | "confirmed" | "uncertain";
+  checkUntil?: number;
+};
 
 export interface GoogleUndoView {
   /** The host's latest readable listing, kept when a later read fails; null until one is read. */
@@ -251,6 +256,8 @@ interface ChatUndo {
   timer: ReturnType<typeof setTimeout> | null;
   /** Consecutive checks for a pending host result. */
   runningChecks: number;
+  /** A failed listing may recover. Do not retry a refusal of access. */
+  retryListing: boolean;
   /** Expiries already past when read again: each is read again once, whatever the host's clock says. */
   expiriesChecked: Set<number>;
 }
@@ -273,6 +280,7 @@ function chatUndo(root: BrainUiRoot, sessionId: string): ChatUndo {
       undos: new Map(),
       timer: null,
       runningChecks: 0,
+      retryListing: false,
       expiriesChecked: new Set(),
     };
     byChat.set(sessionId, chat);
@@ -291,7 +299,7 @@ function schedule(chat: ChatUndo) {
   if (chat.timer) clearTimeout(chat.timer);
   chat.timer = null;
   const inverses = chat.view.listing?.inverses ?? [];
-  if (chat.listeners.size === 0 || inverses.length === 0) return;
+  if (chat.listeners.size === 0 || (chat.view.unverified && !chat.retryListing)) return;
   const now = Date.now();
   const expiries = inverses
     .filter(
@@ -302,11 +310,22 @@ function schedule(chat: ChatUndo) {
     .filter((at) => at > now || !chat.expiriesChecked.has(at));
   // A Calendar tool can return before the host has saved its final outcome.
   // Refresh only the listing, never the change itself.
-  const pending = inverses.some(
-    (entry) =>
-      (entry.undo.reason === "undo_running" && !chat.undos.has(entry.inverseId)) ||
-      (entry.undo.reason === "write_in_progress" && entry.operation?.startsWith("calendar.")),
-  );
+  const pending =
+    chat.retryListing ||
+    inverses.some((entry) => {
+      if (entry.undo.reason === "undo_running") return !chat.undos.has(entry.inverseId);
+      if (entry.undo.reason === "write_in_progress")
+        return entry.operation?.startsWith("calendar.");
+      // A reply lost before the host claims the change can leave its original
+      // proposal visible. Watch for settlement while the ticket could be used.
+      const answer = chat.view.calendarAnswers.get(entry.callId);
+      return (
+        entry.undo.reason === "separate_approval" &&
+        answer?.status === "uncertain" &&
+        entry.inverseId === answer.inverseId &&
+        (answer.checkUntil ?? 0) > now
+      );
+    });
   if (!pending) chat.runningChecks = 0;
   let wait = expiries.length ? Math.max(0, Math.min(...expiries) - now) + EXPIRY_GRACE_MS : null;
   if (pending) {
@@ -320,7 +339,7 @@ function schedule(chat: ChatUndo) {
       const at = Date.now();
       for (const expiry of expiries) if (expiry <= at) chat.expiriesChecked.add(expiry);
       if (pending) chat.runningChecks++;
-      void readGoogleUndo(chat.root, chat.sessionId, { fresh: true });
+      readAfterResult(chat.root, chat.sessionId);
     },
     Math.min(wait, MAX_TIMER_MS),
   );
@@ -395,6 +414,8 @@ function applyRead(
   listing: GoogleUndoListingView | null,
   error: unknown,
 ) {
+  chat.retryListing =
+    !listing && !(error instanceof ApiRequestError && NOT_OFFERED.has(error.status));
   const patch: Partial<GoogleUndoView> = listing
     ? { listing, offered: true, unverified: false }
     : chat.view.listing === null &&
@@ -423,8 +444,8 @@ function applyRead(
 
 /**
  * Reads the chat's listing and returns the read's revision. A read already
- * in flight answers for this one unless `fresh`, which an undo and a timer ask
- * for: what they wait for may have changed since that read left, so the read
+ * in flight answers for this one unless `fresh`, which an undo asks for
+ * after its answer. The listing may have changed, so the read
  * in flight is cancelled. A read past its deadline is cancelled and counts as
  * failed. It never throws.
  */
@@ -660,7 +681,7 @@ async function compensationRequest(root: BrainUiRoot, sessionId: string, body: o
           signal: controller.signal,
         },
       ),
-    UNDO_DEADLINE_MS,
+    "approvalId" in body ? CALENDAR_CONFIRM_DEADLINE_MS : UNDO_DEADLINE_MS,
     () => controller.abort(),
   );
   try {
@@ -722,7 +743,12 @@ export function confirmCalendarChange(
       return lostAnswer("Separate change refused. Request a fresh review.");
     }
     const confirmed = parsed(CONFIRMED, response)?.operation === card.operation;
-    calendarAnswers.set(callId, { ...submission, status: confirmed ? "confirmed" : "uncertain" });
+    calendarAnswers.set(
+      callId,
+      confirmed
+        ? { ...submission, status: "confirmed" }
+        : { ...submission, status: "uncertain", checkUntil: preview.validUntil },
+    );
     update(chat, { calendarAnswers });
     return { refusal: null, reads: [] };
   });
