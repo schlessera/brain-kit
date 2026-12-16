@@ -60,6 +60,75 @@ export type TranscriptEntry =
     };
 
 type MessageEntry = Extract<TranscriptEntry, { kind: "message" }>;
+
+// A missing tool record supplies no cross-stream position. Keep the card
+// immediately after its native predecessor, splitting a text run if needed.
+function placeNativeTools(entries: TranscriptEntry[]) {
+  const anchors = new Map<
+    ChatMessage,
+    { text: { offset: number; tool: MessageEntry }[]; after: Map<number, MessageEntry[]> }
+  >();
+  for (const entry of entries) {
+    if (entry.kind !== "message" || entry.section !== "progress" || !entry.message.toolCalls.length)
+      continue;
+    const positioned = new Set(entry.positionedTools);
+    const text: { offset: number; tool: MessageEntry }[] = [];
+    const after = new Map<number, MessageEntry[]>();
+    let offset = 0;
+    let previous: number | undefined;
+    for (const part of entry.message.parts) {
+      if (part.kind === "text" && part.text.length) {
+        offset += part.text.length;
+        previous = undefined;
+      } else if (part.kind === "tool") {
+        if (positioned.has(part.toolIndex)) {
+          previous = part.toolIndex;
+          continue;
+        }
+        if (!offset && previous === undefined) continue;
+        const tool: MessageEntry = {
+          ...entry,
+          section: "tool",
+          toolIndex: part.toolIndex,
+          key: JSON.stringify(["native-tool", entry.key, part.toolIndex]),
+        };
+        (entry.positionedTools ??= []).push(part.toolIndex);
+        if (previous === undefined) text.push({ offset, tool });
+        else {
+          const tools = after.get(previous) ?? [];
+          tools.push(tool);
+          after.set(previous, tools);
+        }
+      }
+    }
+    if (text.length || after.size) anchors.set(entry.message, { text: text.reverse(), after });
+  }
+  if (!anchors.size) return entries;
+  const result: TranscriptEntry[] = [];
+  for (const entry of entries) {
+    const anchorsForMessage = entry.kind === "message" ? anchors.get(entry.message) : undefined;
+    if (entry.kind !== "message" || !anchorsForMessage) {
+      result.push(entry);
+      continue;
+    }
+    const { text, after } = anchorsForMessage;
+    if (entry.section === "answer") {
+      let run = entry;
+      while (text.length && text.at(-1)!.offset <= entry.end!) {
+        const { offset, tool } = text.pop()!;
+        if (offset > run.start!) result.push({ ...run, end: offset });
+        result.push(tool);
+        run = { ...run, start: offset, key: JSON.stringify([entry.key, offset]) };
+      }
+      if (run.start! < run.end!) result.push(run);
+    } else {
+      result.push(entry);
+      if (entry.section === "tool") result.push(...(after.get(entry.toolIndex!) ?? []));
+    }
+  }
+  return result;
+}
+
 type BoundaryEntry = Extract<TranscriptEntry, { kind: "voice-boundary" }>;
 type CoverageEntry = Extract<TranscriptEntry, { kind: "voice-coverage" }>;
 type SessionKey = string | null;
@@ -794,6 +863,7 @@ export function createTranscriptTimeline(
     if (!entries.every((e) => e.kind === "message" && e.section === "whole"))
       ranked.sort((a, b) => compareRanks(a.rank, b.rank));
     for (const [index, { entry }] of ranked.entries()) entries[index] = entry;
+    entries = placeNativeTools(entries);
     const stream = (f: ConversationRecognition) =>
       JSON.stringify([
         f.conversationId,

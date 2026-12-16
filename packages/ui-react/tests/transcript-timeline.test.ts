@@ -304,6 +304,9 @@ test("classified source spans retain original text ordinals and tool bindings in
       .state.getState()
       .entries.filter((e) => e.kind === "message");
     const answers = entries.filter((e) => e.section === "answer").map((e) => transcriptMessage(e));
+    const toolIndex = entries.findIndex((e) => e.section === "tool");
+    expect(entryText(entries[toolIndex - 1]!)).toBe("The watch note follows.");
+    expect(entryText(entries[toolIndex + 1]!)).toBe("| Island | Watch |\n");
     expect(answers.flatMap((m) => m.blocks ?? [])).toEqual([block]);
     expect(answers.flatMap((m) => m.blocks ?? [])[0]).toBe(block);
     expect(answers.every((m) => m.parts.filter((p) => p.kind === "text")[1]!.text === table)).toBe(
@@ -312,10 +315,7 @@ test("classified source spans retain original text ordinals and tool bindings in
     expect(answers.every((m) => m.toolCalls.some((t) => t.id === "watch-read"))).toBe(true);
     expect(answers.flatMap((m) => m.parts).some((p) => p.kind === "tool")).toBe(false);
     expect(
-      entries
-        .filter((e) => e.section === "progress")
-        .flatMap((e) => transcriptMessage(e).parts)
-        .filter((p) => p.kind === "tool"),
+      entries.flatMap((e) => transcriptMessage(e).parts).filter((p) => p.kind === "tool"),
     ).toHaveLength(1);
   } finally {
     root.dispose();
@@ -1522,6 +1522,8 @@ test("tool start, intervening speech, result and answer have distinct positions 
     chat.addUserMessage("voyage", "Check");
     chat.startAssistantMessage("voyage", "mast");
     chat.appendText("voyage", "Looking");
+    chat.startToolCall("voyage", "", "Read");
+    chat.setToolResult("voyage", "", "Mast", false);
     chat.startToolCall("voyage", "rope", "Read");
     chat.setToolResult("voyage", "rope", "Ready", false);
     chat.appendText("voyage", "Done");
@@ -1628,7 +1630,7 @@ test("tool start, intervening speech, result and answer have distinct positions 
               : entryText(e),
         )
         .filter(Boolean);
-    const expected = ["Check", "Looking", "call", "Wind", "result", "Done", "result"];
+    const expected = ["Check", "Looking", "result", "call", "Wind", "result", "Done", "result"];
     expect(rows()).toEqual(expected);
     chat.finishAssistantMessage("voyage");
     expect(rows()).toEqual(expected);
