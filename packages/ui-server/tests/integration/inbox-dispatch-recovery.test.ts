@@ -274,7 +274,9 @@ test("killed after the approved side effect: the retried follow-up cannot apply 
     turns(at)
       .filter((t) => t.followUp)
       .map((t) => (t.result.ok ? "applied" : t.result.code));
-  expect(followUpResults(), "the original follow-up applied before restart").toEqual(["applied"]);
+  expect(followUpResults(), "the original follow-up applied before restart").toStrictEqual([
+    "applied",
+  ]);
   expect(note(at)).toBe(WRITE.content as string);
   const [followUp] = executes(at);
   expect(followUp).toMatchObject({ status: "claimed" });
@@ -287,7 +289,7 @@ test("killed after the approved side effect: the retried follow-up cannot apply 
   expect(
     followUpResults().sort(),
     "EXACTLY_ONCE: the replay is refused by the changed base",
-  ).toEqual(["applied", "stale_base"]);
+  ).toStrictEqual(["applied", "stale_base"]);
   expect(note(at)).toBe(WRITE.content as string);
   expect(pending(at)).toEqual([]);
   expect(executes(at)[0]).toMatchObject({ status: "done" });
