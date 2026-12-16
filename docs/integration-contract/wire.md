@@ -3538,8 +3538,14 @@ are invented from task prompts, JSON, drafts or paraphrases.
 
 The host commits exact deltas and their position together through the existing
 operational database's FULL write worker. A single committed sequence orders
-recognized/generated evidence, task request positions and backend text-range
-witnesses. Range copies are only exact-content witnesses for backend-owned
+recognized/generated evidence, request positions, tool calls and results, and
+backend text-range witnesses. Clients declaring both `sessionDialogue` and
+`dialogueTools` in `client_hello` receive additive
+`{ kind: "tool", turnId, toolUseId, phase: "call" | "result" }` evidence on
+live and paged reads. These records carry no input or output. Earlier clients
+receive the other records and retain the same cursor semantics. A replayed
+prompt without a request ID shares its native answer's request position for
+display only. Range copies are only exact-content witnesses for backend-owned
 answers, never a second answer authority or native transcript rewrite. Invalid
 or missing native joins retain readable source text with unknown cross-stream
 position, after the native turn completes. If the first voice owner opens during
@@ -3560,8 +3566,11 @@ above its high-water, deduplicating by committed identity/sequence. Earlier
 pages never execute tasks, play audio, grant permission, start capture or enter
 provider history. One root-owned transcript projection groups contiguous text
 and retains full semantic source for Markdown/classification/sharing/Retry.
-Each active archive cache holds up to 2,000 records, with at most eight chat
-pages; paging is separate from durable retention. Routine qualifiers use the
+The client follows earlier cursors automatically while another whole page fits.
+Each of up to eight cached chats holds at most 2,000 runs (consecutive backend
+deltas for one turn count once), 16,000 records and 4,194,304 backend text
+code units. Manual paging can move this window further back. These bounds
+do not affect durable retention. Routine qualifiers use the
 shared transcript presentation; material missing/unsaved history stays readable.
 
 There is no automatic age expiry, rolling archive eviction or per-chat lifetime

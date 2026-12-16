@@ -186,3 +186,36 @@ describe("ws client registry", () => {
     expect(b.sent[0].length).toBeLessThanOrEqual(FRAME_BUDGET_BYTES);
   });
 });
+
+test("tool positions reach only clients that can read their dialogue evidence", () => {
+  const legacy = fakeSocket(),
+    current = fakeSocket();
+  addClient(legacy);
+  addClient(current);
+  clients.setCapabilities(legacy, { sessionDialogue: true });
+  clients.setCapabilities(current, {
+    sessionDialogue: true,
+    dialogueTools: true,
+  });
+  broadcast({
+    type: "dialogue_history",
+    ownerId: "ithaca",
+    generation: 1,
+    through: 1,
+    coverage: "complete",
+    records: [
+      {
+        sequence: 1,
+        identity: "rope",
+        evidence: {
+          kind: "tool",
+          turnId: "mast",
+          toolUseId: "rope",
+          phase: "call",
+        },
+      },
+    ],
+  });
+  expect(legacy.sent).toEqual([]);
+  expect(current.sent).toHaveLength(1);
+});

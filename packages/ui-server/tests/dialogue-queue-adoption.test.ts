@@ -467,3 +467,39 @@ for (const route of ["inactive-bind", "adopt-turn"] as const)
           await f.close();
         }
       });
+
+test("native journal orders tool calls and results around voice without retaining tool data", async () => {
+  const f = await fixture();
+  try {
+    await f.journal.open({ ...opening, sessionId: "voyage" });
+    const scope = { turnId: "mast", sessionId: "voyage" };
+    const info = { ...scope, type: "session_info" as const, isNew: false };
+    f.journal.backend(info);
+    f.journal.backend({
+      ...scope,
+      type: "tool_use_start",
+      toolUseId: "rope",
+      toolName: "Read",
+    });
+    f.journal.voice("ithaca", evidence(0), () => {});
+    f.journal.backend({
+      ...scope,
+      type: "tool_result",
+      toolUseId: "rope",
+      output: "Mast",
+      isError: false,
+    });
+    await f.journal.settled(true);
+    const page = await f.catalog.dialogueRead!("odysseus", {
+      sessionId: "voyage",
+    });
+    expect(page!.records.map((r) => r.evidence)).toEqual([
+      { kind: "request", turnId: "mast" },
+      { kind: "tool", turnId: "mast", toolUseId: "rope", phase: "call" },
+      evidence(0),
+      { kind: "tool", turnId: "mast", toolUseId: "rope", phase: "result" },
+    ]);
+  } finally {
+    await f.close();
+  }
+});

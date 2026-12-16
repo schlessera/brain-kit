@@ -233,7 +233,15 @@ export class DialogueJournal {
     this.offsets.delete(turnId);
   }
   backend(msg: ServerMessage): void {
-    if (msg.type !== "session_info" && msg.type !== "text_delta" && msg.type !== "result") return;
+    if (
+      msg.type !== "session_info" &&
+      msg.type !== "text_delta" &&
+      msg.type !== "result" &&
+      msg.type !== "tool_use_start" &&
+      msg.type !== "tool_result"
+    )
+      return;
+    if (msg.type === "tool_use_start" && msg.parentToolUseId) return;
     const { sessionId, turnId } = msg as {
       sessionId?: string;
       turnId?: string;
@@ -262,6 +270,15 @@ export class DialogueJournal {
     const owner = this.sessions.get(sessionId) ?? this.catalog.dialogueOwnerForSession?.(sessionId);
     if (!owner) return;
     this.rememberSession(sessionId, owner);
+    if (msg.type === "tool_use_start" || msg.type === "tool_result") {
+      const phase = msg.type === "tool_use_start" ? "call" : "result";
+      this.append(owner, JSON.stringify(["tool", turnId, msg.toolUseId, phase]), {
+        kind: "tool",
+        turnId,
+        toolUseId: msg.toolUseId,
+        phase,
+      });
+    }
     if (msg.type === "session_info")
       this.append(owner, `request:${turnId}`, {
         kind: "request",
@@ -340,7 +357,7 @@ export class DialogueJournal {
       pendingCount >= CONVERSATION_LIMITS.maxPendingDialogueObservations ||
       pendingBytes + bytes > CONVERSATION_LIMITS.maxPendingDialogueBytes
     ) {
-      if (evidence.kind !== "backend") owner.coverage = "partial";
+      if (evidence.kind !== "backend" && evidence.kind !== "tool") owner.coverage = "partial";
       this.failure ??= new Error("Dialogue pending writes exceeded their bound");
       if (after) {
         const refused = this.refusals.get(owner) ?? new Set<() => void>();
@@ -444,7 +461,7 @@ export class DialogueJournal {
     cause: "queue_pressure" | "storage_error" | "storage_indeterminate",
     kind?: DialogueEvidence["kind"],
   ): void {
-    if (kind !== "backend") owner.coverage = "partial";
+    if (kind !== "backend" && kind !== "tool") owner.coverage = "partial";
     if (this.failedOwners.has(owner.id)) return;
     this.failedOwners.add(owner.id);
     // A bounded notice latch, not retained history or a lifetime admission cap.

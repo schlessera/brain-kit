@@ -3059,6 +3059,12 @@ const dialogueEvidenceUnion = z.discriminatedUnion("kind", [
       endedAt: z.number().int().nonnegative(),
     })
     .refine((e) => e.endedAt >= e.startedAt, "A conversation cannot end before it started"),
+  z.object({
+    kind: z.literal("tool"),
+    turnId: id,
+    toolUseId: id,
+    phase: z.enum(["call", "result"]),
+  }),
   z.object({ kind: z.literal("request"), turnId: id, requestId: id.optional() }),
   z.object({
     kind: z.literal("backend"),

@@ -5514,6 +5514,12 @@ export type DialogueEvidence =
       startedAt: number;
       endedAt: number;
     }
+  | {
+      kind: "tool";
+      turnId: string;
+      toolUseId: string;
+      phase: "call" | "result";
+    }
   | { kind: "request"; turnId: string; requestId?: string }
   | { kind: "backend"; turnId: string; start: number; end: number; digest: string; text: string };
 export interface DialogueRecord {

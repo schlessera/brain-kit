@@ -152,6 +152,7 @@ describe("the client hello", () => {
       followUpQueue: true,
       toolResolution: true,
       sessionDialogue: true,
+      dialogueTools: true,
       activityCompute: true,
       attachmentReads: true,
       imageMarkup: true,
