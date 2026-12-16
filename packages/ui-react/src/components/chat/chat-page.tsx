@@ -9,6 +9,7 @@ import {
   dialogueReadsFor,
   dialogueTailMissing,
   earlierDialogueRead,
+  earlierDialogueTarget,
 } from "../../voice/conversation-client.js";
 import {
   ConversationCoverageNotice,
@@ -329,7 +330,7 @@ export function ChatPage() {
     (s) => s.dialogue?.[sessionId ?? `dialogue:${s.profile?.historyOwnerId ?? ""}`],
   );
   const dialogueKey = sessionId ?? `dialogue:${dialoguePage?.ownerId ?? ""}`;
-  const earlierCursor = dialoguePage?.before ? dialoguePage.cursor : undefined;
+  const earlierCursor = dialoguePage && earlierDialogueTarget(dialoguePage);
   // Paging past the cache limit drops the newest records. Only then does
   // returning to the latest turn require another read.
   const latestMissing = !!dialoguePage && dialogueTailMissing(dialoguePage);
@@ -424,7 +425,7 @@ export function ChatPage() {
   // Only the tail of a long transcript is rendered; the rest is one tap away.
   const [visibleCount, setVisibleCount] = useState(WINDOW_SIZE);
   const [earlierRead, setEarlierRead] = useState<{
-    cursor: string;
+    cursor: string | true;
     firstKey?: ReadingSource;
   } | null>(null);
   const dialogueReads = dialogueReadsFor(root.connection.conversation.state);

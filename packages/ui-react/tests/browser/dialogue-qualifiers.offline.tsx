@@ -1035,6 +1035,73 @@ for (const kind of ["input", "output"] as const)
     expect(wordTop("Sail on. ".length * 200)).toBeCloseTo(y, 0);
   });
 
+for (const failed of [false, true])
+  test(`the earlier button recovers the prefix evicted by live speech, failed refresh=${failed}`, async (ctx) => {
+    const through = failed ? 2000 : 2001;
+    const { host, conversation, earlier, latest, reads, deliver, snapshot, network } =
+      await pagedChat(ctx, through);
+    const notes = (first: number, count = 200) =>
+      Array.from({ length: count }, (_, i) =>
+        retained(
+          first + i,
+          first + i <= 3
+            ? `Voyage note ${first + i}. `
+            : first + i === through + 1
+              ? "Ithaca is in sight."
+              : "",
+          "output",
+        ),
+      );
+    conversation.loadDialogue(VOYAGE);
+    for (let first = through - 199; first > 0; first -= 200) {
+      deliver(notes(first), first > 1 ? first : undefined, `old-${first}`);
+      await Promise.resolve();
+    }
+    const socket = network.socket()!;
+    const live = { ...snapshot, through: through + 1 };
+    socket.deliver({ ...live, records: notes(through + 1, 1) });
+    await expect.poll(reads).toHaveLength(11);
+    expect(reads().at(-1)?.cursor).toBeUndefined();
+    if (failed) {
+      socket.deliver({
+        type: "error",
+        code: "DIALOGUE_UNAVAILABLE",
+        sessionId: VOYAGE,
+        requestId: reads().at(-1)!.requestId,
+        message: "History unavailable.",
+      });
+      await expect.poll(() => host.textContent).toContain("Conversation history unavailable.");
+    }
+    expect(earlier.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    expect(reads()).toHaveLength(failed ? 12 : 11);
+    expect(reads().at(-1)?.cursor).toBeUndefined();
+    const firstRetained = through - 1998;
+    for (let first = through - 198; first >= firstRetained; first -= 200) {
+      socket.deliver({
+        ...live,
+        requestId: reads().at(-1)!.requestId,
+        records: notes(first),
+        before: first,
+        cursor: `fresh-${first}`,
+      });
+      await Promise.resolve();
+      expect(reads().at(-1)?.cursor).toBe(`fresh-${first}`);
+      expect(conversation.state.getState().dialogue[VOYAGE]!.records).toHaveLength(2000);
+    }
+    socket.deliver({
+      ...live,
+      requestId: reads().at(-1)!.requestId,
+      records: notes(1, firstRetained - 1),
+    });
+    await expect
+      .poll(() => host.textContent)
+      .toContain("Voyage note 1. Voyage note 2. Voyage note 3.");
+    expect(conversation.state.getState().dialogue[VOYAGE]!.records).toHaveLength(2000);
+    expect(earlier.elements()).toHaveLength(0);
+    expect(latest.elements()).toHaveLength(1);
+  });
+
 test("the earlier button keeps a click made while a resumed chat refreshes its snapshot", async (ctx) => {
   const { host, conversation, earlier, latest, reads, restore, evict, network, snapshot } =
     await fullDialogueCache(ctx, "");
