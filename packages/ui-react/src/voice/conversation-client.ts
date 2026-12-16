@@ -209,8 +209,8 @@ export function earlierDialogueTarget(page: DialoguePage) {
   return page.before ? page.cursor : undefined;
 }
 
-// A manual page can evict part of the snapshot while retaining newer live
-// records. The last sequence alone cannot say whether the tail is complete.
+// Eviction or a disconnected socket can leave gaps even with newer live
+// records. Only a fresh snapshot establishes the current tail again.
 const displacedPages = new WeakSet<DialoguePage>();
 export function dialogueTailMissing(page: DialoguePage) {
   return displacedPages.has(page);
@@ -2030,6 +2030,7 @@ export function createConversationClient(
       };
       if (refreshCursor || recoverPrefix || (!read && old && evictedPrefixes.has(old)))
         evictedPrefixes.add(page);
+      if (!replace && old && displacedPages.has(old)) displacedPages.add(page);
       if (manualThrough !== undefined) {
         manualSnapshots.set(page, manualThrough);
         // Live arrivals can bridge the clicked snapshot and the refresh.
@@ -2040,7 +2041,6 @@ export function createConversationClient(
         if (
           lostWindow ||
           overflow ||
-          (old && displacedPages.has(old)) ||
           (queuedThrough !== undefined && before !== undefined && next < before)
         )
           displacedPages.add(page);
@@ -2521,6 +2521,13 @@ export function createConversationClient(
   });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
+      // Reconnect healing skips chats with no native messages. Their old
+      // cursor still reaches earlier speech, but cannot include offline arrivals.
+      if (previous.wsStatus === "connected") {
+        const { buffers } = root.stores.chat.getState();
+        for (const [key, page] of Object.entries(state.getState().dialogue))
+          if (page.records.length && !buffers[key]?.messages.length) displacedPages.add(page);
+      }
       dialogueReads.setState(new Map(), true);
       advertisedProfile = null;
       state.setState({
