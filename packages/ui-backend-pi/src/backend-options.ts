@@ -4,6 +4,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Model } from "@earendil-works/pi-ai";
 import type {
   BackendBridge,
+  CalendarRoster,
   BackendVersionRequirements,
   AutonomousTurnOptions,
   ClientEnvironment,
@@ -204,7 +205,7 @@ export interface SessionCaps {
   github?: boolean;
   /** The host Gmail tools (#4207); interactive sessions only, never an autonomous turn. */
   google?: boolean;
-  calendarTools?: boolean | "reads" | "no-guests";
+  calendarTools?: CalendarRoster;
 }
 
 /** What one session's system prompt and toolset are conditioned on. */

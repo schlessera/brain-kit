@@ -6,6 +6,7 @@ import {
   APIFY_TOOL_CONTRACTS,
   COMPUTE_TOOL_CONTRACTS,
   GITHUB_TOOL_CONTRACTS,
+  type CalendarRoster,
   googleSessionContracts,
   handleGithubTool,
   handleGoogleTool,
@@ -130,7 +131,7 @@ export interface PiBridgeToolOptions {
     github?: boolean;
     /** The host Gmail tools (#4207). */
     google?: boolean;
-    calendarTools?: boolean | "reads" | "no-guests";
+    calendarTools?: CalendarRoster;
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];

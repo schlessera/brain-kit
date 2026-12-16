@@ -21,6 +21,7 @@ import {
   ASK_USER_INPUT_SCHEMA,
   ASK_USER_TOOL_NAME as SHARED_TOOL_NAME,
   type AskUserResult,
+  type CalendarRoster,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleAskUser } from "@schlessera/brain-ui-sdk/server";
@@ -141,7 +142,7 @@ export function createBrainUiMcpServer(handlers: {
   github?: Pick<BackendBridge, "github">;
   /** The host Gmail tools (#4207); interactive sessions only. */
   google?: Pick<BackendBridge, "google">;
-  calendarTools?: boolean | "reads" | "no-guests";
+  calendarTools?: CalendarRoster;
   /** On-demand reads of the conversation's composer originals (#3154); interactive sessions only. */
   attachments?: Pick<BackendBridge, "readAttachment">;
   application?: Pick<BackendBridge, "applyBrain" | "readBrainBase" | "applyImageMask">;

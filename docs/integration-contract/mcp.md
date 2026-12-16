@@ -1928,6 +1928,9 @@ same chat and connection. Google may ask for approval again.
 | `freebusy` | `start`, `end`, `calendars` (1–25) | `busy` with `groups[]` in request order |
 | `freebusy` | `start`, `end`, `attendees` (1–50 bare addresses), optional minimum `duration_minutes` (1–1440) | `suggestions` with `slots[]`, `omitted_count` and `truncated` |
 
+Use separate `freebusy` calls for calendars and attendees. Supplying both
+lists in one call fails local validation before Google is contacted.
+
 Ranges use RFC 3339 instants with offsets, end after start. Each calendar
 row has `calendar`, either `primary` or an opaque `cal_` handle. Events carry
 that calendar and an `ev_` handle. Both prefixes take 22 base64url characters.

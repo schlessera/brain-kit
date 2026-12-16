@@ -12,6 +12,7 @@ import {
   CALENDAR_READ_CONTRACT,
   CALENDAR_TOOL_NAMES,
   GOOGLE_RESULT_SCHEMAS,
+  isMixedCalendarFreeBusy,
   type CalendarReadInput,
   type CalendarReadPayload,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -64,6 +65,18 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
 }
 function record(tool: ToolCallView) {
   const payload = cachedToolPayload(read, tool);
+  // MCP can reject the call before the host returns its usual error envelope.
+  // Never rely on the text of that error, which may contain attendee addresses.
+  if (
+    (payload === null
+      ? tool.isError
+      : !payload.ok && payload.tool === read.name && payload.error.code === "invalid_input") &&
+    isMixedCalendarFreeBusy(tool.input)
+  )
+    return {
+      ok: false as const,
+      error: { message: "Use separate free/busy calls for calendars and attendees." },
+    };
   if (!payload || payload.tool !== read.name) return null;
   if (!payload.ok) return payload;
   const input = read.input.safeParse(tool.input);

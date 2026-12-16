@@ -148,6 +148,23 @@ test("calendar event inputs require precise targets, explicit recurrence scope a
   }
 });
 
+test("Calendar validation requires separate free/busy calls without echoing inputs", () => {
+  for (const view of [{}, { view: "structured" }]) {
+    const range = { target: "freebusy", start, end, ...view };
+    const calendars = ["primary"];
+    const attendees = [guest];
+    const result = parseGoogleToolCall(read, { ...range, calendars, attendees });
+    expect(result, "CALENDAR_SEPARATE_CALLS").toMatchObject({
+      ok: false,
+      error: { code: "invalid_input", reason: "schema" },
+      issues: ["input: Use separate free/busy calls for calendars and attendees"],
+    });
+    expect(JSON.stringify(result)).not.toContain(guest);
+    expect(parseGoogleToolCall(read, { ...range, calendars }).ok).toBe(true);
+    expect(parseGoogleToolCall(read, { ...range, attendees }).ok).toBe(true);
+  }
+});
+
 const facts = {
   attendees: [],
   previousAttendees: [],

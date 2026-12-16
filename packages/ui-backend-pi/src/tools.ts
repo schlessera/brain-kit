@@ -1,4 +1,5 @@
 import {
+  type CalendarRoster,
   APIFY_TOOL_NAMES,
   ASK_USER_TOOL_NAME,
   BRIDGE_TOOL_POSTURE,
@@ -148,7 +149,7 @@ export interface BrainToolDeps {
     web?: boolean;
     github?: boolean;
     google?: boolean;
-    calendarTools?: boolean | "reads" | "no-guests";
+    calendarTools?: CalendarRoster;
   };
 }
 

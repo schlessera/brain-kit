@@ -13,6 +13,7 @@ import { autonomousSystemPrompt } from "./autonomous-prompt.js";
 import { ASK_USER_FORM_TOOL_NAME } from "./ask-user-form-tool.js";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
+  CalendarRoster,
   ChatImageAttachment,
   ClientEnvironment,
   StartTurnRequest,
@@ -1270,7 +1271,7 @@ function turnMcpServer(
   req: StartTurnRequest,
   roster: ClaudeToolRoster,
   turnTemp: TurnTempAccess,
-  calendarTools: boolean | "reads" | "no-guests",
+  calendarTools: CalendarRoster,
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1418,7 +1419,7 @@ function buildAppend(
     compute: boolean;
     github: boolean;
     google: boolean;
-    calendarTools?: boolean | "reads" | "no-guests";
+    calendarTools?: CalendarRoster;
   },
   turnBudgetMs: number | undefined,
 ): string {

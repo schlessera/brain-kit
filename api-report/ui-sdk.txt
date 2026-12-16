@@ -782,6 +782,7 @@ export "./client" (./src/client/index.ts)
   type CalendarEventInput
   type CalendarReadInput
   type CalendarReadPayload
+  type CalendarRoster
   type CalendarToolName
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
@@ -1644,6 +1645,7 @@ export "./client" (./src/client/index.ts)
   isGmailLabelId
   isGmailReadToolName
   isGoogleToolName
+  isMixedCalendarFreeBusy
   isOutputSpeed
   isPricingRoute
   isProfileUnavailableReason
@@ -3018,6 +3020,7 @@ export "./server" (./src/server/index.ts)
   type CalendarEventInput
   type CalendarReadInput
   type CalendarReadPayload
+  type CalendarRoster
   type CalendarToolName
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
@@ -3997,6 +4000,7 @@ export "./server" (./src/server/index.ts)
   isGmailLabelId
   isGmailReadToolName
   isGoogleToolName
+  isMixedCalendarFreeBusy
   isOutputSpeed
   isPricingRoute
   isProfileUnavailableReason
@@ -4192,6 +4196,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type CalendarEventInput
   type CalendarReadInput
   type CalendarReadPayload
+  type CalendarRoster
   type CalendarToolName
   type CompleteShareInput
   type CompleteShareResult
@@ -4537,6 +4542,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   isGmailLabelId
   isGmailReadToolName
   isGoogleToolName
+  isMixedCalendarFreeBusy
   isWebToolName
   parseGithubRepository
   parseGoogleAllowListEntry
@@ -8403,6 +8409,8 @@ signatures (every public export and the types it is made of)
     export type CalendarReadInput = z.infer<typeof CALENDAR_READ_INPUT>;
   CalendarReadPayload (packages/ui-sdk/src/tool-contracts/google.ts)
     export type CalendarReadPayload = z.infer<typeof CALENDAR_READ_PAYLOAD_SCHEMA>;
+  CalendarRoster (packages/ui-sdk/src/tool-contracts/google.ts)
+    export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations";
   CalendarToolName (packages/common/src/google/calendar.ts)
     export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
   ChatAttachmentReference (packages/ui-sdk/src/protocol.ts)
@@ -21942,7 +21950,7 @@ signatures (every public export and the types it is made of)
         repo: string;
     } | null, q: string): string | null;
   googleSessionContracts (packages/ui-sdk/src/tool-contracts/google.ts)
-    export function googleSessionContracts(calendar?: boolean | "reads" | "no-guests"): readonly ToolContract<GoogleToolName>[];
+    export function googleSessionContracts(calendar?: CalendarRoster): readonly ToolContract<GoogleToolName>[];
   googleTrainingRecipientKey (packages/ui-sdk/src/tool-contracts/google.ts)
     export function googleTrainingRecipientKey(recipient: GoogleTrainingRecipient): string;
   handleApifyTool (packages/ui-sdk/src/server/bridge-tools/apify.ts)
@@ -22095,6 +22103,8 @@ signatures (every public export and the types it is made of)
     const isGmailReadToolName: (name: string) => name is GmailReadToolName;
   isGoogleToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     const isGoogleToolName: (value: unknown) => value is GoogleToolName;
+  isMixedCalendarFreeBusy (packages/common/src/google/calendar.ts)
+    export function isMixedCalendarFreeBusy(input: unknown): boolean;
   isOutputSpeed (packages/ui-sdk/src/protocol.ts)
     export function isOutputSpeed(v: unknown): v is OutputSpeed;
   isPricingRoute (packages/ui-sdk/src/protocol.ts)
@@ -25118,7 +25128,7 @@ signatures (every public export and the types it is made of)
     export function sessionPromptContext(root: string, brainPath: string, sessionId: string): {
         acknowledge(id: string, providerId?: string, observedWire?: string): void;
         append(): string | undefined;
-        calendarRoster(): "no-guests" | "reads" | boolean;
+        calendarRoster(): CalendarRoster;
         calendarTools(): boolean;
         prepare(original: string, facts: SessionPromptFacts): {
             id: string;

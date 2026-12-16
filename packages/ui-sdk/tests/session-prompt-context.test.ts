@@ -68,6 +68,19 @@ test("Calendar roster membership stays with the first append, independent of cus
   );
   expect(c1.store().retainAppend("New brief", {}, true)).toBe("Ithaca");
   expect(c1.store().calendarRoster(), "CALENDAR_NO_GUEST_ROSTER").toBe("no-guests");
+  writeFileSync(
+    join(dir, name),
+    JSON.stringify({
+      append: "Ithaca",
+      calendarTools: true,
+      calendarWrites: true,
+      calendarInvitations: true,
+      delivered: {},
+      turns: {},
+    }),
+  );
+  expect(c1.store().retainAppend("New brief", {}, true)).toBe("Ithaca");
+  expect(c1.store().calendarRoster(), "CALENDAR_INVITATION_ROSTER").toBe("invitations");
 });
 
 test("unacknowledged facts survive retries; acknowledged unchanged facts add no tail", () => {

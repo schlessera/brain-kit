@@ -1,4 +1,5 @@
 /** Host-owned append snapshots and exact user-message ownership. Never mounted into a worker. */
+import type { CalendarRoster } from "../tool-contracts/google.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -45,6 +46,7 @@ interface Snapshot {
   calendarTools?: true;
   calendarWrites?: true;
   calendarInvitations?: true;
+  calendarFreeBusyGuidance?: true;
   delivered: SessionPromptFacts;
   turns: Record<string, OwnedTurn>;
   [carried: string]: unknown;
@@ -56,6 +58,7 @@ const OWN_KEYS = new Set([
   "calendarTools",
   "calendarWrites",
   "calendarInvitations",
+  "calendarFreeBusyGuidance",
 ]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -156,11 +159,12 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     },
     // C1 already advertised all three Calendar tools with read-only
     // descriptions. Keep those exact bytes when reopening its snapshots.
-    calendarRoster(): boolean | "reads" | "no-guests" {
+    calendarRoster(): CalendarRoster {
       const state = read();
       if (state.calendarTools !== true) return false;
       if (state.calendarWrites !== true) return "reads";
-      return state.calendarInvitations === true ? true : "no-guests";
+      if (state.calendarInvitations !== true) return "no-guests";
+      return state.calendarFreeBusyGuidance === true ? true : "invitations";
     },
     retainAppend(
       candidate: string,
@@ -174,6 +178,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
           state.calendarTools = true;
           state.calendarWrites = true;
           state.calendarInvitations = true;
+          state.calendarFreeBusyGuidance = true;
         }
         state.delivered = { ...initialFacts };
         write(state);

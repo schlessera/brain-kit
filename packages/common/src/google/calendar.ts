@@ -129,6 +129,17 @@ const readFields = {
   ]),
 };
 
+// Only diagnose the conflict when splitting the lists would yield two legal calls.
+const mixedFreeBusy = z.strictObject({
+  target: z.literal("freebusy"),
+  ...readFields.freebusy.options[0].shape,
+  ...readFields.freebusy.options[1].shape,
+});
+export function isMixedCalendarFreeBusy(input: unknown): boolean {
+  const parsed = mixedFreeBusy.safeParse(input);
+  return parsed.success && !!calendarRange(parsed.data.start, parsed.data.end);
+}
+
 // Every tool has an object at the root for both provider backends. Validate the
 // variants separately so a field accepted on one action cannot affect another.
 export const CALENDAR_READ_INPUT = z
@@ -148,7 +159,13 @@ export const CALENDAR_READ_INPUT = z
   .superRefine((input, ctx) => {
     const { target, ...args } = input;
     if (!readFields[target].safeParse(args).success)
-      ctx.addIssue({ code: "custom", message: "Wrong fields for this Calendar read" });
+      ctx.addIssue({
+        code: "custom",
+        message:
+          target === "freebusy" && isMixedCalendarFreeBusy(input)
+            ? "Use separate free/busy calls for calendars and attendees"
+            : "Wrong fields for this Calendar read",
+      });
     if (input.start && input.end && !calendarRange(input.start, input.end))
       ctx.addIssue({ code: "custom", message: "End must follow start" });
   });

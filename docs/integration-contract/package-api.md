@@ -1470,7 +1470,12 @@ the first append sets the choice, and `calendarTools()` reads it on resume.
 Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
 descriptions that the session opened with. The value is `false` for Gmail
 only, `"reads"` for the original Calendar roster, `"no-guests"` for sessions
-opened with #4226 or `true` for new sessions with invitations and RSVP. An existing session keeps its first system brief.
+opened with #4226, `"invitations"` for the first invitation and RSVP sessions
+and `true` for sessions opened with the separate free/busy instructions.
+The exported `CalendarRoster` type covers these values. An existing session
+keeps its first system brief. The same tool contracts entry point exposes
+`isMixedCalendarFreeBusy(input)` for recognizing a request that would be
+valid if split into the two [availability calls](mcp.md#reading-calendar).
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 
