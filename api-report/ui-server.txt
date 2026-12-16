@@ -852,6 +852,18 @@ signatures (every public export and the types it is made of)
                     choices: z.ZodArray<z.ZodString>;
                     reason: z.ZodNullable<z.ZodString>;
                     tool: z.ZodString;
+                    validation: z.ZodOptional<z.ZodEnum<{
+                        choice_labels: "choice_labels";
+                        choices: "choices";
+                        decision_field: "decision_field";
+                        display: "display";
+                        envelope: "envelope";
+                        extra_fields: "extra_fields";
+                        missing_tool: "missing_tool";
+                        prompt_metadata: "prompt_metadata";
+                        result_metadata: "result_metadata";
+                        tool_identity: "tool_identity";
+                    }>>;
                     withheld: z.ZodOptional<z.ZodLiteral<true>>;
                 }, z.core.$strict>>>;
                 corrects: z.ZodOptional<z.ZodLiteral<"approvals">>;

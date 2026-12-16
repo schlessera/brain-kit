@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CalendarConfirmationFailure } from "../calendar.js";
 import type { GoogleError } from "../catalog.js";
 import { canonicalJson, sha256, outputs, type McpSearchPage } from "./codecs.js";
 import { accountCall, Limit } from "./concurrency.js";
@@ -110,6 +111,7 @@ export interface McpWriteConfirmation {
  */
 export interface McpUnansweredConfirmation extends Pick<McpWriteConfirmation, "tool" | "choices"> {
   reason: "confirmation_unreadable" | "confirmation_repeated";
+  validation?: CalendarConfirmationFailure;
 }
 /** The caller's decision on one read (#5563), as a write's {@link McpWriteHooks.admit}. */
 export interface McpReadHooks {
@@ -249,41 +251,54 @@ const calendarPromptEnvelope = z.object({
   isError: z.literal(false).optional(),
 });
 const calendarReadForm = approvalForm.extend(calendarPromptEnvelope.shape);
-const calendarConfirmation = (tool: McpWriteTool) =>
-  calendarReadForm.refine((form) => {
-    // Google binds the opaque requestState to the original arguments. The
-    // localized preview and labels never supply arguments or an answer. Accept
-    // either the bare form or the complete dialog naming this one tool.
-    const params = form.inputRequests.approval_choice.params;
-    const choice = params.requestedSchema.properties.approval_choice;
-    const bare =
-      params.message === undefined && choice.title === undefined && choice.enumNames === undefined;
-    if (!bare) {
-      const named = choice.title?.match(
-        /\b(?:create_event|update_event|delete_event|respond_to_event)\b/g,
-      );
-      if (
-        !params.message?.trim() ||
-        named?.length !== 1 ||
-        named[0] !== tool ||
-        !choice.enumNames?.every((label) => label.trim().length > 0)
-      )
-        return false;
-    }
-    return (
-      new Set(choice.enum).size === choice.enum.length &&
-      choice.enum.every((value) =>
-        [
-          "ALLOW_ONCE",
-          "DENY_ONCE",
-          "ALLOW_TOOL_ALWAYS",
-          "ALLOW_AUDIENCE_ALWAYS",
-          "ALLOW_RESOURCE_ALWAYS",
-          "ALLOW_OWNER_ALWAYS",
-        ].includes(value),
-      )
+// Only fixed categories leave this parser. In particular, Zod paths, extra
+// keys, the opaque continuation and display strings are not diagnostics.
+function invalidCalendarForm(error: z.ZodError): CalendarConfirmationFailure {
+  const issue = error.issues[0]!;
+  if (issue.code === "unrecognized_keys") return "extra_fields";
+  const path = issue.path;
+  if (path[0] !== "inputRequests") return "envelope";
+  if (path.includes("enumNames")) return "choice_labels";
+  if (path.includes("enum")) return "choices";
+  if (path.includes("title") || path.includes("message")) return "display";
+  if (issue.code === "custom" && path.at(-1) === "approval_choice") return "choice_labels";
+  return "decision_field";
+}
+
+function calendarConfirmationFailure(
+  form: z.infer<typeof approvalForm>,
+  tool: McpWriteTool,
+): CalendarConfirmationFailure | undefined {
+  // Google binds the opaque requestState to the original arguments. The
+  // localized preview and labels never supply arguments or an answer.
+  const params = form.inputRequests.approval_choice.params;
+  const choice = params.requestedSchema.properties.approval_choice;
+  const bare =
+    params.message === undefined && choice.title === undefined && choice.enumNames === undefined;
+  if (!bare) {
+    if (!params.message?.trim()) return "display";
+    const named = choice.title?.match(
+      /\b(?:create_event|update_event|delete_event|respond_to_event)\b/g,
     );
-  });
+    if (!named) return "missing_tool";
+    if (named.length !== 1 || named[0] !== tool) return "tool_identity";
+    if (!choice.enumNames?.every((label) => label.trim().length > 0)) return "choice_labels";
+  }
+  if (
+    new Set(choice.enum).size !== choice.enum.length ||
+    !choice.enum.every((value) =>
+      [
+        "ALLOW_ONCE",
+        "DENY_ONCE",
+        "ALLOW_TOOL_ALWAYS",
+        "ALLOW_AUDIENCE_ALWAYS",
+        "ALLOW_RESOURCE_ALWAYS",
+        "ALLOW_OWNER_ALWAYS",
+      ].includes(value),
+    )
+  )
+    return "choices";
+}
 const complete = z.object({
   resultType: z.literal("complete").optional(),
   isError: z.literal(false).optional(),
@@ -447,18 +462,32 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
 
   // Check before handing a read to the host. A session grant or an
   // earlier answer can otherwise approve a different target under lock.
-  function approval(reply: Record<string, unknown>, kind: "read" | McpWriteTool) {
-    if (reply.isError === true) return null;
-    const calendar = options.server === "calendar";
-    const schema = !calendar
-      ? approvalForm
-      : kind === "read"
-        ? calendarReadForm
-        : calendarConfirmation(kind);
-    const form = schema.safeParse(reply);
-    if (!form.success || (calendar && canonicalJson(form.data) !== canonicalJson(reply)))
-      return null;
-    return form.data;
+  function approval(
+    reply: Record<string, unknown>,
+    kind: "read" | McpWriteTool,
+  ): { form?: z.infer<typeof approvalForm>; validation?: CalendarConfirmationFailure } {
+    if (options.server !== "calendar") {
+      const parsed = approvalForm.safeParse(reply);
+      return reply.isError !== true && parsed.success ? { form: parsed.data } : {};
+    }
+    const parsed = calendarReadForm.safeParse(reply);
+    if (!parsed.success) return { validation: invalidCalendarForm(parsed.error) };
+    const form = parsed.data;
+    if (canonicalJson(form) !== canonicalJson(reply)) {
+      if (Object.hasOwn(reply, "_meta")) return { validation: "result_metadata" };
+      const requests = reply.inputRequests;
+      if (object(requests) && object(requests.approval_choice)) {
+        const params = requests.approval_choice.params;
+        if (object(params) && Object.hasOwn(params, "_meta"))
+          return { validation: "prompt_metadata" };
+      }
+      return { validation: "extra_fields" };
+    }
+    if (kind !== "read") {
+      const validation = calendarConfirmationFailure(form, kind);
+      if (validation) return { validation };
+    }
+    return { form };
   }
 
   async function call<T extends McpReadTool>(
@@ -477,7 +506,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     let reply = await request({ method: "tools/call", params, headers, ...admit }, "read", signal);
     const prompted = reply.resultType === "input_required";
     if (prompted) {
-      const form = approval(reply, "read");
+      const { form } = approval(reply, "read");
       if (!form || !options.approve) throw denied();
       const { message, requestedSchema } = form.inputRequests.approval_choice.params;
       const { enum: choices, title, enumNames } = requestedSchema.properties.approval_choice;
@@ -612,8 +641,14 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       }
     };
     if (reply.resultType === "input_required") {
-      const form = approval(reply, tool);
-      if (!form) unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
+      const { form, validation } = approval(reply, tool);
+      if (!form)
+        unanswered({
+          tool,
+          choices: [],
+          reason: "confirmation_unreadable",
+          ...(validation ? { validation } : {}),
+        });
       // A prompt mixed with a result cannot establish that Google waited.
       if (options.server === "calendar" && !calendarPromptEnvelope.safeParse(reply).success) {
         await retainEvent();
@@ -697,7 +732,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       }
       // A second request after an allowed answer: the write may have run. It is never answered.
       if (reply.resultType === "input_required") {
-        const again = approval(reply, tool);
+        const { form: again } = approval(reply, tool);
         unanswered({
           tool,
           choices: again ? offered(again) : [],

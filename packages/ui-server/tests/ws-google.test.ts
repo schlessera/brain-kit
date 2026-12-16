@@ -2939,6 +2939,74 @@ function calendarConfirmation() {
   return exact;
 }
 
+test("calendar records only a fixed validation category for an unreadable confirmation", async () => {
+  const request = invitationConfirmation();
+  const params = request.inputRequests.approval_choice.params;
+  const schema = params.requestedSchema;
+  const field = schema.properties.approval_choice;
+  const withParams = (patch: object) => ({
+    ...request,
+    inputRequests: {
+      approval_choice: { method: "elicitation/create", params: { ...params, ...patch } },
+    },
+  });
+  const withField = (patch: object) =>
+    withParams({
+      requestedSchema: { ...schema, properties: { approval_choice: { ...field, ...patch } } },
+    });
+  const cases = {
+    envelope: { ...request, requestState: "" },
+    decision_field: withParams({ requestedSchema: { ...schema, required: ["unknown"] } }),
+    choices: withField({ enum: ["ALLOW_ONCE", "ALLOW_ONCE"], enumNames: ["One", "Two"] }),
+    choice_labels: withField({ enumNames: ["Only one"] }),
+    tool_identity: withField({ title: "Use delete_event?" }),
+    missing_tool: withField({ title: "Allow this change?" }),
+    display: withParams({ message: "" }),
+    extra_fields: withParams({ other_loom: { arguments: { summary: "Extra instruction" } } }),
+    result_metadata: { ...request, _meta: { title: "Extra title" } },
+    prompt_metadata: withParams({ _meta: { title: "Extra title" } }),
+  };
+  const { fake, audit, sent } = await hostedTurn(
+    "pi",
+    async (call) => {
+      for (const validation of Object.keys(cases)) {
+        const response = await call(calendarEvent, createAssembly);
+        expect(response, validation).toMatchObject({
+          ok: false,
+          error: { code: "approval_denied", reason: "confirmation_unreadable" },
+        });
+        expect(JSON.stringify(response)).not.toContain(validation);
+      }
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: { create_event: Object.values(cases).map((result) => ({ result })) },
+    },
+  );
+  expect(fake.callsOf("create_event")).toHaveLength(Object.keys(cases).length);
+  expect(sent.some((text) => text.includes("google_calendar_answered"))).toBe(false);
+  expect(
+    audit.map((line) => line.payload.confirmations),
+    "CALENDAR_VALIDATION_CATEGORY",
+  ).toEqual(
+    Object.keys(cases).map((validation) => [
+      {
+        tool: "create_event",
+        choices: [],
+        answeredBy: "none",
+        choice: null,
+        reason: "confirmation_unreadable",
+        validation,
+      },
+    ]),
+  );
+  expect(JSON.stringify(audit)).not.toMatch(
+    /requestBinding|Ithaca assembly|other_loom|Extra instruction|Extra title|Allow this change/,
+  );
+}, 60_000);
+
 test("calendar declines a different Google confirmation and answers the exact one once", async () => {
   const exact = calendarConfirmation();
   const conflicting = structuredClone(exact);

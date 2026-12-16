@@ -123,6 +123,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   prepareGmailUndo
 
 export "./internal/google-operations" (./src/google/index.ts)
+  CALENDAR_CONFIRMATION_FAILURES
   CALENDAR_EVENT_INPUT
   CALENDAR_LIMITS
   CALENDAR_OPERATIONS
@@ -131,6 +132,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
   CALENDAR_WRITE_SCOPE
+  type CalendarConfirmationFailure
   type CalendarEventFacts
   type CalendarEventInput
   type CalendarOperation

@@ -2103,6 +2103,15 @@ No persistent choice is ever sent. If the dialog cannot be staged for
 display, the host withholds the answer (`answer_recording_unavailable`).
 It checks the call again after that wait and immediately before dispatch.
 
+When the first Calendar write confirmation is unreadable, the owner's
+`google_call` audit can include `confirmations[].validation` (#6339).
+It records one failed check from a fixed set. The possible values are
+`envelope`, `decision_field`, `choices`, `choice_labels`, `tool_identity`,
+`missing_tool`, `display`, `extra_fields`, `result_metadata` and
+`prompt_metadata`. This field contains no data from the request and
+never appears in the model's result. The refusal reason stays
+`confirmation_unreadable`. Older records omit the field.
+
 The MCP write shapes have offline reference coverage
 only.
 

@@ -5,6 +5,21 @@ import { googleAccountsMatch, parseGoogleAllowListEntry } from "./address.js";
 import { NOT_ONE_LINE, UNPAIRED_SURROGATE } from "./encoding.js";
 import { GOOGLE_HOST_CURSOR_PATTERN, isRfc3339Timestamp } from "./ids.js";
 
+/** Closed vocabulary for the owner's confirmation audit, never Google's data. */
+export const CALENDAR_CONFIRMATION_FAILURES = [
+  "envelope",
+  "decision_field",
+  "choices",
+  "choice_labels",
+  "tool_identity",
+  "missing_tool",
+  "display",
+  "extra_fields",
+  "result_metadata",
+  "prompt_metadata",
+] as const;
+export type CalendarConfirmationFailure = (typeof CALENDAR_CONFIRMATION_FAILURES)[number];
+
 export const CALENDAR_TOOL_NAMES = Object.freeze({
   read: "brain_google_calendar_read",
   event: "brain_google_calendar_event",

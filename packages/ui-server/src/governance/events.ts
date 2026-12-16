@@ -1,4 +1,7 @@
-import { GOOGLE_OPERATIONS } from "@schlessera/brain-common/internal/google-operations";
+import {
+  CALENDAR_CONFIRMATION_FAILURES,
+  GOOGLE_OPERATIONS,
+} from "@schlessera/brain-common/internal/google-operations";
 import { safetyAdmissionSchema } from "@schlessera/brain-ui-sdk/internal/safety";
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
@@ -596,6 +599,7 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
             answeredBy: z.enum(["card", "undo", "none"]),
             choice: z.string().max(128).nullable(),
             reason: z.string().max(64).nullable(),
+            validation: z.enum(CALENDAR_CONFIRMATION_FAILURES).optional(),
             // The allowed answer never left (#5599 item 49), as for an approval: `choice` is null and `reason` says why.
             withheld: z.literal(true).optional(),
           }),

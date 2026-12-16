@@ -574,7 +574,9 @@ export function googleWriteConfirmations(options: {
       return null;
     },
     unanswered: (request) => {
-      entry(request).reason = request.reason;
+      const item = entry(request);
+      item.reason = request.reason;
+      if (request.validation) item.validation = request.validation;
     },
     // An allowed answer that failed before it left is withheld with the failure's reason; nothing was sent.
     unsent: (failure) => {

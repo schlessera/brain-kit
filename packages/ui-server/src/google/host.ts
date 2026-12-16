@@ -220,6 +220,7 @@ import {
   CALENDAR_WRITE_SCOPE,
   calendarScopeFor,
   hasCalendarScope,
+  type CalendarConfirmationFailure,
   type CalendarReadInput,
   type CalendarScopeKind,
   decideGoogleCall,
@@ -482,6 +483,7 @@ type GoogleMessageBodyResult =
  * of exactly that request (#4217), `none` with why it declined.
  */
 interface GoogleWriteConfirmationAudit {
+  validation?: CalendarConfirmationFailure;
   tool: string;
   choices: string[];
   answeredBy: "card" | "undo" | "none";
