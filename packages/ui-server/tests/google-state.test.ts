@@ -2045,7 +2045,7 @@ for (const damage of [
 ]) {
   test(`calendar unknown create keeps independent target evidence with a ${damage}`, async () => {
     const { db, state, event, inverse } = fixture();
-    const { calendarTargetDigest } = await import("../src/google/calendar-writes.js");
+    const { calendarTargetDigest } = await import("../src/google/calendar-evidence.js");
     const { createGoogleInverseReader } = await import("../src/google/undo.js");
     const digest = (eventId: string | null) =>
       calendarTargetDigest(inverse.accountIdentity, "primary", eventId);

@@ -45,6 +45,7 @@ import {
   type GoogleToolsTurn,
 } from "../src/google/host.js";
 import { createGmailWriteFactories } from "../src/google/gmail-writes.js";
+import { calendarTargetDigest } from "../src/google/calendar-evidence.js";
 import { createGoogleInverseReader } from "../src/google/undo.js";
 import { createGoogleUndoRoutes } from "../src/routes/google-undo.js";
 import type { AppEnv } from "../src/app-env.js";
@@ -3164,17 +3165,85 @@ test("calendar journal lists a non-text operation without exposing its bytes or 
   expect(await f.run(id)).toMatchObject({ ok: false, error: { reason: "record_unreadable" } });
 });
 
+function calendarPrecondition(create: boolean) {
+  return {
+    binding: "c".repeat(64),
+    target: calendarTargetDigest(ACCOUNT, "primary", create ? null : "raft"),
+    returnedTarget: calendarTargetDigest(ACCOUNT, "primary", "raft"),
+    snapshot: create ? null : "d".repeat(64),
+  };
+}
+
+for (const create of [false, true]) {
+  test(`calendar journal retains a conflicting ${create ? "creation" : "cancellation"} digest after expiry`, async () => {
+    const f = fixture();
+    const id = await archive(f, [HALL]);
+    const operation = create ? "calendar.event.create" : "calendar.event.delete";
+    const pre = calendarPrecondition(create);
+    const record = {
+      kind: "calendar.receipt",
+      operation,
+      calendar: "primary",
+      eventId: create ? null : "raft",
+      binding: pre.binding,
+      result: {
+        id: "raft",
+        fingerprint: "a".repeat(64),
+        calendarSelfAttendee: false,
+        calendarNamedZone: false,
+      },
+    };
+    const other = calendarTargetDigest(ACCOUNT, "primary", "loom");
+    const damaged = [
+      { ...pre, returnedTarget: other },
+      { ...pre, target: other },
+      { ...pre, target: other, returnedTarget: other },
+      { ...pre, binding: "0".repeat(64) },
+      { ...pre, snapshot: create ? "d".repeat(64) : null },
+    ];
+    f.db
+      .query(
+        "UPDATE google_inverses SET operation=?, state='confirmed',inverse_json=?, precondition_json=?,snapshot=?",
+      )
+      .run(operation, JSON.stringify(record), JSON.stringify(pre), new Uint8Array([1]));
+    for (const [i, value] of damaged.entries()) {
+      copyInverse(f.db, id, "bad-" + i);
+      f.db
+        .query("UPDATE google_inverses SET precondition_json=? WHERE inverse_id=?")
+        .run(JSON.stringify(value), "bad-" + i);
+    }
+    const reader = createGoogleInverseReader(f.db);
+    const blocked = () =>
+      reader.calendarChanged("brain", ACCOUNT, "primary", "loom", "e".repeat(64));
+    expect(blocked()).toBe(true);
+    expect(f.list().unknown.changes, "CALENDAR_DIGEST_WARNING").toHaveLength(damaged.length);
+    expect(reader.rows("ithaca", "brain", 1).unknown).toHaveLength(damaged.length);
+    expect(reader.row("ithaca", "brain", "bad-0")?.state).toBe("unknown");
+    expect(await f.state.inverseState("ithaca", "bad-0", record.result)).toBe("unknown");
+    expect(await f.state.claimInverseUndo("ithaca", "bad-0", "retry")).toBe(false);
+    age(f.db);
+    expect(await f.state.pruneExpiredInverses(Date.now()), "CALENDAR_DIGEST_EXPIRY").toBe(1);
+    expect(blocked(), "CALENDAR_DIGEST_STILL_BLOCKS").toBe(true);
+    expect(storedRows(f.db).has(id)).toBe(false);
+    expect([...storedRows(f.db).values()].every((row) => row.snapshot === null)).toBe(true);
+    expect(f.list().unknown.changes).toHaveLength(damaged.length);
+  });
+}
+
 test("calendar journal and expiry preserve a cancellation with an ambiguous target", async () => {
   const f = fixture();
   const id = await archive(f, [HALL]);
   const operation = "calendar.event.delete";
   f.db
-    .query("UPDATE google_inverses SET operation=?, state='confirmed',snapshot=NULL")
-    .run(operation);
+    .query(
+      "UPDATE google_inverses SET operation=?, state='confirmed',snapshot=NULL,precondition_json=?",
+    )
+    .run(operation, JSON.stringify(calendarPrecondition(false)));
   const record = {
     kind: "calendar.receipt",
     operation,
     calendar: "primary",
+    binding: "c".repeat(64),
     eventId: "raft",
     result: {
       id: "raft",
@@ -3216,8 +3285,10 @@ for (const create of [false, true]) {
     const id = await archive(f, [HALL]);
     const operation = create ? "calendar.event.create" : "calendar.event.update";
     f.db
-      .query("UPDATE google_inverses SET operation=?, state='undone',snapshot=NULL")
-      .run(operation);
+      .query(
+        "UPDATE google_inverses SET operation=?, state='undone',snapshot=NULL,precondition_json=?",
+      )
+      .run(operation, JSON.stringify(calendarPrecondition(create)));
     const { decision } = f.db
       .query("SELECT decision_event_id AS decision FROM google_inverses")
       .get() as { decision: number };
@@ -3237,6 +3308,7 @@ for (const create of [false, true]) {
     const record = {
       kind: create ? "calendar.remove" : "calendar.restore",
       calendar: "primary",
+      binding: "c".repeat(64),
       eventId: create ? null : "raft",
       result: {
         id: "raft",
@@ -3286,6 +3358,14 @@ for (const create of [false, true]) {
       storeRecord(f.db, bad, json);
       return bad;
     });
+    copyInverse(f.db, id, "damaged-target");
+    f.db
+      .query(
+        "UPDATE google_inverses SET precondition_json=json_set(precondition_json,'$.returnedTarget',?) WHERE inverse_id='damaged-target'",
+      )
+      .run(calendarTargetDigest(ACCOUNT, "primary", "loom"));
+    ids.push("damaged-target");
+    damaged.push(JSON.stringify(record));
     const listing = f.list();
     expect(
       listing.inverses.find((row) => row.inverseId === id)?.undo.reason,

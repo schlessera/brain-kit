@@ -14,6 +14,7 @@ import {
 } from "@schlessera/brain-common/internal/google-ledger";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
+import { calendarTargetVerified } from "./calendar-evidence.js";
 import { leaseLapsed } from "./host-lease.js";
 import {
   governanceEventRow,
@@ -567,14 +568,22 @@ export function setup(db: Database) {
       const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
       const row = db
         .query(
-          `SELECT ${INVERSE_STATE_SQL} AS state,inverse_json,precondition_json FROM google_inverses WHERE session_id=? AND inverse_id=?`,
+          `SELECT ${INVERSE_STATE_SQL} AS state,${CALENDAR_INVERSE_SQL} AS calendar,account_identity,inverse_json,precondition_json FROM google_inverses WHERE session_id=? AND inverse_id=?`,
         )
         .get(sessionId, inverseId) as {
         state: "prepared" | "confirmed" | "unknown" | "undoing" | "undone";
+        calendar: number;
+        account_identity: string;
         inverse_json: string;
         precondition_json: string;
       } | null;
       if (!row) return null;
+      if (
+        row.calendar &&
+        (row.state === "confirmed" || row.state === "undone") &&
+        !calendarTargetVerified(row)
+      )
+        return "unknown";
       if (row.state !== "confirmed") return row.state;
       // The whole record, read one way (#5599 item 47), before its result is.
       const record = storedRecord(row.inverse_json);
@@ -1010,16 +1019,34 @@ export function setup(db: Database) {
           // running undo settles its own row first (#4217), and so does a write still in flight: on a
           // running host a prepared row is that write's, since start-up settled every one a stopped
           // process left (#5128).
-          // An unresolved Calendar effect stays visible, but its event text
-          // can never be used for compensation and expires with the snapshot.
+          // Keep the event text out of expired Calendar records, even when
+          // inconsistent target evidence means the warning has to survive.
           db.query(
-            `UPDATE google_inverses SET snapshot=NULL WHERE expires_at<=? AND snapshot IS NOT NULL AND ${INVERSE_STATE_SQL}='unknown' AND ${CALENDAR_INVERSE_SQL}`,
+            `UPDATE google_inverses SET snapshot=NULL WHERE expires_at<=? AND snapshot IS NOT NULL AND state IN ('confirmed','undone','unknown') AND ${CALENDAR_INVERSE_SQL}`,
           ).run(now);
-          return db
+          let removed = db
             .query(
-              `DELETE FROM google_inverses WHERE expires_at<=? AND ${INVERSE_STATE_SQL} NOT IN ('unknown','undoing','prepared')`,
+              `DELETE FROM google_inverses WHERE expires_at<=? AND state IN ('confirmed','undone') AND NOT ${CALENDAR_INVERSE_SQL}`,
             )
             .run(now).changes;
+          const calendar = db.query<
+            {
+              rowid: string;
+              account_identity: string;
+              inverse_json: string;
+              precondition_json: string;
+            },
+            [number]
+          >(
+            `SELECT CAST(rowid AS TEXT) AS rowid,account_identity,inverse_json,precondition_json FROM google_inverses
+             WHERE expires_at<=? AND ${CALENDAR_INVERSE_SQL} AND ${INVERSE_STATE_SQL} IN ('confirmed','undone')`,
+          );
+          const expired: string[] = [];
+          for (const row of calendar.iterate(now))
+            if (calendarTargetVerified(row)) expired.push(row.rowid);
+          const drop = db.query("DELETE FROM google_inverses WHERE rowid=?");
+          for (const rowid of expired) removed += drop.run(rowid).changes;
+          return removed;
         })
         .immediate(),
     /**
@@ -1051,10 +1078,20 @@ export function setup(db: Database) {
           });
           const row = db
             .query(
-              `SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND ${INVERSE_STATE_SQL}='confirmed' AND expires_at>?`,
+              `SELECT inverse_json,precondition_json,account_identity,${CALENDAR_INVERSE_SQL} AS calendar FROM google_inverses WHERE session_id=? AND inverse_id=? AND ${INVERSE_STATE_SQL}='confirmed' AND expires_at>?`,
             )
-            .get(sessionId, inverseId, Date.now()) as { inverse_json: string } | null;
-          if (!row || storedRecord(row.inverse_json) === null) return false;
+            .get(sessionId, inverseId, Date.now()) as {
+            inverse_json: string;
+            precondition_json: string;
+            account_identity: string;
+            calendar: number;
+          } | null;
+          if (
+            !row ||
+            storedRecord(row.inverse_json) === null ||
+            (row.calendar && !calendarTargetVerified(row))
+          )
+            return false;
           return (
             db
               .query(`UPDATE google_inverses SET state='undoing', host_epoch=?, inverse_json=json_set(inverse_json,'$.undo',json(?))

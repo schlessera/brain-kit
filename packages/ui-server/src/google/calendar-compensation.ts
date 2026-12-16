@@ -23,7 +23,6 @@ import {
   changesCalendarTime,
   hasNamedZone,
   calendarTarget,
-  calendarTargetDigest,
   eventPatch,
   eventFingerprint,
   noGuestFields,
@@ -32,6 +31,7 @@ import {
   exactConfirmation,
   uncertainEvent,
 } from "./calendar-writes.js";
+import { calendarTargetDigest, calendarPreconditionMatches } from "./calendar-evidence.js";
 import type { GoogleInverseReader } from "./undo.js";
 import type { GoogleCallAudit } from "./host.js";
 import {
@@ -63,29 +63,6 @@ const fieldsSchema = z.strictObject({
   calendar: calendarHandle,
   event: eventHandle,
 });
-const preconditionSchema = z.strictObject({
-  snapshot: digest.nullable(),
-  binding: digest,
-  target: digest,
-  returnedTarget: digest,
-});
-export function calendarPreconditionMatches(
-  text: string,
-  account: string,
-  calendar: string,
-  eventId: string | null,
-  returnedId: string,
-  binding: unknown,
-) {
-  const pre = preconditionSchema.safeParse(storedRecord(text));
-  return (
-    pre.success &&
-    pre.data.binding === binding &&
-    (pre.data.snapshot === null) === (eventId === null) &&
-    pre.data.target === calendarTargetDigest(account, calendar, eventId) &&
-    pre.data.returnedTarget === calendarTargetDigest(account, calendar, returnedId)
-  );
-}
 type Row = NonNullable<ReturnType<GoogleInverseReader["row"]>>;
 export function compensationOf(row: Row, mailbox = row.account_identity, tainted = true) {
   if (

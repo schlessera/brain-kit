@@ -55,8 +55,13 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { calendarPreconditionMatches, compensationOf } from "./calendar-compensation.js";
-import { calendarJournalKey, calendarTargetDigest } from "./calendar-writes.js";
+import { compensationOf } from "./calendar-compensation.js";
+import {
+  calendarJournalKey,
+  calendarTargetDigest,
+  calendarPreconditionMatches,
+  calendarTargetVerified,
+} from "./calendar-evidence.js";
 import {
   GMAIL_UNDO_CONFIRMATION_DECLINED,
   gmailHiddenLabels,
@@ -202,7 +207,7 @@ interface InverseRow {
 // Inspect every claim, including duplicate keys. This marker can only
 // label an unknown change, never authorize one. A dispatch marker can
 // survive a lost outcome, and a reply can survive a lost dispatch marker.
-const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
+const columns = (snapshot: boolean) => `inverse_id,call_id,turn_id,account_identity,
    CASE WHEN json_valid(inverse_json) THEN EXISTS (
      SELECT 1 FROM json_each(inverse_json) AS claim
      WHERE CASE WHEN claim.key='undo' AND claim.type='object' THEN EXISTS (
@@ -212,17 +217,29 @@ const COLUMNS = `inverse_id,call_id,turn_id,account_identity,
      ) ELSE 0 END
    ) ELSE 0 END AS compensation_evidence,
    ${INVERSE_OPERATION_SQL} AS operation,
-   ${INVERSE_STATE_SQL} AS state,precondition_json,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at`;
+   ${INVERSE_STATE_SQL} AS state,precondition_json,inverse_json,${snapshot ? "snapshot" : "NULL AS snapshot"},created_at,expires_at,set_aside_reason,set_aside_at`;
+
+function checkedRow(row: InverseRow): InverseRow {
+  if (
+    (row.state === "confirmed" || row.state === "undone") &&
+    row.operation.startsWith("calendar.") &&
+    !calendarTargetVerified(row)
+  )
+    return { ...row, state: "unknown" };
+  return row;
+}
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
   return {
-    row: (sessionId: string, brainId: string, inverseId: string) =>
-      db
-        .query(
-          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND inverse_id=?`,
+    row(sessionId: string, brainId: string, inverseId: string) {
+      const row = db
+        .query<InverseRow, [string, string, string]>(
+          `SELECT ${columns(true)} FROM google_inverses WHERE session_id=? AND brain_id=? AND inverse_id=?`,
         )
-        .get(sessionId, brainId, inverseId) as InverseRow | null,
+        .get(sessionId, brainId, inverseId);
+      return row && checkedRow(row);
+    },
     /** Any unresolved effect blocks this event. Otherwise compare the most
      * recent confirmed change across chats, including later compensations. */
     calendarEvidence(
@@ -391,18 +408,27 @@ export function createGoogleInverseReader(db: Database) {
       return !evidence || (evidence.fingerprint !== null && evidence.fingerprint !== fingerprint);
     },
     /** The newest `limit` + 1, and every unknown one. */
-    rows: (sessionId: string, brainId: string, limit: number) => ({
-      recent: db
-        .query(
-          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? ORDER BY decision_event_id DESC LIMIT ?`,
+    rows(sessionId: string, brainId: string, limit: number) {
+      const recent = db
+        .query<InverseRow, [string, string, number]>(
+          `SELECT ${columns(true)} FROM google_inverses WHERE session_id=? AND brain_id=? ORDER BY decision_event_id DESC LIMIT ?`,
         )
-        .all(sessionId, brainId, limit + 1) as InverseRow[],
-      unknown: db
-        .query(
-          `SELECT ${COLUMNS} FROM google_inverses WHERE session_id=? AND brain_id=? AND ${INVERSE_STATE_SQL}='unknown' ORDER BY decision_event_id`,
-        )
-        .all(sessionId, brainId) as InverseRow[],
-    }),
+        .all(sessionId, brainId, limit + 1)
+        .map(checkedRow);
+      // A damaged target may be older than the visible page. Stream only
+      // the metadata needed to decide whether it belongs in the warning list.
+      const candidates = db.query<InverseRow, [string, string]>(
+        `SELECT ${columns(false)} FROM google_inverses WHERE session_id=? AND brain_id=?
+         AND (state='unknown' OR (state IN ('confirmed','undone') AND ${CALENDAR_INVERSE_SQL}))
+         ORDER BY decision_event_id`,
+      );
+      const unknown: InverseRow[] = [];
+      for (const candidate of candidates.iterate(sessionId, brainId)) {
+        const row = checkedRow(candidate);
+        if (row.state === "unknown") unknown.push(row);
+      }
+      return { recent, unknown };
+    },
   };
 }
 export type GoogleInverseReader = ReturnType<typeof createGoogleInverseReader>;

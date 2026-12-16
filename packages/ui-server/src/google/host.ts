@@ -192,7 +192,7 @@ import type { GoogleTrainingCause, GoogleTrainingGate } from "./training.js";
 import { createItemGaps, itemsOf, mailSeen, seeMail, type GoogleMailSeen } from "./read-items.js";
 import { notePrintsOf, writeNotePrintsOf, type GoogleNotePrints } from "./note-rule.js";
 import { createCalendarCompensation, type CalendarCompensate } from "./calendar-compensation.js";
-import { calendarTargetDigest } from "./calendar-writes.js";
+import { calendarTargetDigest } from "./calendar-evidence.js";
 import { readCalendar } from "./calendar-reads.js";
 import type { CalendarRecord, CalendarScope } from "./read-grants.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";

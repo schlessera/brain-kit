@@ -9,7 +9,6 @@ import {
   googleAccountsMatch,
   GooglePreparationError,
   isRfc3339Timestamp,
-  parseGoogleMailbox,
   sameCalendarTime,
   type CalendarEventInput,
   type GoogleError,
@@ -25,6 +24,7 @@ import {
   GOOGLE_CALENDAR_APPROVAL_SCHEMA,
   type GoogleCalendarApproval,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { calendarTargetDigest } from "./calendar-evidence.js";
 import { clientHooks, waiting } from "./gmail-writes.js";
 import type { CalendarRecord } from "./read-grants.js";
 import type { GoogleWriteFactories, PreparedGoogleWrite } from "./write-engine.js";
@@ -48,23 +48,6 @@ function refuse(reason: string): never {
     reason,
     message: "This Calendar change cannot be verified. Nothing was changed.",
   });
-}
-/** Match organizer mailbox semantics in the journal. Keep the provider's
- * original ID for the owner, the snapshot and every MCP request. */
-export function calendarJournalKey(calendar: string) {
-  // executeCalendarRead already maps the verified mailbox to "primary".
-  // The folded storage identity can name a different calendar.
-  if (calendar === "primary") return calendar;
-  const parsed = parseGoogleMailbox(calendar);
-  return parsed.ok ? parsed.mailbox.address : calendar;
-}
-
-/** Independent of the response, session handle and mutable event contents.
- * An update whose reply is lost still identifies the event it could affect. */
-export function calendarTargetDigest(account: string, calendar: string, eventId: string | null) {
-  return createHash("sha256")
-    .update(JSON.stringify([account, calendarJournalKey(calendar), eventId]))
-    .digest("hex");
 }
 export function eventFingerprint(event: Event) {
   if (!event.snapshot) refuse("event_incomplete");
