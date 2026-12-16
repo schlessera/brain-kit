@@ -1866,6 +1866,27 @@ test("a missing final witness keeps restored text with its own tool turn", () =>
     chat.startAssistantMessage("source", "sails");
     chat.appendText("source", "Ready");
     chat.finishAssistantMessage("source");
+    const state = root.connection.conversation.state;
+    const retained = state.getState().dialogue.voyage!;
+    state.setState({
+      dialogue: {
+        voyage: retained,
+        source: {
+          ...retained,
+          sessionId: "source",
+          ownerId: "raft",
+          records: retained.records.slice(2),
+        },
+      },
+    });
+    expect(
+      transcriptTimelineFor(root.stores.chat)
+        .state.getState()
+        .entries.filter((e) => e.sessionId === "source" && e.kind === "message")
+        .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
+        .filter(Boolean),
+    ).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    state.setState({ dialogue: { voyage: retained } });
     chat.setMessages(
       "voyage",
       root.stores.chat

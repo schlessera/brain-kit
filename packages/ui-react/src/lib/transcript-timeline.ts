@@ -618,7 +618,11 @@ export function createTranscriptTimeline(
                 Math.max(slot, positions.get(run.key)?.afterHostSequence ?? 0),
               );
             else if (nativeAfter.has(primary)) nativeAfter.set(run.key, nativeAfter.get(primary)!);
-            else if (message.fromHistory) replayParents.set(run.key, primary);
+            else if (
+              message.fromHistory ||
+              (!message.isStreaming && turnId && interleaved.has(turnId))
+            )
+              replayParents.set(run.key, primary);
             entries.push({
               kind: "message",
               sessionId,
