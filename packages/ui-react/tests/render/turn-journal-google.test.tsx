@@ -2440,3 +2440,65 @@ for (const uncertain of [true, false]) {
     expect(reads).toBe(initial + 2);
   });
 }
+
+for (const result of ["child", "parent", "turn"] as const) {
+  test(`a nested Calendar change warns the open chat on the ${result} result`, async () => {
+    const operation = "calendar.event.create";
+    let settled = false;
+    const root = journalRoot(
+      {},
+      {
+        list: () =>
+          Response.json(
+            listing([], settled ? [{ ...unknownWrite, operation, messageIds: [] }] : []),
+          ),
+        undo: () => {
+          throw new Error("No write expected");
+        },
+      },
+    );
+    const { panel } = unknownChanges(root);
+    const frame = (msg: Record<string, unknown>) =>
+      act(() => {
+        root.connection.handleServerMessage({ sessionId, turnId, ...msg } as never);
+        root.connection.flushChatDeltas();
+      });
+    await settle();
+    const toolName = "mcp__brain-ui__brain_google_calendar_event";
+    frame({ type: "text_delta", text: "Checking the voyage." });
+    frame({ type: "tool_use_start", toolUseId: "parent", toolName: "Agent" });
+    frame({ type: "tool_use_complete", toolUseId: "parent", toolName: "Agent", input: {} });
+    if (result === "child") {
+      const nested = { toolUseId: "child", parentToolUseId: "parent", toolName };
+      frame({ type: "tool_use_start", ...nested });
+      frame({ type: "tool_use_complete", ...nested, input: {} });
+    }
+    frame({
+      type: "tool_approval_request",
+      toolUseId: "calendar-card",
+      toolName,
+      input: calendarApproval("create"),
+      kind: "google",
+    });
+    act(() => root.stores.chat.getState().resolveToolApproval(sessionId, "calendar-card", true));
+    await settle();
+    expect(panel.container.textContent).toBe("");
+    settled = true;
+    if (result === "turn")
+      frame({ type: "result", costUsd: 0, durationMs: 1, numTurns: 1, isError: false });
+    else
+      frame({
+        type: "tool_result",
+        toolUseId: result,
+        output: '{"ok":false,"error":{"code":"outcome_unknown"}}',
+        isError: true,
+      });
+    await settle();
+    const tools = root.stores.chat
+      .getState()
+      .buffers[sessionId]!.messages.flatMap((m) => m.toolCalls);
+    expect(tools.some((t) => t.id === "child")).toBe(false);
+    expect(tools.find((t) => t.id === "calendar-card")?.output).toBeUndefined();
+    expect(panel.container.textContent, "CALENDAR_NESTED_OUTCOME").toContain("Check Calendar");
+  });
+}

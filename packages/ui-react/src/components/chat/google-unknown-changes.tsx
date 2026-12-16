@@ -1,7 +1,7 @@
 import { calendarOperation } from "./calendar-receipt.js";
 import { GoogleUnknownChanges } from "@schlessera/brain-ui-kit";
 import { useMemo } from "react";
-import { completedGoogleWrites } from "../../lib/google-standing.js";
+import { googleJournalTrigger } from "../../lib/google-standing.js";
 import { useGoogleOwner } from "../../lib/google-owner.js";
 import { useGoogleUndo } from "../../lib/google-undo.js";
 import { useChatStore } from "../../stores/chat-store.js";
@@ -36,7 +36,7 @@ const when = (ms: number) => gmailDate(new Date(ms).toISOString(), { time: true 
 export function GoogleUnknownChangesPanel() {
   const sessionId = useChatStore((s) => s.activeSessionId);
   const writes = useChatStore((s) =>
-    s.activeSessionId ? completedGoogleWrites(s.buffers[s.activeSessionId]?.messages) : 0,
+    s.activeSessionId ? googleJournalTrigger(s.buffers[s.activeSessionId]?.messages) : 0,
   );
   // Asked again at once on a new chat while it is not known; the hook reads it again on a new socket itself.
   const owner = useGoogleOwner(sessionId !== null, sessionId);
