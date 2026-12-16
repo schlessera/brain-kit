@@ -65,18 +65,24 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
 }
 function record(tool: ToolCallView) {
   const payload = cachedToolPayload(read, tool);
-  // MCP can reject the call before the host returns its usual error envelope.
-  // Never rely on the text of that error, which may contain attendee addresses.
-  if (
-    (payload === null
-      ? tool.isError
-      : !payload.ok && payload.tool === read.name && payload.error.code === "invalid_input") &&
-    isMixedCalendarFreeBusy(tool.input)
-  )
+  // MCP can reject a call before the host returns its usual error envelope.
+  // Recognize only the validation prefix. The rest can contain addresses.
+  const schemaFailure =
+    payload === null
+      ? tool.isError && /^(?:MCP error -32602: )?Input validation error:/.test(tool.output ?? "")
+      : !payload.ok &&
+        payload.tool === read.name &&
+        payload.error.code === "invalid_input" &&
+        payload.error.reason === "schema";
+  if (tool.input?.target === "freebusy" && schemaFailure) {
+    if (!isMixedCalendarFreeBusy(tool.input)) return null;
     return {
       ok: false as const,
       error: { message: "Use separate free/busy calls for calendars and attendees." },
     };
+  }
+  if (tool.input?.target === "freebusy" && "calendars" in tool.input && "attendees" in tool.input)
+    return null;
   if (!payload || payload.tool !== read.name) return null;
   if (!payload.ok) return payload;
   const input = read.input.safeParse(tool.input);

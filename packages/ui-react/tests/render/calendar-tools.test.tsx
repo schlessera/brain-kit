@@ -105,6 +105,18 @@ test("failed mixed queries show separate free/busy guidance in the card and copy
       tool: read,
       error: { code: "invalid_input", reason: "schema", message: error },
     });
+    const mcp =
+      "MCP error -32602: Input validation error: Invalid arguments for tool " + read + ": " + error;
+    expect(draw(mixed, mcp, backend, true).copy).toBe(guidance);
+    for (const unrelated of [
+      refusal.replace('"schema"', '"cursor"'),
+      output(busy).slice(0, -1),
+      "Connection failed",
+    ]) {
+      const { html, copy } = draw(mixed, unrelated, backend, true);
+      expect(html, "CALENDAR_UNRELATED_FAILURE").toContain("Cannot display");
+      expect(copy).toContain("Cannot display");
+    }
     for (const input of [mixed, { ...mixed, view: "structured", duration_minutes: 30 }]) {
       const structured = draw(input, refusal, backend);
       expect(structured.copy).toBe(guidance);
@@ -127,6 +139,11 @@ test("failed mixed queries show separate free/busy guidance in the card and copy
       { ...mixed, view: "content" },
       { ...mixed, cursor },
     ]) {
+      const structured = draw(input, refusal, backend, true);
+      expect(structured.html + structured.copy, "CALENDAR_AMBIGUOUS_FAILURE").not.toContain(
+        suggestionInput.attendees[0]!,
+      );
+      expect(structured.copy).toContain("Cannot display");
       const { html, copy } = draw(input, error, backend, true);
       expect(html).toContain("Cannot display");
       expect(copy).toContain("Cannot display");
