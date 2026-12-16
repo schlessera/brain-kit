@@ -768,3 +768,83 @@ test("a legacy hello without a disclosure profile keeps voice unavailable", () =
     "OLD_SERVER_CANNOT_RECEIVE_UNDISCLOSED_START",
   ).toHaveLength(0);
 });
+
+test("reload follows the frozen cursor past thousands of backend deltas to saved speech", async () => {
+  const root = reloaded();
+  const socket = connect(root);
+  socket.deliver({
+    type: "server_hello",
+    protocolRev: 5,
+    capabilities: { sessionDialogue: true },
+  });
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
+  for (let n = 12; n >= 0; n--) {
+    const request = socket.frames("dialogue_read")[12 - n];
+    expect(request?.sessionId).toBe(OGYGIA);
+    if (n < 12) expect(request?.cursor).toBe("page-" + n);
+    const records =
+      n === 0
+        ? [
+            {
+              sequence: 1,
+              identity: "wind",
+              evidence: {
+                kind: "voice",
+                conversationId: "ithaca",
+                epoch: 1,
+                providerId: "gpt-live",
+                event: {
+                  kind: "unassigned_input_fragment",
+                  sequence: 1,
+                  text: "Wind",
+                  timing: { kind: "unavailable" },
+                },
+              },
+            },
+          ]
+        : Array.from({ length: 200 }, (_, i) => {
+            const start = (n - 1) * 200 + i;
+            return {
+              sequence: start + 2,
+              identity: "mast-" + start,
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start,
+                end: start + 1,
+                text: "a",
+                digest: "a".repeat(64),
+              },
+            };
+          });
+    socket.deliver({
+      type: "dialogue_history",
+      sessionId: OGYGIA,
+      ownerId: "ithaca",
+      generation: 1,
+      through: 2401,
+      coverage: "complete",
+      requestId: request!.requestId,
+      records,
+      ...(n ? { before: records[0]!.sequence, cursor: "page-" + (n - 1) } : {}),
+    });
+    if (n === 12)
+      socket.deliver({
+        type: "dialogue_history",
+        sessionId: OGYGIA,
+        ownerId: "ithaca",
+        generation: 1,
+        through: 2402,
+        coverage: "complete",
+        records: [
+          { sequence: 2402, identity: "next", evidence: { kind: "request", turnId: "sails" } },
+        ],
+      });
+    await Promise.resolve();
+  }
+  const records = root.connection.conversation.state.getState().dialogue[OGYGIA]!.records;
+  expect(records[0]!.evidence.kind).toBe("voice");
+  expect(records.map((r) => r.sequence)).toEqual(Array.from({ length: 2402 }, (_, i) => i + 1));
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false, requestId: "sails" });
+  expect(socket.frames("dialogue_read")).toHaveLength(13);
+});

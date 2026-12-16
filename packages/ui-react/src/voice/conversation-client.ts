@@ -179,6 +179,39 @@ function outputInSession(output: ConversationClientOutput, sessionId: string) {
   return next;
 }
 
+// A page is a transport bound, not a reading window. Charge consecutive text
+// deltas of one turn as a run, while retaining each exact witness for the join.
+// Bound both tiny deltas and long runs, including across page boundaries.
+const MAX_RUNS = 2000;
+const MAX_WITNESSES = 16000;
+const MAX_BACKEND_CHARS = 4 * 1024 * 1024;
+function dialogueWindow(records: DialogueRecord[], older: boolean) {
+  let runs = 0,
+    chars = 0,
+    previous: DialogueRecord["evidence"] | undefined;
+  let count = 0;
+  for (; count < records.length && count < MAX_WITNESSES; count++) {
+    const current = records[older ? count : records.length - 1 - count]!.evidence;
+    if (current.kind === "backend") chars += current.text.length;
+    if (
+      current.kind !== "backend" ||
+      previous?.kind !== "backend" ||
+      previous.turnId !== current.turnId
+    )
+      runs++;
+    if (runs > MAX_RUNS || chars > MAX_BACKEND_CHARS) break;
+    previous = current;
+  }
+  return {
+    count,
+    room:
+      count === records.length &&
+      count + 200 <= MAX_WITNESSES &&
+      runs + 200 <= MAX_RUNS &&
+      chars + 128 * 1024 <= MAX_BACKEND_CHARS,
+  };
+}
+
 /** Concrete root-owned orchestration; ordinary chat frames keep their existing path. */
 export function createConversationClient(
   root: BrainUiServices,
@@ -221,17 +254,32 @@ export function createConversationClient(
   }));
   let durableAvailable = false;
   let dialoguePrincipalKey: string | undefined;
-  const dialogueReads = new Map<string, { key: string; ownerId?: string; older: boolean }>();
+  const dialogueReads = new Map<
+    string,
+    {
+      key: string;
+      ownerId?: string;
+      older: boolean;
+      before?: number;
+      automatic: boolean;
+    }
+  >();
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
-  function loadDialogue(key: string, older: boolean = false) {
+  function loadDialogue(key: string, older: boolean = false, automatic = !older) {
     if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
     const page = state.getState().dialogue[key];
-    if (older && !page?.before) return;
+    if (older && (!page?.before || !page.cursor)) return;
     const requestId = crypto.randomUUID();
     const ownerId = historyOwnerFor(key);
-    dialogueReads.set(requestId, { key, ownerId, older });
+    dialogueReads.set(requestId, {
+      key,
+      ownerId,
+      older,
+      automatic,
+      before: older ? page?.before : undefined,
+    });
     const sent = send({
       type: "dialogue_read",
       requestId,
@@ -1511,7 +1559,13 @@ export function createConversationClient(
       durableAvailable = message.capabilities?.sessionDialogue === true;
       state.setState({ durableAvailable });
     }
-    if (message.type === "session_info") loadDialogue(message.sessionId);
+    // A turn acknowledgement is not a resume. Replacing the whole archive
+    // on every send would briefly hide earlier pages and re-read every delta.
+    if (
+      message.type === "session_info" &&
+      (!message.requestId || !state.getState().dialogue[message.sessionId])
+    )
+      loadDialogue(message.sessionId);
     if (
       message.type === "error" &&
       message.requestId &&
@@ -1753,12 +1807,13 @@ export function createConversationClient(
       root.stores.chat.getState().setActiveSession(message.sessionId);
       send({ type: "session_resume", sessionId: message.sessionId });
     }
-    if (read?.ownerId && !message.sessionId) {
+    if (read?.ownerId && !read.older && !message.sessionId) {
       root.stores.chat.getState().setMessages(read.key, []);
       root.stores.chat.getState().noteHistoryLoaded(read.key);
       // There is deliberately no backend transcript or synthetic turn.
     }
     let refreshCursor = false;
+    let continueSnapshot = false;
     state.setState((current) => {
       const old =
         current.dialogue[key] ??
@@ -1771,9 +1826,18 @@ export function createConversationClient(
           if (!read || read.older || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
-      const overflow = records.length > 2000;
+      const preferOlder = !!read?.older && !read.automatic;
+      const window = dialogueWindow(records, preferOlder);
+      const overflow = records.length > window.count;
+      continueSnapshot =
+        !!read?.automatic &&
+        window.room &&
+        !!message.cursor &&
+        !!message.before &&
+        (read.before === undefined || message.before < read.before);
       if (overflow && !read) refreshCursor = true;
-      if (overflow) records = read?.older ? records.slice(0, 2000) : records.slice(-2000);
+      if (overflow)
+        records = preferOlder ? records.slice(0, window.count) : records.slice(-window.count);
       const page = {
         ...message,
         through: Math.max(
@@ -1818,6 +1882,17 @@ export function createConversationClient(
           moveUnassignedWork(from, message.sessionId);
       }
     }
+    if (continueSnapshot && retained)
+      queueMicrotask(() => {
+        const current = state.getState().dialogue[key];
+        if (
+          !disposed &&
+          current?.ownerId === retained.ownerId &&
+          current.generation === retained.generation &&
+          current.cursor === retained.cursor
+        )
+          loadDialogue(key, true, true);
+      });
     if (refreshCursor) queueMicrotask(() => loadDialogue(key));
   }
   /** The live conversation's own frames, routed here by the handler map (#3389). */

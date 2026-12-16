@@ -1221,6 +1221,17 @@ export function ChatPage() {
                               </div>
                             );
                           }
+                          if (entry.section === "tool-start")
+                            return (
+                              <p
+                                key={entry.key}
+                                data-arrival-key={entry.key}
+                                className="py-2 text-sm text-muted-foreground"
+                              >
+                                Started {entry.message.toolCalls[entry.toolIndex!]!.name}
+                              </p>
+                            );
+                          const primary = entry.section === "whole" || entry.section === "progress";
                           const msg = transcriptMessage(entry);
                           const index = entry.index;
                           return (
@@ -1232,7 +1243,7 @@ export function ChatPage() {
                                   : {})}
                                 arrival={transcriptRange(entry)}
                                 journalVisible={
-                                  entry.section !== "answer" &&
+                                  primary &&
                                   (!(msg.turnId ?? msg.streamTurnId) ||
                                     !messages
                                       .slice(index + 1)
@@ -1251,11 +1262,11 @@ export function ChatPage() {
                                 onAskUserRankSubmit={handleAskUserRankSubmit}
                                 onAskUserFormSubmit={handleAskUserFormSubmit}
                                 latestTurn={
-                                  entry.section !== "answer" &&
-                                  entry.message === messages[messages.length - 1]
+                                  primary && entry.message === messages[messages.length - 1]
                                 }
                                 closing={
                                   entry.section !== "progress" &&
+                                  entry.section !== "tool" &&
                                   entry.message === messages[messages.length - 1] &&
                                   (entry.section !== "answer" ||
                                     entry.end ===
@@ -1263,7 +1274,7 @@ export function ChatPage() {
                                         .filter((p) => p.kind === "text")
                                         .reduce((n, p) => n + p.text.length, 0))
                                 }
-                                anchor={entry.section === "answer" ? undefined : String(index)}
+                                anchor={primary ? String(index) : undefined}
                               />
                               {entry.section === "answer" && (
                                 <ConversationTaskContext
@@ -1276,9 +1287,7 @@ export function ChatPage() {
                               {/* Where this conversation was continued elsewhere (#61). */}
                               {forward
                                 .filter(
-                                  (link) =>
-                                    entry.section !== "answer" &&
-                                    markerAfter(link, messages) === index + 1,
+                                  (link) => primary && markerAfter(link, messages) === index + 1,
                                 )
                                 .map((link) => (
                                   <HandoffMarker

@@ -71,6 +71,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
   const askUserExchanges = reconstructAskUserExchanges(msg.toolCalls);
   return {
     id: historyId(),
+    fromHistory: true,
     role: msg.role,
     content: msg.content,
     thinking: msg.thinking,

@@ -1346,3 +1346,241 @@ test("the flat entry list holds each session's entries in turn", () => {
     root.dispose();
   }
 });
+
+test("typed prompts follow retained speech and stay with their turn through replay", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    const voice = root.connection.conversation.state;
+    const timeline = transcriptTimelineFor(root.stores.chat).state;
+    const rows = () => timeline.getState().entries.map(entryText).filter(Boolean);
+    const speech = {
+      sequence: 1,
+      identity: "wind",
+      evidence: {
+        kind: "voice" as const,
+        conversationId: "ithaca",
+        providerId: "gpt-live",
+        epoch: 1,
+        event: {
+          kind: "unassigned_input_fragment" as const,
+          sequence: 1,
+          text: "Wind",
+          timing: { kind: "unavailable" as const },
+        },
+      },
+    };
+    const page = {
+      ownerId: "ithaca",
+      sessionId: "voyage",
+      generation: 1,
+      coverage: "complete" as const,
+      through: 1,
+      records: [speech],
+    };
+    voice.setState({ dialogue: { voyage: page } });
+    chat.addUserMessage("voyage", "Sail");
+    chat.startAssistantMessage("voyage", "mast");
+    chat.appendText("voyage", "East");
+    expect(rows()).toEqual(["Wind", "Sail", "East"]);
+    chat.finishAssistantMessage("voyage");
+    voice.setState({
+      dialogue: {
+        voyage: {
+          ...page,
+          through: 3,
+          records: [
+            speech,
+            {
+              sequence: 2,
+              identity: "request",
+              evidence: { kind: "request", turnId: "mast" },
+            },
+            {
+              sequence: 3,
+              identity: "text",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 0,
+                end: 4,
+                text: "East",
+                digest: "a".repeat(64),
+              },
+            },
+          ],
+        },
+      },
+    });
+    const messages = root.stores.chat.getState().buffers.voyage!.messages;
+    chat.setMessages("voyage", []);
+    chat.setMessages("voyage", messages);
+    expect(rows()).toEqual(["Wind", "Sail", "East"]);
+    chat.addUserMessage("voyage", "Next");
+    expect(rows().at(-1)).toBe("Next");
+  } finally {
+    root.dispose();
+  }
+});
+
+test("three successive typed prompts cannot sort above earlier journaled answers after request IDs are lost", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    const voice = root.connection.conversation.state;
+    const timeline = transcriptTimelineFor(root.stores.chat).state;
+    const rows = () => timeline.getState().entries.map(entryText).filter(Boolean);
+    const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [];
+    for (const [i, name] of ["Mast", "Sails", "Rudder"].entries()) {
+      const turnId = "turn-" + i;
+      chat.addUserMessage("voyage", name + "?");
+      chat.startAssistantMessage("voyage", turnId);
+      chat.appendText("voyage", name);
+      chat.finishAssistantMessage("voyage");
+      records.push(
+        {
+          sequence: 2 * i + 1,
+          identity: "send-" + i,
+          evidence: { kind: "request", turnId, requestId: "send-" + i },
+        },
+        {
+          sequence: 2 * i + 2,
+          identity: "text-" + i,
+          evidence: {
+            kind: "backend",
+            turnId,
+            start: 0,
+            end: name.length,
+            text: name,
+            digest: "a".repeat(64),
+          },
+        },
+      );
+    }
+    voice.setState({
+      dialogue: {
+        voyage: {
+          sessionId: "voyage",
+          ownerId: "ithaca",
+          generation: 1,
+          through: 6,
+          records,
+          coverage: "complete",
+        },
+      },
+    });
+    expect(rows()).toEqual(["Mast?", "Mast", "Sails?", "Sails", "Rudder?", "Rudder"]);
+  } finally {
+    root.dispose();
+  }
+});
+
+test("tool start, intervening speech, result and answer have distinct positions in one turn", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("voyage", "Check");
+    chat.startAssistantMessage("voyage", "mast");
+    chat.appendText("voyage", "Looking");
+    chat.startToolCall("voyage", "rope", "Read");
+    chat.setToolResult("voyage", "rope", "Ready", false);
+    chat.appendText("voyage", "Done");
+    const voice = root.connection.conversation.state;
+    const timeline = transcriptTimelineFor(root.stores.chat).state;
+    voice.setState({
+      dialogue: {
+        voyage: {
+          sessionId: "voyage",
+          ownerId: "ithaca",
+          generation: 1,
+          through: 6,
+          coverage: "complete",
+          records: [
+            {
+              sequence: 1,
+              identity: "request",
+              evidence: { kind: "request", turnId: "mast" },
+            },
+            {
+              sequence: 2,
+              identity: "text",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 0,
+                end: 7,
+                text: "Looking",
+                digest: "a".repeat(64),
+              },
+            },
+            {
+              sequence: 3,
+              identity: "call",
+              evidence: {
+                kind: "tool",
+                turnId: "mast",
+                phase: "call",
+                toolUseId: "rope",
+              },
+            },
+            {
+              sequence: 4,
+              identity: "wind",
+              evidence: {
+                kind: "voice",
+                conversationId: "ithaca",
+                providerId: "gpt-live",
+                epoch: 1,
+                event: {
+                  kind: "unassigned_input_fragment",
+                  sequence: 1,
+                  text: "Wind",
+                  timing: { kind: "unavailable" },
+                },
+              },
+            },
+            {
+              sequence: 5,
+              identity: "result",
+              evidence: {
+                kind: "tool",
+                turnId: "mast",
+                phase: "result",
+                toolUseId: "rope",
+              },
+            },
+            {
+              sequence: 6,
+              identity: "end",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 7,
+                end: 11,
+                text: "Done",
+                digest: "b".repeat(64),
+              },
+            },
+          ],
+        },
+      },
+    });
+    const rows = () =>
+      timeline
+        .getState()
+        .entries.map((e) =>
+          e.kind === "message" && e.section === "tool-start"
+            ? "call"
+            : e.kind === "message" && transcriptMessage(e).parts.some((p) => p.kind === "tool")
+              ? "result"
+              : entryText(e),
+        )
+        .filter(Boolean);
+    const expected = ["Check", "Looking", "call", "Wind", "result", "Done"];
+    expect(rows()).toEqual(expected);
+    chat.finishAssistantMessage("voyage");
+    expect(rows()).toEqual(expected);
+  } finally {
+    root.dispose();
+  }
+});
