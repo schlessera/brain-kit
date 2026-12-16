@@ -179,6 +179,51 @@ function outputInSession(output: ConversationClientOutput, sessionId: string) {
   return next;
 }
 
+// A page is a transport bound, not a reading window. Charge consecutive text
+// deltas of one turn as a run, while retaining each exact witness for the join.
+// Bound both tiny deltas and long runs, including across page boundaries.
+const MAX_RUNS = 2000;
+const MAX_WITNESSES = 16000;
+const MAX_BACKEND_CHARS = 4 * 1024 * 1024;
+function dialogueWindow(records: DialogueRecord[], older: boolean, liveCount = 0) {
+  let runs = 0,
+    chars = 0,
+    previous: DialogueRecord["evidence"] | undefined;
+  // Reserve the requested page first. A long live stream can otherwise
+  // consume the entire window and make the same cursor retry forever.
+  const reserved = older ? Math.min(200, records.length - liveCount) : 0;
+  let count = 0;
+  for (; count < records.length && count < MAX_WITNESSES; count++) {
+    if (count === reserved || count === reserved + liveCount) previous = undefined;
+    const index = !older
+      ? records.length - 1 - count
+      : count < reserved
+        ? count
+        : count < reserved + liveCount
+          ? records.length - 1 - (count - reserved)
+          : count - liveCount;
+    const current = records[index]!.evidence;
+    if (current.kind === "backend") chars += current.text.length;
+    if (
+      current.kind !== "backend" ||
+      previous?.kind !== "backend" ||
+      previous.turnId !== current.turnId
+    )
+      runs++;
+    if (runs > MAX_RUNS || chars > MAX_BACKEND_CHARS) break;
+    previous = current;
+  }
+  return {
+    count,
+    retainedLive: Math.min(liveCount, Math.max(0, count - reserved)),
+    room:
+      count === records.length &&
+      count + 200 <= MAX_WITNESSES &&
+      runs + 200 <= MAX_RUNS &&
+      chars + 128 * 1024 <= MAX_BACKEND_CHARS,
+  };
+}
+
 /** Concrete root-owned orchestration; ordinary chat frames keep their existing path. */
 export function createConversationClient(
   root: BrainUiServices,
@@ -221,17 +266,38 @@ export function createConversationClient(
   }));
   let durableAvailable = false;
   let dialoguePrincipalKey: string | undefined;
-  const dialogueReads = new Map<string, { key: string; ownerId?: string; older: boolean }>();
+  // Remember which snapshot the reader paged into while live records
+  // advance the displayed page's high-water mark.
+  const manualSnapshots = new WeakMap<DialoguePage, number>();
+  const dialogueReads = new Map<
+    string,
+    {
+      key: string;
+      ownerId?: string;
+      older: boolean;
+      before?: number;
+      automatic: boolean;
+    }
+  >();
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
   function loadDialogue(key: string, older: boolean = false) {
+    requestDialogue(key, older, !older);
+  }
+  function requestDialogue(key: string, older: boolean, automatic: boolean) {
     if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
     const page = state.getState().dialogue[key];
-    if (older && !page?.before) return;
+    if (older && (!page?.before || !page.cursor)) return;
     const requestId = crypto.randomUUID();
     const ownerId = historyOwnerFor(key);
-    dialogueReads.set(requestId, { key, ownerId, older });
+    dialogueReads.set(requestId, {
+      key,
+      ownerId,
+      older,
+      automatic,
+      before: older ? page?.before : undefined,
+    });
     const sent = send({
       type: "dialogue_read",
       requestId,
@@ -239,6 +305,8 @@ export function createConversationClient(
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
     if (!sent) dialogueReads.delete(requestId);
+    else if (older && !automatic && page)
+      manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
   }
   let generation = 0;
   let disposed = false;
@@ -1511,7 +1579,13 @@ export function createConversationClient(
       durableAvailable = message.capabilities?.sessionDialogue === true;
       state.setState({ durableAvailable });
     }
-    if (message.type === "session_info") loadDialogue(message.sessionId);
+    // A turn acknowledgement is not a resume. Replacing the whole archive
+    // on every send would briefly hide earlier pages and re-read every delta.
+    if (
+      message.type === "session_info" &&
+      (!message.requestId || !state.getState().dialogue[message.sessionId])
+    )
+      loadDialogue(message.sessionId);
     if (
       message.type === "error" &&
       message.requestId &&
@@ -1753,12 +1827,13 @@ export function createConversationClient(
       root.stores.chat.getState().setActiveSession(message.sessionId);
       send({ type: "session_resume", sessionId: message.sessionId });
     }
-    if (read?.ownerId && !message.sessionId) {
+    if (read?.ownerId && !read.older && !message.sessionId) {
       root.stores.chat.getState().setMessages(read.key, []);
       root.stores.chat.getState().noteHistoryLoaded(read.key);
       // There is deliberately no backend transcript or synthetic turn.
     }
     let refreshCursor = false;
+    let continueSnapshot = false;
     state.setState((current) => {
       const old =
         current.dialogue[key] ??
@@ -1771,9 +1846,34 @@ export function createConversationClient(
           if (!read || read.older || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
-      const overflow = records.length > 2000;
-      if (overflow && !read) refreshCursor = true;
-      if (overflow) records = read?.older ? records.slice(0, 2000) : records.slice(-2000);
+      const manualThrough = read
+        ? read.older && !read.automatic
+          ? message.through
+          : undefined
+        : old && manualSnapshots.get(old);
+      const preferOlder = manualThrough !== undefined;
+      const liveCount =
+        manualThrough === undefined
+          ? 0
+          : records.length - 1 - records.findLastIndex((r) => r.sequence <= manualThrough);
+      const window = dialogueWindow(records, preferOlder, liveCount);
+      const overflow = records.length > window.count;
+      // Live arrivals can consume the reserved room during an automatic read.
+      // Keep the entire prior window and its cursor so manual paging retries
+      // the same page instead of skipping its oldest records.
+      if (overflow && read?.automatic && read.older) return current;
+      continueSnapshot =
+        !!read?.automatic &&
+        window.room &&
+        !!message.cursor &&
+        !!message.before &&
+        (read.before === undefined || message.before < read.before);
+      if (overflow && !read && !preferOlder) refreshCursor = true;
+      if (overflow && preferOlder) {
+        records = records
+          .slice(0, window.count - window.retainedLive)
+          .concat(records.slice(records.length - window.retainedLive));
+      } else if (overflow) records = records.slice(-window.count);
       const page = {
         ...message,
         through: Math.max(
@@ -1785,6 +1885,7 @@ export function createConversationClient(
         cursor: read ? message.cursor : old?.cursor,
         ...(overflow && !read?.older ? { before: message.before ?? old?.before } : {}),
       };
+      if (manualThrough !== undefined) manualSnapshots.set(page, manualThrough);
       const entries = Object.entries({ ...current.dialogue, [key]: page })
         .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
         .slice(-8);
@@ -1818,7 +1919,24 @@ export function createConversationClient(
           moveUnassignedWork(from, message.sessionId);
       }
     }
-    if (refreshCursor) queueMicrotask(() => loadDialogue(key));
+    if (continueSnapshot && retained)
+      queueMicrotask(() => {
+        const current = state.getState().dialogue[key];
+        if (
+          !disposed &&
+          current?.ownerId === retained.ownerId &&
+          current.generation === retained.generation &&
+          current.cursor === retained.cursor
+        )
+          requestDialogue(key, true, true);
+      });
+    if (refreshCursor) {
+      // The evicted prefix invalidates an in-flight automatic cursor too.
+      // Retire that request so its stale response cannot suppress the refresh.
+      for (const [id, pending] of dialogueReads)
+        if (pending.key === key && pending.older && pending.automatic) dialogueReads.delete(id);
+      queueMicrotask(() => loadDialogue(key));
+    }
   }
   /** The live conversation's own frames, routed here by the handler map (#3389). */
   function conversation(

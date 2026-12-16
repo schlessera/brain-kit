@@ -304,6 +304,9 @@ test("classified source spans retain original text ordinals and tool bindings in
       .state.getState()
       .entries.filter((e) => e.kind === "message");
     const answers = entries.filter((e) => e.section === "answer").map((e) => transcriptMessage(e));
+    const toolIndex = entries.findIndex((e) => e.section === "tool");
+    expect(entryText(entries[toolIndex - 1]!)).toBe("The watch note follows.");
+    expect(entryText(entries[toolIndex + 1]!)).toBe("| Island | Watch |\n");
     expect(answers.flatMap((m) => m.blocks ?? [])).toEqual([block]);
     expect(answers.flatMap((m) => m.blocks ?? [])[0]).toBe(block);
     expect(answers.every((m) => m.parts.filter((p) => p.kind === "text")[1]!.text === table)).toBe(
@@ -312,10 +315,7 @@ test("classified source spans retain original text ordinals and tool bindings in
     expect(answers.every((m) => m.toolCalls.some((t) => t.id === "watch-read"))).toBe(true);
     expect(answers.flatMap((m) => m.parts).some((p) => p.kind === "tool")).toBe(false);
     expect(
-      entries
-        .filter((e) => e.section === "progress")
-        .flatMap((e) => transcriptMessage(e).parts)
-        .filter((p) => p.kind === "tool"),
+      entries.flatMap((e) => transcriptMessage(e).parts).filter((p) => p.kind === "tool"),
     ).toHaveLength(1);
   } finally {
     root.dispose();
@@ -1077,6 +1077,31 @@ test("incomplete live coverage is one chat entry after the earlier turns; comple
       timeline.getState().entries.some((e) => e.kind === "voice-coverage"),
       "complete coverage claims nothing",
     ).toBe(false);
+    voice.setState({
+      dialogue: {
+        ithaca: {
+          ownerId: "ithaca",
+          sessionId: "ithaca",
+          generation: 1,
+          through: 1,
+          coverage: "complete",
+          records: [
+            {
+              sequence: 1,
+              identity: "end",
+              evidence: {
+                kind: "voice_end",
+                conversationId: "calm",
+                epoch: 1,
+                providerId: "gpt-live",
+                startedAt: 1,
+                endedAt: 2,
+              },
+            },
+          ],
+        },
+      },
+    });
     voice.setState({ active: true, sessionId: "ithaca", profile: profile("windy", "bounded") });
     // A reconnect later in the section does not move or repeat it.
     voice.setState({ profile: { ...voice.getState().profile!, epoch: 2 } });
@@ -1087,6 +1112,7 @@ test("incomplete live coverage is one chat entry after the earlier turns; comple
       .map((e) => e.kind);
     expect(kinds, "VOICE_COVERAGE_OPENS_LIVE_SECTION").toEqual([
       "message",
+      "voice-boundary",
       "voice-coverage",
       "voice-boundary",
       "message",
@@ -1346,3 +1372,669 @@ test("the flat entry list holds each session's entries in turn", () => {
     root.dispose();
   }
 });
+
+for (const late of [false, true])
+  test(
+    late
+      ? "a pending prompt stays after the previous answer when its journal arrives late"
+      : "typed prompts follow retained speech and stay with their turn through replay",
+    () => {
+      const root = createBrainUiRoot({ storage: null });
+      try {
+        const chat = root.stores.chat.getState();
+        const voice = root.connection.conversation.state;
+        const timeline = transcriptTimelineFor(root.stores.chat).state;
+        const rows = () => timeline.getState().entries.map(entryText).filter(Boolean);
+        const speech = {
+          sequence: 1,
+          identity: "wind",
+          evidence: {
+            kind: "voice" as const,
+            conversationId: "ithaca",
+            providerId: "gpt-live",
+            epoch: 1,
+            event: {
+              kind: "unassigned_input_fragment" as const,
+              sequence: 1,
+              text: "Wind",
+              timing: { kind: "unavailable" as const },
+            },
+          },
+        };
+        const page = {
+          ownerId: "ithaca",
+          sessionId: "voyage",
+          generation: 1,
+          coverage: "complete" as const,
+          through: 1,
+          records: [speech],
+        };
+        if (!late) voice.setState({ dialogue: { voyage: page } });
+        chat.addUserMessage("voyage", "Sail");
+        chat.startAssistantMessage("voyage", "mast");
+        chat.appendText("voyage", "East");
+        if (!late) expect(rows()).toEqual(["Wind", "Sail", "East"]);
+        chat.finishAssistantMessage("voyage");
+        if (late) chat.addUserMessage("voyage", "Next");
+        voice.setState({
+          dialogue: {
+            voyage: {
+              ...page,
+              through: 3,
+              records: [
+                speech,
+                {
+                  sequence: 2,
+                  identity: "request",
+                  evidence: { kind: "request", turnId: "mast" },
+                },
+                {
+                  sequence: 3,
+                  identity: "text",
+                  evidence: {
+                    kind: "backend",
+                    turnId: "mast",
+                    start: 0,
+                    end: 4,
+                    text: "East",
+                    digest: "a".repeat(64),
+                  },
+                },
+              ],
+            },
+          },
+        });
+        if (late) {
+          expect(rows()).toEqual(["Wind", "Sail", "East", "Next"]);
+          chat.startAssistantMessage("voyage", "sails");
+          chat.appendText("voyage", "Ready");
+          expect(rows()).toEqual(["Wind", "Sail", "East", "Next", "Ready"]);
+          return;
+        }
+        const messages = root.stores.chat.getState().buffers.voyage!.messages;
+        chat.setMessages("voyage", []);
+        chat.setMessages("voyage", messages);
+        expect(rows()).toEqual(["Wind", "Sail", "East"]);
+        chat.addUserMessage("voyage", "Next");
+        expect(rows().at(-1)).toBe("Next");
+      } finally {
+        root.dispose();
+      }
+    },
+  );
+
+test("three successive typed prompts cannot sort above earlier journaled answers after request IDs are lost", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    const voice = root.connection.conversation.state;
+    const timeline = transcriptTimelineFor(root.stores.chat).state;
+    const rows = () => timeline.getState().entries.map(entryText).filter(Boolean);
+    const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [];
+    for (const [i, name] of ["Mast", "Sails", "Rudder"].entries()) {
+      const turnId = "turn-" + i;
+      chat.addUserMessage("voyage", name + "?");
+      chat.startAssistantMessage("voyage", turnId);
+      chat.appendText("voyage", name);
+      chat.finishAssistantMessage("voyage");
+      records.push(
+        {
+          sequence: 2 * i + 1,
+          identity: "send-" + i,
+          evidence: { kind: "request", turnId, requestId: "send-" + i },
+        },
+        {
+          sequence: 2 * i + 2,
+          identity: "text-" + i,
+          evidence: {
+            kind: "backend",
+            turnId,
+            start: 0,
+            end: name.length,
+            text: name,
+            digest: "a".repeat(64),
+          },
+        },
+      );
+    }
+    voice.setState({
+      dialogue: {
+        voyage: {
+          sessionId: "voyage",
+          ownerId: "ithaca",
+          generation: 1,
+          through: 6,
+          records,
+          coverage: "complete",
+        },
+      },
+    });
+    expect(rows()).toEqual(["Mast?", "Mast", "Sails?", "Sails", "Rudder?", "Rudder"]);
+  } finally {
+    root.dispose();
+  }
+});
+
+test("tool start, intervening speech, result and answer have distinct positions in one turn", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("voyage", "Check");
+    chat.startAssistantMessage("voyage", "mast");
+    chat.appendText("voyage", "Looking");
+    chat.startToolCall("voyage", "", "Read");
+    chat.setToolResult("voyage", "", "Mast", false);
+    chat.startToolCall("voyage", "rope", "Read");
+    chat.setToolResult("voyage", "rope", "Ready", false);
+    chat.appendText("voyage", "Done");
+    chat.startToolCall("voyage", "rope", "Read");
+    const voice = root.connection.conversation.state;
+    const timeline = transcriptTimelineFor(root.stores.chat).state;
+    voice.setState({
+      dialogue: {
+        voyage: {
+          sessionId: "voyage",
+          ownerId: "ithaca",
+          generation: 1,
+          through: 7,
+          coverage: "complete",
+          records: [
+            {
+              sequence: 1,
+              identity: "request",
+              evidence: { kind: "request", turnId: "mast" },
+            },
+            {
+              sequence: 2,
+              identity: "text",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 0,
+                end: 7,
+                text: "Looking",
+                digest: "a".repeat(64),
+              },
+            },
+            {
+              sequence: 3,
+              identity: "call",
+              evidence: {
+                kind: "tool",
+                turnId: "mast",
+                phase: "call",
+                toolUseId: "rope",
+              },
+            },
+            {
+              sequence: 4,
+              identity: "wind",
+              evidence: {
+                kind: "voice",
+                conversationId: "ithaca",
+                providerId: "gpt-live",
+                epoch: 1,
+                event: {
+                  kind: "unassigned_input_fragment",
+                  sequence: 1,
+                  text: "Wind",
+                  timing: { kind: "unavailable" },
+                },
+              },
+            },
+            {
+              sequence: 5,
+              identity: "result",
+              evidence: {
+                kind: "tool",
+                turnId: "mast",
+                phase: "result",
+                toolUseId: "rope",
+              },
+            },
+            {
+              sequence: 6,
+              identity: "end",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 7,
+                end: 11,
+                text: "Done",
+                digest: "b".repeat(64),
+              },
+            },
+            {
+              sequence: 7,
+              identity: "next-call",
+              evidence: {
+                kind: "tool",
+                turnId: "mast",
+                toolUseId: "rope",
+                phase: "call",
+                occurrence: 1,
+              },
+            },
+          ],
+        },
+      },
+    });
+    const rows = () =>
+      timeline
+        .getState()
+        .entries.map((e) =>
+          e.kind === "message" && e.section === "tool-start"
+            ? "call"
+            : e.kind === "message" && transcriptMessage(e).parts.some((p) => p.kind === "tool")
+              ? "result"
+              : entryText(e),
+        )
+        .filter(Boolean);
+    const expected = ["Check", "Looking", "result", "call", "Wind", "result", "Done", "result"];
+    expect(rows()).toEqual(expected);
+    chat.finishAssistantMessage("voyage");
+    expect(rows()).toEqual(expected);
+    const messages = root.stores.chat.getState().buffers.voyage!.messages;
+    chat.setMessages(
+      "voyage",
+      messages.map((m) =>
+        m.role === "user"
+          ? m
+          : {
+              ...m,
+              toolCalls: m.toolCalls.map((t) => ({ ...t, name: "mcp__brain-ui__ask_user" })),
+              askUserExchanges: [{ requestId: "rope", questions: [] }],
+            },
+      ),
+    );
+    const cards = timeline
+      .getState()
+      .entries.flatMap((e) =>
+        e.kind === "message" ? (transcriptMessage(e).askUserExchanges ?? []) : [],
+      );
+    chat.setMessages(
+      "voyage",
+      messages.map((m) =>
+        m.role === "assistant"
+          ? { ...m, failure: { errorClass: "server_error" as const, message: "Storm" } }
+          : m,
+      ),
+    );
+    const failed = timeline
+      .getState()
+      .entries.flatMap((e) =>
+        e.kind === "message" && transcriptMessage(e).failure ? [e.toolIndex] : [],
+      );
+    expect(failed).toEqual([2]);
+    expect(cards.map((e) => e.requestId)).toEqual(["rope"]);
+    // The anonymous call follows the start, even if its predecessor
+    // receives a result only after the intervening speech.
+    chat.setMessages(
+      "voyage",
+      messages.map((m) =>
+        m.role === "user"
+          ? m
+          : {
+              ...m,
+              parts: m.parts.map((p) =>
+                p.kind === "tool" && p.toolIndex < 2 ? { ...p, toolIndex: 1 - p.toolIndex } : p,
+              ),
+            },
+      ),
+    );
+    expect(rows()).toEqual([
+      "Check",
+      "Looking",
+      "call",
+      "result",
+      "Wind",
+      "result",
+      "Done",
+      "result",
+    ]);
+    chat.setMessages("voyage", messages);
+    const page = voice.getState().dialogue.voyage!;
+    voice.setState({
+      dialogue: { voyage: { ...page, records: page.records.filter((r) => r.sequence !== 3) } },
+    });
+    expect(rows()).toEqual(expected.filter((label) => label !== "call"));
+  } finally {
+    root.dispose();
+  }
+});
+
+for (const withText of [true, false])
+  test(
+    withText
+      ? "streaming text keeps its witnessed prefix before the tool during journal lag"
+      : "a positioned tool leaves no idle thinking status in progress",
+    () => {
+      const root = createBrainUiRoot({ storage: null });
+      try {
+        const chat = root.stores.chat.getState();
+        chat.addUserMessage("voyage", "Check");
+        chat.startAssistantMessage("voyage", "mast");
+        if (withText) chat.appendText("voyage", "Looking");
+        chat.startToolCall("voyage", "rope", "Read");
+        const voice = root.connection.conversation.state;
+        const publish = (done: boolean) =>
+          voice.setState({
+            dialogue: {
+              voyage: {
+                sessionId: "voyage",
+                ownerId: "ithaca",
+                generation: 1,
+                through: done ? 4 : withText ? 3 : 2,
+                coverage: "complete",
+                records: [
+                  {
+                    sequence: 1,
+                    identity: "request",
+                    evidence: { kind: "request", turnId: "mast" },
+                  },
+                  ...(withText
+                    ? [
+                        {
+                          sequence: 2,
+                          identity: "text",
+                          evidence: {
+                            kind: "backend" as const,
+                            turnId: "mast",
+                            start: 0,
+                            end: 7,
+                            text: "Looking",
+                            digest: "a".repeat(64),
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    sequence: withText ? 3 : 2,
+                    identity: "call",
+                    evidence: { kind: "tool", turnId: "mast", phase: "call", toolUseId: "rope" },
+                  },
+                  ...(done
+                    ? [
+                        {
+                          sequence: 4,
+                          identity: "end",
+                          evidence: {
+                            kind: "backend" as const,
+                            turnId: "mast",
+                            start: 7,
+                            end: 11,
+                            text: "Done",
+                            digest: "b".repeat(64),
+                          },
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            },
+          });
+        publish(false);
+        const timeline = transcriptTimelineFor(root.stores.chat).state;
+        const rows = () =>
+          timeline
+            .getState()
+            .entries.map((e) =>
+              e.kind === "message" && e.section === "tool" ? "tool" : entryText(e),
+            )
+            .filter(Boolean);
+        if (!withText) {
+          expect(rows()).toEqual(["Check", "tool"]);
+          const progress = timeline
+            .getState()
+            .entries.flatMap((e) =>
+              e.kind === "message" && e.section === "progress"
+                ? [transcriptMessage(e).isStreaming]
+                : [],
+            );
+          expect(progress).toEqual([false]);
+          return;
+        }
+        expect(rows()).toEqual(["Check", "Looking", "tool"]);
+        chat.appendText("voyage", "Done");
+        expect(timeline.getState().entries.find((e) => entryText(e) === "Looking")?.key).toBe(
+          "dialogue:2",
+        );
+        expect(rows()).toEqual(["Check", "Looking", "tool", "Done"]);
+        publish(true);
+        expect(rows()).toEqual(["Check", "Looking", "tool", "Done"]);
+      } finally {
+        root.dispose();
+      }
+    },
+  );
+
+test("a missing final witness keeps restored text with its own tool turn", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    root.connection.conversation.state.setState({
+      dialogue: {
+        voyage: {
+          sessionId: "voyage",
+          ownerId: "ithaca",
+          generation: 1,
+          through: 5,
+          coverage: "complete",
+          records: [
+            { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "mast" } },
+            {
+              sequence: 2,
+              identity: "text",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 0,
+                end: 7,
+                text: "Looking",
+                digest: "a".repeat(64),
+              },
+            },
+            {
+              sequence: 3,
+              identity: "call",
+              evidence: { kind: "tool", turnId: "mast", phase: "call", toolUseId: "rope" },
+            },
+            { sequence: 4, identity: "next", evidence: { kind: "request", turnId: "sails" } },
+            {
+              sequence: 5,
+              identity: "reply",
+              evidence: {
+                kind: "backend",
+                turnId: "sails",
+                start: 0,
+                end: 5,
+                text: "Ready",
+                digest: "b".repeat(64),
+              },
+            },
+          ],
+        },
+      },
+    });
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("source", "Check");
+    chat.startAssistantMessage("source", "mast");
+    chat.appendText("source", "Looking");
+    chat.startToolCall("source", "rope", "Read");
+    chat.appendText("source", "Done");
+    chat.finishAssistantMessage("source");
+    chat.addUserMessage("source", "Sails?");
+    chat.startAssistantMessage("source", "sails");
+    chat.appendText("source", "Ready");
+    chat.finishAssistantMessage("source");
+    const state = root.connection.conversation.state;
+    const retained = state.getState().dialogue.voyage!;
+    state.setState({
+      dialogue: {
+        voyage: retained,
+        source: {
+          ...retained,
+          sessionId: "source",
+          ownerId: "raft",
+          records: retained.records.slice(2),
+        },
+      },
+    });
+    expect(
+      transcriptTimelineFor(root.stores.chat)
+        .state.getState()
+        .entries.filter((e) => e.sessionId === "source" && e.kind === "message")
+        .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
+        .filter(Boolean),
+    ).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    state.setState({ dialogue: { voyage: retained } });
+    chat.setMessages(
+      "voyage",
+      root.stores.chat
+        .getState()
+        .buffers.source!.messages.map((m) => ({ ...m, fromHistory: true })),
+    );
+    const rows = () =>
+      transcriptTimelineFor(root.stores.chat)
+        .state.getState()
+        .entries.filter((e) => e.sessionId === "voyage" && e.kind === "message")
+        .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
+        .filter(Boolean);
+    expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    const voice = root.connection.conversation.state;
+    const page = voice.getState().dialogue.voyage!;
+    voice.setState({ dialogue: { voyage: { ...page, records: page.records.slice(2) } } });
+    expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    voice.setState({ dialogue: {} });
+    chat.setMessages(
+      "voyage",
+      root.stores.chat
+        .getState()
+        .buffers.voyage!.messages.map((m, i) =>
+          i === 0 ? { ...m, source: "voice-context" as const } : m,
+        ),
+    );
+    expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+  } finally {
+    root.dispose();
+  }
+});
+
+test("reused tool IDs preserve each call's input and output", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("voyage", "Check");
+    chat.startAssistantMessage("voyage", "mast");
+    for (const name of ["Mast", "Sail"]) {
+      chat.startToolCall("voyage", "rope", "Read");
+      chat.completeToolCall("voyage", "rope", "Read", { name });
+      chat.setToolResult("voyage", "rope", name, false);
+    }
+    const calls = root.stores.chat.getState().buffers.voyage!.messages.at(-1)!.toolCalls;
+    expect(calls.map((t) => [t.input, t.output])).toEqual([
+      [{ name: "Mast" }, "Mast"],
+      [{ name: "Sail" }, "Sail"],
+    ]);
+  } finally {
+    root.dispose();
+  }
+});
+
+for (const missingFirst of [true, false])
+  test(
+    missingFirst
+      ? "missing initial text evidence keeps the tool between native parts"
+      : "live text following a second tool stays after its call while the last witness is pending",
+    () => {
+      const root = createBrainUiRoot({ storage: null });
+      try {
+        const chat = root.stores.chat.getState();
+        chat.addUserMessage("voyage", "Check");
+        chat.startAssistantMessage("voyage", "mast");
+        chat.appendText("voyage", "Looking");
+        chat.startToolCall("voyage", "rope", "Read");
+        chat.appendText("voyage", "Done");
+        const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [
+          { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "mast" } },
+          {
+            sequence: 2,
+            identity: "text",
+            evidence: {
+              kind: "backend",
+              turnId: "mast",
+              start: 0,
+              end: 7,
+              text: "Looking",
+              digest: "a".repeat(64),
+            },
+          },
+          {
+            sequence: 3,
+            identity: "call",
+            evidence: { kind: "tool", turnId: "mast", phase: "call", toolUseId: "rope" },
+          },
+          {
+            sequence: 4,
+            identity: "next",
+            evidence: {
+              kind: "backend",
+              turnId: "mast",
+              start: 7,
+              end: 11,
+              text: "Done",
+              digest: "b".repeat(64),
+            },
+          },
+          {
+            sequence: 5,
+            identity: "second",
+            evidence: { kind: "tool", turnId: "mast", phase: "call", toolUseId: "sail" },
+          },
+        ];
+        if (!missingFirst) {
+          root.connection.conversation.state.setState({
+            dialogue: {
+              voyage: {
+                sessionId: "voyage",
+                ownerId: "ithaca",
+                generation: 1,
+                through: 3,
+                coverage: "complete",
+                records: records.slice(0, 3),
+              },
+            },
+          });
+          chat.startToolCall("voyage", "sail", "Read");
+          chat.appendText("voyage", "Ready");
+        } else chat.finishAssistantMessage("voyage");
+        root.connection.conversation.state.setState({
+          dialogue: {
+            voyage: {
+              sessionId: "voyage",
+              ownerId: "ithaca",
+              generation: 1,
+              through: missingFirst ? 4 : 5,
+              coverage: "complete",
+              records: missingFirst
+                ? records.filter((r) => r.sequence !== 2 && r.sequence !== 5)
+                : records,
+            },
+          },
+        });
+        const rows = transcriptTimelineFor(root.stores.chat)
+          .state.getState()
+          .entries.filter((e) => e.kind === "message")
+          .map((e) => (e.section === "tool" ? "tool" : entryText(e)))
+          .filter(Boolean);
+        expect(rows).toEqual([
+          "Check",
+          "Looking",
+          "tool",
+          "Done",
+          ...(missingFirst ? [] : ["tool", "Ready"]),
+        ]);
+      } finally {
+        root.dispose();
+      }
+    },
+  );

@@ -215,7 +215,7 @@ export function ConversationTaskContext({
             e.message.role === (result ? "user" : "assistant") &&
             (result
               ? e.message.source === "voice-context"
-              : e.section !== "progress" &&
+              : (e.section === "answer" || e.section === "whole") &&
                 e.message.parts.some((p) => p.kind === "text" && p.text.length > 0)) &&
             (e.message.requestId === receipt.requestId ||
               (!!receipt.turnId &&

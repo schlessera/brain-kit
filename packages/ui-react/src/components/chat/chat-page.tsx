@@ -28,6 +28,7 @@ import { useWebSocket } from "../../hooks/use-websocket.js";
 import { useTrackerSeen } from "../../hooks/use-tracker-seen.js";
 import { MaskEditor } from "../images/mask-editor.js";
 import { MarkupEditorHost } from "../images/markup-editor.js";
+import { AnswerSuggestions } from "./answer-suggestions.js";
 import { MessageBubble } from "./message-bubble.js";
 import {
   ChatPolicyControl,
@@ -278,6 +279,12 @@ export function ChatPage() {
   const visibleEntries = useMemo(
     () => entries.filter((entry, index) => index >= tailStart || entry.key === activeReadingKey),
     [entries, tailStart, activeReadingKey],
+  );
+  const closingEntry = visibleEntries.findLast(
+    (entry) =>
+      entry.kind === "message" &&
+      entry.section !== "tool-start" &&
+      entry.message === messages.at(-1),
   );
   const beginReading = useCallback((opener: HTMLElement) => {
     autoScrollRef.current = false;
@@ -1221,6 +1228,17 @@ export function ChatPage() {
                               </div>
                             );
                           }
+                          if (entry.section === "tool-start")
+                            return (
+                              <p
+                                key={entry.key}
+                                data-arrival-key={entry.key}
+                                className="py-2 text-sm text-muted-foreground"
+                              >
+                                Started {entry.message.toolCalls[entry.toolIndex!]!.name}
+                              </p>
+                            );
+                          const primary = entry.section === "whole" || entry.section === "progress";
                           const msg = transcriptMessage(entry);
                           const index = entry.index;
                           return (
@@ -1232,7 +1250,7 @@ export function ChatPage() {
                                   : {})}
                                 arrival={transcriptRange(entry)}
                                 journalVisible={
-                                  entry.section !== "answer" &&
+                                  primary &&
                                   (!(msg.turnId ?? msg.streamTurnId) ||
                                     !messages
                                       .slice(index + 1)
@@ -1251,20 +1269,20 @@ export function ChatPage() {
                                 onAskUserRankSubmit={handleAskUserRankSubmit}
                                 onAskUserFormSubmit={handleAskUserFormSubmit}
                                 latestTurn={
-                                  entry.section !== "answer" &&
+                                  (primary || !!entry.terminal) &&
                                   entry.message === messages[messages.length - 1]
                                 }
                                 closing={
-                                  entry.section !== "progress" &&
-                                  entry.message === messages[messages.length - 1] &&
-                                  (entry.section !== "answer" ||
-                                    entry.end ===
-                                      entry.message.parts
-                                        .filter((p) => p.kind === "text")
-                                        .reduce((n, p) => n + p.text.length, 0))
+                                  entry === closingEntry &&
+                                  (entry.section === "whole" || entry.section === "answer")
                                 }
-                                anchor={entry.section === "answer" ? undefined : String(index)}
+                                anchor={primary ? String(index) : undefined}
                               />
+                              {/* Tool and progress projections lack the original answer identity. */}
+                              {entry === closingEntry &&
+                                (entry.section === "tool" || entry.section === "progress") && (
+                                  <AnswerSuggestions message={entry.message} />
+                                )}
                               {entry.section === "answer" && (
                                 <ConversationTaskContext
                                   message={entry.message}
@@ -1276,9 +1294,7 @@ export function ChatPage() {
                               {/* Where this conversation was continued elsewhere (#61). */}
                               {forward
                                 .filter(
-                                  (link) =>
-                                    entry.section !== "answer" &&
-                                    markerAfter(link, messages) === index + 1,
+                                  (link) => primary && markerAfter(link, messages) === index + 1,
                                 )
                                 .map((link) => (
                                   <HandoffMarker

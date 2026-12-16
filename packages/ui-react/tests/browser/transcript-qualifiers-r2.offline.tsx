@@ -162,6 +162,27 @@ test("review: task request offers exact View result", async (ctx) => {
   }));
   flushSync(() =>
     s.ui.connection.conversation.state.setState({
+      dialogue: {
+        [SESSION]: {
+          sessionId: SESSION,
+          ownerId: "ithaca",
+          generation: 1,
+          through: 2,
+          coverage: "complete",
+          records: [
+            {
+              sequence: 1,
+              identity: "request",
+              evidence: { kind: "request", turnId: "raft-turn" },
+            },
+            {
+              sequence: 2,
+              identity: "tool",
+              evidence: { kind: "tool", turnId: "raft-turn", toolUseId: "rope", phase: "call" },
+            },
+          ],
+        },
+      },
       work: {
         "raft-request": {
           conversationId: "odysseus-voice",
@@ -187,8 +208,20 @@ test("review: task request offers exact View result", async (ctx) => {
     role: "assistant" as const,
     source: undefined,
     content: "The raft notes are ready.",
-    parts: [{ kind: "text" as const, text: "The raft notes are ready." }],
-    toolCalls: [],
+    parts: [
+      { kind: "tool" as const, toolIndex: 0 },
+      { kind: "text" as const, text: "The raft notes are ready." },
+    ],
+    toolCalls: [
+      {
+        id: "rope",
+        name: "Read",
+        input: {},
+        inputJson: "",
+        status: "complete" as const,
+        output: "Raft",
+      },
+    ],
     isStreaming: false,
   };
   flushSync(() =>
@@ -231,7 +264,7 @@ test("review: task request offers exact View result", async (ctx) => {
   const answerEntry = transcriptTimelineFor(s.ui.stores.chat)
     .state.getState()
     .entries.find(
-      (e) => e.kind === "message" && e.message.id === answer.id && e.section !== "progress",
+      (e) => e.kind === "message" && e.message.id === answer.id && e.section === "answer",
     )!;
   await userEvent.click(page.getByRole("button", { name: "View result", exact: true }));
   await expect
@@ -435,4 +468,71 @@ test("a focused Details stop retains its source before activation", async (ctx) 
   await expect.poll(() => s.host.querySelectorAll("[data-arrival-key]").length).toBe(40);
   expect(trigger.isConnected).toBe(false);
   expect(document.activeElement).not.toBe(document.body);
+});
+
+test("an editable question stays mounted when a delayed tool call and result surround speech", async (ctx) => {
+  const s = await scene(ctx);
+  const chat = s.ui.stores.chat.getState();
+  flushSync(() => {
+    chat.addUserMessage(SESSION, "Which harbour?");
+    chat.startAssistantMessage(SESSION, "harbour");
+    chat.startToolCall(SESSION, "port", "mcp__brain-ui__ask_user");
+    chat.setAskUserRequest(SESSION, "port", [
+      {
+        question: "Choose a harbour",
+        header: "Port",
+        multiSelect: false,
+        options: [{ label: "Pylos", description: "Landing" }],
+      },
+    ]);
+  });
+  const card = s.host.querySelector("[data-ask-waiting]");
+  expect(card).not.toBeNull();
+  await userEvent.click(page.getByText("Pylos", { exact: true }));
+  const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [
+    { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "harbour" } },
+    {
+      sequence: 2,
+      identity: "call",
+      evidence: { kind: "tool", turnId: "harbour", toolUseId: "port", phase: "call" },
+    },
+    {
+      sequence: 3,
+      identity: "wind",
+      evidence: {
+        kind: "voice",
+        conversationId: "ithaca",
+        providerId: "gpt-live",
+        epoch: 1,
+        event: {
+          kind: "unassigned_input_fragment",
+          sequence: 1,
+          text: "Wind",
+          timing: { kind: "unavailable" },
+        },
+      },
+    },
+    {
+      sequence: 4,
+      identity: "result",
+      evidence: { kind: "tool", turnId: "harbour", toolUseId: "port", phase: "result" },
+    },
+  ];
+  for (const through of [2, 4]) {
+    flushSync(() =>
+      s.ui.connection.conversation.state.setState({
+        dialogue: {
+          [SESSION]: {
+            sessionId: SESSION,
+            ownerId: "ithaca",
+            generation: 1,
+            through,
+            coverage: "complete",
+            records: records.slice(0, through),
+          },
+        },
+      }),
+    );
+    expect(s.host.querySelector("[data-ask-waiting]") === card).toBe(true);
+  }
 });

@@ -167,30 +167,34 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       }),
 
     completeToolCall: (key, toolUseId, toolName, input) =>
-      mutateLastAssistant(key, (last) => ({
-        ...last,
-        toolCalls: last.toolCalls.map((t) =>
-          t.id === toolUseId || (t.name === toolName && t.status === "streaming")
-            ? {
-                ...t,
-                id: toolUseId,
-                input,
-                status: "complete" as const,
-                // Input finished streaming — execution starts about now
-                startedAt: Date.now(),
-              }
-            : t,
-        ),
-      })),
+      mutateLastAssistant(key, (last) => {
+        let index = last.toolCalls.findLastIndex(
+          (t) => t.id === toolUseId && t.status === "streaming",
+        );
+        if (index < 0)
+          index = last.toolCalls.findLastIndex(
+            (t) => t.name === toolName && t.status === "streaming",
+          );
+        if (index < 0) return last;
+        const toolCalls = [...last.toolCalls];
+        toolCalls[index] = {
+          ...toolCalls[index]!,
+          id: toolUseId,
+          input,
+          status: "complete",
+          startedAt: Date.now(),
+        };
+        return { ...last, toolCalls };
+      }),
 
     setToolResult: (key, toolUseId, output, isError, policyChange, hostStop) =>
       mutateToolHolder(key, toolUseId, (last) => {
-        if (!last.toolCalls.some((t) => t.id === toolUseId))
-          return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
+        const index = last.toolCalls.findLastIndex((t) => t.id === toolUseId);
+        if (index < 0) return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
         return {
           ...last,
-          toolCalls: last.toolCalls.map((t) =>
-            t.id === toolUseId
+          toolCalls: last.toolCalls.map((t, i) =>
+            i === index
               ? {
                   ...t,
                   output,

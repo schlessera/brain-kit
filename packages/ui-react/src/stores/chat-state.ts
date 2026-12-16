@@ -52,6 +52,8 @@ export type { MessagePart };
 export { isSettledExchange } from "./chat-slices/ask-user.js";
 
 export interface ChatMessage {
+  /** Native replay can precede the earliest saved voice event. */
+  fromHistory?: true;
   id: string;
   role: "user" | "assistant";
   content: string;

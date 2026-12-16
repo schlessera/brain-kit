@@ -1975,3 +1975,65 @@ for (const first of ["gemini", "gpt"] as const)
       s.ui.connection.conversation.leave();
       await pump();
     });
+
+test("replayed typed prompts stay between earlier answers and their own work before the next send", async (ctx) => {
+  const sessionId = "ithaca";
+  const { ui, socket, element } = await view(ctx, sessionId);
+  const prompts = ["Check the mast", "Check the sails", "Check the rudder"];
+  const answers = ["Mast ready", "Sails ready", "Rudder ready"];
+  const history = prompts.slice(0, 2).flatMap((content, i) => [
+    { role: "user", content, toolCalls: [] },
+    {
+      role: "assistant",
+      turnId: "turn-" + i,
+      content: answers[i],
+      toolCalls: [],
+    },
+  ]);
+  const records = answers.slice(0, 2).flatMap((text, i) => [
+    {
+      sequence: i * 2 + 1,
+      identity: "request-" + i,
+      evidence: {
+        kind: "request",
+        turnId: "turn-" + i,
+        requestId: "send-" + i,
+      },
+    },
+    {
+      sequence: i * 2 + 2,
+      identity: "range-" + i,
+      evidence: {
+        kind: "backend",
+        turnId: "turn-" + i,
+        start: 0,
+        end: text.length,
+        text,
+        digest: "a".repeat(64),
+      },
+    },
+  ]);
+  socket.deliver({ type: "session_info", sessionId, isNew: false });
+  socket.deliver({ type: "session_history", sessionId, messages: history });
+  socket.deliver({ type: "status", sessionId, status: "idle" });
+  socket.deliver({
+    type: "dialogue_history",
+    sessionId,
+    ownerId: "voyage",
+    generation: 1,
+    through: 4,
+    coverage: "complete",
+    records,
+    requestId: socket.frames("dialogue_read").at(-1)!.requestId,
+  });
+  ui.stores.chat.getState().addUserMessage(sessionId, prompts[2]!);
+  const order = [prompts[0]!, answers[0]!, prompts[1]!, answers[1]!, prompts[2]!];
+  await expect
+    .poll(() => {
+      const text = element.textContent ?? "";
+      return order
+        .map((item) => text.indexOf(item))
+        .every((at, i, all) => at >= 0 && (!i || at > all[i - 1]!));
+    })
+    .toBe(true);
+});
