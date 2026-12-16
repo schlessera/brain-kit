@@ -1000,6 +1000,49 @@ test("the earlier button keeps a click made while a resumed chat refreshes its s
   expect(latest.elements()).toHaveLength(1);
 });
 
+test("an earlier click during refresh continues automatic paging and keeps gaps recoverable", async (ctx) => {
+  const { host, conversation, earlier, latest, reads, deliver, snapshot, network } =
+    await pagedChat(ctx, 600);
+  const notes = (first: number) =>
+    Array.from({ length: 200 }, (_, i) =>
+      retained(first + i, i ? "" : `Voyage note ${first}. `, "output"),
+    );
+  conversation.loadDialogue(VOYAGE);
+  deliver(notes(401), 401);
+  await expect.poll(reads).toHaveLength(2);
+  const socket = network.socket()!;
+  socket.deliver({
+    type: "error",
+    code: "DIALOGUE_UNAVAILABLE",
+    sessionId: VOYAGE,
+    requestId: reads()[1]!.requestId,
+    message: "History unavailable.",
+  });
+  await expect.poll(() => host.textContent).toContain("Conversation history unavailable.");
+  conversation.loadDialogue(VOYAGE);
+  await userEvent.click(earlier);
+  // The refreshed tail is more than one page ahead of the cached snapshot.
+  socket.deliver({
+    ...snapshot,
+    through: 900,
+    records: notes(701),
+    requestId: reads()[2]!.requestId,
+    before: 701,
+    cursor: "recent",
+  });
+  expect(reads()[3]?.cursor).toBe("older");
+  deliver(notes(201), 201, "oldest");
+  await Promise.resolve();
+  expect(reads()[4]?.cursor).toBe("oldest");
+  deliver(notes(1));
+  await expect.poll(() => host.textContent).toContain("Voyage note 1.");
+  expect(earlier.elements()).toHaveLength(0);
+  expect(latest.elements()).toHaveLength(1);
+  await userEvent.click(latest);
+  expect(reads()).toHaveLength(6);
+  expect(reads()[5]?.cursor).toBeUndefined();
+});
+
 test("an earlier click during refresh keeps missed speech before a newer live arrival", async (ctx) => {
   const { host, conversation, earlier, reads, deliver, snapshot, network } = await pagedChat(
     ctx,

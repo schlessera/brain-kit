@@ -186,7 +186,6 @@ type DialogueRead = {
   ownerId?: string;
   older: boolean;
   automatic: boolean;
-  resumeAutomatic?: true;
   queuedCursor?: string;
   before?: number;
 };
@@ -345,7 +344,6 @@ export function createConversationClient(
           new Map(dialogueReads.getState()).set(id, {
             ...read,
             automatic: false,
-            resumeAutomatic: true,
           }),
           true,
         );
@@ -1928,13 +1926,15 @@ export function createConversationClient(
           if (!replace || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
+      // Automatic continuations extend the same window. Only a fresh
+      // snapshot can recover a gap between that window and the latest page.
       const manualThrough =
         queuedThrough ??
-        (read
-          ? read.older && !read.automatic
-            ? message.through
-            : undefined
-          : old && manualSnapshots.get(old));
+        (read?.older && !read.automatic
+          ? message.through
+          : !replace && old
+            ? manualSnapshots.get(old)
+            : undefined);
       const preferOlder = manualThrough !== undefined;
       const liveCount =
         manualThrough === undefined
@@ -1946,9 +1946,11 @@ export function createConversationClient(
       // Keep the entire prior window and its cursor so manual paging retries
       // the same page instead of skipping its oldest records.
       if (overflow && read?.automatic && read.older) return current;
+      // The next page depends on remaining room, including after a manual
+      // retry or a click queued behind a snapshot refresh.
       continueSnapshot =
         queuedThrough === undefined &&
-        !!(read?.automatic || read?.resumeAutomatic) &&
+        !!read &&
         window.room &&
         !!message.cursor &&
         !!message.before &&
