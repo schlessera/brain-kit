@@ -133,6 +133,7 @@ const sections = (points: Point[], cuts: number[]): Point[][] =>
 
 interface Pair {
   name: string;
+  grid?: boolean;
   a: ParsedTrack;
   b: ParsedTrack;
   options: TrackCoverageOptions;
@@ -172,6 +173,7 @@ function pairs(): Pair[] {
       b = walk({ lat: -16.5, lon: 179.993 }, 90, 160, 9, rand, 2);
     out.push({
       name: "date line",
+      grid: false,
       a: normalizeTrack([beside(b, 8, 6, rand)]),
       b: normalizeTrack([b]),
       options: { toleranceM: 10 },
@@ -182,6 +184,7 @@ function pairs(): Pair[] {
       b = walk({ lat: 86.4, lon: -30 }, 20, 160, 9, rand, 6);
     out.push({
       name: "near the pole",
+      grid: false,
       a: normalizeTrack([beside(b, 8, 6, rand)]),
       b: normalizeTrack([b]),
       options: { toleranceM: 10 },
@@ -262,22 +265,27 @@ describe("grid coverage equals the brute-force loop", () => {
       expect(expected.unknown).toEqual([]);
       expect(expected.ratio!).toBeGreaterThan(0);
       expect(trackCoverage(pair.a, pair.b, pair.options)).toEqual(expected);
+      // Observe this pair while its result is current. No second analysis pass.
+      expect(gridShape.grid).toBe(pair.grid ?? true);
     });
 
   test("the generated pairs exercise the grid where it holds and the fallback where it does not", () => {
-    const used = Object.fromEntries(
-      pairs().map((pair) => {
-        trackCoverage(pair.a, pair.b, pair.options);
-        return [pair.name, gridShape.grid];
-      }),
-    );
-    expect(used).toMatchObject({
-      "date line": false,
-      "near the pole": false,
-      "high latitude 61": true,
-      "long edges": true,
-      "multi-section": true,
-    });
+    // At 85 degrees the northern edge of the search box crosses the grid limit.
+    // The same short meridian just to its south still fits.
+    for (const [lat, expectedGrid] of [
+      [84.999, true],
+      [85, false],
+    ] as const) {
+      const pair = normalizeTrack([
+        [
+          { lat, lon: 1 },
+          { lat: lat - 0.0001, lon: 1 },
+        ],
+      ]);
+      const result = trackCoverage(pair, pair, { toleranceM: 2 });
+      expect(gridShape.grid).toBe(expectedGrid);
+      expect(result.ratio).toBeCloseTo(1, 10);
+    }
   });
 });
 
@@ -293,7 +301,9 @@ test("a 20 km recorded pair with 5,000 points each is answered with a bounded nu
   const result = trackCoverage(a, b, { toleranceM: 25 });
   expect(result.unknown).toEqual([]);
   expect(result.status).toBe("ok");
-  expect(result.ratio!).toBeGreaterThan(0.9);
+  expect(result.ratio).toBeCloseTo(1, 8);
+  expect(gridShape.grid).toBe(true);
+  expect(spatialWork.comparisons).toBeGreaterThan(0);
   expect(result.method.samples).toBeGreaterThan(3_000);
   expect(spatialWork.comparisons).toBeLessThan(result.method.samples * 50);
 });
@@ -313,7 +323,8 @@ test("a few edges hundreds of kilometres long under a one-metre tolerance keep t
   const result = trackCoverage(a, b, { toleranceM: 1 });
   expect(result.unknown).toEqual([]);
   expect(gridShape.grid).toBe(true);
-  expect(gridShape.registrations).toBeLessThan(10_000);
+  expect(gridShape.registrations).toBe(0);
+  expect(gridShape.everywhere).toBe(3);
   expect(result).toEqual(bruteForceCoverage(a, b, { toleranceM: 1 }));
 });
 

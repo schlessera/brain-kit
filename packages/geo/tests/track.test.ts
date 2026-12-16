@@ -1,31 +1,83 @@
 import { describe, expect, test } from "bun:test";
-import { parseGpx, parseTrackGpx, routeMetrics } from "../src/track.js";
+import {
+  distanceM,
+  parseGpx,
+  parseTrackGpx,
+  routeMetrics,
+  trimRoute,
+  quantizeRoute,
+  writeGpx,
+} from "../src/track.js";
 
 const pt = (lat: string, lon: string, extra = "") =>
   `<trkpt lat="${lat}" lon="${lon}">${extra}</trkpt>`;
 const gpx = (segments: string[]) =>
   `<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk>${segments.map((s) => `<trkseg>${s}</trkseg>`).join("")}</trk></gpx>`;
-const recover = (source: string): unknown => {
-  try {
-    return parseTrackGpx(source);
-  } catch {
-    return { status: "error" };
-  }
-};
-
 describe("shared GPX recovery", () => {
+  test("recovery chooses a usable route over an isolated track and keeps both coordinate errors", () => {
+    const source = `<gpx version="1.0" xmlns="http://www.topografix.com/GPX/1/0">
+      <trk><trkseg>${pt("2", "3")}</trkseg></trk>
+      <rte>
+        <rtept lat="-90" lon="180"><ele><![CDATA[ -2.5 ]]></ele><time>2026-07-12T03:00:00+02:00</time></rtept>
+        <rtept lat="+1.5" lon=".25"><ele>0</ele></rtept>
+        <rtept lat="-91" lon="invalid"/>
+        <rtept lat="0" lon="-180"><time>yesterday</time><ele>1e2</ele></rtept>
+      </rte></gpx>`;
+    expect(parseTrackGpx(source)).toEqual({
+      kind: "route",
+      status: "partial",
+      partial: true,
+      counts: { input: 4, retained: 3, omitted: 1, segments: 2 },
+      segments: [
+        [
+          { lat: -90, lon: 180, elevation_m: -2.5, time: "2026-07-12T01:00:00.000Z" },
+          { lat: 1.5, lon: 0.25, elevation_m: 0, time: null },
+        ],
+        [{ lat: 0, lon: -180, elevation_m: null, time: null }],
+      ],
+      omissions: [
+        {
+          index: 2,
+          reason: "latitude_out_of_range",
+          reasons: ["latitude_out_of_range", "longitude_missing_or_invalid"],
+        },
+      ],
+      warnings: expect.arrayContaining([
+        "Invalid elevations are treated as unknown.",
+        "Invalid timestamps are treated as unknown.",
+        "1 invalid point(s) omitted; gaps preserved; values cover usable sections only.",
+      ]),
+    });
+  });
+
+  test("a usable track wins over a route and only strict parsing drops its singleton", () => {
+    const source = gpx([pt("1", "2"), pt("3", "4") + pt("5", "6")]).replace(
+      "</gpx>",
+      '<rte><rtept lat="7" lon="8"/><rtept lat="8" lon="9"/></rte></gpx>',
+    );
+    const track = parseTrackGpx(source);
+    expect(track.kind).toBe("track");
+    expect(track.segments.map((s) => s.map((p) => p.lon))).toEqual([[2], [4, 6]]);
+    expect(track.warnings).toEqual([]);
+    const strict = parseGpx(source);
+    expect(strict.segments.map((s) => s.map((p) => p.lon))).toEqual([[4, 6]]);
+    expect(strict.warnings).toEqual(["Empty/single-point segments are omitted."]);
+  });
+
   test("an invalid coordinate splits two usable sections and reports the omission", () => {
     const source = gpx([
       pt("0", "0") + pt("0", "0.001") + pt("91", "0") + pt("0", "1") + pt("0", "1.001"),
     ]);
-    const result = recover(source);
-    expect(result).toMatchObject({
+    const parsed = parseTrackGpx(source);
+    expect(parsed).toMatchObject({
       status: "partial",
       partial: true,
       counts: { input: 5, retained: 4, omitted: 1, segments: 2 },
-      omissions: [{ index: 2, reason: "latitude_out_of_range" }],
+      omissions: [
+        { index: 2, reason: "latitude_out_of_range", reasons: ["latitude_out_of_range"] },
+      ],
+      warnings: ["1 invalid point(s) omitted; gaps preserved; values cover usable sections only."],
     });
-    const parsed = result as ReturnType<typeof parseTrackGpx>;
     expect(parsed.segments.map((s) => s.length)).toEqual([2, 2]);
     expect(routeMetrics(parsed.segments).distance_km).toBeCloseTo(0.22239, 6);
     expect(() => parseGpx(source)).toThrow(/coordinates/);
@@ -33,8 +85,16 @@ describe("shared GPX recovery", () => {
 
   test("recovery never bridges omission gaps", () => {
     const parsed = parseTrackGpx(
-      gpx([pt("0", "0") + pt("0", "0.001") + pt("91", "0") + pt("0", "1") + pt("0", "1.001")]),
+      gpx([
+        pt("0", "0") +
+          pt("0", "0.001") +
+          pt("91", "0") +
+          pt("0", "181") +
+          pt("0", "1") +
+          pt("0", "1.001"),
+      ]),
     );
+    expect(parsed.omissions.map((o) => o.index)).toEqual([2, 3]);
     expect(parsed.segments.map((s) => s.map((p) => p.lon))).toEqual([
       [0, 0.001],
       [1, 1.001],
@@ -108,7 +168,7 @@ describe("shared GPX recovery", () => {
   });
 
   test("wholly unusable geometry has a no-line outcome with exact evidence", () => {
-    expect(recover(gpx([pt("NaN", "0") + pt("0", "181")]))).toMatchObject({
+    expect(parseTrackGpx(gpx([pt("NaN", "0") + pt("0", "181")]))).toMatchObject({
       status: "no_line",
       partial: true,
       segments: [],
@@ -146,5 +206,107 @@ describe("shared GPX recovery", () => {
     ] as const) {
       expect(() => parseTrackGpx(source)).toThrow(message);
     }
+  });
+});
+
+describe("route trimming and GPX export", () => {
+  // Analytic equatorial arc length on the documented sphere.
+  const degree = 111_195.08023353292;
+  const point = (lon: number, elevation_m: number | null, time: string | null = null) => ({
+    lat: 0,
+    lon,
+    elevation_m,
+    time,
+  });
+
+  test("interpolates both cuts without charging the distance or time between sections", () => {
+    const input = [
+      [point(0, 0, "2026-07-12T00:00:00.000Z"), point(2, 20, "2026-07-12T00:00:08.000Z")],
+      [point(10, 50, "2026-07-12T01:00:00.000Z"), point(12, 10, "2026-07-12T01:00:08.000Z")],
+    ];
+    const trimmed = trimRoute(input, degree / 2, degree);
+    expect(quantizeRoute(trimmed)).toEqual([
+      [point(0.5, 5, "2026-07-12T00:00:02.000Z"), point(2, 20, "2026-07-12T00:00:08.000Z")],
+      [point(10, 50, "2026-07-12T01:00:00.000Z"), point(11, 30, "2026-07-12T01:00:04.000Z")],
+    ]);
+    expect(routeMetrics(trimmed)).toEqual({
+      points: 4,
+      segments: 2,
+      distance_km: 277.987701,
+      recorded_duration_s: 10,
+      shape: "unknown",
+      ascent_m: 15,
+      altitude_min_m: expect.closeTo(5, 8),
+      altitude_max_m: 50,
+    });
+    trimmed[0]![1]!.lon = 20;
+    trimmed[1]![0]!.lon = 20;
+    expect([input[0]![1]!.lon, input[1]![0]!.lon]).toEqual([2, 10]);
+  });
+
+  test("exact cuts keep the first and last fixes at a pause and copy interior points", () => {
+    const input = [
+      [point(0, 0), point(1, 1), point(1, 2), point(2, 3), point(3, 4), point(3, 5), point(4, 6)],
+    ];
+    // Set up a bit-exact cut at a recorded fix, avoiding a rounded metre constant.
+    const edge = distanceM(input[0]![0]!, input[0]![1]!);
+    const trimmed = trimRoute(input, edge, edge);
+    expect(trimmed).toEqual([[point(1, 1), point(2, 3), point(3, 5)]]);
+    trimmed[0]![1]!.lon = 40;
+    const untrimmed = trimRoute(input, 0, 0);
+    untrimmed[0]![0]!.lon = 50;
+    expect(input[0]!.map((p) => p.lon)).toEqual([0, 1, 1, 2, 3, 3, 4]);
+  });
+
+  test("date-line interpolation follows the short arc and withholds unusable metadata", () => {
+    const input = [
+      [point(179, null, "2026-07-12T01:00:00.000Z"), point(-179, 5, "2026-07-12T00:00:00.000Z")],
+    ];
+    const [start, end] = trimRoute(input, degree / 2, degree / 2)[0]!;
+    expect(start!.lon).toBeCloseTo(179.5, 8);
+    expect(end!.lon).toBeCloseTo(-179.5, 8);
+    expect([start!.elevation_m, start!.time, end!.elevation_m, end!.time]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  test("quantization and GPX preserve segment boundaries and recompute bounds from retained fixes", () => {
+    const input = [
+      [
+        {
+          lat: 3.1234567886,
+          lon: -4.9876543214,
+          elevation_m: 1234.56789,
+          time: "2026-07-12T01:00:00.000Z",
+          note: "private note",
+        },
+        point(0, 0),
+      ],
+      [{ ...point(7, null), lat: -2 }, point(1, -2.12345)],
+    ];
+    const expected = [
+      [
+        {
+          lat: 3.123456789,
+          lon: -4.987654321,
+          elevation_m: 1234.568,
+          time: "2026-07-12T01:00:00.000Z",
+        },
+        point(0, 0),
+      ],
+      [{ ...point(7, null), lat: -2 }, point(1, -2.123)],
+    ];
+    const quantized = quantizeRoute(input);
+    expect(quantized).toMatchObject(expected);
+    const xml = writeGpx(quantized);
+    expect(xml).toContain(
+      '<bounds minlat="-2" minlon="-4.987654321" maxlat="3.123456789" maxlon="7"/>',
+    );
+    expect(xml).not.toContain("private note");
+    expect(parseGpx(xml)).toEqual({ segments: expected, warnings: [] });
+    expect(input[0]![0]!.elevation_m).toBe(1234.56789);
   });
 });
