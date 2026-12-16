@@ -10,68 +10,79 @@ const command = dockerfile
   .slice(dockerfile.indexOf("RUN ") + 4, dockerfile.indexOf("\nENTRYPOINT"))
   .replace(/\\\n/g, "");
 
-function run(updateFailures: number, installFails = false) {
+type Phase = "update" | "download" | "install";
+
+function run(...failures: Phase[]) {
   const dir = mkdtempSync(join(tmpdir(), "native-prerequisites-"));
   try {
     const script = `#!/bin/sh
-printf '%s\\n' "$*" >> "$PROBE_DIR/calls"
-case "$*" in
-  *update*)
-    count=0
-    if [ -f "$PROBE_DIR/count" ]; then read -r count < "$PROBE_DIR/count"; fi
-    count=$((count + 1))
-    echo "$count" > "$PROBE_DIR/count"
-    [ "$count" -gt "$UPDATE_FAILURES" ] ;;
-  *install*) [ "$INSTALL_FAILS" = false ] ;;
+read -r next remaining < "$PROBE_DIR/failures"
+case " $* " in
+  *" update "*) phase=update ;;
+  *" --download-only "*) phase=download ;;
+  *" --no-download "*) phase=install ;;
+  # A plain install fetches archives first and can hit the same missing package.
+  *" install "*) if [ "$next" = download ]; then phase=download; else phase=install; fi ;;
+  *) exit 2 ;;
 esac
+echo "$phase $*" >> "$PROBE_DIR/calls"
+if [ "$phase" = "$next" ]; then
+  echo "$remaining" > "$PROBE_DIR/failures"
+  exit 100
+fi
 `;
+    writeFileSync(join(dir, "failures"), failures.join(" ") + "\n");
     writeFileSync(join(dir, "apt-get"), script, { mode: 0o755 });
     writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "rm"), '#!/bin/sh\necho cleanup >> "$PROBE_DIR/calls"\n', {
       mode: 0o755,
     });
     const result = Bun.spawnSync(["sh", "-ec", command], {
-      env: {
-        ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
-        PROBE_DIR: dir,
-        UPDATE_FAILURES: String(updateFailures),
-        INSTALL_FAILS: String(installFails),
-      },
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PROBE_DIR: dir },
     });
-    return {
-      code: result.exitCode,
-      calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n"),
-    };
+    const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+    return { code: result.exitCode, calls, phases: calls.map((line) => line.split(" ")[0]) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 test("native prerequisite build retries failed index refreshes before installing", () => {
-  const result = run(2);
+  const result = run("update", "update");
   expect(result.code).toBe(0);
-  expect(result.calls.filter((line) => line.endsWith(" update"))).toHaveLength(3);
-  expect(result.calls.filter((line) => line.includes("install "))).toHaveLength(1);
+  expect(result.phases).toEqual(["update", "update", "update", "download", "install", "cleanup"]);
   for (const call of result.calls.filter((line) => line !== "cleanup")) {
     expect(call).toContain("Acquire::Retries=5");
     expect(call).toContain("Acquire::http::Timeout=30");
     expect(call).toContain("Acquire::https::Timeout=30");
+    if (call.startsWith("update ")) expect(call).toContain("APT::Update::Error-Mode=any");
   }
-  expect(result.calls[0]).toContain("APT::Update::Error-Mode=any");
-  expect(result.calls.at(-1)).toBe("cleanup");
 });
 
 test("native prerequisite build refuses persistent index failures after three attempts", () => {
-  const result = run(3);
+  const result = run("update", "update", "update");
   expect(result.code).not.toBe(0);
-  expect(result.calls).toHaveLength(3);
-  expect(result.calls.every((line) => line.endsWith(" update"))).toBe(true);
+  expect(result.phases).toEqual(["update", "update", "update"]);
+});
+
+test("a missing archive forces a fresh index and download before installing offline", () => {
+  const result = run("download");
+  expect(result.code).toBe(0);
+  expect(result.phases).toEqual(["update", "download", "update", "download", "install", "cleanup"]);
+  expect(result.calls[4]).toContain("--no-download");
+  const install = result.calls[4]!.split(" install ")[1];
+  expect(install).toContain("--no-install-recommends");
+  for (const index of [1, 3]) expect(result.calls[index]!.split(" install ")[1]).toBe(install);
+});
+
+test("index and archive failures share one budget and never install an incomplete set", () => {
+  const result = run("update", "download", "download");
+  expect(result.code).not.toBe(0);
+  expect(result.phases).toEqual(["update", "update", "download", "update", "download"]);
 });
 
 test("native prerequisite build does not hide a failed package install with cleanup", () => {
-  const result = run(0, true);
-  expect(result.code).not.toBe(0);
-  expect(result.calls).toHaveLength(2);
-  expect(result.calls.at(-1)).toContain("install ");
+  const result = run("install");
+  expect(result.code).toBe(100);
+  expect(result.phases).toEqual(["update", "download", "install"]);
 });
