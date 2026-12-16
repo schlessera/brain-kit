@@ -469,3 +469,70 @@ test("a focused Details stop retains its source before activation", async (ctx) 
   expect(trigger.isConnected).toBe(false);
   expect(document.activeElement).not.toBe(document.body);
 });
+
+test("an editable question stays mounted when a delayed tool call and result surround speech", async (ctx) => {
+  const s = await scene(ctx);
+  const chat = s.ui.stores.chat.getState();
+  flushSync(() => {
+    chat.addUserMessage(SESSION, "Which harbour?");
+    chat.startAssistantMessage(SESSION, "harbour");
+    chat.startToolCall(SESSION, "port", "mcp__brain-ui__ask_user");
+    chat.setAskUserRequest(SESSION, "port", [
+      {
+        question: "Choose a harbour",
+        header: "Port",
+        multiSelect: false,
+        options: [{ label: "Pylos", description: "Landing" }],
+      },
+    ]);
+  });
+  const card = s.host.querySelector("[data-ask-waiting]");
+  expect(card).not.toBeNull();
+  await userEvent.click(page.getByText("Pylos", { exact: true }));
+  const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [
+    { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "harbour" } },
+    {
+      sequence: 2,
+      identity: "call",
+      evidence: { kind: "tool", turnId: "harbour", toolUseId: "port", phase: "call" },
+    },
+    {
+      sequence: 3,
+      identity: "wind",
+      evidence: {
+        kind: "voice",
+        conversationId: "ithaca",
+        providerId: "gpt-live",
+        epoch: 1,
+        event: {
+          kind: "unassigned_input_fragment",
+          sequence: 1,
+          text: "Wind",
+          timing: { kind: "unavailable" },
+        },
+      },
+    },
+    {
+      sequence: 4,
+      identity: "result",
+      evidence: { kind: "tool", turnId: "harbour", toolUseId: "port", phase: "result" },
+    },
+  ];
+  for (const through of [2, 4]) {
+    flushSync(() =>
+      s.ui.connection.conversation.state.setState({
+        dialogue: {
+          [SESSION]: {
+            sessionId: SESSION,
+            ownerId: "ithaca",
+            generation: 1,
+            through,
+            coverage: "complete",
+            records: records.slice(0, through),
+          },
+        },
+      }),
+    );
+    expect(s.host.querySelector("[data-ask-waiting]") === card).toBe(true);
+  }
+});

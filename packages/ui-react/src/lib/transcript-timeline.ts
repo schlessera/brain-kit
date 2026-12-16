@@ -1,3 +1,4 @@
+import { isAskExchangeTool } from "./tool-names.js";
 import { matchAskExchanges } from "./ask-exchanges.js";
 import { recognitionIdentity, isRestoredConversationOutput } from "../voice/conversation-client.js";
 import { rewriteTexts } from "./promoted-links.js";
@@ -61,6 +62,12 @@ export type TranscriptEntry =
 
 type MessageEntry = Extract<TranscriptEntry, { kind: "message" }>;
 
+// The same interactive card can move from native order to a witnessed
+// call and then to a separated result. Its React identity must survive.
+function toolCardKey(entry: MessageEntry, index: number) {
+  return JSON.stringify(["native-tool", entry.key, index]);
+}
+
 // A missing tool record supplies no cross-stream position. Keep the card
 // immediately after its native predecessor, splitting a text run if needed.
 function placeNativeTools(entries: TranscriptEntry[]) {
@@ -85,12 +92,12 @@ function placeNativeTools(entries: TranscriptEntry[]) {
           previous = part.toolIndex;
           continue;
         }
-        if (!offset && previous === undefined) continue;
+        if (!offset && previous === undefined) previous = -1;
         const tool: MessageEntry = {
           ...entry,
           section: "tool",
           toolIndex: part.toolIndex,
-          key: JSON.stringify(["native-tool", entry.key, part.toolIndex]),
+          key: toolCardKey(entry, part.toolIndex),
         };
         (entry.positionedTools ??= []).push(part.toolIndex);
         if (previous === undefined) text.push({ offset, tool });
@@ -123,6 +130,7 @@ function placeNativeTools(entries: TranscriptEntry[]) {
       if (run.start! < run.end!) result.push(run);
     } else {
       result.push(entry);
+      if (entry.section === "progress") result.push(...(after.get(-1) ?? []));
       if (entry.section === "tool") result.push(...(after.get(entry.toolIndex!) ?? []));
     }
   }
@@ -575,6 +583,7 @@ export function createTranscriptTimeline(
         if (
           message.role === "assistant" &&
           (contextual ||
+            message.toolCalls.some((tool) => isAskExchangeTool(tool.name)) ||
             (turnId && interleaved.has(turnId)) ||
             (speakingHere && (!positions.has(primary) || !message.content)))
         ) {
@@ -723,7 +732,8 @@ export function createTranscriptTimeline(
         cuts.set(m, boundaries);
         (entry.positionedTools ??= []).push(part.toolIndex);
         const addTool = (section: "tool" | "tool-start", sequence: number) => {
-          const key = `dialogue:${sequence}`;
+          const key =
+            section === "tool" ? toolCardKey(entry, part.toolIndex) : `dialogue:${sequence}`;
           ordered.set(key, sequence);
           entries.push({
             kind: "message",

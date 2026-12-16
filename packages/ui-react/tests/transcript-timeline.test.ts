@@ -1663,9 +1663,9 @@ test("tool start, intervening speech, result and answer have distinct positions 
     const failed = timeline
       .getState()
       .entries.flatMap((e) =>
-        e.kind === "message" && transcriptMessage(e).failure ? [e.key] : [],
+        e.kind === "message" && transcriptMessage(e).failure ? [e.toolIndex] : [],
       );
-    expect(failed).toEqual(["dialogue:7"]);
+    expect(failed).toEqual([2]);
     expect(cards.map((e) => e.requestId)).toEqual(["rope"]);
     const page = voice.getState().dialogue.voyage!;
     voice.setState({
