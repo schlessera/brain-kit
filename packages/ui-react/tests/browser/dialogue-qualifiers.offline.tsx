@@ -617,6 +617,73 @@ for (const through of [600, 2200])
     expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
   });
 
+test("the earlier button continues past a full page of positions for an existing reply", async (ctx) => {
+  const { host, ui, conversation, earlier, latest, reads, deliver } = await pagedChat(ctx, 2201);
+  const chat = ui.stores.chat.getState();
+  const part = "Sail on. ";
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(part)),
+  ).toHex();
+  chat.addUserMessage(VOYAGE, "Read the sailing orders.", "typed", undefined, {
+    requestId: "orders",
+  });
+  chat.startAssistantMessage(VOYAGE, "answer");
+  chat.appendText(VOYAGE, part.repeat(199));
+  chat.finishAssistantMessage(VOYAGE);
+  conversation.loadDialogue(VOYAGE);
+  for (let first = 2002; first >= 202; first -= 200)
+    deliver(
+      Array.from({ length: 200 }, (_, i) =>
+        retained(first + i, first + i === 202 ? "Check the sail." : "", "output"),
+      ),
+      first,
+      String(first),
+    );
+  await expect.poll(() => host.textContent).toContain("Check the sail.");
+  const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+  await expect
+    .poll(() => column.querySelector(".chat-message-body p")?.textContent)
+    .toContain(part);
+  await expect.poll(() => column.parentElement!.scrollTop).toBeGreaterThan(0);
+  column.parentElement!.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  const prompt = column.querySelector<HTMLElement>("[data-arrival-key]")!;
+  expect(prompt.textContent).toContain("Read the sailing orders.");
+  const y = prompt.getBoundingClientRect().top;
+  await userEvent.click(earlier);
+  expect(reads().at(-1)?.cursor).toBe("202");
+  deliver(
+    [
+      {
+        sequence: 2,
+        identity: "orders",
+        evidence: { kind: "request", turnId: "answer", requestId: "orders" },
+      },
+      ...Array.from({ length: 199 }, (_, i): DialogueRecord => ({
+        sequence: i + 3,
+        identity: `text:answer:${i * part.length}`,
+        evidence: {
+          kind: "backend",
+          turnId: "answer",
+          start: i * part.length,
+          end: (i + 1) * part.length,
+          digest,
+          text: part,
+        },
+      })),
+    ],
+    2,
+    "oldest",
+  );
+  await Promise.resolve();
+  expect(reads().at(-1)?.cursor).toBe("oldest");
+  deliver([retained(1, "The crew is ready.")]);
+  await expect.poll(() => column.textContent).toContain("The crew is ready.");
+  expect(prompt.getBoundingClientRect().top).toBeCloseTo(y, 0);
+  expect(earlier.elements()).toHaveLength(0);
+  expect(latest.elements()).toHaveLength(1);
+});
+
 test("earlier dialogue is reachable when the saved page has no visible text", async (ctx) => {
   const { host, conversation, deliver, earlier, reads } = await pagedChat(ctx, 201);
   conversation.loadDialogue(VOYAGE);

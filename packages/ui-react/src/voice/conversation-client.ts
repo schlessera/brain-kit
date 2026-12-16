@@ -1976,17 +1976,17 @@ export function createConversationClient(
         !!before &&
         (read.before === undefined || before < read.before);
       recoverPrefix = advances && recoverBefore !== undefined && before >= recoverBefore;
-      // A transport page of finish markers has no text to show. The reader
-      // still requested an earlier page, even if the cache is now full.
+      // Requests, tools and backend deltas only position native messages.
+      // Continue a click through those and empty markers until the journal
+      // adds speech or a voice boundary, even when the cache is full.
       continueManual =
         recoverPrefix ||
         (advances &&
           read.older &&
           !read.automatic &&
-          message.records.every(
+          !message.records.some(
             ({ evidence }) =>
-              evidence.kind === "voice_interruption" ||
-              (evidence.kind === "voice" && !evidence.event.text),
+              evidence.kind === "voice_end" || (evidence.kind === "voice" && evidence.event.text),
           ));
       continueSnapshot = !continueManual && advances && window.room;
       if (overflow && !preferOlder) refreshCursor = true;
