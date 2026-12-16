@@ -609,9 +609,17 @@ export function ChatPage() {
         root.connection.conversation.loadDialogue(dialogueKey);
     } else if (el && anchor.dialogueKey === dialogueKey) {
       const { source } = anchor;
+      const index = entries.findIndex((e) => containsSource(e, source));
+      if (index < 0) return;
+      // The reader may have scrolled into a reply that lost its saved
+      // position and moved before the new window. Mount it before measuring.
+      if (index < tailStart && index !== readingIndex) {
+        scrollAnchorRef.current = anchor;
+        setVisibleCount(entries.length - index);
+        return;
+      }
       if (typeof source === "string") {
-        const entry = entries.find((e) => containsSource(e, source));
-        if (!entry) return;
+        const entry = entries[index]!;
         const row = arrivalRow(el, entry);
         if (!row) return;
         el.scrollTop += readingPosition(row, entry, source) - anchor.y;
@@ -622,7 +630,16 @@ export function ChatPage() {
       }
       trackScroll(el);
     }
-  });
+  }, [
+    dialogueKey,
+    entries,
+    latestMissing,
+    loadingEarlier,
+    readingIndex,
+    root,
+    tailStart,
+    trackScroll,
+  ]);
 
   // Auto-scroll on new content when tailing is active
   useEffect(() => {

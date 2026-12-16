@@ -658,12 +658,19 @@ for (const mixed of [false, true])
     expect(position(prefix.length + 180)).toBeCloseTo(y, 0);
   });
 
-for (const change of ["progress", "interleaved speech", "rejoined after eviction"])
+for (const change of [
+  "progress",
+  "interleaved speech",
+  "rejoined after eviction",
+  "moved before speech",
+])
   test(`paging preserves the typed answer when its rows change: ${change}`, async (ctx) => {
     const rejoin = change === "rejoined after eviction";
+    const moved = change === "moved before speech";
+    const last = moved ? 2200 : rejoin ? 2001 : 20;
     const { host, ui, conversation, deliver, earlier, latest, snapshot } = await pagedChat(
       ctx,
-      rejoin ? 2001 : 60,
+      Math.max(last, 60),
     );
     const chat = ui.stores.chat.getState();
     const text = "Sail on.\n\n".repeat(90);
@@ -683,9 +690,8 @@ for (const change of ["progress", "interleaved speech", "rejoined after eviction
       };
     };
     const split = "Sail on.\n\n".length * 18;
-    const last = rejoin ? 2001 : 20;
     const ranges =
-      change !== "progress"
+      change === "interleaved speech" || rejoin
         ? [
             await backend(last - 2, 0, split),
             retained(last - 1, "Check the sail.\n".repeat(24)),
@@ -703,17 +709,20 @@ for (const change of ["progress", "interleaved speech", "rejoined after eviction
     chat.startAssistantMessage(VOYAGE, "answer");
     chat.appendText(VOYAGE, text);
     chat.finishAssistantMessage(VOYAGE);
-    if (rejoin) {
-      // Restoring record 1 evicts the last range. With incomplete ranges
-      // the transcript renders the entire native answer together again.
+    if (rejoin || moved) {
+      // Evict the last range, or the whole request and answer. In the
+      // latter case the native answer moves ahead of the restored speech.
+      const before = last - 1999;
       const records = [
-        ...Array.from({ length: 1996 }, (_, i) => retained(i + 2, "")),
+        ...Array.from({ length: request.sequence - before }, (_, i) =>
+          retained(i + before, moved && !i ? "Raise the sail." : ""),
+        ),
         request,
         ...ranges,
       ];
       flushSync(() =>
         conversation.state.setState({
-          dialogue: { [VOYAGE]: { ...snapshot, before: 2, cursor: "older", records } },
+          dialogue: { [VOYAGE]: { ...snapshot, before, cursor: "older", records } },
           dialogueRestoredThrough: { [VOYAGE]: snapshot.through },
         }),
       );
@@ -726,14 +735,14 @@ for (const change of ["progress", "interleaved speech", "rejoined after eviction
     const scroll = column.parentElement!;
     scroll.scrollTop = 0;
     await expect.poll(() => latest.elements()).toHaveLength(1);
-    if (!rejoin) await userEvent.click(earlier);
+    if (!rejoin && !moved) await userEvent.click(earlier);
     await expect.poll(() => column.querySelectorAll(".chat-message-body p").length).toBe(90);
     scroll.scrollTop = 0;
     await userEvent.click(earlier);
     const scrolled = new Promise<void>((resolve) =>
       scroll.addEventListener("scroll", () => resolve(), { once: true }),
     );
-    scroll.scrollTop = rejoin ? 1950 : 1000;
+    scroll.scrollTop = rejoin ? 1950 : moved ? 1300 : 1000;
     await scrolled;
     const paragraphs = () => [...column.querySelectorAll(".chat-message-body p")];
     const index = paragraphs().findIndex(
@@ -743,9 +752,15 @@ for (const change of ["progress", "interleaved speech", "rejoined after eviction
     const readingTop = () => paragraphs()[index]!.getBoundingClientRect().top;
     const y = readingTop();
     deliver(
-      rejoin ? voyageNotes(1, 1) : [...voyageNotes(1, request.sequence - 1), request, ...ranges],
+      moved
+        ? voyageNotes(1, 200)
+        : rejoin
+          ? voyageNotes(1, 1)
+          : [...voyageNotes(1, request.sequence - 1), request, ...ranges],
     );
-    await expect.poll(() => column.textContent).toContain("Voyage note 1.");
+    await expect
+      .poll(() => column.textContent)
+      .toContain(moved ? "Voyage note 161." : "Voyage note 1.");
     // Let Chromium lay out offscreen prose after replacing the original row.
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
