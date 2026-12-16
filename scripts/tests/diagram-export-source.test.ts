@@ -83,6 +83,38 @@ test("tracked source views preserve bytes/modes and rebase every workspace root"
   write("packages/core/src/untracked.js", "throw Error('untracked source shadow');");
   expect(record.inputs.some((entry) => entry.path.endsWith("untracked.js"))).toBe(false);
 });
+test("unrelated tracked paths beyond Node's 1 MiB buffer leave native inputs unchanged", () => {
+  const { root, git } = fixture();
+  const expected = prepareDiagramExportSource(root, true);
+  // Add only index rows, without creating thousands of unrelated working files.
+  const blob = git("rev-parse", "HEAD:package.json");
+  const prefix = "voyages/" + "ithaca/".repeat(75);
+  const rows = Array.from({ length: 2048 }, (_, i) => `100644 ${blob}\t${prefix}${i}.txt\n`).join(
+    "",
+  );
+  const indexed = Bun.spawnSync(["git", "update-index", "--index-info"], {
+    cwd: root,
+    stdin: Buffer.from(rows),
+    stderr: "pipe",
+  });
+  expect(indexed.exitCode, indexed.stderr.toString()).toBe(0);
+  expect(git("ls-files", "--stage", "-z").length).toBeGreaterThan(1024 * 1024);
+
+  // The host runs the producer in Node, whose spawnSync enforces maxBuffer.
+  const child = Bun.spawnSync(
+    [
+      "node",
+      "--input-type=module",
+      "-e",
+      `import { prepareDiagramExportSource } from "./scripts/prepare-diagram-export-source.mjs";
+       console.log(prepareDiagramExportSource(process.cwd(), true).sourceIdentity);`,
+    ],
+    { cwd: root, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(child.stdout.toString().trim()).toBe(expected.sourceIdentity);
+});
+
 test("passing source preparation rejects current edits and staged deletions", () => {
   const { root, write } = fixture();
   write("packages/core/src/specimen.ts", "changed source");

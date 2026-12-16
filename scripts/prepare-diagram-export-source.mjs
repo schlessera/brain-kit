@@ -42,10 +42,13 @@ export function prepareDiagramExportSource(repo, immutable = false) {
   /** @type {(...args:string[])=>string} */
   const git = (...args) => {
     const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+    if (result.error) throw result.error;
     if (result.status !== 0) throw Error(`Cannot prepare native diagram source: ${result.stderr}`);
     return result.stdout;
   };
-  const entries = git("ls-files", "--stage", "-z")
+  // A full repository listing exceeds Node's spawnSync buffer before filtering.
+  const paths = [...diagramSourceSetup, ...diagramSourceDomains.map((name) => `packages/${name}`)];
+  const entries = git("ls-files", "--stage", "-z", "--", ...paths)
     .split("\0")
     .filter(Boolean)
     .map((row) => {
@@ -60,18 +63,7 @@ export function prepareDiagramExportSource(repo, immutable = false) {
   )
     throw Error("Missing native diagram source configuration");
   if (immutable) {
-    const diff = spawnSync(
-      "git",
-      [
-        "diff",
-        "--quiet",
-        "HEAD",
-        "--",
-        ...diagramSourceSetup,
-        ...diagramSourceDomains.map((name) => `packages/${name}`),
-      ],
-      { cwd: repo },
-    );
+    const diff = spawnSync("git", ["diff", "--quiet", "HEAD", "--", ...paths], { cwd: repo });
     if (diff.status !== 0) throw Error("Native diagram proof source differs from immutable HEAD");
   }
   const inputs = entries.map((entry) => {
