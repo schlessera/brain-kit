@@ -302,7 +302,7 @@ export function ChatPage() {
     const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
     if (connected && first >= 0) {
       const start = received ? Math.max(0, first - WINDOW_STEP) : first;
-      activeVisibleCount = Math.max(WINDOW_SIZE, entries.length - start);
+      activeVisibleCount = Math.max(received ? WINDOW_SIZE : visibleCount, entries.length - start);
       if (received) setVisibleCount(activeVisibleCount);
     }
   }
@@ -471,7 +471,9 @@ export function ChatPage() {
   // window of rows, or merge fragments into existing rows. Keep the first
   // visible row in place even if the cache drops records at the other end.
   const scrollAnchorRef = useRef<
-    { dialogueKey: string; source: string; y: number } | { latest: string } | null
+    | { dialogueKey: string; source: string; y: number; scrollTop: number }
+    | { latest: string }
+    | null
   >(null);
   const trackScroll = useCallback((el: HTMLElement) => {
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
@@ -479,19 +481,30 @@ export function ChatPage() {
     setScrolledUp(!atBottom);
   }, []);
   const showEarlier = () => {
+    if (earlierRead && hiddenCount === 0) return;
     const row = columnRef.current?.querySelector<HTMLElement>("[data-arrival-key]");
     const first = visibleEntries.find((entry) => entry.key === row?.dataset.arrivalKey);
     const source = first && (textOffsets(first)?.keys().next().value ?? first.key);
-    scrollAnchorRef.current =
-      row && first && source
-        ? { dialogueKey, source, y: readingPosition(row, first, source) }
-        : null;
     if (hiddenCount === 0 && earlierCursor) {
-      setEarlierRead({ cursor: earlierCursor, firstKey: source });
-      root.connection.conversation.loadDialogue(dialogueKey, true);
+      // A refused or failed read leaves the same cursor available for retry.
+      const read = { cursor: earlierCursor, firstKey: source };
+      const sent = root.connection.conversation.loadDialogue(dialogueKey, true, () =>
+        setEarlierRead((pending) => (pending === read ? null : pending)),
+      );
+      if (!sent) return;
+      setEarlierRead(read);
     } else {
       setVisibleCount((n) => n + WINDOW_STEP);
     }
+    scrollAnchorRef.current =
+      row && first && source
+        ? {
+            dialogueKey,
+            source,
+            y: readingPosition(row, first, source),
+            scrollTop: scrollRef.current!.scrollTop,
+          }
+        : null;
   };
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -585,9 +598,12 @@ export function ChatPage() {
 
     const handleScroll = () => {
       trackScroll(el);
-      // A reader who moved while a saved page was in flight has a new position.
+      // Preserve movement during the read as well as the eventual prepend.
       const anchor = scrollAnchorRef.current;
-      if (anchor && ("source" in anchor || !autoScrollRef.current)) scrollAnchorRef.current = null;
+      if (anchor && "source" in anchor) {
+        anchor.y += anchor.scrollTop - el.scrollTop;
+        anchor.scrollTop = el.scrollTop;
+      } else if (!autoScrollRef.current) scrollAnchorRef.current = null;
       // Where the reader is goes into the work context kept on this device (#1014).
       localWork?.changed();
     };

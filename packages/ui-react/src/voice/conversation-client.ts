@@ -221,17 +221,20 @@ export function createConversationClient(
   }));
   let durableAvailable = false;
   let dialoguePrincipalKey: string | undefined;
-  const dialogueReads = new Map<string, { key: string; ownerId?: string; older: boolean }>();
+  const dialogueReads = new Map<
+    string,
+    { key: string; ownerId?: string; older: boolean; onFailure?: () => void }
+  >();
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
-  function loadDialogue(key: string, older: boolean = false) {
-    if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
+  function loadDialogue(key: string, older: boolean = false, onFailure?: () => void) {
+    if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return false;
     const page = state.getState().dialogue[key];
-    if (older && !page?.before) return;
+    if (older && !page?.before) return false;
     const requestId = crypto.randomUUID();
     const ownerId = historyOwnerFor(key);
-    dialogueReads.set(requestId, { key, ownerId, older });
+    dialogueReads.set(requestId, { key, ownerId, older, onFailure });
     const sent = send({
       type: "dialogue_read",
       requestId,
@@ -239,6 +242,7 @@ export function createConversationClient(
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
     if (!sent) dialogueReads.delete(requestId);
+    return sent;
   }
   let generation = 0;
   let disposed = false;
@@ -1520,6 +1524,7 @@ export function createConversationClient(
     ) {
       const read = dialogueReads.get(message.requestId)!;
       dialogueReads.delete(message.requestId);
+      read.onFailure?.();
       state.setState((current) => ({
         dialogue: Object.fromEntries(
           Object.entries(current.dialogue).filter(([key]) => key !== read.key),
@@ -1539,7 +1544,11 @@ export function createConversationClient(
         message.code === "DIALOGUE_PENDING_PRESSURE" ||
         message.code === "DIALOGUE_INDETERMINATE")
     ) {
-      if (message.requestId) dialogueReads.delete(message.requestId);
+      if (message.requestId) {
+        const read = dialogueReads.get(message.requestId);
+        dialogueReads.delete(message.requestId);
+        read?.onFailure?.();
+      }
       if (
         (message.code === "DIALOGUE_STORAGE" ||
           message.code === "DIALOGUE_PENDING_PRESSURE" ||
@@ -1730,7 +1739,7 @@ export function createConversationClient(
     const key = message.sessionId ?? read?.key ?? `dialogue:${message.ownerId}`;
     // Native reads cannot change target. Owner-addressed reads may return
     // the host's canonical owner after a merge; the request pins the source.
-    if (read && !read.ownerId && key !== read.key) return;
+    if (read && !read.ownerId && key !== read.key) return read.onFailure?.();
     const previousPage =
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
