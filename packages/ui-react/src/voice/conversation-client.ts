@@ -194,11 +194,10 @@ const readsByClient = new WeakMap<StoreApi<ConversationClientState>, StoreApi<Di
 export function dialogueReadsFor(state: StoreApi<ConversationClientState>) {
   return readsByClient.get(state)!;
 }
-export function loadingEarlierDialogue(reads: DialogueReads, key: string) {
+export function earlierDialogueRead(reads: DialogueReads, key: string) {
   for (const read of reads.values()) {
-    if (read.key === key && read.older && !read.automatic) return true;
+    if (read.key === key && read.older) return read;
   }
-  return false;
 }
 
 // A manual page can evict part of the snapshot while retaining newer live

@@ -505,19 +505,63 @@ test("one earlier button reveals local rows, then pages saved dialogue in place"
   expect(reads()).toHaveLength(2);
 });
 
-test("the earlier button uses a pending page and lets automatic loading continue", async (ctx) => {
-  const { host, conversation, reads, deliver, earlier } = await pagedChat(ctx, 3);
+test("the earlier button keeps the same words in view as automatic loading continues", async (ctx) => {
+  const { host, conversation, reads, deliver, earlier, latest } = await pagedChat(ctx, 600);
+  const line = "Sail on.\n";
+  const lines = (first: number) =>
+    Array.from({ length: 200 }, (_, i) => retained(first + i, line, "output"));
   conversation.loadDialogue(VOYAGE);
-  deliver(voyageNotes(3, 1), 3);
+  deliver(lines(401), 401);
   await expect.poll(reads).toHaveLength(2);
+  const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
+  scroll.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  const wordTop = (prefix: number) => {
+    const node = host.querySelector("[data-generated-text]")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(node, prefix * line.length);
+    range.setEnd(node, prefix * line.length + 1);
+    return range.getBoundingClientRect().top;
+  };
+  const y = wordTop(0);
   await userEvent.click(earlier);
   expect(reads()).toHaveLength(2);
-  deliver(voyageNotes(2, 1), 2, "oldest");
-  await expect.poll(() => host.textContent).toContain("Voyage note 2.");
+  deliver(lines(201), 201, "oldest");
   await expect.poll(() => reads()[2]?.cursor).toBe("oldest");
-  deliver(voyageNotes(1, 1));
-  await expect.poll(() => host.textContent).toContain("Voyage note 1.");
-  expect(earlier.elements()).toHaveLength(0);
+  // The range has fractional coordinates and scrollTop rounds to a pixel.
+  expect(Math.abs(wordTop(200) - y)).toBeLessThanOrEqual(0.5);
+  deliver(lines(1));
+  await expect.poll(() => earlier.elements()).toHaveLength(0);
+  expect(Math.abs(wordTop(400) - y)).toBeLessThanOrEqual(0.5);
+});
+
+test("a jump to latest waits for automatic paging when live arrivals displace saved speech", async (ctx) => {
+  const { host, conversation, reads, deliver, earlier, latest, network, snapshot } =
+    await pagedChat(ctx, 2000);
+  const notes = (first: number, count = 200) =>
+    Array.from({ length: count }, (_, i) =>
+      retained(first + i, first + i === 2000 ? "Ithaca is in sight." : "", "output"),
+    );
+  conversation.loadDialogue(VOYAGE);
+  for (let first = 1801; first >= 401; first -= 200) {
+    deliver(notes(first), first, String(first));
+    await Promise.resolve();
+  }
+  await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
+  await userEvent.click(earlier);
+  deliver(notes(201), 201);
+  await expect.poll(() => reads().at(-1)?.cursor).toBe("older");
+  const pending = reads().length;
+  network.socket()!.deliver({ ...snapshot, through: 2200, records: notes(2001) });
+  network.socket()!.deliver({ ...snapshot, through: 2201, records: notes(2201, 1) });
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  expect(host.textContent).not.toContain("Ithaca is in sight.");
+  await userEvent.click(latest);
+  deliver(notes(1));
+  await expect.poll(reads).toHaveLength(pending + 1);
+  expect(reads().at(-1)!.cursor).toBeUndefined();
+  deliver(notes(1801), 1801);
+  await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
 });
 
 test("earlier dialogue is reachable when the saved page has no visible text", async (ctx) => {

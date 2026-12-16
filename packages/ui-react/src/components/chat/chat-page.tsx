@@ -8,7 +8,7 @@ import { useStore } from "zustand";
 import {
   dialogueReadsFor,
   dialogueTailMissing,
-  loadingEarlierDialogue,
+  earlierDialogueRead,
 } from "../../voice/conversation-client.js";
 import {
   ConversationCoverageNotice,
@@ -396,9 +396,8 @@ export function ChatPage() {
     firstKey?: ReadingSource;
   } | null>(null);
   const dialogueReads = dialogueReadsFor(root.connection.conversation.state);
-  const loadingEarlier = useStore(dialogueReads, (reads) =>
-    loadingEarlierDialogue(reads, dialogueKey),
-  );
+  const pendingPage = useStore(dialogueReads, (reads) => earlierDialogueRead(reads, dialogueKey));
+  const loadingEarlier = !!pendingPage && !pendingPage.automatic;
   // At most one canonical row is retained in addition to the ordinary window
   // while its details/legend is read, including the return-focus stop.
   const [readingKey, setReadingKey] = useState<string | null>(null);
@@ -597,6 +596,13 @@ export function ChatPage() {
   // window of rows, or merge fragments into existing rows. Keep the first
   // visible row in place even if the cache drops records at the other end.
   const scrollAnchorRef = useRef<ReturnType<typeof readingAnchor> | { latest: string }>(null);
+  // Keep the original subpixel target across automatic pages. A scroll
+  // event for our own rounded scrollTop must not replace it with a new one.
+  const placement = useRef<{
+    anchor: NonNullable<ReturnType<typeof readingAnchor>>;
+    page: typeof dialoguePage;
+    top: number;
+  } | null>(null);
   const trackScroll = useCallback((el: HTMLElement) => {
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
     autoScrollRef.current = atBottom;
@@ -608,7 +614,7 @@ export function ChatPage() {
     const anchor = readingAnchor(el, entries, dialogueKey);
     if (hiddenCount === 0 && earlierCursor) {
       root.connection.conversation.loadDialogue(dialogueKey, true);
-      if (!loadingEarlierDialogue(dialogueReads.getState(), dialogueKey)) return;
+      if (!earlierDialogueRead(dialogueReads.getState(), dialogueKey)) return;
       setEarlierRead({ cursor: earlierCursor, firstKey: anchor?.source });
     } else {
       setVisibleCount((n) => n + WINDOW_STEP);
@@ -618,7 +624,20 @@ export function ChatPage() {
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const anchor = scrollAnchorRef.current;
-    if (!anchor || loadingEarlier) return;
+    if (placement.current?.page !== dialoguePage) placement.current = null;
+    if (loadingEarlier) return;
+    if (!anchor) {
+      // Automatic pages can prepend words to the same visible reply.
+      if (el && pendingPage && scrolledUp) {
+        const last = placement.current;
+        scrollAnchorRef.current =
+          last && last.anchor.dialogueKey === dialogueKey && last.top === el.scrollTop
+            ? last.anchor
+            : readingAnchor(el, entries, dialogueKey);
+      }
+      return;
+    }
+    if ("latest" in anchor && pendingPage) return;
     scrollAnchorRef.current = null;
     if ("latest" in anchor) {
       // Only one read per chat can run. Honour a jump made while paging back.
@@ -646,14 +665,19 @@ export function ChatPage() {
         if (point) el.scrollTop += point.y - anchor.y;
       }
       trackScroll(el);
+      placement.current = { anchor, page: dialoguePage, top: el.scrollTop };
+      if (pendingPage && !autoScrollRef.current) scrollAnchorRef.current = anchor;
     }
   }, [
     dialogueKey,
+    dialoguePage,
     entries,
     latestMissing,
     loadingEarlier,
+    pendingPage,
     readingIndex,
     root,
+    scrolledUp,
     tailStart,
     trackScroll,
   ]);
@@ -732,7 +756,9 @@ export function ChatPage() {
       // Preserve movement during the read as well as the eventual prepend.
       const anchor = scrollAnchorRef.current;
       if (anchor && "source" in anchor) {
-        scrollAnchorRef.current = readingAnchor(el, entriesRef.current, anchor.dialogueKey);
+        const last = placement.current;
+        if (last?.anchor !== anchor || last.top !== el.scrollTop)
+          scrollAnchorRef.current = readingAnchor(el, entriesRef.current, anchor.dialogueKey);
       } else if (!autoScrollRef.current) scrollAnchorRef.current = null;
       // Where the reader is goes into the work context kept on this device (#1014).
       localWork?.changed();
@@ -978,15 +1004,15 @@ export function ChatPage() {
 
   const scrollToBottom = useCallback(() => {
     // The request can outlive a visit to this chat.
-    scrollAnchorRef.current = loadingEarlier ? { latest: dialogueKey } : null;
-    if (latestMissing && !loadingEarlier) root.connection.conversation.loadDialogue(dialogueKey);
+    scrollAnchorRef.current = pendingPage ? { latest: dialogueKey } : null;
+    if (latestMissing && !pendingPage) root.connection.conversation.loadDialogue(dialogueKey);
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
       autoScrollRef.current = true;
       setScrolledUp(false);
     }
-  }, [root, dialogueKey, latestMissing, loadingEarlier]);
+  }, [root, dialogueKey, latestMissing, pendingPage]);
 
   /**
    * Pressing Chat while it is shown (D52 N3, as its addendum amends it for
