@@ -1379,6 +1379,49 @@ test("an earlier click during voice-only restoration finishes the resume exactly
   expect(chat.getState().historyLoads[VOYAGE]).toBe(loads + 1);
 });
 
+for (const visit of ["open", "away", "away with live speech"])
+  test(`paging saved speech keeps the latest messages reachable when another chat fills the cache, ${visit}`, async (ctx) => {
+    const revisit = visit !== "open";
+    const { host, ui, reads, conversation, deliver, earlier, latest, network, snapshot } =
+      await pagedChat(ctx, 60);
+    conversation.loadDialogue(VOYAGE);
+    deliver(voyageNotes(21, 40), 21);
+    const background = (i: number) =>
+      network.socket()!.deliver({
+        ...snapshot,
+        sessionId: `voyage-${i}`,
+        ownerId: `crew-${i}`,
+        through: 1,
+        records: [retained(1, "The crew is ready.")],
+      });
+    for (let i = 1; i < 8; i++) background(i);
+    await expect.poll(() => host.textContent).toContain("Voyage note 60.");
+    const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
+    scroll.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    if (revisit) flushSync(() => ui.stores.chat.getState().setActiveSession(SESSION));
+    background(8);
+    if (visit === "away with live speech")
+      network.socket()!.deliver({ ...snapshot, through: 61, records: voyageNotes(61, 1) });
+    deliver(voyageNotes(1, 20));
+    if (revisit) flushSync(() => ui.stores.chat.getState().setActiveSession(VOYAGE));
+    await expect.poll(() => host.textContent).toContain("Voyage note 1.");
+    expect(Object.keys(conversation.state.getState().dialogue)).toHaveLength(8);
+    await userEvent.click(latest);
+    if (revisit) {
+      expect(reads()).toHaveLength(3);
+      expect(reads().at(-1)?.cursor).toBeUndefined();
+      deliver(voyageNotes(21, 40), 21);
+    } else expect(reads()).toHaveLength(2);
+    await expect.poll(() => host.textContent).toContain("Voyage note 60.");
+    if (visit === "away with live speech") expect(host.textContent).toContain("Voyage note 61.");
+    const current = host.querySelector("[data-reading-column]")!.parentElement!;
+    await expect
+      .poll(() => current.scrollHeight - current.scrollTop - current.clientHeight)
+      .toBeLessThan(1);
+  });
+
 for (const revisit of [false, true])
   test(`a jump to latest during an older read restores the tail if that read evicts it, revisit=${revisit}`, async (ctx) => {
     const { host, ui, scroll, reads, earlier, latest, evict, restore } = await fullDialogueCache(

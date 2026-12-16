@@ -1946,11 +1946,14 @@ export function createConversationClient(
           if (!replace || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
+      // Another chat can evict the requested window during a read. Even a
+      // newer live record cannot replace the page that held this cursor.
+      const lostWindow = read?.older && read.before !== old?.before;
       // Automatic continuations extend the same window. Only a fresh
       // snapshot can recover a gap between that window and the latest page.
       const manualThrough =
         queuedThrough ??
-        (read && !read.automatic && !replace
+        (read && !replace && (!read.automatic || lostWindow)
           ? message.through
           : !replace && old
             ? manualSnapshots.get(old)
@@ -2015,15 +2018,27 @@ export function createConversationClient(
       if (manualThrough !== undefined) {
         manualSnapshots.set(page, manualThrough);
         if (
+          lostWindow ||
           overflow ||
           (old && displacedPages.has(old)) ||
           (queuedThrough !== undefined && (message.before ?? 0) > queuedThrough + 1)
         )
           displacedPages.add(page);
       }
-      const entries = Object.entries({ ...current.dialogue, [key]: page })
-        .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
-        .slice(-8);
+      const entries = Object.entries({ ...current.dialogue, [key]: page }).filter(
+        ([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId),
+      );
+      // Background updates must leave the open chat's tail available for
+      // the older page to join. Evict the oldest other chat instead.
+      if (entries.length > 8) {
+        const active =
+          root.stores.chat.getState().activeSessionId ??
+          `dialogue:${current.profile?.historyOwnerId ?? ""}`;
+        entries.splice(
+          entries.findIndex(([k]) => k !== active && k !== key),
+          1,
+        );
+      }
       // The cursor can predate a refresh. Its earlier page must not turn
       // speech recovered by that refresh back into live recognition.
       const restored =
