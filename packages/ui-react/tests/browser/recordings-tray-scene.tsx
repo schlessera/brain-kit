@@ -38,8 +38,15 @@ export async function settled() {
 }
 export function fixture(ctx: TestContext) {
   const net = installFaultNetwork({
-    routes: (url) =>
-      url.pathname.endsWith("/sessions") ? Response.json({ sessions: [] }) : Response.json({}),
+    routes: (url) => {
+      // ChatPage reads the owner's journal on mount. A malformed listing
+      // would trigger a background retry during the local-only tray actions.
+      if (url.pathname === "/api/sessions/ithaca/google/inverses")
+        return Response.json({ inverses: [], unknown: { changes: [] } });
+      return url.pathname.endsWith("/sessions")
+        ? Response.json({ sessions: [] })
+        : Response.json({});
+    },
   });
   const root = createTestRoot({ request: net.request });
   root.stores.connection.getState().setVpnStatus("connected", "odysseus");
