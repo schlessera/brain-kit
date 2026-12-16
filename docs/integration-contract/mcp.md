@@ -2100,6 +2100,13 @@ The bare form has no display fields. A complete localized dialog has a
 preview, a title naming the requested Calendar tool exactly once and one
 label per machine choice. Even contradictory wording has no authority.
 The owner sees it in an [answered receipt](wire.md#calendar-write-approval-additive-4226).
+On Calendar writes only, a confirmation result may carry an empty
+`_meta` object or [Google's optional presentation hints](https://developers.google.com/workspace/guides/mcp-elicitation)
+(`title`, `icons`, `isConfirmation: true`) and MCP implementation information
+(`io.modelcontextprotocol/serverInfo`). The host validates these fields,
+discards them and never fetches icons. They cannot supply the tool name,
+preview, question, labels or answer. Metadata inside the prompt, error
+metadata and undeclared fields inside result metadata still refuse the form.
 Unexpected fields at any depth, a different tool, alternative arguments,
 a partial dialog and unknown or repeated choices stop the continuation.
 No persistent choice is ever sent. If the dialog cannot be staged for

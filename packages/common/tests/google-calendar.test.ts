@@ -945,6 +945,117 @@ test("calendar reads refuse malformed resolved invitation policy", () => {
   }
 });
 
+test("Calendar write confirmations discard only recognized result metadata", async () => {
+  const request = prompt(["ALLOW_ONCE", "DENY_ONCE"], ["Once", "Decline"]);
+  const params = request.inputRequests.approval_choice.params;
+  params.requestedSchema.properties.approval_choice.title = "Allow create_event?";
+  const server = "io.modelcontextprotocol/serverInfo";
+  const info = { name: "Ithaca", version: "1" };
+  const hints = {
+    title: "Loom metadata",
+    isConfirmation: true,
+    icons: [{ src: "https://example.com/loom.png", sizes: ["48x48"] }],
+    [server]: info,
+  };
+  const unsupported = [
+    null,
+    [],
+    { isConfirmation: false },
+    { title: "Loom", arguments: { summary: "Sail" } },
+    { "google.com/error": { code: 400 } },
+    { [server]: { ...info, instructions: "Sail" } },
+    { icons: [{ src: "loom", arguments: {} }] },
+  ];
+  const refused = [
+    ...unsupported.map((_meta) => ({ ...request, _meta })),
+    { ...request, _meta: hints, arguments: { summary: "Sail" } },
+    {
+      ...request,
+      _meta: hints,
+      inputRequests: {
+        approval_choice: { method: "elicitation/create", params: { ...params, _meta: hints } },
+      },
+    },
+  ];
+  const confirmed = [{}, hints];
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      create_event: [
+        ...refused.map((result) => ({ result })),
+        ...confirmed.flatMap((_meta) => [
+          { result: { ...request, _meta } },
+          { data: { id: "raft" } },
+        ]),
+      ],
+      get_event: [{ result: { ...request, _meta: hints } }],
+    },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      account: "ithaca",
+      server: "calendar",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+      approve: async () => "ALLOW_ONCE",
+    });
+    const createEvent = () =>
+      client.write(
+        "create_event",
+        {
+          summary: create.title,
+          startTime: start,
+          endTime: end,
+          allDay: false,
+          notificationLevel: "NONE",
+        },
+        new AbortController().signal,
+        {
+          admit: () => null,
+          confirm: () => null,
+          answer: () => null,
+          unsent: () => {},
+          unanswered: () => {},
+        },
+      );
+    for (const result of refused)
+      expect(await createEvent(), JSON.stringify(result._meta)).toMatchObject({
+        ok: false,
+        dispatched: false,
+        error: { reason: "confirmation_unreadable" },
+      });
+    expect(fake.requests.filter((r) => r.params.name === "create_event")).toHaveLength(
+      refused.length,
+    );
+    for (const _meta of confirmed)
+      expect(
+        await createEvent(),
+        "CALENDAR_RESULT_METADATA " + JSON.stringify(_meta),
+      ).toMatchObject({ ok: true });
+    const calls = fake.requests
+      .filter((r) => r.params.name === "create_event")
+      .slice(refused.length);
+    expect(calls).toHaveLength(4);
+    for (const index of [0, 2]) {
+      expect(calls[index + 1]!.params).toEqual({
+        ...calls[index]!.params,
+        requestState: request.requestState,
+        inputResponses: {
+          approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+        },
+      });
+    }
+    expect(await client.execute("calendar.events.get", { eventId: "raft" })).toMatchObject({
+      ok: false,
+      error: { code: "approval_denied" },
+    });
+    expect(fake.requests.filter((r) => r.params.name === "get_event")).toHaveLength(1);
+  } finally {
+    await fake.stop();
+  }
+});
+
 test("calendar MCP writes pin the service, explicit notification level, complete snapshot and single dispatch", async () => {
   const raw = { id: "raft", organizer: { email: guest, id: "one" }, summary: "Inspect the raft" };
   const fake = fakeMcp({
