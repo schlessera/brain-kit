@@ -589,9 +589,14 @@ test("a jump to latest waits for automatic paging when live arrivals displace sa
   await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
 });
 
-for (const through of [600, 2200])
-  test(`the earlier button reveals the first visible rows after an empty automatic page, through=${through}`, async (ctx) => {
-    const { host, conversation, deliver, earlier, latest, reads } = await pagedChat(ctx, through);
+for (const [through, notice] of [
+  [600, false],
+  [2200, false],
+  [600, true],
+] as const)
+  test(`the earlier button reveals the first visible rows after an empty automatic page, through=${through}, notice=${notice}`, async (ctx) => {
+    const { host, conversation, deliver, earlier, latest, reads, network, snapshot } =
+      await pagedChat(ctx, through);
     const empty = (first: number, count: number) =>
       Array.from({ length: count }, (_, i) => retained(first + i, "", "output"));
     conversation.loadDialogue(VOYAGE);
@@ -599,8 +604,22 @@ for (const through of [600, 2200])
       deliver(empty(first, 200), first, String(first));
       await Promise.resolve();
     }
-    deliver([...voyageNotes(401, 40), ...empty(441, 160)], 401);
+    const initial: DialogueRecord[] = voyageNotes(401, 40);
+    if (notice) {
+      // An unmatched range puts a notice before the first spoken row.
+      const text = "Sail on.";
+      const digest = new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+      ).toHex();
+      initial[39] = {
+        sequence: 440,
+        identity: "text:answer:0",
+        evidence: { kind: "backend", turnId: "answer", start: 0, end: text.length, digest, text },
+      };
+    }
+    deliver([...initial, ...empty(441, 160)], 401);
     await expect.poll(() => host.textContent).toContain("Voyage note 401.");
+    if (notice) expect(host.textContent).toContain("Original discussion position unknown.");
     const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
     column.parentElement!.scrollTop = 0;
     await expect.poll(() => latest.elements()).toHaveLength(1);
@@ -610,9 +629,15 @@ for (const through of [600, 2200])
     deliver(empty(201, 200), 201, "oldest");
     await Promise.resolve();
     expect(reads().at(-1)?.cursor).toBe("oldest");
+    if (notice) {
+      network
+        .socket()!
+        .deliver({ ...snapshot, through: 601, records: [retained(601, "The crew is ready.")] });
+      await expect.poll(() => column.textContent).toContain("The crew is ready.");
+    }
     deliver(voyageNotes(1, 200));
     await expect.poll(() => earlier.element().textContent).toContain("hidden");
-    expect(earlier.element().textContent).toContain("160 hidden");
+    expect(earlier.element().textContent).toContain(notice ? "161 hidden" : "160 hidden");
     expect(column.textContent).toContain("Voyage note 161.");
     expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
   });
