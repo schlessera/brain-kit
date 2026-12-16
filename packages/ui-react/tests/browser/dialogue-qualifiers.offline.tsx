@@ -996,6 +996,59 @@ test("the earlier button keeps a click made while a resumed chat refreshes its s
   expect(latest.elements()).toHaveLength(1);
 });
 
+test("an earlier click during refresh keeps missed speech before a newer live arrival", async (ctx) => {
+  const { host, conversation, earlier, reads, deliver, snapshot, network } = await pagedChat(
+    ctx,
+    2,
+  );
+  conversation.state.setState({
+    dialogue: { [VOYAGE]: { ...snapshot, before: 2, cursor: "older", records: voyageNotes(2, 1) } },
+    dialogueRestoredThrough: { [VOYAGE]: 2 },
+  });
+  await expect.poll(() => earlier.elements()).toHaveLength(1);
+  conversation.loadDialogue(VOYAGE);
+  await userEvent.click(earlier);
+  const socket = network.socket()!;
+  socket.deliver({ ...snapshot, through: 4, records: voyageNotes(4, 1) });
+  socket.deliver({
+    ...snapshot,
+    through: 3,
+    records: voyageNotes(2, 2),
+    requestId: reads()[0]!.requestId,
+    before: 2,
+    cursor: "recent",
+  });
+  expect(reads()[1]?.cursor).toBe("older");
+  deliver(voyageNotes(1, 1));
+  await expect.poll(() => host.textContent).toContain("Voyage note 1.");
+  expect(host.textContent).toContain("Voyage note 3.");
+  expect(host.textContent).toContain("Voyage note 4.");
+});
+
+test("an earlier click during voice-only restoration finishes the resume exactly once", async (ctx) => {
+  const { ui, network, host, earlier, reads, snapshot } = await fullDialogueCache(ctx, "");
+  const chat = ui.stores.chat;
+  chat.getState().setHistoryOwner(VOYAGE, snapshot.ownerId);
+  chat.setState({ buffers: {} });
+  await expect.poll(reads).toHaveLength(1);
+  expect(reads()[0]?.ownerId).toBe(snapshot.ownerId);
+  const loads = chat.getState().historyLoads[VOYAGE] ?? 0;
+  await userEvent.click(earlier);
+  const reply = (records: DialogueRecord[]) =>
+    network.socket()!.deliver({
+      ...snapshot,
+      sessionId: undefined,
+      records,
+      requestId: reads().at(-1)!.requestId,
+    });
+  reply([retained(2001, "Ithaca is in sight.", "output")]);
+  expect(reads()[1]?.cursor).toBe("older");
+  reply([retained(1, "The sail is set.", "output")]);
+  await expect.poll(() => host.textContent).toContain("The sail is set.");
+  expect(reads()).toHaveLength(2);
+  expect(chat.getState().historyLoads[VOYAGE]).toBe(loads + 1);
+});
+
 for (const revisit of [false, true])
   test(`a jump to latest during an older read restores the tail if that read evicts it, revisit=${revisit}`, async (ctx) => {
     const { host, ui, scroll, reads, earlier, latest, evict, restore } = await fullDialogueCache(

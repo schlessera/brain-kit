@@ -1872,19 +1872,24 @@ export function createConversationClient(
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
     if (previousPage && previousPage.generation !== message.generation && !read) return;
-    // The refresh confirms the same archive. Keep the requested window
-    // instead of starting again at the tail and discarding the click.
-    if (
+    // Merge a matching refresh into the clicked window. Its records can
+    // fill a gap even when a live arrival has advanced the last sequence.
+    const restoredThrough = state.getState().dialogueRestoredThrough[key] ?? previousPage?.through;
+    const queuedThrough =
       read?.queuedCursor &&
       key === read.key &&
       previousPage?.cursor === read.queuedCursor &&
       previousPage.ownerId === message.ownerId &&
       previousPage.generation === message.generation &&
-      message.through >= (state.getState().dialogueRestoredThrough[key] ?? previousPage.through)
-    ) {
-      if (message.through > previousPage.through) displacedPages.add(previousPage);
-      requestDialogue(key, true, false);
-      return;
+      restoredThrough !== undefined &&
+      message.through >= restoredThrough
+        ? restoredThrough
+        : undefined;
+    if (read?.ownerId && !read.older && !message.sessionId) {
+      // Confirm the voice-only buffer before publishing the owner. The
+      // restoration driver retries an unconfirmed chat on every store update.
+      root.stores.chat.getState().setMessages(read.key, []);
+      root.stores.chat.getState().noteHistoryLoaded(read.key);
     }
     if (!message.sessionId) root.stores.chat.getState().setHistoryOwner(key, message.ownerId);
     const selected = root.stores.chat.getState().activeSessionId;
@@ -1904,11 +1909,6 @@ export function createConversationClient(
       root.stores.chat.getState().setActiveSession(message.sessionId);
       send({ type: "session_resume", sessionId: message.sessionId });
     }
-    if (read?.ownerId && !read.older && !message.sessionId) {
-      root.stores.chat.getState().setMessages(read.key, []);
-      root.stores.chat.getState().noteHistoryLoaded(read.key);
-      // There is deliberately no backend transcript or synthetic turn.
-    }
     let refreshCursor = false;
     let continueSnapshot = false;
     state.setState((current) => {
@@ -1917,17 +1917,20 @@ export function createConversationClient(
         Object.values(current.dialogue).find((p) => p.ownerId === message.ownerId);
       if (old && old.generation !== message.generation && !read) return current;
       const merged = new Map<number, DialogueRecord>();
-      // A new snapshot replaces old pages, retaining a live tail above H.
+      // Only a replacing snapshot drops old pages below its high-water mark.
+      const replace = read && !read.older && queuedThrough === undefined;
       if (old && old.generation === message.generation)
         for (const r of old.records)
-          if (!read || read.older || r.sequence > message.through) merged.set(r.sequence, r);
+          if (!replace || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
-      const manualThrough = read
-        ? read.older && !read.automatic
-          ? message.through
-          : undefined
-        : old && manualSnapshots.get(old);
+      const manualThrough =
+        queuedThrough ??
+        (read
+          ? read.older && !read.automatic
+            ? message.through
+            : undefined
+          : old && manualSnapshots.get(old));
       const preferOlder = manualThrough !== undefined;
       const liveCount =
         manualThrough === undefined
@@ -1940,6 +1943,7 @@ export function createConversationClient(
       // the same page instead of skipping its oldest records.
       if (overflow && read?.automatic && read.older) return current;
       continueSnapshot =
+        queuedThrough === undefined &&
         !!(read?.automatic || read?.resumeAutomatic) &&
         window.room &&
         !!message.cursor &&
@@ -1958,13 +1962,20 @@ export function createConversationClient(
           message.through,
         ),
         records,
-        before: read ? message.before : old?.before,
-        cursor: read ? message.cursor : old?.cursor,
-        ...(overflow && !read?.older ? { before: message.before ?? old?.before } : {}),
+        before: read && queuedThrough === undefined ? message.before : old?.before,
+        cursor: read && queuedThrough === undefined ? message.cursor : old?.cursor,
+        ...(overflow && !read?.older && queuedThrough === undefined
+          ? { before: message.before ?? old?.before }
+          : {}),
       };
       if (manualThrough !== undefined) {
         manualSnapshots.set(page, manualThrough);
-        if (overflow || (old && displacedPages.has(old))) displacedPages.add(page);
+        if (
+          overflow ||
+          (old && displacedPages.has(old)) ||
+          (queuedThrough !== undefined && (message.before ?? 0) > queuedThrough + 1)
+        )
+          displacedPages.add(page);
       }
       const entries = Object.entries({ ...current.dialogue, [key]: page })
         .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
@@ -1974,7 +1985,9 @@ export function createConversationClient(
         dialogueRestoredThrough: Object.fromEntries(
           entries.map(([k]) => [
             k,
-            k === key && read ? message.through : (current.dialogueRestoredThrough[k] ?? -1),
+            k === key && read
+              ? (queuedThrough ?? message.through)
+              : (current.dialogueRestoredThrough[k] ?? -1),
           ]),
         ),
         dialogueNotice: unsavedOverflow
@@ -1999,6 +2012,8 @@ export function createConversationClient(
           moveUnassignedWork(from, message.sessionId);
       }
     }
+    if (queuedThrough !== undefined && retained?.cursor === read?.queuedCursor)
+      requestDialogue(key, true, false);
     if (continueSnapshot && retained)
       queueMicrotask(() => {
         const current = state.getState().dialogue[key];
