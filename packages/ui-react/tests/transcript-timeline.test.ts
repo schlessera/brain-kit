@@ -1846,12 +1846,17 @@ test("a missing final witness keeps restored text with its own tool turn", () =>
         .getState()
         .buffers.source!.messages.map((m) => ({ ...m, fromHistory: true })),
     );
-    const rows = transcriptTimelineFor(root.stores.chat)
-      .state.getState()
-      .entries.filter((e) => e.sessionId === "voyage" && e.kind === "message")
-      .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
-      .filter(Boolean);
-    expect(rows).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    const rows = () =>
+      transcriptTimelineFor(root.stores.chat)
+        .state.getState()
+        .entries.filter((e) => e.sessionId === "voyage" && e.kind === "message")
+        .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
+        .filter(Boolean);
+    expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    const voice = root.connection.conversation.state;
+    const page = voice.getState().dialogue.voyage!;
+    voice.setState({ dialogue: { voyage: { ...page, records: page.records.slice(2) } } });
+    expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
   } finally {
     root.dispose();
   }

@@ -259,6 +259,9 @@ export function createConversationClient(
   }));
   let durableAvailable = false;
   let dialoguePrincipalKey: string | undefined;
+  // Remember which snapshot the reader paged into while live records
+  // advance the displayed page's high-water mark.
+  const manualSnapshots = new WeakMap<DialoguePage, number>();
   const dialogueReads = new Map<
     string,
     {
@@ -1834,10 +1837,16 @@ export function createConversationClient(
           if (!read || read.older || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
-      const preferOlder = !!read?.older && !read.automatic;
-      const liveCount = preferOlder
-        ? records.length - 1 - records.findLastIndex((r) => r.sequence <= message.through)
-        : 0;
+      const manualThrough = read
+        ? read.older && !read.automatic
+          ? message.through
+          : undefined
+        : old && manualSnapshots.get(old);
+      const preferOlder = manualThrough !== undefined;
+      const liveCount =
+        manualThrough === undefined
+          ? 0
+          : records.length - 1 - records.findLastIndex((r) => r.sequence <= manualThrough);
       const window = dialogueWindow(records, preferOlder, liveCount);
       const overflow = records.length > window.count;
       // Live arrivals can consume the reserved room during an automatic read.
@@ -1850,11 +1859,14 @@ export function createConversationClient(
         !!message.cursor &&
         !!message.before &&
         (read.before === undefined || message.before < read.before);
-      if (overflow && !read) refreshCursor = true;
+      if (overflow && !read && !preferOlder) refreshCursor = true;
       if (overflow && preferOlder) {
         const available = window.count - liveCount;
-        if (available < message.records.length) return current;
-        records = records.slice(0, available).concat(records.slice(records.length - liveCount));
+        if (read && available < message.records.length) return current;
+        records =
+          available > 0
+            ? records.slice(0, available).concat(records.slice(records.length - liveCount))
+            : records.slice(-window.count);
       } else if (overflow) records = records.slice(-window.count);
       const page = {
         ...message,
@@ -1867,6 +1879,7 @@ export function createConversationClient(
         cursor: read ? message.cursor : old?.cursor,
         ...(overflow && !read?.older ? { before: message.before ?? old?.before } : {}),
       };
+      if (manualThrough !== undefined) manualSnapshots.set(page, manualThrough);
       const entries = Object.entries({ ...current.dialogue, [key]: page })
         .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
         .slice(-8);

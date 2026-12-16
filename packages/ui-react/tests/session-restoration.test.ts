@@ -893,4 +893,11 @@ test("an automatic page displaced by a live arrival stays available to manual pa
   const retained = client.state.getState().dialogue[OGYGIA]!.records;
   expect(retained.slice(-2).map((r) => r.sequence)).toEqual([2001, 2002]);
   expect(retained.length).toBe(2000);
+  const reads = socket.frames("dialogue_read").length;
+  socket.deliver({ ...page, through: 2003, records: [row(2003)] });
+  await Promise.resolve();
+  const updated = client.state.getState().dialogue[OGYGIA]!.records;
+  expect(updated[0]?.sequence).toBe(1);
+  expect(updated.at(-1)?.sequence).toBe(2003);
+  expect(socket.frames("dialogue_read").length).toBe(reads);
 });

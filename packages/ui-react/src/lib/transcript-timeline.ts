@@ -604,6 +604,7 @@ export function createTranscriptTimeline(
                 Math.max(slot, positions.get(run.key)?.afterHostSequence ?? 0),
               );
             else if (nativeAfter.has(primary)) nativeAfter.set(run.key, nativeAfter.get(primary)!);
+            else if (message.fromHistory) nativeAfter.set(run.key, 0);
             entries.push({
               kind: "message",
               sessionId,
