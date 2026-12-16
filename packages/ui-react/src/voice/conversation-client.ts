@@ -298,6 +298,10 @@ export function createConversationClient(
   // Remember which snapshot the reader paged into while live records
   // advance the displayed page's high-water mark.
   const manualSnapshots = new WeakMap<DialoguePage, number>();
+  function pinSnapshot(key: string, page: DialoguePage) {
+    if (!manualSnapshots.has(page))
+      manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
+  }
   const dialogueReads = createStore<DialogueReads>(() => new Map());
   readsByClient.set(state, dialogueReads);
   function finishRead(id: string) {
@@ -320,7 +324,8 @@ export function createConversationClient(
       const page = state.getState().dialogue[key];
       if (older && !automatic && !read.older && page?.cursor) {
         // A resumed chat can still show its cache during a snapshot read.
-        // Remember the cursor the reader actually clicked.
+        // Protect the clicked page immediately, before the next live frame.
+        pinSnapshot(key, page);
         dialogueReads.setState(
           new Map(dialogueReads.getState()).set(id, { ...read, queuedCursor: page.cursor }),
           true,
@@ -335,7 +340,7 @@ export function createConversationClient(
         page &&
         read.before === page.before
       ) {
-        manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
+        pinSnapshot(key, page);
         dialogueReads.setState(
           new Map(dialogueReads.getState()).set(id, {
             ...read,
@@ -368,8 +373,7 @@ export function createConversationClient(
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
     if (!sent) finishRead(requestId);
-    else if (older && !automatic && page)
-      manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
+    else if (older && !automatic && page) pinSnapshot(key, page);
   }
   let generation = 0;
   let disposed = false;
@@ -1883,7 +1887,7 @@ export function createConversationClient(
       previousPage.generation === message.generation &&
       restoredThrough !== undefined &&
       message.through >= restoredThrough
-        ? restoredThrough
+        ? (manualSnapshots.get(previousPage) ?? restoredThrough)
         : undefined;
     if (read?.ownerId && !read.older && !message.sessionId) {
       // Confirm the voice-only buffer before publishing the owner. The
@@ -1980,14 +1984,18 @@ export function createConversationClient(
       const entries = Object.entries({ ...current.dialogue, [key]: page })
         .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
         .slice(-8);
+      // The cursor can predate a refresh. Its earlier page must not turn
+      // speech recovered by that refresh back into live recognition.
+      const restored =
+        read?.older && old?.ownerId === message.ownerId && old.generation === message.generation
+          ? Math.max(current.dialogueRestoredThrough[key] ?? -1, message.through)
+          : message.through;
       return {
         dialogue: Object.fromEntries(entries),
         dialogueRestoredThrough: Object.fromEntries(
           entries.map(([k]) => [
             k,
-            k === key && read
-              ? (queuedThrough ?? message.through)
-              : (current.dialogueRestoredThrough[k] ?? -1),
+            k === key && read ? restored : (current.dialogueRestoredThrough[k] ?? -1),
           ]),
         ),
         dialogueNotice: unsavedOverflow

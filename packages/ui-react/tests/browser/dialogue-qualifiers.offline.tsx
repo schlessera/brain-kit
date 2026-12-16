@@ -978,20 +978,24 @@ for (const kind of ["input", "output"] as const)
   });
 
 test("the earlier button keeps a click made while a resumed chat refreshes its snapshot", async (ctx) => {
-  const { host, conversation, earlier, latest, reads, restore, evict } = await fullDialogueCache(
-    ctx,
-    "",
-  );
+  const { host, conversation, earlier, latest, reads, restore, evict, network, snapshot } =
+    await fullDialogueCache(ctx, "");
   conversation.loadDialogue(VOYAGE);
   expect(reads()).toHaveLength(1);
   expect(reads()[0]!.cursor).toBeUndefined();
   await userEvent.click(earlier);
   expect(reads()).toHaveLength(1);
+  network
+    .socket()!
+    .deliver({ ...snapshot, through: 2002, records: [retained(2002, "Ready to land.")] });
+  expect(conversation.state.getState().dialogue[VOYAGE]!.records[0]!.sequence).toBe(2);
   restore();
   await expect.poll(reads).toHaveLength(2);
   expect(reads()[1]!.cursor).toBe("older");
   evict();
   await expect.poll(() => host.textContent).toContain("The sail is set.");
+  expect(conversation.state.getState().dialogue[VOYAGE]!.records[1]!.sequence).toBe(2);
+  expect(host.textContent).toContain("Ready to land.");
   expect(earlier.elements()).toHaveLength(0);
   expect(latest.elements()).toHaveLength(1);
 });
@@ -1010,19 +1014,41 @@ test("an earlier click during refresh keeps missed speech before a newer live ar
   await userEvent.click(earlier);
   const socket = network.socket()!;
   socket.deliver({ ...snapshot, through: 4, records: voyageNotes(4, 1) });
+  const missed = retained(3, "Voyage note 3.");
   socket.deliver({
     ...snapshot,
     through: 3,
-    records: voyageNotes(2, 2),
+    records: [
+      ...voyageNotes(2, 1),
+      {
+        ...missed,
+        evidence: {
+          ...missed.evidence,
+          event: {
+            kind: "input_fragment",
+            utteranceId: "voyage-note",
+            sequence: 3,
+            text: "Voyage note 3.",
+            finalization: "interim",
+            certainty: "known",
+            confidence: 0.9,
+            origin: "user",
+          },
+        },
+      } satisfies DialogueRecord,
+    ],
     requestId: reads()[0]!.requestId,
     before: 2,
     cursor: "recent",
   });
   expect(reads()[1]?.cursor).toBe("older");
+  expect(conversation.state.getState().dialogueRestoredThrough[VOYAGE]).toBe(3);
   deliver(voyageNotes(1, 1));
   await expect.poll(() => host.textContent).toContain("Voyage note 1.");
   expect(host.textContent).toContain("Voyage note 3.");
   expect(host.textContent).toContain("Voyage note 4.");
+  expect(host.querySelector("[data-conversation-recognition] [aria-busy=true]")).toBeNull();
+  expect(conversation.state.getState().dialogueRestoredThrough[VOYAGE]).toBe(3);
 });
 
 test("an earlier click during voice-only restoration finishes the resume exactly once", async (ctx) => {
