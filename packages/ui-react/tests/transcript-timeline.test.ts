@@ -1641,3 +1641,108 @@ test("tool start, intervening speech, result and answer have distinct positions 
     root.dispose();
   }
 });
+
+for (const withText of [true, false])
+  test(
+    withText
+      ? "streaming text keeps its witnessed prefix before the tool during journal lag"
+      : "a positioned tool leaves no idle thinking status in progress",
+    () => {
+      const root = createBrainUiRoot({ storage: null });
+      try {
+        const chat = root.stores.chat.getState();
+        chat.addUserMessage("voyage", "Check");
+        chat.startAssistantMessage("voyage", "mast");
+        if (withText) chat.appendText("voyage", "Looking");
+        chat.startToolCall("voyage", "rope", "Read");
+        const voice = root.connection.conversation.state;
+        const publish = (done: boolean) =>
+          voice.setState({
+            dialogue: {
+              voyage: {
+                sessionId: "voyage",
+                ownerId: "ithaca",
+                generation: 1,
+                through: done ? 4 : withText ? 3 : 2,
+                coverage: "complete",
+                records: [
+                  {
+                    sequence: 1,
+                    identity: "request",
+                    evidence: { kind: "request", turnId: "mast" },
+                  },
+                  ...(withText
+                    ? [
+                        {
+                          sequence: 2,
+                          identity: "text",
+                          evidence: {
+                            kind: "backend" as const,
+                            turnId: "mast",
+                            start: 0,
+                            end: 7,
+                            text: "Looking",
+                            digest: "a".repeat(64),
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    sequence: withText ? 3 : 2,
+                    identity: "call",
+                    evidence: { kind: "tool", turnId: "mast", phase: "call", toolUseId: "rope" },
+                  },
+                  ...(done
+                    ? [
+                        {
+                          sequence: 4,
+                          identity: "end",
+                          evidence: {
+                            kind: "backend" as const,
+                            turnId: "mast",
+                            start: 7,
+                            end: 11,
+                            text: "Done",
+                            digest: "b".repeat(64),
+                          },
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            },
+          });
+        publish(false);
+        const timeline = transcriptTimelineFor(root.stores.chat).state;
+        const rows = () =>
+          timeline
+            .getState()
+            .entries.map((e) =>
+              e.kind === "message" && e.section === "tool" ? "tool" : entryText(e),
+            )
+            .filter(Boolean);
+        if (!withText) {
+          expect(rows()).toEqual(["Check", "tool"]);
+          const progress = timeline
+            .getState()
+            .entries.flatMap((e) =>
+              e.kind === "message" && e.section === "progress"
+                ? [transcriptMessage(e).isStreaming]
+                : [],
+            );
+          expect(progress).toEqual([false]);
+          return;
+        }
+        expect(rows()).toEqual(["Check", "Looking", "tool"]);
+        chat.appendText("voyage", "Done");
+        expect(timeline.getState().entries.find((e) => entryText(e) === "Looking")?.key).toBe(
+          "dialogue:2",
+        );
+        expect(rows()).toEqual(["Check", "Looking", "tool", "Done"]);
+        publish(true);
+        expect(rows()).toEqual(["Check", "Looking", "tool", "Done"]);
+      } finally {
+        root.dispose();
+      }
+    },
+  );

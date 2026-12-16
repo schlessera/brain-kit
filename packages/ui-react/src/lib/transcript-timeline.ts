@@ -654,7 +654,7 @@ export function createTranscriptTimeline(
       }
     }
     // A range is only a position witness for exact backend-owned text.
-    const replaced = new Set<ChatMessage>();
+    const replaced = new Map<ChatMessage, { end: number; sequence: number }>();
     const committedAnswers: MessageEntry[] = [];
     for (const [turnId, ranges] of backendRanges) {
       const messageEntry = assistants.get(turnId);
@@ -666,19 +666,24 @@ export function createTranscriptTimeline(
         .filter((p) => p.kind === "text")
         .map((p) => p.text)
         .join("");
-      const complete =
-        ranges[0]?.start === 0 &&
-        ranges.at(-1)?.end === text.length &&
-        ranges.every((r, i) => i === 0 || ranges[i - 1]!.end === r.start);
-      if (!complete || !ranges.every((r) => text.slice(r.start, r.end) === r.text)) {
-        // A partial page or a delayed write must never truncate native text.
+      const last = ranges.at(-1)!;
+      const exact = ranges.every(
+        (r, i) =>
+          r.start === (ranges[i - 1]?.end ?? 0) &&
+          r.end <= text.length &&
+          text.slice(r.start, r.end) === r.text,
+      );
+      const partial = last.end !== text.length;
+      if (!exact || partial) {
         if (!messageEntry.message.isStreaming) gap();
-        continue;
+        // Keep verified rows stable while the journal catches up. Only a
+        // split message has arrival runs to carry the remaining native text.
+        if (!exact || messageEntry.section === "whole") continue;
       }
       // No other event interrupted this turn. Its native parts already
       // interleave text and tools, including on hosts predating tool records.
       if (messageEntry.section === "whole" && requests.has(turnId)) continue;
-      replaced.add(messageEntry.message);
+      replaced.set(messageEntry.message, last);
       if (messageEntry.section === "whole") messageEntry.section = "progress";
       for (const r of ranges) {
         const arrivalKey = `dialogue:${r.sequence}`;
@@ -694,10 +699,22 @@ export function createTranscriptTimeline(
     }
     if (replaced.size) {
       entries = entries
-        .filter(
-          (entry) =>
-            entry.kind !== "message" || entry.section !== "answer" || !replaced.has(entry.message),
-        )
+        .filter((entry) => {
+          if (entry.kind !== "message" || entry.section !== "answer") return true;
+          const prefix = replaced.get(entry.message);
+          if (!prefix) return true;
+          if ((entry.end ?? Infinity) <= prefix.end) return false;
+          entry.start = Math.max(entry.start ?? 0, prefix.end);
+          ordered.delete(entry.key);
+          nativeAfter.set(
+            entry.key,
+            Math.max(
+              prefix.sequence,
+              nativeAfter.get(entry.key) ?? positions.get(entry.key)?.afterHostSequence ?? 0,
+            ),
+          );
+          return true;
+        })
         .concat(committedAnswers);
     }
     for (const output of inputs.outputs) {
@@ -1152,13 +1169,15 @@ function projectTranscriptMessage(
       retry: undefined,
     };
   }
+  const parts = m.parts.filter(
+    (p) =>
+      p.kind !== "text" && (p.kind !== "tool" || !entry.positionedTools?.includes(p.toolIndex)),
+  );
   return {
     ...m,
     content: "",
-    parts: m.parts.filter(
-      (p) =>
-        p.kind !== "text" && (p.kind !== "tool" || !entry.positionedTools?.includes(p.toolIndex)),
-    ),
+    parts,
+    isStreaming: entry.positionedTools?.length && !parts.length && !m.retry ? false : m.isStreaming,
     askUserExchanges: projectedExchanges(entry),
     blocks: undefined,
   };
