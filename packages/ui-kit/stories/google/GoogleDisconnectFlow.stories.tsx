@@ -334,7 +334,7 @@ export const Partial = meta.story({
 export const PartialNarrow = Partial.extend({ ...narrow });
 
 /**
- * Every step finished, but two Gmail writes the disconnect cancelled may have
+ * Every step finished, but two Google writes the disconnect cancelled may have
  * reached Google first (#5599 item 35): named under what didn't finish, in
  * the hosting guide's words, with no Preview again, since nothing can finish
  * them.
@@ -352,7 +352,7 @@ export const UnrecordedWrites = meta.story({
       [...unfinished.querySelectorAll("li")].map((li) => li.textContent),
       "the cancelled writes, in the guide's words",
     ).toEqual([
-      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+      "Google may have received 2 changes before disconnect. Their outcomes are unknown. No audit entries were kept.",
     ]);
     await expect(
       canvas.queryByRole("button", { name: "Preview again" }),

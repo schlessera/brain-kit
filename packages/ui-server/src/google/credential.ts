@@ -67,7 +67,10 @@
  * client secret or the key. `status()` never rejects: an exception anywhere
  * in the probe answers `probe_failed`.
  */
-import { googleAccountsMatch } from "@schlessera/brain-common/internal/google-operations";
+import {
+  CALENDAR_WRITE_SCOPE,
+  googleAccountsMatch,
+} from "@schlessera/brain-common/internal/google-operations";
 import {
   completeGoogleDisconnectPurge,
   createGoogleTokenReader,
@@ -293,6 +296,7 @@ export interface GoogleCredential {
         account: NonNullable<GoogleAvailabilityStatus["account"]>;
       },
     ) => boolean,
+    requiredScope?: string,
   ): Promise<string>;
   /**
    * `McpConnection.onInvalidToken`: Google rejected a token. Forces a
@@ -312,16 +316,20 @@ export interface GoogleCredential {
         account: NonNullable<GoogleAvailabilityStatus["account"]>;
       },
     ) => boolean,
+    requiredScope?: string,
   ): Promise<boolean>;
   /** The probe: configuration, home, token file and revocation. Reaches no network. Never rejects. */
   status(expectedAccount?: string): Promise<GoogleAvailabilityStatus>;
   /**
-   * The identity a Gmail write runs as: fresh from the token file, never an
-   * alias and never a network request. A connection without the Gmail write
+   * The identity a Google write runs as: fresh from the token file, never an
+   * alias and never a network request. A connection without the requested service’s write
    * scope refuses `unavailable/write_scope_missing` (#5518), so the write
    * engine stops before any pre-read, card or Google request.
    */
-  resolveAccount(expectedAccount: string): Promise<
+  resolveAccount(
+    expectedAccount: string,
+    service?: "gmail" | "calendar",
+  ): Promise<
     | { ok: true; value: string }
     | {
         ok: false;
@@ -784,7 +792,7 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
 
   return {
     maskPaths: masks.paths,
-    async resolveAccount(expectedAccount) {
+    async resolveAccount(expectedAccount, service = "gmail") {
       const status = await this.status(expectedAccount);
       if (status.state !== "available" || !status.account)
         return {
@@ -795,30 +803,41 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
             message: status.detail ?? PROBE_FAILED,
           },
         };
-      if (status.writeScope !== true)
+      if (
+        service === "calendar"
+          ? !status.scopes?.includes(CALENDAR_WRITE_SCOPE)
+          : status.writeScope !== true
+      )
         return {
           ok: false,
           error: {
             code: "unavailable",
             reason: "write_scope_missing",
-            message: WRITE_SCOPE_MISSING,
+            message:
+              service === "calendar"
+                ? WRITE_SCOPE_MISSING.replace("Gmail", "Calendar")
+                : WRITE_SCOPE_MISSING,
           },
         };
       return { ok: true, value: status.account.email.toLowerCase() };
     },
     // The session loads first on every call: the home, the key and the token file, as `inspect` reads them.
-    accessToken: (signal, expectedAccount, issued, admitted) =>
+    accessToken: (signal, expectedAccount, issued, admitted, requiredScope) =>
       session.accessToken(
         signal,
         expectedAccount,
         issued && ((record) => issued(identityOf(record))),
-        admitted && ((record) => admitted(identityOf(record))),
+        (record) =>
+          (!requiredScope || record.scopes.includes(requiredScope)) &&
+          (!admitted || admitted(identityOf(record))),
       ),
-    onInvalidToken: (signal, expectedAccount, admitted) =>
+    onInvalidToken: (signal, expectedAccount, admitted, requiredScope) =>
       session.onInvalidToken(
         signal,
         expectedAccount,
-        admitted && ((record) => admitted(identityOf(record))),
+        (record) =>
+          (!requiredScope || record.scopes.includes(requiredScope)) &&
+          (!admitted || admitted(identityOf(record))),
       ),
     async status(expectedAccount) {
       let status: GoogleAvailabilityStatus;

@@ -1172,6 +1172,9 @@ describe("policy edits", () => {
       { operations: { "gmail.draft.send": "allow" } },
       { operations: { "gmail.unknown": "deny" } },
       { send_to: ["Penelope <penelope@example.com>"] },
+      { invite: ["Penelope <penelope@example.com>"] },
+      { invite: ["*@*"] },
+      { invite: [], send_to: [] },
       { hidden_labels: ["Suitors"] },
       { limits: { items_per_call: 1 } },
     ])
@@ -1185,6 +1188,32 @@ describe("policy edits", () => {
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: "stale" });
     expect(readFileSync(path, "utf8")).toBe(POLICY);
+  });
+
+  test("calendar invitation policy changes require a separate owner review and preserve Gmail", async () => {
+    const s = settings();
+    const invite = ["telemachus@example.com", "*@ithaca.example"];
+    const body = { edit: { invite }, baseHash: sha(POLICY) };
+    s.as("eurymachus");
+    expect((await s.post("/api/google/policy", body)).status).toBe(403);
+    s.as("odysseus");
+    const answer = await s.post("/api/google/policy", body);
+    expect(answer.status, "CALENDAR_INVITE_PROPOSAL").toBe(200);
+    const proposal = (await answer.json()) as GooglePolicyProposalRead;
+    expect(proposal.review.state).toBe("pending");
+    expect(proposal.review.frontmatterDiff).toContain(invite[0]!);
+    expect(proposal.review.rationale).not.toContain("@");
+    expect(readFileSync(path, "utf8"), "CALENDAR_REVIEW_BEFORE_WRITE").toBe(POLICY);
+    const route = `/api/google/policy/${proposal.turn_id}/${proposal.request_id}`;
+    s.as("eurymachus");
+    expect((await s.post(route, { approve: true })).status).toBe(403);
+    expect(readFileSync(path, "utf8")).toBe(POLICY);
+    s.as("odysseus");
+    expect((await (await s.post(route, { approve: true })).json()).state).toBe("updated");
+    expect((await s.read()).policy).toMatchObject({ invite, sendTo: ["self", "*@example.com"] });
+    expect((await s.post("/api/google/policy", { ...body, edit: { invite: [] } })).status).toBe(
+      409,
+    );
   });
 
   test("a control proposes the complete file for review; nothing is written until the owner approves it", async () => {
@@ -1518,7 +1547,11 @@ for (const combined of [true, false])
     });
     const read = await s.read();
     expect(read.account.scopes?.filter((row) => row.scope.startsWith(prefix))).toEqual(
-      scopes.map((scope, index) => ({ scope, needed: true, granted: index < 2 })),
+      [...scopes, prefix + "events"].map((scope, index) => ({
+        scope,
+        needed: true,
+        granted: index < 2,
+      })),
     );
     expect(read.account.scopes?.some((row) => row.scope === READ && row.needed)).toBe(combined);
     await until(() => !s.endpoints.checking(), "Calendar endpoint discovery");
@@ -1531,7 +1564,7 @@ for (const combined of [true, false])
     expect(loop.calls).toEqual([]);
   });
 
-test("Calendar Settings reports actual broader grants once and only flags uncovered access", async () => {
+test("calendar Settings reports actual broader grants once and only flags uncovered access", async () => {
   writeFileSync(path, POLICY.replace("[gmail]", "[calendar]"));
   const prefix = "https://www.googleapis.com/auth/calendar";
   const list = prefix + ".calendarlist.readonly";
@@ -1545,8 +1578,9 @@ test("Calendar Settings reports actual broader grants once and only flags uncove
     return (await s.read()).account.scopes?.filter((row) => row.scope.startsWith(prefix));
   }
   const used = (scope: string) => ({ scope, granted: true, needed: true });
+  const missingWrite = { scope: prefix + ".events", granted: false, needed: true };
   for (const grant of [prefix, prefix + ".readonly"])
-    expect(await rows(grant), "CALENDAR_ACTUAL_GRANT").toEqual([used(grant)]);
+    expect(await rows(grant), "CALENDAR_ACTUAL_GRANT").toEqual([used(grant), missingWrite]);
   expect(await rows(prefix + ".events")).toEqual([
     { scope: list, granted: false, needed: true },
     used(prefix + ".events"),
@@ -1555,11 +1589,13 @@ test("Calendar Settings reports actual broader grants once and only flags uncove
     used(prefix + ".calendarlist"),
     used(events),
     used(prefix + ".freebusy"),
+    missingWrite,
   ]);
   expect(await rows(prefix + ".readonly", list, events, slots)).toEqual([
     used(list),
     used(events),
     used(slots),
+    missingWrite,
     { scope: prefix + ".readonly", granted: true, needed: false },
   ]);
 });

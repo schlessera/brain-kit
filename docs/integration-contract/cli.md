@@ -37,7 +37,7 @@ disconnect, policy }`:
 - `token`: `{ path, present, opens, reason }`. A failed home check stops token
   inspection (`present: false`, `opens: false`, reason names the home failure).
 - `account`: `{ email, subject? }` from the sealed record, or `null`.
-- `scopes`: `{ granted, required, missing, broader, write, warning }`; `granted` is
+- `scopes`: `{ granted, required, missing, broader, write, calendarWrite, warning }`; `granted` is
   `null` when the record could not be opened. `email` and Google's
   `https://www.googleapis.com/auth/userinfo.email` compare as the same scope.
   `missing` compares `granted` with the reads' `required` set and makes reads
@@ -45,7 +45,8 @@ disconnect, policy }`:
   the Gmail write scope is broader only for Calendar alone, and produces a warning. `write`
   (#5518) is `true` when `granted` holds
   `https://www.googleapis.com/auth/gmail.modify`, `false` when it does not,
-  and `null` when `granted` is `null`.
+  and `null` when `granted` is `null`. `calendarWrite` (#4226) uses the same
+  three values for `https://www.googleapis.com/auth/calendar.events`.
 - `connectedAt`: the record's connection timestamp, or `null`.
 - `revocation`: `{ cause, at, kept }` when the account is restricted after a
   definite revocation (since 0.46.0, #5124), else `null`. `cause` is
@@ -123,7 +124,9 @@ It succeeds with `{ account, scopes, home, connectedAt }`, where
 uses `calendar.calendarlist.readonly`, `calendar.events.freebusy` and
 `calendar.events.readonly` under `https://www.googleapis.com/auth/`. Gmail
 uses `gmail.readonly` and is the default when no service is configured.
-With Gmail, `--write` also requests `https://www.googleapis.com/auth/gmail.modify`, the one scope every v1
+With Calendar, `--write` adds `https://www.googleapis.com/auth/calendar.events`
+for the hosted owner flow (#4226). The standalone Calendar commands remain
+read-only. With Gmail, `--write` also requests `https://www.googleapis.com/auth/gmail.modify`, the one scope every v1
 Gmail write tool accepts. Scopes missing from the requested set
 (`scopes_missing`, whose message names them) or beyond it (`scopes_broader`),
 invalid ID-token claims or another address refuse without storing a token. A

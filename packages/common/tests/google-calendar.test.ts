@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inputFor } from "../src/google/mcp/tools.js";
+import { inputFor, readCatalog } from "../src/google/mcp/tools.js";
 import { outputs } from "../src/google/mcp/codecs.js";
 import {
   calendarEscalations,
@@ -15,7 +15,7 @@ import {
   resolveGooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
 import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
-import { fakeMcp, type Listed } from "./support/google-mcp.js";
+import { calendarCatalog, fakeMcp, prompt, type Listed } from "./support/google-mcp.js";
 
 const start = "2026-07-12T10:00:00+03:00";
 const end = "2026-07-12T11:00:00+03:00";
@@ -37,11 +37,15 @@ test("calendar policy accepts the service and applies the invite list before the
     enabled: true,
     account: "odysseus@example.com",
     services: ["calendar"],
-    calendar: { invite: [guest] },
+    calendar: { invite: [guest, "odysseus@example.com"] },
   };
   expect(GooglePolicySchema.safeParse(block).success).toBe(true);
   const policy = resolveGooglePolicy(GooglePolicySchema.parse(block));
   const request = { operation: "calendar.event.create", input: { ...create, attendees: [guest] } };
+  expect(
+    decideGoogleCall({ ...policy, calendar: { invite: [guest] } }, request, principal),
+    "CALENDAR_INVITATION_POLICY_OWNER",
+  ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
   expect(decideGoogleCall(policy, request, principal)).toMatchObject({
     outcome: "needs_card",
     effect: "irreversible",
@@ -117,6 +121,7 @@ test("calendar event inputs require precise targets, explicit recurrence scope a
     { ...create, start: end },
     { ...create, start: "2026-07-12T10:00+03:00" },
     { ...create, attendees: [{ email: guest }] },
+    { ...create, attendees: [{ email: guest, resource: true }] },
     { ...create, attendees: ["Telemachus <" + guest + ">"] },
     { ...create, attendees: [guest, guest] },
     { ...create, end: "2026-07-12" },
@@ -142,6 +147,7 @@ test("calendar event inputs require precise targets, explicit recurrence scope a
 
 const facts = {
   attendees: [],
+  previousAttendees: [],
   visibility: "default",
   eventType: "DEFAULT",
   attachments: false,
@@ -158,6 +164,7 @@ test("calendar update classifies the resulting event, always escalating even whe
   } as const;
   for (const [patch, reason] of [
     [{ attendees: [guest] }, "attendees"],
+    [{ previousAttendees: [guest] }, "attendees"],
     [{ visibility: "public" }, "public"],
     [{ conference: true }, "conference"],
     [{ attachments: true }, "attachments"],
@@ -196,6 +203,14 @@ test("calendar update classifies the resulting event, always escalating even whe
     outcome: "refused",
     cause: "invitee_not_allowed",
   });
+  expect(
+    decideGoogleCall(
+      policy,
+      { ...call, facts: { calendar: { ...facts, previousAttendees: undefined } as never } },
+      principal,
+    ),
+    "CALENDAR_PRIOR_REQUIRED",
+  ).toMatchObject({ outcome: "refused", cause: "invitee_not_allowed" });
   expect(
     decideGoogleCall(policy, { ...call, facts: { calendar: facts } }, principal),
   ).toMatchObject({ outcome: "needs_card" });
@@ -492,8 +507,21 @@ test("calendar explicitly denied invitations stop before a pre-read", () => {
       "invitee_not_allowed",
     );
     expect(
-      decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: [guest] } }, call, principal),
+      decideGoogleCallBeforePreReads(
+        { ...policy, calendar: { invite: [guest, "self"] } },
+        call,
+        principal,
+      ),
     ).toBeNull();
+    if (input.action === "create")
+      expect(
+        decideGoogleCallBeforePreReads(
+          { ...policy, calendar: { invite: [guest] } },
+          call,
+          principal,
+        )?.cause,
+        "CALENDAR_AUTOMATIC_POLICY",
+      ).toBe("invitee_not_allowed");
     expect(
       decideGoogleCallBeforePreReads({ ...policy, calendar: { invite: ["self"] } }, call, principal)
         ?.cause,
@@ -814,5 +842,254 @@ test("calendar reads refuse malformed resolved invitation policy", () => {
       outcome: "refused",
       cause: "policy_invalid",
     });
+  }
+});
+
+test("calendar MCP writes pin the service, explicit notification level, complete snapshot and single dispatch", async () => {
+  const raw = { id: "raft", organizer: { email: guest, id: "one" }, summary: "Inspect the raft" };
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      create_event: [
+        { data: raw },
+        {
+          rawStructuredContent: String.raw`{"id":"raft","organizer":{"id":"other","\u0069d":"one"}}`,
+        },
+        { result: { ...prompt(), isError: true } },
+        { result: { ...prompt(), content: [{ type: "text", text: "Saved" }] } },
+      ],
+      get_event: [{ data: { ...raw, organizer: { email: guest, id: "two" } } }],
+      update_event: [{ data: {} }],
+    },
+  });
+  try {
+    const options = {
+      account: "ithaca",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    };
+    const client = createGoogleMcpClient({ ...options, server: "calendar" });
+    const gmail = createGoogleMcpClient({ ...options, server: "gmail" });
+    const args = {
+      summary: raw.summary,
+      startTime: start,
+      endTime: end,
+      allDay: false,
+      notificationLevel: "NONE",
+    } as const;
+    const signal = new AbortController().signal;
+    const hooks = {
+      admit: () => null,
+      confirm: () => null,
+      answer: () => null,
+      unsent: () => {},
+      unanswered: () => {},
+    };
+    expect(await gmail.write("create_event", args, signal, hooks)).toMatchObject({
+      ok: false,
+      dispatched: false,
+    });
+    expect(
+      await client.write(
+        "create_event",
+        { ...args, notificationLevel: undefined } as never,
+        signal,
+        hooks,
+      ),
+    ).toMatchObject({ ok: false, dispatched: false });
+    expect(
+      await client.write(
+        "update_event",
+        { ...args, eventId: "raft", addedAttendees: [{}] } as never,
+        signal,
+        hooks,
+      ),
+    ).toMatchObject({ ok: false, dispatched: false });
+    expect(fake.requests).toHaveLength(0);
+    const answer = await client.write("create_event", args, signal, hooks);
+    expect(answer.ok, "CALENDAR_WRITE_CODEC").toBe(true);
+    const reread = await client.execute("calendar.events.get", { eventId: "raft" });
+    if (!answer.ok || !reread.ok) throw Error("missing snapshot");
+    expect(answer.value.snapshot).not.toEqual(reread.value.snapshot);
+    expect(
+      await client.write(
+        "update_event",
+        { summary: "Repair", eventId: "raft", notificationLevel: "NONE" },
+        signal,
+        hooks,
+      ),
+    ).toMatchObject({ ok: false, dispatched: true, error: { code: "outcome_unknown" } });
+    expect(
+      await client.write("create_event", args, signal, hooks),
+      "CALENDAR_AMBIGUOUS_REPLY",
+    ).toMatchObject({
+      ok: false,
+      dispatched: true,
+      error: { code: "outcome_unknown", reason: "invalid_json" },
+    });
+    for (const field of ["isError", "content"])
+      expect(
+        await client.write("create_event", args, signal, hooks),
+        "CALENDAR_MIXED_CONFIRMATION " + field,
+      ).toMatchObject({
+        ok: false,
+        dispatched: true,
+        error: { code: "outcome_unknown", reason: "confirmation_unreadable" },
+      });
+    expect(fake.calls).toEqual([
+      "create_event",
+      "get_event",
+      "update_event",
+      "create_event",
+      "create_event",
+      "create_event",
+    ]);
+  } finally {
+    fake.stop();
+  }
+});
+
+test("calendar never admits an irreversible create from standing or session approval", () => {
+  const operation = "calendar.event.create";
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+    operations: { [operation]: "allow" },
+  });
+  const approval = { operation, entity: "action" } as const;
+  for (const tainted of [false, true])
+    for (const extra of [
+      { remembered_approvals: [approval] },
+      { session_allowances: [{ ...approval, remaining_items: 10 }] },
+    ]) {
+      const facts = { ...principal, ...extra, tainted, items: 1 };
+      expect(decideGoogleCall(policy, { operation, input: create }, facts)).toMatchObject({
+        outcome: "needs_card",
+        effect: "irreversible",
+      });
+      expect(
+        decideGoogleCall(policy, { operation, input: create }, { ...facts, card_available: false })
+          .outcome,
+      ).toBe("refused");
+    }
+});
+test("calendar write codecs require matching inclusive start and exclusive end shapes", () => {
+  const args = {
+    summary: create.title,
+    notificationLevel: "NONE",
+    allDay: true,
+    startTime: "2026-07-12",
+    endTime: "2026-07-13",
+  };
+  const codec = inputFor("create_event");
+  expect(codec.safeParse(args).success).toBe(true);
+  for (const patch of [
+    { allDay: false },
+    { endTime: args.startTime },
+    { endTime: end },
+    { startTime: "2026-07-12T08:00Z", endTime: end, allDay: false },
+    { notificationLevel: "NOTIFICATION_LEVEL_UNSPECIFIED" },
+    { attendees: [{ email: guest, optionalAttendee: true }] },
+    { attendeeEmails: [guest] },
+  ]) {
+    expect(codec.safeParse({ ...args, ...patch }).success).toBe(false);
+  }
+});
+
+test("calendar event snapshots preserve every top-level key through the MCP envelope", async () => {
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      get_event: [
+        { rawStructuredContent: '{"id":"raft","__proto__":{"revision":"one"}}' },
+        { rawStructuredContent: '{"id":"raft","__proto__":{"revision":"two"}}' },
+      ],
+    },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      account: "ithaca",
+      server: "calendar",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    });
+    const read = async () => {
+      const result = await client.execute("calendar.events.get", { eventId: "raft" });
+      if (!result.ok) throw Error(result.error.code);
+      return result.value.snapshot;
+    };
+    expect(await read(), "CALENDAR_ALL_KEYS").not.toEqual(await read());
+  } finally {
+    fake.stop();
+  }
+});
+test("calendar event snapshots refuse numbers that lose precision", async () => {
+  const numbers = ["9007199254740993", "9007199254740992", "1.0000000000000001", "1e-500", "1e500"];
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: {
+      get_event: [
+        ...numbers.map((n) => ({
+          rawStructuredContent: '{"id":"raft","extra":[{"revision":' + n + "}]}",
+        })),
+        {
+          rawStructuredContent:
+            '{"id":"raft","revision":123,"literal":"9007199254740993","values":[0.2500,5e-1]}',
+        },
+      ],
+    },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      account: "ithaca",
+      server: "calendar",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    });
+    const read = () => client.execute("calendar.events.get", { eventId: "raft" });
+    for (const n of numbers)
+      expect(await read(), "CALENDAR_EXACT_NUMBER " + n).toMatchObject({
+        ok: false,
+        error: { reason: "invalid_json" },
+      });
+    expect(await read()).toMatchObject({ ok: true });
+  } finally {
+    fake.stop();
+  }
+});
+
+test("calendar invitation catalog accepts only a compatible email object inline or in a local definition", () => {
+  const valid = { type: "object", properties: { email: { type: "string" } }, required: ["email"] };
+  const ref = { $ref: "#/$defs/Attendee" };
+  for (const name of ["create_event", "update_event"] as const) {
+    const schema = calendarCatalog().find((t) => t.name === name)!.inputSchema;
+    const field = name === "create_event" ? "attendees" : "addedAttendees";
+    function supports(items: unknown, definition: unknown = valid) {
+      const properties = { ...schema.properties, [field]: { type: "array", items } };
+      return readCatalog("calendar", [
+        { name, inputSchema: { ...schema, properties, $defs: { Attendee: definition } } },
+      ]).has(name);
+    }
+    expect(supports(valid)).toBe(true);
+    expect(supports(ref)).toBe(true);
+    for (const invalid of [
+      { ...valid, required: null },
+      { ...valid, required: ["email", "resource"] },
+      { ...valid, properties: { email: { type: "number" } } },
+      { ...valid, properties: { email: { type: "string", "x-mcp-header": "Guest" } } },
+      { ...valid, "x-mcp-header": "Guest" },
+      { ...valid, oneOf: [] },
+      { $ref: "https://example.com/Attendee" },
+      { $ref: "#/$defs/Missing" },
+      { ...ref, required: ["guest"] },
+    ]) {
+      expect(supports(invalid), "CALENDAR_INVITEE_SCHEMA").toBe(false);
+      expect(supports(ref, invalid), "CALENDAR_INVITEE_DEFINITION").toBe(false);
+    }
+    expect(supports(ref, ref)).toBe(false);
   }
 });

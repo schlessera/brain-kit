@@ -21,6 +21,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
+  CALENDAR_WRITE_SCOPE,
   calendarReadOperations,
   decideGoogleCall,
   googleAccountsMatch,
@@ -172,6 +173,7 @@ interface GoogleStatus {
     missing: string[];
     broader: string[];
     write: boolean | null;
+    calendarWrite: boolean | null;
     warning: string | null;
   };
   connectedAt: string | null;
@@ -581,6 +583,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         required,
         missing,
         broader,
+        calendarWrite: record ? granted.includes(CALENDAR_WRITE_SCOPE) : null,
         write: record ? granted.includes(GOOGLE_GMAIL_WRITE_SCOPE) : null,
         warning: broader.length
           ? "The token grants scopes beyond the ones brain google connect asks for. Connect the account again."

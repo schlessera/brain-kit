@@ -346,7 +346,7 @@ const REFUSALS: Record<
   invitee_not_allowed: {
     code: "policy_denied",
     message: () =>
-      "The resulting guest list is unknown or contains an address outside google.calendar.invite.",
+      "The previous or resulting guest list is unknown or contains an address outside google.calendar.invite.",
   },
   recipient_not_allowed: {
     code: "policy_denied",
@@ -823,13 +823,24 @@ function decide(
     if (facts.target_label_ids.some((label) => hidden.includes(label)))
       return refused("hidden_label", detail);
   }
-  if (operation === "calendar.event.create" || operation === "calendar.event.update") {
+  if (
+    operation === "calendar.event.create" ||
+    operation === "calendar.event.update" ||
+    operation === "calendar.event.delete"
+  ) {
     // Explicit invitees are known before sending the target id. At that
     // point only the configured account can possibly satisfy a self entry.
+    const requested = isStrings(input.attendees) ? input.attendees : [];
+    const primaryInvitation =
+      operation === "calendar.event.create" && input.calendar === "primary" && requested.length > 0;
     const guests = beforePreReads
       ? []
       : (call.facts?.calendar?.attendees ??
         (operation === "calendar.event.create" ? [] : undefined));
+    const previous =
+      beforePreReads || operation === "calendar.event.create"
+        ? []
+        : call.facts?.calendar?.previousAttendees;
     const self = beforePreReads
       ? [policy.account]
       : isStrings(facts.self_addresses)
@@ -838,8 +849,17 @@ function decide(
     if (
       !isStrings(guests) ||
       !calendarAttendees.safeParse(guests).success ||
+      !isStrings(previous) ||
+      !calendarAttendees.safeParse(previous).success ||
       matchGoogleAllowList(
-        [...new Set([...guests, ...(isStrings(input.attendees) ? input.attendees : [])])],
+        [
+          ...new Set([
+            ...previous,
+            ...guests,
+            ...requested,
+            ...(primaryInvitation ? [policy.account] : []),
+          ]),
+        ],
         policy.calendar.invite,
         self,
       ).some((match) => match.entry === null)

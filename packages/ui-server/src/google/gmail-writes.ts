@@ -78,7 +78,7 @@ const replay = (state: "pending" | "sent"): GoogleError =>
  * request's last check is the engine's to wait out (#6043): the account's client (`waiting`) asks it through `held`,
  * as the client itself does for a hold met at Google's confirmation answer (#6074).
  */
-function clientHooks(
+export function clientHooks(
   finalAdmission: () => GoogleError | null,
   hooks: Parameters<PreparedGoogleWrite["execute"]>[1],
 ): GmailWriteHooks {
@@ -106,7 +106,7 @@ function clientHooks(
  * or trash waits so, and a single-call write's one request. A hold met at Google's confirmation answer is the client's
  * to wait out, through the same `held` (#6074); any other answer, and every read, are the client's own.
  */
-function waiting(client: GoogleMcpClient): GoogleMcpClient {
+export function waiting(client: GoogleMcpClient): GoogleMcpClient {
   const write: GoogleMcpClient["write"] = async (tool, input, signal, hooks) => {
     const held = hooks.held;
     if (!held) return client.write(tool, input, signal, hooks);

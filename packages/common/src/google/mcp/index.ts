@@ -16,7 +16,7 @@ export {
 export type { McpMessage, McpThread, McpSearchPage, McpDraft, McpLabel } from "./codecs.js";
 export type { McpFetch, McpIssuedToken, McpServer } from "./request.js";
 export { GOOGLE_MCP_ENDPOINTS } from "./request.js";
-export type { McpInput, McpReadOperation, McpValue } from "./tools.js";
+export type { McpWriteInput, McpInput, McpReadOperation, McpValue } from "./tools.js";
 export { mcpAllowedTools } from "./tools.js";
 export {
   createGmailReads,

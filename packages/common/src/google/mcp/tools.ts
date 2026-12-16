@@ -1,6 +1,6 @@
 import { calendarRange } from "../calendar-time.js";
 import { z } from "zod";
-import { calendarAttendees, calendarQuery } from "../calendar.js";
+import { CALENDAR_LIMITS, calendarAddress, calendarAttendees, calendarQuery } from "../calendar.js";
 import { parseGoogleMailbox } from "../address.js";
 import {
   GMAIL_DRAFT_INPUT,
@@ -13,6 +13,7 @@ import {
   GMAIL_MESSAGE_ID_PATTERN,
   GMAIL_THREAD_ID_PATTERN,
   isGmailLabelId,
+  isRfc3339Timestamp,
 } from "../ids.js";
 import type { outputs } from "./codecs.js";
 
@@ -135,7 +136,87 @@ const page = {
 const calendarId = z.string().min(1).optional();
 const time = z.iso.datetime({ offset: true, local: true });
 const timeZone = z.string().min(1).max(128).optional();
+// Omission defaults to ALL or, for a reply, EXTERNAL_ONLY.
+const eventTarget = { calendarId, notificationLevel: z.enum(["NONE", "EXTERNAL_ONLY", "ALL"]) };
+const invitees = z
+  .array(z.strictObject({ email: calendarAddress }))
+  .min(1)
+  .max(CALENDAR_LIMITS.attendees)
+  .refine((rows) => calendarAttendees.safeParse(rows.map((row) => row.email)).success);
+const eventFields = {
+  description: z.string().max(CALENDAR_LIMITS.description).optional(),
+  location: z.string().max(CALENDAR_LIMITS.location).optional(),
+  visibility: z.enum(["default", "private", "public"]).optional(),
+};
+const eventTitle = z
+  .string()
+  .min(1)
+  .max(CALENDAR_LIMITS.title)
+  .refine((s) => s.trim().length > 0);
+const eventTime = z
+  .string()
+  .refine((value) => z.iso.date().safeParse(value).success || isRfc3339Timestamp(value));
+function validTimes({
+  startTime: start,
+  endTime: end,
+  allDay,
+}: {
+  startTime?: string;
+  endTime?: string;
+  allDay?: boolean;
+}) {
+  if (start === undefined && end === undefined) return allDay === undefined;
+  return (
+    !!start &&
+    !!end &&
+    allDay === (start.length === 10) &&
+    (end.length === 10) === allDay &&
+    calendarRange(start, end)
+  );
+}
 const calendarTools = {
+  create_event: z
+    .strictObject({
+      ...eventTarget,
+      ...eventFields,
+      attendees: invitees.optional(),
+      summary: eventTitle,
+      startTime: eventTime,
+      endTime: eventTime,
+      allDay: z.boolean(),
+    })
+    .refine(validTimes),
+  update_event: z
+    .strictObject({
+      ...eventTarget,
+      ...eventFields,
+      eventId: z.string().min(1),
+      addedAttendees: invitees.optional(),
+      removedAttendeeEmails: calendarAttendees.min(1).optional(),
+      summary: eventTitle.optional(),
+      startTime: eventTime.optional(),
+      endTime: eventTime.optional(),
+      allDay: z.boolean().optional(),
+    })
+    .refine(validTimes)
+    .refine((args) =>
+      [
+        args.summary,
+        args.description,
+        args.location,
+        args.visibility,
+        args.startTime,
+        args.addedAttendees,
+        args.removedAttendeeEmails,
+      ].some((value) => value !== undefined),
+    ),
+  delete_event: z.strictObject({ ...eventTarget, eventId: z.string().min(1) }),
+  respond_to_event: z.strictObject({
+    ...eventTarget,
+    eventId: z.string().min(1),
+    responseStatus: z.enum(["accepted", "tentative", "declined"]),
+    responseComment: z.string().max(CALENDAR_LIMITS.comment).optional(),
+  }),
   list_calendars: z.strictObject(page),
   list_events: z
     .strictObject({
@@ -184,8 +265,12 @@ export type McpValue<O extends McpReadOperation> = z.output<
   (typeof outputs)[(typeof operations)[O]]
 >;
 export const inputFor = <T extends Tool>(tool: T) => tools[tool];
-/** The write tools on the allow-list: the reversible Gmail writes (#4213), the send and trash (#4214). */
+/** Only write tools may use the single-dispatch path. */
 const MCP_WRITE_TOOLS = [
+  "create_event",
+  "update_event",
+  "delete_event",
+  "respond_to_event",
   "update_message_labels",
   "create_draft",
   "update_draft",
@@ -285,8 +370,44 @@ function scalarCompatible(
   return true;
 }
 
-/** A live list of scalars accepts every list ours sends. A list is never mirrored into a header. */
-function listCompatible(expected: Record<string, unknown>, live: Record<string, unknown>): boolean {
+// Calendar sends one field per attendee. A live schema may define that
+// object inline or through one local definition. Never resolve external refs.
+function attendeeCompatible(live: Record<string, unknown>, defs: unknown): boolean {
+  if (typeof live.$ref === "string") {
+    const name = /^#\/\$defs\/([A-Za-z0-9_.-]+)$/.exec(live.$ref)?.[1];
+    if (
+      !name ||
+      !compatibleKeys(live, ["$ref"]) ||
+      live["x-mcp-header"] !== undefined ||
+      !object(defs) ||
+      !Object.hasOwn(defs, name)
+    )
+      return false;
+    const target = defs[name];
+    if (!object(target)) return false;
+    live = target;
+  }
+  const required = live.required === undefined ? [] : live.required;
+  return (
+    live.type === "object" &&
+    compatibleKeys(live, ["type", "properties", "required", "additionalProperties"]) &&
+    live["x-mcp-header"] === undefined &&
+    Array.isArray(required) &&
+    required.length <= 1 &&
+    required.every((key) => key === "email") &&
+    object(live.properties) &&
+    object(live.properties.email) &&
+    live.properties.email["x-mcp-header"] === undefined &&
+    scalarCompatible({ type: "string" }, live.properties.email)
+  );
+}
+
+/** A list is never mirrored into a header. */
+function listCompatible(
+  expected: Record<string, unknown>,
+  live: Record<string, unknown>,
+  defs: unknown,
+): boolean {
   if (
     !compatibleKeys(live, ["type", "items", "minItems", "maxItems"]) ||
     live.type !== "array" ||
@@ -296,7 +417,9 @@ function listCompatible(expected: Record<string, unknown>, live: Record<string, 
   if (
     !object(expected.items) ||
     !object(live.items) ||
-    !scalarCompatible(expected.items, live.items) ||
+    !(expected.items.type === "object"
+      ? attendeeCompatible(live.items, defs)
+      : scalarCompatible(expected.items, live.items)) ||
     live.items["x-mcp-header"] !== undefined
   )
     return false;
@@ -314,9 +437,8 @@ function listCompatible(expected: Record<string, unknown>, live: Record<string, 
 }
 
 function headersFor(name: Tool, schema: unknown): HeaderParameter[] | undefined {
-  // `$defs` holds definitions other properties refer to: Google's write tools define their attachment type there
-  // (#5961). Only the fields we send are judged below, and a `$ref` on one of them stays refused, so a definition can
-  // only shape a field we never send.
+  // Only the fields we send are judged. The sole supported reference is
+  // the Calendar attendee item checked by attendeeCompatible.
   if (
     !object(schema) ||
     schema.type !== "object" ||
@@ -333,7 +455,7 @@ function headersFor(name: Tool, schema: unknown): HeaderParameter[] | undefined 
     const live = props[field];
     if (!object(expected) || !object(live)) return;
     if (expected.type === "array") {
-      if (!listCompatible(expected, live)) return;
+      if (!listCompatible(expected, live, schema.$defs)) return;
       continue;
     }
     if (!scalarCompatible(expected, live)) return;

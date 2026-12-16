@@ -141,7 +141,7 @@ export function createBrainUiMcpServer(handlers: {
   github?: Pick<BackendBridge, "github">;
   /** The host Gmail tools (#4207); interactive sessions only. */
   google?: Pick<BackendBridge, "google">;
-  calendarTools?: boolean;
+  calendarTools?: boolean | "reads" | "no-guests";
   /** On-demand reads of the conversation's composer originals (#3154); interactive sessions only. */
   attachments?: Pick<BackendBridge, "readAttachment">;
   application?: Pick<BackendBridge, "applyBrain" | "readBrainBase" | "applyImageMask">;

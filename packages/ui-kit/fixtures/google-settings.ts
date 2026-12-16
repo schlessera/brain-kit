@@ -348,7 +348,7 @@ export const partial = (): GoogleDisconnectAnswer => ({
 /** Every step done, but the disconnect's record in the Google home could not be written: only this process keeps Google closed. */
 export const recordFailed = (): GoogleDisconnectAnswer => ({ ...complete(), status: "partial", intent: "failed" });
 
-/** Everything done, but two Gmail writes the disconnect cancelled may have reached Google first (#5599 item 35). */
+/** Everything done, but two Google writes the disconnect cancelled may have reached Google first (#5599 item 35). */
 export const unrecordedWrites = (): GoogleDisconnectAnswer => ({ ...complete(), unrecordedWrites: 2 });
 
 /** An earlier disconnect's deletion continued, still unfinished: no title is left to name it. */

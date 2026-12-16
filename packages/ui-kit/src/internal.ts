@@ -24,7 +24,12 @@ export {
   type TranscriptQualifiersProps,
 } from "./conversation/TranscriptQualifiers.js";
 export { guardApprovalActivation } from "./internal/approval-activation.js";
-export { googleReadCardName, googleReadSettledName } from "./google/GoogleReadApprovalCard.js";
+export { Field as GoogleField } from "./google/shared.js";
+export {
+  GoogleMessage,
+  googleReadCardName,
+  googleReadSettledName,
+} from "./google/GoogleReadApprovalCard.js";
 export {
   googleTrainingCardName,
   googleTrainingSettledName,

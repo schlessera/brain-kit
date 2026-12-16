@@ -1,3 +1,4 @@
+import { ambiguousJson } from "./json-evidence.js";
 import { isWithin } from "../safe-path.js";
 /** Private Google approvals, outside the index and worker mounts. No session or mail content. */
 import { Database } from "bun:sqlite";
@@ -107,47 +108,9 @@ export function unknownGmailModifyInverse(
 }
 
 /**
- * Whether a record names one key twice in an object, at any depth (#5599).
- * `JSON.parse` keeps the last of them and SQLite's JSON functions the first,
- * so such a record reads two ways and nothing may act on either reading: host
- * start's settlement and the CLI's (`settledGmailInverse`) keep it as stored,
- * and the undo refuses it (`packages/ui-server/src/google/undo.ts`).
- * `text` is a record `JSON.parse` already read. Private to `storedRecord`, the one
- * reading every reader uses (#5599 item 58).
- */
-function namesAKeyTwice(text: string): boolean {
-  // One entry per open container: an object's keys so far, or null for an array.
-  const open: (Set<string> | null)[] = [];
-  let atKey = false;
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at];
-    if (char === '"') {
-      let end = at + 1;
-      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
-      if (atKey) {
-        const keys = open.at(-1)!;
-        const key = JSON.parse(text.slice(at, end + 1)) as string;
-        if (keys.has(key)) return true;
-        keys.add(key);
-        atKey = false;
-      }
-      at = end;
-    } else if (char === "{") {
-      open.push(new Set());
-      atKey = true;
-    } else if (char === "[") open.push(null);
-    else if (char === "}" || char === "]") {
-      open.pop();
-      atKey = false;
-    } else if (char === ",") atKey = open.at(-1) instanceof Set;
-  }
-  return false;
-}
-
-/**
  * A stored inverse record's one reading (#5599 items 47 and 53): the object
  * `JSON.parse` reads, or null when it is not JSON, not an object, or names a
- * key twice (`namesAKeyTwice`), which reads two ways. Every reader that acts on
+ * key twice (`ambiguousJson`), which reads two ways. Every reader that acts on
  * a stored record reads it so: the CLI's ledger here, the host's state
  * procedures (`packages/ui-server/src/google/state-writes.ts`) and its undo
  * (`packages/ui-server/src/google/undo.ts`).
@@ -160,7 +123,7 @@ export function storedRecord(text: string): Record<string, unknown> | null {
     return null;
   }
   if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return null;
-  return namesAKeyTwice(text) ? null : (stored as Record<string, unknown>);
+  return ambiguousJson(text, "ledger") ? null : (stored as Record<string, unknown>);
 }
 
 /**
@@ -255,7 +218,7 @@ export interface GoogleLedger {
    * Settling a dispatched write (`confirmed`, `unknown`) throws when the ledger or its row is missing, so its
    * caller never answers as if the undo were recorded; withdrawing one that never dispatched needs neither.
    * Every settlement that keeps, derives from or replaces the stored record, one with a supplied `inverse`
-   * included, throws too when that record reads two ways (it names a key twice, `namesAKeyTwice`) or none
+   * included, throws too when that record reads two ways (it names a key twice, `ambiguousJson`) or none
    * (`storedRecord`, #5599 items 47 and 50): it is left prepared, as stored, never executable, until the next run's
    * `settleInterruptedStandalone` sets it aside.
    */
@@ -272,7 +235,7 @@ export interface GoogleLedger {
    * this write's only when it keeps this write's own `result`, a draft's id and fingerprint, or none for a modify:
    * any other reads `unknown`, never `confirmed`, as the host's read-back does (`inverseState`,
    * `packages/ui-server/src/google/state-writes.ts`), and so does a confirmed record that reads two ways (it names
-   * a key twice, `namesAKeyTwice`) or none, whatever result it keeps (#5599 item 47). Opened read-only, as every
+   * a key twice, `ambiguousJson`) or none, whatever result it keeps (#5599 item 47). Opened read-only, as every
    * plain read is (#5599 item 58).
    */
   standaloneState(
@@ -281,7 +244,7 @@ export interface GoogleLedger {
   ): "prepared" | "confirmed" | "unknown" | null;
   /**
    * A prepared modify's call Google confirmed: recorded before the next call goes (#5520). A record that reads two
-   * ways (it names a key twice, `namesAKeyTwice`) or none records nothing, stays as stored, and throws (#5599 item 47).
+   * ways (it names a key twice, `ambiguousJson`) or none records nothing, stays as stored, and throws (#5599 item 47).
    */
   recordStandaloneChange(id: string, messageId: string): void;
   /**

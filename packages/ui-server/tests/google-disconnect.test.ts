@@ -3868,6 +3868,10 @@ describe("Gmail writes (#5756)", () => {
       result: { status: "complete", unrecordedWrites: 1 },
     });
     held.resolve();
+    expect(
+      f.reports.some((line) => line.includes("1 cancelled Google write")),
+      "DISCONNECT_SHARED_WRITE_COUNT",
+    ).toBe(true);
     expect(await answer, "WRITE_AFTER_PURGE_OUTCOME_UNKNOWN").toMatchObject({
       ok: false,
       error: { code: "outcome_unknown", reason: "cancelled" },

@@ -54,6 +54,7 @@ export "." (./src/index.ts)
   CHAT_POLICY_GLYPH
   CalendarAgenda
   type CalendarAgendaProps
+  type CalendarApprovalFields
   type CalendarBusyGroup
   type CalendarContentEvent
   CalendarEvent
@@ -224,6 +225,8 @@ export "." (./src/index.ts)
   type GoogleAllowanceListProps
   GoogleApprovalList
   type GoogleApprovalListProps
+  GoogleCalendarApprovalCard
+  type GoogleCalendarApprovalCardProps
   type GoogleCallUndo
   type GoogleDisconnectAnswer
   type GoogleDisconnectChoice
@@ -705,6 +708,8 @@ export "./brand/*" (./assets/brand/*) [asset]
 export "./internal" (./src/internal.ts)
   type CloseRequestOptions
   type CloseRequestWatch
+  GoogleField
+  GoogleMessage
   LIGHT_TOKENS
   PRINT_TOKENS
   TOKENS
@@ -1150,6 +1155,14 @@ signatures (every public export and the types it is made of)
         view: "content";
         days: readonly Day<CalendarContentEvent>[];
     });
+  CalendarApprovalFields (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
+    export interface CalendarApprovalFields {
+        title: string;
+        when: string;
+        location: string;
+        description: string;
+        visibility: "default" | "private" | "public";
+    }
   CalendarBusyGroup (packages/ui-kit/src/google/FreeBusy.tsx)
     export interface CalendarBusyGroup {
         label?: "Primary calendar";
@@ -1379,6 +1392,21 @@ signatures (every public export and the types it is made of)
         onQueryChange?: (query: string) => void;
         onSelect?: (index: number) => void;
         onClose?: () => void;
+    }
+  Common (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
+    interface Common {
+        account: string;
+        calendar: string;
+        tainted: boolean;
+        notification: "none" | "all" | "external_only";
+        ownerListed?: boolean;
+        guests: readonly {
+            address: string;
+            change?: "added" | "removed";
+        }[];
+        guestTimes?: readonly string[];
+        onAllow?: () => void;
+        onDeny?: () => void;
     }
   ComparisonCell (packages/ui-kit/src/conversation/ComparisonTable.tsx)
     export type ComparisonCell = string | {
@@ -1695,6 +1723,11 @@ signatures (every public export and the types it is made of)
         events: readonly HistoryMarker[];
         label?: string;
     }
+  Existing (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
+    type Existing = {
+        scope: "instance";
+        before: CalendarApprovalFields;
+    };
   FIELD_WORDS (packages/ui-kit/src/google/mail-approval.ts)
     const FIELD_WORDS: {
         readonly bcc: "Bcc";
@@ -2293,6 +2326,27 @@ signatures (every public export and the types it is made of)
         onRevoke(id: string): Promise<void>;
         onRetry?: () => void;
     }
+  GoogleCalendarApprovalCard (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
+    export function GoogleCalendarApprovalCard(p: GoogleCalendarApprovalCardProps): import("react").JSX.Element;
+  GoogleCalendarApprovalCardProps (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
+    export type GoogleCalendarApprovalCardProps = Common & ({
+        operation: "calendar.event.create";
+        after: CalendarApprovalFields;
+    } | (Existing & {
+        operation: "calendar.event.update";
+        after: CalendarApprovalFields;
+        compensation?: boolean;
+    }) | (Existing & {
+        operation: "calendar.event.delete";
+        compensation?: boolean;
+    }) | (Existing & {
+        operation: "calendar.event.respond";
+        organizer: string;
+        response: Response;
+        comment?: string;
+        previousResponse: Response | "needsAction" | null;
+        previousComment: string | null;
+    }));
   GoogleCallUndo (packages/ui-kit/src/google/GoogleUndoControl.tsx)
     export interface GoogleCallUndo {
         inverseId: string;
@@ -2548,12 +2602,14 @@ signatures (every public export and the types it is made of)
     } | {
         operations: Record<string, GooglePolicyModeView>;
     } | {
+        invite: string[];
+    } | {
         send_to: string[];
     } | {
         hidden_labels: string[];
     };
   GooglePolicyField (packages/ui-kit/src/google/google-settings.ts)
-    export type GooglePolicyField = "modes" | "operations" | "send_to" | "hidden_labels";
+    export type GooglePolicyField = "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
   GooglePolicyModeView (packages/ui-kit/src/google/google-settings.ts)
     export type GooglePolicyModeView = "deny" | "ask" | "allow";
   GooglePolicyModesView (packages/ui-kit/src/google/google-settings.ts)
@@ -2567,6 +2623,7 @@ signatures (every public export and the types it is made of)
         modes: GooglePolicyModesView;
         operations: readonly GoogleOperationOverrideView[];
         sendTo: readonly string[];
+        invite?: readonly string[];
         hiddenLabels: readonly string[];
     }
   GoogleQuotedOriginal (packages/ui-kit/src/google/GoogleMailApprovalCard.tsx)
@@ -4267,6 +4324,8 @@ signatures (every public export and the types it is made of)
         meta?: string;
         items?: RelatedFileItem[];
     }
+  Response (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
+    type Response = "accepted" | "tentative" | "declined";
   RunState (packages/ui-kit/src/types.ts)
     export type RunState = "running" | "waiting" | "done" | "failed" | "stopped";
   RunToolState (packages/ui-kit/src/types.ts)

@@ -1,3 +1,4 @@
+import { CalendarReceipt } from "./calendar-receipt.js";
 import {
   GOOGLE_OUTWARD_UNDO_NOTE,
   GOOGLE_UNDO_WORDS,
@@ -75,9 +76,16 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
   );
 
   const byCall = new Map(view.listing?.inverses.map((entry) => [entry.callId, entry]) ?? []);
-  const undoFor = (callId: string): GoogleCallUndo | undefined => {
+  const undoFor = (callId: string, operation: string): GoogleCallUndo | undefined => {
     const entry = byCall.get(callId);
-    if (!entry) return undefined;
+    if (
+      !entry ||
+      typeof operation !== "string" ||
+      !operation.startsWith("gmail.") ||
+      (entry.operation !== undefined && !entry.operation.startsWith("gmail.")) ||
+      entry.compensation !== undefined
+    )
+      return undefined;
     const refusal = view.refusals[entry.inverseId];
     // The reads its undo answered (#5774): the listing's for a used inverse, else what this screen's last answer named.
     const reads = entry.reads ?? view.reads[entry.inverseId];
@@ -93,6 +101,7 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
     };
   };
   return {
+    view,
     undoFor,
     onUndo: view.offered === false ? undefined : undo,
     unverified: view.unverified,
@@ -122,9 +131,9 @@ const hasGoogleRows = (details: TurnJournalDetails) =>
 /** The journal's Google block and outward receipts; the journal's grid gap is 12px. */
 export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
   const google = hasGoogleRows(details);
-  const { undoFor, onUndo, unverified } = useJournalUndo(details.sessionId, google);
+  const { view, undoFor, onUndo, unverified } = useJournalUndo(details.sessionId, google);
   const calls: GoogleJournalCall[] = (details.googleActions ?? []).map((action) => {
-    const undo = undoFor(action.callId);
+    const undo = undoFor(action.callId, action.operation);
     return {
       id: action.id,
       operation: action.operation,
@@ -135,9 +144,23 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
       ...(undo ? { undo } : {}),
     };
   });
-  const outward = details.outwardActions ?? [];
+  // Retained receipts can predate today's shape. Keep the decision visible
+  // without offering any action based on unreadable Google fields.
+  const outward = (details.outwardActions ?? []).map((action) => {
+    const { google } = action;
+    if (
+      google != null &&
+      (typeof google.operation !== "string" ||
+        !google.operation ||
+        typeof google.callId !== "string" ||
+        !google.callId ||
+        google.effect !== "irreversible")
+    )
+      return { ...action, google: undefined, target: "Details unavailable" };
+    return action;
+  });
   const receiptUndo = (action: JournalOutwardAction) =>
-    action.google ? undoFor(action.google.callId) : undefined;
+    action.google ? undoFor(action.google.callId, action.google.operation) : undefined;
   const outwardSection = outward.length > 0 && (
     <section className="min-w-0">
       <h3 className="font-medium">Outward actions</h3>
@@ -149,7 +172,23 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
       <ul className="grid gap-2 mt-2">
         {outward.map((action) => (
           <li key={action.id} className="break-all min-w-0">
-            {action.google ? (
+            {action.google?.operation.startsWith("calendar.") ? (
+              <CalendarReceipt
+                key={JSON.stringify([
+                  details.sessionId,
+                  details.turnId,
+                  action.google.callId,
+                  action.google.operation,
+                ])}
+                view={view}
+                sessionId={details.sessionId}
+                turnId={details.turnId}
+                receipt={action.google}
+                target={action.target}
+                decision={DECISION_WORDS[action.decision]}
+                approved={action.decision === "approved"}
+              />
+            ) : action.google ? (
               <GoogleOutwardReceipt
                 operation={action.google.operation}
                 target={action.target}
@@ -177,7 +216,10 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
   if (!google) return outwardSection || null;
   return (
     <GoogleUndoScope gap={12}>
-      {unverified && <p data-journal-google-unverified="">{UNDO_LIST_UNVERIFIED}</p>}
+      {unverified &&
+        (calls.length > 0 || outward.some((a) => a.google?.operation.startsWith("gmail."))) && (
+          <p data-journal-google-unverified="">{UNDO_LIST_UNVERIFIED}</p>
+        )}
       <GoogleJournalCalls
         calls={calls}
         truncated={details.googleActionsTruncated}

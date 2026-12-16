@@ -55,9 +55,9 @@
  * is kept in the home, so one a crash or failure leaves unfinished leaves
  * Google closed, across a restart, and the next confirm runs it again.
  *
- * The Gmail write receipts in the governance log (#5793,
- * `google_write_receipts`) go with every chat the owner does not keep: each
- * names the message and draft ids a write acted on, and a send's digest, and
+ * The Google write receipts in the governance log (#5793,
+ * `google_write_receipts`) go with every chat the owner does not keep: these
+ * include Calendar decisions and Gmail message and draft ids. Ordinary
  * chat deletion keeps governance records. A kept chat's stay as they are.
  *
  * **Completion (#5775).** The kept disconnect names the account its purge is
@@ -97,7 +97,7 @@ import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 /**
  * What disconnect cannot reach, in every preview and answer: copies a model or voice provider holds, backups, exports,
  * notes' git history and, additively since #5604, as the hosting guide discloses them, the records a chat deletion
- * keeps (other tools' Activity records, which a model may have written from mail, a kept chat's Gmail write receipts
+ * keeps (other tools' Activity records, which a model may have written from mail, a kept chat's Google write receipts
  * in the governance log, since #5793 the only ones a disconnect leaves, and turn journals), a device that is offline
  * until it reconnects, and an Always choice saved on the Google account. A kept chat is in the answer's own
  * `chats.kept`, and a grant left at Google in `revocation`.
@@ -221,8 +221,8 @@ interface GoogleDisconnectResult {
   home: { removed: string[]; failed: { name: string; code: string }[] };
   stores: { store: string; outcome: "purged" | "failed" }[];
   /**
-   * Gmail writes the fence cancelled after a request of theirs may have reached
-   * Google that still ran when the purge began (#5756): whether Gmail made each
+   * Google writes the fence cancelled after a request of theirs may have reached
+   * Google that still ran when the purge began (#5756): whether Google made each
    * is unknown, and none keeps a `google_call` audit line, which would outlive
    * the purge. Content-free: a count.
    */
@@ -337,7 +337,7 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         }
         if (unrecordedWrites > 0)
           tell(
-            `Google disconnect began its purge while ${unrecordedWrites} cancelled Gmail write(s) that may have reached Google still ran: whether Gmail made them is unknown, and no audit line of theirs is kept.`,
+            `Google disconnect began its purge while ${unrecordedWrites} cancelled Google write(s) were still running. Their outcomes are unknown. No audit line was kept.`,
           );
         const stores: GoogleDisconnectResult["stores"] = [];
         // The account the kept disconnect names (#5775), never whichever token the home holds by now: a retry purges the

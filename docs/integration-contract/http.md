@@ -2406,7 +2406,7 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, compensation?, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
 | `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change>, reads? }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
@@ -2434,6 +2434,9 @@ or settled, so the row became unknown with its record kept as stored.
 `undo_record_unreadable` (an undo's claim on it), and `at` when, in epoch
 milliseconds; both stay with the row, and a later start keeps them. Such a
 change names only what its unreadable record still shows, often nothing.
+The journal displays a non-text operation as `"unknown"`, offers no Undo
+and counts it as one change if its outcome is unknown. The stored bytes
+remain intact.
 
 Additively since #5774, `reads` names each Google read request an undo
 answered, in order (`GoogleUndoAnsweredRead`): `{ tool, target, answer,
@@ -2523,6 +2526,77 @@ it did not leave) under
 [the rule for an answer that never left](mcp.md#host-gmail-tools-additive-0460-4207):
 an approval's and a confirmation's since #5599.
 
+## Calendar compensation (additive, #4226)
+
+The same owner, chat, JSON origin and private response rules apply.
+Calendar entries never offer direct Undo. Posting one to the Undo route
+records an irreversible refusal. An unknown outcome directs the owner to
+check Calendar, including after an uncertain compensating change.
+A confirmed, eligible create or
+edit can have `compensation: true` and `undo.reason: "separate_approval"`
+for seven days. Guest changes, events with other attendees, changes involving
+public visibility, deletion, RSVP and edits whose restoration would lose a
+named time zone have
+`compensation: false` and `undo.reason: "snapshot_not_restorable"`.
+A removal preview includes the account when Google recorded it as an
+attendee on creation. The current invitation list must cover that account
+and the locked read must confirm that membership.
+Missing verification of the returned event, a confirmed state with a
+compensation claim, or a completed compensation without a successful
+outcome counts as unknown. A dispatch marker or a recorded compensation
+reply identifies a possible compensating change even if the outcome is lost.
+The journal reports `cause: "undo"` and `undo.reason: "undo_outcome_unknown"`.
+Recovery preserves conflicting evidence and never offers the change again.
+The journal keeps that evidence when it expires the event text.
+Unknown Calendar changes count as one per entry, with
+no mail ids. When the stored operation is unreadable or names another
+service but the inverse or precondition identifies Calendar, the journal
+reports `calendar.unknown`. This label grants neither Undo nor compensation.
+Use `POST /api/sessions/:id/google/inverses/compensation`
+in two steps.
+
+1. Send `{ inverseId }` for `{ ok: true, approvalId, card }`. This previews
+   the proposed removal or field restoration without dispatching it.
+2. After the owner approves, send `{ inverseId, approvalId, channel: "card",
+   card }` with the exact [card](wire.md#calendar-write-approval-additive-4226).
+   The single-use approval belongs to the login that requested the preview.
+   After signing in again, the chat owner can request a fresh preview.
+   The first submission to the compensation handler consumes the approval,
+   including a refusal after a policy change. An unused approval expires
+   in five minutes or on host restart.
+   Success returns `{ ok: true, operation }`.
+
+Malformed input returns 400. A refused step returns `{ ok: false, error }`
+with the Google error shape. The host rechecks ownership, policy, account,
+connection and the recorded post-write event under the account lock.
+An ambiguous target or any unresolved change to that event blocks the
+change even if Google still shows the earlier snapshot. A confirmed
+compensation takes its place in the sequence at its own approval. The journal checks
+the stored identifiers, the approved snapshot and a separate digest of
+the edit target. A damaged operation or missing event ID cannot hide
+an uncertain edit that the remaining evidence identifies. The full result
+fingerprint can also identify an uncertain compensating deletion if the
+create receipt lost its event ID. If the compensation reply names a
+different event, both targets remain blocked. The journal keeps the
+returned identifier and fingerprint as evidence of the uncertainty.
+If local settlement fails, the host blocks the returned event during
+recovery and tries to save its target digest separately. If storage refuses
+both writes, only the running host has that additional evidence until
+the local retry succeeds.
+A definite HTTP refusal, including 400, 404, 422 or 429, consumes the
+approval but leaves the entry eligible for a fresh preview. A timeout
+or server error after dispatch still leaves the outcome uncertain.
+If Google asks permission for the read, only a separate, valid event-read
+grant in the same chat can answer. Without one the request refuses. The owner
+can approve an event read for the session and request another preview.
+If the account lock times out, the host returns `unavailable/account_busy`
+and records the refusal. Request a fresh preview to try again.
+An uncertain dispatch consumes the entry. Only local journal cleanup can
+be retried. No notification can be recalled. Disconnect accounts for a
+dispatched compensation under the same rule as a Calendar write. Even
+during the final audit, a disconnect withholds the result and returns
+`outcome_unknown/cancelled` without dispatching again.
+
 <a id="google-disconnect"></a>
 
 ## Google disconnect
@@ -2564,11 +2638,11 @@ each under its own operation, which needs no new review. `purges` lists what
 confirm empties, in order:
 `google_home` (the token file and the rest of the home's Google files), then
 `google_calendar_handles` (including kept chats), `google_read_grants`,
-`google_read_answers`, `google_read_items`,
+`google_read_answers` (read and Calendar write dialogs), `google_read_items`,
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
-`google_call_events`, since #5793 `google_write_receipts` (the Gmail write
-receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
-since #5128, the Gmail write stores: `google_inverses` (each inverse with its
+`google_call_events`, since #5793 `google_write_receipts` (the Gmail and Calendar
+write receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
+since #5128, the Google write stores: `google_inverses` (each inverse with its
 snapshot, the undo state it keeps and its `unknown` list),
 `google_session_allowances`, `google_send_locks`, and in the host's Google
 ledger `google_remembered_approvals` and `google_sent_digests`.
@@ -2576,9 +2650,9 @@ ledger `google_remembered_approvals` and `google_sent_digests`.
 `provider_copies`, `backups`, `exports`, `note_history` and, additively
 since #5604, as the [hosting guide](../hosting/google.md#what-disconnect-cannot-reach)
 discloses them: `activity_records` (Activity's records of other tools, whose
-input a model may have written from mail), `gmail_write_receipts` (the Gmail
-write receipts in the governance log, with the message and draft ids they
-name; since #5793 only a kept chat's stay), `turn_journals`, `offline_devices` (a device that holds a deleted
+input a model may have written from mail), `gmail_write_receipts` (the stable
+key for Gmail and Calendar write receipts in the governance log of chats
+the owner keeps), `turn_journals`, `offline_devices` (a device that holds a deleted
 chat's text until it reconnects) and `google_always_choices` (an **Always**
 approval choice saved on the Google account). Each is a stable value, and the
 list may grow: a client shows a value it has no words for as itself. A kept
@@ -2599,7 +2673,7 @@ Otherwise confirm, in order:
    records no mark, taint, named item, cursor or audit line, and returns no
    result, however long one of its writes was held (each write and each answer
    checks the fence first, #5571), and a mark it was already writing is
-   reported in step 5. A Gmail write cancelled once a request of it may have
+   reported in step 5. A Gmail or Calendar write cancelled once its request may have
    reached Google is the exception to "returns no result" (#5756): it answers
    `outcome_unknown/cancelled`, never `disconnected`, and records one
    content-free `google_call` line, unless the purge (step 4) already began,
@@ -2647,7 +2721,7 @@ Otherwise confirm, in order:
    confirmation when the account is unknown), so a reconnect warns again and a
    kept chat's next turn asks before its model receives the chat's Google
    results; another account's confirmations stay. Since #5128 every row the
-   Gmail write stores hold for the disconnected account goes, whatever chat
+   Google write stores hold for the disconnected account goes, whatever chat
    it belongs to, a kept chat's included, since none is chat content: its
    inverses whatever their state or expiry (an `unknown` one, the record of
    what may have changed, included, so the chat's undo list no longer shows
@@ -2658,12 +2732,11 @@ Otherwise confirm, in order:
    earlier disconnect's otherwise, whatever token the home holds by now),
    lower-cased, as the write path keys them, and so are the training
    confirmations; when the account is unknown every row of each goes. Another
-   account's rows stay. Since #5793 every Gmail write receipt in the
-   governance log (`google_reversible_action`, and `outward_action` with
-   `action` `google_write`, which name the message and draft ids a write acted
-   on and a send's digest) goes with every chat the owner does not keep, the
-   chats a deletion already retired included; a kept chat's stay unchanged,
-   and so does every other tool's outward action. The
+   account's rows stay. Every Gmail and Calendar write receipt in the
+   governance log (`google_reversible_action` and `outward_action` with
+   `action` `google_write`, including Calendar compensation) goes with every
+   chat the owner does not keep, including previously deleted chats. A kept
+   chat's receipts and other tools' outward actions stay unchanged. The
    ledger's standalone inverses are `brain google disconnect`'s
    ([cli](cli.md#google-commands-additive-0460-4208)): a standalone write
    refuses the server's home (`host_home`), so each belongs to a standalone
@@ -2733,10 +2806,10 @@ which makes the answer `partial`: then only the running host keeps Google
 closed, and after a restart only the token file's removal does. `home` is `{
 removed, failed }` with file names and error codes only. `stores` is `[{
 store, outcome: "purged" | "failed" }]`. `unrecordedWrites` (additively,
-#5756) counts the Gmail writes step 1 cancelled after a request of theirs may
-have reached Google that still ran when the purge began: whether Gmail made
-each is unknown, and none keeps a `google_call` line, which would outlive the
-purge; the host log names the count too. It is an upper bound (#5604): a write
+#5756) counts cancelled Gmail and Calendar writes, including Calendar
+compensations, that may have reached Google and still ran when the purge
+began. Their outcomes are unknown. None keeps a `google_call` line, which
+would outlive the purge. The host log names the count too. It is an upper bound (#5604): a write
 counted here may later prove that its request never left, and still answers
 `disconnected`. `chats` is `{ deleted, kept, failed
 }`: `kept` entries are `{ sessionId, holdsGoogleData: true }`, because a kept
@@ -2859,7 +2932,10 @@ is 401, any other principal is 403, and a failure is a scoped 503
   operation also satisfies its read requirement. Settings prefers an exact
   grant. Otherwise it lists the first covering grant under its own name,
   once even if it supplies several permissions, with `needed: true`.
-  Only an uncovered read requirement produces a missing scope row.
+  Only an uncovered read requirement produces a missing read scope row.
+  Calendar also needs an explicit `calendar.events` grant if any Calendar
+  write is permitted by the irreversible mode and operation overrides.
+  The account's `write` and `policyWrites` fields remain Gmail-specific.
   Gmail independently needs
   the mail read and identity scopes, and Gmail's write scope when
   some write operation's mode is not `deny` (`policyWrites`); `null` when the
@@ -2874,7 +2950,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
   (`{ service, url, state, reason, missingTools, incompatibleTools, checkedAt }`) as the last
   check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
-  hash, valid, enabled, account, services, modes, operations, sendTo,
+  hash, valid, enabled, account, services, modes, operations, sendTo, invite,
   hiddenLabels }`, every operation in catalog order with its base class and
   override). `voice` is `{ account, providers }`: the policy's account as the
   voice check looks it up, and the live voice providers this host offers that
@@ -2938,8 +3014,11 @@ is 401, any other principal is 403, and a failure is a scoped 503
 - **Policy edits** never write policy. `edit` is the complete new value of
   one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
   `{ modes }` (all three class modes), `{ operations }` (the whole override
-  map; empty removes the key), `{ send_to }` or `{ hidden_labels }`, each
-  passing the policy schema's rule for its key. `baseHash` is the policy hash
+  map with an empty map removing the key), `{ send_to }`, `{ hidden_labels }`
+  or `{ invite }`, each passing the policy schema's rule for its key.
+  Since #4227 the status response includes `policy.invite`, the complete
+  `google.calendar.invite` list. The `invite` edit replaces that list alone
+  through the same review. An empty list authorizes no invitations. `baseHash` is the policy hash
   the owner saw (`null` for no file). The host replaces only the `google`
   block's lines of `context/policies/governance.md` and hands the complete
   file to the existing policy proposals, as Settings › Apify does

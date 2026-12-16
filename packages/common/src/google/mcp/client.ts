@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { GoogleError } from "../catalog.js";
-import { outputs, type McpSearchPage } from "./codecs.js";
+import { canonicalJson, sha256, outputs, type McpSearchPage } from "./codecs.js";
 import { accountCall, Limit } from "./concurrency.js";
 import {
   AdmissionRefusal,
@@ -94,8 +94,8 @@ export type McpResult<T> =
  * Google's confirmation of one write (#4211 scope 6): the tool, the
  * arguments of the request Google asks about as this client sent them (#4217:
  * a caller may allow exactly its own request), and the machine choices Google
- * offered. Google's dialog text (its message, question and choice labels) is
- * dropped here: nothing shows it, and no model sees it.
+ * offered. Calendar dialog text goes separately to
+ * the host's receipt, never to this decision or the model.
  */
 export interface McpWriteConfirmation {
   tool: McpWriteTool;
@@ -137,6 +137,15 @@ export interface McpWriteHooks {
    * declines, and Google is sent nothing more, so the write did not run.
    */
   confirm(request: McpWriteConfirmation): GoogleError | null;
+  /** Stage display data only after the original request passed confirmation.
+   * The answer's synchronous admission still runs after this wait. */
+  prepareCalendarAnswer?(dialog: {
+    tool: McpWriteTool;
+    choices: string[];
+    message?: string;
+    question?: string;
+    labels?: string[];
+  }): Promise<boolean>;
   /**
    * The allowed answer's last check: called synchronously immediately before
    * it is sent, after every wait. An error withholds it, and the write did not run.
@@ -162,10 +171,13 @@ export interface McpWriteHooks {
    */
   held?(failure: GoogleError): Promise<GoogleError | null>;
 }
+interface WriteState {
+  dispatched: boolean;
+  /** Host-only evidence of a possible change. Never a successful result. */
+  unverifiedEvent?: { id: string; fingerprint: string };
+}
 /** A write's answer. `dispatched` is false only when Google cannot have executed it. */
-type McpWriteResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: GoogleError; dispatched: boolean };
+type McpWriteResult<T> = { ok: true; value: T } | ({ ok: false; error: GoogleError } & WriteState);
 export interface GoogleMcpClient {
   /**
    * Discover the catalog now. The first execute also discovers it if needed.
@@ -227,10 +239,57 @@ const approvalForm = z.object({
     }),
   }),
 });
+// A Calendar answer may only continue the original request. Refuse any
+// additional instructions or alternative arguments, including nested fields
+// that the general approval form would otherwise discard.
+const calendarPromptEnvelope = z.object({
+  resultType: z.literal("input_required"),
+  content: z.array(z.never()).optional(),
+  structuredContent: z.never().optional(),
+  isError: z.literal(false).optional(),
+});
+const calendarReadForm = approvalForm.extend(calendarPromptEnvelope.shape);
+const calendarConfirmation = (tool: McpWriteTool) =>
+  calendarReadForm.refine((form) => {
+    // Google binds the opaque requestState to the original arguments. The
+    // localized preview and labels never supply arguments or an answer. Accept
+    // either the bare form or the complete dialog naming this one tool.
+    const params = form.inputRequests.approval_choice.params;
+    const choice = params.requestedSchema.properties.approval_choice;
+    const bare =
+      params.message === undefined && choice.title === undefined && choice.enumNames === undefined;
+    if (!bare) {
+      const named = choice.title?.match(
+        /\b(?:create_event|update_event|delete_event|respond_to_event)\b/g,
+      );
+      if (
+        !params.message?.trim() ||
+        named?.length !== 1 ||
+        named[0] !== tool ||
+        !choice.enumNames?.every((label) => label.trim().length > 0)
+      )
+        return false;
+    }
+    return (
+      new Set(choice.enum).size === choice.enum.length &&
+      choice.enum.every((value) =>
+        [
+          "ALLOW_ONCE",
+          "DENY_ONCE",
+          "ALLOW_TOOL_ALWAYS",
+          "ALLOW_AUDIENCE_ALWAYS",
+          "ALLOW_RESOURCE_ALWAYS",
+          "ALLOW_OWNER_ALWAYS",
+        ].includes(value),
+      )
+    );
+  });
 const complete = z.object({
   resultType: z.literal("complete").optional(),
   isError: z.literal(false).optional(),
-  structuredContent: z.record(z.string(), z.unknown()),
+  // Validate in place. Rebuilding the record drops keys such as
+  // __proto__ before Calendar can fingerprint the complete event.
+  structuredContent: z.custom<Record<string, unknown>>(object),
   inputRequests: z.never().optional(),
 });
 const listPage = z.object({
@@ -386,6 +445,22 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     });
   }
 
+  // Check before handing a read to the host. A session grant or an
+  // earlier answer can otherwise approve a different target under lock.
+  function approval(reply: Record<string, unknown>, kind: "read" | McpWriteTool) {
+    if (reply.isError === true) return null;
+    const calendar = options.server === "calendar";
+    const schema = !calendar
+      ? approvalForm
+      : kind === "read"
+        ? calendarReadForm
+        : calendarConfirmation(kind);
+    const form = schema.safeParse(reply);
+    if (!form.success || (calendar && canonicalJson(form.data) !== canonicalJson(reply)))
+      return null;
+    return form.data;
+  }
+
   async function call<T extends McpReadTool>(
     operation: McpReadOperation,
     tool: T,
@@ -402,9 +477,9 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     let reply = await request({ method: "tools/call", params, headers, ...admit }, "read", signal);
     const prompted = reply.resultType === "input_required";
     if (prompted) {
-      const form = approvalForm.safeParse(reply);
-      if (!form.success || !options.approve || reply.isError === true) throw denied();
-      const { message, requestedSchema } = form.data.inputRequests.approval_choice.params;
+      const form = approval(reply, "read");
+      if (!form || !options.approve) throw denied();
+      const { message, requestedSchema } = form.inputRequests.approval_choice.params;
       const { enum: choices, title, enumNames } = requestedSchema.properties.approval_choice;
       let answer: string | null | GoogleError;
       try {
@@ -440,7 +515,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           ...(answer === "DENY_ONCE" ? {} : admit),
           params: {
             ...params,
-            requestState: form.data.requestState,
+            requestState: form.requestState,
             inputResponses: {
               approval_choice: { action: "accept", content: { approval_choice: answer } },
             },
@@ -483,7 +558,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     args: Record<string, unknown>,
     signal: AbortSignal,
     hooks: McpWriteHooks,
-    state: { dispatched: boolean },
+    state: WriteState,
   ) {
     const headers = (await discover(signal)).get(tool);
     if (!headers) throw incompatible("catalog_mismatch");
@@ -521,20 +596,55 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     const offered = (form: z.infer<typeof approvalForm>) => [
       ...form.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.enum,
     ];
-    if (reply.resultType === "input_required") {
-      // Google executes nothing until it is answered (plan §8): nothing is dispatched again until an answer leaves.
-      state.dispatched = false;
-      const form = approvalForm.safeParse(reply);
-      const unreadable = new Failure("approval_denied", "confirmation_unreadable").detail;
-      if (!form.success || reply.isError === true) {
-        unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
-        throw new AdmissionRefusal(unreadable);
+    // The requester has checked the RPC identity and JSON spelling. Even an
+    // invalid tool envelope can identify a possible change. Keep that target
+    // for the journal only, including after an answer to a confirmation.
+    const retainEvent = async () => {
+      const raw = reply.structuredContent;
+      if (
+        options.server === "calendar" &&
+        object(raw) &&
+        typeof raw.id === "string" &&
+        raw.id.length > 0 &&
+        raw.id.length <= 2048
+      ) {
+        state.unverifiedEvent = { id: raw.id, fingerprint: await sha256(canonicalJson(raw)) };
       }
-      const choices = offered(form.data);
+    };
+    if (reply.resultType === "input_required") {
+      const form = approval(reply, tool);
+      if (!form) unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
+      // A prompt mixed with a result cannot establish that Google waited.
+      if (options.server === "calendar" && !calendarPromptEnvelope.safeParse(reply).success) {
+        await retainEvent();
+        throw new Failure("outcome_unknown", "confirmation_unreadable");
+      }
+      state.dispatched = false;
+      const unreadable = new Failure("approval_denied", "confirmation_unreadable").detail;
+      if (!form) throw new AdmissionRefusal(unreadable);
+      const choices = offered(form);
       // A copy: the answer resends these arguments, which nothing the caller does may change.
       const refusal = hooks.confirm({ tool, arguments: structuredClone(args), choices });
       if (refusal || !choices.includes("ALLOW_ONCE"))
         throw new AdmissionRefusal(refusal ?? unreadable);
+      if (options.server === "calendar" && hooks.prepareCalendarAnswer) {
+        const { message, requestedSchema } = form.inputRequests.approval_choice.params;
+        const { title, enumNames } = requestedSchema.properties.approval_choice;
+        const prepared = await hooks
+          .prepareCalendarAnswer({
+            tool,
+            choices: offered(form),
+            ...(message === undefined ? {} : { message }),
+            ...(title === undefined ? {} : { question: title }),
+            ...(enumNames === undefined ? {} : { labels: [...enumNames] }),
+          })
+          .catch(() => false);
+        if (!prepared) {
+          const failure = new Failure("unavailable", "answer_recording_unavailable").detail;
+          unsent(failure);
+          throw new AdmissionRefusal(failure);
+        }
+      }
       let reached = false;
       for (;;) {
         try {
@@ -550,7 +660,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
               },
               params: {
                 ...params,
-                requestState: form.data.requestState,
+                requestState: form.requestState,
                 inputResponses: {
                   approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
                 },
@@ -587,23 +697,24 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       }
       // A second request after an allowed answer: the write may have run. It is never answered.
       if (reply.resultType === "input_required") {
-        const again = approvalForm.safeParse(reply);
+        const again = approval(reply, tool);
         unanswered({
           tool,
-          choices: again.success && reply.isError !== true ? offered(again.data) : [],
+          choices: again ? offered(again) : [],
           reason: "confirmation_repeated",
         });
+        await retainEvent();
         throw new Failure("outcome_unknown", "confirmation_repeated");
       }
     }
     const envelope = complete.safeParse(reply);
-    if (!envelope.success)
-      throw new Failure(
-        reply.isError === true ? "upstream_error" : "outcome_unknown",
-        reply.isError === true ? "tool_error" : "unexpected_shape",
-      );
-    const data = outputs[tool].safeParse(envelope.data.structuredContent);
-    if (!data.success) throw new Failure("outcome_unknown", "unexpected_shape");
+    const data = envelope.success && outputs[tool].safeParse(envelope.data.structuredContent);
+    if (!data || !data.success) {
+      await retainEvent();
+      if (reply.isError === true && !state.unverifiedEvent)
+        throw new Failure("upstream_error", "tool_error");
+      throw new Failure("outcome_unknown", "unexpected_shape");
+    }
     return data.data as McpWriteValue<T>;
   }
 
@@ -701,10 +812,10 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       signal: AbortSignal,
       hooks: McpWriteHooks,
     ): Promise<McpWriteResult<McpWriteValue<T>>> {
-      const state = { dispatched: false };
+      const state: WriteState = { dispatched: false };
       try {
         const value = await accountCall(options.account, "write", signal, async () => {
-          if (options.server !== "gmail" || !isMcpWriteTool(tool))
+          if (!isMcpWriteTool(tool) || !mcpAllowedTools(options.server).includes(tool))
             throw new Failure("invalid_input", "unlisted_operation");
           const args = inputFor(tool).safeParse(input);
           if (!args.success) throw new Failure("invalid_input", "arguments");
@@ -718,7 +829,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
             : state.dispatched
               ? new Failure("outcome_unknown", "unexpected_shape").detail
               : incompatible("unexpected_shape").detail;
-        return { ok: false, error: detail, dispatched: state.dispatched };
+        return { ok: false, error: detail, ...state };
       }
     },
   };

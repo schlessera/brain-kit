@@ -16,11 +16,14 @@ import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolPermissionCard } from "../../src/components/chat/tool-permission-card.js";
 import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { googleCalendarApprovalProps } from "../../src/components/chat/google-calendar-approval.js";
+import { calendarApprovalTime } from "../../src/components/chat/renderers/calendar-mapping.js";
 import { googleMailApprovalProps } from "../../src/components/chat/google-mail-approval.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
 import { createConversationPermissions } from "../../src/voice/conversation-permissions.js";
 import { GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { calendarApproval, guest, other, owner } from "../fixtures/calendar-approval.js";
 import { googleApproval } from "../fixtures/google-approval.js";
 import { WsHost } from "../../../ui-server/src/ws/host.js";
 import { handleClientMessage as dispatch } from "../../../ui-server/src/ws/dispatch.js";
@@ -75,6 +78,12 @@ function scene(
   sessionId: string | null = null,
   surface?: "actions" | "subagent" | "restored",
 ) {
+  const toolName =
+    input.operation === "calendar.event.respond"
+      ? "brain_google_calendar_respond"
+      : String(input.operation).startsWith("calendar.")
+        ? "brain_google_calendar_event"
+        : "brain_google_gmail_modify";
   const root = createBrainUiRoot({
     storage: null,
     request: async () => {
@@ -95,7 +104,7 @@ function scene(
       sessionId,
       turnId: "turn-ithaca",
       toolUseId: "google-card",
-      toolName: "brain_google_gmail_modify",
+      toolName,
       input,
       kind: "google",
       rememberable: false,
@@ -106,7 +115,7 @@ function scene(
       .requestToolApproval(
         sessionId,
         "google-card",
-        "brain_google_gmail_modify",
+        toolName,
         input,
         undefined,
         "google",
@@ -2925,4 +2934,340 @@ test("a raw value past the cap puts only the cap in the page, and counts the res
     true,
   );
   expect(region.textContent!.length, "RAW_INPUT_DOM_BOUNDED").toBeLessThan(RAW_VALUE_CAP + 200);
+});
+
+for (const surface of ["chat", "actions"] as const) {
+  for (const action of ["create", "update", "delete", "respond"] as const) {
+    test(`Calendar ${action} in ${surface} shows the exact decision and echoes it once`, async () => {
+      const input = calendarApproval(action);
+      const toolName =
+        action === "respond" ? "brain_google_calendar_respond" : "brain_google_calendar_event";
+      const s = socketScene(
+        input,
+        surface === "chat" ? "timeline" : "actions",
+        { toolName, revision: "ithaca-rev-1" },
+        false,
+        3,
+      );
+      await settle();
+      const body = s.card()!.querySelector("[data-google-calendar-approval]");
+      expect(body?.getAttribute("data-google-calendar-approval"), "CALENDAR_CARD").toBe(
+        input.operation,
+      );
+      expect(body!.textContent).toContain(guest);
+      expect(body!.textContent).toContain(owner);
+      expect(body!.textContent).toContain("Google emails all attendees");
+      expect(body!.textContent).toContain("1 guest");
+      expect(body!.querySelector("[data-kit-approval-always]")).toBeNull();
+      if (action !== "create") {
+        expect(body!.textContent).toContain("This event only");
+        expect(body!.textContent, "CALENDAR_EVENT_TARGET").toContain('Event ID "raft"');
+      } else expect(body!.textContent).not.toContain("Event ID");
+      if (action === "update") {
+        expect(
+          body!.querySelector('[data-change="removed"]')?.parentElement?.textContent,
+        ).toContain(guest);
+        expect(body!.querySelector('[data-change="added"]')?.parentElement?.textContent).toContain(
+          other,
+        );
+        expect(body!.textContent).toContain("Ramla Bay");
+        expect(body!.textContent).toContain("The cave");
+      }
+      if (action === "respond") {
+        expect(body!.textContent).toContain("At dawn.");
+        expect(body!.textContent).toContain("The raft sails at seven.");
+      }
+      fireEvent.keyDown(s.card()!, { key: "a" });
+      expect(s.answers()).toEqual([]);
+      fireEvent.click(body!.querySelector("[data-kit-approval-actions] [role=button]")!);
+      await settle();
+      expect(s.answers(), "CALENDAR_ECHO").toEqual([
+        {
+          type: "tool_approval",
+          toolUseId: "google-card",
+          turnId: "turn-ithaca",
+          revision: "ithaca-rev-1",
+          channel: "card",
+          updatedInput: input,
+        },
+      ]);
+    });
+  }
+  test(`Calendar malformed or journal-only cards in ${surface} offer denial only`, () => {
+    for (const broken of [
+      { ...calendarApproval("create"), offers: { allow_always: true, allow_for_session: false } },
+      {
+        ...calendarApproval("delete"),
+        payload: { ...calendarApproval("delete").payload, scope: "series" },
+      },
+      {
+        ...calendarApproval("delete"),
+        payload: {
+          ...calendarApproval("delete").payload,
+          compensation: true,
+          previousAttendees: undefined,
+          notification: "none",
+        },
+      },
+    ]) {
+      const s = scene(broken, true, "ithaca", surface === "actions" ? surface : undefined);
+      expect(s.card().querySelector("[data-google-calendar-approval]")).toBeNull();
+      fireEvent.keyDown(s.card(), { key: "a" });
+      expect(s.decide("google-card", true)).toBe(false);
+      expect(s.sent).toEqual([]);
+      fireEvent.keyDown(s.card(), { key: "d" });
+      expect(s.sent[0]?.type).toBe("tool_denial");
+    }
+  });
+}
+test("Calendar rejects an altered, stale or standing decision in both dispatch paths", () => {
+  const input = calendarApproval("update");
+  const s = scene(input, true, "ithaca");
+  const drawn = held(s.root, "google-card");
+  const edited = structuredClone(drawn);
+  edited.input = { ...input, payload: { ...input.payload, notification: "none" } };
+  expect(replyToToolApproval(s.root, "ithaca", s.root.connection.send, edited, true)).toBe(false);
+  expect(
+    replyToToolApproval(
+      s.root,
+      "ithaca",
+      s.root.connection.send,
+      { ...drawn, approvalTurnId: "other-turn" },
+      true,
+    ),
+  ).toBe(false);
+  expect(s.decide("google-card", true, true)).toBe(false);
+  expect(s.decide("google-card", true, undefined, true)).toBe(false);
+  expect(approvalOutcome(drawn, drawn.id, true, true).frame).toBeNull();
+  expect(approvalOutcome(drawn, drawn.id, true, undefined, undefined, true).frame).toBeNull();
+  expect(s.sent).toEqual([]);
+  act(() => {
+    expect(s.decide("google-card", false)).toBe(true);
+  });
+  expect(s.sent[0]?.type).toBe("tool_denial");
+  expect(replyToToolApproval(s.root, "ithaca", s.root.connection.send, drawn, true)).toBe(false);
+});
+
+test("Calendar separates local-part case, ignores domain case and never guesses guest zones", () => {
+  const input = calendarApproval("update");
+  const distinct = "Penelope@ithaca.example";
+  input.payload.attendees = ["odysseus@ITHACA.EXAMPLE", distinct];
+  const props = googleCalendarApprovalProps(input);
+  expect(props.ownerListed).toBe(true);
+  expect(props.guests, "CALENDAR_AUDIENCE").toEqual([
+    { address: distinct, change: "added" },
+    { address: guest, change: "removed" },
+  ]);
+  expect(props.guestTimes).toBeUndefined();
+  const self = calendarApproval("create");
+  self.payload.attendees = [owner];
+  self.payload.notification = "none";
+  const s = scene(self, true, "ithaca");
+  expect(s.card().textContent).toContain("No guests.");
+  expect(s.card().textContent).toContain("No one is emailed");
+  expect(s.card().textContent).toContain("Listed attendee");
+  expect(s.card().textContent).toContain("Calendar sharing can’t be verified");
+});
+
+test("Calendar shows civil days with exclusive end and timed events with exact offsets", () => {
+  expect(
+    calendarApprovalTime("2026-07-12", "2026-07-13", "America/Los_Angeles"),
+    "CALENDAR_CIVIL",
+  ).toBe("Sun, 12 Jul 2026 · All day");
+  const timed = calendarApprovalTime(
+    "2026-07-12T11:00:00+02:00",
+    "2026-07-12T11:30:00+02:00",
+    "UTC",
+  );
+  expect(timed).toContain("09:00–09:30 (UTC)");
+  expect(timed).toContain("2026-07-12T11:00:00+02:00 – 2026-07-12T11:30:00+02:00");
+});
+
+test("Calendar approval binds the requesting tool and revision", () => {
+  const input = calendarApproval("respond");
+  const s = scene(input, true, "ithaca");
+  const drawn = held(s.root, "google-card");
+  const chat = s.root.stores.chat.getState();
+  const request = (name: string) =>
+    act(() =>
+      chat.requestToolApproval(
+        "ithaca",
+        drawn.id,
+        name,
+        input,
+        undefined,
+        "google",
+        false,
+        "turn-ithaca",
+        undefined,
+        { revision: "rev-2" },
+      ),
+    );
+  request("brain_google_calendar_event");
+  expect(s.card().querySelector("[data-google-calendar-approval]")).toBeNull();
+  expect(s.decide(drawn.id, true)).toBe(false);
+  request(drawn.name);
+  expect(replyToToolApproval(s.root, "ithaca", s.root.connection.send, drawn, true)).toBe(false);
+  expect(s.sent).toEqual([]);
+  act(() => {
+    expect(s.decide(drawn.id, true)).toBe(true);
+  });
+  expect(s.sent).toEqual([
+    {
+      type: "tool_approval",
+      toolUseId: drawn.id,
+      turnId: "turn-ithaca",
+      channel: "card",
+      revision: "rev-2",
+      updatedInput: input,
+    },
+  ]);
+});
+
+test("Calendar disambiguates otherwise identical events on the same calendar", () => {
+  const first = calendarApproval("delete");
+  first.payload.calendar = "loom@ithaca.example";
+  const second = structuredClone(first);
+  second.payload.eventId = "sail";
+  second.payload.snapshot = "b".repeat(64);
+  const target = (input: typeof first) => googleCalendarApprovalProps(input).calendar;
+  expect(target(first), "CALENDAR_DUPLICATE_TARGET").not.toBe(target(second));
+  expect(target(first)).toBe('Calendar ID "loom@ithaca.example" · Event ID "raft"');
+  expect(target(second)).toBe('Calendar ID "loom@ithaca.example" · Event ID "sail"');
+});
+
+for (const surface of ["timeline", "actions"] as const) {
+  for (const change of ["attendee", "revision"] as const) {
+    test(`Calendar ${surface} releases an old press without answering a changed ${change}`, async () => {
+      const input = calendarApproval("create");
+      const toolName = "brain_google_calendar_event";
+      const s = socketScene(input, surface, { toolName, revision: "rev-1" }, false, 3);
+      await settle();
+      const allow = () =>
+        s
+          .card()!
+          .querySelector(
+            "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+          )!;
+      const pressed = allow();
+      fireEvent.pointerDown(pressed);
+      const replacement = structuredClone(input);
+      if (change === "attendee") replacement.payload.attendees = [owner, other];
+      const revision = change === "revision" ? "rev-2" : "rev-1";
+      act(() => s.socket.deliver({ ...reraise(replacement, revision), toolName }));
+      await settle();
+      fireEvent.pointerUp(pressed);
+      fireEvent.click(pressed);
+      expect(s.answers(), "CALENDAR_PRESS_CHANGED").toEqual([]);
+      expect(pressed.isConnected).toBe(false);
+      fireEvent.click(allow());
+      await settle();
+      expect(s.answers()).toEqual([
+        {
+          type: "tool_approval",
+          toolUseId: "google-card",
+          channel: "card",
+          turnId: "turn-ithaca",
+          revision,
+          updatedInput: replacement,
+        },
+      ]);
+    });
+  }
+  for (const toolName of [
+    "brain_google_calendar_event",
+    "mcp__brain-ui__brain_google_calendar_respond",
+  ]) {
+    test(`Calendar ${surface} denies mail-shaped input on ${toolName}`, async () => {
+      const s = socketScene(googleApproval(), surface, { toolName }, false, 3);
+      await settle();
+      const card = s.card()!;
+      expect(card.querySelector("[data-kit-approval-always]") !== null, "CALENDAR_NO_MAIL").toBe(
+        false,
+      );
+      const drawn = held(s.root, "google-card");
+      expect(approvalOutcome(drawn, drawn.id, true, true).frame).toBeNull();
+      expect(s.decide(drawn.id, true, true)).toBe(false);
+      fireEvent.keyDown(card, { key: "a" });
+      expect(s.answers()).toEqual([]);
+      fireEvent.keyDown(card, { key: "d" });
+      await settle();
+      expect(s.answers()).toEqual([DENIAL]);
+    });
+  }
+}
+
+const calendarRead = {
+  request: "read",
+  operation: "calendar.events.get",
+  tool: "get_event",
+  arguments: { calendarId: "primary", eventId: "raft" },
+  choices: ["ALLOW_ONCE", "DENY_ONCE"],
+  sessionGrant: true,
+};
+const sessionChoice = { choice: "ALLOW_ONCE", forSession: true };
+for (const surface of ["card", "timeline", "actions"] as const) {
+  for (const [toolName, input, choice] of [
+    ["brain_google_calendar_event", calendarRead, sessionChoice],
+    ["mcp__brain-ui__brain_google_calendar_respond", calendarRead, sessionChoice],
+    ["brain_google_calendar_event", NOTE, { choice: "WRITE_ONCE" }],
+  ] as const) {
+    test(`Calendar ${surface} refuses ${input.request} on ${toolName}`, async () => {
+      const s = socketScene(input, surface, { toolName }, false, 3);
+      await settle();
+      const card = s.card()!;
+      const drawn = held(s.root, "google-card");
+      expect(
+        approvalOutcome(drawn, drawn.id, true, undefined, undefined, choice).frame,
+        "CALENDAR_NO_READ",
+      ).toBeNull();
+      expect(s.decide(drawn.id, true, undefined, choice)).toBe(false);
+      expect(s.decide(drawn.id, true)).toBe(false);
+      expect(card.querySelector("[data-google-unreadable-approval]")).not.toBeNull();
+      fireEvent.keyDown(card, { key: "a" });
+      expect(s.answers()).toEqual([]);
+      fireEvent.keyDown(card, { key: "d" });
+      await settle();
+      expect(s.answers()).toEqual([DENIAL]);
+    });
+  }
+}
+test("Calendar reads retain session grants and a write tool can still raise a training warning", () => {
+  for (const [toolName, input, answer] of [
+    ["brain_google_calendar_read", calendarRead, sessionChoice],
+    ["brain_google_calendar_event", TRAINING, { choice: "PROCEED" }],
+  ] as const) {
+    const s = socketScene(input, "timeline", { toolName }, false, 3);
+    const drawn = held(s.root, "google-card");
+    const frame = approvalOutcome(drawn, drawn.id, true, undefined, undefined, answer).frame;
+    const expected: Extract<ClientMessage, { type: "tool_approval" }> = {
+      type: "tool_approval",
+      toolUseId: drawn.id,
+      channel: "card",
+      updatedInput: { choice: answer.choice },
+      ...(input === calendarRead ? { forSession: true } : {}),
+    };
+    expect(frame).toEqual(expected);
+    act(() => {
+      expect(s.decide(drawn.id, true, undefined, answer)).toBe(true);
+    });
+    expect(s.answers()).toEqual([{ ...expected, turnId: "turn-ithaca" }]);
+  }
+});
+
+test("Calendar approval shows the correct civil date when an offset crosses into year 10000", () => {
+  expect(
+    calendarApprovalTime("9999-12-31T23:00:00-03:00", "9999-12-31T23:30:00-03:00", "UTC"),
+    "CALENDAR_FIVE_DIGIT_YEAR",
+  ).toContain("Sat, 1 Jan 10000 02:00–02:30 (UTC)");
+});
+
+test("Calendar approval distinguishes the year before AD 1 and preserves two-digit years", () => {
+  expect(
+    calendarApprovalTime("0001-01-01T00:00:00+03:00", "0001-01-01T00:30:00+03:00", "UTC"),
+    "CALENDAR_FIRST_YEAR",
+  ).toContain("Sun, 31 Dec 1 BC 21:00–21:30 (UTC)");
+  expect(calendarApprovalTime("0099-01-01T00:00:00Z", "0099-01-01T00:30:00Z", "UTC")).toContain(
+    "Thu, 1 Jan 99 00:00–00:30 (UTC)",
+  );
 });

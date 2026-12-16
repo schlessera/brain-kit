@@ -3184,6 +3184,7 @@ signatures (every public export and the types it is made of)
         hostEpoch?: string;
     }): {
         answers(sessionId: string): GoogleReadAnswered[];
+        calendarAnswers(sessionId: string): GoogleCalendarAnswered[];
         calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null;
         clearOldEpochs: (epoch: string, now?: number) => Promise<void>;
         close(): void;
@@ -3205,6 +3206,7 @@ signatures (every public export and the types it is made of)
         publishCalendarItems(owner: CalendarScope, rows: CalendarRecord[], now: number): void;
         reconcile: (c: GoogleReadGrantContext) => Promise<void>;
         recordAnswer: (answer: GoogleReadAnswered) => Promise<void>;
+        recordCalendarAnswer: (answer: GoogleCalendarAnswered) => Promise<void>;
         recordItems: (sessionId: string, items: GoogleReadItemRecord[], at: number, cut?: number) => Promise<void>;
         reserve: (c: GoogleReadGrantContext, operation: Operation) => Promise<GrantRow | null>;
         saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) => Promise<void>;

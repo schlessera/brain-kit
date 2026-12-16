@@ -829,3 +829,8 @@ export {
   type CalendarBusyGroup,
   type CalendarInterval,
 } from "./google/FreeBusy.js";
+export {
+  GoogleCalendarApprovalCard,
+  type GoogleCalendarApprovalCardProps,
+  type CalendarApprovalFields,
+} from "./google/GoogleCalendarApprovalCard.js";

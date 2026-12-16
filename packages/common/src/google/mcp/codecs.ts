@@ -89,7 +89,11 @@ const person = z.object({
   email: text.optional(),
   displayName: text.optional(),
   self: z.boolean().optional(),
+  organizer: z.boolean().optional(),
+  additionalGuests: z.int().nonnegative().optional(),
+  resource: z.boolean().optional(),
   responseStatus: text.optional(),
+  comment: text.optional(),
 });
 const conferenceEntry = z.object({ uri: text.optional() });
 const event = z
@@ -103,6 +107,10 @@ const event = z
     end: point.optional(),
     organizer: person.optional(),
     attendees: z.array(person).optional(),
+    attendeesOmitted: z.boolean().optional(),
+    guestPermissions: z.object({ guestsCanSeeGuests: z.boolean().optional() }).optional(),
+    workingLocationProperties: z.object({}).optional(),
+    taskId: text.optional(),
     recurrence: strings.optional(),
     recurringEventId: text.optional(),
     originalStartTime: point.optional(),
@@ -129,6 +137,37 @@ const event = z
     if (start.date && end.date) return calendarRange(start.date, end.date);
     return Boolean(start.dateTime && end.dateTime && calendarRange(start.dateTime, end.dateTime));
   }, "Invalid Calendar event interval");
+/** Sorted-key JSON: the one serialization used for write fingerprints and exact comparisons. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : item,
+  );
+}
+
+export async function sha256(text: string): Promise<string> {
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+  );
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Keep the full input for locked comparisons, even fields the read projection
+// does not understand. Never take a snapshot supplied by a tool as evidence.
+const capturedEvent = z.unknown().transform((raw, ctx) => {
+  const parsed = event.safeParse(raw);
+  if (!parsed.success) {
+    ctx.addIssue({ code: "custom", message: "Invalid Calendar event" });
+    return z.NEVER;
+  }
+  const snapshot = canonicalJson(raw);
+  return { ...parsed.data, snapshot };
+});
 const eventPage = z.object({
   events: z.array(event),
   nextPageToken: text.min(1).optional(),
@@ -176,7 +215,11 @@ export const outputs = {
   list_calendars: calendarList,
   list_events: eventPage,
   search_events: eventPage,
-  get_event: event,
+  get_event: capturedEvent,
+  create_event: capturedEvent,
+  update_event: capturedEvent,
+  delete_event: capturedEvent,
+  respond_to_event: capturedEvent,
   suggest_time: z.object({
     timeSlots: z.array(slot).default([]),
     omittedAttendees: strings.optional(),

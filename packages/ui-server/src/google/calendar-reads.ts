@@ -15,7 +15,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { CalendarRecord } from "./read-grants.js";
 
-type Event = McpValue<"calendar.events.get">;
+type Event = McpValue<"calendar.events.list">["events"][number];
 function cut(text: string, length: number) {
   return text.length <= length ? text : text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
 }

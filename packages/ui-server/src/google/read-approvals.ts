@@ -517,6 +517,9 @@ export interface GoogleReadApprovalStorage {
   hostEpoch: string;
   policyHash(): string;
   /** Called after the session-only record commits. Never send this through a model bridge. */
+  calendarAnswered?(
+    answer: import("@schlessera/brain-ui-sdk/tool-contracts").GoogleCalendarAnswered,
+  ): void;
   answered(answer: GoogleReadAnswered): void;
 }
 

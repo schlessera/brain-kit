@@ -1612,14 +1612,19 @@ describe("GoogleDisconnectFlow", () => {
   });
 
   test("the review lists what Brain removes and what it can't reach", async () => {
-    await render(<GoogleDisconnectFlow {...flowProps()} />);
+    const preview = fx.preview();
+    const props = flowProps({
+      preview: { ...preview, purges: [...preview.purges, "google_write_receipts"] },
+    });
+    await render(<GoogleDisconnectFlow {...props} />);
     expect($$("[data-google-disconnect-purges] li").map((li) => li.textContent)).toEqual([
       "The token and the account's other Google files on this host",
       "Chats' read grants",
-      "Google's read requests and how they were answered",
+      "Google read and Calendar write confirmations",
       "Mail details kept to name read requests",
       "Notes of where those details are incomplete",
       "The record of each Google call",
+      "Google write receipts in chats you delete",
     ]);
     expect(
       $$("[data-google-disconnect-unreachable] li").map((li) => li.textContent),
@@ -1630,7 +1635,7 @@ describe("GoogleDisconnectFlow", () => {
       "Exports you made",
       "Notes in your brain's git history",
       "Other tools' calls listed in Activity",
-      "Gmail write receipts in the governance log",
+      "Google write receipts in kept chats",
       "Turn journals",
       "Chats on devices that were offline",
       "Always choices saved on your Google account",
@@ -1676,7 +1681,7 @@ describe("GoogleDisconnectFlow", () => {
     expect(calls(p.onConfirm), "DISCONNECT_ANSWER_CONFIRMS_NOTHING").toHaveLength(0);
   });
 
-  test("cancelled Gmail writes that may have reached Google are named under what didn't finish (#5599 item 35)", async () => {
+  test("cancelled Google writes that may have reached Google are named under what didn't finish (#5599 item 35)", async () => {
     await render(
       <GoogleDisconnectFlow {...flowProps({ state: "done", answer: fx.unrecordedWrites() })} />,
     );
@@ -1685,7 +1690,7 @@ describe("GoogleDisconnectFlow", () => {
       $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
       "DISCONNECT_UNRECORDED_WRITES_NAMED",
     ).toEqual([
-      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+      "Google may have received 2 changes before disconnect. Their outcomes are unknown. No audit entries were kept.",
     ]);
     expect(
       document.body.textContent,
@@ -1700,7 +1705,7 @@ describe("GoogleDisconnectFlow", () => {
       $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
       "DISCONNECT_UNRECORDED_WRITE_BESIDE_PARTIAL",
     ).toEqual([
-      "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line.",
+      "Google may have received 1 change before disconnect. Its outcome is unknown. No audit entry was kept.",
       "The record of each Google call",
       "“Voyage receipts from Phaeacia” · busy",
     ]);
@@ -1718,7 +1723,7 @@ describe("GoogleDisconnectFlow", () => {
       $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
       "DISCONNECT_UNRECORDED_WRITES_BESIDE_REVOCATION_FAILED",
     ).toEqual([
-      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+      "Google may have received 2 changes before disconnect. Their outcomes are unknown. No audit entries were kept.",
     ]);
     expect(
       $("[data-google-disconnect-manual]").textContent,

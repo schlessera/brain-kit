@@ -1970,7 +1970,7 @@ A slot below the minimum or outside the window refuses the response with
 not report coverage. A positive count means at least one attendee was
 omitted. Neither proves availability for the whole group.
 
-### Reserved Calendar changes
+### Calendar changes (additive, 0.46.0, #4226)
 
 `brain_google_calendar_event` takes `action` (`create`, `update` or `delete`)
 and `calendar`. Create needs `title`, `start` and `end`. Update and delete
@@ -1979,7 +1979,132 @@ needs changes. The editable fields are title, description, location, a
 start/end pair, attendees and visibility. `brain_google_calendar_respond`
 takes `calendar`, `event`, `scope`, `response` (`accepted`, `declined` or
 `tentative`) and optional `comment`. Both accept optional `notification`
-(`none`, `external_only` or `all`). Both refuse `unavailable` in C1.
+(`none`, `external_only` or `all`). The host always sends the matching
+`notificationLevel` (`NONE` by default, `EXTERNAL_ONLY` or `ALL`). Guests can
+see the event without email. Visibility accepts `default`, `private` or
+`public`. Supply RFC 3339 offsets or two dates with an exclusive end. The
+host refuses time changes that would lose the original named time zone.
+Only `instance` on a non-recurring target is supported. Recurrence, special
+event types, attachments and conferencing refuse before dispatch.
+Google defines both `DEFAULT` and explicit `EVENT_TYPE_UNSPECIFIED` as
+regular events. A missing or unrecognized event type cannot establish
+eligibility. Snapshot checks retain the exact value.
+
+The owner needs the `calendar.events` scope. Missing write access refuses
+`unavailable/write_scope_missing` before preparation. Each change needs an
+[exact card](wire.md#calendar-write-approval-additive-4226). Each existing target
+needs a readable, confirmed event with explicit audience evidence. For an
+edit or deletion the organizer must match the selected calendar ID, or the
+account for primary. RSVP requires an invitation on primary from another
+organizer with the connected account among the attendees. Approval shows
+the previous and proposed status and comment. A prior status or comment
+that cannot be represented in full stops the request. The host sends
+`respond_to_event` the exact `responseStatus` and any `responseComment`. An
+unverified response, comment or audience leaves the outcome uncertain.
+Omitting the comment preserves the original comment on the card and in
+the verified result. The request to Google omits `responseComment` in
+that case. An invitation with `guestPermissions.guestsCanSeeGuests: false`
+cannot establish the audience. The host refuses before dispatch or reports
+an uncertain outcome if the restriction appears in the reply.
+Explicit attendee organizer flags must agree with the organizer address.
+An organizer or attendee `self` flag must match the calendar holding the
+copy, using the account address for primary and the calendar ID otherwise.
+
+Organizer and attendee emails must be bare addresses. The host preserves
+the verified mailbox’s local part, including case. An explicit `attendees`
+list gives the complete intended membership, up to 50 distinct addresses.
+Omit it on an edit to retain the current list. Guest objects and modifiers
+are invalid input. The host checks both lists against `google.calendar.invite`,
+including retained and removed attendees, before showing an edit or deletion
+card. A mismatch refuses with `policy_denied/invitee_not_allowed`. The host
+sends only email objects on creation and only the differences as
+`addedAttendees` and `removedAttendeeEmails` on update. On primary, the 50 addresses
+include the owner Google adds automatically on an invitation. The owner
+appears in the proposed audience and must match the invite list even when
+the caller supplied only the other guests. A create
+with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
+A primary invitation receipt missing the owner leaves the outcome uncertain.
+Restorations and compensating deletions check a recorded self attendee
+against today's list.
+A reply that changes self membership during an edit or restoration leaves
+the outcome uncertain. A cancellation can omit the organizer, but a supplied
+organizer must identify the selected calendar. A cancellation can omit
+the attendee list. An explicitly incomplete list or a list that contradicts
+the approved membership leaves the outcome uncertain. A cancellation may
+omit event details and change the status and update time. Any other
+event fields it includes must agree with the locked snapshot, including
+supplied organizer and attendee IDs and response status. In particular,
+a reply identifying a series or a recurring instance leaves the deletion
+uncertain even when the event ID matches.
+A change since the last confirmed write, such as a guest accepting, requires
+fresh approval of the current event. An unresolved write, a recorded
+deletion or ambiguous target evidence still blocks that event. A change to
+the latest recorded decision or its fingerprint while the card is open
+invalidates approval even if Google returns the same event. A compensating
+change still requires the exact recorded post-write snapshot.
+The journal compares calendar mailbox IDs
+with normalized domains and case-sensitive local parts. The verified account’s
+calendar uses `primary`, distinct from secondary calendars even if their IDs
+differ only in local-part case. Cards and requests retain the original
+secondary Calendar ID.
+Calendar read approval forms may include display text and choice labels.
+Unexpected fields, including alternative arguments at any depth, refuse
+the read before a card, a session grant or an earlier read approval can
+answer it. This includes the read for a compensating change.
+The locked re-read must match the full approved event, including
+fields outside the display. Duplicate JSON keys, unsafe integers and numbers
+that lose precision when parsed make Calendar responses ambiguous.
+The host refuses such reads as `invalid_json`
+and treats an ambiguous write reply as `outcome_unknown`.
+Changes to the snapshot refuse
+`prepared_changed` or a more specific refusal when the target is no longer
+eligible. An outside editor can still race dispatch.
+
+Success is `{ ok: true, tool, operation, effect: "irreversible",
+admission: "card", result: { calendar, event } }` with only chat handles in
+the result. The event tool reports `calendar.event.create`,
+`calendar.event.update` or `calendar.event.delete`. The response tool reports
+`calendar.event.respond`. Google can display a returned time in another
+zone. Verification compares timed fields by exact instant through nanoseconds
+and dates by exact date. The locked comparison still requires the complete
+recorded snapshot. If the chat cannot save the event handle after a
+confirmed change, or if either handle expires before release, only the
+original audience receives `unavailable/calendar_handle_not_saved` with
+confirmation that the change succeeded. Read the event again for a new
+handle. The journal keeps the confirmed effect. If the note record or
+chat marker fails, the host withholds confirmation even when a local
+handle or journal error would otherwise report success. It returns
+`recording_unavailable` and advises checking Calendar before trying again.
+A lost or unverifiable reply returns
+`outcome_unknown` and must be checked before another request. The host
+never retries a write. A definite refusal such as HTTP 400 or 422
+(`transport_incompatible/http_status`), a rate refusal (`rate_limited/http_429`)
+or a missing endpoint (`transport_incompatible/http_404`) leaves no uncertain
+change. A new request requires fresh approval. If local confirmation fails
+or the returned event does not match the approval, a readable journal entry
+keeps the returned event ID and fingerprint when available. This includes
+an unambiguous event with an invalid time interval or an event returned
+alongside a tool error or an approval request. The host never answers a
+request mixed with result data. It treats the outcome as unknown, even on
+a repeated request or a compensating change. The retained ID and fingerprint
+block edits and compensation without granting a handle or confirming success.
+
+After the owner approves the exact card, the host can answer one
+`approval_choice` form with `ALLOW_ONCE`. It sends the original tool and
+arguments and echoes the opaque `requestState` unchanged. The host relies
+on [Google’s parameter binding](https://developers.google.com/workspace/guides/mcp-elicitation#example-initial-call).
+The bare form has no display fields. A complete localized dialog has a
+preview, a title naming the requested Calendar tool exactly once and one
+label per machine choice. Even contradictory wording has no authority.
+The owner sees it in an [answered receipt](wire.md#calendar-write-approval-additive-4226).
+Unexpected fields at any depth, a different tool, alternative arguments,
+a partial dialog and unknown or repeated choices stop the continuation.
+No persistent choice is ever sent. If the dialog cannot be staged for
+display, the host withholds the answer (`answer_recording_unavailable`).
+It checks the call again after that wait and immediately before dispatch.
+
+The MCP write shapes have offline reference coverage
+only.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 

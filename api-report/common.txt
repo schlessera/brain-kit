@@ -102,6 +102,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   type McpValue
   type McpWriteConfirmation
   type McpWriteHooks
+  type McpWriteInput
   checkGoogleMcpCatalog
   createGmailReads
   createGoogleMcpClient
@@ -129,6 +130,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   CALENDAR_READ_SCOPES
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  CALENDAR_WRITE_SCOPE
   type CalendarEventFacts
   type CalendarEventInput
   type CalendarOperation
@@ -330,6 +332,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   parseGoogleToolCall
   readableEventPage
   resolveGooglePolicy
+  sameCalendarTime
   structuredCalendar
   structuredCalendarEvent
   structuredCalendarSuggestions

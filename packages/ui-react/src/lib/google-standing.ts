@@ -14,6 +14,7 @@ import type {
   GoogleHostTime,
   GoogleStandingAction,
 } from "@schlessera/brain-ui-kit";
+import { CALENDAR_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ChatMessage } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 import { ApiRequestError } from "./api-client.js";
@@ -312,11 +313,54 @@ export const GOOGLE_ALLOWANCE_WRITE_TOOLS: readonly string[] = [
  * whose input only finished streaming. The name may carry an MCP prefix.
  */
 export function completedAllowanceWrites(messages: readonly ChatMessage[] | undefined): number {
+  return completedWrites(messages, GOOGLE_ALLOWANCE_WRITE_TOOLS);
+}
+
+// The journal also tracks Calendar receipts. These never spend a Gmail allowance.
+const journalWrites = [
+  ...GOOGLE_ALLOWANCE_WRITE_TOOLS,
+  CALENDAR_TOOL_NAMES.event,
+  CALENDAR_TOOL_NAMES.respond,
+];
+/** A Calendar card has its own id, separate from the call. Nested results
+ * have no flat row, and some backends only report the parent or turn ending.
+ * For a turn with a Calendar card, use those signals to ask the host for
+ * outcomes. Neither a result frame nor an approval proves a write ran. */
+export function googleJournalTrigger(messages: readonly ChatMessage[] | undefined): number {
+  let count = completedWrites(messages, journalWrites);
+  const turns = new Set<string>();
+  for (const message of messages ?? []) {
+    const turn = message.turnId ?? message.streamTurnId;
+    if (turn && message.toolCalls.some(calendarCard)) turns.add(turn);
+  }
+  for (const message of messages ?? []) {
+    if (message.role !== "assistant") continue;
+    const turn = message.turnId ?? message.streamTurnId;
+    if (!(turn ? turns.has(turn) : message.toolCalls.some(calendarCard))) continue;
+    count += message.nestedResults ?? 0;
+    if (!message.isStreaming) count++;
+    for (const tool of message.toolCalls)
+      if (tool.output !== undefined && (tool.name === "Agent" || tool.name === "subagent")) count++;
+  }
+  return count;
+}
+function calendarCard(tool: ChatMessage["toolCalls"][number]) {
+  if (tool.approvalKind !== "google") return false;
+  const name = bareName(tool.name);
+  return name === CALENDAR_TOOL_NAMES.event || name === CALENDAR_TOOL_NAMES.respond;
+}
+function bareName(name: string) {
+  return name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
+}
+function completedWrites(
+  messages: readonly ChatMessage[] | undefined,
+  names: readonly string[],
+): number {
   let count = 0;
   for (const message of messages ?? []) {
     for (const tool of message.toolCalls) {
-      const bare = tool.name.startsWith("mcp__") ? tool.name.split("__").at(-1)! : tool.name;
-      if (tool.output !== undefined && GOOGLE_ALLOWANCE_WRITE_TOOLS.includes(bare)) count++;
+      const bare = bareName(tool.name);
+      if (tool.output !== undefined && names.includes(bare)) count++;
     }
   }
   return count;

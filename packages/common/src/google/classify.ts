@@ -65,6 +65,8 @@ export interface CalendarEventFacts {
   /** Verified connected account, when known. */
   account?: string;
   attendees: readonly string[];
+  /** Prior audience of the locked event, including any removed guests. */
+  previousAttendees: readonly string[];
   visibility: string;
   conference: boolean;
   attachments: boolean;
@@ -125,6 +127,7 @@ export function calendarEscalations(
   if (
     input.attendees?.some(other) ||
     resulting?.attendees?.some(other) ||
+    resulting?.previousAttendees?.some(other) ||
     (input.action === "update" && !resulting?.attendees)
   )
     reasons.push("attendees");

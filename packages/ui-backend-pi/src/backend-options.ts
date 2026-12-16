@@ -204,7 +204,7 @@ export interface SessionCaps {
   github?: boolean;
   /** The host Gmail tools (#4207); interactive sessions only, never an autonomous turn. */
   google?: boolean;
-  calendarTools?: boolean;
+  calendarTools?: boolean | "reads" | "no-guests";
 }
 
 /** What one session's system prompt and toolset are conditioned on. */

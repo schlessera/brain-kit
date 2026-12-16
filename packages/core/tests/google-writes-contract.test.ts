@@ -1409,7 +1409,7 @@ test("google standalone write under the server's home refuses host_home, as disc
   ).toEqual([0, false, false]);
 });
 
-test("google status --json reports whether the stored connection holds the Gmail write scope (#5518)", async () => {
+test("google status --json reports whether the stored connection holds a Gmail-only write grant (#5518)", async () => {
   const s = await standalone(ALLOW, undefined, GOOGLE_TEST_RECORD);
   const scopes = async () => {
     const result = await runCliInProcess(s.brain, ["google", "status", "--json"]);
@@ -1422,6 +1422,7 @@ test("google status --json reports whether the stored connection holds the Gmail
     missing: [],
     broader: [],
     write: false,
+    calendarWrite: false,
     warning: null,
   });
   // connect --write's grant is not broader than what connect asks for.
@@ -1432,6 +1433,7 @@ test("google status --json reports whether the stored connection holds the Gmail
     missing: [],
     broader: [],
     write: true,
+    calendarWrite: false,
     warning: null,
   });
   const compose = "https://www.googleapis.com/auth/gmail.compose";
@@ -1446,6 +1448,7 @@ test("google status --json reports whether the stored connection holds the Gmail
     missing: [],
     broader: [compose],
     write: true,
+    calendarWrite: false,
     warning: expect.stringContaining("brain google connect"),
   });
   rmSync(join(s.home, GOOGLE_TOKEN_FILE));
@@ -1455,6 +1458,7 @@ test("google status --json reports whether the stored connection holds the Gmail
     missing: GOOGLE_TEST_SCOPES,
     broader: [],
     write: null,
+    calendarWrite: null,
     warning: null,
   });
 });

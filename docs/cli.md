@@ -444,7 +444,10 @@ Pass it with `--credentials FILE`; a reconnect can reuse the client from an
 existing token record that opens. The address defaults to `google.account` in
 the governance policy. Connect prints an authorization URL on stderr without
 launching a browser. Open it to consent to `openid`, `email` and read access
-for the services in `google.services`. With Gmail, `--write` also asks for
+for the services in `google.services`. With Calendar, `--write` adds
+`https://www.googleapis.com/auth/calendar.events` for hosted changes.
+Check `scopes.calendarWrite` in `brain google status --json`.
+Calendar changes require the hosted owner card. With Gmail, `--write` also asks for
 `https://www.googleapis.com/auth/gmail.modify`, the one scope every Gmail write
 tool accepts; it allows no permanent delete. An invalid address answers `invalid_input` / `account_invalid`. The returned identity must match the requested address; a refusal names both addresses so the policy can be corrected. A grant
 missing a requested scope (`scopes_missing`, naming it) or broader than the

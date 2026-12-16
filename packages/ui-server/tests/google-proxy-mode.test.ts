@@ -277,6 +277,7 @@ const OWNER_ROUTES: [method: "GET" | "POST", path: string, body?: unknown][] = [
   ["POST", `/api/sessions/${SESSION}/google/read-grants/end`, { id: "loom" }],
   ["GET", `/api/sessions/${SESSION}/google/inverses`],
   ["POST", `/api/sessions/${SESSION}/google/inverses/undo`, { id: "loom" }],
+  ["POST", `/api/sessions/${SESSION}/google/inverses/compensation`, { inverseId: "loom" }],
 ];
 const body = (session: string, message: string) =>
   `/api/sessions/${session}/google/gmail/messages/${message}/body`;

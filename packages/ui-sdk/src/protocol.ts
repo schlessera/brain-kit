@@ -1118,6 +1118,7 @@ export type ServerMessage =
   | ServerToolUseComplete
   | ServerToolResult
   | ServerToolApprovalRequest
+  | ServerGoogleCalendarAnswered
   | ServerGoogleReadAnswered
   | ServerResultMessage
   | ServerError
@@ -5545,6 +5546,13 @@ export interface ServerDialogueHistory extends DialoguePage {
   requestId?: string;
 }
 
+/** Owner-only display receipt. A write answer never grants permission. */
+export interface ServerGoogleCalendarAnswered extends SessionScoped {
+  sessionId: string;
+  turnId: string;
+  type: "google_calendar_answered";
+  answer: import("./tool-contracts/google.js").GoogleCalendarAnswered;
+}
 /** Display only; id deduplicates live delivery and session-resume replay. */
 export interface ServerGoogleReadAnswered extends SessionScoped {
   type: "google_read_answered";

@@ -951,15 +951,17 @@ payload contract changes here.
   no longer fit, each on its own line; a consumer names a tool in one list only.
 - `GooglePolicyControls` (`GooglePolicyControlsProps`,
   `packages/ui-kit/src/google/GooglePolicyControls.tsx`): `policy`
-  (`GooglePolicyView`: `{ modes, operations, sendTo, hiddenLabels }`, where
+  (`GooglePolicyView`: `{ modes, operations, sendTo, invite?, hiddenLabels }`, where
   `modes` is `GooglePolicyModesView` and each operation is
   `GoogleOperationOverrideView`, `{ id, base, override }`), optional
   `editable`, `readOnlyReason`, `pending` (`GooglePolicyField`) and `review`
   (drawn under the pending key), and `checkSendTo(entry, list)`,
   `checkHiddenLabel(id, list)` and `onPropose(edit): Promise<void>`.
   `GooglePolicyEdit` is the complete new value of one key: `{ modes }`,
-  `{ operations }` (the whole override map), `{ send_to }` or
-  `{ hidden_labels }`. A class or an operation is offered only the modes
+  `{ operations }` (the whole override map), `{ send_to }`, `{ invite }` or
+  `{ hidden_labels }`. The optional `invite` list enables the Calendar
+  control and its `invite` pending key. It uses `checkSendTo` for the
+  shared address rules. A class or an operation is offered only the modes
   `GOOGLE_SETTINGS_CLASS_MODES` lists for its class. A check that returns a
   string refuses the entry in place and proposes nothing. While `pending` is
   set or `editable` is `false`, no control proposes. One gesture calls
@@ -999,7 +1001,7 @@ payload contract changes here.
   unreachable }`, each chat a `GoogleMarkedChatView`, `{ sessionId, title,
   markedAt }`), `answer` (`GoogleDisconnectAnswer`: `{ status, revocation,
   token, home, stores, chats }`, as #5124's confirm answers, and additively
-  (#5599) `unrecordedWrites?`, the cancelled Gmail writes drawn under "What
+  (#5599) `unrecordedWrites?`, the cancelled Gmail and Calendar writes drawn under "What
   didn't finish"), `error`,
   `onConfirm(choice): Promise<void>`, `onCancel()`, `onRetry()` and
   `onClose()`. Every chat is deleted unless the owner keeps it; Continue
@@ -1092,6 +1094,24 @@ changes here.
   note), and `shortcuts.allow` becomes optional. A card that passes none of
   them renders as before.
 - The icon map adds `mail`, `trash` and `hidden-copy`.
+
+## UI-kit Calendar approval cards
+
+`@schlessera/brain-ui-kit` exports `GoogleCalendarApprovalCard`,
+`GoogleCalendarApprovalCardProps` and `CalendarApprovalFields`. The caller
+supplies a validated [Calendar approval](wire.md#calendar-write-approval-additive-4226)
+as display props, with a calendar label, account, guest list including
+removals, notification choice, taint state and optional `onAllow` and
+`onDeny` callbacks. The owner is separate from guests. `ownerListed`
+indicates membership. Optional `guestTimes` holds preformatted lines
+for known differing zones.
+
+`operation` selects creation (`after`), update (`before` and `after`),
+deletion (`before`) or RSVP (`before`, organizer, prior and proposed
+responses and comments). Each event contains title, formatted `when`,
+location, description and visibility. Existing targets have scope
+`instance`. Updates and deletions accept `compensation` for a separate
+decision. The component offers no standing choice.
 
 ## UI-kit Google journal calls (additive, 0.46.0, #4216)
 
@@ -1433,11 +1453,24 @@ The tool contracts export `CALENDAR_TOOL_NAMES`, `CALENDAR_READ_CONTRACT`,
 `CALENDAR_EVENT_CONTRACT`, `CALENDAR_RESPOND_CONTRACT`, the corresponding
 `CALENDAR_*_INPUT` schemas, `CalendarToolName`, `CalendarReadInput`,
 `CalendarEventInput`, `CalendarReadPayload` and `CALENDAR_READ_PAYLOAD_SCHEMA`.
+The event result includes approved creates, edits and deletions. The response
+result includes approved RSVP changes. Both return only handles. The
+approval payload includes the automatic owner for primary invitations
+and requires `previousResponse` and `previousComment` for RSVP. The same
+entry point exports `CALENDAR_CHANGE_FIELDS`, `GoogleCalendarApproval`,
+`GOOGLE_CALENDAR_APPROVAL_SCHEMA` and the combined `GoogleWriteApproval` and
+`GOOGLE_WRITE_APPROVAL_SCHEMA` for [permission requests](wire.md#calendar-write-approval-additive-4226).
+`GoogleUndoEntry` adds optional `compensation` and `GoogleUndoReason` includes
+`separate_approval` for [Calendar entries](http.md#calendar-compensation-additive-4226).
 `GoogleToolsBrief` accepts optional `calendar: { read, event, respond }`
 with the three visible tool names. Omitting it preserves the Gmail brief.
 On the experimental `sessionPromptContext` store, `retainAppend` takes a third
 optional boolean for Calendar roster membership. It defaults to false. Only
 the first append sets the choice, and `calendarTools()` reads it on resume.
+Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
+descriptions that the session opened with. The value is `false` for Gmail
+only, `"reads"` for the original Calendar roster, `"no-guests"` for sessions
+opened with #4226 or `true` for new sessions with invitations and RSVP. An existing session keeps its first system brief.
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 
@@ -1715,14 +1748,16 @@ the answer's `unrecordedWrites` (#5756). Additively (#5604),
 `GoogleEndpointRead` gains an optional `incompatibleTools` (`string[] | null`;
 the host always sends it), and
 `ServerToolResolution` gains `withheld` (`{ reason: string }`) for a Google
-read card's allowing answer that never left.
+read card's allowing answer that never left. Since #4227,
+`GoogleSettingsPolicyRead` includes `invite?: string[]` for the Calendar
+invitation list. Hosts before invitation editing omit the field.
 
 `@schlessera/brain-ui-sdk/tool-contracts` exports, from
 `packages/ui-sdk/src/tool-contracts/google.ts`:
 
 - `GOOGLE_POLICY_EDIT_SCHEMA` and `GooglePolicyEdit`: one control's change,
   the complete new value of one key: strict `{ modes: { read, reversible,
-  irreversible } }`, `{ operations }`, `{ send_to }` or `{ hidden_labels }`,
+  irreversible } }`, `{ operations }`, `{ send_to }`, `{ invite }` or `{ hidden_labels }`,
   each checked by the policy schema's own rule for that key
   (`GooglePolicySchema`).
 - Re-exported from `@schlessera/brain-common/internal/google-operations`, so a
