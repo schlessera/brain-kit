@@ -5,7 +5,11 @@ import {
   type TranscriptEntry,
 } from "../../lib/transcript-timeline.js";
 import { useStore } from "zustand";
-import { dialogueReadsFor, loadingEarlierDialogue } from "../../voice/conversation-client.js";
+import {
+  dialogueReadsFor,
+  dialogueTailMissing,
+  loadingEarlierDialogue,
+} from "../../voice/conversation-client.js";
 import {
   ConversationCoverageNotice,
   ConversationOutput,
@@ -130,7 +134,7 @@ function answerRows(el: HTMLElement, entries: TranscriptEntry[], messageId: stri
     if (
       entry.kind !== "message" ||
       entry.message.id !== messageId ||
-      entry.section === "progress" ||
+      (entry.section !== "whole" && entry.section !== "answer") ||
       (entry.end ?? Infinity) <= from
     )
       continue;
@@ -190,7 +194,7 @@ function containsSource(entry: TranscriptEntry, source: ReadingSource) {
   return (
     entry.kind === "message" &&
     entry.message.id === source.messageId &&
-    entry.section !== "progress" &&
+    (entry.section === "whole" || entry.section === "answer") &&
     (entry.start ?? 0) <= source.start &&
     source.start < (entry.end ?? Infinity)
   );
@@ -224,7 +228,7 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
     if (
       entry.kind === "message" &&
       entry.message.role === "assistant" &&
-      entry.section !== "progress" &&
+      (entry.section === "whole" || entry.section === "answer") &&
       // When the reader is still in the progress above an answer, the
       // first line of that answer may move far away from what they see.
       (entry.section === "answer" ||
@@ -296,8 +300,7 @@ export function ChatPage() {
   const earlierCursor = dialoguePage?.before ? dialoguePage.cursor : undefined;
   // Paging past the cache limit drops the newest records. Only then does
   // returning to the latest turn require another read.
-  const latestMissing =
-    !!dialoguePage && (dialoguePage.records.at(-1)?.sequence ?? 0) < dialoguePage.through;
+  const latestMissing = !!dialoguePage && dialogueTailMissing(dialoguePage);
   const showScrollButton = scrolledUp || latestMissing;
   const dialogueNotice = useStore(root.connection.conversation.state, (s) => s.dialogueNotice);
   // A page of finish markers can have an earlier cursor but no visible rows.

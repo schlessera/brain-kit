@@ -186,6 +186,7 @@ type DialogueRead = {
   ownerId?: string;
   older: boolean;
   automatic: boolean;
+  resumeAutomatic?: true;
   before?: number;
 };
 type DialogueReads = ReadonlyMap<string, DialogueRead>;
@@ -198,6 +199,13 @@ export function loadingEarlierDialogue(reads: DialogueReads, key: string) {
     if (read.key === key && read.older && !read.automatic) return true;
   }
   return false;
+}
+
+// A manual page can evict part of the snapshot while retaining newer live
+// records. The last sequence alone cannot say whether the tail is complete.
+const displacedPages = new WeakSet<DialoguePage>();
+export function dialogueTailMissing(page: DialoguePage) {
+  return displacedPages.has(page);
 }
 
 // A page is a transport bound, not a reading window. Charge consecutive text
@@ -320,7 +328,11 @@ export function createConversationClient(
       ) {
         manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
         dialogueReads.setState(
-          new Map(dialogueReads.getState()).set(id, { ...read, automatic: false }),
+          new Map(dialogueReads.getState()).set(id, {
+            ...read,
+            automatic: false,
+            resumeAutomatic: true,
+          }),
           true,
         );
       }
@@ -1905,7 +1917,7 @@ export function createConversationClient(
       // the same page instead of skipping its oldest records.
       if (overflow && read?.automatic && read.older) return current;
       continueSnapshot =
-        !!read?.automatic &&
+        !!(read?.automatic || read?.resumeAutomatic) &&
         window.room &&
         !!message.cursor &&
         !!message.before &&
@@ -1927,7 +1939,10 @@ export function createConversationClient(
         cursor: read ? message.cursor : old?.cursor,
         ...(overflow && !read?.older ? { before: message.before ?? old?.before } : {}),
       };
-      if (manualThrough !== undefined) manualSnapshots.set(page, manualThrough);
+      if (manualThrough !== undefined) {
+        manualSnapshots.set(page, manualThrough);
+        if (overflow || (old && displacedPages.has(old))) displacedPages.add(page);
+      }
       const entries = Object.entries({ ...current.dialogue, [key]: page })
         .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
         .slice(-8);
