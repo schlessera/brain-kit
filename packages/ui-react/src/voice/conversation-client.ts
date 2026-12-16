@@ -187,6 +187,7 @@ type DialogueRead = {
   older: boolean;
   automatic: boolean;
   resumeAutomatic?: true;
+  queuedCursor?: string;
   before?: number;
 };
 type DialogueReads = ReadonlyMap<string, DialogueRead>;
@@ -196,7 +197,7 @@ export function dialogueReadsFor(state: StoreApi<ConversationClientState>) {
 }
 export function earlierDialogueRead(reads: DialogueReads, key: string) {
   for (const read of reads.values()) {
-    if (read.key === key && read.older) return read;
+    if (read.key === key && (read.older || read.queuedCursor)) return read;
   }
 }
 
@@ -317,6 +318,15 @@ export function createConversationClient(
       // its response for the requested page without issuing a second read.
       const [id, read] = pending;
       const page = state.getState().dialogue[key];
+      if (older && !automatic && !read.older && page?.cursor) {
+        // A resumed chat can still show its cache during a snapshot read.
+        // Remember the cursor the reader actually clicked.
+        dialogueReads.setState(
+          new Map(dialogueReads.getState()).set(id, { ...read, queuedCursor: page.cursor }),
+          true,
+        );
+        return;
+      }
       if (
         older &&
         !automatic &&
@@ -1862,6 +1872,20 @@ export function createConversationClient(
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
     if (previousPage && previousPage.generation !== message.generation && !read) return;
+    // The refresh confirms the same archive. Keep the requested window
+    // instead of starting again at the tail and discarding the click.
+    if (
+      read?.queuedCursor &&
+      key === read.key &&
+      previousPage?.cursor === read.queuedCursor &&
+      previousPage.ownerId === message.ownerId &&
+      previousPage.generation === message.generation &&
+      message.through >= (state.getState().dialogueRestoredThrough[key] ?? previousPage.through)
+    ) {
+      if (message.through > previousPage.through) displacedPages.add(previousPage);
+      requestDialogue(key, true, false);
+      return;
+    }
     if (!message.sessionId) root.stores.chat.getState().setHistoryOwner(key, message.ownerId);
     const selected = root.stores.chat.getState().activeSessionId;
     if (

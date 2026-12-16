@@ -931,7 +931,7 @@ async function fullDialogueCache(ctx: TestContext, fragment: string) {
   );
   const scroll = s.host.querySelector("[data-reading-column]")!.parentElement!;
   const evict = () => s.deliver([retained(1, "The sail is set.", "output")]);
-  const restore = () => s.deliver(records.slice(-200), 1802);
+  const restore = () => s.deliver(records.slice(-200), 1802, "recent");
   return { ...s, scroll, evict, restore };
 }
 
@@ -976,6 +976,25 @@ for (const kind of ["input", "output"] as const)
     await expect.poll(() => earlier.elements()).toHaveLength(0);
     expect(wordTop("Sail on. ".length * 200)).toBeCloseTo(y, 0);
   });
+
+test("the earlier button keeps a click made while a resumed chat refreshes its snapshot", async (ctx) => {
+  const { host, conversation, earlier, latest, reads, restore, evict } = await fullDialogueCache(
+    ctx,
+    "",
+  );
+  conversation.loadDialogue(VOYAGE);
+  expect(reads()).toHaveLength(1);
+  expect(reads()[0]!.cursor).toBeUndefined();
+  await userEvent.click(earlier);
+  expect(reads()).toHaveLength(1);
+  restore();
+  await expect.poll(reads).toHaveLength(2);
+  expect(reads()[1]!.cursor).toBe("older");
+  evict();
+  await expect.poll(() => host.textContent).toContain("The sail is set.");
+  expect(earlier.elements()).toHaveLength(0);
+  expect(latest.elements()).toHaveLength(1);
+});
 
 for (const revisit of [false, true])
   test(`a jump to latest during an older read restores the tail if that read evicts it, revisit=${revisit}`, async (ctx) => {

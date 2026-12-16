@@ -418,7 +418,7 @@ export function ChatPage() {
   } | null>(null);
   const dialogueReads = dialogueReadsFor(root.connection.conversation.state);
   const pendingPage = useStore(dialogueReads, (reads) => earlierDialogueRead(reads, dialogueKey));
-  const loadingEarlier = !!pendingPage && !pendingPage.automatic;
+  const loadingEarlier = !!pendingPage && (!pendingPage.automatic || !!pendingPage.queuedCursor);
   // At most one canonical row is retained in addition to the ordinary window
   // while its details/legend is read, including the return-focus stop.
   const [readingKey, setReadingKey] = useState<string | null>(null);
