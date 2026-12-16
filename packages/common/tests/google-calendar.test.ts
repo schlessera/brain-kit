@@ -14,7 +14,10 @@ import {
   decideGoogleCallBeforePreReads,
   resolveGooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
-import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
+import {
+  createGoogleMcpClient,
+  executeCalendarRead,
+} from "@schlessera/brain-common/internal/google-mcp";
 import { calendarCatalog, fakeMcp, prompt, type Listed } from "./support/google-mcp.js";
 
 const start = "2026-07-12T10:00:00+03:00";
@@ -440,8 +443,11 @@ test("calendar MCP read tools use the Calendar server and keep a search cursor w
 test("calendar event codecs retain conference links only inside the host", () => {
   const uri = "https://example.com/raft";
   const conferenceData = { videoEntryPoint: { uri } };
-  for (const codec of [outputs.get_event, outputs.list_events.shape.events.element]) {
-    const record = codec.parse({ ...raw, conferenceData });
+  const input = { ...raw, conferenceData };
+  for (const record of [
+    outputs.get_event.parse(input),
+    outputs.list_events.parse({ events: [input] }).events[0]!,
+  ]) {
     expect(record.conferenceData).toEqual(conferenceData);
     expect(JSON.stringify(structuredCalendarEvent(record, "primary", event, guest))).not.toContain(
       uri,
@@ -800,6 +806,83 @@ test("calendar conference evidence includes all documented entry points without 
       },
     }).conferenceData,
   ).toEqual({ sipEntryPoint: { uri: "sip:raft@example.com" } });
+});
+
+const emptyListPage = {
+  accessRole: "owner",
+  timeZone: "Europe/Athens",
+  updated: "2026-07-12T07:00:00Z",
+  summary: "Ithaca",
+  defaultReminders: [{ method: "popup", minutes: 10 }],
+};
+
+test("only a terminal, readable Calendar list page can omit its events", () => {
+  const { accessRole, timeZone, updated } = emptyListPage;
+  expect(outputs.list_events.safeParse(emptyListPage).success, "CALENDAR_EMPTY_LIST").toBe(true);
+  expect(outputs.search_events.safeParse(emptyListPage).success).toBe(false);
+  for (const page of [
+    { timeZone, updated },
+    { accessRole, updated },
+    { accessRole, timeZone },
+    { ...emptyListPage, timeZone: "No/Such_Zone" },
+    { ...emptyListPage, updated: "yesterday" },
+    { ...emptyListPage, accessRole: "unknown" },
+    { ...emptyListPage, accessRole: "none" },
+    { ...emptyListPage, nextPageToken: "more" },
+    { ...emptyListPage, events: null },
+    { ...emptyListPage, events: [null] },
+    { ...emptyListPage, items: [raw] },
+  ])
+    expect(outputs.list_events.safeParse(page).success, "CALENDAR_AMBIGUOUS_PAGE").toBe(false);
+  expect(outputs.list_events.parse({ events: [], nextPageToken: "more" })).toEqual({
+    events: [],
+    nextPageToken: "more",
+  });
+});
+
+test("shared Calendar reads return an empty agenda and complete busy coverage without calendar text", async () => {
+  const empty = { data: emptyListPage };
+  const fake = fakeMcp({
+    tools: calendarCatalog(),
+    steps: { list_events: [empty, empty, { data: { ...emptyListPage, events: [raw] } }] },
+  });
+  try {
+    const client = createGoogleMcpClient({
+      account: "ithaca",
+      server: "calendar",
+      fetch: fake.fetch,
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    });
+    const ctx = {
+      client,
+      account: guest,
+      lookup: () => null,
+      mint: () => event,
+      refresh: () => {},
+      calendar: (handle: string) => handle,
+      chars: (value: unknown) => JSON.stringify(value).length,
+      cursor: () => null,
+    };
+    const agenda = () => executeCalendarRead({ target: "events", start, end }, ctx);
+    expect(await agenda(), "CALENDAR_EMPTY_AGENDA").toEqual({
+      kind: "events",
+      view: "structured",
+      events: [],
+      next_cursor: null,
+    });
+    expect(
+      await executeCalendarRead({ target: "freebusy", calendars: ["primary"], start, end }, ctx),
+    ).toEqual({
+      kind: "busy",
+      view: "structured",
+      groups: [{ calendar: "primary", label: "Primary calendar", intervals: [], complete: true }],
+    });
+    expect(await agenda()).toMatchObject({ kind: "events", events: [{ event }] });
+    expect(fake.calls).toEqual(["list_events", "list_events", "list_events"]);
+  } finally {
+    fake.stop();
+  }
 });
 
 test("calendar read codecs reject inconsistent event intervals on every path", () => {
