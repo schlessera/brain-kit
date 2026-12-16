@@ -569,34 +569,82 @@ test("a failed older read leaves local reveals and retries available", async (ct
   await expect.poll(() => host.textContent).toContain("The crew is ready.");
 });
 
-test("scrolling during an older read preserves the new reading position in a reply", async (ctx) => {
-  const { host, conversation, deliver, earlier, latest } = await pagedChat(ctx, 2);
+test("a failed older read can retry while the unsaved buffer warning stays visible", async (ctx) => {
+  const { host, network, conversation, deliver, earlier, reads } = await pagedChat(ctx, 2);
+  const current = profile();
+  const format = { encoding: "pcm16", channels: 1, sampleRate: 24000 } as const;
+  const frame = {
+    type: "conversation_event",
+    conversationId: current.conversationId,
+    epoch: current.epoch,
+  } as const;
+  conversation.state.setState({
+    active: true,
+    profile: current,
+    sessionId: VOYAGE,
+    recognition: fragments("gpt-live", CONVERSATION_LIMITS.maxPendingDialogueObservations).map(
+      (f) => ({ ...f, unsaved: true as const }),
+    ),
+  });
+  conversation.receive({ ...frame, event: { kind: "ready", input: format, output: format } });
+  conversation.receive({
+    ...frame,
+    retention: "unsaved",
+    event: {
+      kind: "unassigned_input_fragment",
+      sequence: 999,
+      text: " sail",
+      timing: { kind: "unavailable" },
+    },
+  });
   conversation.loadDialogue(VOYAGE);
-  deliver([retained(2, "Sail on.\n".repeat(150), "output")], 2);
-  await expect.poll(() => host.textContent).toContain("Sail on.");
-  const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
-  scroll.scrollTop = 0;
-  await expect.poll(() => latest.elements()).toHaveLength(1);
+  deliver([retained(2, "Sail on.", "output")], 2);
+  await expect.poll(() => host.textContent).toContain("temporary buffer");
   await userEvent.click(earlier);
-  const scrolled = new Promise<void>((resolve) =>
-    scroll.addEventListener("scroll", () => resolve(), { once: true }),
-  );
-  scroll.scrollTop = 500;
-  await scrolled;
-  expect(scroll.scrollTop).toBe(500);
-  const prefix = "The crew raised the sail. ".repeat(60);
-  const position = (offset: number) => {
-    const text = host.querySelector("[data-generated-text]")!.firstChild!;
-    const range = document.createRange();
-    range.setStart(text, offset);
-    range.setEnd(text, offset + 1);
-    return range.getBoundingClientRect().top;
-  };
-  const y = position(180);
-  deliver([retained(1, prefix, "output")]);
-  await expect.poll(() => host.textContent).toContain("The crew raised the sail.");
-  expect(position(prefix.length + 180)).toBeCloseTo(y, 0);
+  network.socket()!.deliver({
+    type: "error",
+    code: "DIALOGUE_UNAVAILABLE",
+    sessionId: VOYAGE,
+    requestId: reads()[1]!.requestId,
+    message: "History unavailable.",
+  });
+  expect(host.textContent).toContain("temporary buffer");
+  await userEvent.click(earlier);
+  expect(reads()).toHaveLength(3);
+  expect(reads()[2]?.cursor).toBe("older");
 });
+
+for (const mixed of [false, true])
+  test(`scrolling during an older read preserves the new reading position in a reply, mixed=${mixed}`, async (ctx) => {
+    const { ui, host, conversation, deliver, earlier, latest } = await pagedChat(ctx, 2);
+    if (mixed)
+      ui.stores.chat.getState().addUserMessage(VOYAGE, "Check the sail before leaving.", "typed");
+    conversation.loadDialogue(VOYAGE);
+    deliver([retained(2, "Sail on.\n".repeat(150), "output")], 2);
+    await expect.poll(() => host.textContent).toContain("Sail on.");
+    const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
+    scroll.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    const scrolled = new Promise<void>((resolve) =>
+      scroll.addEventListener("scroll", () => resolve(), { once: true }),
+    );
+    scroll.scrollTop = 500;
+    await scrolled;
+    expect(scroll.scrollTop).toBe(500);
+    const prefix = "The crew raised the sail. ".repeat(60);
+    const position = (offset: number) => {
+      const text = host.querySelector("[data-generated-text]")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, offset);
+      range.setEnd(text, offset + 1);
+      return range.getBoundingClientRect().top;
+    };
+    const y = position(180);
+    deliver([retained(1, prefix, "output")]);
+    await expect.poll(() => host.textContent).toContain("The crew raised the sail.");
+    expect(position(prefix.length + 180)).toBeCloseTo(y, 0);
+  });
 
 test("paging into the same spoken reply keeps its previously visible text in place", async (ctx) => {
   const { host, conversation, deliver, earlier, latest } = await pagedChat(ctx, 3);
@@ -653,7 +701,10 @@ async function fullDialogueCache(ctx: TestContext, fragment: string) {
 
 for (const kind of ["input", "output"] as const)
   test(`paging a grouped ${kind} preserves the opening words when its end is evicted`, async (ctx) => {
-    const { host, earlier, latest, conversation, deliver, snapshot } = await pagedChat(ctx, 2200);
+    const { host, earlier, latest, conversation, deliver, snapshot, network } = await pagedChat(
+      ctx,
+      2200,
+    );
     // Load the tail first so the group's original DOM key will be evicted.
     conversation.loadDialogue(VOYAGE);
     const notes = (start: number, count: number) =>
@@ -691,6 +742,8 @@ for (const kind of ["input", "output"] as const)
     };
     const y = wordTop(0);
     await userEvent.click(earlier);
+    network.socket()!.deliver({ ...snapshot, through: 2201, records: notes(2201, 1) });
+    expect(conversation.state.getState().dialogue[VOYAGE]?.records[0]?.sequence).toBe(201);
     deliver(notes(1, 200));
     await expect.poll(() => earlier.elements()).toHaveLength(0);
     expect(wordTop("Sail on. ".length * 200)).toBeCloseTo(y, 0);

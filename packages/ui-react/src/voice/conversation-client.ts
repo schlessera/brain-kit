@@ -182,9 +182,13 @@ function outputInSession(output: ConversationClientOutput, sessionId: string) {
 // Chat needs the lifetime of the actual request. A failed read leaves the
 // cursor unchanged, and an unsolicited live frame can replace the page.
 type DialogueRead = { key: string; ownerId?: string; older: boolean };
-const readsByClient = new WeakMap<StoreApi<ConversationClientState>, Map<string, DialogueRead>>();
-export function loadingEarlierDialogue(state: StoreApi<ConversationClientState>, key: string) {
-  for (const read of readsByClient.get(state)?.values() ?? []) {
+type DialogueReads = ReadonlyMap<string, DialogueRead>;
+const readsByClient = new WeakMap<StoreApi<ConversationClientState>, StoreApi<DialogueReads>>();
+export function dialogueReadsFor(state: StoreApi<ConversationClientState>) {
+  return readsByClient.get(state)!;
+}
+export function loadingEarlierDialogue(reads: DialogueReads, key: string) {
+  for (const read of reads.values()) {
     if (read.key === key && read.older) return true;
   }
   return false;
@@ -232,25 +236,33 @@ export function createConversationClient(
   }));
   let durableAvailable = false;
   let dialoguePrincipalKey: string | undefined;
-  const dialogueReads = new Map<string, DialogueRead>();
+  const dialogueReads = createStore<DialogueReads>(() => new Map());
   readsByClient.set(state, dialogueReads);
+  function finishRead(id: string) {
+    const next = new Map(dialogueReads.getState());
+    if (next.delete(id)) dialogueReads.setState(next, true);
+  }
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
   function loadDialogue(key: string, older: boolean = false) {
-    if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
+    if (!durableAvailable || [...dialogueReads.getState().values()].some((r) => r.key === key))
+      return;
     const page = state.getState().dialogue[key];
     if (older && !page?.before) return;
     const requestId = crypto.randomUUID();
     const ownerId = historyOwnerFor(key);
-    dialogueReads.set(requestId, { key, ownerId, older });
+    dialogueReads.setState(
+      new Map(dialogueReads.getState()).set(requestId, { key, ownerId, older }),
+      true,
+    );
     const sent = send({
       type: "dialogue_read",
       requestId,
       ...(ownerId ? { ownerId } : { sessionId: key }),
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
-    if (!sent) dialogueReads.delete(requestId);
+    if (!sent) finishRead(requestId);
   }
   let generation = 0;
   let disposed = false;
@@ -1450,7 +1462,7 @@ export function createConversationClient(
     unsavedOverflow = false;
     storageFailedScope = undefined;
     storageFailureCode = undefined;
-    dialogueReads.clear();
+    dialogueReads.setState(new Map(), true);
     requests.clear();
     contextualWork.clear();
     restoredRequests.clear();
@@ -1527,11 +1539,11 @@ export function createConversationClient(
     if (
       message.type === "error" &&
       message.requestId &&
-      dialogueReads.has(message.requestId) &&
+      dialogueReads.getState().has(message.requestId) &&
       (message.code === "SESSION_NOT_FOUND" || message.code === "SESSION_LOAD_ERROR")
     ) {
-      const read = dialogueReads.get(message.requestId)!;
-      dialogueReads.delete(message.requestId);
+      const read = dialogueReads.getState().get(message.requestId)!;
+      finishRead(message.requestId);
       state.setState((current) => ({
         dialogue: Object.fromEntries(
           Object.entries(current.dialogue).filter(([key]) => key !== read.key),
@@ -1551,7 +1563,7 @@ export function createConversationClient(
         message.code === "DIALOGUE_PENDING_PRESSURE" ||
         message.code === "DIALOGUE_INDETERMINATE")
     ) {
-      if (message.requestId) dialogueReads.delete(message.requestId);
+      if (message.requestId) finishRead(message.requestId);
       if (
         (message.code === "DIALOGUE_STORAGE" ||
           message.code === "DIALOGUE_PENDING_PRESSURE" ||
@@ -1736,9 +1748,9 @@ export function createConversationClient(
     return message;
   }
   function dialogueHistory(message: Extract<ConversationFrame, { type: "dialogue_history" }>) {
-    const read = message.requestId ? dialogueReads.get(message.requestId) : undefined;
+    const read = message.requestId ? dialogueReads.getState().get(message.requestId) : undefined;
     if (message.requestId && !read) return;
-    if (message.requestId) dialogueReads.delete(message.requestId);
+    if (message.requestId) finishRead(message.requestId);
     const key = message.sessionId ?? read?.key ?? `dialogue:${message.ownerId}`;
     // Native reads cannot change target. Owner-addressed reads may return
     // the host's canonical owner after a merge; the request pins the source.
@@ -1784,8 +1796,15 @@ export function createConversationClient(
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
       const overflow = records.length > 2000;
-      if (overflow && !read) refreshCursor = true;
-      if (overflow) records = read?.older ? records.slice(0, 2000) : records.slice(-2000);
+      // During an older read the cursor depends on the oldest cached record.
+      // Evicting it for a live update would leave a hole between the pages.
+      // Keep that end until a latest read explicitly replaces the window.
+      const keepStart = read
+        ? read.older
+        : loadingEarlierDialogue(dialogueReads.getState(), key) ||
+          (!!old && (old.records.at(-1)?.sequence ?? 0) < old.through);
+      if (overflow && !read && !keepStart) refreshCursor = true;
+      if (overflow) records = keepStart ? records.slice(0, 2000) : records.slice(-2000);
       const page = {
         ...message,
         through: Math.max(
@@ -2244,7 +2263,7 @@ export function createConversationClient(
   });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
-      dialogueReads.clear();
+      dialogueReads.setState(new Map(), true);
       advertisedProfile = null;
       state.setState({
         conversationProfile: null,
