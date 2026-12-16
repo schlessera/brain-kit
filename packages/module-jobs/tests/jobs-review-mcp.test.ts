@@ -12,6 +12,7 @@ import {
   makeTempBrain,
   runCli,
 } from "../../core/tests/cli-harness";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner";
 import { openDatabase } from "../src/db";
 import { ingestJobs } from "../src/scrape";
 import type { JobRow, RawJob } from "../src/types";
@@ -119,12 +120,10 @@ test("tools/list discovers the enabled real jobs module and its read-only review
 });
 
 function projected(row: JobRow) {
-  let tags: unknown = [];
-  try {
-    tags = row.tags === null ? [] : JSON.parse(row.tags);
-  } catch {
-    /* invalid stored JSON */
-  }
+  // The fixture supplies tags on even-numbered postings, except for
+  // ithaca-2 whose stored JSON was corrupted after ingestion.
+  const tags = row.id % 2 === 1 && row.id !== 3 ? ["navigation", "sailing"] : [];
+  expect(row.tags).toBe(row.id === 3 ? "not-json" : tags.length ? JSON.stringify(tags) : null);
   return {
     id: row.id,
     title: row.title,
@@ -139,7 +138,7 @@ function projected(row: JobRow) {
     published_at: row.published_at,
     review_status: row.review_status,
     relevance_score: row.relevance_score,
-    tags: Array.isArray(tags) && tags.every((t) => typeof t === "string") ? tags : [],
+    tags,
     url: row.url,
   };
 }
@@ -155,6 +154,12 @@ test("tools/list matches the pinned jobs_review input schema", async () => {
 
 for (const [name, input, flags, expectedIds] of [
   ["default queued", {}, [], Array.from({ length: 20 }, (_, i) => 1 + i * 3)],
+  [
+    "combined filters",
+    { status: "interested", source: "remotive", min_score: 93.4, limit: 2 },
+    ["--status", "interested", "--source", "remotive", "--min-score", "93.4", "--limit", "2"],
+    [2, 8],
+  ],
   ["minimum score", { min_score: 85 }, ["--min-score", "85"], [1, 4, 7, 10, 13, 16]],
   ["all statuses with limit", { status: "all", limit: 3 }, ["--all", "--limit", "3"], [1, 2, 3]],
   [
@@ -165,11 +170,34 @@ for (const [name, input, flags, expectedIds] of [
   ],
 ] as const) {
   test(`jobs_review matches non-empty CLI rows and their projection: ${name}`, async () => {
-    const cli = await runCli(root, ["jobs", "review", ...flags, "--json"]);
+    const run = name === "default queued" ? runCli : runCliInProcess;
+    const cli = await run(root, ["jobs", "review", ...flags, "--json"]);
     expect(cli.code).toBe(0);
     const rows = JSON.parse(cli.stdout).jobs as JobRow[];
-    expect(rows.length).toBeGreaterThan(0);
     expect(rows.map((r) => r.id)).toEqual([...expectedIds]);
+    if (name === "all statuses with limit") {
+      expect(rows).toMatchObject([
+        {
+          id: 1,
+          source: "remoteok",
+          review_status: "queued",
+          salary_min: 10_000_000,
+          salary_max: 12_000_000,
+          salary_currency: "USD",
+          salary_raw: null,
+        },
+        {
+          id: 2,
+          source: "remotive",
+          review_status: "interested",
+          salary_min: null,
+          salary_max: null,
+          salary_raw: "$120000 per year",
+          location: null,
+        },
+        { id: 3, review_status: "dismissed", tags: "not-json", url: null, published_at: null },
+      ]);
+    }
     const result = await call(client, input);
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toEqual({ jobs: rows.map(projected) });
@@ -180,33 +208,65 @@ for (const [name, input, flags, expectedIds] of [
   });
 }
 
+const firstSummary = {
+  id: 1,
+  title: "Ithaca navigation role 0",
+  company: "Ithaca Fleet",
+  location: "Ithaca",
+  remote_type: "fully_remote",
+  salary_min: 10_000_000,
+  salary_max: 12_000_000,
+  salary_currency: "USD",
+  salary_raw: null,
+  source: "remoteok",
+  published_at: "2026-09-30T12:00:00Z",
+  review_status: "queued",
+  relevance_score: 99,
+  tags: ["navigation", "sailing"],
+  url: "https://example.com/jobs/ithaca-0",
+};
+
 test("salary bounds retain ingested annual EUR cents and source currency provenance", async () => {
   const result = await call(client, { limit: 1 });
   expect(result.isError).not.toBe(true);
-  expect(result.structuredContent).toMatchObject({
-    jobs: [
-      {
-        id: 1,
-        salary_min: 10_000_000,
-        salary_max: 12_000_000,
-        salary_currency: "USD",
-        tags: ["navigation", "sailing"],
-      },
-    ],
-  });
+  expect(result.structuredContent).toEqual({ jobs: [firstSummary] });
   const human = await runCli(root, ["jobs", "review", "--limit", "1", "--human"]);
   expect(human.code).toBe(0);
-  expect(human.stdout).toContain("€");
+  expect(human.stderr).toBe("");
+  expect(human.stdout.trimEnd()).toBe(
+    [
+      "Review Queue: 1 jobs (queued)",
+      "",
+      "#1 [99] Ithaca navigation role 0 (id:1)",
+      "     Ithaca Fleet | Ithaca | €100,000 - €120,000",
+      "     Source: remoteok | Published: 2026-09-30",
+      "     Tags: navigation, sailing",
+      "     https://example.com/jobs/ithaca-0",
+      "",
+      "Actions: jobs decide <id> interested|dismissed|applied",
+      "         jobs show <id>     (full description)",
+      "         jobs open <id>     (open in browser)",
+    ].join("\n"),
+  );
 });
 
 test("the tool clamps oversized positive limits to 50 with more than 50 eligible jobs", async () => {
-  const cli = await runCli(root, ["jobs", "review", "--all", "--limit", "500", "--json"]);
+  const cli = await runCliInProcess(root, ["jobs", "review", "--all", "--limit", "500", "--json"]);
   expect(cli.code).toBe(0);
-  expect(JSON.parse(cli.stdout).jobs).toHaveLength(65);
+  expect(JSON.parse(cli.stdout).jobs.map((row: JobRow) => row.id)).toEqual(
+    Array.from({ length: 65 }, (_, i) => i + 1),
+  );
   const result = await call(client, { status: "all", limit: 500 });
   expect(result.isError).not.toBe(true);
   expect(result.structuredContent?.jobs).toHaveLength(50);
-  const cappedCli = await runCli(root, ["jobs", "review", "--all", "--limit", "50", "--json"]);
+  const cappedCli = await runCliInProcess(root, [
+    "jobs",
+    "review",
+    "--all",
+    "--limit",
+    "50",
+    "--json",
+  ]);
   expect(cappedCli.code).toBe(0);
   expect(result.structuredContent).toEqual({
     jobs: JSON.parse(cappedCli.stdout).jobs.map(projected),
@@ -219,6 +279,7 @@ test("invalid tool inputs are named tool errors", async () => {
     [{ limit: 1.5 }, "limit"],
     [{ status: "unknown" }, "status"],
     [{ source: "unknown" }, "source"],
+    [{ min_score: "bad" }, "min_score"],
     [{ unexpected: true }, "unexpected"],
   ] as const) {
     const result = await call(client, input);
@@ -229,15 +290,19 @@ test("invalid tool inputs are named tool errors", async () => {
 
 test("invalid CLI options fail with usage guidance before opening a database", async () => {
   const empty = fixture("jobs.db", false);
-  for (const flags of [
-    ["--limit", "abc"],
-    ["--limit", "0"],
-    ["--limit", "1.5"],
-    ["--status", "unknown"],
-    ["--source", "unknown"],
-  ]) {
-    const result = await runCli(empty, ["jobs", "review", ...flags, "--json"]);
-    expect(result.code).not.toBe(0);
+  for (const [option, value, field] of [
+    ["--limit", "abc", "limit"],
+    ["--limit", "0", "limit"],
+    ["--limit", "1.5", "limit"],
+    ["--status", "unknown", "status"],
+    ["--source", "unknown", "source"],
+    ["--min-score", "abc", "minScore"],
+  ] as const) {
+    const run = value === "0" ? runCli : runCliInProcess;
+    const result = await run(empty, ["jobs", "review", option, value, "--json"]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toStartWith(field + ": ");
     expect(result.stderr).toContain("Usage: brain jobs review");
     expect(result.stderr).not.toContain("SQLITE");
     expect(existsSync(join(empty, "jobs.db"))).toBe(false);
@@ -258,6 +323,11 @@ test("an absent database returns the unchanged empty CLI envelope without creati
   const result = await runCli(empty, ["jobs", "review", "--json"]);
   expect(result.code).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual({ jobs: [] });
+  const human = await runCliInProcess(empty, ["jobs", "review", "--human"]);
+  expect(human.code).toBe(0);
+  expect(human.stdout.trim()).toBe(
+    "No jobs in review queue. Run 'scrape' first or adjust filters.",
+  );
   expect(existsSync(join(empty, "jobs.db"))).toBe(false);
 });
 
@@ -265,7 +335,7 @@ test("the tool reads the owning module's custom dbPath", async () => {
   const custom = fixture("data/review.db");
   const result = await call(await connect(custom), { limit: 1 });
   expect(result.isError).not.toBe(true);
-  expect(result.structuredContent?.jobs).toHaveLength(1);
+  expect(result.structuredContent).toEqual({ jobs: [firstSummary] });
   expect(existsSync(join(custom, "jobs.db"))).toBe(false);
 });
 
@@ -292,7 +362,7 @@ test("stored jobs from a retired board remain readable in the projected queue", 
   } finally {
     db.close();
   }
-  const cli = await runCli(historic, ["jobs", "review", "--limit", "1", "--json"]);
+  const cli = await runCliInProcess(historic, ["jobs", "review", "--limit", "1", "--json"]);
   expect(cli.code).toBe(0);
   const rows = JSON.parse(cli.stdout).jobs as JobRow[];
   expect(rows).toHaveLength(1);

@@ -144,33 +144,32 @@ describe("each board's stored rows carry the description its detail page has", (
         const stored = db.query("SELECT description_text FROM jobs").get() as {
           description_text: string;
         };
-        expect(stored.description_text.length).toBeGreaterThan(100);
-        expect(stored.description_text).toContain(expected!.slice(0, 40));
+        expect(stored.description_text).toBe(expected!);
       } finally {
         db.close();
       }
     });
   }
 
+  function extractCards(listing: string, card = read("boards", "builtin", "rendered-card.html")) {
+    const window = new Window({ url: "https://builtin.com/jobs/remote" });
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+    try {
+      window.document.body.innerHTML = card + listing;
+      Object.defineProperty(globalThis, "document", { value: window.document, configurable: true });
+      return (new BuiltInAdapter() as unknown as { extract(): BrowserJobRecord[] }).extract();
+    } finally {
+      if (saved) Object.defineProperty(globalThis, "document", saved);
+      else Reflect.deleteProperty(globalThis, "document");
+      window.close();
+    }
+  }
+
   test("builtin: the listing's own ItemList describes each card, so no detail page is needed", () => {
     // Built In's detail pages sit behind the same challenge its listing does
     // over HTTP; its rendered listing already carries the description, in the
     // structured data the extractor used to ignore.
-    const window = new Window({ url: "https://builtin.com/jobs/remote" });
-    window.document.body.innerHTML =
-      read("boards", "builtin", "rendered-card.html") +
-      read("boards", "builtin", "listing-jsonld.html");
-    const globals = globalThis as unknown as { document: unknown };
-    const saved = globals.document;
-    globals.document = window.document;
-    let records: BrowserJobRecord[];
-    try {
-      records = (new BuiltInAdapter() as unknown as { extract(): BrowserJobRecord[] }).extract();
-    } finally {
-      globals.document = saved;
-      window.close();
-    }
-
+    const records = extractCards(read("boards", "builtin", "listing-jsonld.html"));
     expect(records).toHaveLength(1);
     expect(records[0].description).toStartWith("Architect and operate scalable backend systems");
   });
@@ -181,41 +180,19 @@ describe("each board's stored rows carry the description its detail page has", (
       '"itemListElement": [null, 7, {"item": null},',
     );
     expect(listing).toContain("[null, 7,");
-    const window = new Window({ url: "https://builtin.com/jobs/remote" });
-    window.document.body.innerHTML = read("boards", "builtin", "rendered-card.html") + listing;
-    const globals = globalThis as unknown as { document: unknown };
-    const saved = globals.document;
-    globals.document = window.document;
-    let records: BrowserJobRecord[];
-    try {
-      records = (new BuiltInAdapter() as unknown as { extract(): BrowserJobRecord[] }).extract();
-    } finally {
-      globals.document = saved;
-      window.close();
-    }
-
+    const records = extractCards(listing);
     expect(records).toHaveLength(1);
     expect(records[0].description).toStartWith("Architect and operate scalable backend systems");
   });
 
   test("builtin: a card link with a query string or trailing slash still finds its description", () => {
-    const window = new Window({ url: "https://builtin.com/jobs/remote" });
-    window.document.body.innerHTML =
+    const records = extractCards(
+      read("boards", "builtin", "listing-jsonld.html"),
       read("boards", "builtin", "rendered-card.html").replace(
         'href="/job/staff-software-engineer-assets/11309150"',
         'href="/job/staff-software-engineer-assets/11309150/?utm_source=listing"',
-      ) + read("boards", "builtin", "listing-jsonld.html");
-    const globals = globalThis as unknown as { document: unknown };
-    const saved = globals.document;
-    globals.document = window.document;
-    let records: BrowserJobRecord[];
-    try {
-      records = (new BuiltInAdapter() as unknown as { extract(): BrowserJobRecord[] }).extract();
-    } finally {
-      globals.document = saved;
-      window.close();
-    }
-
+      ),
+    );
     expect(records[0].href).toContain("?utm_source=listing");
     expect(records[0].description).toStartWith("Architect and operate scalable backend systems");
   });
@@ -361,25 +338,39 @@ describe("rows that need no detail page are not fetched", () => {
 // ---------------------------------------------------------------------------
 
 describe("concurrency is bounded and configurable", () => {
-  async function maxInFlight(concurrency: number): Promise<{ max: number; done: number }> {
-    let inFlight = 0;
-    let max = 0;
+  // Hold the first requests until every expected slot is occupied. No wall clock
+  // determines whether two requests overlapped.
+  function heldRequests(slots: number) {
+    const full = Promise.withResolvers<void>();
+    let inFlight = 0,
+      peak = 0;
     const http = stubHttp(async () => {
       inFlight++;
-      max = Math.max(max, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      peak = Math.max(peak, inFlight);
+      if (inFlight === slots) full.resolve();
+      await full.promise;
       inFlight--;
       return detailPage("Fetched.");
     });
-    const rows = Array.from({ length: 7 }, (_, i) => job("nodesk", `https://host${i}.example/job`));
+    return { http, peak: () => peak };
+  }
 
+  async function maxInFlight(concurrency?: number, slots = concurrency ?? 4) {
+    const { http, peak } = heldRequests(slots);
+    const rows = Array.from({ length: 7 }, (_, i) => job("nodesk", `https://host${i}.example/job`));
     const stats = await enricherFor(http, { concurrency }).enrich({
       source: "nodesk",
       name: "NoDesk",
       jobs: rows,
     });
-    return { max, done: stats.enriched };
+    return { max: peak(), done: stats.enriched };
   }
+
+  test("the default allows four requests and fractional limits round down", async () => {
+    expect(await maxInFlight()).toEqual({ max: 4, done: 7 });
+    expect(await maxInFlight(2.9, 2)).toEqual({ max: 2, done: 7 });
+    expect(await maxInFlight(0, 1)).toEqual({ max: 1, done: 7 });
+  });
 
   test("no more than N detail requests are in flight", async () => {
     expect(await maxInFlight(3)).toEqual({ max: 3, done: 7 });
@@ -390,15 +381,7 @@ describe("concurrency is bounded and configurable", () => {
   });
 
   test("the limit holds across boards enriched at the same time", async () => {
-    let inFlight = 0;
-    let max = 0;
-    const http = stubHttp(async () => {
-      inFlight++;
-      max = Math.max(max, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      inFlight--;
-      return detailPage("Fetched.");
-    });
+    const { http, peak } = heldRequests(2);
     const enricher = enricherFor(http, { concurrency: 2 });
     const board = (source: Source) =>
       enricher.enrich({
@@ -407,12 +390,106 @@ describe("concurrency is bounded and configurable", () => {
         jobs: Array.from({ length: 4 }, (_, i) => job(source, `https://${source}${i}.example/job`)),
       });
 
-    await Promise.all([board("dice"), board("nodesk"), board("simplyhired")]);
-    expect(max).toBe(2);
+    const stats = await Promise.all([board("dice"), board("nodesk"), board("simplyhired")]);
+    expect(peak()).toBe(2);
+    expect(stats.map((s) => s.enriched)).toEqual([4, 4, 4]);
   });
 });
 
 describe("the per-run cap is reported when it truncates", () => {
+  test("posting groups use the first usable board URL and respect later feed descriptions", async () => {
+    const http = stubHttp(
+      () =>
+        detailPage("<p>&nbsp;</p>") + detailPage("<p>Chart the route.</p>") + detailPage("Later."),
+    );
+    const rows = [
+      job("dice", "https://example.com/apply", { source_id: "fleet", source_url: undefined }),
+      job("dice", "https://example.com/apply/1", {
+        source_url: "https://jobs.dice.example/1",
+        source_id: "fleet",
+        description: "<p> </p>",
+      }),
+      job("dice", "https://dice.example/2", { source_id: "fleet" }),
+      job("dice", "https://dice.example/3", { source_id: "port" }),
+      job("dice", "https://dice.example/4", { source_id: "port", description: "From Ithaca." }),
+    ];
+    const stats = await createEnricher(http).enrich({
+      source: "dice",
+      name: "Dice",
+      jobs: rows,
+      detailHosts: ["DICE.example"],
+    });
+    expect(http.requests).toEqual([
+      {
+        url: "https://jobs.dice.example/1",
+        opts: { delayMs: DEFAULT_DETAIL_DELAY_MS, maxBytes: 8 * 1024 * 1024 },
+      },
+    ]);
+    expect(stats).toEqual({ enriched: 1, failed: 0, truncated: 0, errors: [] });
+    expect(rows.map((row) => row.description)).toEqual([
+      "<p>Chart the route.</p>",
+      "<p>Chart the route.</p>",
+      "<p>Chart the route.</p>",
+      undefined,
+      "From Ithaca.",
+    ]);
+  });
+
+  test("boards spend a shared cap on distinct postings even when one request fails", async () => {
+    const http = stubHttp((url) =>
+      url.endsWith("/1") ? new Error("Unavailable") : detailPage("Fetched."),
+    );
+    const enricher = enricherFor(http, { maxDetailPages: 3.9 });
+    const dice = [1, 2, 3].map((i) => job("dice", `https://dice.example/${i}`));
+    const other = job("nodesk", "https://nodesk.example/2", { source_id: dice[0].source_id });
+    const results = await enricher.enrichAll([
+      { source: "dice", name: "Dice", jobs: dice },
+      {
+        source: "nodesk",
+        name: "NoDesk",
+        jobs: [other],
+        fetchOptions: { delayMs: 3000, maxBytes: 4096 },
+      },
+    ]);
+    expect(results).toEqual([
+      {
+        enriched: 1,
+        failed: 1,
+        truncated: 1,
+        errors: [
+          "Dice: 1 of 2 detail pages gave no description (stored without one): https://dice.example/1: Unavailable",
+          "Dice: 1 jobs left without a description — the run's cap of 3 detail pages was reached",
+        ],
+      },
+      { enriched: 1, failed: 0, truncated: 0, errors: [] },
+    ]);
+    expect(http.requests).toContainEqual({
+      url: "https://nodesk.example/2",
+      opts: { delayMs: 3000, maxBytes: 4096 },
+    });
+    expect(dice.map((row) => row.description)).toEqual([undefined, "Fetched.", undefined]);
+    expect(other.description).toBe("Fetched.");
+    expect(await enricher.enrich({ source: "dice", name: "Dice", jobs: dice })).toEqual({
+      enriched: 0,
+      failed: 0,
+      truncated: 2,
+      errors: [
+        "Dice: 2 jobs left without a description — the run's cap of 3 detail pages was reached",
+      ],
+    });
+    expect(http.requests).toHaveLength(3);
+  });
+
+  test("the default cap stops at one hundred distinct postings", async () => {
+    const http = stubHttp(() => detailPage("Fetched."));
+    const rows = Array.from({ length: 101 }, (_, i) => job("dice", `https://dice.example/${i}`));
+    const stats = await enricherFor(http).enrich({ source: "dice", name: "Dice", jobs: rows });
+    expect(stats).toMatchObject({ enriched: 100, failed: 0, truncated: 1 });
+    expect(http.requests).toHaveLength(100);
+    expect(rows[99].description).toBe("Fetched.");
+    expect(rows[100].description).toBeUndefined();
+  });
+
   test("the rows past the cap are counted and named in the errors", async () => {
     const http = stubHttp(() => detailPage("Fetched."));
     const rows = Array.from({ length: 5 }, (_, i) => job("dice", `https://dice.example/${i}`));
@@ -542,6 +619,32 @@ describe("a description with no text is no description", () => {
 });
 
 describe("enrichment failures are counted, and lose nothing", () => {
+  test("only the first three causes are quoted with a 160 character first line", async () => {
+    const jobs = [1, 2, 3, 4, 5].map((i) => job("dice", `https://dice.example/${i}`));
+    const http = stubHttp((url) => {
+      if (url.endsWith("/1")) throw "Unavailable\nsecond line";
+      if (url.endsWith("/2")) return new Error("b".repeat(160));
+      return new Error("c".repeat(161));
+    });
+    // Serialize the failures because the report quotes them in completion order.
+    const stats = await enricherFor(http, { concurrency: 1 }).enrich({
+      source: "dice",
+      name: "Dice",
+      jobs,
+    });
+    expect(stats).toEqual({
+      enriched: 0,
+      failed: 5,
+      truncated: 0,
+      errors: [
+        "Dice: 5 of 5 detail pages gave no description (stored without one): " +
+          "https://dice.example/1: Unavailable; " +
+          `https://dice.example/2: ${"b".repeat(160)}; ` +
+          `https://dice.example/3: ${"c".repeat(157)}...; and 2 more`,
+      ],
+    });
+  });
+
   test("a failure is quoted by its cause, not by the error page it carried", async () => {
     // `ScrapeClient.getPage` puts the whole response body in its error; a
     // board's 404 page is not something a run report should carry.
@@ -683,9 +786,9 @@ describe("a stored row that gains a description is scored again", () => {
 // ---------------------------------------------------------------------------
 
 describe("per-host pacing holds with enrichment on", () => {
-  const realFetch = globalThis.fetch;
+  const realFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
   afterEach(() => {
-    globalThis.fetch = realFetch;
+    Object.defineProperty(globalThis, "fetch", realFetch);
   });
 
   /**
@@ -694,9 +797,11 @@ describe("per-host pacing holds with enrichment on", () => {
    * merely that the limiter was asked to sleep.
    */
   async function pacedRun(fetchOptions?: FetchOptions) {
+    let progress = Promise.withResolvers<void>();
     const fetched: string[] = [];
     globalThis.fetch = (async (input: unknown) => {
       fetched.push(String(input));
+      progress.resolve();
       return new Response(detailPage("Fetched."));
     }) as unknown as typeof fetch;
     let now = 1_000_000;
@@ -704,25 +809,22 @@ describe("per-host pacing holds with enrichment on", () => {
     const clock: RateLimiterClock = {
       now: () => now,
       sleep: (ms) =>
-        new Promise<void>((resolve) =>
+        new Promise<void>((resolve) => {
           sleeping.push({
             ms,
             wake: () => {
               now += ms;
               resolve();
             },
-          }),
-        ),
+          });
+          progress.resolve();
+        }),
     };
     const http = new ScrapeClient({
       rateLimiter: new RateLimiter({ clock }),
       robots: new RobotsCache({ fetcher: async () => ({ status: 404, body: "" }) }),
     });
     const rows = [1, 2, 3].map((i) => job("dice", `https://www.dice.example/job-detail/${i}`));
-    const settle = async () => {
-      for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
-    };
-
     const run = enricherFor(http, { concurrency: 3 }).enrich({
       source: "dice",
       name: "Dice",
@@ -730,12 +832,19 @@ describe("per-host pacing holds with enrichment on", () => {
       fetchOptions,
     });
     const steps: Array<{ fetched: number; sleeping: number[] }> = [];
-    await settle();
-    steps.push({ fetched: fetched.length, sleeping: sleeping.map((s) => s.ms) });
-    while (sleeping.length > 0) {
-      sleeping.shift()!.wake();
-      await settle();
+    // A slot is observable once both the current fetch and the next wait have
+    // started. Either can notify first. Completion also unblocks a missing wait.
+    let finished = false;
+    const done = run.then(() => {
+      finished = true;
+    });
+    for (let i = 1; i <= rows.length; i++) {
+      while (!finished && (fetched.length < i || (i < rows.length && !sleeping.length))) {
+        await Promise.race([progress.promise, done]);
+        progress = Promise.withResolvers<void>();
+      }
       steps.push({ fetched: fetched.length, sleeping: sleeping.map((s) => s.ms) });
+      sleeping.shift()?.wake();
     }
     return { stats: await run, steps };
   }
@@ -746,15 +855,20 @@ describe("per-host pacing holds with enrichment on", () => {
     const { stats, steps } = await pacedRun();
     expect(stats.enriched).toBe(3);
     expect(steps).toEqual([
-      { fetched: 1, sleeping: [DEFAULT_DETAIL_DELAY_MS] },
-      { fetched: 2, sleeping: [DEFAULT_DETAIL_DELAY_MS] },
+      { fetched: 1, sleeping: [2000] },
+      { fetched: 2, sleeping: [2000] },
       { fetched: 3, sleeping: [] },
     ]);
   });
 
   test("a board's own detail delay replaces the default", async () => {
-    const { steps } = await pacedRun({ delayMs: 3000 });
-    expect(steps.map((step) => step.sleeping)).toEqual([[3000], [3000], []]);
+    const { stats, steps } = await pacedRun({ delayMs: 3000 });
+    expect(stats.enriched).toBe(3);
+    expect(steps).toEqual([
+      { fetched: 1, sleeping: [3000] },
+      { fetched: 2, sleeping: [3000] },
+      { fetched: 3, sleeping: [] },
+    ]);
   });
 });
 
@@ -808,12 +922,15 @@ describe("runScrape reports enrichment per board", () => {
     const { report, seen } = await run("proxy");
     expect(report.sources[0]).toMatchObject({ jobs_enriched: 2 });
     const detail = seen.filter((request) => request.url.startsWith("https://remoteok.example/"));
-    expect(detail).toHaveLength(2);
+    expect(detail.map((request) => request.url).sort()).toEqual([
+      "https://remoteok.example/remote-jobs/1",
+      "https://remoteok.example/remote-jobs/2",
+    ]);
     for (const request of detail) expect(request.proxy).toBe("http://proxy.example:3128");
   });
 
   test("a failed detail page is counted, and the board and its rows survive", async () => {
-    const { report, stored } = await run("fail");
+    const { report, stored, run: logged } = await run("fail");
     expect(report.sources[0]).toMatchObject({
       status: "ok",
       jobs_found: 2,
@@ -821,6 +938,11 @@ describe("runScrape reports enrichment per board", () => {
       enrichment_failed: 1,
       enrichment_truncated: 0,
     });
-    expect(stored).toHaveLength(2);
+    expect(stored).toEqual([
+      { source_id: "1", description_text: "Fetched for job 1." },
+      { source_id: "2", description_text: null },
+    ]);
+    expect(logged).toMatchObject({ status: "completed", cursor: "2025-02-01T00:00:00.000Z" });
+    expect(report.sources[0].errors.join("\n")).toContain("https://remoteok.example/remote-jobs/2");
   });
 });
