@@ -6,11 +6,16 @@ import {
   readFileSync,
   readdirSync,
   symlinkSync,
+  utimesSync,
+  unlinkSync,
   writeFileSync,
 } from "fs";
 import { dirname, join, posix } from "path";
 import { cleanup, makeTempBrain, runCli } from "../../core/tests/cli-harness.js";
 import { readGeneratedRegion } from "../../core/src/lib/generated-regions.js";
+import { runCliInProcess } from "../../core/tests/cli-in-process-runner.js";
+import { buildTaxonomy, parseFrontmatter } from "@schlessera/brain/module";
+import { applyTravelSync, planTravelSync } from "../src/sync.js";
 import { taggedPhoto } from "./photo-fixtures.js";
 
 const SPEAKING = "@schlessera/brain-module-speaking";
@@ -50,16 +55,18 @@ const doc = (frontmatter: string, body = ""): string =>
   `---\n${frontmatter}\ncreated: 2026-07-12\nupdated: 2026-07-12\ntags: [travel]\n---\n${body}`;
 const region = (root: string, path: string, name: string): string | null =>
   readGeneratedRegion(read(root, path), name);
-async function sync(
+const registries = ["trips/_index.md", "places/_index.md"];
+async function expectSync(
   root: string,
-  ...flags: string[]
-): Promise<{ code: number; files: string[]; stderr: string }> {
-  const result = await runCli(root, ["travel", "sync", ...flags, "--json"]);
-  return {
-    code: result.code,
-    files: result.stdout ? JSON.parse(result.stdout).sync.files : [],
-    stderr: result.stderr,
-  };
+  files: string[],
+  { check = false, spawn = false } = {},
+): Promise<void> {
+  const run = spawn ? runCli : runCliInProcess;
+  const result = await run(root, ["travel", "sync", ...(check ? ["--check"] : []), "--json"]);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(check && files.length ? 1 : 0);
+  expect(result.stdout.trim()).not.toBe("");
+  expect(JSON.parse(result.stdout)).toEqual({ sync: { check, files } });
 }
 
 /** With `linked`, Ithaca and its headland also reference trips/headland.md#first themselves. */
@@ -136,7 +143,8 @@ describe("travel sync", () => {
     expect(route.code).toBe(0);
     const imported = JSON.parse(route.stdout).route;
     expect(imported.gpx).toBe("trips/routes/north-path.gpx");
-    expect(imported.distance_km).toBeGreaterThan(0);
+    expect(imported.distance_km).toBe(0.333585);
+    expect(imported.ascent_m).toBe(20);
     const routes = `routes:\n  - {label: north-path, source: own plan, kind: planned, gpx: routes/north-path.gpx, distance_km: ${imported.distance_km}, ascent_m: ${imported.ascent_m}, primary: true}\n  - {label: coast, source: official, kind: reference, url: "https://example.org/ithaca/coast"}`;
     const proposed = doc(
       `type: trip\ntitle: Ithaca headland\ntrip_status: proposed\nplaces: [places/ithaca/headland.md]\n${routes}`,
@@ -148,7 +156,7 @@ describe("travel sync", () => {
       "trips/cyclops-cave.md",
       doc("type: trip\ntitle: Cyclops cave\ntrip_status: proposed\nplaces: [places/ithaca.md]"),
     );
-    expect((await sync(root)).files).toEqual(["trips/_index.md", "places/_index.md"]);
+    await expectSync(root, registries, { spawn: true });
     expect(region(root, "trips/_index.md", "travel-trips")).toContain(
       `### Proposed\n\n| Trip | Primary route | Distance (km) | Ascent (m) | Places |\n|---|---|---|---|---|\n| [Cyclops cave](cyclops-cave.md) | — | — | — | [Ithaca](../places/ithaca.md) |\n| [Ithaca headland](headland.md) | north-path | ${imported.distance_km} | ${imported.ascent_m} | [Headland](../places/ithaca/headland.md) |\n`,
     );
@@ -191,9 +199,10 @@ describe("travel sync", () => {
     );
     places(root, true);
     const validation = await runCli(root, ["travel", "validate", "--json"]);
+    expect(validation.code).toBe(0);
     expect(JSON.parse(validation.stdout).validation).toEqual({ valid: true, files: 7, issues: [] });
 
-    expect((await sync(root)).files).toEqual(["trips/_index.md", "places/_index.md"]);
+    await expectSync(root, registries);
     const trips = read(root, "trips/_index.md");
     const [before, after] = prose.split(
       /<!-- brain:generated:travel-trips -->[\s\S]*<!-- \/brain:generated:travel-trips -->/,
@@ -270,16 +279,17 @@ describe("travel sync", () => {
 
     // 6. An unchanged brain syncs to zero diff, and --check agrees.
     const settled = snapshot(root);
-    expect(settled.size).toBeGreaterThan(10);
-    const mtimes = () =>
-      ["trips/_index.md", "places/_index.md"].map((path) => lstatSync(join(root, path)).mtimeMs);
+    expect(read(root, "trips/headland.md")).toBe(done);
+    expect(readFileSync(join(root, "recordings/odysseus.gpx"))).toEqual(readFileSync(GPX));
+    // Give both files a known old timestamp, even on coarse filesystems.
+    const past = new Date("2026-07-12T00:00:00Z");
+    for (const path of registries) utimesSync(join(root, path), past, past);
+    const mtimes = () => registries.map((path) => lstatSync(join(root, path)).mtimeMs);
     const written = mtimes();
-    await Bun.sleep(20);
-    expect((await sync(root)).files).toEqual([]);
+    await expectSync(root, []);
     expect(mtimes()).toEqual(written);
-    const check = await sync(root, "--check");
-    expect(check.code).toBe(0);
-    expect(check.files).toEqual([]);
+    await expectSync(root, [], { check: true, spawn: true });
+    expect(mtimes()).toEqual(written);
     expect(snapshot(root)).toEqual(settled);
 
     // 7. Core sees every link, including speaking's link to its journey.
@@ -308,7 +318,7 @@ describe("travel sync", () => {
         "type: trip\ntitle: Shore\ntrip_status: done\nplaces: [places/ithaca.md]\nvisits:\n  - {id: dated, date: 2026-07-12}\n  - {id: undated, date: null}\n  - {id: omitted}",
       ),
     );
-    expect((await sync(root)).files).toEqual(["trips/_index.md", "places/_index.md"]);
+    await expectSync(root, registries);
     expect(region(root, "trips/_index.md", "travel-trips")).toContain(
       "| [Shore](shore.md) | 3 | unknown | unknown | — | — | — | [Ithaca](../places/ithaca.md) |",
     );
@@ -333,7 +343,6 @@ describe("travel sync", () => {
       ),
     );
     const before = snapshot(root);
-    expect(before.get("trips/shore.md")).toBeDefined();
     const result = await runCli(root, ["travel", "sync", "--json"]);
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
@@ -359,7 +368,8 @@ describe("travel sync", () => {
       "---\ntype: index\ntitle: Places\n---\n<!-- brain:generated:travel-places -->\n<!-- brain:generated:travel-places -->\n",
     );
     const before = snapshot(root);
-    const result = await runCli(root, ["travel", "sync"]);
+    const result = await runCliInProcess(root, ["travel", "sync"]);
+    expect(result.stdout).toBe("");
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
       'places/_index.md: generated region "travel-places" has malformed markers: 2 opening and 0 closing line(s)',
@@ -372,12 +382,10 @@ describe("travel sync", () => {
     const root = brain();
     write(root, "trips/shore.md", doc("type: trip\ntitle: Shore\ntrip_status: proposed"));
     const before = snapshot(root);
-    const check = await sync(root, "--check");
-    expect(check.code).toBe(1);
-    expect(check.files).toEqual(["trips/_index.md", "places/_index.md"]);
+    await expectSync(root, registries, { check: true, spawn: true });
     expect(snapshot(root)).toEqual(before);
-    expect((await sync(root)).code).toBe(0);
-    expect(await sync(root, "--check")).toEqual({ code: 0, files: [], stderr: "" });
+    await expectSync(root, registries);
+    await expectSync(root, [], { check: true });
   });
 
   test("a symlinked registry is refused without writing through it", async () => {
@@ -386,7 +394,8 @@ describe("travel sync", () => {
     write(root, "notes/rules.md", "---\ntype: note\ntitle: Rules\n---\nMine.\n");
     symlinkSync("../notes/rules.md", join(root, "trips/_index.md"));
     const before = snapshot(root);
-    const result = await runCli(root, ["travel", "sync"]);
+    const result = await runCliInProcess(root, ["travel", "sync"]);
+    expect(result.stdout).toBe("");
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
       "trips/_index.md: Registry is a symlink; refusing to write through it",
@@ -424,7 +433,7 @@ describe("travel sync", () => {
       "trips/shore (north).md",
       doc("type: trip\ntitle: Shore [north]\ntrip_status: proposed"),
     );
-    expect((await sync(root)).code).toBe(0);
+    await expectSync(root, registries);
     expect(region(root, "trips/_index.md", "travel-trips")).toContain(
       "| [Shore \\[north\\]](shore%20%28north%29.md) | — | — | — | — |",
     );
@@ -433,9 +442,111 @@ describe("travel sync", () => {
   test("sync refuses an unknown flag without writing", async () => {
     const root = brain();
     write(root, "trips/shore.md", doc("type: trip\ntitle: Shore\ntrip_status: proposed"));
-    const result = await runCli(root, ["travel", "sync", "--bogus"]);
+    const before = snapshot(root);
+    const result = await runCliInProcess(root, ["travel", "sync", "--bogus"]);
+    expect(result.stdout).toBe("");
+    expect(snapshot(root)).toEqual(before);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("Unknown travel argument.");
     expect(existsSync(join(root, "trips/_index.md"))).toBe(false);
   });
 });
+
+test("human sync reports only the stale registry and preserves the other one", async () => {
+  const root = brain();
+  await expectSync(root, registries);
+  write(root, "places/ithaca.md", doc("type: place\ntitle: Ithaca\nplace_kind: country"));
+  const before = snapshot(root);
+  await expectSync(root, ["places/_index.md"], { check: true });
+  const human = async (stdout: string, code: number, ...args: string[]) => {
+    const result = await runCliInProcess(root, ["travel", "sync", "--human", ...args]);
+    expect(result).toMatchObject({ code, stdout, stderr: "" });
+  };
+  await human("  stale  places/_index.md\n", 1, "--check");
+  expect(snapshot(root)).toEqual(before);
+  await human("  wrote  places/_index.md\n", 0);
+  expect(region(root, "places/_index.md", "travel-places")).toContain("[Ithaca](ithaca.md)");
+  expect(snapshot(root).get("trips/_index.md")).toBe(before.get("trips/_index.md"));
+  await human("Travel registries are current.\n", 0);
+});
+
+const asOf = "2026-07-12";
+const plan = (root: string, date = asOf) => planTravelSync(root, buildTaxonomy({}), date);
+
+test("plans both new indexes without writing and refreshes only stale content", () => {
+  const root = brain();
+  const before = snapshot(root);
+  const initial = plan(root, "2026-07-11");
+  expect(snapshot(root)).toEqual(before);
+  expect(initial.issues).toEqual([]);
+  expect(initial.files.map(({ path, created, raw }) => ({ path, created, raw }))).toEqual(
+    registries.map((path) => ({ path, created: true, raw: null })),
+  );
+  expect(applyTravelSync(root, initial)).toEqual(registries);
+  const trips = read(root, "trips/_index.md");
+  const places = read(root, "places/_index.md");
+  for (const [source, title, summary] of [
+    [trips, "Trips", "Day trips: done, proposed and dismissed"],
+    [places, "Places", "Visited countries, cities, towns and spots"],
+  ]) {
+    expect(parseFrontmatter(source).data).toMatchObject({
+      type: "index",
+      title,
+      created: new Date("2026-07-11"),
+      updated: new Date("2026-07-11"),
+      tags: ["index", "travel", title.toLowerCase()],
+      status: "active",
+      relevance: "primary",
+      summary: expect.stringContaining(summary),
+    });
+    expect(source).toContain(`\n# ${title}\n`);
+  }
+  expect(trips).toContain("## Choosing rules");
+  expect(places).not.toContain("## Choosing rules");
+  expect(region(root, "places/_index.md", "travel-places")).toEndWith("### By year\n\n_None._");
+  write(root, "trips/shore.md", doc("type: trip\ntitle: Shore\ntrip_status: proposed"));
+  const update = plan(root);
+  expect(update.issues).toEqual([]);
+  expect(update.files).toEqual([
+    {
+      path: "trips/_index.md",
+      created: false,
+      raw: trips,
+      next: expect.stringContaining("[Shore](shore.md)"),
+    },
+    { path: "places/_index.md", created: false, raw: places, next: null },
+  ]);
+  expect(applyTravelSync(root, update)).toEqual(["trips/_index.md"]);
+  expect(update.files[0].next).toBe(read(root, "trips/_index.md"));
+  expect(read(root, "trips/_index.md")).toContain("created: 2026-07-11\nupdated: 2026-07-12");
+  expect(read(root, "places/_index.md")).toBe(places);
+  expect(applyTravelSync(root, plan(root))).toEqual([]);
+});
+
+for (const change of ["created", "edited", "removed", "replaced with a symlink"]) {
+  test(`refuses both writes when the second index is ${change} after planning`, () => {
+    const root = brain();
+    const path = "places/_index.md";
+    const original = "---\ntype: index\ntitle: Places\n---\nHand-written.\n";
+    if (change !== "created") write(root, path, original);
+    const pending = plan(root);
+    expect(pending.issues).toEqual([]);
+    expect(pending.files.filter((file) => file.next !== null).map((file) => file.path)).toEqual(
+      registries,
+    );
+    if (change === "removed") unlinkSync(join(root, path));
+    else if (change === "replaced with a symlink") {
+      // Same bytes, so a content comparison alone cannot detect this swap.
+      write(root, "places/other.md", original);
+      unlinkSync(join(root, path));
+      symlinkSync("other.md", join(root, path));
+    } else write(root, path, original + "New notes.\n");
+    const before = snapshot(root);
+    expect(() => applyTravelSync(root, pending)).toThrow(
+      "places/_index.md changed during sync; nothing written",
+    );
+    expect(snapshot(root)).toEqual(before);
+    if (change === "replaced with a symlink")
+      expect(lstatSync(join(root, path)).isSymbolicLink()).toBe(true);
+  });
+}
