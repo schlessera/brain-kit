@@ -317,10 +317,10 @@ export function ChatPage() {
     // Keep the first row mounted across live arrivals. Once the saved page
     // arrives, reveal up to one step before it, even in a mixed transcript.
     const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
-    if (connected && first >= 0 && (loadingEarlier || received)) {
-      const start = received ? Math.max(0, first - WINDOW_STEP) : first;
+    if (first >= 0) {
+      const start = connected && received ? Math.max(0, first - WINDOW_STEP) : first;
       activeVisibleCount = Math.max(received ? WINDOW_SIZE : visibleCount, entries.length - start);
-      if (received) setVisibleCount(activeVisibleCount);
+      if (activeVisibleCount !== visibleCount) setVisibleCount(activeVisibleCount);
     }
   }
   const restoreEntryIndex =
@@ -509,7 +509,7 @@ export function ChatPage() {
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const anchor = scrollAnchorRef.current;
-    if (!anchor || earlierRead) return;
+    if (!anchor || loadingEarlier) return;
     scrollAnchorRef.current = null;
     if ("latest" in anchor) {
       // Only one read per chat can run. Honour a jump made while paging back.
@@ -846,15 +846,16 @@ export function ChatPage() {
   );
 
   const scrollToBottom = useCallback(() => {
-    scrollAnchorRef.current = earlierRead ? { latest: dialogueKey } : null;
-    if (latestMissing) root.connection.conversation.loadDialogue(dialogueKey);
+    // The request can outlive a visit to this chat.
+    scrollAnchorRef.current = loadingEarlier ? { latest: dialogueKey } : null;
+    if (latestMissing && !loadingEarlier) root.connection.conversation.loadDialogue(dialogueKey);
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
       autoScrollRef.current = true;
       setScrolledUp(false);
     }
-  }, [root, dialogueKey, latestMissing, earlierRead]);
+  }, [root, dialogueKey, latestMissing, loadingEarlier]);
 
   /**
    * Pressing Chat while it is shown (D52 N3, as its addendum amends it for
