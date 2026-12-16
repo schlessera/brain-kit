@@ -1485,6 +1485,7 @@ test("tool start, intervening speech, result and answer have distinct positions 
     chat.startToolCall("voyage", "rope", "Read");
     chat.setToolResult("voyage", "rope", "Ready", false);
     chat.appendText("voyage", "Done");
+    chat.startToolCall("voyage", "rope", "Read");
     const voice = root.connection.conversation.state;
     const timeline = transcriptTimelineFor(root.stores.chat).state;
     voice.setState({
@@ -1493,7 +1494,7 @@ test("tool start, intervening speech, result and answer have distinct positions 
           sessionId: "voyage",
           ownerId: "ithaca",
           generation: 1,
-          through: 6,
+          through: 7,
           coverage: "complete",
           records: [
             {
@@ -1561,6 +1562,17 @@ test("tool start, intervening speech, result and answer have distinct positions 
                 digest: "b".repeat(64),
               },
             },
+            {
+              sequence: 7,
+              identity: "next-call",
+              evidence: {
+                kind: "tool",
+                turnId: "mast",
+                toolUseId: "rope",
+                phase: "call",
+                occurrence: 1,
+              },
+            },
           ],
         },
       },
@@ -1576,7 +1588,7 @@ test("tool start, intervening speech, result and answer have distinct positions 
               : entryText(e),
         )
         .filter(Boolean);
-    const expected = ["Check", "Looking", "call", "Wind", "result", "Done"];
+    const expected = ["Check", "Looking", "call", "Wind", "result", "Done", "result"];
     expect(rows()).toEqual(expected);
     chat.finishAssistantMessage("voyage");
     expect(rows()).toEqual(expected);

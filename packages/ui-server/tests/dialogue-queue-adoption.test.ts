@@ -489,6 +489,14 @@ test("native journal orders tool calls and results around voice without retainin
       output: "Mast",
       isError: false,
     });
+    f.journal.backend({ ...scope, type: "tool_use_start", toolUseId: "rope", toolName: "Read" });
+    f.journal.backend({
+      ...scope,
+      type: "tool_result",
+      toolUseId: "rope",
+      output: "Sail",
+      isError: false,
+    });
     await f.journal.settled(true);
     const page = await f.catalog.dialogueRead!("odysseus", {
       sessionId: "voyage",
@@ -498,6 +506,8 @@ test("native journal orders tool calls and results around voice without retainin
       { kind: "tool", turnId: "mast", toolUseId: "rope", phase: "call" },
       evidence(0),
       { kind: "tool", turnId: "mast", toolUseId: "rope", phase: "result" },
+      { kind: "tool", turnId: "mast", toolUseId: "rope", phase: "call", occurrence: 1 },
+      { kind: "tool", turnId: "mast", toolUseId: "rope", phase: "result", occurrence: 1 },
     ]);
   } finally {
     await f.close();

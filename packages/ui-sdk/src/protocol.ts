@@ -5519,6 +5519,7 @@ export type DialogueEvidence =
       turnId: string;
       toolUseId: string;
       phase: "call" | "result";
+      occurrence?: number;
     }
   | { kind: "request"; turnId: string; requestId?: string }
   | { kind: "backend"; turnId: string; start: number; end: number; digest: string; text: string };

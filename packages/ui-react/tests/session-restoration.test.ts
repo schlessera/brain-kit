@@ -848,3 +848,45 @@ test("reload follows the frozen cursor past thousands of backend deltas to saved
   socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false, requestId: "sails" });
   expect(socket.frames("dialogue_read")).toHaveLength(13);
 });
+
+test("an automatic page displaced by a live arrival stays available to manual paging", async () => {
+  const root = reloaded(),
+    socket = connect(root);
+  socket.deliver({ type: "server_hello", protocolRev: 5, capabilities: { sessionDialogue: true } });
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
+  const page = {
+    type: "dialogue_history",
+    sessionId: OGYGIA,
+    ownerId: "ithaca",
+    generation: 1,
+    through: 2000,
+    coverage: "complete",
+  };
+  const row = (sequence: number) => ({
+    sequence,
+    identity: "mast-" + sequence,
+    evidence: { kind: "request", turnId: "mast-" + sequence },
+  });
+  for (let n = 9; n >= 0; n--) {
+    const requestId = socket.frames("dialogue_read").at(-1)!.requestId;
+    if (n === 0) socket.deliver({ ...page, through: 2001, records: [row(2001)] });
+    socket.deliver({
+      ...page,
+      requestId,
+      records: Array.from({ length: 200 }, (_, i) => row(200 * n + i + 1)),
+      ...(n ? { before: 200 * n + 1, cursor: "page-" + n } : {}),
+    });
+    await Promise.resolve();
+  }
+  const client = root.connection.conversation;
+  expect(client.state.getState().dialogue[OGYGIA]?.cursor).toBe("page-1");
+  client.loadDialogue(OGYGIA, true);
+  const retry = socket.frames("dialogue_read").at(-1)!;
+  expect(retry.cursor).toBe("page-1");
+  socket.deliver({
+    ...page,
+    requestId: retry.requestId,
+    records: Array.from({ length: 200 }, (_, i) => row(i + 1)),
+  });
+  expect(client.state.getState().dialogue[OGYGIA]?.records[0]?.sequence).toBe(1);
+});

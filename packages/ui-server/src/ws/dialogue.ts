@@ -15,6 +15,7 @@ export class DialogueJournal {
   private readonly adopting = new Map<string, DialogueOwner>();
   /** The login whose typed turn adopts a provisional history, by turn. */
   private readonly adopters = new Map<string, string>();
+  private readonly toolOccurrences = new Map<string, Map<string, number>>();
   private readonly offsets = new Map<string, number>();
   private failure: unknown;
   private readonly failedOwners = new Set<string>();
@@ -231,6 +232,7 @@ export class DialogueJournal {
     this.adopting.delete(turnId);
     this.adopters.delete(turnId);
     this.offsets.delete(turnId);
+    this.toolOccurrences.delete(turnId);
   }
   backend(msg: ServerMessage): void {
     if (
@@ -252,7 +254,17 @@ export class DialogueJournal {
     const start = this.offsets.get(turnId) ?? 0;
     const end = msg.type === "text_delta" ? start + msg.text.length : start;
     if (msg.type === "text_delta") this.offsets.set(turnId, end);
-    if (msg.type === "result") this.offsets.delete(turnId);
+    if (msg.type === "result") {
+      this.offsets.delete(turnId);
+      this.toolOccurrences.delete(turnId);
+    }
+    // Count starts even before ownership, as with text offsets. A repeated
+    // tool ID has a distinct position in the native parts of the same turn.
+    if (msg.type === "tool_use_start") {
+      const counts = this.toolOccurrences.get(turnId) ?? new Map<string, number>();
+      counts.set(msg.toolUseId, (counts.get(msg.toolUseId) ?? 0) + 1);
+      this.toolOccurrences.set(turnId, counts);
+    }
     if (!sessionId) return;
     const adopting = this.adopting.get(turnId);
     if (msg.type === "session_info" && adopting) {
@@ -272,7 +284,11 @@ export class DialogueJournal {
     this.rememberSession(sessionId, owner);
     if (msg.type === "tool_use_start" || msg.type === "tool_result") {
       const phase = msg.type === "tool_use_start" ? "call" : "result";
-      this.append(owner, JSON.stringify(["tool", turnId, msg.toolUseId, phase]), {
+      const count = this.toolOccurrences.get(turnId)?.get(msg.toolUseId);
+      if (!count) return;
+      const occurrence = count - 1;
+      this.append(owner, JSON.stringify(["tool", turnId, msg.toolUseId, phase, occurrence]), {
+        ...(occurrence ? { occurrence } : {}),
         kind: "tool",
         turnId,
         toolUseId: msg.toolUseId,

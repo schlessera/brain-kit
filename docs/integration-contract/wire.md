@@ -3541,8 +3541,9 @@ operational database's FULL write worker. A single committed sequence orders
 recognized/generated evidence, request positions, tool calls and results, and
 backend text-range witnesses. Clients declaring both `sessionDialogue` and
 `dialogueTools` in `client_hello` receive additive
-`{ kind: "tool", turnId, toolUseId, phase: "call" | "result" }` evidence on
-live and paged reads. These records carry no input or output. Earlier clients
+`{ kind: "tool", turnId, toolUseId, phase: "call" | "result", occurrence? }`
+evidence on live and paged reads. A repeated tool ID within one turn has a
+zero-based occurrence number, omitted for the first call and result. These records carry no input or output. Earlier clients
 receive the other records and retain the same cursor semantics. A replayed
 prompt without a request ID shares its native answer's request position for
 display only. Range copies are only exact-content witnesses for backend-owned

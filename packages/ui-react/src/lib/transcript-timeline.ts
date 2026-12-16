@@ -436,7 +436,7 @@ export function createTranscriptTimeline(
         if (e.requestId) requestIds.set(e.requestId, record.sequence);
       }
       if (e.kind === "tool") {
-        const key = JSON.stringify([e.turnId, e.toolUseId]);
+        const key = JSON.stringify([e.turnId, e.toolUseId, e.occurrence ?? 0]);
         const at = toolPositions.get(key) ?? {};
         if (e.phase === "result") at.separate = priorSequence !== at.call;
         at[e.phase] = record.sequence;
@@ -608,6 +608,7 @@ export function createTranscriptTimeline(
         });
     };
     const assistants = new Map<string, MessageEntry>();
+    const occurrences = new Map<string, number>();
     for (const entry of entries) {
       if (
         entry.kind !== "message" ||
@@ -624,7 +625,10 @@ export function createTranscriptTimeline(
         if (part.kind !== "tool") continue;
         const tool = m.toolCalls[part.toolIndex];
         if (!tool) continue;
-        const at = toolPositions.get(JSON.stringify([turnId, tool.id]));
+        const identity = JSON.stringify([turnId, tool.id]);
+        const occurrence = occurrences.get(identity) ?? 0;
+        occurrences.set(identity, occurrence + 1);
+        const at = toolPositions.get(JSON.stringify([turnId, tool.id, occurrence]));
         if (!at?.call) continue;
         (entry.positionedTools ??= []).push(part.toolIndex);
         const addTool = (section: "tool" | "tool-start", sequence: number) => {

@@ -1832,6 +1832,10 @@ export function createConversationClient(
       const preferOlder = !!read?.older && !read.automatic;
       const window = dialogueWindow(records, preferOlder);
       const overflow = records.length > window.count;
+      // Live arrivals can consume the reserved room during an automatic read.
+      // Keep the entire prior window and its cursor so manual paging retries
+      // the same page instead of skipping its oldest records.
+      if (overflow && read?.automatic && read.older) return current;
       continueSnapshot =
         !!read?.automatic &&
         window.room &&

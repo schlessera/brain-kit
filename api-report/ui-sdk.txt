@@ -9276,6 +9276,7 @@ signatures (every public export and the types it is made of)
         turnId: string;
         toolUseId: string;
         phase: "call" | "result";
+        occurrence?: number;
     } | {
         kind: "request";
         turnId: string;

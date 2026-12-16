@@ -3064,6 +3064,7 @@ const dialogueEvidenceUnion = z.discriminatedUnion("kind", [
     turnId: id,
     toolUseId: id,
     phase: z.enum(["call", "result"]),
+    occurrence: conversationSequence.optional(),
   }),
   z.object({ kind: z.literal("request"), turnId: id, requestId: id.optional() }),
   z.object({
