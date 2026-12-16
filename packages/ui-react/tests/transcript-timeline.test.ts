@@ -1746,3 +1746,78 @@ for (const withText of [true, false])
       }
     },
   );
+
+test("a missing final witness keeps restored text with its own tool turn", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    root.connection.conversation.state.setState({
+      dialogue: {
+        voyage: {
+          sessionId: "voyage",
+          ownerId: "ithaca",
+          generation: 1,
+          through: 5,
+          coverage: "complete",
+          records: [
+            { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "mast" } },
+            {
+              sequence: 2,
+              identity: "text",
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start: 0,
+                end: 7,
+                text: "Looking",
+                digest: "a".repeat(64),
+              },
+            },
+            {
+              sequence: 3,
+              identity: "call",
+              evidence: { kind: "tool", turnId: "mast", phase: "call", toolUseId: "rope" },
+            },
+            { sequence: 4, identity: "next", evidence: { kind: "request", turnId: "sails" } },
+            {
+              sequence: 5,
+              identity: "reply",
+              evidence: {
+                kind: "backend",
+                turnId: "sails",
+                start: 0,
+                end: 5,
+                text: "Ready",
+                digest: "b".repeat(64),
+              },
+            },
+          ],
+        },
+      },
+    });
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("source", "Check");
+    chat.startAssistantMessage("source", "mast");
+    chat.appendText("source", "Looking");
+    chat.startToolCall("source", "rope", "Read");
+    chat.appendText("source", "Done");
+    chat.finishAssistantMessage("source");
+    chat.addUserMessage("source", "Sails?");
+    chat.startAssistantMessage("source", "sails");
+    chat.appendText("source", "Ready");
+    chat.finishAssistantMessage("source");
+    chat.setMessages(
+      "voyage",
+      root.stores.chat
+        .getState()
+        .buffers.source!.messages.map((m) => ({ ...m, fromHistory: true })),
+    );
+    const rows = transcriptTimelineFor(root.stores.chat)
+      .state.getState()
+      .entries.filter((e) => e.sessionId === "voyage" && e.kind === "message")
+      .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
+      .filter(Boolean);
+    expect(rows).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+  } finally {
+    root.dispose();
+  }
+});

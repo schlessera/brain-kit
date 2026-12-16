@@ -938,3 +938,42 @@ describe("the rules", () => {
     expect(insertSuggestion("D\n  Who?!  ", "Who?!")).toBe("D\n  Who?!  ");
   });
 });
+
+test("a tool-only answer keeps its closing suggestions when the call gets a journal position", async () => {
+  const page = await mount();
+  try {
+    liveTurn(page, { text: "", calls: [SUGGESTIONS] });
+    expect(page.shown()).toBe(true);
+    act(() => {
+      const chat = page.root.stores.chat.getState();
+      chat.setMessages(
+        SESSION,
+        chat.buffers[SESSION]!.messages.map((m) =>
+          m.role === "assistant" ? { ...m, turnId: "strait" } : m,
+        ),
+      );
+      page.root.connection.conversation.state.setState({
+        dialogue: {
+          [SESSION]: {
+            sessionId: SESSION,
+            ownerId: "ithaca",
+            generation: 1,
+            through: 2,
+            coverage: "complete",
+            records: [
+              { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "strait" } },
+              {
+                sequence: 2,
+                identity: "call",
+                evidence: { kind: "tool", turnId: "strait", phase: "call", toolUseId: "b0" },
+              },
+            ],
+          },
+        },
+      });
+    });
+    expect(page.view.container.querySelectorAll("[data-answer-suggestions]").length).toBe(1);
+  } finally {
+    page.done();
+  }
+});

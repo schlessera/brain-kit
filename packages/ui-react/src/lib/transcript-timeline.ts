@@ -683,7 +683,10 @@ export function createTranscriptTimeline(
       // No other event interrupted this turn. Its native parts already
       // interleave text and tools, including on hosts predating tool records.
       if (messageEntry.section === "whole" && requests.has(turnId)) continue;
-      replaced.set(messageEntry.message, last);
+      replaced.set(messageEntry.message, {
+        end: last.end,
+        sequence: messageEntry.message.isStreaming ? last.sequence : lastByTurn.get(turnId)!,
+      });
       if (messageEntry.section === "whole") messageEntry.section = "progress";
       for (const r of ranges) {
         const arrivalKey = `dialogue:${r.sequence}`;
@@ -706,13 +709,12 @@ export function createTranscriptTimeline(
           if ((entry.end ?? Infinity) <= prefix.end) return false;
           entry.start = Math.max(entry.start ?? 0, prefix.end);
           ordered.delete(entry.key);
-          nativeAfter.set(
-            entry.key,
-            Math.max(
-              prefix.sequence,
-              nativeAfter.get(entry.key) ?? positions.get(entry.key)?.afterHostSequence ?? 0,
-            ),
-          );
+          // A replay's observation time belongs to the page, not the words.
+          // Only a live delta can supply a later arrival within this turn.
+          const observed = entry.message.isStreaming
+            ? (nativeAfter.get(entry.key) ?? positions.get(entry.key)?.afterHostSequence ?? 0)
+            : 0;
+          nativeAfter.set(entry.key, Math.max(prefix.sequence, observed));
           return true;
         })
         .concat(committedAnswers);
