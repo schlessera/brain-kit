@@ -501,6 +501,44 @@ test("one earlier button reveals local rows, then pages saved dialogue in place"
   expect(reads()).toHaveLength(2);
 });
 
+test("earlier dialogue is reachable when the saved page has no visible text", async (ctx) => {
+  const { host, conversation, deliver, earlier, reads } = await pagedChat(ctx, 201);
+  conversation.loadDialogue(VOYAGE);
+  deliver(
+    Array.from({ length: 200 }, (_, i) => retained(i + 2, "")),
+    2,
+  );
+  await expect.poll(() => earlier.elements()).toHaveLength(1);
+  await userEvent.click(earlier);
+  expect(reads()[1]?.cursor).toBe("older");
+  deliver([retained(1, "The crew is ready.")]);
+  await expect.poll(() => host.textContent).toContain("The crew is ready.");
+  expect(earlier.elements()).toHaveLength(0);
+});
+
+test("the first row stays in place when a live message arrives during paging", async (ctx) => {
+  const { host, network, conversation, snapshot, deliver, earlier, latest } = await pagedChat(
+    ctx,
+    80,
+  );
+  conversation.loadDialogue(VOYAGE);
+  deliver(voyageNotes(41, 40), 41);
+  await expect.poll(() => host.textContent).toContain("Voyage note 41.");
+  const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+  column.parentElement!.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  const first = column.querySelector<HTMLElement>("[data-arrival-key]")!;
+  const y = first.getBoundingClientRect().top;
+  await userEvent.click(earlier);
+  network.socket()!.deliver({ ...snapshot, through: 81, records: voyageNotes(81, 1) });
+  await expect.poll(() => column.textContent).toContain("Voyage note 81.");
+  expect(column.textContent).toContain("Voyage note 41.");
+  expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
+  deliver(voyageNotes(1, 40));
+  await expect.poll(() => column.textContent).toContain("Voyage note 1.");
+  expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
+});
+
 test("paging into the same spoken reply keeps its previously visible text in place", async (ctx) => {
   const { host, conversation, deliver, earlier, latest } = await pagedChat(ctx, 3);
   conversation.loadDialogue(VOYAGE);
@@ -553,6 +591,51 @@ async function fullDialogueCache(ctx: TestContext, fragment: string) {
   const restore = () => s.deliver(records.slice(-200), 1802);
   return { ...s, scroll, evict, restore };
 }
+
+for (const kind of ["input", "output"] as const)
+  test(`paging a grouped ${kind} preserves the opening words when its end is evicted`, async (ctx) => {
+    const { host, earlier, latest, conversation, deliver, snapshot } = await pagedChat(ctx, 2200);
+    // Load the tail first so the group's original DOM key will be evicted.
+    conversation.loadDialogue(VOYAGE);
+    const notes = (start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => retained(start + i, "Sail on. ", kind));
+    const tail = notes(2001, 200);
+    deliver(tail, 2001);
+    await expect.poll(() => host.textContent).toContain("Sail on.");
+    flushSync(() =>
+      conversation.state.setState({
+        dialogue: {
+          [VOYAGE]: {
+            ...snapshot,
+            before: 201,
+            cursor: "older",
+            records: [...notes(201, 1800), ...tail],
+          },
+        },
+      }),
+    );
+    const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
+    scroll.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    const wordTop = (offset: number) => {
+      const text = host.querySelector("[data-generated-text], [data-recognized-text]")!;
+      const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode()!;
+      while (offset >= node.textContent!.length) {
+        offset -= node.textContent!.length;
+        node = walker.nextNode()!;
+      }
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      return range.getBoundingClientRect().top;
+    };
+    const y = wordTop(0);
+    await userEvent.click(earlier);
+    deliver(notes(1, 200));
+    await expect.poll(() => earlier.elements()).toHaveLength(0);
+    expect(wordTop("Sail on. ".length * 200)).toBeCloseTo(y, 0);
+  });
 
 test("a jump to latest during an older read restores the tail if that read evicts it", async (ctx) => {
   const { host, scroll, reads, earlier, latest, evict, restore } = await fullDialogueCache(

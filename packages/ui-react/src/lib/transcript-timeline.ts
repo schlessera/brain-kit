@@ -26,6 +26,8 @@ export type TranscriptEntry =
       kind: "speech";
       output: ConversationClientOutput;
       restored: boolean;
+      /** Character offsets of the source fragments in a grouped reply, before re-keying. */
+      textOffsets?: ReadonlyMap<string, number>;
       /** Set only on a reply's last segment, and only from a retained interruption naming its output. */
       cutOff?: true;
     }
@@ -53,6 +55,8 @@ export type TranscriptEntry =
       sessionId: string | null;
       kind: "recognition";
       fragments: ConversationRecognition[];
+      /** Child positions of the visible recognized fragments, before re-keying. */
+      textOffsets?: ReadonlyMap<string, number>;
     };
 
 type MessageEntry = Extract<TranscriptEntry, { kind: "message" }>;
@@ -691,7 +695,7 @@ export function createTranscriptTimeline(
         !!f.unsaved,
       ]);
     const grouped: TranscriptEntry[] = [];
-    const members = new Map<TranscriptEntry, Set<string>>();
+    const members = new Map<TranscriptEntry, Map<string, number>>();
     for (const entry of entries) {
       const tail = grouped.at(-1);
       if (
@@ -699,8 +703,10 @@ export function createTranscriptTimeline(
         tail?.kind === "recognition" &&
         stream(entry.fragments[0]!) === stream(tail.fragments[0]!)
       ) {
+        const offsets = members.get(tail)!;
+        offsets.set(entry.key, tail.fragments.length);
+        tail.textOffsets = offsets;
         tail.fragments.push(...entry.fragments);
-        members.get(tail)!.add(entry.key);
       } else if (
         entry.kind === "speech" &&
         tail?.kind === "speech" &&
@@ -710,8 +716,10 @@ export function createTranscriptTimeline(
         entry.restored === tail.restored &&
         entry.output.unsaved === tail.output.unsaved
       ) {
+        const offsets = members.get(tail)!;
+        offsets.set(entry.key, tail.output.generated.length);
+        tail.textOffsets = offsets;
         tail.output = { ...tail.output, generated: tail.output.generated + entry.output.generated };
-        members.get(tail)!.add(entry.key);
       } else if (
         entry.kind === "message" &&
         entry.section === "answer" &&
@@ -721,10 +729,10 @@ export function createTranscriptTimeline(
         tail.end === entry.start
       ) {
         tail.end = entry.end;
-        members.get(tail)!.add(entry.key);
+        members.get(tail)!.set(entry.key, 0);
       } else {
         grouped.push(entry);
-        members.set(entry, new Set([entry.key]));
+        members.set(entry, new Map([[entry.key, 0]]));
       }
     }
     for (const { fragment, sequence } of emptyArchive) {
@@ -775,7 +783,7 @@ export function createTranscriptTimeline(
     const previous = new Map(previousEntries.map((entry, index) => [entry.key, { entry, index }]));
     for (const entry of grouped) {
       let surviving: { entry: TranscriptEntry; index: number } | undefined;
-      for (const key of members.get(entry)!) {
+      for (const key of members.get(entry)!.keys()) {
         const old = previous.get(key);
         if (
           old &&

@@ -107,6 +107,31 @@ function markerAfter(link: HandoffLink, messages: readonly ChatMessage[]): numbe
 }
 const WINDOW_STEP = 40;
 
+function textOffsets(entry: TranscriptEntry) {
+  return entry.kind === "speech" || entry.kind === "recognition" ? entry.textOffsets : undefined;
+}
+
+function containsSource(entry: TranscriptEntry, key: string) {
+  return entry.key === key || textOffsets(entry)?.has(key);
+}
+
+// A page can prepend words and evict the end of the same turn. Measure the
+// surviving fragment directly. Generated text shares one text node, while
+// recognition renders one child per visible fragment.
+function readingPosition(row: HTMLElement, entry: TranscriptEntry, source: string) {
+  const offset = textOffsets(entry)?.get(source) ?? 0;
+  const node =
+    entry.kind === "speech"
+      ? row.querySelector("[data-generated-text]")?.firstChild
+      : row.querySelector("[data-recognized-text]")?.childNodes[offset];
+  if (!node) return row.getBoundingClientRect().bottom;
+  const range = document.createRange();
+  const start = entry.kind === "speech" ? offset : 0;
+  range.setStart(node, start);
+  range.setEnd(node, start + 1);
+  return range.getBoundingClientRect().top;
+}
+
 /**
  * How long opening a tracked session waits for its replayed history, and
  * for the card it is waiting on, before moving focus with what is drawn.
@@ -163,7 +188,12 @@ export function ChatPage() {
     !!dialoguePage && (dialoguePage.records.at(-1)?.sequence ?? 0) < dialoguePage.through;
   const showScrollButton = scrolledUp || latestMissing;
   const dialogueNotice = useStore(root.connection.conversation.state, (s) => s.dialogueNotice);
-  const hasVoiceOutput = entries.some((entry) => entry.kind !== "message");
+  // A page of finish markers can have an earlier cursor but no visible rows.
+  const hasMessages =
+    messages.length > 0 ||
+    !!earlierCursor ||
+    latestMissing ||
+    entries.some((entry) => entry.kind !== "message");
 
   const clearMessages = useChatStore((s) => s.clearMessages);
   const setActiveSession = useChatStore((s) => s.setActiveSession);
@@ -246,7 +276,9 @@ export function ChatPage() {
     : null;
   // Only the tail of a long transcript is rendered; the rest is one tap away.
   const [visibleCount, setVisibleCount] = useState(WINDOW_SIZE);
-  const [earlierRead, setEarlierRead] = useState<{ cursor: string; firstKey: string } | null>(null);
+  const [earlierRead, setEarlierRead] = useState<{ cursor: string; firstKey?: string } | null>(
+    null,
+  );
   // At most one canonical row is retained in addition to the ordinary window
   // while its details/legend is read, including the return-focus stop.
   const [readingKey, setReadingKey] = useState<string | null>(null);
@@ -261,14 +293,17 @@ export function ChatPage() {
     setVisibleCount(WINDOW_SIZE);
     setReadingKey(null);
     setEarlierRead(null);
-  } else if (earlierRead && (!connected || earlierRead.cursor !== earlierCursor)) {
-    setEarlierRead(null);
-    // Reveal up to one step before the old first row. Speech inserted *after*
-    // a typed row must not push that already visible row out of the window.
-    const first = entries.findIndex((entry) => entry.key === earlierRead.firstKey);
+  } else if (earlierRead) {
+    const { cursor, firstKey } = earlierRead;
+    const received = cursor !== earlierCursor;
+    if (!connected || received) setEarlierRead(null);
+    // Keep the first row mounted across live arrivals. Once the saved page
+    // arrives, reveal up to one step before it, even in a mixed transcript.
+    const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
     if (connected && first >= 0) {
-      activeVisibleCount = Math.max(WINDOW_SIZE, entries.length - Math.max(0, first - WINDOW_STEP));
-      setVisibleCount(activeVisibleCount);
+      const start = received ? Math.max(0, first - WINDOW_STEP) : first;
+      activeVisibleCount = Math.max(WINDOW_SIZE, entries.length - start);
+      if (received) setVisibleCount(activeVisibleCount);
     }
   }
   const restoreEntryIndex =
@@ -435,9 +470,9 @@ export function ChatPage() {
   // Reveal the loaded transcript first. A saved page can add more than one
   // window of rows, or merge fragments into existing rows. Keep the first
   // visible row in place even if the cache drops records at the other end.
-  const scrollAnchorRef = useRef<{ row: HTMLElement; bottom: number } | { latest: string } | null>(
-    null,
-  );
+  const scrollAnchorRef = useRef<
+    { dialogueKey: string; source: string; y: number } | { latest: string } | null
+  >(null);
   const trackScroll = useCallback((el: HTMLElement) => {
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
     autoScrollRef.current = atBottom;
@@ -445,9 +480,14 @@ export function ChatPage() {
   }, []);
   const showEarlier = () => {
     const row = columnRef.current?.querySelector<HTMLElement>("[data-arrival-key]");
-    scrollAnchorRef.current = row ? { row, bottom: row.getBoundingClientRect().bottom } : null;
-    if (hiddenCount === 0 && earlierCursor && entries[0]) {
-      setEarlierRead({ cursor: earlierCursor, firstKey: entries[0].key });
+    const first = visibleEntries.find((entry) => entry.key === row?.dataset.arrivalKey);
+    const source = first && (textOffsets(first)?.keys().next().value ?? first.key);
+    scrollAnchorRef.current =
+      row && first && source
+        ? { dialogueKey, source, y: readingPosition(row, first, source) }
+        : null;
+    if (hiddenCount === 0 && earlierCursor) {
+      setEarlierRead({ cursor: earlierCursor, firstKey: source });
       root.connection.conversation.loadDialogue(dialogueKey, true);
     } else {
       setVisibleCount((n) => n + WINDOW_STEP);
@@ -462,8 +502,14 @@ export function ChatPage() {
       // Only one read per chat can run. Honour a jump made while paging back.
       if (anchor.latest === dialogueKey && latestMissing)
         root.connection.conversation.loadDialogue(dialogueKey);
-    } else if (el && el.contains(anchor.row)) {
-      el.scrollTop += anchor.row.getBoundingClientRect().bottom - anchor.bottom;
+    } else if (el && anchor.dialogueKey === dialogueKey) {
+      const entry = entries.find((e) => containsSource(e, anchor.source));
+      if (!entry) return;
+      const row = columnRef.current?.querySelector<HTMLElement>(
+        `[data-arrival-key="${CSS.escape(entry.key)}"]`,
+      );
+      if (!row) return;
+      el.scrollTop += readingPosition(row, entry, anchor.source) - anchor.y;
       trackScroll(el);
     }
   });
@@ -481,7 +527,6 @@ export function ChatPage() {
   // transcript at its latest turn too. Opening a tracked session relies on
   // it: the replayed history reaches its height a moment after the frame.
   const columnRef = useRef<HTMLDivElement>(null);
-  const hasColumn = messages.length > 0 || hasVoiceOutput;
   useEffect(() => {
     const column = columnRef.current;
     if (!column || typeof ResizeObserver === "undefined") return;
@@ -491,7 +536,7 @@ export function ChatPage() {
     });
     observer.observe(column);
     return () => observer.disconnect();
-  }, [hasColumn]);
+  }, [hasMessages]);
 
   // Tray growth removes space from the bottom, never from the reading
   // target. Keep the previous scroll position if native anchoring moves it
@@ -523,7 +568,7 @@ export function ChatPage() {
       observer.disconnect();
       el.removeEventListener("scroll", remember);
     };
-  }, [hasColumn]);
+  }, [hasMessages]);
 
   // Probe the device inventory once on mount so the FIRST message already
   // carries the camera/microphone facts (enumerateDevices is async).
@@ -531,8 +576,6 @@ export function ChatPage() {
     void primeClientEnvironment();
   }, []);
 
-  // Scroll listener: disable tailing when user scrolls up, re-enable at bottom
-  const hasMessages = messages.length > 0 || hasVoiceOutput;
   // A selected session whose history has not arrived is not a new chat (#1328).
   const restoring = useChatStore((s) => restorationOf(s) !== null);
   const localWork = root.localWork;
@@ -544,7 +587,7 @@ export function ChatPage() {
       trackScroll(el);
       // A reader who moved while a saved page was in flight has a new position.
       const anchor = scrollAnchorRef.current;
-      if (anchor && ("row" in anchor || !autoScrollRef.current)) scrollAnchorRef.current = null;
+      if (anchor && ("source" in anchor || !autoScrollRef.current)) scrollAnchorRef.current = null;
       // Where the reader is goes into the work context kept on this device (#1014).
       localWork?.changed();
     };
@@ -1098,7 +1141,7 @@ export function ChatPage() {
                   onShow={revealInput}
                   style={{ position: "absolute", left: 16, top: 10, zIndex: 10 }}
                 />
-                {messages.length === 0 && !hasVoiceOutput && !hasVoicePermission && restoring ? (
+                {!hasMessages && !hasVoicePermission && restoring ? (
                   <div className="h-full overflow-y-auto pt-14">
                     <div className="px-4 md:px-6">
                       <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
@@ -1108,7 +1151,7 @@ export function ChatPage() {
                     </div>
                     <RestorationState onNewChat={clearMessages} />
                   </div>
-                ) : messages.length === 0 && !hasVoiceOutput && !hasVoicePermission ? (
+                ) : !hasMessages && !hasVoicePermission ? (
                   <div ref={welcomeRef} className="h-full overflow-y-auto" data-welcome="">
                     {/* Clears the chat policy disc above it. */}
                     <div className="px-4 pt-14 md:px-6">
