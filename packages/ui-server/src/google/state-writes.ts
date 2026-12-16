@@ -54,7 +54,23 @@ export const INVERSE_STATE_SQL = `CASE
     set_aside_reason IS NOT NULL OR ${unsettledTarget} OR CASE WHEN json_valid(inverse_json) THEN
       -- A target and digest can survive an unverified reply. Only
       -- verified replies also have the membership and zone evidence.
-      (SELECT count(*) FROM json_each(inverse_json) WHERE key='result') <> 1
+      EXISTS (SELECT 1 FROM json_each(inverse_json) GROUP BY key HAVING count(*) > 1)
+      OR json_type(inverse_json,'$.calendar') IS NOT 'text'
+      OR length(trim(json_extract(inverse_json,'$.calendar'))) = 0
+      OR length(json_extract(inverse_json,'$.calendar')) > 2048
+      OR typeof(decision_event_id) <> 'integer' OR decision_event_id NOT BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
+      -- Only creation has no prior event ID. Every other operation,
+      -- including a receipt-only cancellation or RSVP, must name the reply's target.
+      OR CASE WHEN operation='calendar.event.create' THEN
+        json_type(inverse_json,'$.eventId') IS NOT 'null'
+      ELSE json_extract(inverse_json,'$.eventId') IS NOT json_extract(inverse_json,'$.result.id') END
+      OR CASE json_extract(inverse_json,'$.kind')
+        WHEN 'calendar.receipt' THEN state <> 'confirmed'
+          OR operation NOT IN ('calendar.event.create','calendar.event.update','calendar.event.delete','calendar.event.respond')
+          OR json_extract(inverse_json,'$.operation') IS NOT operation
+        WHEN 'calendar.remove' THEN operation <> 'calendar.event.create'
+        WHEN 'calendar.restore' THEN operation <> 'calendar.event.update'
+        ELSE 1 END
       OR json_type(inverse_json,'$.result') IS NOT 'object'
       OR json_type(inverse_json,'$.result.id') IS NOT 'text'
       OR length(json_extract(inverse_json,'$.result.id')) NOT BETWEEN 1 AND 2048
@@ -75,21 +91,13 @@ export const INVERSE_STATE_SQL = `CASE
         OR json_type(inverse_json,'$.undo.partial') IS NOT 'false'
         -- Like calendarEvidence, require a later decision for both actions.
         -- A restoration has a new live fingerprint. A removal has none.
-        OR typeof(decision_event_id) <> 'integer' OR decision_event_id <= 0
         OR json_type(inverse_json,'$.undo.calendarDecisionId') IS NOT 'integer'
         OR json_extract(inverse_json,'$.undo.calendarDecisionId') <= decision_event_id
         OR json_extract(inverse_json,'$.undo.calendarDecisionId') > ${Number.MAX_SAFE_INTEGER}
-        OR (SELECT count(*) FROM json_each(inverse_json) WHERE key='kind') <> 1
-        OR (SELECT count(*) FROM json_each(inverse_json) WHERE key='eventId') <> 1
         OR CASE operation
-          WHEN 'calendar.event.create' THEN
-            json_extract(inverse_json,'$.kind') IS NOT 'calendar.remove'
-            OR json_type(inverse_json,'$.eventId') IS NOT 'null'
-            OR json_type(inverse_json,'$.undo.calendarFingerprint') IS NOT NULL
+          WHEN 'calendar.event.create' THEN json_type(inverse_json,'$.undo.calendarFingerprint') IS NOT NULL
           WHEN 'calendar.event.update' THEN
-            json_extract(inverse_json,'$.kind') IS NOT 'calendar.restore'
-            OR json_extract(inverse_json,'$.eventId') IS NOT json_extract(inverse_json,'$.result.id')
-            OR json_type(inverse_json,'$.undo.calendarFingerprint') IS NOT 'text'
+            json_type(inverse_json,'$.undo.calendarFingerprint') IS NOT 'text'
             OR length(json_extract(inverse_json,'$.undo.calendarFingerprint')) <> 64
             OR json_extract(inverse_json,'$.undo.calendarFingerprint') GLOB '*[^0-9a-f]*'
           ELSE 1 END

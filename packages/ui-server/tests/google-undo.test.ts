@@ -3164,6 +3164,52 @@ test("calendar journal lists a non-text operation without exposing its bytes or 
   expect(await f.run(id)).toMatchObject({ ok: false, error: { reason: "record_unreadable" } });
 });
 
+test("calendar journal and expiry preserve a cancellation with an ambiguous target", async () => {
+  const f = fixture();
+  const id = await archive(f, [HALL]);
+  const operation = "calendar.event.delete";
+  f.db
+    .query("UPDATE google_inverses SET operation=?, state='confirmed',snapshot=NULL")
+    .run(operation);
+  const record = {
+    kind: "calendar.receipt",
+    operation,
+    calendar: "primary",
+    eventId: "raft",
+    result: {
+      id: "raft",
+      fingerprint: "a".repeat(64),
+      calendarSelfAttendee: false,
+      calendarNamedZone: false,
+    },
+  };
+  storeRecord(f.db, id, JSON.stringify(record));
+  const damaged = [
+    JSON.stringify({ ...record, eventId: "loom" }),
+    JSON.stringify({ ...record, eventId: null }),
+    JSON.stringify({ ...record, calendar: undefined }),
+    JSON.stringify({ ...record, calendar: " " }),
+    JSON.stringify({ ...record, operation: "calendar.event.respond" }),
+    JSON.stringify(record).replace('{"kind"', '{"calendar":"loom@example.com","kind"'),
+    JSON.stringify(record).replace('{"kind"', '{"eventId":"raft","kind"'),
+  ];
+  for (const [i, json] of damaged.entries()) {
+    copyInverse(f.db, id, "bad-" + i);
+    storeRecord(f.db, "bad-" + i, json);
+  }
+  const listing = f.list();
+  expect(listing.inverses.find((row) => row.inverseId === id)?.undo.reason).toBe(
+    "snapshot_not_restorable",
+  );
+  expect(listing.unknown.changes, "CALENDAR_RECEIPT_TARGET").toHaveLength(damaged.length);
+  expect(listing.unknown.changes.every((row) => row.cause === "write")).toBe(true);
+  age(f.db);
+  expect(await f.state.pruneExpiredInverses(Date.now()), "CALENDAR_TARGET_EXPIRY").toBe(1);
+  const retained = storedRows(f.db);
+  expect(retained.has(id)).toBe(false);
+  expect(damaged.map((_, i) => retained.get("bad-" + i)?.inverse_json)).toEqual(damaged);
+});
+
 for (const create of [false, true]) {
   test(`calendar journal and expiry require complete evidence of a compensating ${create ? "removal" : "restoration"}`, async () => {
     const f = fixture();
@@ -3231,6 +3277,8 @@ for (const create of [false, true]) {
     damaged.push(
       JSON.stringify({ ...record, kind: "calendar.receipt" }),
       JSON.stringify({ ...record, eventId: "loom" }),
+      JSON.stringify({ ...record, calendar: undefined }),
+      JSON.stringify(record).replace('{"kind"', '{"calendar":"loom@example.com","kind"'),
     );
     const ids = damaged.map((json, i) => {
       const bad = "damaged-" + String(i).padStart(2, "0");
