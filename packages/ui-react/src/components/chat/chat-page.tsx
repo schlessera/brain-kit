@@ -1508,6 +1508,7 @@ export function ChatPage() {
                             <div key={entry.key} data-arrival-key={entry.key} tabIndex={-1}>
                               <MessageBubble
                                 message={msg}
+                                skipEntrance={scrolledUp}
                                 {...(msg.source === "voice-context"
                                   ? { taskSessionId: sessionId, onRevealTask: revealRequest }
                                   : {})}

@@ -105,6 +105,7 @@ export const MessageBubble = memo(function MessageBubble({
   onAskUserFormSubmit,
   closing = false,
   latestTurn = closing,
+  skipEntrance = false,
   anchor,
   journalVisible = true,
   arrival,
@@ -152,6 +153,8 @@ export const MessageBubble = memo(function MessageBubble({
   closing?: boolean;
   /** Latest original turn eligibility, independent of the closing answer row. */
   latestTurn?: boolean;
+  /** A remounted row must be at its final position when restoring the reading line. */
+  skipEntrance?: boolean;
 }) {
   const root = useBrainUiRoot();
   const isUser = message.role === "user";
@@ -163,7 +166,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <motion.div
-      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+      initial={reducedMotion || skipEntrance ? false : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2, ease: "easeOut" }}
       className="py-4"

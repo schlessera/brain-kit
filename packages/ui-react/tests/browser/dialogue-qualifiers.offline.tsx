@@ -751,16 +751,25 @@ for (const [mixed, kind] of [
     expect(position(true)).toBeCloseTo(y, 0);
   });
 
-for (const [change, readProgress] of [
+for (const [change, readProgress, motion = false] of [
   ["progress", false],
   ["interleaved speech", false],
+  ["interleaved speech", false, true],
   ["rejoined after eviction", false],
   ["rejoined after revisit", false],
   ["moved before speech", false],
   ["progress", true],
   ["rejoined after eviction", true],
 ] as const)
-  test(`paging preserves the typed answer or its progress when its rows change: ${change}, readProgress=${readProgress}`, async (ctx) => {
+  test(`paging preserves the typed answer or its progress when its rows change: ${change}, readProgress=${readProgress}, motion=${motion}`, async (ctx) => {
+    if (motion) {
+      const previous = matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "reduce"
+        : "no-preference";
+      ctx.onTestFinished(() => commands.dictationMotion(previous));
+      await commands.dictationMotion("no-preference");
+      await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(false);
+    }
     const revisit = change === "rejoined after revisit";
     const rejoin = change === "rejoined after eviction" || revisit;
     const moved = change === "moved before speech";
@@ -840,10 +849,21 @@ for (const [change, readProgress] of [
     }
     let column = host.querySelector<HTMLElement>("[data-reading-column]")!;
     let scroll = column.parentElement!;
+    const finishedEntering = () =>
+      expect
+        .poll(() =>
+          [...column.querySelectorAll("[data-arrival-key] > div")].every(
+            (bubble) =>
+              getComputedStyle(bubble).opacity === "1" &&
+              getComputedStyle(bubble).transform === "none",
+          ),
+        )
+        .toBe(true);
     scroll.scrollTop = 0;
     await expect.poll(() => latest.elements()).toHaveLength(1);
     if ((!rejoin && !moved) || revisit) await userEvent.click(earlier);
     await expect.poll(() => column.querySelectorAll(".chat-message-body p").length).toBe(90);
+    if (motion) await finishedEntering();
     scroll.scrollTop = 0;
     await userEvent.click(earlier);
     const paragraphs = () => [...column.querySelectorAll(".chat-message-body p")];
@@ -914,6 +934,10 @@ for (const [change, readProgress] of [
     await layout();
     expect(paragraphs()).toHaveLength(90);
     expect(readingTop()).toBeCloseTo(y, 0);
+    if (motion) {
+      await finishedEntering();
+      expect(readingTop()).toBeCloseTo(y, 0);
+    }
   });
 
 test("paging into the same spoken reply keeps its previously visible text in place", async (ctx) => {
