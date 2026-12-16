@@ -658,54 +658,80 @@ for (const mixed of [false, true])
     expect(position(prefix.length + 180)).toBeCloseTo(y, 0);
   });
 
-test("paging preserves the typed answer when restored dialogue splits off its progress", async (ctx) => {
-  const { host, ui, conversation, deliver, earlier, latest } = await pagedChat(ctx, 60);
-  const chat = ui.stores.chat.getState();
-  const text = "Sail on.\n\n".repeat(90);
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
-  ).toHex();
-  chat.addUserMessage(VOYAGE, "Read the sailing orders.", "typed", undefined, {
-    requestId: "orders",
+for (const interleaved of [false, true])
+  test(`paging preserves the typed answer when restored dialogue splits off its progress, interleaved=${interleaved}`, async (ctx) => {
+    const { host, ui, conversation, deliver, earlier, latest } = await pagedChat(ctx, 60);
+    const chat = ui.stores.chat.getState();
+    const text = "Sail on.\n\n".repeat(90);
+    const backend = async (
+      sequence: number,
+      start: number,
+      end: number,
+    ): Promise<DialogueRecord> => {
+      const part = text.slice(start, end);
+      const digest = new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(part)),
+      ).toHex();
+      return {
+        sequence,
+        identity: `text:answer:${start}`,
+        evidence: { kind: "backend", turnId: "answer", start, end, digest, text: part },
+      };
+    };
+    const split = "Sail on.\n\n".length * 18;
+    const ranges = interleaved
+      ? [
+          await backend(18, 0, split),
+          retained(19, "Check the sail.\n".repeat(24)),
+          await backend(20, split, text.length),
+        ]
+      : [await backend(20, 0, text.length)];
+    chat.addUserMessage(VOYAGE, "Read the sailing orders.", "typed", undefined, {
+      requestId: "orders",
+    });
+    chat.startAssistantMessage(VOYAGE, "answer");
+    chat.appendText(VOYAGE, text);
+    chat.finishAssistantMessage(VOYAGE);
+    conversation.loadDialogue(VOYAGE);
+    deliver(voyageNotes(21, 40), 21);
+    await expect.poll(() => host.textContent).toContain("Voyage note 21.");
+    const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+    const scroll = column.parentElement!;
+    scroll.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    await expect.poll(() => column.querySelectorAll(".chat-message-body p").length).toBe(90);
+    scroll.scrollTop = 0;
+    await userEvent.click(earlier);
+    const scrolled = new Promise<void>((resolve) =>
+      scroll.addEventListener("scroll", () => resolve(), { once: true }),
+    );
+    scroll.scrollTop = 1000;
+    await scrolled;
+    const paragraphs = () => [...column.querySelectorAll(".chat-message-body p")];
+    const index = paragraphs().findIndex(
+      (p) => p.getBoundingClientRect().bottom > scroll.getBoundingClientRect().top,
+    );
+    expect(index).toBeGreaterThan(18);
+    const readingTop = () => paragraphs()[index]!.getBoundingClientRect().top;
+    const y = readingTop();
+    deliver([
+      ...voyageNotes(1, 19 - ranges.length),
+      {
+        sequence: 20 - ranges.length,
+        identity: "orders",
+        evidence: { kind: "request", turnId: "answer", requestId: "orders" },
+      },
+      ...ranges,
+    ]);
+    await expect.poll(() => column.textContent).toContain("Voyage note 1.");
+    // Let Chromium lay out offscreen prose after replacing the original row.
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    expect(paragraphs()).toHaveLength(90);
+    expect(readingTop()).toBeCloseTo(y, 0);
   });
-  chat.startAssistantMessage(VOYAGE, "answer");
-  chat.appendText(VOYAGE, text);
-  chat.finishAssistantMessage(VOYAGE);
-  conversation.loadDialogue(VOYAGE);
-  deliver(voyageNotes(21, 40), 21);
-  await expect.poll(() => host.textContent).toContain("Voyage note 21.");
-  const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
-  const scroll = column.parentElement!;
-  scroll.scrollTop = 0;
-  await expect.poll(() => latest.elements()).toHaveLength(1);
-  await userEvent.click(earlier);
-  await expect.poll(() => column.querySelectorAll(".chat-message-body p").length).toBe(90);
-  scroll.scrollTop = 0;
-  await userEvent.click(earlier);
-  const scrolled = new Promise<void>((resolve) =>
-    scroll.addEventListener("scroll", () => resolve(), { once: true }),
-  );
-  scroll.scrollTop = 1000;
-  await scrolled;
-  const answerTop = () => column.querySelector(".chat-message-body p")!.getBoundingClientRect().top;
-  const y = answerTop();
-  expect(y).toBeLessThan(0);
-  deliver([
-    ...voyageNotes(1, 18),
-    {
-      sequence: 19,
-      identity: "orders",
-      evidence: { kind: "request", turnId: "answer", requestId: "orders" },
-    },
-    {
-      sequence: 20,
-      identity: "answer",
-      evidence: { kind: "backend", turnId: "answer", start: 0, end: text.length, digest, text },
-    },
-  ]);
-  await expect.poll(() => column.textContent).toContain("Voyage note 1.");
-  expect(answerTop()).toBeCloseTo(y, 0);
-});
 
 test("paging into the same spoken reply keeps its previously visible text in place", async (ctx) => {
   const { host, conversation, deliver, earlier, latest } = await pagedChat(ctx, 3);

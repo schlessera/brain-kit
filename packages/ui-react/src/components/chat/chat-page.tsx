@@ -114,7 +114,51 @@ function textOffsets(entry: TranscriptEntry) {
 
 // Restoring the host's ranges can split a whole typed reply into progress
 // and answer rows. The original key then belongs to progress, not the text.
-type ReadingSource = string | { messageId: string; start: number };
+type ReadingSource = string | { messageId: string; start: number; offset: number };
+
+// Count the rendered text, excluding separators between Markdown blocks.
+// Speech can split one answer into several rows while the read is pending.
+function answerPoint(rows: HTMLElement[], target: { top: number } | { offset: number }) {
+  const range = document.createRange();
+  let offset = 0;
+  for (const row of rows) {
+    for (const body of row.querySelectorAll<HTMLElement>(".chat-message-body")) {
+      if ("offset" in target) {
+        // A newly mounted answer outside the viewport still has its 6rem
+        // placeholder. Lay it out before scrolling to its text.
+        body.style.contentVisibility = "visible";
+        requestAnimationFrame(() => body.style.removeProperty("content-visibility"));
+      }
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent;
+        if (!text?.trim()) continue;
+        const start = offset;
+        offset += text.length;
+        let at = 0;
+        if ("top" in target) {
+          range.selectNodeContents(node);
+          if (range.getBoundingClientRect().bottom <= target.top) continue;
+          // A single paragraph may span many screens. Find its first visible line.
+          let end = text.length - 1;
+          while (at < end) {
+            const mid = Math.floor((at + end) / 2);
+            range.setStart(node, mid);
+            range.setEnd(node, mid + 1);
+            if (range.getBoundingClientRect().bottom <= target.top) at = mid + 1;
+            else end = mid;
+          }
+        } else {
+          if (offset <= target.offset) continue;
+          at = target.offset - start;
+        }
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+        return { offset: start + at, y: range.getBoundingClientRect().top };
+      }
+    }
+  }
+}
 
 function containsSource(entry: TranscriptEntry, source: ReadingSource) {
   if (typeof source === "string") return entry.key === source || textOffsets(entry)?.has(source);
@@ -130,9 +174,7 @@ function containsSource(entry: TranscriptEntry, source: ReadingSource) {
 // A page can prepend words and evict the end of the same turn. Measure the
 // surviving fragment directly. Generated text shares one text node, while
 // recognition renders one child per visible fragment.
-function readingPosition(row: HTMLElement, entry: TranscriptEntry, source: ReadingSource) {
-  if (typeof source !== "string")
-    return (row.querySelector(".chat-message-body") ?? row).getBoundingClientRect().top;
+function readingPosition(row: HTMLElement, entry: TranscriptEntry, source: string) {
   const offset = textOffsets(entry)?.get(source) ?? 0;
   const node =
     entry.kind === "speech"
@@ -152,13 +194,22 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
     if (row.getBoundingClientRect().bottom <= top) continue;
     const entry = entries.find((e) => e.key === row.dataset.arrivalKey);
     if (!entry) continue;
-    const source =
+    if (
       entry.kind === "message" &&
       entry.message.role === "assistant" &&
-      entry.section !== "progress" &&
-      row.querySelector(".chat-message-body")
-        ? { messageId: entry.message.id, start: entry.start ?? 0 }
-        : (textOffsets(entry)?.keys().next().value ?? entry.key);
+      entry.section !== "progress"
+    ) {
+      const point = answerPoint([row], { top });
+      if (point) {
+        const source = {
+          messageId: entry.message.id,
+          start: entry.start ?? 0,
+          offset: point.offset,
+        };
+        return { dialogueKey, source, y: point.y };
+      }
+    }
+    const source = textOffsets(entry)?.keys().next().value ?? entry.key;
     return { dialogueKey, source, y: readingPosition(row, entry, source) };
   }
   return null;
@@ -536,13 +587,32 @@ export function ChatPage() {
       if (anchor.latest === dialogueKey && latestMissing)
         root.connection.conversation.loadDialogue(dialogueKey);
     } else if (el && anchor.dialogueKey === dialogueKey) {
-      const entry = entries.find((e) => containsSource(e, anchor.source));
+      const { source } = anchor;
+      const rowFor = (entry: TranscriptEntry) =>
+        columnRef.current?.querySelector<HTMLElement>(
+          `[data-arrival-key="${CSS.escape(entry.key)}"]`,
+        );
+      const entry = entries.find((e) => containsSource(e, source));
       if (!entry) return;
-      const row = columnRef.current?.querySelector<HTMLElement>(
-        `[data-arrival-key="${CSS.escape(entry.key)}"]`,
-      );
+      const row = rowFor(entry);
       if (!row) return;
-      el.scrollTop += readingPosition(row, entry, anchor.source) - anchor.y;
+      if (typeof source === "string") {
+        el.scrollTop += readingPosition(row, entry, source) - anchor.y;
+      } else {
+        const rows = [row];
+        for (const e of entries) {
+          if (
+            e.kind !== "message" ||
+            e.message.id !== source.messageId ||
+            (e.start ?? 0) <= source.start
+          )
+            continue;
+          const next = rowFor(e);
+          if (next) rows.push(next);
+        }
+        const point = answerPoint(rows, source);
+        if (point) el.scrollTop += point.y - anchor.y;
+      }
       trackScroll(el);
     }
   });
