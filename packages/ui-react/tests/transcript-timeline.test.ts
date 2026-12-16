@@ -1650,6 +1650,20 @@ test("tool start, intervening speech, result and answer have distinct positions 
       .entries.flatMap((e) =>
         e.kind === "message" ? (transcriptMessage(e).askUserExchanges ?? []) : [],
       );
+    chat.setMessages(
+      "voyage",
+      messages.map((m) =>
+        m.role === "assistant"
+          ? { ...m, failure: { errorClass: "server_error" as const, message: "Storm" } }
+          : m,
+      ),
+    );
+    const failed = timeline
+      .getState()
+      .entries.flatMap((e) =>
+        e.kind === "message" && transcriptMessage(e).failure ? [e.key] : [],
+      );
+    expect(failed).toEqual(["dialogue:7"]);
     expect(cards.map((e) => e.requestId)).toEqual(["rope"]);
   } finally {
     root.dispose();
@@ -1831,6 +1845,27 @@ test("a missing final witness keeps restored text with its own tool turn", () =>
       .map((e) => (e.kind === "message" && e.section === "tool" ? "tool" : entryText(e)))
       .filter(Boolean);
     expect(rows).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+  } finally {
+    root.dispose();
+  }
+});
+
+test("reused tool IDs preserve each call's input and output", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("voyage", "Check");
+    chat.startAssistantMessage("voyage", "mast");
+    for (const name of ["Mast", "Sail"]) {
+      chat.startToolCall("voyage", "rope", "Read");
+      chat.completeToolCall("voyage", "rope", "Read", { name });
+      chat.setToolResult("voyage", "rope", name, false);
+    }
+    const calls = root.stores.chat.getState().buffers.voyage!.messages.at(-1)!.toolCalls;
+    expect(calls.map((t) => [t.input, t.output])).toEqual([
+      [{ name: "Mast" }, "Mast"],
+      [{ name: "Sail" }, "Sail"],
+    ]);
   } finally {
     root.dispose();
   }

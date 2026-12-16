@@ -20,6 +20,7 @@ export type TranscriptEntry =
       section: "whole" | "progress" | "answer" | "tool" | "tool-start";
       toolIndex?: number;
       positionedTools?: number[];
+      terminal?: true;
       start?: number;
       end?: number;
     }
@@ -863,8 +864,18 @@ export function createTranscriptTimeline(
         entry.fragments.sort((a, b) => compareKeys(recognitionIdentity(a), recognitionIdentity(b)));
     // One tag per interrupted reply, on its last drawn segment.
     const tagged = new Set<string>();
+    const ended = new Set<ChatMessage>();
     for (let i = grouped.length - 1; i >= 0; i--) {
       const entry = grouped[i]!;
+      if (
+        entry.kind === "message" &&
+        entry.section !== "tool-start" &&
+        (entry.message.failure || entry.message.runtimeNotice) &&
+        !ended.has(entry.message)
+      ) {
+        entry.terminal = true;
+        ended.add(entry.message);
+      }
       if (entry.kind !== "speech") continue;
       const id = outputIdentity(
         entry.output.conversationId,
@@ -1134,6 +1145,7 @@ function projectTranscriptMessage(
 ): ChatMessage {
   const m = entry.message;
   if (entry.section === "whole") return m;
+  const terminal = entry.terminal ? {} : { failure: undefined, runtimeNotice: undefined };
   if (entry.section === "tool" || entry.section === "tool-start") {
     return {
       ...m,
@@ -1143,8 +1155,7 @@ function projectTranscriptMessage(
       blocks: undefined,
       journal: undefined,
       journalLive: undefined,
-      failure: undefined,
-      runtimeNotice: undefined,
+      ...terminal,
       retry: undefined,
       askUserExchanges: projectedExchanges(entry),
     };
@@ -1175,8 +1186,7 @@ function projectTranscriptMessage(
       askUserExchanges: undefined,
       journal: undefined,
       journalLive: undefined,
-      failure: undefined,
-      runtimeNotice: undefined,
+      ...terminal,
       retry: undefined,
     };
   }
@@ -1188,6 +1198,7 @@ function projectTranscriptMessage(
     ...m,
     content: "",
     parts,
+    ...terminal,
     isStreaming: entry.positionedTools?.length && !parts.length && !m.retry ? false : m.isStreaming,
     askUserExchanges: projectedExchanges(entry),
     blocks: undefined,
@@ -1205,7 +1216,7 @@ export function transcriptMessage(
     own = new Map();
     projections.set(entry.message, own);
   }
-  const key = `${entry.section}:${entry.start}:${entry.end}:${entry.toolIndex}:${entry.positionedTools}`;
+  const key = `${entry.section}:${entry.start}:${entry.end}:${entry.toolIndex}:${entry.positionedTools}:${entry.terminal}`;
   let projected = own.get(key);
   if (!projected) {
     projected = projectTranscriptMessage(entry);

@@ -1269,7 +1269,8 @@ export function ChatPage() {
                                 onAskUserRankSubmit={handleAskUserRankSubmit}
                                 onAskUserFormSubmit={handleAskUserFormSubmit}
                                 latestTurn={
-                                  primary && entry.message === messages[messages.length - 1]
+                                  (primary || !!entry.terminal) &&
+                                  entry.message === messages[messages.length - 1]
                                 }
                                 closing={
                                   entry === closingEntry &&
