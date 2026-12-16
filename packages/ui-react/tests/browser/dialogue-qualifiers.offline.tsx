@@ -1557,17 +1557,22 @@ for (const mixed of [false, true])
     await expect.poll(() => latest.elements()).toHaveLength(0);
   });
 
-for (const liveFirst of [true, false])
-  test(`the earlier button can recover a failed initial history read after live speech, liveFirst=${liveFirst}`, async (ctx) => {
-    const { host, conversation, earlier, network, snapshot, reads, deliver } = await pagedChat(
+for (const timing of ["before opening", "during read", "after failure"])
+  test(`the earlier button can recover a failed initial history read after live speech ${timing}`, async (ctx) => {
+    const { host, ui, conversation, earlier, network, snapshot, reads, deliver } = await pagedChat(
       ctx,
       201,
     );
     const socket = network.socket()!;
     const live = () =>
       socket.deliver({ ...snapshot, records: [retained(201, "Ithaca is in sight.", "output")] });
+    if (timing === "before opening") {
+      flushSync(() => ui.stores.chat.getState().setActiveSession(SESSION));
+      live();
+      flushSync(() => ui.stores.chat.getState().setActiveSession(VOYAGE));
+    }
     conversation.loadDialogue(VOYAGE);
-    if (liveFirst) live();
+    if (timing === "during read") live();
     socket.deliver({
       type: "error",
       code: "DIALOGUE_UNAVAILABLE",
@@ -1577,7 +1582,7 @@ for (const liveFirst of [true, false])
     expect(conversation.state.getState().dialogueNotice).toContain(
       "Conversation history unavailable.",
     );
-    if (!liveFirst) live();
+    if (timing === "after failure") live();
     await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
     expect(earlier.elements()).toHaveLength(1);
     await userEvent.click(earlier);

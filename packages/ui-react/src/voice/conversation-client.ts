@@ -389,7 +389,11 @@ export function createConversationClient(
       awaitingSnapshot.add(key);
       if (awaitingSnapshot.size > MAX_DIALOGUE_CHATS)
         awaitingSnapshot.delete(awaitingSnapshot.values().next().value!);
-    } else if (!automatic && page) pinSnapshot(key, page);
+    } else if (!automatic) pinSnapshot(key, page);
+    // A broadcast can also populate the chat before its first read.
+    // Keep the same retry path until a snapshot confirms the prefix.
+    else if (!older && state.getState().dialogueRestoredThrough[key] === -1)
+      evictedPrefixes.add(page);
   }
   let generation = 0;
   let disposed = false;
