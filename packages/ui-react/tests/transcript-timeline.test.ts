@@ -1857,6 +1857,16 @@ test("a missing final witness keeps restored text with its own tool turn", () =>
     const page = voice.getState().dialogue.voyage!;
     voice.setState({ dialogue: { voyage: { ...page, records: page.records.slice(2) } } });
     expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
+    voice.setState({ dialogue: {} });
+    chat.setMessages(
+      "voyage",
+      root.stores.chat
+        .getState()
+        .buffers.voyage!.messages.map((m, i) =>
+          i === 0 ? { ...m, source: "voice-context" as const } : m,
+        ),
+    );
+    expect(rows()).toEqual(["Check", "Looking", "tool", "Done", "Sails?", "Ready"]);
   } finally {
     root.dispose();
   }

@@ -859,7 +859,7 @@ test("an automatic page displaced by a live arrival stays available to manual pa
     sessionId: OGYGIA,
     ownerId: "ithaca",
     generation: 1,
-    through: 2000,
+    through: 2200,
     coverage: "complete",
   };
   const row = (sequence: number) => ({
@@ -869,12 +869,12 @@ test("an automatic page displaced by a live arrival stays available to manual pa
   });
   for (let n = 9; n >= 0; n--) {
     const requestId = socket.frames("dialogue_read").at(-1)!.requestId;
-    if (n === 0) socket.deliver({ ...page, through: 2001, records: [row(2001)] });
+    if (n === 0) socket.deliver({ ...page, through: 2201, records: [row(2201)] });
     socket.deliver({
       ...page,
       requestId,
-      records: Array.from({ length: 200 }, (_, i) => row(200 * n + i + 1)),
-      ...(n ? { before: 200 * n + 1, cursor: "page-" + n } : {}),
+      records: Array.from({ length: 200 }, (_, i) => row(200 * n + i + 201)),
+      ...(n ? { before: 200 * n + 201, cursor: "page-" + n } : {}),
     });
     await Promise.resolve();
   }
@@ -883,21 +883,41 @@ test("an automatic page displaced by a live arrival stays available to manual pa
   client.loadDialogue(OGYGIA, true);
   const retry = socket.frames("dialogue_read").at(-1)!;
   expect(retry.cursor).toBe("page-1");
-  socket.deliver({ ...page, through: 2002, records: [row(2002)] });
+  socket.deliver({ ...page, through: 2202, records: [row(2202)] });
   socket.deliver({
     ...page,
     requestId: retry.requestId,
-    records: Array.from({ length: 200 }, (_, i) => row(i + 1)),
+    records: Array.from({ length: 200 }, (_, i) => row(i + 201)),
+    before: 201,
+    cursor: "earliest",
   });
-  expect(client.state.getState().dialogue[OGYGIA]?.records[0]?.sequence).toBe(1);
+  expect(client.state.getState().dialogue[OGYGIA]?.records[0]?.sequence).toBe(201);
   const retained = client.state.getState().dialogue[OGYGIA]!.records;
-  expect(retained.slice(-2).map((r) => r.sequence)).toEqual([2001, 2002]);
+  expect(retained.slice(-2).map((r) => r.sequence)).toEqual([2201, 2202]);
   expect(retained.length).toBe(2000);
   const reads = socket.frames("dialogue_read").length;
-  socket.deliver({ ...page, through: 2003, records: [row(2003)] });
+  socket.deliver({ ...page, through: 2203, records: [row(2203)] });
   await Promise.resolve();
   const updated = client.state.getState().dialogue[OGYGIA]!.records;
-  expect(updated[0]?.sequence).toBe(1);
-  expect(updated.at(-1)?.sequence).toBe(2003);
+  expect(updated[0]?.sequence).toBe(201);
+  expect(updated.at(-1)?.sequence).toBe(2203);
   expect(socket.frames("dialogue_read").length).toBe(reads);
+  for (let n = 2204; n <= 4004; n += 100)
+    socket.deliver({
+      ...page,
+      through: n + 99,
+      records: Array.from({ length: 100 }, (_, i) => row(n + i)),
+    });
+  client.loadDialogue(OGYGIA, true);
+  const oldest = socket.frames("dialogue_read").at(-1)!;
+  expect(oldest.cursor).toBe("earliest");
+  socket.deliver({
+    ...page,
+    requestId: oldest.requestId,
+    records: Array.from({ length: 200 }, (_, i) => row(i + 1)),
+  });
+  const final = client.state.getState().dialogue[OGYGIA]!;
+  expect(final.records[0]?.sequence).toBe(1);
+  expect(final.records.at(-1)?.sequence).toBe(4103);
+  expect(final.cursor).toBeUndefined();
 });

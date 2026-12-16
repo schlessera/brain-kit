@@ -490,6 +490,7 @@ export function createTranscriptTimeline(
     const requests = new Map<string, number>();
     const requestIds = new Map<string, number>();
     const nativeAfter = new Map<string, number>();
+    const replayParents = new Map<string, string>();
     const lastByTurn = new Map<string, number>();
     const toolPositions = new Map<string, { call?: number; result?: number; separate?: boolean }>();
     const interleaved = new Set<string>();
@@ -604,7 +605,7 @@ export function createTranscriptTimeline(
                 Math.max(slot, positions.get(run.key)?.afterHostSequence ?? 0),
               );
             else if (nativeAfter.has(primary)) nativeAfter.set(run.key, nativeAfter.get(primary)!);
-            else if (message.fromHistory) nativeAfter.set(run.key, 0);
+            else if (message.fromHistory) replayParents.set(run.key, primary);
             entries.push({
               kind: "message",
               sessionId,
@@ -858,8 +859,9 @@ export function createTranscriptTimeline(
     const rank = (key: string): readonly number[] => {
       const durable = ordered.get(key);
       if (durable !== undefined) return [durable, 0, 0];
-      const at = position(key),
-        anchor = nativeAfter.get(key) ?? positions.get(key)?.afterHostSequence;
+      const at = position(replayParents.get(key) ?? key),
+        anchor =
+          nativeAfter.get(key) ?? positions.get(replayParents.get(key) ?? key)?.afterHostSequence;
       return anchor === undefined ? [-1, 0, at] : [anchor, 1, at];
     };
     const compareRanks = (x: readonly number[], y: readonly number[]) =>

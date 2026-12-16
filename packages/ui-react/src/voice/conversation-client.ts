@@ -189,14 +189,20 @@ function dialogueWindow(records: DialogueRecord[], older: boolean, liveCount = 0
   let runs = 0,
     chars = 0,
     previous: DialogueRecord["evidence"] | undefined;
+  // Reserve the requested page first. A long live stream can otherwise
+  // consume the entire window and make the same cursor retry forever.
+  const reserved = older ? Math.min(200, records.length - liveCount) : 0;
   let count = 0;
   for (; count < records.length && count < MAX_WITNESSES; count++) {
-    // Manual paging keeps arrivals above the snapshot first, then spends
-    // the remaining budget on the requested end of the snapshot.
-    if (count === liveCount) previous = undefined;
-    const current =
-      records[older && count >= liveCount ? count - liveCount : records.length - 1 - count]!
-        .evidence;
+    if (count === reserved || count === reserved + liveCount) previous = undefined;
+    const index = !older
+      ? records.length - 1 - count
+      : count < reserved
+        ? count
+        : count < reserved + liveCount
+          ? records.length - 1 - (count - reserved)
+          : count - liveCount;
+    const current = records[index]!.evidence;
     if (current.kind === "backend") chars += current.text.length;
     if (
       current.kind !== "backend" ||
@@ -209,6 +215,7 @@ function dialogueWindow(records: DialogueRecord[], older: boolean, liveCount = 0
   }
   return {
     count,
+    retainedLive: Math.min(liveCount, Math.max(0, count - reserved)),
     room:
       count === records.length &&
       count + 200 <= MAX_WITNESSES &&
@@ -1861,12 +1868,9 @@ export function createConversationClient(
         (read.before === undefined || message.before < read.before);
       if (overflow && !read && !preferOlder) refreshCursor = true;
       if (overflow && preferOlder) {
-        const available = window.count - liveCount;
-        if (read && available < message.records.length) return current;
-        records =
-          available > 0
-            ? records.slice(0, available).concat(records.slice(records.length - liveCount))
-            : records.slice(-window.count);
+        records = records
+          .slice(0, window.count - window.retainedLive)
+          .concat(records.slice(records.length - window.retainedLive));
       } else if (overflow) records = records.slice(-window.count);
       const page = {
         ...message,
