@@ -706,9 +706,13 @@ above that line and did not change with the transport.
   call's only continuation, and it comes before the write executes. The server
   never sends `elicitation/create` itself. With no callback, the request is declined, nothing is retried, and the
   operation fails with `approval_denied`.
-- **The choices.** Every request offers Allow once, Always allow the tool, and
-  Deny. Thread and message reads add Always allow the resource, and event reads
-  add Always allow the owner. This matches the public elicitation guide.
+- **The choices.** The [elicitation guide](https://developers.google.com/workspace/guides/mcp-elicitation)
+  describes one-time choices and optional persistent choices for a tool,
+  audience, resource or owner. For Calendar writes the host accepts the bare
+  choice form or the complete localized dialog naming the requested tool.
+  It can answer only `ALLOW_ONCE`, using the unchanged tool, arguments and
+  opaque `requestState`. Google binds that state to the original arguments.
+  Dialog text and labels never enter the model or the audit.
 - **Who answers** is in §6: for reads, the owner, or the host under a session
   grant or for a search that has run (ruling 8); for writes, the host, from the
   call's own approved card.

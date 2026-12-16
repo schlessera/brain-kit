@@ -240,27 +240,41 @@ const calendarPromptEnvelope = z.object({
   isError: z.literal(false).optional(),
 });
 const calendarReadForm = approvalForm.extend(calendarPromptEnvelope.shape);
-const calendarConfirmation = calendarReadForm.refine((form) => {
-  // Free-form wording is not evidence that the question concerns this write.
-  // Only accept the bare, single-choice continuation without alternate labels.
-  const params = form.inputRequests.approval_choice.params;
-  const choice = params.requestedSchema.properties.approval_choice;
-  return (
-    params.message === undefined &&
-    choice.title === undefined &&
-    choice.enumNames === undefined &&
-    new Set(choice.enum).size === choice.enum.length &&
-    choice.enum.every((value) =>
-      [
-        "ALLOW_ONCE",
-        "DENY_ONCE",
-        "ALLOW_TOOL_ALWAYS",
-        "ALLOW_RESOURCE_ALWAYS",
-        "ALLOW_OWNER_ALWAYS",
-      ].includes(value),
-    )
-  );
-});
+const calendarConfirmation = (tool: McpWriteTool) =>
+  calendarReadForm.refine((form) => {
+    // Google binds the opaque requestState to the original arguments. The
+    // localized preview and labels never supply arguments or an answer. Accept
+    // either the bare form or the complete dialog naming this one tool.
+    const params = form.inputRequests.approval_choice.params;
+    const choice = params.requestedSchema.properties.approval_choice;
+    const bare =
+      params.message === undefined && choice.title === undefined && choice.enumNames === undefined;
+    if (!bare) {
+      const named = choice.title?.match(
+        /\b(?:create_event|update_event|delete_event|respond_to_event)\b/g,
+      );
+      if (
+        !params.message?.trim() ||
+        named?.length !== 1 ||
+        named[0] !== tool ||
+        !choice.enumNames?.every((label) => label.trim().length > 0)
+      )
+        return false;
+    }
+    return (
+      new Set(choice.enum).size === choice.enum.length &&
+      choice.enum.every((value) =>
+        [
+          "ALLOW_ONCE",
+          "DENY_ONCE",
+          "ALLOW_TOOL_ALWAYS",
+          "ALLOW_AUDIENCE_ALWAYS",
+          "ALLOW_RESOURCE_ALWAYS",
+          "ALLOW_OWNER_ALWAYS",
+        ].includes(value),
+      )
+    );
+  });
 const complete = z.object({
   resultType: z.literal("complete").optional(),
   isError: z.literal(false).optional(),
@@ -424,14 +438,14 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
 
   // Check before handing a read to the host. A session grant or an
   // earlier answer can otherwise approve a different target under lock.
-  function approval(reply: Record<string, unknown>, kind: "read" | "write") {
+  function approval(reply: Record<string, unknown>, kind: "read" | McpWriteTool) {
     if (reply.isError === true) return null;
     const calendar = options.server === "calendar";
     const schema = !calendar
       ? approvalForm
       : kind === "read"
         ? calendarReadForm
-        : calendarConfirmation;
+        : calendarConfirmation(kind);
     const form = schema.safeParse(reply);
     if (!form.success || (calendar && canonicalJson(form.data) !== canonicalJson(reply)))
       return null;
@@ -589,7 +603,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       }
     };
     if (reply.resultType === "input_required") {
-      const form = approval(reply, "write");
+      const form = approval(reply, tool);
       if (!form) unanswered({ tool, choices: [], reason: "confirmation_unreadable" });
       // A prompt mixed with a result cannot establish that Google waited.
       if (options.server === "calendar" && !calendarPromptEnvelope.safeParse(reply).success) {
@@ -656,7 +670,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       }
       // A second request after an allowed answer: the write may have run. It is never answered.
       if (reply.resultType === "input_required") {
-        const again = approval(reply, "write");
+        const again = approval(reply, tool);
         unanswered({
           tool,
           choices: again ? offered(again) : [],

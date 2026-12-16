@@ -5416,6 +5416,86 @@ const invited = {
   ...savedAssembly,
   attendees: [{ email: hostAddress, self: true }, { email: penelope }],
 };
+// The Calendar example in Google's Workspace MCP elicitation guide, with
+// fixture text and an opaque continuation that must go back byte for byte.
+function invitationConfirmation() {
+  const form = prompt(
+    ["ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+    ["Allow once", "Always allow for these recipients", "Always allow this tool", "Don't allow"],
+  );
+  form.requestState = JSON.stringify({ elicitationId: "ithaca", requestBinding: "assembly" });
+  const params = form.inputRequests.approval_choice.params;
+  params.message = "**Ithaca assembly**  \nYou, penelope@example.com";
+  params.requestedSchema.properties.approval_choice.title =
+    "Allow Ithaca to use create_event for these recipients?";
+  const { content: _content, ...result } = form;
+  return result;
+}
+
+test("calendar invitation continues Google's localized approval form once for exactly the approved call", async () => {
+  const exact = invitationConfirmation();
+  const wrong = invitationConfirmation();
+  wrong.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.title =
+    "Allow Ithaca to use delete_event for these recipients?";
+  const different = invitationConfirmation();
+  Object.assign(different.inputRequests.approval_choice.params, {
+    arguments: { attendees: [{ email: telemachus }] },
+  });
+  const persistent = invitationConfirmation();
+  const options =
+    persistent.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice;
+  options.enum.shift();
+  options.enumNames!.shift();
+  const cards: unknown[] = [];
+  const { fake, audit } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const invite = () => call(calendarEvent, { ...createAssembly, attendees: [penelope] });
+      for (let i = 0; i < 3; i++)
+        expect(await invite(), "CALENDAR_OTHER_CONFIRMATION").toMatchObject({
+          ok: false,
+          error: { code: "approval_denied" },
+        });
+      const result = await invite();
+      expect(result, "CALENDAR_INVITATION_FORM").toMatchObject({ ok: true });
+      expect(JSON.stringify(result)).not.toContain("requestBinding");
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        create_event: [
+          { result: wrong },
+          { result: different },
+          { result: persistent },
+          { result: exact },
+          { data: invited },
+        ],
+      },
+    },
+  );
+  const calls = fake.callsOf("create_event").map((c) => c.params);
+  expect(cards).toHaveLength(4);
+  expect(calls.map((c) => c.requestState)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    exact.requestState,
+  ]);
+  expect(calls[4]!.arguments).toEqual(calls[3]!.arguments);
+  expect(calls[4]!.inputResponses, "CALENDAR_ONCE_ONLY").toEqual({
+    approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+  });
+  expect(JSON.stringify(audit)).not.toMatch(
+    /requestBinding|Allow Ithaca|Always allow for these recipients|\*\*Ithaca assembly/,
+  );
+}, 60000);
+
 const invitation = {
   ...savedAssembly,
   id: "loom-invitation",
