@@ -33,3 +33,28 @@ describe("config/env resolveEnv", () => {
     }
   });
 });
+
+test("resolveEnv trims independent overrides and falls back on blank values at each call", () => {
+  const values = {
+    SCRAPE_USER_AGENT: "  Ithaca/1  ",
+    SCRAPE_CHROME_URL: " http://127.0.0.1:9222 ",
+    SCRAPE_CHROME_PATH: " /opt/chrome ",
+    SCRAPE_CHROME_NO_SANDBOX: "yes",
+    SCRAPE_RESPECT_ROBOTS: "off",
+  };
+  expect(resolveEnv(values)).toEqual({
+    userAgent: "Ithaca/1",
+    chromeUrl: "http://127.0.0.1:9222",
+    chromePath: "/opt/chrome",
+    noSandbox: true,
+    respectRobots: false,
+  });
+  values.SCRAPE_USER_AGENT = values.SCRAPE_CHROME_PATH = values.SCRAPE_CHROME_URL = "  ";
+  expect(resolveEnv(values)).toEqual({
+    userAgent: "brain-scrape (+https://github.com/schlessera/brain-kit)",
+    chromeUrl: undefined,
+    chromePath: undefined,
+    noSandbox: true,
+    respectRobots: false,
+  });
+});

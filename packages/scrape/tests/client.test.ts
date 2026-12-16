@@ -3,8 +3,9 @@
  * itself, it retries the things worth retrying, and it identifies itself
  * honestly. No network — `fetch` is stubbed per test.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { DEFAULT_USER_AGENT } from "../src/config/env.js";
 import { runAdapters } from "../src/adapter/runner.js";
 import { ok, type SiteAdapter } from "../src/adapter/types.js";
@@ -60,8 +61,8 @@ function fakeClock(): RateLimiterClock & { waits: number[] } {
 /**
  * HTTP retry time is separate from the injected rate-limit clock. Capture the
  * actual production timeout callbacks, leaving Date, fetch promises and native
- * event-loop turns alone. This file only scripts responses; it has no socket or
- * media clock that a logical advance could accidentally outrun.
+ * event-loop turns alone. For loopback responses, wait for the real headers
+ * before advancing time and explicitly release the server afterwards.
  */
 class RetryClock {
   now = 0;
@@ -322,6 +323,55 @@ describe("robots.txt enforcement", () => {
 });
 
 describe("retries", () => {
+  test("retries transport failures and the first server error, then returns the final JSON", async () => {
+    const calls = stubFetch([
+      () => {
+        throw new Error("offline");
+      },
+      () => new Response("later", { status: 500, headers: { "retry-after": "invalid" } }),
+      () => new Response('{"port":"Ithaca"}'),
+    ]);
+    const client = new ScrapeClient({ respectRobots: false, userAgent: "Voyage/1" });
+    await withRetryClock(async (clock) => {
+      const request = clock.track(
+        client.getJson("https://example.org/ports", {
+          retryDelayMs: 25,
+          retries: 2,
+          headers: { "Accept-Language": "el" },
+        }),
+      );
+      await retryAt(clock, calls, 275, 1);
+      await retryAt(clock, calls, 300, 2);
+      await expect(request).resolves.toEqual({ port: "Ithaca" });
+      expect(calls).toEqual(
+        Array(3).fill({
+          url: "https://example.org/ports",
+          headers: {
+            "User-Agent": "Voyage/1",
+            Accept: "application/json",
+            "Accept-Language": "el",
+          },
+        }),
+      );
+      await retriesFinished(clock, calls, 3);
+    });
+  });
+
+  test("a 499 response is final and preserves its body and caller's Accept header", async () => {
+    const calls = stubFetch([() => new Response("gone", { status: 499 })]);
+    const client = new ScrapeClient({ respectRobots: false });
+    await withRetryClock(async (clock) => {
+      const request = clock.track(
+        client.getJson("https://example.org/port", { headers: { Accept: "application/ld+json" } }),
+      );
+      await clock.turn();
+      expect(clock.pending).toEqual([]);
+      await expect(request).rejects.toThrow("HTTP 499 from https://example.org/port: gone");
+      expect(calls[0].headers.Accept).toBe("application/ld+json");
+      await retriesFinished(clock, calls, 1);
+    });
+  });
+
   test("retries a 429 and honours Retry-After", async () => {
     const calls = stubFetch([
       () => new Response("slow down", { status: 429, headers: { "retry-after": "1" } }),
@@ -366,7 +416,9 @@ describe("retries", () => {
         clock.requests.every((request) => request.settled),
         "EXHAUSTED_REQUEST_SETTLED",
       ).toBe(true);
-      await expect(request).rejects.toThrow(/HTTP 503/);
+      await expect(request).rejects.toThrow(
+        "HTTP 503 from https://example.com/x (after 3 attempts)",
+      );
       expect(clock.registered).toEqual([30_000, 251, 30_000, 252, 30_000]);
       await retriesFinished(clock, calls, 3);
     });
@@ -388,8 +440,6 @@ describe("retries", () => {
         await retryAt(clock, calls, delay, 1);
         expect((await request).status).toBe(200);
         expect(clock.delivered).toEqual([delay]);
-        expect(clock.delivered[0]).toBeGreaterThanOrEqual(1000);
-        expect(clock.delivered[0]).toBeLessThan(1500);
         await retriesFinished(clock, calls, 2);
       }, jitter);
     });
@@ -463,10 +513,13 @@ describe("retries", () => {
   });
 
   test("getJson throws on a non-2xx rather than parsing an error page", async () => {
-    stubFetch([() => new Response("<html>nope</html>", { status: 403 })]);
+    const calls = stubFetch([() => new Response("<html>nope</html>", { status: 403 })]);
     const client = new ScrapeClient({ respectRobots: false });
 
-    await expect(client.getJson("https://example.com/x")).rejects.toThrow(/HTTP 403/);
+    await expect(client.getJson("https://example.com/x")).rejects.toThrow(
+      "HTTP 403 from https://example.com/x: <html>nope</html>",
+    );
+    expect(calls[0].headers.Accept).toBe("application/json");
   });
 });
 
@@ -621,6 +674,38 @@ describe("redirects", () => {
       return n < last ? redirect(`/${n + 1}`, 307) : new Response(`end of ${n}`);
     });
   }
+
+  test("resolves every redirect against its own hop and cancels each intermediate body", async () => {
+    const cancelled: number[] = [];
+    const statuses = [301, 302, 303, 307, 308];
+    const calls = stubFetch([
+      ...statuses.map(
+        (status) => () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                cancelled.push(status);
+              },
+            }),
+            { status, headers: { location: "next/" } },
+          ),
+      ),
+      () => new Response("Ithaca", { headers: { location: "unexpected" } }),
+    ]);
+    const client = new ScrapeClient({ respectRobots: false });
+    const response = await client.get("https://example.org/ports/");
+    expect(cancelled).toEqual(statuses);
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://example.org/ports/",
+      "https://example.org/ports/next/",
+      "https://example.org/ports/next/next/",
+      "https://example.org/ports/next/next/next/",
+      "https://example.org/ports/next/next/next/next/",
+      "https://example.org/ports/next/next/next/next/next/",
+    ]);
+    expect(response.url).toBe("https://example.org/ports/next/next/next/next/next/");
+    expect(await response.text()).toBe("Ithaca");
+  });
 
   test("a 3-hop chain returns the final body and reports the final URL", async () => {
     const calls = chain(3);
@@ -1143,7 +1228,7 @@ describe("maxBytes bounds the bodies the helpers read (#4768)", () => {
       unbounded.url,
       unbounded.redirected,
     ]);
-    expect((await bounded.text()).length, "GET_BODY_IS_NOT_BOUNDED").toBe(4 * MAX);
+    expect(await bounded.text(), "GET_BODY_IS_NOT_BOUNDED").toBe(`"${"o".repeat(4 * MAX - 2)}"`);
     await unbounded.body?.cancel();
   });
 });
@@ -1156,7 +1241,11 @@ describe("timeoutMs bounds the bodies the helpers read (#1817)", () => {
    * assertions instead of hanging. A bounded reader cancels well before.
    */
   const STALL_RELEASE_MS = 3_000;
-  type Served = { cancelled: boolean; finished: boolean; settled: Promise<void> };
+  // The server's safety release must run even if a broken get waits for the
+  // whole body before returning headers to the test that drives the clock.
+  const nativeTimeout = setTimeout;
+  const clearNativeTimeout = clearTimeout;
+  type Served = { release(): void; cancelled: boolean; finished: boolean; settled: Promise<void> };
   let served: Served[] = [];
   let requests = 0;
   let status = 200;
@@ -1169,17 +1258,15 @@ describe("timeoutMs bounds the bodies the helpers read (#1817)", () => {
     rest: string,
   ): { body: ReadableStream<Uint8Array>; record: Served } {
     let settle!: () => void;
+    const gate = Promise.withResolvers<void>();
     const record: Served = {
+      release: gate.resolve,
       cancelled: false,
       finished: false,
       settled: new Promise<void>((resolve) => {
         settle = resolve;
       }),
     };
-    let release!: () => void;
-    const cancelled = new Promise<void>((resolve) => {
-      release = resolve;
-    });
     let sentFirst = false;
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -1188,7 +1275,12 @@ describe("timeoutMs bounds the bodies the helpers read (#1817)", () => {
           controller.enqueue(new TextEncoder().encode(first));
           return;
         }
-        await Promise.race([cancelled, Bun.sleep(STALL_RELEASE_MS)]);
+        const fallback = nativeTimeout(record.release, watchdogMs(STALL_RELEASE_MS));
+        try {
+          await gate.promise;
+        } finally {
+          clearNativeTimeout(fallback);
+        }
         if (record.cancelled) return;
         controller.enqueue(new TextEncoder().encode(rest));
         record.finished = true;
@@ -1197,7 +1289,7 @@ describe("timeoutMs bounds the bodies the helpers read (#1817)", () => {
       },
       cancel() {
         record.cancelled = true;
-        release();
+        record.release();
         settle();
       },
     });
@@ -1290,9 +1382,27 @@ describe("timeoutMs bounds the bodies the helpers read (#1817)", () => {
   test(
     "get returns its Response with no body deadline: the caller reads past timeoutMs",
     async () => {
-      const response = await client().get(`${origin}/get`, { retries: 0, timeoutMs: 50 });
-      expect(await response.text(), "GET_BODY_OUTLIVES_TIMEOUT").toBe('{"held":"released"}');
-      expect(served.at(-1)!.finished, "GET_BODY_READ_TO_ITS_END").toBe(true);
+      // Keep the real socket open across the original observation window. Only
+      // advance the client's timers once fetch has delivered the headers.
+      await withRetryClock(async (clock) => {
+        const response = await client().get(`${origin}/get`, { retries: 0, timeoutMs: 50 });
+        const record = served.at(-1)!;
+        const body = clock.track(response.text());
+        try {
+          expect(clock.registered).toEqual([50]);
+          await clock.advance(STALL_RELEASE_MS);
+          expect(clock.delivered).toEqual([]);
+          expect(clock.cancelled).toEqual([50]);
+          expect(record.finished).toBe(false);
+          expect(record.cancelled).toBe(false);
+          expect(clock.requests[0].settled).toBe(false);
+        } finally {
+          record.release();
+          await body.catch(() => {});
+        }
+        expect(await body, "GET_BODY_OUTLIVES_TIMEOUT").toBe('{"held":"released"}');
+        expect(record.finished, "GET_BODY_READ_TO_ITS_END").toBe(true);
+      });
     },
     STALL_RELEASE_MS + 10_000,
   );
@@ -1337,9 +1447,18 @@ describe("parseRetryAfterMs", () => {
     expect(parseRetryAfterMs("nonsense")).toBeNull();
     expect(parseRetryAfterMs("0")).toBeNull(); // non-positive is not a delay
 
-    const future = new Date(Date.now() + 4000).toUTCString();
-    const ms = parseRetryAfterMs(future);
-    expect(ms).toBeGreaterThan(2000);
-    expect(ms).toBeLessThanOrEqual(5000);
+    expect(parseRetryAfterMs("-1")).toBeNull();
+    expect(parseRetryAfterMs("0.125")).toBe(125);
+    expect(parseRetryAfterMs("59.999")).toBe(59_999);
+
+    const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-07-12T12:00:00.250Z"));
+    try {
+      expect(parseRetryAfterMs("Sun, 12 Jul 2026 12:00:04 GMT")).toBe(3750);
+      expect(parseRetryAfterMs("Sun, 12 Jul 2026 12:00:00 GMT")).toBeNull();
+      expect(parseRetryAfterMs("Sun, 12 Jul 2026 12:01:00 GMT")).toBe(59_750);
+      expect(parseRetryAfterMs("Sun, 12 Jul 2026 12:01:01 GMT")).toBe(60_000);
+    } finally {
+      now.mockRestore();
+    }
   });
 });

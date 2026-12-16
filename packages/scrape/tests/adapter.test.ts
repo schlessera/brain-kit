@@ -9,7 +9,7 @@ import { runAdapters } from "../src/adapter/runner.js";
 import { extractCards, type SiteSelectors } from "../src/adapter/selectors.js";
 import { ok, partial, type SiteAdapter } from "../src/adapter/types.js";
 import { ScrapeClient } from "../src/fetch/http.js";
-import { parseHtml } from "../src/parse/html.js";
+import { parseHtml, stripHtml } from "../src/parse/html.js";
 import { parseRssItems } from "../src/parse/feed.js";
 
 const LISTING = `
@@ -51,8 +51,11 @@ describe("extractCards", () => {
       location: "Remote",
     });
     // The second card has no .loc — an absent optional field is simply absent.
-    expect(records[1].location).toBeUndefined();
-    expect(records[1].company).toBe("Phaeacian Fleet AG");
+    expect(records[1]).toStrictEqual({
+      title: "Backend Engineer",
+      url: "https://jobs.example.com/job/2",
+      company: "Phaeacian Fleet AG",
+    });
   });
 
   test("fallbacks cover a site that uses two layouts", () => {
@@ -74,6 +77,89 @@ describe("extractCards", () => {
     );
     expect(records.map((r) => r.title)).toEqual(["Modern", "Legacy"]);
   });
+
+  test("keeps the first usable field per card and requires both title and link", () => {
+    const page = parseHtml(`
+      <aside><a href="/elsewhere">Outside</a></aside>
+      <article data-id=" 1 "><a href=" ../sail "> Sail </a><a href="/other">Other</a>
+        <span>Fallback</span><em>Last</em></article>
+      <article data-id="2"><a href="//example.org/row"> </a><span> Row </span><em>Other</em></article>
+      <article data-id="3"><a href="http://[">Dock</a><em data-url="./port">Port</em></article>
+      <article data-id="4"><a>No route</a></article>
+      <article data-id="5"><a href="/empty"> </a></article>
+      <article data-id="6"><a href="/home"></a><em>Home</em></article>
+      <article data-id="7"><a href="/sea">Sea</a></article>`);
+    const records = extractCards(
+      page,
+      {
+        card: "article",
+        fields: {
+          id: { attr: "data-id" },
+          title: { selector: "a", fallbacks: [{ selector: "span" }, { selector: "em" }] },
+          url: {
+            selector: "a",
+            attr: "href",
+            absolute: true,
+            fallbacks: [{ selector: "em", attr: "data-url", absolute: true }],
+          },
+          local: { selector: "a", attr: "href" },
+          note: { selector: "em" },
+        },
+        required: ["title", "url"],
+      },
+      "https://example.org/voyage/list",
+    );
+    expect(records).toStrictEqual([
+      { id: "1", title: "Sail", url: "https://example.org/sail", local: "../sail", note: "Last" },
+      {
+        id: "2",
+        title: "Row",
+        url: "https://example.org/row",
+        local: "//example.org/row",
+        note: "Other",
+      },
+      {
+        id: "3",
+        title: "Dock",
+        url: "https://example.org/voyage/port",
+        local: "http://[",
+        note: "Port",
+      },
+      { id: "6", title: "Home", url: "https://example.org/home", local: "/home", note: "Home" },
+      { id: "7", title: "Sea", url: "https://example.org/sea", local: "/sea" },
+    ]);
+  });
+
+  test("without required fields even a card with no usable values survives", () => {
+    expect(
+      extractCards(
+        parseHtml("<li></li><li>Ithaca</li>"),
+        {
+          card: "li",
+          fields: { title: {} },
+        },
+        "https://example.org/",
+      ),
+    ).toStrictEqual([{}, { title: "Ithaca" }]);
+  });
+});
+
+describe("stripHtml", () => {
+  test("keeps heading, paragraph, list and line breaks while removing hidden content", () => {
+    const fragment = ` <STYLE media="all">hidden
+      styles</STYLE><script>hidden()</script><H1>Voyage</H1><p>Sail<br/>west<BR>today</p><li>Row</li><LI>Rest</LI><h6>Port</h6>Ithaca `;
+    expect(stripHtml(fragment)).toBe(
+      "Voyage\n\n Sail\nwest\ntoday\n\n Row\n Rest\n Port\n\nIthaca",
+    );
+  });
+
+  test("normalizes whitespace and decodes escaped text after removing markup", () => {
+    expect(
+      stripHtml(
+        "  A\t  <b>&amp;</b>&nbsp;B\n\n\n\n&lt;port&gt; &quot;row&quot; &#39;oar&#x27;&#x2F;ship  ",
+      ),
+    ).toBe("A & B\n\n<port> \"row\" 'oar'/ship");
+  });
 });
 
 describe("parseRssItems", () => {
@@ -85,11 +171,37 @@ describe("parseRssItems", () => {
         <media:content url="https://example.com/img.png"/>
       </item>
     </channel></rss>`;
-    const [item] = parseRssItems(xml);
+    expect(parseRssItems(xml)).toEqual([
+      {
+        title: "Hello & goodbye",
+        dc_creator: "Odysseus",
+        media_content_url: "https://example.com/img.png",
+      },
+    ]);
+  });
 
-    expect(item.title).toBe("Hello & goodbye");
-    expect(item.dc_creator).toBe("Odysseus");
-    expect(item.media_content_url).toBe("https://example.com/img.png");
+  test("keeps feed items separate and ignores channel and non-URL metadata", () => {
+    const xml = `<channel><title>Voyage</title>
+      <ITEM><title lang="el">  Ithaca  </title>
+        <dc:creator>  Penelope </dc:creator><port-name>Harbour</port-name>
+        <description> <![CDATA[First
+line & sea]]> </description>
+        <media:content type="image/png" url="https://example.org/a" />
+        <enclosure url="https://example.org/b" length="20" />
+        <image width="10" /></ITEM>
+      <item><title>Row & sail</title><link>https://example.org/row</link></item>
+      </channel>`;
+    expect(parseRssItems(xml)).toEqual([
+      {
+        title: "Ithaca",
+        dc_creator: "Penelope",
+        "port-name": "Harbour",
+        description: "First\nline & sea",
+        media_content_url: "https://example.org/a",
+        enclosure_url: "https://example.org/b",
+      },
+      { title: "Row & sail", link: "https://example.org/row" },
+    ]);
   });
 });
 
@@ -110,15 +222,145 @@ function probe(id: string, needsBrowser: boolean, seen: string[]): SiteAdapter<s
 describe("runAdapters", () => {
   test("never launches a browser when no adapter asks for one", async () => {
     const seen: string[] = [];
-    const outcomes = await runAdapters({
-      adapters: [probe("a", false, seen), probe("b", false, seen)],
-      client: new ScrapeClient({ respectRobots: false }),
-      // If this were consulted, creating a session would be attempted.
-      browser: { executablePath: "/definitely/not/chrome" },
-    });
+    const create = spyOn(browserFactory, "createBrowserSession");
+    try {
+      const outcomes = await runAdapters({
+        adapters: [probe("a", false, seen), probe("b", false, seen)],
+        client: new ScrapeClient({ respectRobots: false }),
+        browser: { executablePath: "/definitely/not/chrome" },
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(seen).toEqual(["a:http", "b:http"]);
+      expect(outcomes).toMatchObject([
+        { id: "a", items: ["a-item"], status: "ok", errors: [] },
+        { id: "b", items: ["b-item"], status: "ok", errors: [] },
+      ]);
+    } finally {
+      create.mockRestore();
+    }
+  });
 
-    expect(seen).toEqual(["a:http", "b:http"]);
-    expect(outcomes.map((o) => o.items).flat()).toEqual(["a-item", "b-item"]);
+  test("passes the supplied client and each source's own options and preserves its result", async () => {
+    const client = new ScrapeClient({ userAgent: "Ithaca/1" });
+    const seen: unknown[] = [];
+    const source = (id: string): SiteAdapter<string> => ({
+      id,
+      name: "Voyage",
+      needsBrowser: false,
+      needsProxy: id === "sea",
+      async scrape(ctx, options) {
+        seen.push({ id, sameClient: ctx.http === client, options });
+        return id === "sea"
+          ? partial(["Row", "Sail"], "missing port", "sea-2")
+          : ok(["Dock"], "land-3");
+      },
+    });
+    const outcomes = await runAdapters({
+      adapters: [source("sea"), source("land")],
+      client,
+      optionsFor: ({ id }) =>
+        id === "sea"
+          ? {
+              incremental: true,
+              cursor: "sea-1",
+              queries: ["Ithaca"],
+              proxy: "http://example.org",
+              fetch: { delayMs: 100 },
+            }
+          : { cursor: "land-2" },
+    });
+    expect(seen).toEqual([
+      {
+        id: "sea",
+        sameClient: true,
+        options: {
+          incremental: true,
+          cursor: "sea-1",
+          queries: ["Ithaca"],
+          proxy: "http://example.org",
+          fetch: { delayMs: 100 },
+        },
+      },
+      { id: "land", sameClient: true, options: { cursor: "land-2" } },
+    ]);
+    expect(outcomes).toMatchObject([
+      {
+        id: "sea",
+        status: "ok",
+        items: ["Row", "Sail"],
+        errors: ["missing port"],
+        cursor: "sea-2",
+      },
+      { id: "land", status: "ok", items: ["Dock"], errors: [], cursor: "land-3" },
+    ]);
+  });
+
+  test("measures each source separately including failed attempts", async () => {
+    let now = 100;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const outcomes = await runAdapters({
+        client: { userAgent: "Ithaca/1" },
+        adapters: [
+          {
+            id: "sea",
+            name: "Sea",
+            needsBrowser: false,
+            needsProxy: false,
+            async scrape() {
+              now += 13;
+              throw "unavailable";
+            },
+          },
+          {
+            id: "land",
+            name: "Land",
+            needsBrowser: false,
+            needsProxy: false,
+            async scrape({ http }) {
+              now += 7;
+              return ok([http.userAgent]);
+            },
+          },
+        ],
+      });
+      expect(outcomes).toEqual([
+        { id: "sea", durationMs: 13, status: "not_run", items: [], errors: ["unavailable"] },
+        { id: "land", durationMs: 7, status: "ok", items: ["Ithaca/1"], errors: [] },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("a failed browser factory leaves HTTP sources available", async () => {
+    const seen: string[] = [];
+    const create = spyOn(browserFactory, "createBrowserSession").mockImplementation(() => {
+      throw new Error("unavailable");
+    });
+    try {
+      const outcomes = await runAdapters({
+        adapters: [
+          probe("first", false, seen),
+          probe("sea", true, seen),
+          probe("last", false, seen),
+        ],
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual(["first:http", "last:http"]);
+      expect(outcomes).toMatchObject([
+        { id: "first", items: ["first-item"], status: "ok", errors: [] },
+        {
+          id: "sea",
+          items: [],
+          status: "not_run",
+          errors: ["sea needs a browser and none is available"],
+        },
+        { id: "last", items: ["last-item"], status: "ok", errors: [] },
+      ]);
+    } finally {
+      create.mockRestore();
+    }
   });
 
   test("a browser adapter reports rather than crashes when none is available", async () => {
@@ -132,8 +374,15 @@ describe("runAdapters", () => {
     // The HTTP adapter still ran — one site's missing prerequisite is not the
     // run's failure.
     expect(seen).toEqual(["http-only:http"]);
-    expect(outcomes[0].errors[0]).toContain("needs a browser");
-    expect(outcomes[1].items).toEqual(["http-only-item"]);
+    expect(outcomes).toMatchObject([
+      {
+        id: "needs-chrome",
+        items: [],
+        status: "not_run",
+        errors: ["needs-chrome needs a browser and none is available"],
+      },
+      { id: "http-only", items: ["http-only-item"], status: "ok", errors: [] },
+    ]);
   });
 
   test("an adapter that throws is isolated to its own outcome", async () => {
@@ -152,8 +401,10 @@ describe("runAdapters", () => {
       client: new ScrapeClient({ respectRobots: false }),
     });
 
-    expect(outcomes[0].errors).toEqual(["site went away"]);
-    expect(outcomes[1].items).toEqual(["fine-item"]);
+    expect(outcomes).toMatchObject([
+      { id: "boom", items: [], status: "not_run", errors: ["site went away"] },
+      { id: "fine", items: ["fine-item"], status: "ok", errors: [] },
+    ]);
   });
 
   test("needsProxy is honoured the same way as needsBrowser", async () => {
@@ -161,7 +412,7 @@ describe("runAdapters", () => {
       adapters: [
         {
           id: "proxied",
-          name: "proxied",
+          name: "Voyage",
           needsBrowser: false,
           needsProxy: true,
           async scrape() {
@@ -171,12 +422,19 @@ describe("runAdapters", () => {
       ],
       client: new ScrapeClient({ respectRobots: false }),
     });
-    expect(outcomes[0].items).toEqual([]);
-    expect(outcomes[0].errors[0]).toContain("needs a proxy");
+    expect(outcomes).toMatchObject([
+      {
+        id: "proxied",
+        status: "not_run",
+        items: [],
+        errors: ["Voyage needs a proxy and none was configured"],
+      },
+    ]);
   });
 
   test("partial() carries what was collected alongside the error", () => {
     const result = partial(["one"], new Error("stopped halfway"), "cursor-9");
+    expect(result.status).toBe("ok");
     expect(result.items).toEqual(["one"]);
     expect(result.errors).toEqual(["stopped halfway"]);
     expect(result.cursor).toBe("cursor-9");
@@ -187,29 +445,23 @@ describe("explicit adapter outcomes", () => {
   test("ok([]) cannot claim a confirmed empty source", () => {
     const result = ok([]);
     expect(result.status).toBe("unparseable");
-    expect(result.errors.length).toBeGreaterThan(0);
+    expect(result.errors).toEqual(["No items without confirmed-empty evidence"]);
+    expect(result.items).toEqual([]);
     expect(partial([], new Error("no readable response")).status).toBe("not_run");
     expect(ok(["one"]).status).toBe("ok");
   });
 
   test("a run-options failure belongs to its source rather than aborting later sources", async () => {
     const seen: string[] = [];
-    let outcomes: Awaited<ReturnType<typeof runAdapters<string>>> = [];
-    let thrown: unknown;
-    try {
-      outcomes = await runAdapters({
-        adapters: [probe("bad-options", false, seen), probe("later", false, seen)],
-        client: new ScrapeClient({ respectRobots: false }),
-        browser: false,
-        optionsFor(adapter) {
-          if (adapter.id === "bad-options") throw new Error("fixture option failure");
-          return {};
-        },
-      });
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeUndefined();
+    const outcomes = await runAdapters({
+      adapters: [probe("bad-options", false, seen), probe("later", false, seen)],
+      client: new ScrapeClient({ respectRobots: false }),
+      browser: false,
+      optionsFor(adapter) {
+        if (adapter.id === "bad-options") throw new Error("fixture option failure");
+        return {};
+      },
+    });
     expect(outcomes[0]).toMatchObject({
       id: "bad-options",
       items: [],
@@ -248,11 +500,12 @@ describe("explicit adapter outcomes", () => {
         );
         expect(closes).toBe(1);
         expect(create).toHaveBeenCalledTimes(1);
-        expect(create.mock.calls[0][0]).toMatchObject({
-          robots: http.robots,
-          rateLimiter: http.rateLimiter,
-          userAgent: http.userAgent,
-        });
+        const options = create.mock.calls[0][0]!;
+        expect(options.robots).toBe(http.robots);
+        expect(options.rateLimiter).toBe(http.rateLimiter);
+        expect(options.userAgent).toBe(http.userAgent);
+        expect(options.addressPolicy).toBe(http.addressPolicy);
+        expect(seen).toEqual(failOptions ? ["http:http"] : ["browser:browser", "http:http"]);
       } finally {
         create.mockRestore();
       }
