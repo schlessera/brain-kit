@@ -1667,6 +1667,32 @@ test("tool start, intervening speech, result and answer have distinct positions 
       );
     expect(failed).toEqual([2]);
     expect(cards.map((e) => e.requestId)).toEqual(["rope"]);
+    // The anonymous call follows the start, even if its predecessor
+    // receives a result only after the intervening speech.
+    chat.setMessages(
+      "voyage",
+      messages.map((m) =>
+        m.role === "user"
+          ? m
+          : {
+              ...m,
+              parts: m.parts.map((p) =>
+                p.kind === "tool" && p.toolIndex < 2 ? { ...p, toolIndex: 1 - p.toolIndex } : p,
+              ),
+            },
+      ),
+    );
+    expect(rows()).toEqual([
+      "Check",
+      "Looking",
+      "call",
+      "result",
+      "Wind",
+      "result",
+      "Done",
+      "result",
+    ]);
+    chat.setMessages("voyage", messages);
     const page = voice.getState().dialogue.voyage!;
     voice.setState({
       dialogue: { voyage: { ...page, records: page.records.filter((r) => r.sequence !== 3) } },

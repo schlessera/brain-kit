@@ -131,7 +131,11 @@ function placeNativeTools(entries: TranscriptEntry[]) {
     } else {
       result.push(entry);
       if (entry.section === "progress") result.push(...(after.get(-1) ?? []));
-      if (entry.section === "tool") result.push(...(after.get(entry.toolIndex!) ?? []));
+      if (entry.section === "tool-start" || entry.section === "tool") {
+        // Only the first position of a split call is its native start.
+        result.push(...(after.get(entry.toolIndex!) ?? []));
+        after.delete(entry.toolIndex!);
+      }
     }
   }
   return result;
