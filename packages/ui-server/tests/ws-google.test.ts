@@ -2587,6 +2587,10 @@ test("calendar journal requires a separate exact owner card, rechecks the full e
           operation: "calendar.event.delete",
         });
         expect(await request("/compensation", exact)).toMatchObject({ ok: false });
+        expect(await request(), "CALENDAR_SETTLED_JOURNAL").toMatchObject({
+          inverses: [{ compensation: false, undo: { available: false, reason: "undone" } }],
+          unknown: { count: 0 },
+        });
       },
     },
   );
@@ -2986,6 +2990,10 @@ test("calendar journal restores only the approved edit and rejects corrupted, ex
           operation: "calendar.event.update",
         });
         expect(await request(path, exact)).toMatchObject({ ok: false });
+        expect(await request(), "CALENDAR_SETTLED_JOURNAL").toMatchObject({
+          inverses: [{ compensation: false, undo: { available: false, reason: "undone" } }],
+          unknown: { count: 0 },
+        });
         expect(app.db.query("SELECT state,snapshot FROM google_inverses").get()).toEqual({
           state: "undone",
           snapshot: null,

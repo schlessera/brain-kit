@@ -69,10 +69,30 @@ export const INVERSE_STATE_SQL = `CASE
       ) ELSE (
         (SELECT count(*) FROM json_each(inverse_json) WHERE key='undo') <> 1
         OR json_type(inverse_json,'$.undo') IS NOT 'object'
-        OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='outcome') <> 1
+        OR EXISTS (SELECT 1 FROM json_each(inverse_json,'$.undo') GROUP BY key HAVING count(*) > 1)
         OR json_extract(inverse_json,'$.undo.outcome') IS NOT 'done'
-        OR (SELECT count(*) FROM json_each(inverse_json,'$.undo') WHERE key='dispatching') <> 1
         OR json_type(inverse_json,'$.undo.dispatching') IS NOT 'true'
+        OR json_type(inverse_json,'$.undo.partial') IS NOT 'false'
+        -- Like calendarEvidence, require a later decision for both actions.
+        -- A restoration has a new live fingerprint. A removal has none.
+        OR typeof(decision_event_id) <> 'integer' OR decision_event_id <= 0
+        OR json_type(inverse_json,'$.undo.calendarDecisionId') IS NOT 'integer'
+        OR json_extract(inverse_json,'$.undo.calendarDecisionId') <= decision_event_id
+        OR json_extract(inverse_json,'$.undo.calendarDecisionId') > ${Number.MAX_SAFE_INTEGER}
+        OR (SELECT count(*) FROM json_each(inverse_json) WHERE key='kind') <> 1
+        OR (SELECT count(*) FROM json_each(inverse_json) WHERE key='eventId') <> 1
+        OR CASE operation
+          WHEN 'calendar.event.create' THEN
+            json_extract(inverse_json,'$.kind') IS NOT 'calendar.remove'
+            OR json_type(inverse_json,'$.eventId') IS NOT 'null'
+            OR json_type(inverse_json,'$.undo.calendarFingerprint') IS NOT NULL
+          WHEN 'calendar.event.update' THEN
+            json_extract(inverse_json,'$.kind') IS NOT 'calendar.restore'
+            OR json_extract(inverse_json,'$.eventId') IS NOT json_extract(inverse_json,'$.result.id')
+            OR json_type(inverse_json,'$.undo.calendarFingerprint') IS NOT 'text'
+            OR length(json_extract(inverse_json,'$.undo.calendarFingerprint')) <> 64
+            OR json_extract(inverse_json,'$.undo.calendarFingerprint') GLOB '*[^0-9a-f]*'
+          ELSE 1 END
         OR EXISTS (
           SELECT 1 FROM json_each(inverse_json,'$.undo')
           WHERE key IN ('interrupted','calendarEventId','calendarTarget')

@@ -3164,6 +3164,106 @@ test("calendar journal lists a non-text operation without exposing its bytes or 
   expect(await f.run(id)).toMatchObject({ ok: false, error: { reason: "record_unreadable" } });
 });
 
+for (const create of [false, true]) {
+  test(`calendar journal and expiry require complete evidence of a compensating ${create ? "removal" : "restoration"}`, async () => {
+    const f = fixture();
+    const id = await archive(f, [HALL]);
+    const operation = create ? "calendar.event.create" : "calendar.event.update";
+    f.db
+      .query("UPDATE google_inverses SET operation=?, state='undone',snapshot=NULL")
+      .run(operation);
+    const { decision } = f.db
+      .query("SELECT decision_event_id AS decision FROM google_inverses")
+      .get() as { decision: number };
+    const undo = {
+      call_id: "restore",
+      started_at: 1,
+      dispatching: true,
+      outcome: "done",
+      at: 2,
+      restored: [],
+      unchanged: [],
+      unknown: [],
+      partial: false,
+      calendarDecisionId: decision + 1,
+      calendarFingerprint: create ? undefined : "b".repeat(64),
+    };
+    const record = {
+      kind: create ? "calendar.remove" : "calendar.restore",
+      calendar: "primary",
+      eventId: create ? null : "raft",
+      result: {
+        id: "raft",
+        fingerprint: "a".repeat(64),
+        calendarSelfAttendee: false,
+        calendarNamedZone: false,
+      },
+      undo,
+    };
+    storeRecord(f.db, id, JSON.stringify(record));
+    const damage = [
+      { partial: true },
+      { calendarDecisionId: undefined },
+      { calendarDecisionId: decision },
+      { calendarDecisionId: Number.MAX_SAFE_INTEGER + 1 },
+      { calendarDecisionId: String(decision + 1) },
+      ...(create
+        ? [{ calendarFingerprint: "a".repeat(64) }]
+        : [
+            { calendarFingerprint: undefined },
+            { calendarFingerprint: "z".repeat(64) },
+            { calendarFingerprint: "a".repeat(63) },
+          ]),
+    ];
+    const damaged = damage.map((fields) =>
+      JSON.stringify({ ...record, undo: { ...undo, ...fields } }),
+    );
+    damaged.push(
+      JSON.stringify(record).replace('"undo":{', `"undo":{"calendarDecisionId":${decision + 1},`),
+    );
+    if (!create)
+      damaged.push(
+        JSON.stringify(record).replace(
+          '"undo":{',
+          `"undo":{"calendarFingerprint":"${undo.calendarFingerprint}",`,
+        ),
+      );
+    damaged.push(
+      JSON.stringify({ ...record, kind: "calendar.receipt" }),
+      JSON.stringify({ ...record, eventId: "loom" }),
+    );
+    const ids = damaged.map((json, i) => {
+      const bad = "damaged-" + String(i).padStart(2, "0");
+      copyInverse(f.db, id, bad);
+      storeRecord(f.db, bad, json);
+      return bad;
+    });
+    const listing = f.list();
+    expect(
+      listing.inverses.find((row) => row.inverseId === id)?.undo.reason,
+      "CALENDAR_COMPLETE_SETTLEMENT",
+    ).toBe("undone");
+    expect(
+      listing.unknown.changes.map((row) => row.inverseId).sort(),
+      "CALENDAR_SETTLEMENT_EVIDENCE",
+    ).toEqual(ids);
+    for (const bad of ids) {
+      expect(listing.inverses.find((row) => row.inverseId === bad)?.undo.reason).toBe(
+        "undo_outcome_unknown",
+      );
+      expect(await f.state.inverseState("ithaca", bad)).toBe("unknown");
+    }
+    age(f.db);
+    expect(await f.state.pruneExpiredInverses(Date.now()), "CALENDAR_SETTLEMENT_PRUNE").toBe(1);
+    const retained = storedRows(f.db);
+    expect(retained.has(id)).toBe(false);
+    expect(ids.map((bad) => retained.get(bad)?.inverse_json)).toEqual(damaged);
+    const expired = f.list().unknown.changes;
+    expect(expired).toHaveLength(ids.length);
+    expect(expired.every((row) => row.cause === "undo" && row.expired)).toBe(true);
+  });
+}
+
 for (const state of ["confirmed", "undone", "unknown"])
   test(`calendar journal attributes interrupted compensation under ${state} to the possible deletion`, async () => {
     const f = fixture();
