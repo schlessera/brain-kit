@@ -3012,6 +3012,62 @@ async function calendarJournal(
   };
 }
 
+test("calendar journal compensation answers once and displays a separate receipt", async () => {
+  const dialog = invitationConfirmation();
+  dialog.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.title =
+    "Allow delete_event?";
+  dialog.inputRequests.approval_choice.params.message = "Remove the assembly?";
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: savedAssembly },
+        get_event: { data: savedAssembly },
+        delete_event: [{ result: dialog }, { data: { id: savedAssembly.id, status: "cancelled" } }],
+      },
+      async inspect(app, _reload, frames, principal) {
+        const request = await calendarJournal(app, principal);
+        const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        const preview = await request("/compensation", { inverseId });
+        expect(preview.ok).toBe(true);
+        const result = await request("/compensation", {
+          inverseId,
+          channel: "card",
+          approvalId: preview.approvalId,
+          card: preview.card,
+        });
+        expect(result).toMatchObject({ ok: true });
+        const receipts = frames
+          .map((text) => JSON.parse(text))
+          .filter((frame) => frame.type === "google_calendar_answered");
+        expect(receipts, "CALENDAR_SEPARATE_DIALOG").toMatchObject([
+          {
+            answer: {
+              separate: true,
+              tool: "delete_event",
+              choice: "ALLOW_ONCE",
+              message: "Remove the assembly?",
+            },
+          },
+        ]);
+        expect(app.wsHost.googleReadGrants!.calendarAnswers(SESSION)).toEqual([receipts[0].answer]);
+      },
+    },
+  );
+  const calls = fake.callsOf("delete_event");
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.params.arguments).toEqual(calls[0]!.params.arguments);
+  expect(calls[1]!.params.inputResponses).toMatchObject({
+    approval_choice: { content: { approval_choice: "ALLOW_ONCE" } },
+  });
+}, 60000);
+
 test("calendar journal restores only the approved edit and rejects corrupted, expired and replayed records", async () => {
   const edited = { ...savedAssembly, location: "Hall" };
   const { fake } = await hostedTurn(
@@ -5432,8 +5488,48 @@ function invitationConfirmation() {
   return result;
 }
 
+test("calendar withholds the answer if the dialog cannot be recorded", async () => {
+  const { fake, sent } = await hostedTurn(
+    "claude",
+    async (call) => {
+      const result = await call(calendarEvent, { ...createAssembly, attendees: [penelope] });
+      expect(result, "CALENDAR_DIALOG_STORAGE").toMatchObject({
+        ok: false,
+        error: { reason: "answer_recording_unavailable" },
+      });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer: approveCalendar,
+      scenario: { create_event: [{ result: invitationConfirmation() }, { data: invited }] },
+      prepare(app) {
+        const store = app.wsHost.googleReadGrants!;
+        const record = store.recordCalendarAnswer;
+        store.recordCalendarAnswer = async (answer) => {
+          await record(answer);
+          throw new Error("lost receipt");
+        };
+      },
+      async inspect(app) {
+        expect(app.wsHost.googleReadGrants!.calendarAnswers(SESSION)).toEqual([]);
+        expect(app.db.query("SELECT count(*) AS n FROM google_read_answers").get()).toEqual({
+          n: 0,
+        });
+      },
+    },
+  );
+  expect(fake.callsOf("create_event")).toHaveLength(1);
+  expect(sent.some((text) => text.includes("google_calendar_answered"))).toBe(false);
+}, 60000);
+
 test("calendar invitation continues Google's localized approval form once for exactly the approved call", async () => {
   const exact = invitationConfirmation();
+  const misleading = invitationConfirmation();
+  const dialog = misleading.inputRequests.approval_choice.params;
+  dialog.message = "Invite Telemachus instead of Penelope?";
+  dialog.requestedSchema.properties.approval_choice.enumNames![0] = "Allow all future changes";
+  misleading.requestState = "opaque-loom";
   const wrong = invitationConfirmation();
   wrong.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.title =
     "Allow Ithaca to use delete_event for these recipients?";
@@ -5456,13 +5552,47 @@ test("calendar invitation continues Google's localized approval form once for ex
           ok: false,
           error: { code: "approval_denied" },
         });
+      const second = await invite();
+      expect(second, "CALENDAR_INVITATION_FORM").toMatchObject({ ok: true });
       const result = await invite();
+      expect(JSON.stringify([second, result])).not.toMatch(
+        /Invite Telemachus|Allow all future|opaque-loom/,
+      );
       expect(result, "CALENDAR_INVITATION_FORM").toMatchObject({ ok: true });
       expect(JSON.stringify(result)).not.toContain("requestBinding");
     },
     {
       calendarScopes: calendarWrites,
       policy: invitePolicy,
+      async inspect(app, reload, frames) {
+        const receipts = () =>
+          frames
+            .map((text) => JSON.parse(text))
+            .filter((frame) => frame.type === "google_calendar_answered");
+        const live = receipts();
+        expect(live, "CALENDAR_DIALOG_LIVE").toHaveLength(2);
+        expect(live[0].answer).toMatchObject({
+          message: "**Ithaca assembly**  \nYou, penelope@example.com",
+          tool: "create_event",
+          choice: "ALLOW_ONCE",
+        });
+        expect(live[1].answer).toMatchObject({
+          sessionId: SESSION,
+          tool: "create_event",
+          choice: "ALLOW_ONCE",
+          separate: false,
+          message: dialog.message,
+          question: dialog.requestedSchema.properties.approval_choice.title,
+          labels: dialog.requestedSchema.properties.approval_choice.enumNames,
+          choices: dialog.requestedSchema.properties.approval_choice.enum,
+        });
+        expect(JSON.stringify(live)).not.toMatch(
+          /opaque-loom|requestBinding|requestState|arguments/,
+        );
+        expect(app.wsHost.googleReadGrants!.answers(SESSION)).toHaveLength(0);
+        await reload();
+        expect(receipts().slice(2), "CALENDAR_DIALOG_REPLAY").toEqual(live);
+      },
       answer(frame) {
         if (frame.type === "tool_approval_request") cards.push(frame.input);
         return approveCalendar(frame);
@@ -5474,25 +5604,32 @@ test("calendar invitation continues Google's localized approval form once for ex
           { result: persistent },
           { result: exact },
           { data: invited },
+          { result: misleading },
+          { data: { ...invited, id: "loom" } },
         ],
       },
     },
   );
   const calls = fake.callsOf("create_event").map((c) => c.params);
-  expect(cards).toHaveLength(4);
+  expect(cards).toHaveLength(5);
   expect(calls.map((c) => c.requestState)).toEqual([
     undefined,
     undefined,
     undefined,
     undefined,
     exact.requestState,
+    undefined,
+    misleading.requestState,
   ]);
   expect(calls[4]!.arguments).toEqual(calls[3]!.arguments);
   expect(calls[4]!.inputResponses, "CALENDAR_ONCE_ONLY").toEqual({
     approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
   });
+  expect(calls[6]!.arguments, "CALENDAR_DIALOG_ARGUMENTS").toEqual(calls[5]!.arguments);
+  expect(JSON.stringify(calls[6]!.arguments)).not.toContain(telemachus);
+  expect(calls[6]!.inputResponses).toEqual(calls[4]!.inputResponses);
   expect(JSON.stringify(audit)).not.toMatch(
-    /requestBinding|Allow Ithaca|Always allow for these recipients|\*\*Ithaca assembly/,
+    /Invite Telemachus|Allow all future|opaque-loom|requestBinding|Allow Ithaca|Always allow for these recipients|\*\*Ithaca assembly/,
   );
 }, 60000);
 

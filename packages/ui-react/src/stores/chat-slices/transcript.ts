@@ -611,6 +611,9 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ? { networkReceipts: existing.networkReceipts }
                 : {}),
               // Session-only display records, not history: a replayed history keeps them (#5215).
+              ...(existing.calendarReceipts?.length
+                ? { calendarReceipts: existing.calendarReceipts }
+                : {}),
               ...(existing.googleReadAnswers?.length
                 ? { googleReadAnswers: existing.googleReadAnswers }
                 : {}),

@@ -2638,7 +2638,7 @@ each under its own operation, which needs no new review. `purges` lists what
 confirm empties, in order:
 `google_home` (the token file and the rest of the home's Google files), then
 `google_calendar_handles` (including kept chats), `google_read_grants`,
-`google_read_answers`, `google_read_items`,
+`google_read_answers` (read and Calendar write dialogs), `google_read_items`,
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
 `google_call_events`, since #5793 `google_write_receipts` (the Gmail write
 receipts in the governance log) and, since #5547, `google_training_confirmations`, then,

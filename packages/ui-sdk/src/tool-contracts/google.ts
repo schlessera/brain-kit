@@ -1314,6 +1314,46 @@ export const GOOGLE_READ_ANSWER_SCHEMA = z.strictObject({
   choice: z.string().min(1).max(GOOGLE_READ_APPROVAL_LIMITS.choiceChars),
 });
 
+/** The dialog Google returned for one approved Calendar write. Display only.
+ * Never a read grant, approval input, tool result or continuation token. */
+export const GOOGLE_CALENDAR_ANSWERED_SCHEMA = z
+  .strictObject({
+    id: z.string().startsWith("calendar-write:").max(200),
+    sessionId: z.string().min(1).max(256),
+    turnId: z.string().min(1).max(256),
+    at: z.int().nonnegative(),
+    tool: z.enum(["create_event", "update_event", "delete_event", "respond_to_event"]),
+    separate: z.boolean(),
+    choice: z.literal("ALLOW_ONCE"),
+    choices: z
+      .array(
+        z.enum([
+          "ALLOW_ONCE",
+          "DENY_ONCE",
+          "ALLOW_TOOL_ALWAYS",
+          "ALLOW_AUDIENCE_ALWAYS",
+          "ALLOW_RESOURCE_ALWAYS",
+          "ALLOW_OWNER_ALWAYS",
+        ]),
+      )
+      .min(1)
+      .max(6),
+    message: untrusted(GOOGLE_READ_APPROVAL_LIMITS.messageChars).optional(),
+    question: untrusted(GOOGLE_READ_APPROVAL_LIMITS.questionChars).optional(),
+    labels: z.array(untrusted(GOOGLE_READ_APPROVAL_LIMITS.labelChars)).max(6).optional(),
+  })
+  .refine(
+    ({ choices, labels, message, question, choice }) =>
+      choices.includes(choice) &&
+      new Set(choices).size === choices.length &&
+      ((message === undefined && question === undefined && labels === undefined) ||
+        (!!message?.trim() &&
+          !!question?.trim() &&
+          labels?.length === choices.length &&
+          labels.every((label) => !!label.trim()))),
+  );
+export type GoogleCalendarAnswered = z.infer<typeof GOOGLE_CALENDAR_ANSWERED_SCHEMA>;
+
 export const GOOGLE_READ_ANSWERED_SCHEMA = z.strictObject({
   id: z.string().min(1).max(200),
   sessionId: z.string().min(1).max(2048),

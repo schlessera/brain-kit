@@ -1,5 +1,6 @@
 import type { VoicePermissionReceipt } from "../voice/conversation-permissions.js";
 import type {
+  GoogleCalendarAnswered,
   GoogleReadAnswered,
   PolicyChangeReview,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -447,6 +448,7 @@ export interface SessionChat {
    * oldest first, once each by id. Session-only display data: never sent to
    * the host, never provider history, never persisted in browser storage.
    */
+  calendarReceipts?: GoogleCalendarAnswered[];
   googleReadAnswers?: GoogleReadAnswered[];
   /**
    * Calls the flat transcript does not hold (a subagent's steps) whose result
@@ -668,6 +670,7 @@ export interface ChatState {
   networkGrants: Record<string, NetworkGrantView[]>;
   setNetworkGrants: (sessionId: string, grants: NetworkGrantView[]) => void;
   /** A Google read request the host answered without a card (#5215): kept once by id, in the host's order. */
+  addCalendarAnswer: (key: ChatKey, answer: GoogleCalendarAnswered) => void;
   addGoogleReadAnswer: (key: ChatKey, answer: GoogleReadAnswered) => void;
   /** The session's Google read grants as the host last listed them, and the ends this screen sent (#5215). */
   googleReadGrants: Record<string, GoogleReadGrantsView>;

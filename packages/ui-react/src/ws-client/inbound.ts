@@ -409,6 +409,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         msg.type !== "message_links" &&
         msg.type !== "turn_journal" &&
         msg.type !== "usage" &&
+        msg.type !== "google_calendar_answered" &&
         msg.type !== "google_read_answered" &&
         !(msg.type === "tool_resolution" && msg.withheld) &&
         !(msg.type === "error" && msg.requestId && !msg.turnId)

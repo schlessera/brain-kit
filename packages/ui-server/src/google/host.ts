@@ -192,6 +192,7 @@ import type { GoogleTrainingCause, GoogleTrainingGate } from "./training.js";
 import { createItemGaps, itemsOf, mailSeen, seeMail, type GoogleMailSeen } from "./read-items.js";
 import { notePrintsOf, writeNotePrintsOf, type GoogleNotePrints } from "./note-rule.js";
 import { createCalendarCompensation, type CalendarCompensate } from "./calendar-compensation.js";
+import { calendarAnswerReceipt } from "./calendar-answers.js";
 import { calendarTargetDigest } from "./calendar-evidence.js";
 import { readCalendar } from "./calendar-reads.js";
 import type { CalendarRecord, CalendarScope } from "./read-grants.js";
@@ -1604,7 +1605,20 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               unsent: (failure) => hooks.unsent(failure),
             }
           : hooks;
-        const answer = await client.write(tool, input, signal, admitted);
+        const receipt = scope?.calendar
+          ? calendarAnswerReceipt(
+              options.readApprovals,
+              scope.calendar.sessionId,
+              scope.turn?.turnId,
+              !!scope.compensationCurrent,
+              () => !!scope.flight && live(scope.flight) && !!scope.calendar?.current(),
+              now,
+              (message) => report(() => message),
+            )
+          : undefined;
+        const answer = receipt
+          ? await client.write(tool, input, signal, receipt.wrap(admitted)).finally(receipt.finish)
+          : await client.write(tool, input, signal, admitted);
         // The write's refusal may stand for this request: Google's status for a 401, 408 or 5xx goes to its line (#6073).
         if (!answer.ok && scope) scope.failed = failedWith(scope, answer.error);
         // The draft a write call's own request created or updated: its read-back is that call's to answer (#5517).

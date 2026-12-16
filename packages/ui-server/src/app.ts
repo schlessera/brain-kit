@@ -1784,11 +1784,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         return false;
       }
     };
+    const googleReceiptOwner = (sessionId: string, principalId: string) => {
+      const principal = resolvePrincipal(db, principalId);
+      return !!principal && googleOwner(principal) && ownsHeldChat(sessionId, principalId);
+    };
     const googleReadStorage: GoogleReadApprovalStorage = {
       store: googleReadGrants,
       brainId: googleBrain,
       hostEpoch: googleEpoch,
       policyHash: googlePolicyHash,
+      calendarAnswered: (answer) =>
+        host.clients.broadcast(
+          {
+            type: "google_calendar_answered",
+            sessionId: answer.sessionId,
+            turnId: answer.turnId,
+            answer,
+          },
+          (principalId) => googleReceiptOwner(answer.sessionId, principalId),
+        ),
       answered: (answer) =>
         host.clients.broadcast(
           {
@@ -1797,13 +1811,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             turnId: answer.turnId,
             answer,
           },
-          (principalId) => {
-            const principal = resolvePrincipal(db, principalId);
-            // The one account rule, from ownership records only (#5948).
-            return (
-              !!principal && googleOwner(principal) && ownsHeldChat(answer.sessionId, principalId)
-            );
-          },
+          (principalId) => googleReceiptOwner(answer.sessionId, principalId),
         ),
     };
     const googleReadContext = createGoogleReadApprovals({

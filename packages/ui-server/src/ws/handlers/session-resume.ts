@@ -78,6 +78,19 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         } catch {
           /* The records stay stored; the next resume replays them. */
         }
+        try {
+          if (host.googleOwner?.(connection.principal))
+            for (const answer of host.googleReadGrants?.calendarAnswers(msg.sessionId) ?? []) {
+              host.sendMessage(ws, {
+                type: "google_calendar_answered",
+                sessionId: msg.sessionId,
+                turnId: answer.turnId,
+                answer,
+              });
+            }
+        } catch {
+          /* A missing display record never blocks the pending cards. */
+        }
         // Replacing history may remove live cards: restore pending requests
         // after all chunks, then the whole waiting follow-up queue.
         resendPendingApprovals(host, ws, connection.principal.id, msg.sessionId);

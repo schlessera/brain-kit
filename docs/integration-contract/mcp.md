@@ -2088,9 +2088,21 @@ alongside a tool error or an approval request. The host never answers a
 request mixed with result data. It treats the outcome as unknown, even on
 a repeated request or a compensating change. The retained ID and fingerprint
 block edits and compensation without granting a handle or confirming success.
-A Google approval form can continue only the exact
-request with `ALLOW_ONCE`. The host declines extra instructions, free-form
-questions and alternate choice labels that the owner did not review.
+
+After the owner approves the exact card, the host can answer one
+`approval_choice` form with `ALLOW_ONCE`. It sends the original tool and
+arguments and echoes the opaque `requestState` unchanged. The host relies
+on [Google’s parameter binding](https://developers.google.com/workspace/guides/mcp-elicitation#example-initial-call).
+The bare form has no display fields. A complete localized dialog has a
+preview, a title naming the requested Calendar tool exactly once and one
+label per machine choice. Even contradictory wording has no authority.
+The owner sees it in an [answered receipt](wire.md#calendar-write-approval-additive-4226).
+Unexpected fields at any depth, a different tool, alternative arguments,
+a partial dialog and unknown or repeated choices stop the continuation.
+No persistent choice is ever sent. If the dialog cannot be staged for
+display, the host withholds the answer (`answer_recording_unavailable`).
+It checks the call again after that wait and immediately before dispatch.
+
 The MCP write shapes have offline reference coverage
 only.
 

@@ -1616,7 +1616,7 @@ describe("GoogleDisconnectFlow", () => {
     expect($$("[data-google-disconnect-purges] li").map((li) => li.textContent)).toEqual([
       "The token and the account's other Google files on this host",
       "Chats' read grants",
-      "Google's read requests and how they were answered",
+      "Google read and Calendar write confirmations",
       "Mail details kept to name read requests",
       "Notes of where those details are incomplete",
       "The record of each Google call",

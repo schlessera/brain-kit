@@ -210,6 +210,21 @@ const SAMPLES: ServerMessage[] = [
   },
   { type: "handoff_receipt", handoffId: "h-ithaca-01", state: "created", sessionId: "s2" },
   {
+    type: "google_calendar_answered",
+    sessionId: "s1",
+    turnId: "turn-1",
+    answer: {
+      id: "calendar-write:loom",
+      sessionId: "s1",
+      turnId: "turn-1",
+      at: 1783846800000,
+      tool: "create_event",
+      separate: false,
+      choice: "ALLOW_ONCE",
+      choices: ["ALLOW_ONCE", "DENY_ONCE"],
+    },
+  },
+  {
     type: "google_read_answered",
     sessionId: "s1",
     turnId: "turn-1",

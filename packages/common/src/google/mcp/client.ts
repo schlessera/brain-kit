@@ -94,8 +94,8 @@ export type McpResult<T> =
  * Google's confirmation of one write (#4211 scope 6): the tool, the
  * arguments of the request Google asks about as this client sent them (#4217:
  * a caller may allow exactly its own request), and the machine choices Google
- * offered. Google's dialog text (its message, question and choice labels) is
- * dropped here: nothing shows it, and no model sees it.
+ * offered. Calendar dialog text goes separately to
+ * the host's receipt, never to this decision or the model.
  */
 export interface McpWriteConfirmation {
   tool: McpWriteTool;
@@ -137,6 +137,15 @@ export interface McpWriteHooks {
    * declines, and Google is sent nothing more, so the write did not run.
    */
   confirm(request: McpWriteConfirmation): GoogleError | null;
+  /** Stage display data only after the original request passed confirmation.
+   * The answer's synchronous admission still runs after this wait. */
+  prepareCalendarAnswer?(dialog: {
+    tool: McpWriteTool;
+    choices: string[];
+    message?: string;
+    question?: string;
+    labels?: string[];
+  }): Promise<boolean>;
   /**
    * The allowed answer's last check: called synchronously immediately before
    * it is sent, after every wait. An error withholds it, and the write did not run.
@@ -618,6 +627,24 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       const refusal = hooks.confirm({ tool, arguments: structuredClone(args), choices });
       if (refusal || !choices.includes("ALLOW_ONCE"))
         throw new AdmissionRefusal(refusal ?? unreadable);
+      if (options.server === "calendar" && hooks.prepareCalendarAnswer) {
+        const { message, requestedSchema } = form.inputRequests.approval_choice.params;
+        const { title, enumNames } = requestedSchema.properties.approval_choice;
+        const prepared = await hooks
+          .prepareCalendarAnswer({
+            tool,
+            choices: offered(form),
+            ...(message === undefined ? {} : { message }),
+            ...(title === undefined ? {} : { question: title }),
+            ...(enumNames === undefined ? {} : { labels: [...enumNames] }),
+          })
+          .catch(() => false);
+        if (!prepared) {
+          const failure = new Failure("unavailable", "answer_recording_unavailable").detail;
+          unsent(failure);
+          throw new AdmissionRefusal(failure);
+        }
+      }
       let reached = false;
       for (;;) {
         try {

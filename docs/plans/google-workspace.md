@@ -712,7 +712,11 @@ above that line and did not change with the transport.
   choice form or the complete localized dialog naming the requested tool.
   It can answer only `ALLOW_ONCE`, using the unchanged tool, arguments and
   opaque `requestState`. Google binds that state to the original arguments.
-  Dialog text and labels never enter the model or the audit.
+  The owner sees Google's dialog as an answered receipt, with the actual
+  one-time choice identified independently of the untrusted wording.
+  The [Calendar ruling](https://github.com/schlessera/brain-kit/issues/4220#issuecomment-7763054374)
+  keeps one decision per change. Dialog text and labels never enter the
+  model or the audit.
 - **Who answers** is in §6: for reads, the owner, or the host under a session
   grant or for a search that has run (ruling 8); for writes, the host, from the
   call's own approved card.

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
+import { GoogleReadAnsweredTurn } from "../../src/components/chat/google-read-answered.js";
 import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
@@ -198,7 +199,14 @@ test("Calendar invitation in the timeline sends only an exact, current card", as
   function View() {
     const messages = useChatStore((s) => activeChat(s).messages);
     return (
-      <ToolCallTimeline live toolCalls={messages.flatMap((m) => m.toolCalls)} onApproval={reply} />
+      <>
+        <ToolCallTimeline
+          live
+          toolCalls={messages.flatMap((m) => m.toolCalls)}
+          onApproval={reply}
+        />
+        <GoogleReadAnsweredTurn turnId="turn-ithaca" />
+      </>
     );
   }
   host = document.createElement("div");
@@ -238,6 +246,28 @@ test("Calendar invitation in the timeline sends only an exact, current card", as
   expect(sent.filter((m) => m.type === "tool_approval")).toEqual([
     { type: "tool_approval", toolUseId: "second", channel: "card", updatedInput: invitation },
   ]);
+  flushSync(() =>
+    chat.addCalendarAnswer(null, {
+      sessionId: "ithaca",
+      turnId: "turn-ithaca",
+      id: "calendar-write:assembly",
+      tool: "create_event",
+      separate: false,
+      at: 1783846800000,
+      choice: "ALLOW_ONCE",
+      choices: ["ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "DENY_ONCE"],
+      message: "**Assembly** [Details](https://ithaca.example/loom)",
+      question: "Allow create_event?",
+      labels: ["Allow all future changes", "Always for these guests", "Decline"],
+    }),
+  );
+  const receipt = host.querySelector<HTMLElement>("[data-calendar-answered]")!;
+  receipt.querySelector("summary")!.click();
+  expect(receipt.innerText).toContain("ALLOW_ONCE (sent)");
+  expect(receipt.innerText).toContain("Allow all future changes");
+  expect(receipt.querySelector("a, img, input, button")).toBeNull();
+  expect(receipt.scrollWidth, "CALENDAR_DIALOG_FITS").toBeLessThanOrEqual(receipt.clientWidth + 1);
+  expect(sent).toHaveLength(2);
   const cancellation = calendarApproval("delete");
   cancellation.payload.eventId = "raft".repeat(64);
   flushSync(() => ask("cancellation", cancellation));

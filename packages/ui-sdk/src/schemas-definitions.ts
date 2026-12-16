@@ -12,6 +12,7 @@ import { POLICY_CHANGE_REVIEW_SCHEMA } from "./tool-contracts/policy.js";
 import {
   GOOGLE_WRITE_APPROVAL_SCHEMA,
   GOOGLE_PERMISSION_INPUT_SCHEMA,
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "./tool-contracts/google.js";
 import type {
@@ -194,6 +195,7 @@ import type {
   ServerThinkingDelta,
   ServerToolApprovalRequest,
   UnreadableGoogleApproval,
+  ServerGoogleCalendarAnswered,
   ServerGoogleReadAnswered,
   ApprovalDisplay,
   ServerToolInputDelta,
@@ -2131,6 +2133,13 @@ const unreadableGoogleApprovalSchema = z
       !GOOGLE_WRITE_APPROVAL_SCHEMA.safeParse(value.input).success,
   );
 
+export const serverGoogleCalendarAnsweredSchema = z.looseObject({
+  type: z.literal("google_calendar_answered"),
+  answer: GOOGLE_CALENDAR_ANSWERED_SCHEMA,
+  sessionId: sessionScoped.sessionId.unwrap(),
+  turnId: sessionScoped.turnId.unwrap(),
+}) satisfies z.ZodType<ServerGoogleCalendarAnswered>;
+
 export const serverGoogleReadAnsweredSchema = z.looseObject({
   type: z.literal("google_read_answered"),
   answer: GOOGLE_READ_ANSWERED_SCHEMA,
@@ -3312,6 +3321,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
   serverToolUseCompleteSchema,
   serverToolResultSchema,
   serverToolApprovalRequestSchema,
+  serverGoogleCalendarAnsweredSchema,
   serverGoogleReadAnsweredSchema,
   serverResultSchema,
   serverErrorSchema,

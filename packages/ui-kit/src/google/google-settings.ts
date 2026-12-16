@@ -410,7 +410,7 @@ export const TOKEN_FILE = "token.enc";
 const PURGE_WORDS: Record<string, string> = {
   [HOME_PURGE]: "The token and the account's other Google files on this host",
   google_read_grants: "Chats' read grants",
-  google_read_answers: "Google's read requests and how they were answered",
+  google_read_answers: "Google read and Calendar write confirmations",
   google_read_items: "Mail details kept to name read requests",
   google_calendar_handles: "Calendar handles and event details for approvals",
   google_read_item_gaps: "Notes of where those details are incomplete",

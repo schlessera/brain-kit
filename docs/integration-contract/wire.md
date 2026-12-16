@@ -4031,6 +4031,27 @@ grant applies. The [journal](http.md#calendar-compensation-additive-4226)
 uses a separate HTTP approval. Never render event text as markup or include
 these card details in provider history.
 
+When the approved write answers Google’s confirmation, the owner receives
+`google_calendar_answered` with `sessionId`, `turnId` and an
+`answer: GoogleCalendarAnswered`. The answer includes the same chat and
+turn IDs, a stable `id`, `at` in epoch milliseconds, the Calendar MCP
+`tool`, boolean `separate` for journal changes, `choice: "ALLOW_ONCE"`
+and the ordered `choices`. Alongside the one-time choices, Google may
+offer persistent choices for a tool, audience, resource or owner. These
+are display only. A complete dialog adds untrusted `message`, `question`
+and `labels` in choice order (limits of 4096, 512 and 256 characters per
+label respectively). A bare form omits all three fields.
+
+This is a receipt of the outgoing answer. Only the journal reports the
+change’s outcome. Chat displays the actual choice separately from Google's
+wording and offers no controls for the choices. A journal change has its
+own request ID as the turn ID and appears after the transcript. On session
+resume the owner receives up to 500 latest Calendar answers, oldest first,
+deduplicated by ID independently of read answers. The host withholds the
+receipt until final admission passes. A replay storage failure after
+dispatch still allows live delivery. The host never forwards the dialog
+to a provider, puts it in an audit or exposes the continuation token.
+
 ### Google mail approval (additive, #4211)
 
 The retained mail branch of `tool_approval_request.kind: "google"` validates

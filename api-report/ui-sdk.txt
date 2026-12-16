@@ -433,6 +433,7 @@ export "." (./src/index.ts)
   type ServerConversationWork
   type ServerDialogueHistory
   type ServerError
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -994,6 +995,7 @@ export "./client" (./src/client/index.ts)
   GMAIL_WRITE_TOOL_NAMES
   GOOGLE_APPROVAL_CARD_BYTES
   GOOGLE_APPROVAL_MESSAGE_SCHEMA
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA
   GOOGLE_CALENDAR_APPROVAL_SCHEMA
   GOOGLE_CLASS_MODES
   GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA
@@ -1100,6 +1102,7 @@ export "./client" (./src/client/index.ts)
   type GmailWriteToolName
   type GoogleAddressRefusal
   type GoogleApprovalMessage
+  type GoogleCalendarAnswered
   type GoogleCalendarApproval
   type GoogleDisconnectPreviewRead
   type GoogleDisconnectResultRead
@@ -1425,6 +1428,7 @@ export "./client" (./src/client/index.ts)
   type ServerDialogueHistory
   type ServerError
   type ServerFrameHandlers
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -2379,6 +2383,7 @@ export "./protocol" (./src/protocol.ts)
   type ServerConversationWork
   type ServerDialogueHistory
   type ServerError
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -2732,6 +2737,7 @@ export "./schemas" (./src/schemas.ts)
   serverConversationWorkSchema
   serverDialogueHistorySchema
   serverErrorSchema
+  serverGoogleCalendarAnsweredSchema
   serverGoogleReadAnsweredSchema
   serverHandoffDraftSchema
   serverHandoffReceiptSchema
@@ -3246,6 +3252,7 @@ export "./server" (./src/server/index.ts)
   GMAIL_WRITE_TOOL_NAMES
   GOOGLE_APPROVAL_CARD_BYTES
   GOOGLE_APPROVAL_MESSAGE_SCHEMA
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA
   GOOGLE_CALENDAR_APPROVAL_SCHEMA
   GOOGLE_CLASS_MODES
   GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA
@@ -3354,6 +3361,7 @@ export "./server" (./src/server/index.ts)
   type GmailWriteToolName
   type GoogleAddressRefusal
   type GoogleApprovalMessage
+  type GoogleCalendarAnswered
   type GoogleCalendarApproval
   type GoogleDisconnectPreviewRead
   type GoogleDisconnectResultRead
@@ -3699,6 +3707,7 @@ export "./server" (./src/server/index.ts)
   type ServerConversationWork
   type ServerDialogueHistory
   type ServerError
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -4280,6 +4289,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   GMAIL_WRITE_TOOL_NAMES
   GOOGLE_APPROVAL_CARD_BYTES
   GOOGLE_APPROVAL_MESSAGE_SCHEMA
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA
   GOOGLE_CALENDAR_APPROVAL_SCHEMA
   GOOGLE_CLASS_MODES
   GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA
@@ -4383,6 +4393,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type GmailWriteToolName
   type GoogleAddressRefusal
   type GoogleApprovalMessage
+  type GoogleCalendarAnswered
   type GoogleCalendarApproval
   type GoogleErrorCode
   type GoogleMailApproval
@@ -12372,6 +12383,32 @@ signatures (every public export and the types it is made of)
             local: z.ZodString;
         }, z.core.$strict>>;
     }, z.core.$strict>;
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+    const GOOGLE_CALENDAR_ANSWERED_SCHEMA: z.ZodObject<{
+        at: z.ZodInt;
+        choice: z.ZodLiteral<"ALLOW_ONCE">;
+        choices: z.ZodArray<z.ZodEnum<{
+            ALLOW_AUDIENCE_ALWAYS: "ALLOW_AUDIENCE_ALWAYS";
+            ALLOW_ONCE: "ALLOW_ONCE";
+            ALLOW_OWNER_ALWAYS: "ALLOW_OWNER_ALWAYS";
+            ALLOW_RESOURCE_ALWAYS: "ALLOW_RESOURCE_ALWAYS";
+            ALLOW_TOOL_ALWAYS: "ALLOW_TOOL_ALWAYS";
+            DENY_ONCE: "DENY_ONCE";
+        }>>;
+        id: z.ZodString;
+        labels: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        message: z.ZodOptional<z.ZodString>;
+        question: z.ZodOptional<z.ZodString>;
+        separate: z.ZodBoolean;
+        sessionId: z.ZodString;
+        tool: z.ZodEnum<{
+            create_event: "create_event";
+            delete_event: "delete_event";
+            respond_to_event: "respond_to_event";
+            update_event: "update_event";
+        }>;
+        turnId: z.ZodString;
+    }, z.core.$strict>;
   GOOGLE_CALENDAR_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_CALENDAR_APPROVAL_SCHEMA: z.ZodObject<{
         effect: z.ZodLiteral<"irreversible">;
@@ -15453,6 +15490,8 @@ signatures (every public export and the types it is made of)
         references: string[];
         body_text: string | null;
     }
+  GoogleCalendarAnswered (packages/ui-sdk/src/tool-contracts/google.ts)
+    export type GoogleCalendarAnswered = z.infer<typeof GOOGLE_CALENDAR_ANSWERED_SCHEMA>;
   GoogleCalendarApproval (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleCalendarApproval = z.infer<typeof GOOGLE_CALENDAR_APPROVAL_SCHEMA>;
   GoogleDisconnectPreviewRead (packages/ui-sdk/src/google-settings.ts)
@@ -19563,6 +19602,13 @@ signatures (every public export and the types it is made of)
     } & {
         onAny?: (frame: ConsumerServerMessage) => void;
     };
+  ServerGoogleCalendarAnswered (packages/ui-sdk/src/protocol.ts)
+    export interface ServerGoogleCalendarAnswered extends SessionScoped {
+        sessionId: string;
+        turnId: string;
+        type: "google_calendar_answered";
+        answer: import("./tool-contracts/google.js").GoogleCalendarAnswered;
+    }
   ServerGoogleReadAnswered (packages/ui-sdk/src/protocol.ts)
     export interface ServerGoogleReadAnswered extends SessionScoped {
         type: "google_read_answered";
@@ -19645,7 +19691,7 @@ signatures (every public export and the types it is made of)
         instruction?: string;
     }
   ServerMessage (packages/ui-sdk/src/protocol.ts)
-    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants;
+    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants;
   ServerMessageBlocks (packages/ui-sdk/src/protocol.ts)
     export interface ServerMessageBlocks extends SessionScoped {
         type: "message_blocks";
@@ -24593,6 +24639,8 @@ signatures (every public export and the types it is made of)
     const serverDialogueHistorySchema: z.ZodType<ServerDialogueHistory>;
   serverErrorSchema (packages/ui-sdk/src/schemas.ts)
     const serverErrorSchema: z.ZodType<ServerError>;
+  serverGoogleCalendarAnsweredSchema (packages/ui-sdk/src/schemas.ts)
+    const serverGoogleCalendarAnsweredSchema: z.ZodType<ServerGoogleCalendarAnswered>;
   serverGoogleReadAnsweredSchema (packages/ui-sdk/src/schemas.ts)
     const serverGoogleReadAnsweredSchema: z.ZodType<ServerGoogleReadAnswered>;
   serverHandoffDraftSchema (packages/ui-sdk/src/schemas.ts)

@@ -25,6 +25,7 @@ type ApprovalsSliceSlice = Pick<
   ChatState,
   | "networkGrants"
   | "setNetworkGrants"
+  | "addCalendarAnswer"
   | "addGoogleReadAnswer"
   | "googleReadGrants"
   | "setGoogleReadGrants"
@@ -154,6 +155,15 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         networkGrants: { ...state.networkGrants, [sessionId]: grants },
       })),
 
+    addCalendarAnswer: (key, answer) =>
+      mutateBuffer(key, (chat) => {
+        const list = chat.calendarReceipts ?? [];
+        if (list.some((item) => item.id === answer.id)) return {};
+        const next = [...list, answer]
+          .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+          .slice(-GOOGLE_READ_ANSWERS_KEPT);
+        return next.includes(answer) ? { calendarReceipts: next } : {};
+      }),
     // Once per record id: live delivery and every resume replay carry the same
     // id (#4207). The host replays at most its newest 500 per chat; so does this.
     // A record the host later marks withheld (#5576), because its answer never

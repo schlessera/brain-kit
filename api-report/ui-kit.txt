@@ -708,6 +708,8 @@ export "./brand/*" (./assets/brand/*) [asset]
 export "./internal" (./src/internal.ts)
   type CloseRequestOptions
   type CloseRequestWatch
+  GoogleField
+  GoogleMessage
   LIGHT_TOKENS
   PRINT_TOKENS
   TOKENS
