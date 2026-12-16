@@ -6,6 +6,7 @@
  */
 import { Hono, type Context } from "hono";
 import { z } from "zod";
+import { compensationRequest } from "../google/calendar-compensation.js";
 import type { GoogleError } from "@schlessera/brain-common/internal/google-operations";
 import type { AppEnv } from "../app-env.js";
 import { logGoogleCall, type GoogleCallLogger } from "../google/call-log.js";
@@ -81,6 +82,20 @@ export function createGoogleUndoRoutes(deps: {
     return c.json(undo.list(c.req.param("id")));
   });
   const json = requireJson();
+  routes.post(`${path}/compensation`, json, async (c) => {
+    const raw = await readJsonBody(c).catch(() => null);
+    if (raw instanceof Response) return raw;
+    const parsed = compensationRequest.safeParse(raw);
+    if (!parsed.success)
+      return c.json({ error: "Expected a Calendar review request or exact card answer." }, 400);
+    const compensate = deps.undo()?.compensate;
+    if (!compensate) return c.json({ error: "Calendar changes unavailable." }, 503);
+    const principal = c.get("principal")!.id,
+      session = c.req.param("id");
+    const owns = () => deps.authorized(principal) && deps.owns(principal, session);
+    if (!owns()) return c.json({ error: "Session unavailable." }, 404);
+    return c.json(await compensate(principal, session, parsed.data, owns));
+  });
   routes.post(
     `${path}/undo`,
     async (c, next) => {

@@ -26,6 +26,7 @@ export const CALENDAR_OPERATIONS = [
 export type CalendarOperation = (typeof CALENDAR_OPERATIONS)[number];
 
 /** The narrow grants requested by connect, and the alternatives Google's MCP tools accept. */
+export const CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 export const CALENDAR_READ_SCOPES = {
   calendars: "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
   events: "https://www.googleapis.com/auth/calendar.events.readonly",
@@ -204,7 +205,7 @@ export const calendarReadOperations = {
 
 // Construct structured values field by field from the codec output. The host
 // supplies the handles separately, after tying them to the session and account.
-type EventRecord = McpValue<"calendar.events.get">;
+type EventRecord = McpValue<"calendar.events.list">["events"][number];
 type EventPoint = NonNullable<EventRecord["start"]>;
 function interval(from?: EventPoint, to?: EventPoint) {
   const start = from?.date ?? from?.dateTime;

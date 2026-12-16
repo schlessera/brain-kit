@@ -186,7 +186,6 @@ const note = (at: Install) =>
 const turns = (at: Install) =>
   readdirSync(at.dir)
     .filter((name) => name.startsWith("turn-"))
-    .sort()
     .map(
       (name) =>
         JSON.parse(readFileSync(join(at.dir, name), "utf8")) as {
@@ -269,6 +268,15 @@ test("killed after the approved side effect: the retried follow-up cannot apply 
   void poke(at, host).catch(() => {});
   await until(() => existsSync(join(at.dir, "reached-effect")), "reached-effect", 10_000);
   await host.kill();
+  // The host names turn files by PID. Establish chronology at the crash
+  // boundary, since neither PID order nor directory order records it.
+  const followUpResults = () =>
+    turns(at)
+      .filter((t) => t.followUp)
+      .map((t) => (t.result.ok ? "applied" : t.result.code));
+  expect(followUpResults(), "the original follow-up applied before restart").toStrictEqual([
+    "applied",
+  ]);
   expect(note(at)).toBe(WRITE.content as string);
   const [followUp] = executes(at);
   expect(followUp).toMatchObject({ status: "claimed" });
@@ -278,13 +286,10 @@ test("killed after the approved side effect: the retried follow-up cannot apply 
   expect(await poke(at, host)).toMatchObject({ recovered: 1 });
   clock(at, 14 * MINUTE);
   expect(await poke(at, host)).toMatchObject({ claimed: 1 });
-  const applied = turns(at)
-    .filter((t) => t.followUp)
-    .map((t) => (t.result.ok ? "applied" : t.result.code));
-  expect(applied, "EXACTLY_ONCE: the replay is refused by the changed base").toEqual([
-    "applied",
-    "stale_base",
-  ]);
+  expect(
+    followUpResults().sort(),
+    "EXACTLY_ONCE: the replay is refused by the changed base",
+  ).toStrictEqual(["applied", "stale_base"]);
   expect(note(at)).toBe(WRITE.content as string);
   expect(pending(at)).toEqual([]);
   expect(executes(at)[0]).toMatchObject({ status: "done" });

@@ -41,6 +41,8 @@ import {
 import {
   GOOGLE_OPERATION_SPECS,
   CALENDAR_READ_SCOPES,
+  CALENDAR_WRITE_SCOPE,
+  effectiveGoogleMode,
   hasCalendarScope,
   type CalendarScopeKind,
   GOOGLE_OPERATIONS,
@@ -112,6 +114,7 @@ function readGoogleSettingsPolicy(brainPath: string): GoogleSettingsPolicyRead {
       override: google.operations[id] ?? null,
     })),
     sendTo: [...google.gmail.send_to],
+    invite: [...google.calendar.invite],
     hiddenLabels: [...google.gmail.hidden_labels],
   };
 }
@@ -172,6 +175,19 @@ function googleScopeReads(
     needed.add("email");
   }
   if (googlePolicyWrites(policy)) needed.add(GOOGLE_GMAIL_WRITE_SCOPE);
+  // Calendar privacy cannot be verified, so even a no-guest change is irreversible.
+  if (
+    calendar &&
+    GOOGLE_OPERATIONS.some((operation) => {
+      const spec = GOOGLE_OPERATION_SPECS[operation];
+      return (
+        spec.service === "calendar" &&
+        spec.base !== "read" &&
+        effectiveGoogleMode(policy, operation, "irreversible").mode !== "deny"
+      );
+    })
+  )
+    needed.add(CALENDAR_WRITE_SCOPE);
   const reads: GoogleScopeRead[] = [...needed].map((scope) => ({
     scope: held.get(scope) ?? scope,
     granted: held.has(scope),
@@ -513,6 +529,12 @@ export function editGooglePolicy(current: string | null, edit: GooglePolicyEdit)
         );
         if (Object.keys(overrides).length) after.operations = overrides;
         else delete after.operations;
+      } else if ("invite" in edit) {
+        const calendar = after.calendar;
+        after.calendar = {
+          ...(calendar && typeof calendar === "object" && !Array.isArray(calendar) ? calendar : {}),
+          invite: [...edit.invite],
+        };
       } else {
         const gmail = (
           after.gmail && typeof after.gmail === "object" && !Array.isArray(after.gmail)
@@ -541,6 +563,8 @@ function googleEditRationale(edit: GooglePolicyEdit): string {
     return `Settings: set Google reads to ${MODE_WORDS[edit.modes.read]}, reversible changes to ${MODE_WORDS[edit.modes.reversible]} and irreversible changes to ${MODE_WORDS[edit.modes.irreversible]}.`;
   if ("operations" in edit)
     return `Settings: set Google's per-operation modes (${count(Object.keys(edit.operations).length, "override", "overrides")}).`;
+  if ("invite" in edit)
+    return `Set who Brain may invite to Calendar events (${count(edit.invite.length, "entry", "entries")}).`;
   if ("send_to" in edit)
     return `Settings: set who Gmail may send to (${count(edit.send_to.length, "entry", "entries")}).`;
   return `Settings: set the Gmail labels no tool may see (${count(edit.hidden_labels.length, "label", "labels")}).`;

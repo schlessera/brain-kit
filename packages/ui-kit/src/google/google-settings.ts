@@ -57,6 +57,8 @@ export interface GooglePolicyView {
   operations: readonly GoogleOperationOverrideView[];
   /** `gmail.send_to`, in the policy's order and spelling. */
   sendTo: readonly string[];
+  /** A host without invitation editing omits this field. */
+  invite?: readonly string[];
   /** `gmail.hidden_labels`, in the policy's order and spelling. */
   hiddenLabels: readonly string[];
 }
@@ -66,17 +68,18 @@ export interface GooglePolicyView {
  * changes, never a delta. `modes` is the whole `google.modes` object,
  * `operations` the whole `google.operations` map (an operation with no
  * override is absent), and `send_to` and `hidden_labels` the whole
- * `google.gmail` list. The container hands it to the policy proposals, and
+ * `google.gmail` list. `invite` replaces `google.calendar.invite`. The container hands it to the policy proposals, and
  * nothing changes until the owner approves the review.
  */
 export type GooglePolicyEdit =
   | { modes: GooglePolicyModesView }
   | { operations: Record<string, GooglePolicyModeView> }
+  | { invite: string[] }
   | { send_to: string[] }
   | { hidden_labels: string[] };
 
 /** The key an edit changes. */
-export type GooglePolicyField = "modes" | "operations" | "send_to" | "hidden_labels";
+export type GooglePolicyField = "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
 
 export const MODE_WORDS: Record<GooglePolicyModeView, string> = {
   deny: "Deny",
@@ -381,8 +384,8 @@ export interface GoogleDisconnectAnswer {
   home: { removed: readonly string[]; failed: readonly { name: string; code: string }[] };
   stores: readonly { store: string; outcome: "purged" | "failed" }[];
   /**
-   * The Gmail writes the disconnect cancelled that may have reached Google
-   * and still ran when the purge began (#5756; #5599 item 35): whether Gmail
+   * The Google writes the disconnect cancelled that may have reached Google
+   * and still ran when the purge began (#5756; #5599 item 35): whether Google
    * made each is unknown, and none keeps an audit line. Absent reads as none.
    */
   unrecordedWrites?: number;
@@ -407,11 +410,12 @@ export const TOKEN_FILE = "token.enc";
 const PURGE_WORDS: Record<string, string> = {
   [HOME_PURGE]: "The token and the account's other Google files on this host",
   google_read_grants: "Chats' read grants",
-  google_read_answers: "Google's read requests and how they were answered",
+  google_read_answers: "Google read and Calendar write confirmations",
   google_read_items: "Mail details kept to name read requests",
   google_calendar_handles: "Calendar handles and event details for approvals",
   google_read_item_gaps: "Notes of where those details are incomplete",
   google_call_events: "The record of each Google call",
+  google_write_receipts: "Google write receipts in chats you delete",
 };
 
 /** A store's words; one the kit has no words for is shown as itself. */
@@ -423,7 +427,7 @@ const UNREACHABLE_WORDS: Record<string, string> = {
   exports: "Exports you made",
   note_history: "Notes in your brain's git history",
   activity_records: "Other tools' calls listed in Activity",
-  gmail_write_receipts: "Gmail write receipts in the governance log",
+  gmail_write_receipts: "Google write receipts in kept chats",
   turn_journals: "Turn journals",
   offline_devices: "Chats on devices that were offline",
   google_always_choices: "Always choices saved on your Google account",

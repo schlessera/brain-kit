@@ -420,7 +420,7 @@ function ToolCallEntryView({
       </div>
     );
   // Google's approval of a read is its own row (#5208): no tool ran under this id, and no result follows.
-  if (toolCall.approvalKind === "google" && isGoogleReadRequest(toolCall.input))
+  if (toolCall.approvalKind === "google" && isGoogleReadRequest(toolCall))
     return (
       <div data-tool-call={toolCall.id}>
         <GoogleReadApproval toolCall={toolCall} onApproval={onApproval} />

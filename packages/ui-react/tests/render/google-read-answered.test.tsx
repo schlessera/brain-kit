@@ -234,6 +234,64 @@ function openAll(container: HTMLElement): string[] {
   );
 }
 
+test("Calendar displays a one-time answer as an inert receipt once even after replay", async () => {
+  const { root } = pageRoot(() => Response.json({ grants: [] }));
+  const page = openChat(root);
+  try {
+    page.say("t1", "Calling Calendar.");
+    page.end("t1");
+    const answer = {
+      id: "calendar-write:loom",
+      sessionId: SESSION,
+      turnId: "t1",
+      at: AT,
+      separate: false,
+      tool: "create_event",
+      choice: "ALLOW_ONCE",
+      choices: ["ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "DENY_ONCE"],
+      labels: ["Allow all future changes", "Always for these guests", "Decline"],
+      message: "**Assembly** <img src='loom'> [Open](https://ithaca.example/loom)",
+      question: "Allow create_event?\u202e",
+    };
+    const deliver = (data: typeof answer) =>
+      act(() =>
+        page.socket.deliver({
+          type: "google_calendar_answered",
+          sessionId: SESSION,
+          turnId: data.turnId,
+          answer: data,
+        }),
+      );
+    deliver(answer);
+    deliver(answer);
+    deliver({ ...answer, id: "calendar-write:wrong", sessionId: "other" });
+    deliver({ ...answer, id: "calendar-write:invalid", choice: "ALLOW_AUDIENCE_ALWAYS" });
+    deliver({
+      ...answer,
+      id: "calendar-write:journal",
+      turnId: "separate",
+      separate: true,
+      tool: "delete_event",
+      question: "Allow delete_event?",
+    });
+    await act(flushPromises);
+    const receipts = page.view.container.querySelectorAll<HTMLElement>("[data-calendar-answered]");
+    expect(receipts, "CALENDAR_DIALOG_OWNER").toHaveLength(2);
+    const first = receipts[0]!;
+    expect(first.querySelector("summary")?.textContent).toContain("Allowed once");
+    expect(first.textContent).toContain("Allow all future changes");
+    expect(first.textContent).toContain("Allow create_event?");
+    expect(first.textContent).not.toContain("\u202e");
+    expect(first.textContent).toContain("Assembly");
+    for (const choice of answer.choices) expect(first.textContent).toContain(choice);
+    expect(first.querySelector("img, a, button, input")).toBeNull();
+    expect(receipts[1]!.textContent).toContain("Separate change");
+    expect(page.lines()).toHaveLength(0);
+  } finally {
+    page.done();
+  }
+});
+
 describe("answered Google reads in the open chat (#5215)", () => {
   const LIVE = [
     {

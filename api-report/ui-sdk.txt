@@ -433,6 +433,7 @@ export "." (./src/index.ts)
   type ServerConversationWork
   type ServerDialogueHistory
   type ServerError
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -746,6 +747,7 @@ export "./client" (./src/client/index.ts)
   type BridgeToolName
   type BudgetObservation
   type BudgetScope
+  CALENDAR_CHANGE_FIELDS
   CALENDAR_EVENT_CONTRACT
   CALENDAR_EVENT_INPUT
   CALENDAR_READ_CONTRACT
@@ -993,6 +995,8 @@ export "./client" (./src/client/index.ts)
   GMAIL_WRITE_TOOL_NAMES
   GOOGLE_APPROVAL_CARD_BYTES
   GOOGLE_APPROVAL_MESSAGE_SCHEMA
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA
   GOOGLE_CLASS_MODES
   GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA
   GOOGLE_ERROR_CODES
@@ -1037,6 +1041,7 @@ export "./client" (./src/client/index.ts)
   GOOGLE_TRAINING_VOICE_RECIPIENT_SCHEMA
   GOOGLE_TRAINING_WARNING_SCHEMA
   GOOGLE_VIEWS
+  GOOGLE_WRITE_APPROVAL_SCHEMA
   GOOGLE_WRITE_SUCCESS_SCHEMA
   type GeoCoords
   type GeoRequestOptions
@@ -1097,6 +1102,8 @@ export "./client" (./src/client/index.ts)
   type GmailWriteToolName
   type GoogleAddressRefusal
   type GoogleApprovalMessage
+  type GoogleCalendarAnswered
+  type GoogleCalendarApproval
   type GoogleDisconnectPreviewRead
   type GoogleDisconnectResultRead
   type GoogleEndpointCheckRead
@@ -1132,6 +1139,7 @@ export "./client" (./src/client/index.ts)
   type GoogleUndoResult
   type GoogleUndoUnknownChange
   type GoogleView
+  type GoogleWriteApproval
   type GoogleWriteSuccess
   type GovernedStatus
   type GovernedUnavailableReason
@@ -1420,6 +1428,7 @@ export "./client" (./src/client/index.ts)
   type ServerDialogueHistory
   type ServerError
   type ServerFrameHandlers
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -1622,6 +1631,7 @@ export "./client" (./src/client/index.ts)
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
+  googleSessionContracts
   googleTrainingRecipientKey
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
@@ -2373,6 +2383,7 @@ export "./protocol" (./src/protocol.ts)
   type ServerConversationWork
   type ServerDialogueHistory
   type ServerError
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -2726,6 +2737,7 @@ export "./schemas" (./src/schemas.ts)
   serverConversationWorkSchema
   serverDialogueHistorySchema
   serverErrorSchema
+  serverGoogleCalendarAnsweredSchema
   serverGoogleReadAnsweredSchema
   serverHandoffDraftSchema
   serverHandoffReceiptSchema
@@ -2971,6 +2983,7 @@ export "./server" (./src/server/index.ts)
   type BridgeToolName
   type BudgetObservation
   type BudgetScope
+  CALENDAR_CHANGE_FIELDS
   CALENDAR_EVENT_CONTRACT
   CALENDAR_EVENT_INPUT
   CALENDAR_READ_CONTRACT
@@ -3239,6 +3252,8 @@ export "./server" (./src/server/index.ts)
   GMAIL_WRITE_TOOL_NAMES
   GOOGLE_APPROVAL_CARD_BYTES
   GOOGLE_APPROVAL_MESSAGE_SCHEMA
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA
   GOOGLE_CLASS_MODES
   GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA
   GOOGLE_ERROR_CODES
@@ -3283,6 +3298,7 @@ export "./server" (./src/server/index.ts)
   GOOGLE_TRAINING_VOICE_RECIPIENT_SCHEMA
   GOOGLE_TRAINING_WARNING_SCHEMA
   GOOGLE_VIEWS
+  GOOGLE_WRITE_APPROVAL_SCHEMA
   GOOGLE_WRITE_SUCCESS_SCHEMA
   type GeoConfig
   type GeoConfigInput
@@ -3345,6 +3361,8 @@ export "./server" (./src/server/index.ts)
   type GmailWriteToolName
   type GoogleAddressRefusal
   type GoogleApprovalMessage
+  type GoogleCalendarAnswered
+  type GoogleCalendarApproval
   type GoogleDisconnectPreviewRead
   type GoogleDisconnectResultRead
   type GoogleEndpointCheckRead
@@ -3381,6 +3399,7 @@ export "./server" (./src/server/index.ts)
   type GoogleUndoResult
   type GoogleUndoUnknownChange
   type GoogleView
+  type GoogleWriteApproval
   type GoogleWriteSuccess
   type GovernedStatus
   type GovernedUnavailableReason
@@ -3688,6 +3707,7 @@ export "./server" (./src/server/index.ts)
   type ServerConversationWork
   type ServerDialogueHistory
   type ServerError
+  type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
   type ServerHandoffReceipt
@@ -3945,6 +3965,7 @@ export "./server" (./src/server/index.ts)
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
+  googleSessionContracts
   googleTrainingRecipientKey
   handleApifyTool
   handleAskUser
@@ -4140,6 +4161,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type Block
   type BlockKind
   type BridgeToolName
+  CALENDAR_CHANGE_FIELDS
   CALENDAR_EVENT_CONTRACT
   CALENDAR_EVENT_INPUT
   CALENDAR_READ_CONTRACT
@@ -4267,6 +4289,8 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   GMAIL_WRITE_TOOL_NAMES
   GOOGLE_APPROVAL_CARD_BYTES
   GOOGLE_APPROVAL_MESSAGE_SCHEMA
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA
   GOOGLE_CLASS_MODES
   GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA
   GOOGLE_ERROR_CODES
@@ -4311,6 +4335,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   GOOGLE_TRAINING_VOICE_RECIPIENT_SCHEMA
   GOOGLE_TRAINING_WARNING_SCHEMA
   GOOGLE_VIEWS
+  GOOGLE_WRITE_APPROVAL_SCHEMA
   GOOGLE_WRITE_SUCCESS_SCHEMA
   type GetCurrentLocationInput
   type GetSearchContentInput
@@ -4368,6 +4393,8 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type GmailWriteToolName
   type GoogleAddressRefusal
   type GoogleApprovalMessage
+  type GoogleCalendarAnswered
+  type GoogleCalendarApproval
   type GoogleErrorCode
   type GoogleMailApproval
   type GoogleNoteBody
@@ -4385,6 +4412,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type GoogleTrainingRecipient
   type GoogleTrainingWarning
   type GoogleView
+  type GoogleWriteApproval
   type GoogleWriteSuccess
   IMAGE_MARKUP_PAYLOAD_SCHEMA
   IMAGE_MASK_PAYLOAD_SCHEMA
@@ -4500,6 +4528,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   githubBoundedList
   githubDirectUrl
   githubSearchUrl
+  googleSessionContracts
   googleTrainingRecipientKey
   isGithubDetailPart
   isGithubRepositoryName
@@ -7820,6 +7849,19 @@ signatures (every public export and the types it is made of)
     }
   BudgetScope (packages/ui-sdk/src/turn-budgets.ts)
     export type BudgetScope = "turn" | "session" | "day";
+  CALENDAR_CHANGE_FIELDS (packages/ui-sdk/src/tool-contracts/google.ts)
+    const CALENDAR_CHANGE_FIELDS: z.ZodObject<{
+        description: z.ZodString;
+        end: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+        location: z.ZodString;
+        start: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+        title: z.ZodString;
+        visibility: z.ZodEnum<{
+            default: "default";
+            private: "private";
+            public: "public";
+        }>;
+    }, z.core.$strict>;
   CALENDAR_EVENT_CONTRACT (packages/ui-sdk/src/tool-contracts/google.ts)
     const CALENDAR_EVENT_CONTRACT: ToolContract<"brain_google_calendar_event", z.ZodObject<{
         action: z.ZodEnum<{
@@ -12341,6 +12383,101 @@ signatures (every public export and the types it is made of)
             local: z.ZodString;
         }, z.core.$strict>>;
     }, z.core.$strict>;
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+    const GOOGLE_CALENDAR_ANSWERED_SCHEMA: z.ZodObject<{
+        at: z.ZodInt;
+        choice: z.ZodLiteral<"ALLOW_ONCE">;
+        choices: z.ZodArray<z.ZodEnum<{
+            ALLOW_AUDIENCE_ALWAYS: "ALLOW_AUDIENCE_ALWAYS";
+            ALLOW_ONCE: "ALLOW_ONCE";
+            ALLOW_OWNER_ALWAYS: "ALLOW_OWNER_ALWAYS";
+            ALLOW_RESOURCE_ALWAYS: "ALLOW_RESOURCE_ALWAYS";
+            ALLOW_TOOL_ALWAYS: "ALLOW_TOOL_ALWAYS";
+            DENY_ONCE: "DENY_ONCE";
+        }>>;
+        id: z.ZodString;
+        labels: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        message: z.ZodOptional<z.ZodString>;
+        question: z.ZodOptional<z.ZodString>;
+        separate: z.ZodBoolean;
+        sessionId: z.ZodString;
+        tool: z.ZodEnum<{
+            create_event: "create_event";
+            delete_event: "delete_event";
+            respond_to_event: "respond_to_event";
+            update_event: "update_event";
+        }>;
+        turnId: z.ZodString;
+    }, z.core.$strict>;
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+    const GOOGLE_CALENDAR_APPROVAL_SCHEMA: z.ZodObject<{
+        effect: z.ZodLiteral<"irreversible">;
+        entities: z.ZodArray<z.ZodString>;
+        offers: z.ZodObject<{
+            allow_always: z.ZodLiteral<false>;
+            allow_for_session: z.ZodLiteral<false>;
+        }, z.core.$strict>;
+        operation: z.ZodEnum<{
+            "calendar.event.create": "calendar.event.create";
+            "calendar.event.delete": "calendar.event.delete";
+            "calendar.event.respond": "calendar.event.respond";
+            "calendar.event.update": "calendar.event.update";
+        }>;
+        payload: z.ZodObject<{
+            account: z.ZodString;
+            after: z.ZodNullable<z.ZodObject<{
+                description: z.ZodString;
+                end: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                location: z.ZodString;
+                start: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                title: z.ZodString;
+                visibility: z.ZodEnum<{
+                    default: "default";
+                    private: "private";
+                    public: "public";
+                }>;
+            }, z.core.$strict>>;
+            attendees: z.ZodArray<z.ZodString>;
+            before: z.ZodNullable<z.ZodObject<{
+                description: z.ZodString;
+                end: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                location: z.ZodString;
+                start: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                title: z.ZodString;
+                visibility: z.ZodEnum<{
+                    default: "default";
+                    private: "private";
+                    public: "public";
+                }>;
+            }, z.core.$strict>>;
+            calendar: z.ZodString;
+            comment: z.ZodOptional<z.ZodString>;
+            compensation: z.ZodBoolean;
+            eventId: z.ZodNullable<z.ZodString>;
+            notification: z.ZodEnum<{
+                all: "all";
+                external_only: "external_only";
+                none: "none";
+            }>;
+            organizer: z.ZodOptional<z.ZodString>;
+            previousAttendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            previousComment: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            previousResponse: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>, z.ZodLiteral<"needsAction">]>>>;
+            privacy: z.ZodLiteral<"unverified">;
+            response: z.ZodOptional<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>>;
+            scope: z.ZodNullable<z.ZodLiteral<"instance">>;
+            snapshot: z.ZodNullable<z.ZodString>;
+        }, z.core.$strict>;
+        tainted: z.ZodBoolean;
+    }, z.core.$strict>;
   GOOGLE_CLASS_MODES (packages/common/src/google/policy.ts)
     const GOOGLE_CLASS_MODES: Readonly<{
         readonly irreversible: readonly ["deny", "ask"];
@@ -12829,6 +12966,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>, z.ZodObject<{
         send_to: z.ZodArray<z.ZodString>;
     }, z.core.$strict>, z.ZodObject<{
+        invite: z.ZodArray<z.ZodString>;
+    }, z.core.$strict>, z.ZodObject<{
         hidden_labels: z.ZodArray<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
     }, z.core.$strict>]>;
   GOOGLE_READ_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
@@ -13051,7 +13190,21 @@ signatures (every public export and the types it is made of)
     const GOOGLE_READ_OPERATIONS: readonly ["calendar.calendars.list", "calendar.events.list", "calendar.events.search", "calendar.events.get", "calendar.freebusy", "gmail.search", "gmail.thread.get", "gmail.message.get", "gmail.draft.get", "gmail.labels.list"];
   GOOGLE_RESULT_SCHEMAS (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_RESULT_SCHEMAS: {
-        readonly brain_google_calendar_event: z.ZodObject<{
+        readonly brain_google_calendar_event: z.ZodUnion<readonly [z.ZodObject<{
+            admission: z.ZodLiteral<"card">;
+            effect: z.ZodLiteral<"irreversible">;
+            ok: z.ZodLiteral<true>;
+            operation: z.ZodEnum<{
+                "calendar.event.create": "calendar.event.create";
+                "calendar.event.delete": "calendar.event.delete";
+                "calendar.event.update": "calendar.event.update";
+            }>;
+            result: z.ZodObject<{
+                calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                event: z.ZodString;
+            }, z.core.$strict>;
+            tool: z.ZodLiteral<"brain_google_calendar_event">;
+        }, z.core.$strict>, z.ZodObject<{
             error: z.ZodObject<{
                 code: z.ZodEnum<{
                     already_sent: "already_sent";
@@ -13088,7 +13241,7 @@ signatures (every public export and the types it is made of)
                 brain_google_gmail_send: "brain_google_gmail_send";
                 brain_google_gmail_trash: "brain_google_gmail_trash";
             }>;
-        }, z.core.$strict>;
+        }, z.core.$strict>]>;
         readonly brain_google_calendar_read: z.ZodUnion<readonly [z.ZodObject<{
             ok: z.ZodLiteral<true>;
             result: z.ZodUnion<readonly [z.ZodObject<{
@@ -13322,7 +13475,17 @@ signatures (every public export and the types it is made of)
                 brain_google_gmail_trash: "brain_google_gmail_trash";
             }>;
         }, z.core.$strict>]>;
-        readonly brain_google_calendar_respond: z.ZodObject<{
+        readonly brain_google_calendar_respond: z.ZodUnion<readonly [z.ZodObject<{
+            admission: z.ZodLiteral<"card">;
+            effect: z.ZodLiteral<"irreversible">;
+            ok: z.ZodLiteral<true>;
+            operation: z.ZodLiteral<"calendar.event.respond">;
+            result: z.ZodObject<{
+                calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                event: z.ZodString;
+            }, z.core.$strict>;
+            tool: z.ZodLiteral<"brain_google_calendar_respond">;
+        }, z.core.$strict>, z.ZodObject<{
             error: z.ZodObject<{
                 code: z.ZodEnum<{
                     already_sent: "already_sent";
@@ -13359,7 +13522,7 @@ signatures (every public export and the types it is made of)
                 brain_google_gmail_send: "brain_google_gmail_send";
                 brain_google_gmail_trash: "brain_google_gmail_trash";
             }>;
-        }, z.core.$strict>;
+        }, z.core.$strict>]>;
         readonly brain_google_gmail_draft: z.ZodUnion<readonly [z.ZodObject<{
             admission: z.ZodEnum<{
                 card: "card";
@@ -14643,8 +14806,326 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   GOOGLE_VIEWS (packages/common/src/google/catalog.ts)
     const GOOGLE_VIEWS: readonly ["structured", "content"];
+  GOOGLE_WRITE_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+    const GOOGLE_WRITE_APPROVAL_SCHEMA: z.ZodUnion<readonly [z.ZodDiscriminatedUnion<[z.ZodObject<{
+        effect: z.ZodEnum<{
+            irreversible: "irreversible";
+            reversible: "reversible";
+        }>;
+        entities: z.ZodArray<z.ZodString>;
+        offers: z.ZodObject<{
+            allow_always: z.ZodBoolean;
+            allow_for_session: z.ZodBoolean;
+        }, z.core.$strict>;
+        operation: z.ZodLiteral<"gmail.modify">;
+        payload: z.ZodObject<{
+            add_label_ids: z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodEnum<{
+                BLUE_INFO: "BLUE_INFO";
+                BLUE_STAR: "BLUE_STAR";
+                CATEGORY_FORUMS: "CATEGORY_FORUMS";
+                CATEGORY_PERSONAL: "CATEGORY_PERSONAL";
+                CATEGORY_PROMOTIONS: "CATEGORY_PROMOTIONS";
+                CATEGORY_SOCIAL: "CATEGORY_SOCIAL";
+                CATEGORY_UPDATES: "CATEGORY_UPDATES";
+                CHAT: "CHAT";
+                DRAFT: "DRAFT";
+                GREEN_CHECK: "GREEN_CHECK";
+                GREEN_CIRCLE: "GREEN_CIRCLE";
+                GREEN_STAR: "GREEN_STAR";
+                IMPORTANT: "IMPORTANT";
+                INBOX: "INBOX";
+                ORANGE_GUILLEMET: "ORANGE_GUILLEMET";
+                ORANGE_STAR: "ORANGE_STAR";
+                PURPLE_QUESTION: "PURPLE_QUESTION";
+                PURPLE_STAR: "PURPLE_STAR";
+                RED_BANG: "RED_BANG";
+                RED_CIRCLE: "RED_CIRCLE";
+                RED_STAR: "RED_STAR";
+                SENT: "SENT";
+                SPAM: "SPAM";
+                STARRED: "STARRED";
+                TRASH: "TRASH";
+                UNREAD: "UNREAD";
+                YELLOW_BANG: "YELLOW_BANG";
+                YELLOW_STAR: "YELLOW_STAR";
+            }>]>>;
+            message_ids: z.ZodArray<z.ZodString>;
+            remove_label_ids: z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodEnum<{
+                BLUE_INFO: "BLUE_INFO";
+                BLUE_STAR: "BLUE_STAR";
+                CATEGORY_FORUMS: "CATEGORY_FORUMS";
+                CATEGORY_PERSONAL: "CATEGORY_PERSONAL";
+                CATEGORY_PROMOTIONS: "CATEGORY_PROMOTIONS";
+                CATEGORY_SOCIAL: "CATEGORY_SOCIAL";
+                CATEGORY_UPDATES: "CATEGORY_UPDATES";
+                CHAT: "CHAT";
+                DRAFT: "DRAFT";
+                GREEN_CHECK: "GREEN_CHECK";
+                GREEN_CIRCLE: "GREEN_CIRCLE";
+                GREEN_STAR: "GREEN_STAR";
+                IMPORTANT: "IMPORTANT";
+                INBOX: "INBOX";
+                ORANGE_GUILLEMET: "ORANGE_GUILLEMET";
+                ORANGE_STAR: "ORANGE_STAR";
+                PURPLE_QUESTION: "PURPLE_QUESTION";
+                PURPLE_STAR: "PURPLE_STAR";
+                RED_BANG: "RED_BANG";
+                RED_CIRCLE: "RED_CIRCLE";
+                RED_STAR: "RED_STAR";
+                SENT: "SENT";
+                SPAM: "SPAM";
+                STARRED: "STARRED";
+                TRASH: "TRASH";
+                UNREAD: "UNREAD";
+                YELLOW_BANG: "YELLOW_BANG";
+                YELLOW_STAR: "YELLOW_STAR";
+            }>]>>;
+        }, z.core.$strict>;
+        tainted: z.ZodBoolean;
+    }, z.core.$strict>, z.ZodObject<{
+        effect: z.ZodLiteral<"irreversible">;
+        entities: z.ZodArray<z.ZodString>;
+        offers: z.ZodObject<{
+            allow_always: z.ZodBoolean;
+            allow_for_session: z.ZodBoolean;
+        }, z.core.$strict>;
+        operation: z.ZodLiteral<"gmail.trash">;
+        payload: z.ZodObject<{
+            message_ids: z.ZodArray<z.ZodString>;
+        }, z.core.$strict>;
+        tainted: z.ZodBoolean;
+    }, z.core.$strict>, z.ZodObject<{
+        effect: z.ZodEnum<{
+            irreversible: "irreversible";
+            reversible: "reversible";
+        }>;
+        entities: z.ZodArray<z.ZodString>;
+        offers: z.ZodObject<{
+            allow_always: z.ZodBoolean;
+            allow_for_session: z.ZodBoolean;
+        }, z.core.$strict>;
+        operation: z.ZodLiteral<"gmail.draft.save">;
+        payload: z.ZodObject<{
+            action: z.ZodEnum<{
+                create: "create";
+                reply: "reply";
+                update: "update";
+            }>;
+            draft_id: z.ZodNullable<z.ZodString>;
+            message: z.ZodObject<{
+                bcc: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+                body_text: z.ZodString;
+                bytes: z.ZodNumber;
+                cc: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+                digest: z.ZodString;
+                from: z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>;
+                in_reply_to: z.ZodArray<z.ZodString>;
+                references: z.ZodArray<z.ZodString>;
+                reply_to: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+                subject: z.ZodNullable<z.ZodString>;
+                to: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+            }, z.core.$strict>;
+            quoted_original: z.ZodOptional<z.ZodObject<{
+                appended_by: z.ZodLiteral<"google">;
+                body_text: z.ZodString;
+                message_id: z.ZodString;
+            }, z.core.$strict>>;
+            thread_id: z.ZodNullable<z.ZodString>;
+            undo_unavailable: z.ZodOptional<z.ZodObject<{
+                fields: z.ZodArray<z.ZodEnum<{
+                    bcc: "bcc";
+                    body: "body";
+                    cc: "cc";
+                    subject: "subject";
+                    to: "to";
+                }>>;
+                reason: z.ZodEnum<{
+                    snapshot_not_restorable: "snapshot_not_restorable";
+                    undo_would_clear: "undo_would_clear";
+                }>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
+        tainted: z.ZodBoolean;
+    }, z.core.$strict>, z.ZodObject<{
+        effect: z.ZodLiteral<"irreversible">;
+        entities: z.ZodArray<z.ZodString>;
+        offers: z.ZodObject<{
+            allow_always: z.ZodBoolean;
+            allow_for_session: z.ZodBoolean;
+        }, z.core.$strict>;
+        operation: z.ZodLiteral<"gmail.draft.send">;
+        payload: z.ZodObject<{
+            draft_id: z.ZodString;
+            include_signature: z.ZodLiteral<false>;
+            message: z.ZodObject<{
+                bcc: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+                body_text: z.ZodString;
+                bytes: z.ZodNumber;
+                cc: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+                digest: z.ZodString;
+                from: z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>;
+                in_reply_to: z.ZodArray<z.ZodString>;
+                references: z.ZodArray<z.ZodString>;
+                reply_to: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+                subject: z.ZodNullable<z.ZodString>;
+                to: z.ZodArray<z.ZodObject<{
+                    address: z.ZodString;
+                    display_name: z.ZodNullable<z.ZodString>;
+                    domain: z.ZodString;
+                    local: z.ZodString;
+                }, z.core.$strict>>;
+            }, z.core.$strict>;
+            recipient_matches: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                address: z.ZodString;
+                entry: z.ZodNullable<z.ZodString>;
+                field: z.ZodEnum<{
+                    bcc: "bcc";
+                    cc: "cc";
+                    to: "to";
+                }>;
+            }, z.core.$strict>>>;
+            thread_id: z.ZodNullable<z.ZodString>;
+        }, z.core.$strict>;
+        tainted: z.ZodBoolean;
+    }, z.core.$strict>], "operation">, z.ZodObject<{
+        effect: z.ZodLiteral<"irreversible">;
+        entities: z.ZodArray<z.ZodString>;
+        offers: z.ZodObject<{
+            allow_always: z.ZodLiteral<false>;
+            allow_for_session: z.ZodLiteral<false>;
+        }, z.core.$strict>;
+        operation: z.ZodEnum<{
+            "calendar.event.create": "calendar.event.create";
+            "calendar.event.delete": "calendar.event.delete";
+            "calendar.event.respond": "calendar.event.respond";
+            "calendar.event.update": "calendar.event.update";
+        }>;
+        payload: z.ZodObject<{
+            account: z.ZodString;
+            after: z.ZodNullable<z.ZodObject<{
+                description: z.ZodString;
+                end: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                location: z.ZodString;
+                start: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                title: z.ZodString;
+                visibility: z.ZodEnum<{
+                    default: "default";
+                    private: "private";
+                    public: "public";
+                }>;
+            }, z.core.$strict>>;
+            attendees: z.ZodArray<z.ZodString>;
+            before: z.ZodNullable<z.ZodObject<{
+                description: z.ZodString;
+                end: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                location: z.ZodString;
+                start: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
+                title: z.ZodString;
+                visibility: z.ZodEnum<{
+                    default: "default";
+                    private: "private";
+                    public: "public";
+                }>;
+            }, z.core.$strict>>;
+            calendar: z.ZodString;
+            comment: z.ZodOptional<z.ZodString>;
+            compensation: z.ZodBoolean;
+            eventId: z.ZodNullable<z.ZodString>;
+            notification: z.ZodEnum<{
+                all: "all";
+                external_only: "external_only";
+                none: "none";
+            }>;
+            organizer: z.ZodOptional<z.ZodString>;
+            previousAttendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            previousComment: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            previousResponse: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>, z.ZodLiteral<"needsAction">]>>>;
+            privacy: z.ZodLiteral<"unverified">;
+            response: z.ZodOptional<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                tentative: "tentative";
+            }>>;
+            scope: z.ZodNullable<z.ZodLiteral<"instance">>;
+            snapshot: z.ZodNullable<z.ZodString>;
+        }, z.core.$strict>;
+        tainted: z.ZodBoolean;
+    }, z.core.$strict>]>;
   GOOGLE_WRITE_SUCCESS_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_WRITE_SUCCESS_SCHEMA: z.ZodUnion<readonly [z.ZodObject<{
+        admission: z.ZodLiteral<"card">;
+        effect: z.ZodLiteral<"irreversible">;
+        ok: z.ZodLiteral<true>;
+        operation: z.ZodLiteral<"calendar.event.respond">;
+        result: z.ZodObject<{
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            event: z.ZodString;
+        }, z.core.$strict>;
+        tool: z.ZodLiteral<"brain_google_calendar_respond">;
+    }, z.core.$strict>, z.ZodObject<{
+        admission: z.ZodLiteral<"card">;
+        effect: z.ZodLiteral<"irreversible">;
+        ok: z.ZodLiteral<true>;
+        operation: z.ZodEnum<{
+            "calendar.event.create": "calendar.event.create";
+            "calendar.event.delete": "calendar.event.delete";
+            "calendar.event.update": "calendar.event.update";
+        }>;
+        result: z.ZodObject<{
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            event: z.ZodString;
+        }, z.core.$strict>;
+        tool: z.ZodLiteral<"brain_google_calendar_event">;
+    }, z.core.$strict>, z.ZodObject<{
         admission: z.ZodEnum<{
             card: "card";
             policy: "policy";
@@ -15009,6 +15490,10 @@ signatures (every public export and the types it is made of)
         references: string[];
         body_text: string | null;
     }
+  GoogleCalendarAnswered (packages/ui-sdk/src/tool-contracts/google.ts)
+    export type GoogleCalendarAnswered = z.infer<typeof GOOGLE_CALENDAR_ANSWERED_SCHEMA>;
+  GoogleCalendarApproval (packages/ui-sdk/src/tool-contracts/google.ts)
+    export type GoogleCalendarApproval = z.infer<typeof GOOGLE_CALENDAR_APPROVAL_SCHEMA>;
   GoogleDisconnectPreviewRead (packages/ui-sdk/src/google-settings.ts)
     export interface GoogleDisconnectPreviewRead {
         credential: {
@@ -15100,7 +15585,7 @@ signatures (every public export and the types it is made of)
   GooglePermissionRequest (packages/ui-sdk/src/server/backend.ts)
     export type GooglePermissionRequest = Omit<PermissionRequest, "kind" | "input"> & {
         kind: "google";
-        input: import("../tool-contracts/google.js").GooglePermissionInput | import("../tool-contracts/google.js").GoogleMailApproval;
+        input: import("../tool-contracts/google.js").GooglePermissionInput | import("../tool-contracts/google.js").GoogleWriteApproval;
     };
   GooglePolicyEdit (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GooglePolicyEdit = z.infer<typeof GOOGLE_POLICY_EDIT_SCHEMA>;
@@ -15167,6 +15652,7 @@ signatures (every public export and the types it is made of)
             override: GooglePolicyModeRead | null;
         }>;
         sendTo: string[];
+        invite?: string[];
         hiddenLabels: string[];
     }
   GoogleSettingsRead (packages/ui-sdk/src/google-settings.ts)
@@ -15273,6 +15759,7 @@ signatures (every public export and the types it is made of)
     }
   GoogleUndoEntry (packages/ui-sdk/src/turn-journal.ts)
     export interface GoogleUndoEntry {
+        compensation?: boolean;
         inverseId: string;
         callId: string;
         turnId: string;
@@ -15295,7 +15782,7 @@ signatures (every public export and the types it is made of)
         };
     }
   GoogleUndoReason (packages/ui-sdk/src/turn-journal.ts)
-    export type GoogleUndoReason = "undo_running" | "undone" | "undone_partly" | "outcome_unknown" | "undo_outcome_unknown" | "expired" | "write_in_progress" | "draft_cannot_be_deleted" | "undo_would_clear" | "snapshot_not_restorable" | "nothing_to_undo" | "record_unreadable";
+    export type GoogleUndoReason = "separate_approval" | "undo_running" | "undone" | "undone_partly" | "outcome_unknown" | "undo_outcome_unknown" | "expired" | "write_in_progress" | "draft_cannot_be_deleted" | "undo_would_clear" | "snapshot_not_restorable" | "nothing_to_undo" | "record_unreadable";
   GoogleUndoResult (packages/ui-sdk/src/turn-journal.ts)
     export type GoogleUndoResult = {
         ok: true;
@@ -15338,6 +15825,8 @@ signatures (every public export and the types it is made of)
     }
   GoogleView (packages/common/src/google/catalog.ts)
     export type GoogleView = (typeof GOOGLE_VIEWS)[number];
+  GoogleWriteApproval (packages/ui-sdk/src/tool-contracts/google.ts)
+    export type GoogleWriteApproval = z.infer<typeof GOOGLE_WRITE_APPROVAL_SCHEMA>;
   GoogleWriteSuccess (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleWriteSuccess = z.infer<typeof GOOGLE_WRITE_SUCCESS_SCHEMA>;
   GovernedStatus (packages/ui-sdk/src/protocol.ts)
@@ -19113,6 +19602,13 @@ signatures (every public export and the types it is made of)
     } & {
         onAny?: (frame: ConsumerServerMessage) => void;
     };
+  ServerGoogleCalendarAnswered (packages/ui-sdk/src/protocol.ts)
+    export interface ServerGoogleCalendarAnswered extends SessionScoped {
+        sessionId: string;
+        turnId: string;
+        type: "google_calendar_answered";
+        answer: import("./tool-contracts/google.js").GoogleCalendarAnswered;
+    }
   ServerGoogleReadAnswered (packages/ui-sdk/src/protocol.ts)
     export interface ServerGoogleReadAnswered extends SessionScoped {
         type: "google_read_answered";
@@ -19195,7 +19691,7 @@ signatures (every public export and the types it is made of)
         instruction?: string;
     }
   ServerMessage (packages/ui-sdk/src/protocol.ts)
-    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants;
+    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants;
   ServerMessageBlocks (packages/ui-sdk/src/protocol.ts)
     export interface ServerMessageBlocks extends SessionScoped {
         type: "message_blocks";
@@ -21439,6 +21935,8 @@ signatures (every public export and the types it is made of)
         owner: string;
         repo: string;
     } | null, q: string): string | null;
+  googleSessionContracts (packages/ui-sdk/src/tool-contracts/google.ts)
+    export function googleSessionContracts(calendar?: boolean | "reads" | "no-guests"): readonly ToolContract<GoogleToolName>[];
   googleTrainingRecipientKey (packages/ui-sdk/src/tool-contracts/google.ts)
     export function googleTrainingRecipientKey(recipient: GoogleTrainingRecipient): string;
   handleApifyTool (packages/ui-sdk/src/server/bridge-tools/apify.ts)
@@ -24141,6 +24639,8 @@ signatures (every public export and the types it is made of)
     const serverDialogueHistorySchema: z.ZodType<ServerDialogueHistory>;
   serverErrorSchema (packages/ui-sdk/src/schemas.ts)
     const serverErrorSchema: z.ZodType<ServerError>;
+  serverGoogleCalendarAnsweredSchema (packages/ui-sdk/src/schemas.ts)
+    const serverGoogleCalendarAnsweredSchema: z.ZodType<ServerGoogleCalendarAnswered>;
   serverGoogleReadAnsweredSchema (packages/ui-sdk/src/schemas.ts)
     const serverGoogleReadAnsweredSchema: z.ZodType<ServerGoogleReadAnswered>;
   serverHandoffDraftSchema (packages/ui-sdk/src/schemas.ts)
@@ -24612,6 +25112,7 @@ signatures (every public export and the types it is made of)
     export function sessionPromptContext(root: string, brainPath: string, sessionId: string): {
         acknowledge(id: string, providerId?: string, observedWire?: string): void;
         append(): string | undefined;
+        calendarRoster(): "no-guests" | "reads" | boolean;
         calendarTools(): boolean;
         prepare(original: string, facts: SessionPromptFacts): {
             id: string;

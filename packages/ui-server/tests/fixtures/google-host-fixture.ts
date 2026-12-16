@@ -96,9 +96,9 @@ export const googleTokenFetch = async () => Response.json({ access_token: "loom"
 /** The grant `brain google connect` stores; a write needs `connect --write`'s grant, with the Gmail write scope (#5518). */
 export const GOOGLE_READ_GRANT = ["https://www.googleapis.com/auth/gmail.readonly"];
 export const GOOGLE_WRITE_GRANT = [...GOOGLE_READ_GRANT, GOOGLE_GMAIL_WRITE_SCOPE];
-export const seedGoogleToken = (home: string, scopes: readonly string[] = GOOGLE_READ_GRANT) => writeGoogleTokenFile(home, {
+export const seedGoogleToken = (home: string, scopes: readonly string[] = GOOGLE_READ_GRANT, email = "odysseus@example.com") => writeGoogleTokenFile(home, {
   version: 1, clientId: "ithaca-client.apps.example.com", clientSecret: "loom-client", refreshToken: "loom-refresh",
-  account: { email: "odysseus@example.com" }, scopes: [...scopes],
+  account: { email }, scopes: [...scopes],
   connectedAt: "2026-07-12T09:00:00Z",
 }, GOOGLE_TEST_KEY);
 

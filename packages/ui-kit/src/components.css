@@ -3120,3 +3120,50 @@ button.bk-cal-row { cursor: pointer; }
   .bk-cal-bar span[data-kind] { inset-block: -3px; background: var(--bk-teal-ink); }
   .bk-cal-bar span[data-kind="overlaps"] { background: var(--bk-gold-ink); }
 }
+
+/* Calendar approvals use the same amber decision shell as mail. The
+   payload follows its own width, including inside the journal. */
+.bk-gca { min-width: 0; width: 100%; color: var(--bk-color-ink); overflow-wrap: anywhere; }
+.bk-gca-body {
+  container-type: inline-size;
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  font: 400 13px/1.5 "Plus Jakarta Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.bk-gca-audience {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bk-surface-tint-neutral);
+  border: 1px solid var(--bk-color-line);
+}
+.bk-gca [data-calendar-email] { display: flex; align-items: center; gap: 6px; }
+.bk-gca [data-calendar-email] svg { flex: none; }
+.bk-gca ul { padding: 0; margin: 2px 0 0; list-style: none; display: grid; gap: 4px 12px; }
+.bk-gca li, .bk-gca-target { font: 400 11.5px/1.6 "JetBrains Mono", monospace; }
+.bk-gca [data-change="added"] { color: var(--bk-teal-ink); }
+.bk-gca [data-change="removed"] { color: var(--bk-red-ink); }
+.bk-gca [data-calendar-compensation] { color: var(--bk-gold-ink); }
+.bk-gca dl, .bk-gca dd { margin: 0; }
+.bk-gca dl { display: grid; gap: 8px; }
+.bk-gca-field, .bk-gca-change { display: grid; gap: 3px 12px; }
+.bk-gca dt, .bk-gca-change dd > span {
+  font: 500 11.5px/1.6 "JetBrains Mono", monospace;
+  color: var(--bk-color-ink-mute);
+}
+.bk-gca-literal { white-space: pre-wrap; }
+.bk-gca-change { padding-top: 8px; border-top: 1px solid var(--bk-color-line); }
+.bk-gca-change dd { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 4px; }
+.bk-gca-change dd:first-of-type .bk-gca-literal { color: var(--bk-color-ink-mute); text-decoration: line-through; }
+.bk-gca-change dd:last-of-type { font-weight: 600; }
+.bk-gca summary { cursor: pointer; min-height: 44px; padding-block: 12px; box-sizing: border-box; font-size: 12px; color: var(--bk-color-ink-mute); }
+.bk-gca [data-calendar-unchanged] { border-block: 1px solid var(--bk-color-line); }
+.bk-gca details[open] { padding-bottom: 10px; }
+@container (min-width: 520px) {
+  .bk-gca ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bk-gca-field { grid-template-columns: 86px minmax(0, 1fr); }
+  .bk-gca-change { grid-template-columns: 86px repeat(2, minmax(0, 1fr)); }
+}

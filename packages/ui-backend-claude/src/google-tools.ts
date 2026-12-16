@@ -2,7 +2,7 @@ import type { z } from "zod";
 import { modelToolUseId } from "./tool-use-id.js";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import {
-  GOOGLE_TOOL_CONTRACTS,
+  googleSessionContracts,
   handleGoogleTool,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
@@ -21,10 +21,9 @@ export function registerGoogleTools(
   server: ReturnType<typeof createSdkMcpServer>["instance"],
   bridge: Pick<BackendBridge, "google">,
   observe?: (name: string, description: string, schema: z.ZodObject) => void,
-  calendarTools = true,
+  calendarTools: boolean | "reads" | "no-guests" = true,
 ) {
-  for (const contract of GOOGLE_TOOL_CONTRACTS) {
-    if (!calendarTools && contract.name.startsWith("brain_google_calendar_")) continue;
+  for (const contract of googleSessionContracts(calendarTools)) {
     // One definition feeds both the observed roster and the registration.
     const definition = {
       description: contract.description,

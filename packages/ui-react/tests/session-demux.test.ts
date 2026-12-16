@@ -183,6 +183,21 @@ describe("session demux (handleServerMessage)", () => {
       ["C", "t3"],
     ]) {
       handleServerMessage({
+        type: "google_calendar_answered",
+        sessionId,
+        turnId,
+        answer: {
+          id: "calendar-write:assembly",
+          sessionId,
+          turnId,
+          at: 1783846800000,
+          tool: "create_event",
+          choice: "ALLOW_ONCE",
+          choices: ["ALLOW_ONCE", "DENY_ONCE"],
+          separate: false,
+        },
+      });
+      handleServerMessage({
         type: "google_read_answered",
         sessionId,
         turnId,

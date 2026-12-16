@@ -74,6 +74,7 @@ const status = (over: Record<string, unknown> = {}) => ({
     services: ["gmail"],
     modes: { read: "allow", reversible: "ask", irreversible: "ask" },
     operations: OPERATIONS.map(([id, base]) => ({ id, base, override: null })),
+    invite: ["self", "telemachus@example.com"],
     sendTo: ["self", "*@example.com", "penelope@example.com"],
     hiddenLabels: ["Label_7"],
   },
@@ -282,6 +283,11 @@ for (const width of [320, 1280])
       expect(s.section.querySelector("[data-google-write]")).toBeNull();
       expect(s.section.querySelector("[data-google-scope='granted']")?.textContent).toContain(
         "Read calendars and events",
+      );
+      const invite = s.section.querySelector("[data-google-entries='invite']")!;
+      expect(invite.textContent).toContain("telemachus@example.com");
+      expect(invite.querySelector("input")?.getAttribute("aria-label")).toBe(
+        "Calendar invitee to add",
       );
       const control = s.section.querySelector<HTMLElement>("[data-google-class='read']")!;
       expect(control.textContent).toContain("Gmail and Calendar reads");

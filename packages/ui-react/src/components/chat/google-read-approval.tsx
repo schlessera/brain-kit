@@ -30,6 +30,7 @@ import { focusAfterDecision, singleKey } from "../../lib/single-key.js";
 import { useRefusedPressFocus } from "../../lib/refused-press-focus.js";
 import {
   GOOGLE_NOTE_DONT_WRITE,
+  googleReadInput,
   GOOGLE_TRAINING_DONT_SEND,
   type GoogleReadChoice,
 } from "../../lib/tool-approval.js";
@@ -58,7 +59,8 @@ export function googleReadItem(
  * Brain's own cards, the training warning (#5127) and the note card (#5126),
  * are drawn here too, each as its own card.
  */
-export function isGoogleReadRequest(input: unknown): boolean {
+export function isGoogleReadRequest(tool: ToolCall): boolean {
+  const input = googleReadInput(tool);
   return (
     GOOGLE_READ_APPROVAL_SCHEMA.safeParse(input).success ||
     GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(input).success ||
@@ -108,9 +110,10 @@ export function GoogleReadApproval({
     }
   }, [toolCall.id, toolCall.approvalRevision]);
   const pending = awaitsDecision(toolCall);
-  const request = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(toolCall.input);
-  const training = GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(toolCall.input);
-  const note = GOOGLE_NOTE_BODY_SCHEMA.safeParse(toolCall.input);
+  const input = googleReadInput(toolCall);
+  const request = GOOGLE_READ_APPROVAL_SCHEMA.safeParse(input);
+  const training = GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(input);
+  const note = GOOGLE_NOTE_BODY_SCHEMA.safeParse(input);
 
   function send(approved: boolean, google?: GoogleReadChoice | boolean) {
     if (

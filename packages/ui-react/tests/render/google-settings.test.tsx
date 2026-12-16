@@ -91,6 +91,7 @@ function status(over: Partial<GoogleSettingsRead["account"]> = {}): GoogleSettin
         override: id === "gmail.trash" ? ("deny" as const) : null,
       })),
       sendTo: ["self", "*@example.com"],
+      invite: ["telemachus@example.com"],
       hiddenLabels: ["Label_7"],
     },
     voice: { account: ODYSSEUS, providers: ["gpt-live", "gemini-live"] },
@@ -1082,6 +1083,34 @@ describe("policy controls", () => {
     expect(s.view.container.querySelector("[data-google-review]")).toBeNull();
   });
 
+  test("calendar guests only propose edits to the invitation policy", async () => {
+    const s = mount();
+    await flush();
+    const input = s.$<HTMLInputElement>("[data-google-entries='invite'] input");
+    const refuse = () => ({ status: 409, body: { error: "Unchanged.", code: "unchanged" } });
+    answer("POST /api/google/policy", refuse, refuse);
+    await act(async () => {
+      input.value = "Penelope <penelope@example.com>";
+    });
+    await s.click(s.named("Add invitee"));
+    expect(sent.filter((r) => r.method === "POST")).toHaveLength(0);
+    await act(async () => {
+      input.value = " penelope@example.com ";
+    });
+    await s.click(s.named("Add invitee"));
+    await s.click(s.named("Remove invitee telemachus@example.com"));
+    expect(
+      sent.filter((r) => r.method === "POST").map((r) => [r.path, r.body]),
+      "CALENDAR_PROPOSALS_ONLY",
+    ).toEqual([
+      [
+        "/api/google/policy",
+        { edit: { invite: ["telemachus@example.com", "penelope@example.com"] }, baseHash: HASH },
+      ],
+      ["/api/google/policy", { edit: { invite: [] }, baseHash: HASH }],
+    ]);
+  });
+
   test("each other control proposes the complete new value of its own key", async () => {
     const s = mount();
     await flush();
@@ -1494,7 +1523,7 @@ describe("disconnect", () => {
     ).toEqual(["Tries again to delete 1 chat an earlier disconnect started."]);
   });
 
-  test("cancelled Gmail writes that may have reached Google are drawn under what didn't finish (#5599 item 35)", async () => {
+  test("cancelled Google writes that may have reached Google are drawn under what didn't finish (#5599 item 35)", async () => {
     answer("POST /api/google/disconnect", () => ({ body: { ...RESULT, unrecordedWrites: 2 } }));
     const s = mount();
     await flush();
@@ -1507,11 +1536,11 @@ describe("disconnect", () => {
       ),
       "GOOGLE_DISCONNECT_UNRECORDED_WRITES_DRAWN",
     ).toEqual([
-      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+      "Google may have received 2 changes before disconnect. Their outcomes are unknown. No audit entries were kept.",
     ]);
   });
 
-  test("cancelled Gmail writes are drawn under what didn't finish when Google didn't take the revocation (#5599 item 46)", async () => {
+  test("cancelled Google writes are drawn under what didn't finish when Google didn't take the revocation (#5599 item 46)", async () => {
     answer("POST /api/google/disconnect", () => ({
       body: {
         ...RESULT,
@@ -1539,7 +1568,7 @@ describe("disconnect", () => {
       ),
       "GOOGLE_DISCONNECT_UNRECORDED_WRITES_REVOCATION_FAILED_DRAWN",
     ).toEqual([
-      "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line.",
+      "Google may have received 1 change before disconnect. Its outcome is unknown. No audit entry was kept.",
     ]);
   });
 

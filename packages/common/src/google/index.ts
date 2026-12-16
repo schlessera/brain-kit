@@ -28,4 +28,4 @@ export * from "./decision.js";
 
 export { GooglePreparationError } from "./write-preparation.js";
 export { MCP_NOT_DISPATCHED } from "./pre-request.js";
-export { calendarDay, calendarRange } from "./calendar-time.js";
+export { calendarDay, calendarRange, sameCalendarTime } from "./calendar-time.js";

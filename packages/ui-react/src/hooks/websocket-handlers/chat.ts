@@ -7,6 +7,7 @@ import { hostStopToolOutput } from "../../lib/host-stop.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   ASK_USER_FORM_INPUT_SCHEMA,
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { askUserFormSpec, askUserFormPayload } from "@schlessera/brain-ui-sdk/internal/client";
@@ -36,6 +37,7 @@ type ChatFrame =
   | "tool_input_delta"
   | "tool_use_complete"
   | "tool_approval_request"
+  | "google_calendar_answered"
   | "google_read_answered"
   | "tool_result"
   | "ask_user_request"
@@ -373,6 +375,16 @@ export function runStateForFrame(msg: ServerMessage): "streaming" | "queued" | "
 }
 
 export const chatFrameHandlers = {
+  google_calendar_answered: (msg, context) => {
+    const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.safeParse(msg.answer);
+    if (
+      !answer.success ||
+      answer.data.sessionId !== msg.sessionId ||
+      answer.data.turnId !== msg.turnId
+    )
+      return;
+    context.state.addCalendarAnswer(context.key, answer.data);
+  },
   // A Google read the host answered without a card (#5215, #4207): a
   // session-only display record for this chat's transcript, kept once by id.
   // It never joins a message, so nothing sent to the host can carry it.

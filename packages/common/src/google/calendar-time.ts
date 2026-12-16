@@ -63,6 +63,17 @@ function nanos(value: string, zone?: Intl.DateTimeFormat) {
   return BigInt(at) * 1000000n + BigInt(fraction.padEnd(9, "0"));
 }
 
+/** Compare validated Calendar fields. A date never denotes a timed instant. */
+export function sameCalendarTime(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (!offset.test(a) || !offset.test(b)) return false;
+  try {
+    return nanos(a) === nanos(b);
+  } catch {
+    return false;
+  }
+}
+
 export function calendarRange(start?: string, end?: string, zone?: string): boolean {
   try {
     const named = zone === undefined ? undefined : formatter(zone);

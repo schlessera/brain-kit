@@ -801,6 +801,7 @@ signatures (every public export and the types it is made of)
         messages: ChatMessage[];
         networkApprovals?: PendingNetworkApproval[];
         networkReceipts?: NetworkApprovalReceipt[];
+        calendarReceipts?: GoogleCalendarAnswered[];
         googleReadAnswers?: GoogleReadAnswered[];
         googleGrantCallsSettled?: string[];
         isStreaming: boolean;

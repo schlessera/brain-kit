@@ -9,6 +9,8 @@ import { z } from "zod";
 import {
   GOOGLE_READ_APPROVAL_ITEM_SCHEMA,
   GOOGLE_READ_OPERATIONS,
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA,
+  type GoogleCalendarAnswered,
   GOOGLE_READ_ANSWERED_SCHEMA,
   type GoogleReadAnswered,
   type GoogleReadApprovalItem,
@@ -353,8 +355,13 @@ export function setup(db: Database) {
      * Recorded pending: nothing shows it to the owner until `selectAnswer` marks it selected (#5388). It names the
      * host whose read it is (#5604 item 29), so another host's start leaves it while that host's lease is live.
      */
-    recordAnswer(raw: GoogleReadAnswered, hostEpoch: string | null = null): void {
-      const answer = GOOGLE_READ_ANSWERED_SCHEMA.parse(raw);
+    recordAnswer(
+      raw: GoogleReadAnswered | GoogleCalendarAnswered,
+      hostEpoch: string | null = null,
+    ): void {
+      const answer = raw.id.startsWith("calendar-write:")
+        ? GOOGLE_CALENDAR_ANSWERED_SCHEMA.parse(raw)
+        : GOOGLE_READ_ANSWERED_SCHEMA.parse(raw);
       id.nullable().parse(hostEpoch);
       assertLive(db, [["session", answer.sessionId]]);
       db.query(
@@ -746,6 +753,7 @@ export function createGoogleReadGrants(
       withheld.delete(answerId);
     },
     recordAnswer: (answer: GoogleReadAnswered) => call("recordAnswer", answer, host),
+    recordCalendarAnswer: (answer: GoogleCalendarAnswered) => call("recordAnswer", answer, host),
     /** Withheld from the owner until `serveAnswer`: its commit can succeed even when its reply is lost. */
     selectAnswer: async (sessionId: string, answerId: string) => {
       const held = withheld.has(answerId);
@@ -846,6 +854,37 @@ export function createGoogleReadGrants(
           limit: GOOGLE_READ_GRANT_LIMITS.requests,
         }));
     },
+    /** Same owner-only lifetime as read dialogs, with a separate replay
+     * limit. A malformed receipt cannot hide another turn's answers. */
+    calendarAnswers(sessionId: string): GoogleCalendarAnswered[] {
+      id.parse(sessionId);
+      assertLive(db, [["session", sessionId]]);
+      const rows = db
+        .query<{ id: string; turn_id: string; answer_json: string }, [string, number]>(
+          `SELECT id,turn_id,answer_json FROM google_read_answers
+         WHERE session_id=? AND selected=1 AND id GLOB 'calendar-write:*'
+         ORDER BY at DESC,id DESC LIMIT ?`,
+        )
+        .all(sessionId, GOOGLE_READ_ANSWER_REPLAY_LIMIT);
+      const answers: GoogleCalendarAnswered[] = [];
+      for (const row of rows.reverse()) {
+        try {
+          const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.parse(JSON.parse(row.answer_json));
+          if (
+            answer.id === row.id &&
+            answer.sessionId === sessionId &&
+            answer.turnId === row.turn_id
+          ) {
+            answers.push(answer);
+            continue;
+          }
+        } catch {
+          /* Skip just this display record. */
+        }
+        report?.("Unreadable Calendar confirmation receipt skipped for a chat");
+      }
+      return answers;
+    },
     /**
      * The chat's newest answered records, oldest first. They are display data only, so a
      * record that no longer parses is skipped and reported rather than failing the chat.
@@ -863,7 +902,7 @@ export function createGoogleReadGrants(
           { id: string; answer_json: string },
           [string, string, number]
         >(`SELECT id, answer_json FROM google_read_answers
-        WHERE session_id=? AND selected=1 AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY at DESC, id DESC LIMIT ?`)
+        WHERE session_id=? AND selected=1 AND id NOT GLOB 'calendar-write:*' AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY at DESC, id DESC LIMIT ?`)
         .all(sessionId, JSON.stringify([...withheld]), GOOGLE_READ_ANSWER_REPLAY_LIMIT)
         .reverse();
       const answers: GoogleReadAnswered[] = [];

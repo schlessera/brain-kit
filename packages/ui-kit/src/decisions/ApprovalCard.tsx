@@ -91,6 +91,12 @@ export interface ApprovalCardProps {
 }
 
 export function ApprovalCard(p: ApprovalCardProps) {
+  return <ApprovalCardFrame {...p} />;
+}
+
+// Calendar renders its target as an isolated field with visible controls.
+// Keep the public ApprovalCard target a string.
+export function ApprovalCardFrame(p: Omit<ApprovalCardProps, "target"> & { target?: ReactNode }) {
   const box: CSSProperties = {
     border: `2px solid ${token("surface-border-amber")}`,
     background: token("surface-tint-amber"),

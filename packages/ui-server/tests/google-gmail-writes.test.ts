@@ -5372,6 +5372,24 @@ test("host thread modify whose model recipient changes after its first message's
   expect(valid(result), "THREAD_RECHECK_SCHEMA").toBe(true);
 });
 
+test("host withholds partial Gmail ids when the reply is lost and the recipient changes during audit", async () => {
+  let changed = false;
+  const f = fixture("allow", {
+    training: admittedUntil(() => changed),
+    audited: () => {
+      changed = true;
+    },
+  });
+  f.dropResponse("update_message_labels");
+  const result = await f.call(ARCHIVE_TWO);
+  expect(f.writes()).toHaveLength(1);
+  expect(result, "UNKNOWN_PARTIAL_WITHHELD").toEqual({
+    ok: false,
+    tool: "brain_google_gmail_modify",
+    error: { code: "outcome_unknown", reason: "connection", message: expect.any(String) },
+  });
+});
+
 test("host modify that stops at a failed call and whose model recipient changes while its line is written returns none of its ids, and its note record is taken back (#5756 review F1)", async () => {
   let changed = false;
   const noted: string[][] = [],

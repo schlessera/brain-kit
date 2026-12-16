@@ -224,6 +224,38 @@ test("Calendar pending display updates follow live aliases in one scope and reti
   expect(store.calendarHandle(owner, entry.handle)).toBeNull();
 });
 
+test("Calendar confirmations stay separate from read grants and follow kept chats on disconnect", async () => {
+  const h = fixture();
+  const receipt = {
+    id: "calendar-write:assembly",
+    sessionId: "voyage",
+    turnId: "turn-voyage",
+    at: AT,
+    tool: "create_event" as const,
+    choice: "ALLOW_ONCE" as const,
+    choices: ["ALLOW_ONCE" as const],
+    separate: false,
+  };
+  await answered(h.store, h.answer);
+  await h.store.recordCalendarAnswer(receipt);
+  expect(h.store.calendarAnswers("voyage"), "CALENDAR_DIALOG_PENDING").toEqual([]);
+  await h.store.selectAnswer(receipt.sessionId, receipt.id);
+  h.store.serveAnswer(receipt.id);
+  expect(h.store.answers("voyage")).toEqual([h.answer]);
+  expect(h.store.list(h.context)).toEqual([]);
+  expect(h.store.calendarAnswers("aeaea")).toEqual([]);
+  const other = { ...receipt, id: "calendar-write:other", sessionId: "aeaea" };
+  await h.store.recordCalendarAnswer(other);
+  await h.store.selectAnswer(other.sessionId, other.id);
+  h.store.serveAnswer(other.id);
+  const disconnect = createGoogleDisconnectStore(h.db);
+  await disconnect.purge("google_read_answers", ["voyage"]);
+  expect(h.store.calendarAnswers("aeaea")).toEqual([]);
+  expect(h.store.calendarAnswers("voyage")).toEqual([receipt]);
+  await disconnect.purge("google_read_answers", []);
+  expect(h.store.calendarAnswers("voyage")).toEqual([]);
+});
+
 test("google read grants, Calendar handles and answered dialog are scrubbed by chat deletion, preserving other chats", async () => {
   const h = fixture();
   for (const session of ["voyage", "aeaea"])
@@ -231,6 +263,16 @@ test("google read grants, Calendar handles and answered dialog are scrubbed by c
   await h.catalog.settled!();
   await h.store.grant(h.context, "gmail.search", "grant-loom");
   await h.store.recordAnswer(h.answer);
+  await h.store.recordCalendarAnswer({
+    id: "calendar-write:assembly",
+    sessionId: "voyage",
+    turnId: "turn-voyage",
+    at: AT,
+    tool: "create_event",
+    choice: "ALLOW_ONCE",
+    choices: ["ALLOW_ONCE"],
+    separate: false,
+  });
   await h.store.grant({ ...h.context, sessionId: "aeaea" }, "gmail.search", "grant-island");
   await h.store.recordAnswer({ ...h.answer, id: "answered-island", sessionId: "aeaea" });
   const { sessionId, principalId, brainId, accountIdentity } = h.context;

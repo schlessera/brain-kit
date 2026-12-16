@@ -261,6 +261,7 @@ export function policyView(policy: GoogleSettingsPolicyRead): GooglePolicyView {
     modes: { ...policy.modes },
     operations: policy.operations.map((operation) => ({ ...operation })),
     sendTo: [...policy.sendTo],
+    ...(policy.invite && { invite: [...policy.invite] }),
     hiddenLabels: [...policy.hiddenLabels],
   };
 }
@@ -273,9 +274,11 @@ export const editField = (edit: GooglePolicyEdit): GooglePolicyField =>
       ? "operations"
       : "send_to" in edit
         ? "send_to"
-        : "hidden_labels";
+        : "invite" in edit
+          ? "invite"
+          : "hidden_labels";
 
-/** Why `entry` cannot join `gmail.send_to`: the policy schema's own rule, and its bound. */
+/** Why `entry` cannot join `gmail.send_to` or `calendar.invite`: the policy schema's own rule, and its bound. */
 export function checkSendTo(entry: string, list: readonly string[]): string | null {
   if (list.length >= GOOGLE_POLICY_BOUNDS.sendTo)
     return `The list holds at most ${GOOGLE_POLICY_BOUNDS.sendTo} entries.`;
@@ -344,7 +347,7 @@ export function previewView(
   };
 }
 
-/** What confirm answered, as the flow draws it, with the cancelled Gmail writes whose outcome is unknown (#5599 item 35). */
+/** What confirm answered, as the flow draws it, with the cancelled Google writes whose outcome is unknown (#5599 item 35). */
 export function answerView(read: GoogleDisconnectResultRead): GoogleDisconnectAnswer {
   return {
     status: read.status,

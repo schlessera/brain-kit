@@ -374,8 +374,10 @@ function googleToolsLine(tools: GoogleToolsBrief): string {
     tools.calendar
       ? `
   Read Google Calendar with \`${tools.calendar.read}\`. Use structured for availability.
-  Incomplete coverage never proves free time. The note rule also covers Calendar text. Changes via \`${tools.calendar.event}\`
-  and replies via \`${tools.calendar.respond}\` are unavailable.`
+  Incomplete coverage never proves free time. The note rule also covers Calendar text.
+  Create, edit or cancel an event with \`${tools.calendar.event}\` and respond to an invitation
+  with \`${tools.calendar.respond}\`. Each change requires fresh owner approval. Guests can see
+  the event even when notification is none. Never retry an uncertain change.`
       : ""
   }
   ${GOOGLE_NOTE_GUIDANCE}

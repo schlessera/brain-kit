@@ -367,9 +367,9 @@ sends nothing while status says the credential is unavailable.
 Connect prints an authorization URL on stderr; open it in your browser.
 --remote saves a ten-minute attempt; finish it with the same command plus
 --auth-url URL. --credentials reads a Desktop client JSON; reconnect can reuse
-its saved client. Connect asks for read access. With Gmail, --write also asks for its
-modify scope, which every Gmail write needs, and a write on a connection
-without it refuses. Reads use the governance policy and structured or content
+its saved client. Connect asks for read access. For enabled services,
+--write also asks for gmail.modify and/or calendar.events. Each service
+requires its own write scope. Reads use the governance policy and structured or content
 views (default content for Gmail). Google approvals use the controlling terminal and
 decline without one. Search returns one page; --cursor refuses because host
 cursors require a server conversation. A thread read returns its first page,

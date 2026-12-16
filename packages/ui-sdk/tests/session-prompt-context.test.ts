@@ -41,6 +41,33 @@ test("Calendar roster membership stays with the first append, independent of cus
   current().acknowledge(turn.id);
   current().retainAppend("Another brief");
   expect(current().calendarTools()).toBe(true);
+  expect(current().calendarRoster()).toBe(true);
+  expect(prior().calendarRoster()).toBe(false);
+  const c1 = fixture();
+  const { dir, name } = sessionPromptContextLocation(
+    join(c1.root, "host"),
+    c1.brain,
+    "odysseus-session",
+  );
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, name),
+    JSON.stringify({ append: "Ithaca", calendarTools: true, delivered: {}, turns: {} }),
+  );
+  expect(c1.store().retainAppend("New brief", {}, true)).toBe("Ithaca");
+  expect(c1.store().calendarRoster(), "CALENDAR_C1_ROSTER").toBe("reads");
+  writeFileSync(
+    join(dir, name),
+    JSON.stringify({
+      append: "Ithaca",
+      calendarTools: true,
+      calendarWrites: true,
+      delivered: {},
+      turns: {},
+    }),
+  );
+  expect(c1.store().retainAppend("New brief", {}, true)).toBe("Ithaca");
+  expect(c1.store().calendarRoster(), "CALENDAR_NO_GUEST_ROSTER").toBe("no-guests");
 });
 
 test("unacknowledged facts survive retries; acknowledged unchanged facts add no tail", () => {

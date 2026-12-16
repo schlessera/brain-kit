@@ -88,7 +88,7 @@
  * Google request, its pre-reads included; the admission travels with the call,
  * so the transport checks it before each request, the write's own included,
  * and `call` after each await. A write whose request may have reached Google,
- * or whose pre-read returned mail, covers and marks its chat as a read's
+ * or whose pre-read returned data, covers and marks its chat as a read's
  * result does, whatever its outcome, and the Gmail ids its answer returns are
  * committed to the note rule's record. The engine works on the call's fenced
  * view of the turn (`fenced`).
@@ -104,7 +104,7 @@
  * being written answers `disconnected`, never Google's answer nor a training
  * refusal, and writes no further line (#5573); every await on its path is
  * followed by that check before the next write and before it returns (#5571).
- * A Gmail write the fence takes once a request of it may have reached Google
+ * A Google write the fence takes once a request of it may have reached Google
  * is never told it did nothing: it answers `outcome_unknown/cancelled` and
  * records one content-free audit line, unless the purge already began, when
  * the disconnect counts it instead (`purge`, #5756). The owner's undo is fenced
@@ -144,6 +144,7 @@
  * `packages/common/src/google/mcp/reads.ts`) that page and cut it.
  */
 import {
+  CALENDAR_HANDLE_NOT_SAVED,
   createGoogleWriteEngine,
   googleWriteOutcomeUnknown,
   GOOGLE_WRITE_SURFACE,
@@ -190,6 +191,9 @@ import {
 import type { GoogleTrainingCause, GoogleTrainingGate } from "./training.js";
 import { createItemGaps, itemsOf, mailSeen, seeMail, type GoogleMailSeen } from "./read-items.js";
 import { notePrintsOf, writeNotePrintsOf, type GoogleNotePrints } from "./note-rule.js";
+import { createCalendarCompensation, type CalendarCompensate } from "./calendar-compensation.js";
+import { calendarAnswerReceipt } from "./calendar-answers.js";
+import { calendarTargetDigest } from "./calendar-evidence.js";
 import { readCalendar } from "./calendar-reads.js";
 import type { CalendarRecord, CalendarScope } from "./read-grants.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -212,6 +216,8 @@ import {
   type McpValue,
 } from "@schlessera/brain-common/internal/google-mcp";
 import {
+  GooglePreparationError,
+  CALENDAR_WRITE_SCOPE,
   calendarScopeFor,
   hasCalendarScope,
   type CalendarReadInput,
@@ -403,7 +409,7 @@ interface GoogleToolsHostOptions {
    * withheld after its line was written (#5573), and a `corrects: "approvals"`
    * line for one whose read answer was withheld after it (#5604 item 11). Each
    * line is handed its own copy of the call's approvals, and the scope's chat is
-   * the one the call started in, for every line of the call (#5604 item 75). A Gmail write the fence took
+   * the one the call started in, for every line of the call (#5604 item 75). A Google write the fence took
    * once a request of it may have reached Google records one further line,
    * `outcome_unknown/cancelled`, unless a purge counted it (#5756). Awaited, but
    * never load-bearing: a failure to record it is reported and changes no answer.
@@ -597,6 +603,7 @@ export interface GoogleToolsHost {
    * state.
    */
   undo?: {
+    compensate?: CalendarCompensate;
     list(sessionId: string): GoogleUndoListing;
     run(principalId: string, sessionId: string, inverseId: string): Promise<GoogleUndoRun>;
   };
@@ -623,7 +630,7 @@ export interface GoogleToolsHost {
    * #5124): the account's transports with their label lists and tool catalog,
    * and every search cursor with Google's page token. A fence that could not
    * read the connection marker it closed takes the purged home's as its own.
-   * Answers how many Gmail writes the fence took after a request of theirs may
+   * Answers how many Google writes the fence took after a request of theirs may
    * have reached Google still run (#5756): none of them records an audit line
    * from here on, since the purge empties that store. That count is an upper
    * bound (#5604 item 24): such a write may later prove that its request never
@@ -666,12 +673,11 @@ function realFenceClock(pass: () => void, ms: number): () => void {
   return () => clearTimeout(timer);
 }
 
-const WRITES_UNAVAILABLE: GoogleError = {
+const writesUnavailable = (tool: string): GoogleError => ({
   code: "transport_incompatible",
   reason: "writes_unavailable",
-  message:
-    "Gmail changes are not available on this host: it keeps no Google write state. Nothing was changed.",
-};
+  message: `${serviceName(tool)} changes are not available on this host: it keeps no Google write state. Nothing was changed.`,
+});
 const SHAPE: GoogleError = {
   code: "transport_incompatible",
   reason: "unexpected_shape",
@@ -735,18 +741,19 @@ const DISCONNECTED: GoogleError = {
     "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Reconnect the account to use Google tools.",
 };
 /**
- * A Gmail write whose model recipient changed after it was admitted (#5756): the transport sent none of its requests
+ * A Google write whose model recipient changed after it was admitted (#5756): the transport sent none of its requests
  * from then on (#5573), the write's own included.
  */
-const WRITE_RECIPIENT_CHANGED: GoogleError = {
+const writeRecipientChanged = (tool: string): GoogleError => ({
   code: "policy_denied",
   reason: "training_recipient_unknown",
-  message:
-    "The model provider this turn sends to changed while this change was prepared, so the host cannot say which provider its result would reach. Its next request to Gmail was not sent.",
-};
+  message: `The model provider this turn sends to changed while this change was prepared, so the host cannot say which provider its result would reach. Its next request to ${serviceName(tool)} was not sent.`,
+});
 /** A Gmail write's answer withheld because its chat could not be covered or marked (#5756): it may have been made. */
 const WRITE_UNRECORDED =
   "This Gmail change could not be recorded for this chat, so its result was withheld. It may have been made: check Gmail before trying it again.";
+const CALENDAR_WRITE_WITHHELD =
+  "The result of this Calendar change was withheld. The change may have been made. Check Calendar before trying again.";
 /** What a card a fenced call waited on answers, and why the coordinator withdrew it. */
 const CARD_WITHDRAWN = "Google was disconnected on this host; this request was withdrawn.";
 /** Google asked to approve the display route's read and the chat holds no session grant to answer with (#5278). */
@@ -771,6 +778,18 @@ function carriesIds(answer: GoogleToolResult): boolean {
   return (
     !answer.ok &&
     Object.keys(answer).some((key) => key !== "ok" && key !== "tool" && key !== "error")
+  );
+}
+
+/** These local failures still disclose a confirmed change to the original audience. */
+function confirmsCalendarChange(answer: GoogleToolResult, flight: GoogleFlight): boolean {
+  return (
+    !answer.ok &&
+    (answer.tool === CALENDAR_TOOL_NAMES.event || answer.tool === CALENDAR_TOOL_NAMES.respond) &&
+    flight.reached &&
+    answer.error.code === "unavailable" &&
+    (answer.error.reason === CALENDAR_HANDLE_NOT_SAVED.reason ||
+      answer.error.reason === "recording_unavailable")
   );
 }
 
@@ -896,7 +915,7 @@ interface GoogleFlight {
   readonly end: () => void;
   withheld: boolean;
   /**
-   * A Gmail write whose request may have reached Google (#5756): a dispatch
+   * A Google write whose request may have reached Google (#5756): a dispatch
    * passed its final admission, and the factory did not prove since that none
    * left. A fence that takes it answers outcome-unknown, never that it did
    * nothing.
@@ -925,6 +944,10 @@ interface GoogleFence {
 /** The marker a completed connect publishes; `legacy`, `connecting` and an unreadable marker are none. */
 const completedConnection = (generation: string | null): generation is string =>
   generation !== null && /^[a-f0-9]{32}$/.test(generation);
+const calendarBinding = (connection: GoogleConnection) =>
+  createHash("sha256")
+    .update(JSON.stringify([connection.identity, connection.generation]))
+    .digest("hex");
 const sameConnection = (a: GoogleConnection | null, b: GoogleConnection): boolean =>
   a?.identity === b.identity && a.generation === b.generation;
 type GoogleTrainingAdmitted = Extract<
@@ -932,8 +955,10 @@ type GoogleTrainingAdmitted = Extract<
   { ok: true }
 >;
 type GoogleCallContext = {
+  compensationCurrent?: () => boolean;
   calendar?: CalendarReadApproval;
   publishCalendarItems?: () => void;
+  calendarHandlesCurrent?: (calendar: string, event: string) => boolean;
   turn?: GoogleReadApprovalTurn;
   audit: GoogleReadApprovalAudit[];
   omitted?: GoogleCallAudit["omitted"];
@@ -1016,6 +1041,91 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     ? createGoogleWriteEngine(
         {
           ...options.writes,
+          calendar: async (account, mailbox) => {
+            const opened = await transportFor(mailbox, "events");
+            if (!opened.ok) throw new GooglePreparationError(opened.error);
+            const { connection } = opened;
+            const scope = approvalScope.getStore();
+            const calendar = scope?.calendar;
+            const storage = options.readApprovals;
+            if (
+              !storage ||
+              !scope?.turn ||
+              !calendar?.sessionId ||
+              !calendar.current() ||
+              !scope.flight ||
+              !live(scope.flight)
+            )
+              throw new GooglePreparationError(NOT_MARKED);
+            if (
+              typeof connection.generation !== "string" ||
+              (calendar.connection && !sameConnection(calendar.connection, connection))
+            )
+              throw new GooglePreparationError(CONNECTION_CHANGED);
+            calendar.connection = connection;
+            const binding = calendarBinding(connection);
+            const owner = {
+              sessionId: calendar.sessionId,
+              principalId: scope.turn.principalId,
+              brainId: storage.brainId,
+              accountIdentity: binding,
+            };
+            return {
+              client: opened.transport,
+              binding,
+              evidence(calendarId, eventId, fingerprint) {
+                if (
+                  options.writes!.state.calendarTargetPending(
+                    calendarTargetDigest(account, calendarId, eventId),
+                  )
+                )
+                  return null;
+                return (
+                  options.inverses?.calendarEvidence(
+                    storage.brainId,
+                    account,
+                    calendarId,
+                    eventId,
+                    fingerprint,
+                  ) ?? null
+                );
+              },
+              lookup(handle) {
+                if (handle.startsWith("ev_"))
+                  calendar.item = () => storage.store.calendarHandle(owner, handle)?.item;
+                return storage.store.calendarHandle(owner, handle);
+              },
+              async save(row) {
+                if (
+                  !calendar.current() ||
+                  !scope.flight ||
+                  !live(scope.flight) ||
+                  !sameConnection(currentConnection, connection)
+                )
+                  throw new GooglePreparationError(CONNECTION_CHANGED);
+                await storage.store.saveCalendarHandles(owner, [row], now());
+                // Refresh never resurrects evicted aliases. Verify the actual
+                // handles again at release, including after the audit await.
+                scope.calendarHandlesCurrent = (calendarHandle, eventHandle) => {
+                  try {
+                    const stored = storage.store.calendarHandle(owner, eventHandle);
+                    const selected =
+                      calendarHandle === "primary"
+                        ? "primary"
+                        : storage.store.calendarHandle(owner, calendarHandle)?.calendarId;
+                    return (
+                      eventHandle === row.handle &&
+                      selected === row.calendarId &&
+                      stored?.calendarId === row.calendarId &&
+                      stored.eventId === row.eventId
+                    );
+                  } catch {
+                    return false;
+                  }
+                };
+              },
+            };
+          },
           transport: async (account) => {
             const opened = await transportFor(account);
             return opened.ok ? { ok: true, client: opened.transport } : opened;
@@ -1053,6 +1163,32 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           transport: async (alias) => {
             const opened = await transportFor(alias);
             return opened.ok ? { ok: true, client: opened.transport } : opened;
+          },
+        })
+      : undefined;
+  const compensation =
+    options.writes && options.inverses && write && undo
+      ? createCalendarCompensation({
+          writes: options.writes,
+          inverses: options.inverses,
+          now,
+          cleanup: undo.cleanup,
+          lock: (account, opts) => write.accountLock(account, opts),
+          dispatched(sent) {
+            const flight = approvalScope.getStore()?.flight;
+            if (flight) flight.reached = sent;
+          },
+          open: async (account, current) => {
+            const scope = approvalScope.getStore();
+            if (!scope?.compensationCurrent || !current()) return null;
+            const opened = await transportFor(account, "events");
+            if (!opened.ok || !current()) return null;
+            scope.compensationCurrent = () =>
+              current() && sameConnection(currentConnection, opened.connection);
+            if (scope.calendar) scope.calendar.connection = opened.connection;
+            return typeof opened.connection.generation === "string"
+              ? { client: opened.transport, binding: calendarBinding(opened.connection) }
+              : null;
           },
         })
       : undefined;
@@ -1207,7 +1343,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             behavior: "deny",
             message: CARD_WITHDRAWN,
           } as PermissionDecision);
-        if (calendar?.sessionId && request.input.request === "training")
+        if (
+          calendar?.sessionId &&
+          (request.input.request === "training" ||
+            String(request.input.operation).startsWith("calendar.event."))
+        )
           bindCalendarCard(request.input, {
             sessionId: calendar.sessionId,
             current: calendar.current,
@@ -1465,7 +1605,20 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               unsent: (failure) => hooks.unsent(failure),
             }
           : hooks;
-        const answer = await client.write(tool, input, signal, admitted);
+        const receipt = scope?.calendar
+          ? calendarAnswerReceipt(
+              options.readApprovals,
+              scope.calendar.sessionId,
+              scope.turn?.turnId,
+              !!scope.compensationCurrent,
+              () => !!scope.flight && live(scope.flight) && !!scope.calendar?.current(),
+              now,
+              (message) => report(() => message),
+            )
+          : undefined;
+        const answer = receipt
+          ? await client.write(tool, input, signal, receipt.wrap(admitted)).finally(receipt.finish)
+          : await client.write(tool, input, signal, admitted);
         // The write's refusal may stand for this request: Google's status for a 401, 408 or 5xx goes to its line (#6073).
         if (!answer.ok && scope) scope.failed = failedWith(scope, answer.error);
         // The draft a write call's own request created or updated: its read-back is that call's to answer (#5517).
@@ -1514,13 +1667,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   }
 
   /**
-   * A Gmail write's provenance (#5756), as a read result's: a write whose
-   * request may have reached Google, or whose pre-read returned mail, covers
+   * A Google write's provenance (#5756), as a read result's: a write whose
+   * request may have reached Google, or whose pre-read returned data, covers
    * its chat in the note rule's record and then marks it with the policy's
    * account, whether the write succeeded, failed or was refused, so disconnect
-   * finds the chat. A failure withholds whatever Gmail ids the answer would
-   * carry, saying only what holds either way; a refusal carries none, so it
-   * keeps its own answer. A call the fence took keeps nothing: `call` answers it.
+   * finds the chat. A recording failure withholds Gmail ids and Calendar
+   * confirmations, including those carried by a refusal. A call the fence
+   * took keeps nothing. `call` answers it.
    */
   async function provenance(
     turn: GoogleToolsTurn,
@@ -1529,14 +1682,32 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   ): Promise<GoogleToolResult> {
     const scope = approvalScope.getStore();
     if (!live(flight) || !(flight.reached || scope?.fetched)) return result;
-    const carries = result.ok || "partial" in result || "draft_id" in result;
+    // A Calendar card and its handles belong to the original chat. Even if the
+    // session moves after dispatch, record the exposure there and only there.
+    const sessionId = scope?.calendar?.sessionId;
+    const chat = sessionId
+      ? (Object.create(turn, { sessionId: { value: () => sessionId } }) as GoogleToolsTurn)
+      : turn;
+    const carries =
+      result.ok ||
+      "partial" in result ||
+      "draft_id" in result ||
+      confirmsCalendarChange(result, flight);
     const unrecorded = (error: GoogleError, cause: unknown): GoogleToolResult => {
-      report(() => `Gmail ${result.tool} not recorded for its chat: ${googleFailureClass(cause)}`);
-      return carries ? refusal(result.tool, { ...error, message: WRITE_UNRECORDED }) : result;
+      report(
+        () =>
+          `${serviceName(result.tool)} ${result.tool} not recorded for its chat: ${googleFailureClass(cause)}`,
+      );
+      return carries
+        ? refusal(result.tool, {
+            ...error,
+            message: scope?.calendar ? CALENDAR_WRITE_WITHHELD : WRITE_UNRECORDED,
+          })
+        : result;
     };
     if (options.covered) {
       try {
-        await options.covered(turn);
+        await options.covered(chat);
       } catch (error) {
         return unrecorded(NOT_NOTED, error);
       }
@@ -1556,7 +1727,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       }
       const mailbox = parseGoogleMailbox(account);
       try {
-        await options.marked(turn, mailbox.ok ? mailbox.mailbox.address : account);
+        await options.marked(chat, mailbox.ok ? mailbox.mailbox.address : account);
       } catch (error) {
         return unrecorded(NOT_MARKED, error);
       }
@@ -1573,6 +1744,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
    */
   function admitRequest(): string | null {
     const scope = approvalScope.getStore();
+    if (scope?.compensationCurrent && !scope.compensationCurrent())
+      return "compensation_unavailable";
     if (scope?.calendar && !scope.calendar.current()) return NOT_MARKED.reason;
     const changed = scope?.training?.recheck("dispatch");
     if (changed) return changed.reason ?? "training_recipient_unknown";
@@ -1662,6 +1835,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // generation, read again on each token load. An unknown generation (a symbol) equals no generation read, so a
         // call admitted under one gets no token.
         const home = status.home.path;
+        // The connection's grants can change while a request waits for
+        // a token. Check every load, including the one after refresh.
+        const requiredScope = () =>
+          server === "calendar" &&
+          (approvalScope.getStore()?.write || approvalScope.getStore()?.compensationCurrent)
+            ? CALENDAR_WRITE_SCOPE
+            : undefined;
         const admitted = (issued: {
           account: { email: string; subject: string | null };
           connectedAt: string | null;
@@ -1690,11 +1870,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                   credential = googleCredentialKey({ state: "available", ...issued });
                 },
                 admitted,
+                requiredScope(),
               );
               return { token, credential };
             },
             onInvalidToken: (signal) =>
-              options.credential.onInvalidToken(signal, account, admitted),
+              options.credential.onInvalidToken(signal, account, admitted, requiredScope()),
             admitRequest,
             // What each refused answer showed, kept by its own refusal for the call's log line only (#6073).
             answered: (refusal, facts) => {
@@ -1890,14 +2071,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     if (!parsed.ok)
       return refusal(isGoogleToolName(name) ? name : GMAIL_TOOL_NAMES.search, parsed.error);
     const tool = parsed.call.tool;
-    if (tool === CALENDAR_TOOL_NAMES.event || tool === CALENDAR_TOOL_NAMES.respond)
-      return refusal(tool, {
-        code: "unavailable",
-        reason: "service_unavailable",
-        message: "This Google tool is unavailable.",
-      });
     if (tool !== CALENDAR_TOOL_NAMES.read && !isGmailReadToolName(tool)) {
-      if (!write) return refusal(tool, WRITES_UNAVAILABLE);
+      if (!write) return refusal(tool, writesUnavailable(tool));
       // The call's own reads, kept with its approval scope: the engine moves them through its phases (#5517).
       const reads = googleWriteReads();
       const scope = approvalScope.getStore();
@@ -1937,9 +2112,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         result.error.reason === "training_recipient_unknown";
       return provenance(
         turn,
-        withheld
-          ? ({ ...result, error: { ...WRITE_RECIPIENT_CHANGED } } as GoogleToolResult)
-          : result,
+        withheld ? ({ ...result, error: writeRecipientChanged(tool) } as GoogleToolResult) : result,
         flight,
       );
     }
@@ -2012,9 +2185,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         const sessionId = calendar?.sessionId;
         if (!storage || !sessionId || !calendar.current()) return NOT_MARKED;
         if (typeof connection.generation !== "string") return CONNECTION_CHANGED;
-        const accountIdentity = createHash("sha256")
-          .update(JSON.stringify([connection.identity, connection.generation]))
-          .digest("hex");
+        const accountIdentity = calendarBinding(connection);
         const owner = {
           sessionId,
           principalId: turn.principalId,
@@ -2251,6 +2422,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     close: () => {
       write?.close();
       undo?.close();
+      options.writes?.state.clearCalendarTargets();
     },
     async call(given, call) {
       // Availability is first: a host without write state has no write path.
@@ -2258,13 +2430,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       if (
         !write &&
         [
+          CALENDAR_TOOL_NAMES.event,
+          CALENDAR_TOOL_NAMES.respond,
           GMAIL_TOOL_NAMES.modify,
           GMAIL_TOOL_NAMES.trash,
           GMAIL_TOOL_NAMES.draft,
           GMAIL_TOOL_NAMES.send,
         ].some((tool) => tool === call.tool)
       )
-        return settled(refusal(call.tool, WRITES_UNAVAILABLE), null);
+        return settled(refusal(call.tool, writesUnavailable(call.tool)), null);
       // Counted before anything is awaited: a fence raised from here on cancels this call and waits for it.
       const flight = enter();
       let takeBackNote: NoteRollback | void = undefined;
@@ -2297,7 +2471,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // Always an answer: nothing a call brings, or any step throws, escapes as a rejection.
         try {
           tool = call.tool;
-          if (tool === CALENDAR_TOOL_NAMES.read) {
+          if (
+            tool === CALENDAR_TOOL_NAMES.read ||
+            tool === CALENDAR_TOOL_NAMES.event ||
+            tool === CALENDAR_TOOL_NAMES.respond
+          ) {
             callScope.calendar = {
               sessionId: callSession,
               current() {
@@ -2354,7 +2532,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (flight.accounted === "count")
             report(
               () =>
-                `Gmail write ${String(tool)} ended after the disconnect's purge began; its outcome is unknown and no audit line of it is kept.`,
+                `${serviceName(tool)} write ${String(tool)} ended after the disconnect's purge began; its outcome is unknown and no audit line of it is kept.`,
             );
           else if (!flight.accounted) {
             // Claimed before the line is awaited: a purge from here on finds it on its way, and does not count it.
@@ -2402,17 +2580,40 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // at Google keeps its own error too (#5604 item 25), since it holds nothing to withhold; any other becomes
         // the training refusal, unless it already refuses for that reason.
         const released = (answer: GoogleToolResult): GoogleToolResult => {
+          // A Calendar refusal after dispatch carries only its status. Keep the
+          // warning even when the session moves. Gmail partials must still pass
+          // the recipient check below before their ids can leave the host.
+          const calendarWrite =
+            (answer.tool === CALENDAR_TOOL_NAMES.event ||
+              answer.tool === CALENDAR_TOOL_NAMES.respond) &&
+            flight.reached;
+          const confirmed = answer.ok || confirmsCalendarChange(answer, flight);
+          if (calendarWrite && !confirmed && !carriesIds(answer)) return answer;
+          const withhold = (error: GoogleError) =>
+            refusal(
+              answer.tool,
+              calendarWrite ? { ...error, message: CALENDAR_WRITE_WITHHELD } : error,
+            );
           if (callScope.calendar?.sessionId && !callScope.calendar.current())
-            return refusal(answer.tool, NOT_MARKED);
+            return withhold(NOT_MARKED);
           if (
-            answer.ok &&
+            confirmed &&
             callScope.calendar?.connection &&
             !sameConnection(currentConnection, callScope.calendar.connection)
           )
-            return refusal(answer.tool, CONNECTION_CHANGED);
+            return withhold(CONNECTION_CHANGED);
           const late = callScope.training?.recheck("release");
-          if (!late) return answer;
-          if (answer.ok) return refusal(answer.tool, late);
+          if (!late) {
+            if (
+              answer.ok &&
+              (answer.tool === CALENDAR_TOOL_NAMES.event ||
+                answer.tool === CALENDAR_TOOL_NAMES.respond) &&
+              !callScope.calendarHandlesCurrent?.(answer.result.calendar, answer.result.event)
+            )
+              return refusal(answer.tool, { ...CALENDAR_HANDLE_NOT_SAVED });
+            return answer;
+          }
+          if (confirmed) return withhold(late);
           if (carriesIds(answer)) return refusal(answer.tool, answer.error);
           if (carriesOutcome(answer)) return answer;
           return answer.error.reason !== late.reason ? refusal(answer.tool, late) : answer;
@@ -2527,17 +2728,18 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // The line was written while the answer waited: a returned result withheld since then records the
         // line's correction, the same call's id marked `withheld`. A refusal that carries Gmail ids drops them and
         // keeps its line, which names none and still says how the call ended (#5756 review F1); one that carries
-        // none returns nothing to withhold.
-        if (!answer.ok && !carriesIds(answer)) return settled(answer, operation(), callScope);
+        // none can still disclose a confirmed Calendar change.
+        if (!answer.ok && !confirmsCalendarChange(answer, flight) && !carriesIds(answer))
+          return settled(answer, operation(), callScope);
         const final = released(answer);
         if (final !== answer) {
           await takeBack("a changed training recipient");
           // Fenced while the record was taken back (#5604 review F2): the purge may have begun, so no correction starts.
           if (!live(flight)) return await disconnected();
-          if (!final.ok && answer.ok) {
+          if (!final.ok && (answer.ok || confirmsCalendarChange(answer, flight))) {
             const { code, reason } = final.error;
             await audited(flight, scope, () => ({
-              callId,
+              callId: writeAudit.callId ?? callId,
               tool,
               operation: operation(),
               view: null,
@@ -2548,6 +2750,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           }
           // Fenced while it was taken back or its correction written: the fence's answer, and nothing more.
           if (!live(flight)) return await disconnected();
+          if (confirmsCalendarChange(final, flight))
+            return settled(released(final), operation(), callScope);
         }
         // The audit can outlive the recipient. Publish display data only after the final
         // admission check, with no await between publishing and returning the answer.
@@ -2680,6 +2884,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     },
 
     purge() {
+      options.writes?.state.clearCalendarTargets();
       clients.clear();
       observeConnection(null);
       cursors.clear();
@@ -2711,6 +2916,89 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       ? {
           undo: {
             list: (sessionId: string) => undo.list(sessionId),
+            compensate: async (principalId, sessionId, request, owns) => {
+              const flight = enter();
+              const current = () =>
+                live(flight) && options.principal(principalId) === "owner" && owns();
+              try {
+                if (!compensation || !(await admitted(flight)) || !current())
+                  return { ok: false, error: { ...DISCONNECTED } };
+                const audit: Partial<GoogleCallAudit> = {};
+                // No card handler here. The recheck can answer Google only
+                // with a separately granted event read for this chat.
+                const approvalAudit: GoogleReadApprovalAudit[] = [];
+                const policyHash = options.writes!.currentPolicyHash();
+                const policy = options.writes!.currentPolicy();
+                const result = await approvalScope.run(
+                  {
+                    audit: approvalAudit,
+                    flight,
+                    compensationCurrent: current,
+                    calendar: { sessionId, current },
+                    turn: {
+                      turnId: randomUUID(),
+                      principalId,
+                      posture: "interactive",
+                      sessionId: () => sessionId,
+                      isCurrent: current,
+                      signal: flight.controller.signal,
+                      policy: () => policy,
+                      policyHash: () => policyHash,
+                    },
+                  },
+                  () =>
+                    compensation(
+                      principalId,
+                      sessionId,
+                      request,
+                      current,
+                      flight.controller.signal,
+                      audit,
+                      () => flight.epoch < purgedEpoch,
+                    ),
+                );
+                // As for a turn write, a cancelled dispatch gets either
+                // one content-free line during the drain or the purge's
+                // count. Claim the line before awaiting its recording.
+                const answerNow = () =>
+                  live(flight)
+                    ? result
+                    : {
+                        ok: false as const,
+                        error: flight.reached
+                          ? googleWriteOutcomeUnknown(audit.operation ?? "", "cancelled")
+                          : DISCONNECTED,
+                      };
+                if (
+                  "approvalId" in request &&
+                  (live(flight) || flight.reached) &&
+                  !flight.accounted
+                ) {
+                  flight.accounted = "line";
+                  const answer = answerNow();
+                  await audited(
+                    flight,
+                    () => ({ turnId: null, sessionId, actor: "user" }),
+                    () => ({
+                      tool: CALENDAR_TOOL_NAMES.event,
+                      operation: audit.operation ?? null,
+                      callId: audit.callId ?? randomUUID(),
+                      view: null,
+                      effect: "irreversible",
+                      outcome: answer.ok ? "returned" : "refused",
+                      code: answer.ok ? null : answer.error.code,
+                      reason: answer.ok ? null : answer.error.reason,
+                      ...audit,
+                      ...(approvalAudit.length ? { approvals: approvalsNow(approvalAudit) } : {}),
+                    }),
+                  );
+                }
+                // Disconnect can take this flight while the audit is being recorded.
+                return answerNow();
+              } finally {
+                flight.end();
+              }
+            },
             async run(
               principalId: string,
               sessionId: string,
@@ -2781,7 +3069,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                     reason: answer.ok ? null : answer.error.reason,
                     // Every line carries a call id (#5573): the undo's own once it has one, else this line's.
                     callId: audit.callId ?? randomUUID(),
-                    effect: "reversible",
+                    effect: audit.effect ?? "reversible",
                     target: audit.target ?? null,
                     ...(audit.confirmations ? { confirmations: audit.confirmations } : {}),
                     ...(approvalAudit.length ? { approvals: approvalAudit } : {}),

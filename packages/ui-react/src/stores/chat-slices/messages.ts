@@ -184,21 +184,25 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       })),
 
     setToolResult: (key, toolUseId, output, isError, policyChange, hostStop) =>
-      mutateToolHolder(key, toolUseId, (last) => ({
-        ...last,
-        toolCalls: last.toolCalls.map((t) =>
-          t.id === toolUseId
-            ? {
-                ...t,
-                output,
-                isError,
-                ...(policyChange ? { policyChange } : {}),
-                ...(hostStop ? { hostStop } : {}),
-                status: "complete" as const,
-                endedAt: Date.now(),
-              }
-            : t,
-        ),
-      })),
+      mutateToolHolder(key, toolUseId, (last) => {
+        if (!last.toolCalls.some((t) => t.id === toolUseId))
+          return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
+        return {
+          ...last,
+          toolCalls: last.toolCalls.map((t) =>
+            t.id === toolUseId
+              ? {
+                  ...t,
+                  output,
+                  isError,
+                  ...(policyChange ? { policyChange } : {}),
+                  ...(hostStop ? { hostStop } : {}),
+                  status: "complete" as const,
+                  endedAt: Date.now(),
+                }
+              : t,
+          ),
+        };
+      }),
   };
 }

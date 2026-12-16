@@ -84,6 +84,7 @@ import { createGoogleStateWrites, isDraftSendLocked } from "./google/state-write
 import { initializeGoogleWrites } from "./google/startup.js";
 import { createGoogleHostLease } from "./google/host-lease.js";
 import { createGoogleToolsHost, googlePrincipalKind } from "./google/host.js";
+import { calendarWriteFactories } from "./google/calendar-writes.js";
 import { createGmailWriteFactories } from "./google/gmail-writes.js";
 import { governancePolicyReaderFor } from "./brain/governance-policy.js";
 import { createGoogleReadGrants } from "./google/read-grants.js";
@@ -1783,11 +1784,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         return false;
       }
     };
+    const googleReceiptOwner = (sessionId: string, principalId: string) => {
+      const principal = resolvePrincipal(db, principalId);
+      return !!principal && googleOwner(principal) && ownsHeldChat(sessionId, principalId);
+    };
     const googleReadStorage: GoogleReadApprovalStorage = {
       store: googleReadGrants,
       brainId: googleBrain,
       hostEpoch: googleEpoch,
       policyHash: googlePolicyHash,
+      calendarAnswered: (answer) =>
+        host.clients.broadcast(
+          {
+            type: "google_calendar_answered",
+            sessionId: answer.sessionId,
+            turnId: answer.turnId,
+            answer,
+          },
+          (principalId) => googleReceiptOwner(answer.sessionId, principalId),
+        ),
       answered: (answer) =>
         host.clients.broadcast(
           {
@@ -1796,13 +1811,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             turnId: answer.turnId,
             answer,
           },
-          (principalId) => {
-            const principal = resolvePrincipal(db, principalId);
-            // The one account rule, from ownership records only (#5948).
-            return (
-              !!principal && googleOwner(principal) && ownsHeldChat(answer.sessionId, principalId)
-            );
-          },
+          (principalId) => googleReceiptOwner(answer.sessionId, principalId),
         ),
     };
     const googleReadContext = createGoogleReadApprovals({
@@ -1845,17 +1854,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         hostEpoch: googleEpoch,
         ledger: openCurrentGoogleLedger,
         allowances: googleAllowances,
-        resolveAccount: (account) => google.resolveAccount(account),
+        resolveAccount: (account, service) => google.resolveAccount(account, service),
         currentPolicyHash: googlePolicyHash,
+        sessionTainted: (sessionId) => !!activity.governanceWrites.taint(null, sessionId),
         state: googleState,
         ready: googleStartup.ready,
         currentPolicy: () => governancePolicyReaderFor(config.brainPath).load().policy.google,
         isDraftLocked: (account, draft, epoch, now) =>
           isDraftSendLocked(db, googleBrain, account, draft, epoch, now),
         // Every Gmail write runs over Google's MCP write tools; a send's digest goes through the ledger (#4214).
-        preparedWrites:
-          options.googlePreparedWrites ??
-          createGmailWriteFactories({ db, brainId: googleBrain, ledger: openCurrentGoogleLedger }),
+        preparedWrites: options.googlePreparedWrites ?? {
+          ...calendarWriteFactories,
+          ...createGmailWriteFactories({
+            db,
+            brainId: googleBrain,
+            ledger: openCurrentGoogleLedger,
+          }),
+        },
       },
       inverses: createGoogleInverseReader(db),
       readApprovals: googleReadStorage,

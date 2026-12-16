@@ -26,6 +26,7 @@
  */
 import { useEffect, useMemo, useRef } from "react";
 import { z } from "zod";
+import { GoogleField, GoogleMessage } from "@schlessera/brain-ui-kit/internal";
 import {
   GoogleReadAnsweredLine,
   GoogleReadGrantList,
@@ -34,6 +35,7 @@ import {
 } from "@schlessera/brain-ui-kit";
 import {
   GOOGLE_READ_OPERATIONS,
+  type GoogleCalendarAnswered,
   type GoogleReadAnswered,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
@@ -496,6 +498,53 @@ function AnsweredRecords({
   );
 }
 
+/** These details are Google's wording, never controls. Keep the machine
+ * choice and the host's decision outside the untrusted labels. */
+function CalendarAnswers({ answers }: { answers: GoogleCalendarAnswered[] }) {
+  return (
+    <>
+      {answers.map((answer) => (
+        <details
+          key={answer.id}
+          data-calendar-answered={answer.id}
+          className="my-2 min-w-0 text-sm [overflow-wrap:anywhere]"
+        >
+          <summary className="cursor-pointer">
+            Google Calendar · {answer.separate ? "Separate change · " : ""}Allowed once with your
+            approval
+          </summary>
+          <div className="mt-2 grid gap-2 border-l pl-3">
+            <p>
+              Answered <code>{answer.tool}</code> with <code>ALLOW_ONCE</code>.
+            </p>
+            {answer.message && <GoogleMessage text={answer.message} />}
+            {answer.question && (
+              <p>
+                <GoogleField text={answer.question} />
+              </p>
+            )}
+            <ul>
+              {answer.choices.map((choice, i) => (
+                <li key={choice}>
+                  <code>{choice}</code>
+                  {choice === answer.choice ? " (sent)" : ""}
+                  {answer.labels && (
+                    <>
+                      {" "}
+                      · <GoogleField text={answer.labels[i]!} />
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
+      ))}
+    </>
+  );
+}
+
+const NO_CALENDAR: GoogleCalendarAnswered[] = [];
 const NO_ANSWERS: GoogleReadAnswered[] = [];
 
 /** The open chat's records for one turn, as their lines, drawn by that turn's last message. */
@@ -505,7 +554,13 @@ export function GoogleReadAnsweredTurn({ turnId }: { turnId: string | undefined 
     () => (turnId ? answers.filter((a) => a.turnId === turnId) : NO_ANSWERS),
     [answers, turnId],
   );
-  return <AnsweredRecords answers={mine} turnId={turnId} />;
+  const calendar = useChatStore((s) => activeChat(s).calendarReceipts ?? NO_CALENDAR);
+  return (
+    <>
+      <AnsweredRecords answers={mine} turnId={turnId} />
+      <CalendarAnswers answers={calendar.filter((a) => a.turnId === turnId)} />
+    </>
+  );
 }
 
 /**
@@ -517,16 +572,27 @@ export function GoogleReadAnsweredTurn({ turnId }: { turnId: string | undefined 
 export function GoogleReadAnsweredOrphans() {
   const answers = useChatStore((s) => activeChat(s).googleReadAnswers ?? NO_ANSWERS);
   const messages = useChatStore((s) => activeChat(s).messages);
-  const orphans = useMemo(() => {
-    if (answers.length === 0) return NO_ANSWERS;
-    const turns = new Set(
-      messages.flatMap((m) =>
-        m.role === "assistant" && (m.turnId ?? m.streamTurnId) ? [m.turnId ?? m.streamTurnId] : [],
-      ),
-    );
-    return answers.filter((a) => !turns.has(a.turnId));
-  }, [answers, messages]);
-  return <AnsweredRecords answers={orphans} />;
+  const calendar = useChatStore((s) => activeChat(s).calendarReceipts ?? NO_CALENDAR);
+  const turns = useMemo(
+    () =>
+      answers.length === 0 && calendar.length === 0
+        ? new Set<string>()
+        : new Set(
+            messages.flatMap((m) =>
+              m.role === "assistant" && (m.turnId ?? m.streamTurnId)
+                ? [m.turnId ?? m.streamTurnId]
+                : [],
+            ),
+          ),
+    [messages, answers.length, calendar.length],
+  );
+  const orphans = useMemo(() => answers.filter((a) => !turns.has(a.turnId)), [answers, turns]);
+  return (
+    <>
+      <AnsweredRecords answers={orphans} />
+      <CalendarAnswers answers={calendar.filter((a) => !turns.has(a.turnId))} />
+    </>
+  );
 }
 
 /** A host time, formatted in the reader's zone: the kit never computes a time. */

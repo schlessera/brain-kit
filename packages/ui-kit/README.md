@@ -526,3 +526,18 @@ range, and assesses an optional proposal. Supply free gaps only for a complete
 group. Incomplete groups hide the bar, free intervals and positive assessments.
 Pass a null omitted count when attendee coverage is unknown. Suggested slots
 describe only the returned times.
+
+### Calendar write approvals
+
+`GoogleCalendarApprovalCard` renders one decision. Supply the calendar label,
+account and exact event details. Format `when` with the full date, interval
+and owner’s zone, preserving all-day dates. Supply `guestTimes` only for known,
+different guest zones. Keep the owner separate with `ownerListed`. Include
+the resulting guests and mark every addition and removal in `guests`.
+For a deletion pass the people on the event before it is deleted. Pass the
+effective RSVP comment even when it stays unchanged.
+
+The caller validates the request and owns the decision. Bind `onAllow` to
+the unmodified approval and `onDeny` to decline. Use `compensation` for a new
+approval to remove a created event or restore earlier details. Opening a
+preview grants no permission.

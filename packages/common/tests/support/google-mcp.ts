@@ -20,6 +20,8 @@ export type Step = {
   data?: unknown;
   status?: number;
   stream?: string[];
+  /** A raw payload can exercise duplicate keys that JSON.stringify would discard. */
+  rawStructuredContent?: string;
   wait?: Promise<void>;
 };
 export interface Scenario {
@@ -141,6 +143,11 @@ export function fakeMcp(
             { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } },
           );
         if (step?.status) return new Response(null, { status: step.status });
+        if (step?.rawStructuredContent !== undefined)
+          return new Response(
+            `{"jsonrpc":"2.0","id":${id},"result":{"structuredContent":${step.rawStructuredContent},"content":[]}}`,
+            { headers: { "content-type": "application/json" } },
+          );
         if (step?.stream) {
           const chunks = step.stream;
           return new Response(
@@ -196,7 +203,58 @@ export function calendarCatalog(): Listed[] {
   const string = { type: "string" },
     integer = { type: "integer" },
     page = { pageSize: integer, pageToken: string };
+  const attendees = {
+    type: "array",
+    items: {
+      type: "object",
+      properties: { email: string, optionalAttendee: { type: "boolean" } },
+      required: ["email"],
+    },
+  };
   return [
+    ...(["create_event", "update_event", "delete_event"] as const).map((name) => ({
+      name,
+      inputSchema: {
+        type: "object",
+        properties: {
+          calendarId: string,
+          notificationLevel: { type: "string", enum: ["NONE", "ALL", "EXTERNAL_ONLY"] },
+          ...(name === "create_event" ? {} : { eventId: string }),
+          ...(name === "delete_event"
+            ? {}
+            : {
+                ...(name === "create_event"
+                  ? { attendees }
+                  : {
+                      addedAttendees: attendees,
+                      removedAttendeeEmails: { type: "array", items: string },
+                    }),
+                summary: string,
+                startTime: string,
+                endTime: string,
+                allDay: { type: "boolean" },
+                description: string,
+                location: string,
+                visibility: string,
+              }),
+        },
+        required: name === "create_event" ? ["summary", "startTime", "endTime"] : ["eventId"],
+      },
+    })),
+    {
+      name: "respond_to_event",
+      inputSchema: {
+        type: "object",
+        properties: {
+          calendarId: string,
+          eventId: string,
+          notificationLevel: string,
+          responseStatus: string,
+          responseComment: string,
+        },
+        required: ["eventId", "responseStatus"],
+      },
+    },
     { name: "list_calendars", inputSchema: { type: "object", properties: page } },
     {
       name: "list_events",
