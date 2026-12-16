@@ -305,6 +305,8 @@ export function createConversationClient(
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
     if (!sent) dialogueReads.delete(requestId);
+    else if (older && !automatic && page)
+      manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
   }
   let generation = 0;
   let disposed = false;
@@ -1928,7 +1930,13 @@ export function createConversationClient(
         )
           requestDialogue(key, true, true);
       });
-    if (refreshCursor) queueMicrotask(() => loadDialogue(key));
+    if (refreshCursor) {
+      // The evicted prefix invalidates an in-flight automatic cursor too.
+      // Retire that request so its stale response cannot suppress the refresh.
+      for (const [id, pending] of dialogueReads)
+        if (pending.key === key && pending.older && pending.automatic) dialogueReads.delete(id);
+      queueMicrotask(() => loadDialogue(key));
+    }
   }
   /** The live conversation's own frames, routed here by the handler map (#3389). */
   function conversation(

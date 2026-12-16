@@ -921,3 +921,50 @@ test("an automatic page displaced by a live arrival stays available to manual pa
   expect(final.records.at(-1)?.sequence).toBe(4103);
   expect(final.cursor).toBeUndefined();
 });
+
+test("live eviction during automatic paging renews the cursor after the pending response", async () => {
+  const root = reloaded(),
+    socket = connect(root);
+  socket.deliver({ type: "server_hello", protocolRev: 5, capabilities: { sessionDialogue: true } });
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
+  const page = {
+    type: "dialogue_history",
+    sessionId: OGYGIA,
+    ownerId: "ithaca",
+    generation: 1,
+    through: 2200,
+    coverage: "complete",
+  };
+  const rows = (first: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      sequence: first + i,
+      identity: "mast-" + (first + i),
+      evidence: { kind: "request", turnId: "mast-" + (first + i) },
+    }));
+  for (let first = 2001; first >= 401; first -= 200) {
+    socket.deliver({
+      ...page,
+      requestId: socket.frames("dialogue_read").at(-1)!.requestId,
+      records: rows(first, 200),
+      before: first,
+      cursor: "before-" + first,
+    });
+    await Promise.resolve();
+  }
+  const pending = socket.frames("dialogue_read").at(-1)!;
+  expect(pending.cursor).toBe("before-401");
+  socket.deliver({ ...page, through: 2400, records: rows(2201, 200) });
+  socket.deliver({ ...page, through: 2401, records: rows(2401, 1) });
+  await Promise.resolve();
+  socket.deliver({
+    ...page,
+    requestId: pending.requestId,
+    records: rows(201, 200),
+    before: 201,
+    cursor: "before-201",
+  });
+  await Promise.resolve();
+  const refresh = socket.frames("dialogue_read").at(-1)!;
+  expect(refresh.cursor).toBeUndefined();
+  expect(refresh.requestId).not.toBe(pending.requestId);
+});
