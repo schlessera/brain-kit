@@ -23,16 +23,16 @@ const uncertain = (f: ConversationRecognition) =>
   f.confidence !== undefined &&
   f.confidence < REVIEW_CONFIDENCE;
 
-/** The dotted underline covers the fragment the score describes, never its surrounding spaces. */
+/** Keep one child per visible fragment for paging. Only the words are underlined. */
 function RecognizedWords({ fragment }: { fragment: ConversationRecognition }) {
   if (!uncertain(fragment)) return <>{fragment.text}</>;
   const [, lead = "", words = "", trail = ""] = /^(\s*)([\s\S]*?)(\s*)$/.exec(fragment.text) ?? [];
   return words ? (
-    <>
+    <span>
       {lead}
       <UncertainWord>{words}</UncertainWord>
       {trail}
-    </>
+    </span>
   ) : (
     <>{fragment.text}</>
   );
@@ -171,7 +171,9 @@ export function ConversationOutput({
           ),
         }}
       >
-        <span className="whitespace-pre-wrap">{output.generated}</span>
+        <span className="whitespace-pre-wrap" data-generated-text="">
+          {output.generated}
+        </span>
       </SpokenTurn>
     </div>
   );

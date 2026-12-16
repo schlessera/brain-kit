@@ -1,6 +1,6 @@
 import { createConversationRecovery } from "./conversation-recovery.js";
 import { createConversationPermissions } from "./conversation-permissions.js";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { CONVERSATION_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   ClientMessage,
@@ -179,10 +179,48 @@ function outputInSession(output: ConversationClientOutput, sessionId: string) {
   return next;
 }
 
+// Chat needs the lifetime of the actual request. A failed read leaves the
+// cursor unchanged, and an unsolicited live frame can replace the page.
+type DialogueRead = {
+  key: string;
+  ownerId?: string;
+  older: boolean;
+  automatic: boolean;
+  queuedCursor?: string;
+  before?: number;
+  retryable?: boolean;
+};
+type DialogueReads = ReadonlyMap<string, DialogueRead>;
+const readsByClient = new WeakMap<StoreApi<ConversationClientState>, StoreApi<DialogueReads>>();
+export function dialogueReadsFor(state: StoreApi<ConversationClientState>) {
+  return readsByClient.get(state)!;
+}
+export function earlierDialogueRead(reads: DialogueReads, key: string) {
+  for (const read of reads.values()) {
+    if (read.key === key && (read.older || !read.automatic || read.queuedCursor)) return read;
+  }
+}
+
+// Live eviction invalidates the cursor before the old prefix. A click
+// must follow fresh cursors until it passes the first retained record.
+const evictedPrefixes = new WeakSet<DialoguePage>();
+export function earlierDialogueTarget(page: DialoguePage) {
+  if (evictedPrefixes.has(page)) return true;
+  return page.before ? page.cursor : undefined;
+}
+
+// Eviction or a disconnected socket can leave gaps even with newer live
+// records. Only a fresh snapshot establishes the current tail again.
+const displacedPages = new WeakSet<DialoguePage>();
+export function dialogueTailMissing(page: DialoguePage) {
+  return displacedPages.has(page);
+}
+
 // A page is a transport bound, not a reading window. Charge consecutive text
 // deltas of one turn as a run, while retaining each exact witness for the join.
 // Bound both tiny deltas and long runs, including across page boundaries.
 const MAX_RUNS = 2000;
+const MAX_DIALOGUE_CHATS = 8;
 const MAX_WITNESSES = 16000;
 const MAX_BACKEND_CHARS = 4 * 1024 * 1024;
 function dialogueWindow(records: DialogueRecord[], older: boolean, liveCount = 0) {
@@ -269,16 +307,19 @@ export function createConversationClient(
   // Remember which snapshot the reader paged into while live records
   // advance the displayed page's high-water mark.
   const manualSnapshots = new WeakMap<DialoguePage, number>();
-  const dialogueReads = new Map<
-    string,
-    {
-      key: string;
-      ownerId?: string;
-      older: boolean;
-      before?: number;
-      automatic: boolean;
-    }
-  >();
+  function pinSnapshot(key: string, page: DialoguePage) {
+    if (!manualSnapshots.has(page))
+      manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
+  }
+  const dialogueReads = createStore<DialogueReads>(() => new Map());
+  readsByClient.set(state, dialogueReads);
+  // A live update can be the first record after an initial read fails.
+  // It carries no cursor and cannot establish the start of the archive.
+  const awaitingSnapshot = new Set<string>();
+  function finishRead(id: string) {
+    const next = new Map(dialogueReads.getState());
+    if (next.delete(id)) dialogueReads.setState(next, true);
+  }
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
@@ -286,27 +327,73 @@ export function createConversationClient(
     requestDialogue(key, older, !older);
   }
   function requestDialogue(key: string, older: boolean, automatic: boolean) {
-    if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
+    if (!durableAvailable) return;
     const page = state.getState().dialogue[key];
+    const recoverPrefix = older && !automatic && page && evictedPrefixes.has(page);
+    const pending = [...dialogueReads.getState()].find(([, read]) => read.key === key);
+    if (pending?.[1].retryable) finishRead(pending[0]);
+    else if (pending) {
+      // A click can catch the automatic fetch for this very cursor. Use
+      // its response for the requested page without issuing a second read.
+      const [id, read] = pending;
+      if (older && !automatic && !read.older && page?.cursor && !recoverPrefix) {
+        // A resumed chat can still show its cache during a snapshot read.
+        // Protect the clicked page immediately, before the next live frame.
+        pinSnapshot(key, page);
+        dialogueReads.setState(
+          new Map(dialogueReads.getState()).set(id, { ...read, queuedCursor: page.cursor }),
+          true,
+        );
+        return;
+      }
+      if (
+        older &&
+        !automatic &&
+        read.automatic &&
+        page &&
+        (recoverPrefix || (read.older && read.before === page.before))
+      ) {
+        pinSnapshot(key, page);
+        dialogueReads.setState(
+          new Map(dialogueReads.getState()).set(id, {
+            ...read,
+            automatic: false,
+          }),
+          true,
+        );
+      }
+      return;
+    }
+    if (recoverPrefix && !page.cursor) older = false;
     if (older && (!page?.before || !page.cursor)) return;
     const requestId = crypto.randomUUID();
     const ownerId = historyOwnerFor(key);
-    dialogueReads.set(requestId, {
-      key,
-      ownerId,
-      older,
-      automatic,
-      before: older ? page?.before : undefined,
-    });
+    dialogueReads.setState(
+      new Map(dialogueReads.getState()).set(requestId, {
+        key,
+        ownerId,
+        older,
+        automatic,
+        before: older ? page?.before : undefined,
+      }),
+      true,
+    );
     const sent = send({
       type: "dialogue_read",
       requestId,
       ...(ownerId ? { ownerId } : { sessionId: key }),
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
-    if (!sent) dialogueReads.delete(requestId);
-    else if (older && !automatic && page)
-      manualSnapshots.set(page, state.getState().dialogueRestoredThrough[key] ?? page.through);
+    if (!sent) finishRead(requestId);
+    else if (!page) {
+      awaitingSnapshot.add(key);
+      if (awaitingSnapshot.size > MAX_DIALOGUE_CHATS)
+        awaitingSnapshot.delete(awaitingSnapshot.values().next().value!);
+    } else if (!automatic) pinSnapshot(key, page);
+    // A broadcast can also populate the chat before its first read.
+    // Keep the same retry path until a snapshot confirms the prefix.
+    else if (!older && state.getState().dialogueRestoredThrough[key] === -1)
+      evictedPrefixes.add(page);
   }
   let generation = 0;
   let disposed = false;
@@ -1506,7 +1593,8 @@ export function createConversationClient(
     unsavedOverflow = false;
     storageFailedScope = undefined;
     storageFailureCode = undefined;
-    dialogueReads.clear();
+    dialogueReads.setState(new Map(), true);
+    awaitingSnapshot.clear();
     requests.clear();
     contextualWork.clear();
     restoredRequests.clear();
@@ -1579,6 +1667,18 @@ export function createConversationClient(
       durableAvailable = message.capabilities?.sessionDialogue === true;
       state.setState({ durableAvailable });
     }
+    // Socket refusals carry no request ID. Keep accepting a valid reply
+    // for any other chat, but let the next navigation replace a lost read.
+    if (
+      message.type === "error" &&
+      !message.requestId &&
+      (message.code === "RATE_LIMITED" || message.code === "PARSE_ERROR") &&
+      dialogueReads.getState().size
+    ) {
+      const reads = new Map(dialogueReads.getState());
+      for (const [id, read] of reads) reads.set(id, { ...read, retryable: true });
+      dialogueReads.setState(reads, true);
+    }
     // A turn acknowledgement is not a resume. Replacing the whole archive
     // on every send would briefly hide earlier pages and re-read every delta.
     if (
@@ -1589,11 +1689,12 @@ export function createConversationClient(
     if (
       message.type === "error" &&
       message.requestId &&
-      dialogueReads.has(message.requestId) &&
+      dialogueReads.getState().has(message.requestId) &&
       (message.code === "SESSION_NOT_FOUND" || message.code === "SESSION_LOAD_ERROR")
     ) {
-      const read = dialogueReads.get(message.requestId)!;
-      dialogueReads.delete(message.requestId);
+      const read = dialogueReads.getState().get(message.requestId)!;
+      finishRead(message.requestId);
+      awaitingSnapshot.delete(read.key);
       state.setState((current) => ({
         dialogue: Object.fromEntries(
           Object.entries(current.dialogue).filter(([key]) => key !== read.key),
@@ -1613,7 +1714,7 @@ export function createConversationClient(
         message.code === "DIALOGUE_PENDING_PRESSURE" ||
         message.code === "DIALOGUE_INDETERMINATE")
     ) {
-      if (message.requestId) dialogueReads.delete(message.requestId);
+      if (message.requestId) finishRead(message.requestId);
       if (
         (message.code === "DIALOGUE_STORAGE" ||
           message.code === "DIALOGUE_PENDING_PRESSURE" ||
@@ -1798,9 +1899,9 @@ export function createConversationClient(
     return message;
   }
   function dialogueHistory(message: Extract<ConversationFrame, { type: "dialogue_history" }>) {
-    const read = message.requestId ? dialogueReads.get(message.requestId) : undefined;
+    const read = message.requestId ? dialogueReads.getState().get(message.requestId) : undefined;
     if (message.requestId && !read) return;
-    if (message.requestId) dialogueReads.delete(message.requestId);
+    if (message.requestId) finishRead(message.requestId);
     const key = message.sessionId ?? read?.key ?? `dialogue:${message.ownerId}`;
     // Native reads cannot change target. Owner-addressed reads may return
     // the host's canonical owner after a merge; the request pins the source.
@@ -1809,6 +1910,26 @@ export function createConversationClient(
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
     if (previousPage && previousPage.generation !== message.generation && !read) return;
+    const firstLive = awaitingSnapshot.delete(read?.key ?? key) && !read;
+    // Merge a matching refresh into the clicked window. Its records can
+    // fill a gap even when a live arrival has advanced the last sequence.
+    const restoredThrough = state.getState().dialogueRestoredThrough[key] ?? previousPage?.through;
+    const queuedThrough =
+      read?.queuedCursor &&
+      key === read.key &&
+      previousPage?.cursor === read.queuedCursor &&
+      previousPage.ownerId === message.ownerId &&
+      previousPage.generation === message.generation &&
+      restoredThrough !== undefined &&
+      message.through >= restoredThrough
+        ? (manualSnapshots.get(previousPage) ?? restoredThrough)
+        : undefined;
+    if (read?.ownerId && !read.older && !message.sessionId) {
+      // Confirm the voice-only buffer before publishing the owner. The
+      // restoration driver retries an unconfirmed chat on every store update.
+      root.stores.chat.getState().setMessages(read.key, []);
+      root.stores.chat.getState().noteHistoryLoaded(read.key);
+    }
     if (!message.sessionId) root.stores.chat.getState().setHistoryOwner(key, message.ownerId);
     const selected = root.stores.chat.getState().activeSessionId;
     if (
@@ -1827,30 +1948,45 @@ export function createConversationClient(
       root.stores.chat.getState().setActiveSession(message.sessionId);
       send({ type: "session_resume", sessionId: message.sessionId });
     }
-    if (read?.ownerId && !read.older && !message.sessionId) {
-      root.stores.chat.getState().setMessages(read.key, []);
-      root.stores.chat.getState().noteHistoryLoaded(read.key);
-      // There is deliberately no backend transcript or synthetic turn.
-    }
     let refreshCursor = false;
     let continueSnapshot = false;
+    let recoverPrefix = false;
+    let continueManual = false;
     state.setState((current) => {
       const old =
         current.dialogue[key] ??
         Object.values(current.dialogue).find((p) => p.ownerId === message.ownerId);
       if (old && old.generation !== message.generation && !read) return current;
       const merged = new Map<number, DialogueRecord>();
-      // A new snapshot replaces old pages, retaining a live tail above H.
+      // Only a replacing snapshot drops old pages below its high-water mark.
+      const recoverBefore =
+        read &&
+        !read.automatic &&
+        old &&
+        evictedPrefixes.has(old) &&
+        old.ownerId === message.ownerId &&
+        old.generation === message.generation
+          ? old.records[0]?.sequence
+          : undefined;
+      const replace =
+        read && !read.older && queuedThrough === undefined && recoverBefore === undefined;
       if (old && old.generation === message.generation)
         for (const r of old.records)
-          if (!read || read.older || r.sequence > message.through) merged.set(r.sequence, r);
+          if (!replace || r.sequence > message.through) merged.set(r.sequence, r);
       for (const r of message.records) merged.set(r.sequence, r);
       let records = [...merged.values()].sort((a, b) => a.sequence - b.sequence);
-      const manualThrough = read
-        ? read.older && !read.automatic
+      // Another chat can evict the requested window during a read. Even a
+      // newer live record cannot replace the page that held this cursor.
+      const lostWindow = read?.older && read.before !== old?.before;
+      // Automatic continuations extend the same window. Only a fresh
+      // snapshot can recover a gap between that window and the latest page.
+      const manualThrough =
+        queuedThrough ??
+        (read && !replace && (!read.automatic || lostWindow)
           ? message.through
-          : undefined
-        : old && manualSnapshots.get(old);
+          : !replace && old
+            ? manualSnapshots.get(old)
+            : undefined);
       const preferOlder = manualThrough !== undefined;
       const liveCount =
         manualThrough === undefined
@@ -1862,18 +1998,41 @@ export function createConversationClient(
       // Keep the entire prior window and its cursor so manual paging retries
       // the same page instead of skipping its oldest records.
       if (overflow && read?.automatic && read.older) return current;
-      continueSnapshot =
-        !!read?.automatic &&
-        window.room &&
+      // The next page depends on remaining room, including after a manual
+      // retry or a click queued behind a snapshot refresh.
+      const before = message.before;
+      const advances =
+        queuedThrough === undefined &&
+        !!read &&
         !!message.cursor &&
-        !!message.before &&
-        (read.before === undefined || message.before < read.before);
-      if (overflow && !read && !preferOlder) refreshCursor = true;
+        !!before &&
+        (read.before === undefined || before < read.before);
+      recoverPrefix = advances && recoverBefore !== undefined && before >= recoverBefore;
+      // Requests, tools and backend deltas only position native messages.
+      // Continue a click through those and empty markers until the journal
+      // adds speech or a voice boundary, even when the cache is full.
+      continueManual =
+        recoverPrefix ||
+        (advances &&
+          (read.older || recoverBefore !== undefined) &&
+          !read.automatic &&
+          !message.records.some(
+            ({ sequence, evidence }) =>
+              (recoverBefore === undefined || sequence < recoverBefore) &&
+              (evidence.kind === "voice_end" || (evidence.kind === "voice" && evidence.event.text)),
+          ));
+      continueSnapshot = !continueManual && advances && window.room;
+      if (overflow && !preferOlder) refreshCursor = true;
       if (overflow && preferOlder) {
         records = records
           .slice(0, window.count - window.retainedLive)
           .concat(records.slice(records.length - window.retainedLive));
       } else if (overflow) records = records.slice(-window.count);
+      const cursorSource = refreshCursor
+        ? undefined
+        : read && queuedThrough === undefined
+          ? message
+          : old;
       const page = {
         ...message,
         through: Math.max(
@@ -1881,20 +2040,52 @@ export function createConversationClient(
           message.through,
         ),
         records,
-        before: read ? message.before : old?.before,
-        cursor: read ? message.cursor : old?.cursor,
-        ...(overflow && !read?.older ? { before: message.before ?? old?.before } : {}),
+        before: cursorSource?.before,
+        cursor: cursorSource?.cursor,
       };
-      if (manualThrough !== undefined) manualSnapshots.set(page, manualThrough);
-      const entries = Object.entries({ ...current.dialogue, [key]: page })
-        .filter(([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId))
-        .slice(-8);
+      if (firstLive || refreshCursor || recoverPrefix || (!read && old && evictedPrefixes.has(old)))
+        evictedPrefixes.add(page);
+      if (!replace && old && displacedPages.has(old)) displacedPages.add(page);
+      if (manualThrough !== undefined) {
+        manualSnapshots.set(page, manualThrough);
+        // Live arrivals can bridge the clicked snapshot and the refresh.
+        // Only count an unbroken run; a newer last sequence can hide a gap.
+        let next = manualThrough + 1;
+        if (queuedThrough !== undefined && before !== undefined)
+          while (next < before && merged.has(next)) next++;
+        if (
+          lostWindow ||
+          overflow ||
+          (queuedThrough !== undefined && before !== undefined && next < before)
+        )
+          displacedPages.add(page);
+      }
+      const entries = Object.entries({ ...current.dialogue, [key]: page }).filter(
+        ([k, p]) => k === key || (k !== read?.key && p.ownerId !== message.ownerId),
+      );
+      // Background updates must leave the open chat's tail available for
+      // the older page to join. Evict the oldest other chat instead.
+      if (entries.length > MAX_DIALOGUE_CHATS) {
+        const active =
+          root.stores.chat.getState().activeSessionId ??
+          `dialogue:${current.profile?.historyOwnerId ?? ""}`;
+        entries.splice(
+          entries.findIndex(([k]) => k !== active && k !== key),
+          1,
+        );
+      }
+      // The cursor can predate a refresh. Its earlier page must not turn
+      // speech recovered by that refresh back into live recognition.
+      const restored =
+        read?.older && old?.ownerId === message.ownerId && old.generation === message.generation
+          ? Math.max(current.dialogueRestoredThrough[key] ?? -1, message.through)
+          : message.through;
       return {
         dialogue: Object.fromEntries(entries),
         dialogueRestoredThrough: Object.fromEntries(
           entries.map(([k]) => [
             k,
-            k === key && read ? message.through : (current.dialogueRestoredThrough[k] ?? -1),
+            k === key && read ? restored : (current.dialogueRestoredThrough[k] ?? -1),
           ]),
         ),
         dialogueNotice: unsavedOverflow
@@ -1919,22 +2110,17 @@ export function createConversationClient(
           moveUnassignedWork(from, message.sessionId);
       }
     }
-    if (continueSnapshot && retained)
-      queueMicrotask(() => {
-        const current = state.getState().dialogue[key];
-        if (
-          !disposed &&
-          current?.ownerId === retained.ownerId &&
-          current.generation === retained.generation &&
-          current.cursor === retained.cursor
-        )
-          requestDialogue(key, true, true);
-      });
+    if (continueManual || (queuedThrough !== undefined && retained?.cursor === read?.queuedCursor))
+      requestDialogue(key, true, false);
+    // Register the continuation in the same turn. Otherwise Chat can see
+    // an idle read between an empty page and the one with visible rows.
+    if (continueSnapshot && retained && !disposed && state.getState().dialogue[key] === retained)
+      requestDialogue(key, true, true);
     if (refreshCursor) {
       // The evicted prefix invalidates an in-flight automatic cursor too.
       // Retire that request so its stale response cannot suppress the refresh.
-      for (const [id, pending] of dialogueReads)
-        if (pending.key === key && pending.older && pending.automatic) dialogueReads.delete(id);
+      for (const [id, pending] of dialogueReads.getState())
+        if (pending.key === key && pending.older && pending.automatic) finishRead(id);
       queueMicrotask(() => loadDialogue(key));
     }
   }
@@ -2350,7 +2536,12 @@ export function createConversationClient(
   });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
-      dialogueReads.clear();
+      // Old cursors can't include offline arrivals. A reconnect refresh
+      // may be skipped or meet an older read already in flight.
+      if (previous.wsStatus === "connected")
+        for (const page of Object.values(state.getState().dialogue))
+          if (page.records.length) displacedPages.add(page);
+      dialogueReads.setState(new Map(), true);
       advertisedProfile = null;
       state.setState({
         conversationProfile: null,
