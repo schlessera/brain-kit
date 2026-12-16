@@ -1,3 +1,4 @@
+import { readableEventPage } from "../calendar.js";
 import { calendarRange, calendarSlotMinutes } from "../calendar-time.js";
 import { z } from "zod";
 import { isRfc3339Timestamp } from "../ids.js";
@@ -174,6 +175,21 @@ const eventPage = z.object({
   timeZone: text.optional(),
   accessRole: text.optional(),
 });
+// Calendar omits the repeated events field for an empty range (#6340).
+// Only recognize a terminal list response with calendar metadata. Search
+// has a different response and a role alone cannot establish an empty page.
+const emptyEventPage = z
+  .strictObject({
+    accessRole: text,
+    timeZone: text.refine((zone) => calendarRange(undefined, undefined, zone)),
+    updated: stamp,
+    summary: text.optional(),
+    description: text.optional(),
+    defaultReminders: z.array(z.object({})).optional(),
+  })
+  .transform(({ accessRole, timeZone }) => ({ accessRole, timeZone, events: [] }))
+  .refine((page) => readableEventPage(page));
+const listEvents: z.ZodType<z.output<typeof eventPage>> = z.union([eventPage, emptyEventPage]);
 const calendarList = z.object({
   calendars: z
     .array(
@@ -213,7 +229,7 @@ const slot = z
   });
 export const outputs = {
   list_calendars: calendarList,
-  list_events: eventPage,
+  list_events: listEvents,
   search_events: eventPage,
   get_event: capturedEvent,
   create_event: capturedEvent,
