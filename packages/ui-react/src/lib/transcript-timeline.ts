@@ -689,6 +689,7 @@ export function createTranscriptTimeline(
     };
     const assistants = new Map<string, MessageEntry>();
     const occurrences = new Map<string, number>();
+    const cuts = new Map<ChatMessage, { offset: number; sequence: number }[]>();
     for (const entry of entries) {
       if (
         entry.kind !== "message" ||
@@ -701,7 +702,9 @@ export function createTranscriptTimeline(
       if (!turnId) continue;
       if (!assistants.has(turnId)) assistants.set(turnId, entry);
       if (requests.has(turnId) && !backendRanges.has(turnId) && !m.isStreaming && m.content) gap();
+      let offset = 0;
       for (const part of m.parts) {
+        if (part.kind === "text") offset += part.text.length;
         if (part.kind !== "tool") continue;
         const tool = m.toolCalls[part.toolIndex];
         if (!tool) continue;
@@ -710,6 +713,9 @@ export function createTranscriptTimeline(
         occurrences.set(identity, occurrence + 1);
         const at = toolPositions.get(JSON.stringify([turnId, tool.id, occurrence]));
         if (!at?.call) continue;
+        const boundaries = cuts.get(m) ?? [];
+        boundaries.push({ offset, sequence: at.call });
+        cuts.set(m, boundaries);
         (entry.positionedTools ??= []).push(part.toolIndex);
         const addTool = (section: "tool" | "tool-start", sequence: number) => {
           const key = `dialogue:${sequence}`;
@@ -764,7 +770,7 @@ export function createTranscriptTimeline(
       if (messageEntry.section === "whole" && requests.has(turnId)) continue;
       replaced.set(messageEntry.message, {
         end: last.end,
-        sequence: messageEntry.message.isStreaming ? last.sequence : lastByTurn.get(turnId)!,
+        sequence: last.sequence,
       });
       if (messageEntry.section === "whole") messageEntry.section = "progress";
       for (const r of ranges) {
@@ -857,7 +863,41 @@ export function createTranscriptTimeline(
     const compareKeys = (a: string, b: string) => compareRanks(rank(a), rank(b));
     // Each entry's rank once, in source order: a key first ranked here (a
     // history notice) takes its arrival now, even when it is alone.
-    const ranked = entries.map((entry) => ({ entry, rank: rank(entry.key) }));
+    const ranked: { entry: TranscriptEntry; rank: readonly number[] }[] = [];
+    // Unwitnessed native text can straddle a journaled call. Split it at
+    // the native offset and keep each piece between its adjacent calls.
+    const cursors = new Map<ChatMessage, number>();
+    for (const entry of entries) {
+      const observed = rank(entry.key);
+      const boundaries = entry.kind === "message" ? cuts.get(entry.message) : undefined;
+      if (
+        entry.kind !== "message" ||
+        entry.section !== "answer" ||
+        !boundaries ||
+        entry.key.startsWith("dialogue:")
+      ) {
+        ranked.push({ entry, rank: observed });
+        continue;
+      }
+      let index = cursors.get(entry.message) ?? 0;
+      let start = entry.start!;
+      while (start < entry.end!) {
+        while (index < boundaries.length && boundaries[index]!.offset <= start) index++;
+        const before = boundaries[index];
+        const after = boundaries[index - 1];
+        const end = Math.min(entry.end!, before?.offset ?? Infinity);
+        const key = start === entry.start ? entry.key : JSON.stringify([entry.key, start]);
+        const slot =
+          after && observed[0]! <= after.sequence
+            ? [after.sequence, 1, 0]
+            : before && observed[0]! >= before.sequence
+              ? [before.sequence, -1, 0]
+              : observed;
+        ranked.push({ entry: { ...entry, start, end, key }, rank: slot });
+        start = end;
+      }
+      cursors.set(entry.message, index);
+    }
     // A plain native transcript already has a total order. Reused display
     // keys must not override a corrected history or a draft adoption.
     if (!entries.every((e) => e.kind === "message" && e.section === "whole"))
