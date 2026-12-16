@@ -337,10 +337,12 @@ export function createCalendarCompensation(options: Options) {
       if (!read.ok) return fail(read.error);
       if (
         read.value.id !== eventId ||
-        read.value.attendees?.length !== card.payload.attendees.length ||
         hasNamedZone(read.value) !== record.result.calendarNamedZone ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
-        !matchesCalendarFields(noGuestFields(read.value, alias, record.calendar), fields.after)
+        !matchesCalendarFields(
+          noGuestFields(read.value, alias, record.calendar, card.payload.attendees.length),
+          fields.after,
+        )
       )
         return fail({ ...stopped, reason: "event_changed" });
       const latest = await writes.resolveAccount(alias, "calendar");
@@ -423,17 +425,20 @@ export function createCalendarCompensation(options: Options) {
         !!returnedEvent &&
         answer.value.id === eventId &&
         (fields.before
-          ? answer.value.attendees?.length === read.value.attendees?.length &&
-            matchesCalendarFields(
-              noGuestFields(answer.value, alias, record.calendar),
+          ? matchesCalendarFields(
+              noGuestFields(answer.value, alias, record.calendar, card.payload.attendees.length),
               fields.before,
             )
           : answer.value.status === "cancelled" &&
             cancellationMatches(read.value.snapshot, answer.value.snapshot) &&
             !answer.value.attendeesOmitted &&
             (answer.value.attendees === undefined ||
-              (answer.value.attendees.length === card.payload.attendees.length &&
-                noGuestAudience(answer.value, alias))) &&
+              noGuestAudience(
+                answer.value,
+                alias,
+                record.calendar,
+                card.payload.attendees.length,
+              )) &&
             (answer.value.organizer === undefined ||
               calendarAddressMatches(
                 record.calendar === "primary" ? alias : record.calendar,

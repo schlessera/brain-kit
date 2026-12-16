@@ -58,25 +58,22 @@ export function calendarAddressMatches(expected: string, actual: string | null |
   return calendarAddress.safeParse(actual).success && googleAccountsMatch(expected, actual);
 }
 
-export function noGuestAudience(event: Event, account: string) {
+export function noGuestAudience(event: Event, account: string, calendar: string, count: number) {
+  const people = audience(event, account, calendar);
   return (
-    !!event.attendees &&
-    !event.attendeesOmitted &&
-    event.attendees.length <= 1 &&
-    event.attendees.every(
-      (person) =>
-        calendarAddressMatches(account, person.email) &&
-        !person.additionalGuests &&
-        !person.resource,
-    )
+    people.length === count &&
+    people.length <= 1 &&
+    people.every((email) => calendarAddressMatches(account, email))
   );
 }
 
-/** Refuse missing evidence. The self flag alone can identify a different
- * calendar's copy. The organizer identifies the selected calendar. Only
- * the verified account counts as self when checking the attendee list. */
-export function noGuestFields(event: Event, account: string, calendar: string): Fields {
-  if (!noGuestAudience(event, account)) refuse("event_ineligible");
+export function noGuestFields(
+  event: Event,
+  account: string,
+  calendar: string,
+  count: number,
+): Fields {
+  if (!noGuestAudience(event, account, calendar, count)) refuse("event_ineligible");
   return eventFields(event, calendar === "primary" ? account : calendar);
 }
 
@@ -216,7 +213,9 @@ export function cancellationMatches(approved: string, cancelled: string) {
     return false;
   if (
     reply.attendees &&
-    (reply.attendees.length !== prior.attendees?.length ||
+    // The locked event already passed audience verification. Only the
+    // verified primary organizer can have an absent list at this point.
+    (reply.attendees.length !== (prior.attendees?.length ?? 0) ||
       !calendarAttendees.safeParse(reply.attendees.map((person) => person.email)).success ||
       reply.attendees.some(
         (person) => !prior.attendees?.some((priorPerson) => matches(priorPerson, person)),
@@ -231,13 +230,27 @@ export function cancellationMatches(approved: string, cancelled: string) {
   return true;
 }
 
-function audience(event: Event) {
+// Google can omit an empty repeated field. Only a complete event on the
+// verified organizer's primary copy supplies that evidence (#6356). Callers
+// still validate the full event with eventFields and bind the raw snapshot.
+function audience(event: Event, account: string, calendar: string) {
+  if (event.attendeesOmitted) refuse("event_ineligible");
   const people = event.attendees;
-  if (
-    !people ||
-    event.attendeesOmitted ||
-    people.some((person) => person.additionalGuests || person.resource)
-  )
+  if (people === undefined) {
+    const organizer = event.organizer;
+    if (
+      calendar !== "primary" ||
+      organizer?.self !== true ||
+      !calendarAddressMatches(account, organizer.email) ||
+      organizer.organizer === false ||
+      organizer.additionalGuests ||
+      organizer.resource ||
+      event.guestPermissions?.guestsCanSeeGuests === false
+    )
+      refuse("event_ineligible");
+    return [];
+  }
+  if (people.some((person) => person.additionalGuests || person.resource))
     refuse("event_ineligible");
   const parsed = calendarAttendees.safeParse(people.map((person) => person.email));
   if (!parsed.success) refuse("event_ineligible");
@@ -304,7 +317,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     if (!read.ok) throw new GooglePreparationError(read.error);
     original = read.value;
     if (original.id !== eventId) refuse("event_handle");
-    previousAttendees = audience(original);
+    previousAttendees = audience(original, account, calendar);
     if (reply) {
       // A response acts as the connected attendee on their primary copy.
       // Never infer that identity from a self flag on a delegated calendar.
@@ -538,7 +551,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           )
             return uncertain;
         } else {
-          const actual = audience(saved);
+          const actual = audience(saved, account, calendar);
           // A primary invitation always includes the owner. A no-guest
           // create can also return the owner as its only attendee.
           if (

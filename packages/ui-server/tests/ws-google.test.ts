@@ -3365,10 +3365,174 @@ test("calendar distinguishes empty conference data from drift and unprojected co
   ]);
 }, 60_000);
 
+const ownerAssembly = {
+  ...savedAssembly,
+  organizer: { email: "odysseus@EXAMPLE.COM", self: true },
+  attendees: undefined,
+  conferenceData: {},
+};
+
+test("calendar owner-only creation, locked edit and deletion keep omitted attendees distinct from an empty list", async () => {
+  const changed = { ...ownerAssembly, location: "Hall" };
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const listed = await call(calendarRead, {
+        target: "events",
+        calendar: "primary",
+        ...windowAtIthaca,
+      });
+      expect(listed.result).toMatchObject({ events: [{ attendee_count: null }] });
+      const created = await call(calendarEvent, createAssembly);
+      expect(created, "CALENDAR_OWNER_RECEIPT").toMatchObject({ ok: true });
+      const target = { calendar: "primary", scope: "instance", event: created.result!.event };
+      const edit = { ...target, action: "update", location: "Hall" };
+      expect(await call(calendarEvent, edit), "CALENDAR_OWNER_DRIFT").toMatchObject({
+        ok: false,
+        error: { reason: "prepared_changed" },
+      });
+      expect(await call(calendarEvent, edit)).toMatchObject({ ok: true });
+      expect(await call(calendarEvent, { ...target, action: "delete" })).toMatchObject({
+        ok: true,
+      });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [ownerAssembly] } },
+        create_event: { data: ownerAssembly },
+        get_event: [
+          ownerAssembly,
+          { ...ownerAssembly, attendees: [] },
+          ownerAssembly,
+          ownerAssembly,
+          changed,
+          changed,
+        ].map((data) => ({ data })),
+        update_event: { data: changed },
+        delete_event: { data: { id: assembly.id, status: "cancelled", attendees: [] } },
+      },
+    },
+  );
+  expect(cards).toMatchObject(
+    ["create", "update", "update", "delete"].map((action) => ({
+      operation: "calendar.event." + action,
+      payload: { attendees: [], previousAttendees: [], privacy: "unverified" },
+    })),
+  );
+  expect(fake.callsOf("create_event")).toHaveLength(1);
+  expect(fake.callsOf("update_event")).toHaveLength(1);
+  expect(fake.callsOf("delete_event")).toHaveLength(1);
+}, 60_000);
+
+for (const edit of [false, true])
+  test(`calendar owner-only compensation requires a separate approval after ${edit ? "edit" : "create"}`, async () => {
+    const changed = { ...ownerAssembly, location: "Hall" };
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        const created = await call(calendarEvent, createAssembly);
+        expect(created).toMatchObject({ ok: true });
+        if (edit)
+          expect(
+            await call(calendarEvent, {
+              calendar: "primary",
+              action: "update",
+              scope: "instance",
+              event: created.result!.event,
+              location: "Hall",
+            }),
+          ).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        scenario: {
+          create_event: { data: ownerAssembly },
+          get_event: (edit ? [ownerAssembly, ownerAssembly, changed] : [ownerAssembly]).map(
+            (data) => ({ data }),
+          ),
+          update_event: [{ data: changed }, { data: { ...ownerAssembly, attendees: [] } }],
+          delete_event: { data: { id: assembly.id, status: "cancelled" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const listing = await request();
+          const { inverseId } = (listing.inverses as { inverseId: string }[]).at(-1)!;
+          const path = "/compensation";
+          const preview = await request(path, { inverseId });
+          expect(preview).toMatchObject({
+            ok: true,
+            card: {
+              operation: edit ? "calendar.event.update" : "calendar.event.delete",
+              payload: { attendees: [], compensation: true },
+            },
+          });
+          expect(
+            await request(path, {
+              inverseId,
+              channel: "card",
+              approvalId: preview.approvalId,
+              card: preview.card,
+            }),
+            "CALENDAR_OWNER_COMPENSATION",
+          ).toMatchObject({ ok: true });
+        },
+      },
+    );
+    expect(fake.callsOf("update_event")).toHaveLength(edit ? 2 : 0);
+    expect(fake.callsOf("delete_event")).toHaveLength(edit ? 0 : 1);
+  }, 60_000);
+
+test("calendar owner-only inference excludes secondary copies, hidden replies and expected guests", async () => {
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const calendars = await call(calendarRead, { target: "calendars" });
+      const calendar = (calendars.result!.calendars as { calendar: string }[])[0]!.calendar;
+      for (const extra of [{ calendar }, {}, { attendees: [penelope] }]) {
+        expect(await call(calendarEvent, { ...createAssembly, ...extra })).toMatchObject({
+          ok: false,
+          error: { code: "outcome_unknown", reason: "event_unverified" },
+        });
+      }
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer: approveCalendar,
+      scenario: {
+        list_calendars: { data: { calendars: [{ id: "loom@example.com" }] } },
+        create_event: [
+          { ...ownerAssembly, id: "loom", organizer: { email: "loom@example.com", self: true } },
+          { ...ownerAssembly, id: "hidden", guestPermissions: { guestsCanSeeGuests: false } },
+          { ...ownerAssembly, id: "invite" },
+        ].map((data) => ({ data })),
+      },
+    },
+  );
+  expect(fake.callsOf("create_event")).toHaveLength(3);
+}, 60_000);
+
 test("calendar refuses uncertain initial evidence before offering the edit", async () => {
   const cards: unknown[] = [],
     results: Result[] = [];
   const unknown = [
+    { ...ownerAssembly, attendeesOmitted: true },
+    { ...ownerAssembly, guestPermissions: { guestsCanSeeGuests: false } },
+    { ...ownerAssembly, organizer: { email: "Odysseus@example.com", self: true } },
+    { ...ownerAssembly, organizer: { ...ownerAssembly.organizer, self: false } },
+    { ...ownerAssembly, organizer: { ...ownerAssembly.organizer, organizer: false } },
+    { ...ownerAssembly, organizer: { ...ownerAssembly.organizer, additionalGuests: 1 } },
+    { ...ownerAssembly, organizer: { ...ownerAssembly.organizer, resource: true } },
+    { ...ownerAssembly, updated: undefined },
     { conferenceData: { conferenceId: "ithaca" } },
     { conferenceData: { videoEntryPoint: {} } },
     { conferenceData: [] },
@@ -6146,6 +6310,7 @@ test("calendar approves public visibility, then deletes with explicit default no
 
 test("calendar treats a contradictory invitation or RSVP receipt as uncertain without retry", async () => {
   const replies = [
+    { ...acceptedReply, attendees: undefined },
     {
       ...acceptedReply,
       attendees: [

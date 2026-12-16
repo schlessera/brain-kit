@@ -2000,9 +2000,20 @@ eligibility. Snapshot checks retain the exact value.
 The owner needs the `calendar.events` scope. Missing write access refuses
 `unavailable/write_scope_missing` before preparation. Each change needs an
 [exact card](wire.md#calendar-write-approval-additive-4226). Each existing target
-needs a readable, confirmed event with explicit audience evidence. For an
-edit or deletion the organizer must match the selected calendar ID, or the
-account for primary. RSVP requires an invitation on primary from another
+needs a readable, confirmed event with a verified audience. For an edit or
+deletion the organizer must match the selected calendar ID, or the account
+for primary.
+
+For write receipts, edits, deletions and separately approved compensation,
+an absent `attendees` field counts as zero attendees only on an otherwise
+complete primary event whose organizer matches the verified mailbox and
+has `self: true`. Truncated or hidden lists, conflicting organizer evidence
+and secondary copies cannot use this exception. It cannot verify an
+expected guest, an RSVP or calendar privacy. Locked snapshot checks still
+distinguish an absent field from an empty list. Structured reads still
+report `attendee_count: null` for an absent list.
+
+RSVP requires an invitation on primary from another
 organizer with the connected account among the attendees. Approval shows
 the previous and proposed status and comment. A prior status or comment
 that cannot be represented in full stops the request. The host sends
