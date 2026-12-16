@@ -658,13 +658,15 @@ for (const mixed of [false, true])
     expect(position(prefix.length + 180)).toBeCloseTo(y, 0);
   });
 
-for (const change of [
-  "progress",
-  "interleaved speech",
-  "rejoined after eviction",
-  "moved before speech",
-])
-  test(`paging preserves the typed answer when its rows change: ${change}`, async (ctx) => {
+for (const [change, readProgress] of [
+  ["progress", false],
+  ["interleaved speech", false],
+  ["rejoined after eviction", false],
+  ["moved before speech", false],
+  ["progress", true],
+  ["rejoined after eviction", true],
+] as const)
+  test(`paging preserves the typed answer or its progress when its rows change: ${change}, readProgress=${readProgress}`, async (ctx) => {
     const rejoin = change === "rejoined after eviction";
     const moved = change === "moved before speech";
     const last = moved ? 2200 : rejoin ? 2001 : 20;
@@ -697,7 +699,10 @@ for (const change of [
             retained(last - 1, "Check the sail.\n".repeat(24)),
             await backend(last, split, text.length),
           ]
-        : [await backend(last, 0, text.length)];
+        : [
+            ...(readProgress ? [retained(last - 1, "Check the sail.\n".repeat(90))] : []),
+            await backend(last, 0, text.length),
+          ];
     const request: DialogueRecord = {
       sequence: last - ranges.length,
       identity: "orders",
@@ -707,6 +712,7 @@ for (const change of [
       requestId: "orders",
     });
     chat.startAssistantMessage(VOYAGE, "answer");
+    if (readProgress) chat.appendThinking(VOYAGE, "Consider the ship.");
     chat.appendText(VOYAGE, text);
     chat.finishAssistantMessage(VOYAGE);
     if (rejoin || moved) {
@@ -742,14 +748,28 @@ for (const change of [
     const scrolled = new Promise<void>((resolve) =>
       scroll.addEventListener("scroll", () => resolve(), { once: true }),
     );
-    scroll.scrollTop = rejoin ? 1950 : moved ? 1300 : 1000;
+    const progressTop = () =>
+      column
+        .querySelector('[data-transcript-anchor="1"]')!
+        .closest("[data-arrival-key]")!
+        .getBoundingClientRect().top;
+    scroll.scrollTop = readProgress
+      ? progressTop() - scroll.getBoundingClientRect().top + 1
+      : rejoin
+        ? 1950
+        : moved
+          ? 1300
+          : 1000;
     await scrolled;
     const paragraphs = () => [...column.querySelectorAll(".chat-message-body p")];
     const index = paragraphs().findIndex(
       (p) => p.getBoundingClientRect().bottom > scroll.getBoundingClientRect().top,
     );
-    expect(index).toBeGreaterThan(18);
-    const readingTop = () => paragraphs()[index]!.getBoundingClientRect().top;
+    if (readProgress) expect(progressTop()).toBeCloseTo(scroll.getBoundingClientRect().top - 1, 0);
+    else expect(index).toBeGreaterThan(18);
+    const readingTop = readProgress
+      ? progressTop
+      : () => paragraphs()[index]!.getBoundingClientRect().top;
     const y = readingTop();
     deliver(
       moved

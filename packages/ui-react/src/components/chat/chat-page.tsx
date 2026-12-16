@@ -199,6 +199,8 @@ function containsSource(entry: TranscriptEntry, source: ReadingSource) {
 // surviving fragment directly. Generated text shares one text node, while
 // recognition renders one child per visible fragment.
 function readingPosition(row: HTMLElement, entry: TranscriptEntry, source: string) {
+  // The progress header keeps this key when the answer joins or leaves it.
+  if (entry.kind === "message") return row.getBoundingClientRect().top;
   const offset = textOffsets(entry)?.get(source) ?? 0;
   const node =
     entry.kind === "speech"
@@ -221,7 +223,12 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
     if (
       entry.kind === "message" &&
       entry.message.role === "assistant" &&
-      entry.section !== "progress"
+      entry.section !== "progress" &&
+      // When the reader is still in the progress above an answer, the
+      // first line of that answer may move far away from what they see.
+      (entry.section === "answer" ||
+        entry.message.parts[0]?.kind === "text" ||
+        (row.querySelector(".chat-message-body")?.getBoundingClientRect().top ?? Infinity) <= top)
     ) {
       const { rows, start } = answerRows(el, entries, entry.message.id);
       const point = answerPoint(rows, { top });
