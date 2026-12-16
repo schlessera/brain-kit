@@ -43,8 +43,8 @@ export function GoogleUnknownChangesPanel() {
   const view = useGoogleUndo(sessionId, sessionId !== null && owner === true, writes);
   const changes = useMemo(
     () =>
-      (view.listing?.unknown.changes ?? []).map((change) => ({
-        id: change.inverseId,
+      (view.listing?.unknown.changes ?? []).map((change, index) => ({
+        id: change.inverseId || `unreadable-${index}`,
         operation: change.operation,
         cause: change.cause,
         expired: change.expired,

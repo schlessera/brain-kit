@@ -2357,29 +2357,108 @@ test("Calendar journal identifies the separate permission and reports the result
   expect(view.queryByRole("button", { name: /Undo|Review separate change/ })).toBeNull();
 });
 
-test("incomplete Calendar evidence leaves a matching Gmail Undo usable", async () => {
+for (const damage of [
+  { compensation: "yes" },
+  { inverseId: "" },
+  { callId: "" },
+  { inverseId: null },
+  { expiresAt: "unknown" },
+  { undo: null },
+]) {
+  test(`incomplete Calendar evidence ${JSON.stringify(damage)} leaves unrelated journal actions usable`, async () => {
+    const operation = "calendar.event.update";
+    const { view } = await journal(
+      {
+        outwardActions: [
+          outward(1, "approved", operation, operation),
+          outward(3, "approved", operation, operation),
+        ],
+        googleActions: [reversible(2, "gmail.modify", "allowed", "gmail.modify")],
+      },
+      {
+        list: () =>
+          Response.json(
+            listing([
+              { ...recorded(operation), ...damage } as unknown as GoogleUndoEntry,
+              entry("call-2", "inv-2", LIVE),
+              { ...recorded(operation), callId: "call-3", inverseId: "inv-3" },
+            ]),
+          ),
+        undo: () => Response.json({}),
+      },
+    );
+    await settle();
+    expect(
+      view.queryAllByRole("button", { name: /^Undo this/ }),
+      "CALENDAR_ISOLATION",
+    ).toHaveLength(1);
+    const receipts = view.container.querySelectorAll<HTMLElement>("[data-calendar-receipt]");
+    expect(within(receipts[0]!).queryByRole("button"), "CALENDAR_DAMAGED_INACTIVE").toBeNull();
+    expect(receipts[0]?.textContent).toContain("Outcome unverified.");
+    expect(
+      within(receipts[1]!).queryByRole("button", { name: "Review separate change" }),
+      "CALENDAR_VALID_REVIEW",
+    ).not.toBeNull();
+  });
+}
+
+test("an uncertain Calendar change with an unreadable inverse ID retains its warning and call match", async () => {
   const operation = "calendar.event.update";
-  const { view } = await journal(
+  const { routes } = undoHost([
+    listing(
+      [recorded(operation), entry("call-2", "inv-2", LIVE)],
+      [
+        {
+          ...unknownWrite,
+          operation,
+          messageIds: [],
+          inverseId: null,
+        } as unknown as typeof unknownWrite,
+      ],
+    ),
+  ]);
+  const { view, root } = await journal(
     {
       outwardActions: [outward(1, "approved", operation, operation)],
       googleActions: [reversible(2, "gmail.modify", "allowed", "gmail.modify")],
     },
+    routes,
+  );
+  const { panel } = unknownChanges(root);
+  await settle();
+  expect(panel.container.textContent, "CALENDAR_DAMAGED_WARNING").toContain("Calendar event edit");
+  expect(view.container.textContent).toContain("Outcome unknown. Check Calendar.");
+  expect(view.queryByRole("button", { name: /Review separate change/ })).toBeNull();
+  expect(view.queryAllByRole("button", { name: /^Undo this/ })).toHaveLength(1);
+});
+
+test("a damaged Calendar row still prevents ambiguous reviews on either identifier", async () => {
+  const operation = "calendar.event.update";
+  const { routes } = undoHost([
+    listing([
+      recorded(operation),
+      { ...recorded(operation), inverseId: "" },
+      { ...recorded(operation), callId: "call-2", inverseId: "inv-2" },
+      { ...recorded(operation), callId: "", inverseId: "inv-2" },
+      entry("call-3", "inv-3", LIVE),
+    ]),
+  ]);
+  const { view } = await journal(
     {
-      list: () =>
-        Response.json(
-          listing([
-            { ...recorded(operation), compensation: "yes" } as unknown as GoogleUndoEntry,
-            entry("call-2", "inv-2", LIVE),
-          ]),
-        ),
-      undo: () => Response.json({}),
+      outwardActions: [
+        outward(1, "approved", operation, operation),
+        outward(2, "approved", operation, operation),
+      ],
+      googleActions: [reversible(3, "gmail.modify", "allowed", "gmail.modify")],
     },
+    routes,
   );
   await settle();
-  expect(view.queryByRole("button", { name: /Review separate change/ })).toBeNull();
-  expect(view.queryAllByRole("button", { name: /^Undo this/ }), "CALENDAR_ISOLATION").toHaveLength(
-    1,
-  );
+  expect(view.queryAllByRole("button", { name: /^Undo this/ })).toHaveLength(1);
+  expect(
+    view.queryAllByRole("button", { name: /Review separate change/ }),
+    "CALENDAR_AMBIGUOUS_ID",
+  ).toHaveLength(0);
 });
 
 test("the Calendar review closes at the earlier journal deadline even with a stale listing", async () => {

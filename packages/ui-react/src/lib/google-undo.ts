@@ -41,8 +41,9 @@ import { ApiRequestError, requestJson } from "./api-client.js";
 
 const ids = z.array(z.string());
 const UNKNOWN_CHANGE = z.object({
-  inverseId: z.string(),
-  operation: z.string(),
+  // Keep the warning and any surviving call ID even if the inverse ID was damaged.
+  inverseId: z.string().catch(""),
+  operation: z.string().catch("unknown"),
   callId: z.string().optional().catch(undefined),
   cause: z.enum(["write", "undo"]),
   expired: z.boolean(),
@@ -85,22 +86,34 @@ const ANSWERED_READS = z
     });
     return readable.length ? readable : undefined;
   });
+const INVERSE = z
+  .object({
+    inverseId: z.string().min(1),
+    callId: z.string().min(1),
+    // Bad Calendar evidence withholds the review on this row alone.
+    turnId: z.string().optional().catch(undefined),
+    // An older host can omit the operation. A malformed one is not a legacy Gmail entry.
+    operation: z.string().optional().catch("unknown"),
+    compensation: z.boolean().optional().catch(false),
+    expiresAt: z.number().optional(),
+    undo: z.object({ available: z.boolean(), reason: z.string().nullable() }),
+    reads: ANSWERED_READS,
+  })
+  .catch(({ input }) => {
+    // One damaged row cannot disable the chat's other journal actions. Keep
+    // either surviving ID so an ambiguous match still blocks a Calendar review.
+    const row = input && typeof input === "object" ? input : {};
+    return {
+      inverseId: "inverseId" in row && typeof row.inverseId === "string" ? row.inverseId : "",
+      callId: "callId" in row && typeof row.callId === "string" ? row.callId : "",
+      operation: "unknown",
+      undo: { available: false, reason: "record_unreadable" },
+      reads: undefined,
+    };
+  });
 /** What this screen takes from the host's listing; anything else in it is ignored. */
 const LISTING = z.object({
-  inverses: z.array(
-    z.object({
-      inverseId: z.string().min(1),
-      callId: z.string().min(1),
-      // Bad Calendar evidence withholds the review on this row alone.
-      turnId: z.string().optional().catch(undefined),
-      // An older host can omit the operation. A malformed one is not a legacy Gmail entry.
-      operation: z.string().optional().catch("unknown"),
-      compensation: z.boolean().optional().catch(false),
-      expiresAt: z.number().optional(),
-      undo: z.object({ available: z.boolean(), reason: z.string().nullable() }),
-      reads: ANSWERED_READS,
-    }),
-  ),
+  inverses: z.array(INVERSE),
   unknown: z.object({ changes: z.array(UNKNOWN_CHANGE) }),
 });
 const RESULT = z.union([
@@ -364,6 +377,7 @@ function finished(listing: GoogleUndoListingView, inverseId: string): boolean {
   const entry = listing.inverses.find((candidate) => candidate.inverseId === inverseId);
   return (
     entry !== undefined &&
+    entry.undo.reason !== "record_unreadable" &&
     !entry.undo.available &&
     entry.undo.reason !== "undo_running" &&
     entry.undo.reason !== "separate_approval"
