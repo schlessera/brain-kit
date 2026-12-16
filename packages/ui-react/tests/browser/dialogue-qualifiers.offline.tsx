@@ -401,6 +401,196 @@ for (const providerId of ["gemini-live", "gpt-live"])
     });
   });
 
+const VOYAGE = "odysseus-ithaca";
+const voyageNotes = (first: number, count: number) =>
+  Array.from({ length: count }, (_, i) =>
+    retained(first + i, `Voyage note ${first + i}.`, i % 2 ? "input" : "output"),
+  );
+
+async function pagedChat(ctx: TestContext, through: number) {
+  const client = localStorage.getItem("brain-ui:notice-client");
+  ctx.onTestFinished(() => {
+    if (client === null) localStorage.removeItem("brain-ui:notice-client");
+    else localStorage.setItem("brain-ui:notice-client", client);
+  });
+  const s = await scene(ctx);
+  const socket = s.network.socket()!;
+  s.ui.stores.chat.getState().setActiveSession(VOYAGE);
+  socket.deliver({ type: "session_history", sessionId: VOYAGE, messages: [] });
+  socket.deliver({
+    type: "server_hello",
+    protocolRev: 5,
+    principalKey: "odysseus",
+    capabilities: { sessionDialogue: true },
+  });
+  const snapshot = {
+    type: "dialogue_history",
+    ownerId: "odysseus-voice",
+    sessionId: VOYAGE,
+    generation: 1,
+    coverage: "complete" as const,
+    through,
+  };
+  const reads = () => socket.frames("dialogue_read");
+  const deliver = (records: ReturnType<typeof retained>[], before?: number) =>
+    socket.deliver({
+      ...snapshot,
+      requestId: reads().at(-1)!.requestId,
+      records,
+      ...(before ? { before, cursor: "older" } : {}),
+    });
+  const earlier = page.getByRole("button", { name: /earlier/i });
+  const latest = page.getByRole("button", { name: "Scroll to latest", exact: true });
+  return {
+    ...s,
+    reads,
+    deliver,
+    earlier,
+    latest,
+    snapshot,
+    conversation: s.ui.connection.conversation,
+  };
+}
+
+test("one earlier button reveals local rows, then pages saved dialogue in place", async (ctx) => {
+  const { host, conversation, reads, deliver, earlier, latest } = await pagedChat(ctx, 152);
+  conversation.loadDialogue(VOYAGE);
+  deliver(voyageNotes(61, 92), 61);
+  await expect.poll(() => host.textContent).toContain("Voyage note 113.");
+  const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+  const scroll = column.parentElement!;
+  const top = async () => {
+    scroll.scrollTop = 0;
+    await expect.poll(() => scroll.scrollTop).toBe(0);
+  };
+  await top();
+  expect(earlier.elements()).toHaveLength(1);
+  expect(column.textContent).not.toContain("Show latest conversation");
+  expect(earlier.element().textContent).toContain("Show 40 earlier messages");
+  const actions = page.getByRole("button", { name: "New chat" }).element();
+  expect(earlier.element().getBoundingClientRect().top - 8).toBeGreaterThanOrEqual(
+    actions.getBoundingClientRect().bottom,
+  );
+  await userEvent.click(earlier);
+  await expect.poll(() => column.textContent).toContain("Voyage note 73.");
+  await top();
+  await userEvent.click(earlier);
+  await expect.poll(() => column.textContent).toContain("Voyage note 61.");
+  expect(reads()).toHaveLength(1);
+
+  await top();
+  const first = column.querySelector<HTMLElement>("[data-arrival-key]")!;
+  const y = first.getBoundingClientRect().top;
+  expect(earlier.element().textContent).toBe("Show earlier messages");
+  await userEvent.click(earlier);
+  await userEvent.click(earlier);
+  expect(reads()).toHaveLength(2);
+  expect(reads()[1]).toMatchObject({ sessionId: VOYAGE, cursor: "older", generation: 1 });
+  deliver(voyageNotes(1, 60));
+  await expect.poll(() => column.textContent).toContain("Voyage note 21.");
+  expect(column.textContent).not.toContain("Voyage note 20.");
+  expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
+  await top();
+  await userEvent.click(earlier);
+  await expect.poll(() => column.textContent).toContain("Voyage note 1.");
+  expect(earlier.elements()).toHaveLength(0);
+  await userEvent.click(latest);
+  await expect
+    .poll(() => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight)
+    .toBeLessThan(1);
+  expect(reads()).toHaveLength(2);
+});
+
+test("paging into the same spoken reply keeps its previously visible text in place", async (ctx) => {
+  const { host, conversation, deliver, earlier, latest } = await pagedChat(ctx, 3);
+  conversation.loadDialogue(VOYAGE);
+  deliver(
+    [retained(2, "Ithaca is in sight.", "output"), retained(3, "Lower the sail. ".repeat(80))],
+    2,
+  );
+  await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
+  host.querySelector("[data-reading-column]")!.parentElement!.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  const reply = host.querySelector<HTMLElement>("[data-conversation-output]")!;
+  const bottom = reply.getBoundingClientRect().bottom;
+  await userEvent.click(earlier);
+  deliver([retained(1, "The crew raised the sail. ".repeat(60), "output")]);
+  await expect.poll(() => reply.textContent).toContain("The crew raised the sail.");
+  expect(reply.getBoundingClientRect().bottom).toBeCloseTo(bottom, 0);
+});
+
+test("paging saved speech keeps a typed message that precedes the whole discussion", async (ctx) => {
+  const { ui, conversation, host, earlier, latest, deliver } = await pagedChat(ctx, 43);
+  ui.stores.chat.getState().addUserMessage(VOYAGE, "Check the sail before leaving.", "typed");
+  conversation.loadDialogue(VOYAGE);
+  deliver([retained(43, "Ready to sail.", "output")], 43);
+  await expect.poll(() => host.textContent).toContain("Ready to sail.");
+  const typed = host.querySelector<HTMLElement>("[data-transcript-anchor]")!;
+  expect(typed.textContent).toContain("Check the sail before leaving.");
+  await userEvent.click(earlier);
+  deliver(voyageNotes(1, 42));
+  await expect.poll(() => host.textContent).toContain("Voyage note 42.");
+  expect(typed.isConnected).toBe(true);
+  expect(host.textContent).toContain("Voyage note 1.");
+  expect(host.querySelector("[data-reading-column]")!.parentElement!.scrollTop).toBe(0);
+  expect(latest.elements()).toHaveLength(1);
+});
+
+async function fullDialogueCache(ctx: TestContext, fragment: string) {
+  const s = await pagedChat(ctx, 2001);
+  // One grouped reply can fill the cache without filling the screen.
+  const records = Array.from({ length: 2000 }, (_, i) =>
+    retained(i + 2, i === 1999 ? "Ithaca is in sight." : fragment, "output"),
+  );
+  flushSync(() =>
+    s.conversation.state.setState({
+      dialogue: { [VOYAGE]: { ...s.snapshot, before: 2, cursor: "older", records } },
+      dialogueRestoredThrough: { [VOYAGE]: s.snapshot.through },
+    }),
+  );
+  const scroll = s.host.querySelector("[data-reading-column]")!.parentElement!;
+  const evict = () => s.deliver([retained(1, "The sail is set.", "output")]);
+  const restore = () => s.deliver(records.slice(-200), 1802);
+  return { ...s, scroll, evict, restore };
+}
+
+test("a jump to latest during an older read restores the tail if that read evicts it", async (ctx) => {
+  const { host, scroll, reads, earlier, latest, evict, restore } = await fullDialogueCache(
+    ctx,
+    "Sail on. ",
+  );
+  scroll.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  await userEvent.click(earlier);
+  await userEvent.click(latest);
+  expect(reads()).toHaveLength(1);
+  evict();
+  await expect.poll(reads).toHaveLength(2);
+  expect(reads()[1]!.cursor).toBeUndefined();
+  restore();
+  await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
+  expect(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight).toBeLessThan(1);
+});
+
+test("Scroll to latest restores an evicted dialogue tail even when the transcript fits", async (ctx) => {
+  const { host, scroll, reads, earlier, latest, evict, restore } = await fullDialogueCache(ctx, "");
+  expect(host.textContent).toContain("Ithaca is in sight.");
+  expect(latest.elements()).toHaveLength(0);
+  await userEvent.click(earlier);
+  expect(reads()[0]!.cursor).toBe("older");
+  evict();
+  await expect.poll(() => host.textContent).toContain("The sail is set.");
+  expect(host.textContent).not.toContain("Ithaca is in sight.");
+  expect(scroll.scrollHeight).toBe(scroll.clientHeight);
+  expect(latest.elements()).toHaveLength(1);
+  await userEvent.click(latest);
+  expect(reads()).toHaveLength(2);
+  expect(reads()[1]!.cursor).toBeUndefined();
+  restore();
+  await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
+  expect(latest.elements()).toHaveLength(0);
+});
+
 test("missing dialogue read purges its page and principal replacement rejects a late requested page", async (ctx) => {
   const s = await scene(ctx);
   const socket = s.network.socket()!;

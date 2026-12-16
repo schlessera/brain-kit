@@ -138,7 +138,7 @@ export function ChatPage() {
   const root = useBrainUiRoot();
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
-  const [showScrollButton, setShowScrollButton] = useState(false);
+  const [scrolledUp, setScrolledUp] = useState(false);
   const { send } = useWebSocket();
 
   const messages = useChatStore((s) => activeChat(s).messages);
@@ -155,6 +155,13 @@ export function ChatPage() {
     root.connection.conversation.state,
     (s) => s.dialogue?.[sessionId ?? `dialogue:${s.profile?.historyOwnerId ?? ""}`],
   );
+  const dialogueKey = sessionId ?? `dialogue:${dialoguePage?.ownerId ?? ""}`;
+  const earlierCursor = dialoguePage?.before ? dialoguePage.cursor : undefined;
+  // Paging past the cache limit drops the newest records. Only then does
+  // returning to the latest turn require another read.
+  const latestMissing =
+    !!dialoguePage && (dialoguePage.records.at(-1)?.sequence ?? 0) < dialoguePage.through;
+  const showScrollButton = scrolledUp || latestMissing;
   const dialogueNotice = useStore(root.connection.conversation.state, (s) => s.dialogueNotice);
   const hasVoiceOutput = entries.some((entry) => entry.kind !== "message");
 
@@ -239,6 +246,7 @@ export function ChatPage() {
     : null;
   // Only the tail of a long transcript is rendered; the rest is one tap away.
   const [visibleCount, setVisibleCount] = useState(WINDOW_SIZE);
+  const [earlierRead, setEarlierRead] = useState<{ cursor: string; firstKey: string } | null>(null);
   // At most one canonical row is retained in addition to the ordinary window
   // while its details/legend is read, including the return-focus stop.
   const [readingKey, setReadingKey] = useState<string | null>(null);
@@ -252,6 +260,16 @@ export function ChatPage() {
     setWindowedSession(sessionId);
     setVisibleCount(WINDOW_SIZE);
     setReadingKey(null);
+    setEarlierRead(null);
+  } else if (earlierRead && (!connected || earlierRead.cursor !== earlierCursor)) {
+    setEarlierRead(null);
+    // Reveal up to one step before the old first row. Speech inserted *after*
+    // a typed row must not push that already visible row out of the window.
+    const first = entries.findIndex((entry) => entry.key === earlierRead.firstKey);
+    if (connected && first >= 0) {
+      activeVisibleCount = Math.max(WINDOW_SIZE, entries.length - Math.max(0, first - WINDOW_STEP));
+      setVisibleCount(activeVisibleCount);
+    }
   }
   const restoreEntryIndex =
     typeof restoreOrdinal === "number"
@@ -414,22 +432,39 @@ export function ChatPage() {
     setInputTarget(null);
   }, [inputTarget, visibleCount]);
 
-  // Revealing earlier messages prepends content, which would otherwise shove
-  // the view down by the height of everything added. Remember the distance to
-  // the BOTTOM across the change and restore it, so the message the user was
-  // reading stays where it was.
-  const scrollAnchorRef = useRef<number | null>(null);
-  const showEarlier = useCallback(() => {
-    const el = scrollRef.current;
-    scrollAnchorRef.current = el ? el.scrollHeight - el.scrollTop : null;
-    setVisibleCount((n) => n + WINDOW_STEP);
-  }, [setVisibleCount]);
+  // Reveal the loaded transcript first. A saved page can add more than one
+  // window of rows, or merge fragments into existing rows. Keep the first
+  // visible row in place even if the cache drops records at the other end.
+  const scrollAnchorRef = useRef<{ row: HTMLElement; bottom: number } | { latest: string } | null>(
+    null,
+  );
+  const trackScroll = useCallback((el: HTMLElement) => {
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
+    autoScrollRef.current = atBottom;
+    setScrolledUp(!atBottom);
+  }, []);
+  const showEarlier = () => {
+    const row = columnRef.current?.querySelector<HTMLElement>("[data-arrival-key]");
+    scrollAnchorRef.current = row ? { row, bottom: row.getBoundingClientRect().bottom } : null;
+    if (hiddenCount === 0 && earlierCursor && entries[0]) {
+      setEarlierRead({ cursor: earlierCursor, firstKey: entries[0].key });
+      root.connection.conversation.loadDialogue(dialogueKey, true);
+    } else {
+      setVisibleCount((n) => n + WINDOW_STEP);
+    }
+  };
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const anchor = scrollAnchorRef.current;
-    if (el && anchor !== null) {
-      el.scrollTop = el.scrollHeight - anchor;
-      scrollAnchorRef.current = null;
+    if (!anchor || earlierRead) return;
+    scrollAnchorRef.current = null;
+    if ("latest" in anchor) {
+      // Only one read per chat can run. Honour a jump made while paging back.
+      if (anchor.latest === dialogueKey && latestMissing)
+        root.connection.conversation.loadDialogue(dialogueKey);
+    } else if (el && el.contains(anchor.row)) {
+      el.scrollTop += anchor.row.getBoundingClientRect().bottom - anchor.bottom;
+      trackScroll(el);
     }
   });
 
@@ -506,16 +541,17 @@ export function ChatPage() {
     if (!el) return;
 
     const handleScroll = () => {
-      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
-      autoScrollRef.current = atBottom;
-      setShowScrollButton(!atBottom);
+      trackScroll(el);
+      // A reader who moved while a saved page was in flight has a new position.
+      const anchor = scrollAnchorRef.current;
+      if (anchor && ("row" in anchor || !autoScrollRef.current)) scrollAnchorRef.current = null;
       // Where the reader is goes into the work context kept on this device (#1014).
       localWork?.changed();
     };
 
     el.addEventListener("scroll", handleScroll, { passive: true });
     return () => el.removeEventListener("scroll", handleScroll);
-  }, [hasMessages, localWork]);
+  }, [hasMessages, localWork, trackScroll]);
 
   // The transcript's place in each snapshot of the work context (#1014): the
   // first message in view, by its place in the transcript, and how far its
@@ -752,13 +788,15 @@ export function ChatPage() {
   );
 
   const scrollToBottom = useCallback(() => {
+    scrollAnchorRef.current = earlierRead ? { latest: dialogueKey } : null;
+    if (latestMissing) root.connection.conversation.loadDialogue(dialogueKey);
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
       autoScrollRef.current = true;
-      setShowScrollButton(false);
+      setScrolledUp(false);
     }
-  }, []);
+  }, [root, dialogueKey, latestMissing, earlierRead]);
 
   /**
    * Pressing Chat while it is shown (D52 N3, as its addendum amends it for
@@ -1118,41 +1156,21 @@ export function ChatPage() {
                       {dialoguePage?.coverage === "legacy" && (
                         <p className="py-3 text-sm">Earlier spoken dialogue was not saved.</p>
                       )}
-                      {dialoguePage?.before !== undefined && (
-                        <Button
-                          label="Load earlier conversation"
-                          tone="ghost"
-                          onClick={() =>
-                            root.connection.conversation.loadDialogue(
-                              sessionId ?? `dialogue:${dialoguePage.ownerId}`,
-                              true,
-                            )
-                          }
-                        />
-                      )}
-                      {dialoguePage &&
-                        (dialoguePage.records.length > 0 || dialoguePage.through > 0) && (
-                          <Button
-                            label="Show latest conversation"
-                            tone="ghost"
-                            onClick={() =>
-                              root.connection.conversation.loadDialogue(
-                                sessionId ?? `dialogue:${dialoguePage.ownerId}`,
-                              )
-                            }
-                          />
-                        )}
-                      {hiddenCount > 0 && (
-                        <div className="flex justify-center py-3">
+                      {(hiddenCount > 0 || earlierCursor) && (
+                        <div className="flex justify-center pt-6 pb-3 @min-[888px]:pt-3">
                           <Button
                             tone="ghost"
                             size="sm"
                             icon="expand"
                             block={false}
                             reach
-                            label={`Show ${Math.min(hiddenCount, WINDOW_STEP)} earlier message${
-                              Math.min(hiddenCount, WINDOW_STEP) === 1 ? "" : "s"
-                            } · ${hiddenCount} hidden`}
+                            label={
+                              hiddenCount > 0
+                                ? `Show ${Math.min(hiddenCount, WINDOW_STEP)} earlier message${
+                                    hiddenCount === 1 ? "" : "s"
+                                  } · ${hiddenCount} hidden`
+                                : "Show earlier messages"
+                            }
                             onClick={showEarlier}
                           />
                         </div>
