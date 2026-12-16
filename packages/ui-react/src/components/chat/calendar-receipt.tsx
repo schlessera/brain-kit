@@ -59,14 +59,19 @@ export function CalendarReceipt({
     );
   const entries = view.listing?.inverses.filter((row) => row.callId === callId) ?? [];
   const row =
-    entries.length === 1 && entries[0]!.turnId === turnId && entries[0]!.operation === operation
+    entries.length === 1 &&
+    entries[0]!.turnId === turnId &&
+    entries[0]!.operation === operation &&
+    view.listing?.inverses.filter((entry) => entry.inverseId === entries[0]!.inverseId).length === 1
       ? entries[0]
       : undefined;
   const uncertain = view.listing?.unknown.changes.find(
     (change) => change.callId === callId || (row && change.inverseId === row.inverseId),
   );
   const reason = row?.undo.reason;
-  const answer = view.calendarAnswers.get(callId);
+  const cached = view.calendarAnswers.get(callId);
+  const answer =
+    cached?.turnId === turnId && cached.operation === operation ? cached.status : undefined;
   let outcome = approved ? "Outcome unverified." : "";
   let review = false;
   if (uncertain || reason === "outcome_unknown" || reason === "undo_outcome_unknown") {
@@ -75,7 +80,7 @@ export function CalendarReceipt({
         ? "Separate change uncertain."
         : "Outcome unknown.") + " Check Calendar.";
   } else if (row && view.running.includes(row.inverseId)) outcome = "Separate change in progress.";
-  else if (answer === "uncertain" && reason !== "undone")
+  else if (answer === "uncertain" || answer === "pending")
     outcome = "Separate change uncertain. Check Calendar.";
   else if (answer === "confirmed") outcome = "Separate change confirmed.";
   else if (view.unverified) outcome = "Could not verify this Calendar change.";
@@ -99,8 +104,6 @@ export function CalendarReceipt({
           target === operation &&
           row.compensation === true &&
           (operation === "calendar.event.create" || operation === "calendar.event.update") &&
-          view.listing?.inverses.filter((entry) => entry.inverseId === row.inverseId).length ===
-            1 &&
           row.expiresAt !== undefined
         ) {
           outcome = "Confirmed.";
@@ -123,7 +126,8 @@ export function CalendarReceipt({
         view.refusals[row.inverseId] && <p role="status">{view.refusals[row.inverseId]}</p>}
       {review && row && (
         <SeparateChange
-          key={JSON.stringify([row.inverseId, row.expiresAt])}
+          key={JSON.stringify([sessionId, turnId, callId, operation, row.inverseId, row.expiresAt])}
+          turnId={turnId}
           sessionId={sessionId}
           inverseId={row.inverseId}
           callId={callId}
@@ -136,6 +140,7 @@ export function CalendarReceipt({
 }
 
 function SeparateChange({
+  turnId,
   sessionId,
   inverseId,
   callId,
@@ -143,6 +148,7 @@ function SeparateChange({
   expiresAt,
 }: {
   sessionId: string;
+  turnId: string;
   inverseId: string;
   callId: string;
   operation: string;
@@ -193,7 +199,7 @@ function SeparateChange({
       setMessage(expired);
       return;
     }
-    void confirmCalendarChange(root, sessionId, inverseId, callId, answer);
+    void confirmCalendarChange(root, sessionId, { inverseId, callId, turnId, operation }, answer);
   }
   return (
     <div className="mt-2 grid gap-2 min-w-0">

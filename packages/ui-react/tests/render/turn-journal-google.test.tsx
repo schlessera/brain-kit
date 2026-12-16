@@ -2502,3 +2502,63 @@ for (const result of ["child", "parent", "turn"] as const) {
     expect(panel.container.textContent, "CALENDAR_NESTED_OUTCOME").toContain("Check Calendar");
   });
 }
+
+for (const evidence of [
+  "confirmed",
+  "other inverse",
+  "other turn",
+  "ambiguous",
+  "early",
+] as const) {
+  test(`Calendar reconciles a lost separate reply with ${evidence} evidence before purge`, async () => {
+    const operation = "calendar.event.update";
+    const inverse = recorded(operation);
+    const undone = { ...inverse, compensation: false, undo: unavailable("undone") };
+    const later =
+      evidence === "other inverse"
+        ? [{ ...undone, inverseId: "inv-2" }]
+        : evidence === "other turn"
+          ? [{ ...undone, turnId: "scheria" }]
+          : evidence === "ambiguous"
+            ? [undone, { ...undone, callId: "call-2" }]
+            : [undone];
+    const { routes, host } = undoHost([listing([inverse]), listing(later), listing([])]);
+    const held = Promise.withResolvers<Response>();
+    let posts = 0;
+    routes.compensate = () =>
+      ++posts === 1
+        ? Response.json({ ok: true, approvalId, card: compensation(false) })
+        : held.promise;
+    const { root, view } = await journal(
+      { outwardActions: [outward(1, "approved", operation, operation)] },
+      routes,
+    );
+    fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
+    await settle();
+    fireEvent.click(
+      view.container.querySelector(
+        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      )!,
+    );
+    await settle();
+    if (evidence === "early") {
+      unknownChanges(root);
+      await settle();
+    }
+    await act(async () => held.resolve(new Response(null, { status: 503 })));
+    await settle();
+    const expected =
+      evidence === "confirmed" || evidence === "early"
+        ? "Separate change confirmed."
+        : "Separate change uncertain. Check Calendar.";
+    expect(host.reads).toBe(2);
+    expect(view.container.textContent, "CALENDAR_MATCHED_CONFIRMATION").toContain(expected);
+    cleanup();
+    const again = await openJournals(root, [turnId]);
+    await settle();
+    expect(host.reads).toBe(3);
+    expect(again.container.textContent, "CALENDAR_RETAINED_CONFIRMATION").toContain(expected);
+    expect(again.queryByRole("button", { name: /Review separate change/ })).toBeNull();
+    expect(posts).toBe(2);
+  });
+}

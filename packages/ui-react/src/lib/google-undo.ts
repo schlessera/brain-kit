@@ -170,6 +170,14 @@ function within<T>(
   return { answer, stop: () => clearTimeout(deadline) };
 }
 
+interface CalendarSubmission {
+  callId: string;
+  turnId: string;
+  operation: string;
+  inverseId: string;
+}
+type CalendarAnswer = CalendarSubmission & { status: "pending" | "confirmed" | "uncertain" };
+
 export interface GoogleUndoView {
   /** The host's latest readable listing, kept when a later read fails; null until one is read. */
   listing: GoogleUndoListingView | null;
@@ -183,8 +191,8 @@ export interface GoogleUndoView {
   /** The latest read failed for any other reason: the last word is in doubt, and nothing offers Undo. */
   unverified: boolean;
   /** A disconnect can purge the inverse before the post-submit read. Keep
-   * only the result by original call, never the ticket or event details. */
-  calendarAnswers: ReadonlyMap<string, "confirmed" | "uncertain">;
+   * the original identifiers and result, never the ticket or event details. */
+  calendarAnswers: ReadonlyMap<string, CalendarAnswer>;
   /** Each inverse's last refusal on this screen, by inverse id. */
   refusals: Readonly<Record<string, string>>;
   /**
@@ -342,6 +350,37 @@ function finished(listing: GoogleUndoListingView, inverseId: string): boolean {
   );
 }
 
+/** A listing may settle a submission before its HTTP answer, or after a
+ * lost reply. Only the exact, unambiguous original row can confirm it. */
+function reconcileCalendarAnswers(
+  answers: GoogleUndoView["calendarAnswers"],
+  listing: GoogleUndoListingView,
+) {
+  let changed: Map<string, CalendarAnswer> | undefined;
+  for (const [callId, answer] of answers) {
+    if (answer.status === "confirmed") continue;
+    const matches = (entry: { callId?: string; inverseId: string }) =>
+      entry.callId === callId || entry.inverseId === answer.inverseId;
+    const rows = listing.inverses.filter(matches);
+    const row = rows[0];
+    if (
+      rows.length === 1 &&
+      row &&
+      row.callId === callId &&
+      row.inverseId === answer.inverseId &&
+      row.turnId === answer.turnId &&
+      row.operation === answer.operation &&
+      !row.undo.available &&
+      row.undo.reason === "undone" &&
+      !listing.unknown.changes.some(matches)
+    ) {
+      changed ??= new Map(answers);
+      changed.set(callId, { ...answer, status: "confirmed" });
+    }
+  }
+  return changed ?? answers;
+}
+
 /**
  * Applies the latest read's outcome. A listing replaces the last; a read
  * turned away before any listing says undo is not offered here; any other
@@ -363,6 +402,8 @@ function applyRead(
         NOT_OFFERED.has(error.status)
       ? { offered: false, unverified: false }
       : { offered: chat.view.listing === null ? null : true, unverified: true };
+  if (listing && chat.view.calendarAnswers.size)
+    patch.calendarAnswers = reconcileCalendarAnswers(chat.view.calendarAnswers, listing);
   const refusals = { ...chat.view.refusals };
   const reads = { ...chat.view.reads };
   const released: Hold[] = [];
@@ -655,11 +696,14 @@ export async function previewCalendarChange(
 export function confirmCalendarChange(
   root: BrainUiRoot,
   sessionId: string,
-  inverseId: string,
-  callId: string,
+  submission: CalendarSubmission,
   preview: CalendarPreview,
 ) {
+  const { inverseId, callId } = submission;
   return holdChange(root, sessionId, inverseId, async () => {
+    const chat = chatUndo(root, sessionId);
+    const pending: CalendarAnswer = { ...submission, status: "pending" };
+    update(chat, { calendarAnswers: new Map(chat.view.calendarAnswers).set(callId, pending) });
     const { approvalId, card } = preview;
     const response = await compensationRequest(root, sessionId, {
       inverseId,
@@ -667,13 +711,18 @@ export function confirmCalendarChange(
       channel: "card",
       card,
     });
-    const confirmed = parsed(CONFIRMED, response)?.operation === card.operation;
-    const refused = parsed(REFUSED, response);
-    if (response === HTTP_REFUSED || (refused && refused.error.code !== "outcome_unknown"))
-      return lostAnswer("Separate change refused. Request a fresh review.");
-    const chat = chatUndo(root, sessionId);
+    // A matching listing can already have confirmed this change. A late
+    // answer must not replace that evidence or a newer submission.
+    if (chat.view.calendarAnswers.get(callId) !== pending) return { refusal: null, reads: [] };
     const calendarAnswers = new Map(chat.view.calendarAnswers);
-    calendarAnswers.set(callId, confirmed ? "confirmed" : "uncertain");
+    const refused = parsed(REFUSED, response);
+    if (response === HTTP_REFUSED || (refused && refused.error.code !== "outcome_unknown")) {
+      calendarAnswers.delete(callId);
+      update(chat, { calendarAnswers });
+      return lostAnswer("Separate change refused. Request a fresh review.");
+    }
+    const confirmed = parsed(CONFIRMED, response)?.operation === card.operation;
+    calendarAnswers.set(callId, { ...submission, status: confirmed ? "confirmed" : "uncertain" });
     update(chat, { calendarAnswers });
     return { refusal: null, reads: [] };
   });
