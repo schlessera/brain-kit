@@ -51,7 +51,11 @@ import { resendPendingInteractive } from "../src/ws/resend.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { createPrincipal } from "../src/db/principals.js";
-import { GOVERNANCE_EVENT_SCHEMAS, queryGovernanceEvents } from "../src/governance/events.js";
+import {
+  GOVERNANCE_EVENT_SCHEMAS,
+  queryGovernanceEvents,
+  recordGovernanceEvent,
+} from "../src/governance/events.js";
 import { safetyProjection } from "../src/governance/safety-store.js";
 import {
   calendarCatalog,
@@ -2520,6 +2524,96 @@ test("calendar preserves the verified local part across writes and journal compe
   expect(fake.callsOf("delete_event")).toHaveLength(1);
 }, 60000);
 
+for (const duringRead of [false, true])
+  test(`calendar compensation invalidates a clean preview when the session becomes tainted ${duringRead ? "during recheck" : "before approval"}`, async () => {
+    const held = Promise.withResolvers<void>();
+    let calls: ReturnType<typeof createIthacaMcp>;
+    const { fake } = await hostedTurn(
+      "pi",
+      async (call) => {
+        expect(await call(calendarEvent, createAssembly)).toMatchObject({ ok: true });
+      },
+      {
+        calendarScopes: calendarWrites,
+        policy: writePolicy,
+        answer: approveCalendar,
+        prepare(_app, mcp) {
+          calls = mcp;
+        },
+        scenario: {
+          create_event: { data: savedAssembly },
+          get_event: duringRead
+            ? [{ data: savedAssembly, wait: held.promise }, { data: savedAssembly }]
+            : { data: savedAssembly },
+          delete_event: { data: { id: assembly.id, status: "cancelled" } },
+        },
+        async inspect(app, _reload, _frames, principal) {
+          const request = await calendarJournal(app, principal);
+          const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+          const preview = () => request("/compensation", { inverseId });
+          const submit = (answer: Record<string, unknown>) =>
+            request("/compensation", {
+              inverseId,
+              approvalId: answer.approvalId,
+              channel: "card",
+              card: answer.card,
+            });
+          const clean = await preview();
+          expect(clean, "CALENDAR_CLEAN_PREVIEW").toMatchObject({
+            ok: true,
+            card: { tainted: false },
+          });
+          const pending = duringRead ? submit(clean) : undefined;
+          try {
+            if (duringRead)
+              await until(
+                () => calls.callsOf("get_event").length === 1,
+                () => calls.calls,
+              );
+            seedServingDb(app.db, (db) =>
+              recordGovernanceEvent(db, {
+                kind: "taint",
+                turnId: "ithaca-chart",
+                sessionId: SESSION,
+                actor: "interactive",
+                profile: "governed",
+                model: null,
+                payload: { source: "user_marked", tool: "Read", detail: "Untrusted chart" },
+              }),
+            );
+          } finally {
+            held.resolve();
+          }
+          expect(await (pending ?? submit(clean)), "CALENDAR_STALE_TAINT").toMatchObject({
+            ok: false,
+          });
+          const warned = await preview();
+          expect(warned, "CALENDAR_TAINTED_PREVIEW").toMatchObject({
+            ok: true,
+            card: { tainted: true },
+          });
+          expect(await submit(warned)).toMatchObject({ ok: true });
+          const receipts = queryGovernanceEvents(app.db, { kinds: ["outward_action"], limit: 10 });
+          expect(
+            receipts.map((row) => row.payload),
+            "CALENDAR_TAINTED_RECEIPT",
+          ).toContainEqual(
+            expect.objectContaining({
+              tainted: true,
+              google: expect.objectContaining({ operation: "calendar.event.delete" }),
+            }),
+          );
+        },
+      },
+    );
+    expect(fake.calls).toEqual([
+      "create_event",
+      ...(duringRead ? ["get_event"] : []),
+      "get_event",
+      "delete_event",
+    ]);
+  }, 60000);
+
 test("calendar journal requires a separate exact owner card, rechecks the full event and consumes one compensation", async () => {
   const changed = { ...savedAssembly, organizer: { ...savedAssembly.organizer, id: "changed" } };
   const { fake, audit } = await hostedTurn(
@@ -2574,7 +2668,7 @@ test("calendar journal requires a separate exact owner card, rechecks the full e
         expect(
           await request("/compensation", {
             ...edited,
-            card: { ...(edited.card as object), tainted: false },
+            card: { ...(edited.card as object), tainted: true },
           }),
         ).toMatchObject({ ok: false });
         expect(await request("/compensation", await review())).toMatchObject({
@@ -2587,6 +2681,17 @@ test("calendar journal requires a separate exact owner card, rechecks the full e
           operation: "calendar.event.delete",
         });
         expect(await request("/compensation", exact)).toMatchObject({ ok: false });
+        expect(
+          queryGovernanceEvents(app.db, { kinds: ["outward_action"], limit: 10 }).map(
+            (row) => row.payload,
+          ),
+          "CALENDAR_CLEAN_RECEIPT",
+        ).toContainEqual(
+          expect.objectContaining({
+            tainted: false,
+            google: expect.objectContaining({ operation: "calendar.event.delete" }),
+          }),
+        );
         expect(await request(), "CALENDAR_SETTLED_JOURNAL").toMatchObject({
           inverses: [{ compensation: false, undo: { available: false, reason: "undone" } }],
           unknown: { count: 0 },

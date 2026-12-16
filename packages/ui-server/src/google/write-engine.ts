@@ -273,6 +273,8 @@ export interface GoogleWriteOptions {
   ): Promise<{ ok: true; value: string } | { ok: false; error: GoogleError }>;
   /** Full governance hash, not merely the Google block. */
   currentPolicyHash(): string;
+  /** A journal request has no active turn. Use the chat's current safety projection. */
+  sessionTainted?(sessionId: string): boolean;
   state: State;
   ready(): boolean;
   currentPolicy(): GooglePolicy | null | undefined;

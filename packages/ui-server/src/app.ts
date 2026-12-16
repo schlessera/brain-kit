@@ -1848,6 +1848,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         allowances: googleAllowances,
         resolveAccount: (account, service) => google.resolveAccount(account, service),
         currentPolicyHash: googlePolicyHash,
+        sessionTainted: (sessionId) => !!activity.governanceWrites.taint(null, sessionId),
         state: googleState,
         ready: googleStartup.ready,
         currentPolicy: () => governancePolicyReaderFor(config.brainPath).load().policy.google,

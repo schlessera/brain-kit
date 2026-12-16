@@ -87,7 +87,7 @@ export function calendarPreconditionMatches(
   );
 }
 type Row = NonNullable<ReturnType<GoogleInverseReader["row"]>>;
-export function compensationOf(row: Row, mailbox = row.account_identity) {
+export function compensationOf(row: Row, mailbox = row.account_identity, tainted = true) {
   if (
     row.state !== "confirmed" ||
     !row.snapshot ||
@@ -135,7 +135,7 @@ export function compensationOf(row: Row, mailbox = row.account_identity) {
     const card = GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse({
       operation: remove ? "calendar.event.delete" : "calendar.event.update",
       effect: "irreversible",
-      tainted: true,
+      tainted,
       entities: [],
       offers: { allow_always: false, allow_for_session: false },
       payload: {
@@ -219,7 +219,11 @@ export function createCalendarCompensation(options: Options) {
     const policy = writes.currentPolicy();
     if (!policy?.account) return fail();
     const alias = policy.account;
-    const target = compensationOf(row, alias);
+    // The preview and governance receipt describe this chat, even if a
+    // different turn has read untrusted content since the original change.
+    const sessionTainted = () => writes.sessionTainted?.(sessionId) ?? true;
+    const tainted = sessionTainted();
+    const target = compensationOf(row, alias, tainted);
     if (!target || target === "snapshot_not_restorable") return fail();
     const { card, record, fields } = target;
     const { operation } = card;
@@ -254,7 +258,7 @@ export function createCalendarCompensation(options: Options) {
       {
         principal: "owner",
         posture: "interactive",
-        tainted: true,
+        tainted,
         card_available: true,
         routing: "allowed",
         items: 1,
@@ -271,7 +275,8 @@ export function createCalendarCompensation(options: Options) {
       current() &&
       row.expires_at > now() &&
       writes.ready() &&
-      policyHash === writes.currentPolicyHash();
+      policyHash === writes.currentPolicyHash() &&
+      tainted === sessionTainted();
     if (!("approvalId" in request)) {
       const identity = await writes.resolveAccount(alias, "calendar");
       if (!identity.ok || identity.value !== account || !valid()) return fail();
@@ -378,7 +383,7 @@ export function createCalendarCompensation(options: Options) {
             inputTruncated: false,
             target: row.call_id,
             historyRewrite: false,
-            tainted: true,
+            tainted,
             decision: "approved",
             rule: null,
             google: { callId, operation, effect: "irreversible" },
