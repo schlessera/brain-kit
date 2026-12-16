@@ -2,7 +2,8 @@
  * Video references (#5790): the Files API lifecycle a large clip goes
  * through, and where a clip is sent inline instead.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import { setImmediate as checkpoint } from "node:timers/promises";
 
 import { geminiProvider } from "../src/providers/gemini";
 import { openaiProvider } from "../src/providers/openai";
@@ -32,12 +33,15 @@ interface Call {
   body: RequestInit["body"];
 }
 
-// The provider poll case runs through the real delay. Uploads that exercise
-// other behavior return ACTIVE on finalize, as the Files API also allows.
+// By default the upload is already ACTIVE when finalize returns.
 function files(
   opts: {
     states?: string[];
     noUploadUrl?: boolean;
+    startStatus?: number;
+    fileName?: string;
+    pollBytes?: number;
+    deleteThrows?: boolean;
     noUri?: boolean;
     failUpload?: number;
     pollStatus?: number;
@@ -52,7 +56,7 @@ function files(
   function status(id: number, index: number) {
     const state = states[index];
     return {
-      name: `files/harbour${id}`,
+      name: opts.fileName ?? `files/harbour${id}`,
       state,
       uri: state === "ACTIVE" && !opts.noUri ? file(id) : undefined,
     };
@@ -64,6 +68,7 @@ function files(
     if (url === UPLOAD && method === "POST") {
       uploads++;
       return new Response("{}", {
+        status: opts.startStatus ?? 200,
         headers: opts.noUploadUrl ? {} : { "x-goog-upload-url": session(uploads) },
       });
     }
@@ -72,12 +77,17 @@ function files(
       return Response.json({ file: status(uploads, 0) });
     }
     for (let id = 1; id <= uploads; id++) {
-      if (url !== file(id)) continue;
+      if (url !== (opts.fileName ? `${BASE}/${opts.fileName}` : file(id))) continue;
       if (method === "GET") {
         const index = (polls.get(id) ?? 0) + 1;
         polls.set(id, index);
+        if (opts.pollBytes) {
+          const body = JSON.stringify(status(id, index));
+          return new Response(body.padEnd(opts.pollBytes));
+        }
         return Response.json(status(id, index), { status: opts.pollStatus ?? 200 });
       }
+      if (method === "DELETE" && opts.deleteThrows) throw new Error("offline");
       if (method === "DELETE") return Response.json({}, { status: opts.deleteStatus ?? 200 });
     }
     if (url === interaction && method === "POST") {
@@ -113,7 +123,8 @@ function inputBlocks(calls: Call[]) {
 describe("uploadVideo: the Files API lifecycle (#5790)", () => {
   test("starts a resumable upload, sends the bytes, waits for ACTIVE and can delete", async () => {
     const { calls, send } = files({ states: ["PROCESSING", "PROCESSING", "ACTIVE"] });
-    const video = clip(64);
+    const storage = new Uint8Array(68).fill(255);
+    const video = { ...clip(0), data: storage.subarray(2, 66) };
     video.data.set([1, 23, 45, 67], 60);
     const expectedBytes = Uint8Array.from(video.data);
     const waits: number[][] = [];
@@ -128,6 +139,7 @@ describe("uploadVideo: the Files API lifecycle (#5790)", () => {
       file: { display_name: "harbour.webm" },
     });
     expect(uploaded.uri).toBe(`${BASE}/files/harbour1`);
+    expect(calls[0].headers.get("content-type")).toBe("application/json");
     expect(calls[0].headers.get("x-goog-upload-protocol")).toBe("resumable");
     expect(calls[0].headers.get("x-goog-upload-command")).toBe("start");
     expect(calls[0].headers.get("x-goog-upload-header-content-type")).toBe("video/webm");
@@ -141,12 +153,106 @@ describe("uploadVideo: the Files API lifecycle (#5790)", () => {
       expectedBytes,
     );
     expect(await uploaded.remove(), "VIDEO_UPLOAD_REMOVED").toBeNull();
+    expect(calls.map((c) => c.headers.get("x-goog-api-key"))).toEqual(["k", null, "k", "k", "k"]);
     expect(requests(calls), "VIDEO_POLL_SEQUENCE").toEqual([
       ...start,
       `GET ${file(1)}`,
       `GET ${file(1)}`,
       `DELETE ${file(1)}`,
     ]);
+  });
+
+  test("an error response cannot start an upload even with a session URL", async () => {
+    const { calls, send } = files({ startStatus: 429 });
+    await expect(uploadVideo(clip(1), BASE, "k", send, noWait)).rejects.toThrow(
+      "did not start (429)",
+    );
+    expect(requests(calls)).toEqual([`POST ${UPLOAD}`]);
+  });
+
+  test("unnamed clips get a display name and report cleanup failure for a full length file ID", async () => {
+    const fileName = "files/" + "a".repeat(62) + "-9";
+    const { calls, send } = files({ fileName, deleteThrows: true });
+    const uploaded = await uploadVideo(
+      { data: Uint8Array.of(7), mime: "video/mp4" },
+      BASE,
+      "k",
+      send,
+      noWait,
+    );
+    expect(JSON.parse(String(calls[0].body))).toEqual({
+      file: { display_name: "brain-image-reference" },
+    });
+    expect(calls[0].headers.get("x-goog-upload-header-content-type")).toBe("video/mp4");
+    expect(uploaded.uri).toBe(file(1));
+    expect(await uploaded.remove()).toBe(
+      `the uploaded clip ${fileName} was not deleted; Google deletes it after 48 hours`,
+    );
+    expect(requests(calls)).toEqual([...start, `DELETE ${BASE}/${fileName}`]);
+  });
+
+  test("invalid file names stop before polling or cleanup", async () => {
+    for (const fileName of [
+      "",
+      "files/",
+      "files/" + "a".repeat(65),
+      "files/Harbour",
+      "files/a/b",
+      "other/harbour",
+    ]) {
+      const { calls, send } = files({ fileName, states: ["PROCESSING", "ACTIVE"] });
+      await expect(uploadVideo(clip(1), BASE, "k", send, noWait), fileName).rejects.toThrow(
+        "returned no file name",
+      );
+      expect(requests(calls)).toEqual(start);
+    }
+  });
+
+  test("a missing processing state still releases the named file", async () => {
+    const { calls, send } = files({ states: [] });
+    await expect(uploadVideo(clip(1), BASE, "k", send, noWait)).rejects.toThrow(
+      "did not become ACTIVE (undefined)",
+    );
+    expect(requests(calls)).toEqual([...start, `DELETE ${file(1)}`]);
+  });
+
+  test("a poll response fits at one MiB and releases the file one byte over", async () => {
+    for (const pollBytes of [1048576, 1048577]) {
+      const { calls, send } = files({ states: ["PROCESSING", "ACTIVE"], pollBytes });
+      const result = uploadVideo(clip(1), BASE, "k", send, noWait);
+      if (pollBytes === 1048576) {
+        const uploaded = await result;
+        expect(uploaded.uri).toBe(file(1));
+        expect(await uploaded.remove()).toBeNull();
+      } else {
+        await expect(result).rejects.toThrow("Gemini Files response body exceeds 1048576 bytes");
+      }
+      expect(requests(calls)).toEqual([...start, `GET ${file(1)}`, `DELETE ${file(1)}`]);
+    }
+  });
+
+  test.serial("processing can poll at five minutes but expires a millisecond later", async () => {
+    const { calls, send } = files({
+      states: ["PROCESSING", "PROCESSING", "PROCESSING", "ACTIVE"],
+      deleteStatus: 503,
+    });
+    jest.useFakeTimers({ now: new Date("2026-07-12T12:00:00Z") });
+    try {
+      // Simulate a delayed first wake. The next poll starts right at the deadline.
+      let wakes = 0;
+      const result = uploadVideo(clip(1), BASE, "k", send, async () => {
+        jest.advanceTimersByTime(++wakes === 1 ? 300_000 : 1);
+      });
+      await expect(result).rejects.toThrow("files/harbour1 was still processing after 5 minutes");
+      expect(requests(calls)).toEqual([
+        ...start,
+        `GET ${file(1)}`,
+        `GET ${file(1)}`,
+        `DELETE ${file(1)}`,
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("a clip that fails processing is deleted before the error surfaces", async () => {
@@ -219,11 +325,26 @@ describe.serial("gemini provider — video references (#5790)", () => {
 
   test("a large clip is uploaded, sent by URI, and deleted after the call", async () => {
     const calls = install(files({ states: ["PROCESSING", "ACTIVE"] }));
-    await geminiProvider.generate(
-      NB3,
-      { prompt: "a poster of this", references: [clip(INLINE_VIDEO_MAX_BYTES + 1, "video/mp4")] },
-      "k",
-    );
+    jest.useFakeTimers({ now: new Date("2026-07-12T12:00:00Z") });
+    try {
+      const pending = geminiProvider.generate(
+        NB3,
+        { prompt: "a poster of this", references: [clip(INLINE_VIDEO_MAX_BYTES + 1, "video/mp4")] },
+        "k",
+      );
+      // Drain the in-memory responses without advancing the provider clock.
+      await checkpoint();
+      expect(jest.getTimerCount()).toBe(1);
+      jest.advanceTimersByTime(1_999);
+      await checkpoint();
+      expect(requests(calls)).toEqual(start);
+      jest.advanceTimersByTime(1);
+      await checkpoint();
+      expect(requests(calls)[2]).toBe(`GET ${file(1)}`);
+      await pending;
+    } finally {
+      jest.useRealTimers();
+    }
     expect(inputBlocks(calls)[1], "VIDEO_UPLOADED_BLOCK").toEqual({
       type: "video",
       mime_type: "video/mp4",
@@ -239,12 +360,14 @@ describe.serial("gemini provider — video references (#5790)", () => {
 
   test("clips share one inline budget: the one past it is uploaded", async () => {
     const calls = install(files());
-    const half = Math.floor(INLINE_VIDEO_MAX_BYTES / 2) + 1;
-    const first = clip(half);
+    const first = clip(32);
     first.data[0] = 123;
     await geminiProvider.generate(
       NB3,
-      { prompt: "a poster of these", references: [first, clip(half)] },
+      {
+        prompt: "a poster of these",
+        references: [first, clip(INLINE_VIDEO_MAX_BYTES - first.data.length + 1)],
+      },
       "k",
     );
     const input = inputBlocks(calls);
@@ -261,12 +384,12 @@ describe.serial("gemini provider — video references (#5790)", () => {
 
   test("the images beside a clip count against the same budget", async () => {
     const calls = install(files());
-    const half = Math.floor(INLINE_VIDEO_MAX_BYTES / 2) + 1;
+    const image = { data: png(16, 16), mime: "image/png" };
     await geminiProvider.generate(
       NB3,
       {
         prompt: "a poster of these",
-        references: [{ data: new Uint8Array(half), mime: "image/png" }, clip(half)],
+        references: [image, clip(INLINE_VIDEO_MAX_BYTES - image.data.length + 1)],
       },
       "k",
     );

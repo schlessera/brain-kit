@@ -17,7 +17,7 @@ const asInput = (data: Uint8Array, label: string): ImageInput => ({
 });
 
 /** The grayscale bytes of an 8-bit gray PNG, row by row, filter bytes dropped. */
-function grayPixels(file: Uint8Array): { width: number; height: number; pixels: number[] } {
+function grayPixels(file: Uint8Array): { width: number; height: number; pixels: Uint8Array } {
   const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
   expect([file[24], file[25]], "8-bit grayscale").toEqual([8, 0]);
   const width = view.getUint32(16);
@@ -32,10 +32,11 @@ function grayPixels(file: Uint8Array): { width: number; height: number; pixels: 
     at += 12 + length;
   }
   const raw = inflateSync(Buffer.concat(idat));
-  const pixels: number[] = [];
+  expect(raw).toHaveLength((width + 1) * height);
+  const pixels = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
     expect(raw[y * (width + 1)], "unfiltered rows").toBe(0);
-    pixels.push(...raw.subarray(y * (width + 1) + 1, (y + 1) * (width + 1)));
+    pixels.set(raw.subarray(y * (width + 1) + 1, (y + 1) * (width + 1)), y * width);
   }
   return { width, height, pixels };
 }
@@ -57,7 +58,7 @@ describe("decodePngAlpha reads every colour type and filter (#5786)", () => {
     const decoded = decodePngAlpha(
       pixelPng({ width: 4, height: 5, colorType: 6, rows, bpp: 4, filters: [0, 1, 2, 3, 4] }),
     );
-    expect(decoded.width).toBe(4);
+    expect([decoded.width, decoded.height]).toEqual([4, 5]);
     expect([...decoded.alpha], "PNG_ALPHA_RGBA_FILTERS").toEqual(alphas.flat());
   });
 
@@ -87,10 +88,10 @@ describe("decodePngAlpha reads every colour type and filter (#5786)", () => {
   });
 
   test("RGB with a tRNS key colour is transparent exactly there", () => {
-    const row = new Uint8Array([1, 2, 3, 9, 9, 9, 1, 2, 3]);
+    const row = new Uint8Array([1, 2, 3, 9, 9, 9, 1, 2, 3, 1, 2, 4, 1, 4, 3, 2, 2, 3]);
     const decoded = decodePngAlpha(
       pixelPng({
-        width: 3,
+        width: 6,
         height: 1,
         colorType: 2,
         rows: [row],
@@ -98,21 +99,21 @@ describe("decodePngAlpha reads every colour type and filter (#5786)", () => {
         trns: [0, 1, 0, 2, 0, 3],
       }),
     );
-    expect([...decoded.alpha], "PNG_ALPHA_RGB_KEY").toEqual([0, 255, 0]);
+    expect([...decoded.alpha], "PNG_ALPHA_RGB_KEY").toEqual([0, 255, 0, 255, 255, 255]);
   });
 
   test("1-bit gray with no tRNS is opaque everywhere", () => {
-    const decoded = decodePngAlpha(
-      pixelPng({
-        width: 9,
-        height: 1,
-        colorType: 0,
-        depth: 1,
-        rows: [new Uint8Array([0xaa, 0x80])],
-        bpp: 1,
-      }),
-    );
-    expect([...decoded.alpha]).toEqual(Array(9).fill(255));
+    const gray = {
+      width: 9,
+      height: 1,
+      colorType: 0,
+      depth: 1,
+      rows: [new Uint8Array([0xaa, 0x80])],
+      bpp: 1,
+    };
+    expect([...decodePngAlpha(pixelPng(gray)).alpha]).toEqual(Array(9).fill(255));
+    const keyed = pixelPng({ ...gray, trns: [0, 1] });
+    expect([...decodePngAlpha(keyed).alpha]).toEqual([0, 255, 0, 255, 0, 255, 0, 255, 0]);
   });
 
   test("an interlaced file, a non-PNG and a truncated file are refused, not misread", () => {
@@ -132,10 +133,26 @@ describe("decodePngAlpha reads every colour type and filter (#5786)", () => {
     expect(grayPixels(encodeGrayPng(3, 2, pixels))).toEqual({
       width: 3,
       height: 2,
-      pixels: [...pixels],
+      pixels,
     });
   });
 });
+
+// A constant one-bit mask needs only one packed bit per pixel. The RGBA
+// conversion case still exercises varied alpha and all row filters.
+function solid(width: number, height: number, clear = true) {
+  const row = new Uint8Array(Math.ceil(width / 8));
+  return pixelPng({
+    width,
+    height,
+    depth: 1,
+    colorType: 3,
+    plte: [0, 0, 0],
+    bpp: 1,
+    rows: Array(height).fill(row),
+    trns: clear ? [0] : undefined,
+  });
+}
 
 describe("hard masks for Nano Banana 3 (#5786)", () => {
   const base = asInput(png(512, 512), "photos/ithaca.png");
@@ -144,10 +161,9 @@ describe("hard masks for Nano Banana 3 (#5786)", () => {
 
   test("alpha 0 becomes white and everything else black", () => {
     const converted = grayPixels(hardMask(mask));
-    expect(converted.width).toBe(512);
-    const expected = Array.from({ length: 512 * 512 }, (_, i) =>
-      box(i % 512, Math.floor(i / 512)) ? 255 : 0,
-    );
+    expect([converted.width, converted.height]).toEqual([512, 512]);
+    const expected = new Uint8Array(512 * 512);
+    for (let row = 50; row < 60; row++) expected.fill(255, row * 512 + 100, row * 512 + 200);
     expect(converted.pixels, "HARD_MASK_CONVERTED").toEqual(expected);
     // A partly transparent pixel is kept, not edited.
     const half = pixelPng({
@@ -157,24 +173,56 @@ describe("hard masks for Nano Banana 3 (#5786)", () => {
       rows: [new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1])],
       bpp: 4,
     });
-    expect(grayPixels(hardMask(asInput(half, "m"))).pixels).toEqual([255, 0]);
+    expect([...grayPixels(hardMask(asInput(half, "m"))).pixels]).toEqual([255, 0]);
   });
 
   test("a mask that fits a base Nano Banana 3 can edit has no problem", () => {
     expect(hardMaskProblem(mask, base), "HARD_MASK_OK").toBeNull();
+    for (const [w, h] of [
+      [2048, 256],
+      [256, 2048],
+      [2048, 2048],
+    ]) {
+      expect(
+        hardMaskProblem(asInput(solid(w, h), "mask.png"), asInput(png(w, h), "base.png")),
+        `${w}x${h}`,
+      ).toBeNull();
+    }
   });
 
   test("an EXIF-rotated JPEG base is matched by its displayed size", () => {
     const rotated: ImageInput = { data: jpeg(1024, 512, 6), mime: "image/jpeg", label: "r.jpg" };
-    expect(
-      hardMaskProblem(
-        asInput(
-          rgbaMask(512, 1024, () => true),
-          "m",
-        ),
-        rotated,
-      ),
-    ).toBeNull();
+    expect(hardMaskProblem(asInput(solid(512, 1024), "m"), rotated)).toBeNull();
+  });
+
+  test("mask errors identify the failing input before conversion", () => {
+    const anonymous = (data: Uint8Array) => ({ data, mime: "image/png" });
+    expect(hardMaskProblem(mask, anonymous(new Uint8Array()))).toContain(
+      "width and height of the first --ref image",
+    );
+    expect(hardMaskProblem(anonymous(solid(256, 512)), anonymous(base.data))).toContain(
+      "the mask is 256x512 but the first --ref image is 512x512",
+    );
+    expect(hardMaskProblem(anonymous(solid(512, 512, false)), base)).toContain(
+      "the mask has no fully transparent pixel",
+    );
+    for (const [width, height] of [
+      [2049, 256],
+      [256, 2049],
+      [511, 512],
+      [512, 511],
+    ]) {
+      expect(hardMaskProblem(mask, anonymous(png(width, height)))).toContain(
+        `the first --ref image is ${width}x${height}; Nano Banana 3 edits under a mask only`,
+      );
+    }
+    for (const data of [jpeg(8, 8), png(512, 512)]) {
+      const bad = asInput(data, "mask.png");
+      const reason = hardMaskProblem(bad, base);
+      expect(reason).toContain("mask.png");
+      expect(() => hardMask(bad)).toThrow(PngError);
+      expect(() => hardMask(bad)).toThrow(reason!);
+    }
   });
 
   const problems: [string, ImageInput, ImageInput | undefined, RegExp][] = [
@@ -187,10 +235,7 @@ describe("hard masks for Nano Banana 3 (#5786)", () => {
     ],
     [
       "a mask of another size",
-      asInput(
-        rgbaMask(512, 256, () => true),
-        "m.png",
-      ),
+      asInput(solid(512, 256), "m.png"),
       base,
       /m\.png is 512x256 but photos\/ithaca\.png is 512x512/,
     ],
@@ -205,10 +250,7 @@ describe("hard masks for Nano Banana 3 (#5786)", () => {
     ],
     [
       "a base below 512x512",
-      asInput(
-        rgbaMask(500, 500, () => true),
-        "m.png",
-      ),
+      asInput(solid(500, 500), "m.png"),
       asInput(png(500, 500), "small.png"),
       /small\.png is 500x500; Nano Banana 3 edits under a mask only between 512x512 and 2048x2048/,
     ],
