@@ -589,27 +589,33 @@ test("a jump to latest waits for automatic paging when live arrivals displace sa
   await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
 });
 
-test("the earlier button reveals the first visible rows after an empty automatic page", async (ctx) => {
-  const { host, conversation, deliver, earlier, latest, reads } = await pagedChat(ctx, 600);
-  const empty = (first: number, count: number) =>
-    Array.from({ length: count }, (_, i) => retained(first + i, "", "output"));
-  conversation.loadDialogue(VOYAGE);
-  deliver([...voyageNotes(401, 40), ...empty(441, 160)], 401);
-  await expect.poll(() => host.textContent).toContain("Voyage note 401.");
-  const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
-  column.parentElement!.scrollTop = 0;
-  await expect.poll(() => latest.elements()).toHaveLength(1);
-  const first = column.querySelector<HTMLElement>("[data-arrival-key]")!;
-  const y = first.getBoundingClientRect().top;
-  await userEvent.click(earlier);
-  deliver(empty(201, 200), 201, "oldest");
-  await expect.poll(() => reads()[2]?.cursor).toBe("oldest");
-  deliver(voyageNotes(1, 200));
-  await expect.poll(() => earlier.element().textContent).toContain("hidden");
-  expect(earlier.element().textContent).toContain("160 hidden");
-  expect(column.textContent).toContain("Voyage note 161.");
-  expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
-});
+for (const through of [600, 2200])
+  test(`the earlier button reveals the first visible rows after an empty automatic page, through=${through}`, async (ctx) => {
+    const { host, conversation, deliver, earlier, latest, reads } = await pagedChat(ctx, through);
+    const empty = (first: number, count: number) =>
+      Array.from({ length: count }, (_, i) => retained(first + i, "", "output"));
+    conversation.loadDialogue(VOYAGE);
+    for (let first = through - 199; first > 401; first -= 200) {
+      deliver(empty(first, 200), first, String(first));
+      await Promise.resolve();
+    }
+    deliver([...voyageNotes(401, 40), ...empty(441, 160)], 401);
+    await expect.poll(() => host.textContent).toContain("Voyage note 401.");
+    const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+    column.parentElement!.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    const first = column.querySelector<HTMLElement>("[data-arrival-key]")!;
+    const y = first.getBoundingClientRect().top;
+    await userEvent.click(earlier);
+    deliver(empty(201, 200), 201, "oldest");
+    await Promise.resolve();
+    expect(reads().at(-1)?.cursor).toBe("oldest");
+    deliver(voyageNotes(1, 200));
+    await expect.poll(() => earlier.element().textContent).toContain("hidden");
+    expect(earlier.element().textContent).toContain("160 hidden");
+    expect(column.textContent).toContain("Voyage note 161.");
+    expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
+  });
 
 test("earlier dialogue is reachable when the saved page has no visible text", async (ctx) => {
   const { host, conversation, deliver, earlier, reads } = await pagedChat(ctx, 201);
@@ -777,6 +783,7 @@ for (const [change, readProgress, motion = false] of [
   ["progress", false],
   ["interleaved speech", false],
   ["interleaved speech", false, true],
+  ["trailing padding", false],
   ["rejoined after eviction", false],
   ["rejoined after revisit", false],
   ["moved before speech", false],
@@ -792,6 +799,7 @@ for (const [change, readProgress, motion = false] of [
       await commands.dictationMotion("no-preference");
       await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(false);
     }
+    const padding = change === "trailing padding";
     const revisit = change === "rejoined after revisit";
     const rejoin = change === "rejoined after eviction" || revisit;
     const moved = change === "moved before speech";
@@ -824,7 +832,7 @@ for (const [change, readProgress, motion = false] of [
     };
     const split = orders.slice(0, 18).join("").length;
     const ranges =
-      change === "interleaved speech" || rejoin
+      change === "interleaved speech" || padding || rejoin
         ? [
             await backend(last - 2, 0, split),
             retained(last - 1, "Check the sail.\n".repeat(24)),
@@ -911,15 +919,21 @@ for (const [change, readProgress, motion = false] of [
         .querySelector('[data-transcript-anchor="1"]')!
         .closest("[data-arrival-key]")!
         .getBoundingClientRect().top;
-    scroll.scrollTop = readProgress
-      ? progressTop() - scroll.getBoundingClientRect().top + 1
-      : revisit
-        ? 700
-        : rejoin
-          ? 1950
-          : moved
-            ? 1300
-            : 1000;
+    const nextNoteTop = () =>
+      [...column.querySelectorAll("[data-arrival-key]")]
+        .find((row) => row.textContent?.includes("Voyage note 21."))!
+        .getBoundingClientRect().top;
+    scroll.scrollTop = padding
+      ? nextNoteTop() - scroll.getBoundingClientRect().top - 4
+      : readProgress
+        ? progressTop() - scroll.getBoundingClientRect().top + 1
+        : revisit
+          ? 700
+          : rejoin
+            ? 1950
+            : moved
+              ? 1300
+              : 1000;
     await scrolled;
     if (revisit) {
       await expect.poll(() => latest.elements()).toHaveLength(1);
@@ -931,14 +945,18 @@ for (const [change, readProgress, motion = false] of [
       (p) => p.getBoundingClientRect().bottom > scroll.getBoundingClientRect().top,
     );
     const reading = paragraphs()[index]?.textContent;
-    if (readProgress) expect(progressTop()).toBeCloseTo(scroll.getBoundingClientRect().top - 1, 0);
+    if (padding) expect(nextNoteTop()).toBeCloseTo(scroll.getBoundingClientRect().top + 4, 0);
+    else if (readProgress)
+      expect(progressTop()).toBeCloseTo(scroll.getBoundingClientRect().top - 1, 0);
     else expect(orders.findIndex((order) => order.trim() === reading)).toBeGreaterThan(18);
-    const readingTop = readProgress
-      ? progressTop
-      : () =>
-          paragraphs()
-            .find((p) => p.textContent === reading)!
-            .getBoundingClientRect().top;
+    const readingTop = padding
+      ? nextNoteTop
+      : readProgress
+        ? progressTop
+        : () =>
+            paragraphs()
+              .find((p) => p.textContent === reading)!
+              .getBoundingClientRect().top;
     const y = readingTop();
     deliver(
       moved || revisit

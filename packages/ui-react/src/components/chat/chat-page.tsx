@@ -120,7 +120,9 @@ function textOffsets(entry: TranscriptEntry) {
 
 // Restoring the host's ranges can split a whole typed reply into progress
 // and answer rows. The original key then belongs to progress, not the text.
-type ReadingSource = string | { messageId: string; start: number; offset: number; length?: number };
+type ReadingSource =
+  | string
+  | { messageId: string; start: number; offset: number | null; length?: number };
 
 function arrivalRow(el: HTMLElement, entry: TranscriptEntry) {
   return el.querySelector<HTMLElement>(`[data-arrival-key="${CSS.escape(entry.key)}"]`);
@@ -147,7 +149,7 @@ function answerRows(el: HTMLElement, entries: TranscriptEntry[], messageId: stri
   const bodies = rows.flatMap((row) => [
     ...row.querySelectorAll<HTMLElement>(".chat-message-body"),
   ]);
-  return { bodies, start };
+  return { bodies, start, last: rows.at(-1) };
 }
 
 function* textNodes(body: HTMLElement) {
@@ -165,18 +167,31 @@ function answerLength(bodies: HTMLElement[]) {
   return length;
 }
 
+// A remounted answer can be offscreen before the scroll is restored. Keep
+// the same containment while measuring it and give the browser its actual
+// height in place of the 6rem fallback when it resumes skipping the body.
+function measureAnswer(bodies: HTMLElement[]) {
+  for (const body of bodies) {
+    body.style.contain = "layout style paint";
+    body.style.contentVisibility = "visible";
+  }
+  const heights = bodies.map((body) => body.getBoundingClientRect().height);
+  bodies.forEach((body, index) => {
+    body.style.containIntrinsicBlockSize = `auto ${heights[index]}px`;
+  });
+  requestAnimationFrame(() => {
+    for (const body of bodies) {
+      body.style.removeProperty("content-visibility");
+      body.style.removeProperty("contain");
+    }
+  });
+}
+
 // Use the visible line, even when adding words rewraps the start of the row.
 function textPoint(bodies: HTMLElement[], target: { top: number } | { offset: number }) {
   const range = document.createRange();
   let offset = 0;
   for (const body of bodies) {
-    const markdown = body.classList.contains("chat-message-body");
-    if (markdown && "offset" in target) {
-      // A newly mounted answer outside the viewport still has its 6rem
-      // placeholder. Lay it out before scrolling to its text.
-      body.style.contentVisibility = "visible";
-      requestAnimationFrame(() => body.style.removeProperty("content-visibility"));
-    }
     for (const { node, text } of textNodes(body)) {
       const start = offset;
       offset += text.length;
@@ -267,10 +282,17 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
         const source = { messageId: entry.message.id, start, offset: point.offset, length };
         return { dialogueKey, source, y: point.y };
       }
+      // When just the bottom padding remains, follow the end of the answer.
+      // The original row key may become the progress header after a split.
+      if (bodies.length) {
+        const source: ReadingSource = { messageId: entry.message.id, start, offset: null };
+        return { dialogueKey, source, y: row.getBoundingClientRect().bottom };
+      }
     }
     const source = textOffsets(entry)?.keys().next().value ?? entry.key;
     const body = spokenText(row);
     const point = body && textPoint([body], { top });
+    if (body && !point && body.getBoundingClientRect().bottom <= top) continue;
     return {
       dialogueKey,
       source,
@@ -694,13 +716,17 @@ export function ChatPage() {
         if (!row) return;
         el.scrollTop += readingPosition(row, entry, source, anchor.character ?? 0) - anchor.y;
       } else {
-        const { bodies, start } = answerRows(el, entries, source.messageId, source.start);
+        const { bodies, start, last } = answerRows(el, entries, source.messageId, source.start);
+        measureAnswer(bodies);
         const added =
           start < source.start && source.length !== undefined
             ? Math.max(0, answerLength(bodies) - source.length)
             : 0;
-        const point = textPoint(bodies, { offset: source.offset + added });
-        if (point) el.scrollTop += point.y - anchor.y;
+        const y =
+          source.offset === null
+            ? last?.getBoundingClientRect().bottom
+            : textPoint(bodies, { offset: source.offset + added })?.y;
+        if (y !== undefined) el.scrollTop += y - anchor.y;
       }
       trackScroll(el);
       placement.current = { anchor, page: dialoguePage, top: el.scrollTop };

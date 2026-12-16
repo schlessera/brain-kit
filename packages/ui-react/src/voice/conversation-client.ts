@@ -1922,6 +1922,7 @@ export function createConversationClient(
     let refreshCursor = false;
     let continueSnapshot = false;
     let recoverPrefix = false;
+    let continueManual = false;
     state.setState((current) => {
       const old =
         current.dialogue[key] ??
@@ -1975,7 +1976,19 @@ export function createConversationClient(
         !!before &&
         (read.before === undefined || before < read.before);
       recoverPrefix = advances && recoverBefore !== undefined && before >= recoverBefore;
-      continueSnapshot = !recoverPrefix && advances && window.room;
+      // A transport page of finish markers has no text to show. The reader
+      // still requested an earlier page, even if the cache is now full.
+      continueManual =
+        recoverPrefix ||
+        (advances &&
+          read.older &&
+          !read.automatic &&
+          message.records.every(
+            ({ evidence }) =>
+              evidence.kind === "voice_interruption" ||
+              (evidence.kind === "voice" && !evidence.event.text),
+          ));
+      continueSnapshot = !continueManual && advances && window.room;
       if (overflow && !preferOlder) refreshCursor = true;
       if (overflow && preferOlder) {
         records = records
@@ -2047,7 +2060,7 @@ export function createConversationClient(
           moveUnassignedWork(from, message.sessionId);
       }
     }
-    if (recoverPrefix || (queuedThrough !== undefined && retained?.cursor === read?.queuedCursor))
+    if (continueManual || (queuedThrough !== undefined && retained?.cursor === read?.queuedCursor))
       requestDialogue(key, true, false);
     // Register the continuation in the same turn. Otherwise Chat can see
     // an idle read between an empty page and the one with visible rows.
