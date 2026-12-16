@@ -471,8 +471,17 @@ export function createTranscriptTimeline(
           (message.requestId ? requestIds.get(message.requestId) : undefined) ??
           (boundary ? requests.get(boundary) : undefined);
         if (request !== undefined) ordered.set(primary, request);
-        else if (previousTurn !== undefined && message.fromHistory)
-          nativeAfter.set(primary, previousTurn);
+        else if (previousTurn !== undefined) {
+          // A pending prompt can predate the first journal page. Its native
+          // predecessor remains a lower bound even before a request ID exists.
+          const arrival = positions.get(primary);
+          const observed = message.fromHistory
+            ? undefined
+            : arrival
+              ? arrival.afterHostSequence
+              : observedThrough;
+          nativeAfter.set(primary, Math.max(previousTurn, observed ?? 0));
+        }
         if (turnId) previousTurn = lastByTurn.get(turnId) ?? previousTurn;
         const add = (section: "whole" | "progress" | "answer") => {
           if (!positions.has(primary) && !successors[index]) latest.set(sessionId, primary);
