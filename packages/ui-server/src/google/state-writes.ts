@@ -90,6 +90,20 @@ export const INVERSE_STATE_SQL = `CASE
         OR json_extract(inverse_json,'$.undo.outcome') IS NOT 'done'
         OR json_type(inverse_json,'$.undo.dispatching') IS NOT 'true'
         OR json_type(inverse_json,'$.undo.partial') IS NOT 'false'
+        -- A Calendar settlement names a single event through the original
+        -- record. Only Gmail can have batch targets or answered undo reads.
+        OR json_type(inverse_json,'$.undo.unknown') IS NOT 'array'
+        OR json_array_length(inverse_json,'$.undo.unknown') <> 0
+        OR json_type(inverse_json,'$.undo.restored') IS NOT 'array'
+        OR json_array_length(inverse_json,'$.undo.restored') <> 0
+        OR json_type(inverse_json,'$.undo.unchanged') IS NOT 'array'
+        OR json_array_length(inverse_json,'$.undo.unchanged') <> 0
+        OR json_type(inverse_json,'$.undo.call_id') IS NOT 'text'
+        OR length(json_extract(inverse_json,'$.undo.call_id')) NOT BETWEEN 1 AND 2048
+        OR json_type(inverse_json,'$.undo.started_at') IS NOT 'integer'
+        OR json_extract(inverse_json,'$.undo.started_at') NOT BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+        OR json_type(inverse_json,'$.undo.at') IS NOT 'integer'
+        OR json_extract(inverse_json,'$.undo.at') NOT BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
         -- Like calendarEvidence, require a later decision for both actions.
         -- A restoration has a new live fingerprint. A removal has none.
         OR json_type(inverse_json,'$.undo.calendarDecisionId') IS NOT 'integer'
@@ -104,7 +118,8 @@ export const INVERSE_STATE_SQL = `CASE
           ELSE 1 END
         OR EXISTS (
           SELECT 1 FROM json_each(inverse_json,'$.undo')
-          WHERE key IN ('interrupted','calendarEventId','calendarTarget')
+          WHERE key NOT IN ('call_id','started_at','dispatching','outcome','at','partial',
+            'restored','unchanged','unknown','calendarDecisionId','calendarFingerprint')
         )
       ) END
     ELSE 1 END

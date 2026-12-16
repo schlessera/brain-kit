@@ -3319,7 +3319,24 @@ for (const create of [false, true]) {
       undo,
     };
     storeRecord(f.db, id, JSON.stringify(record));
+    const reader = createGoogleInverseReader(f.db);
+    const evidence = () =>
+      reader.calendarEvidence("brain", ACCOUNT, "primary", "raft", "b".repeat(64));
+    if (!create) expect(evidence()?.decision).toBe(decision + 1);
+    // Calendar changes exactly one event. None of the batch result lists
+    // may contradict its settlement, even if the outcome says "done".
     const damage = [
+      { unknown: ["raft"] },
+      { restored: ["raft"] },
+      { unchanged: ["raft"] },
+      { unknown: undefined },
+      { unchanged: null },
+      { restored: "[]" },
+      { unknown: {} },
+      { call_id: "" },
+      { started_at: -1 },
+      { at: undefined },
+      { reads: [] },
       { partial: true },
       { calendarDecisionId: undefined },
       { calendarDecisionId: decision },
@@ -3352,6 +3369,14 @@ for (const create of [false, true]) {
       JSON.stringify({ ...record, calendar: undefined }),
       JSON.stringify(record).replace('{"kind"', '{"calendar":"loom@example.com","kind"'),
     );
+    // Check each record in isolation so another conflict cannot mask a
+    // bad baseline. A confirmed removal already has no live baseline.
+    for (const json of damaged) {
+      storeRecord(f.db, id, json);
+      if (!create) expect(evidence(), "CALENDAR_SETTLEMENT_BASELINE").toBeNull();
+      expect(f.list().unknown.count, "CALENDAR_SETTLEMENT_WARNING").toBe(1);
+    }
+    storeRecord(f.db, id, JSON.stringify(record));
     const ids = damaged.map((json, i) => {
       const bad = "damaged-" + String(i).padStart(2, "0");
       copyInverse(f.db, id, bad);
