@@ -63,26 +63,35 @@ function matches(input: CalendarReadInput, result: CalendarReadPayload) {
       );
   }
 }
+// MCP can reject the call before the host returns its usual error envelope.
+// Match the SDK's validation prefix for this tool. Never display its details.
+function mcpValidationFailure(tool: ToolCallView) {
+  if (!tool.isError || !tool.output) return false;
+  const message = tool.output.replace(/^MCP error -32602: /, "");
+  const prefix = `Input validation error: Invalid arguments for tool ${read.name}: `;
+  return message.startsWith(prefix) && message.slice(prefix.length).trim().length > 0;
+}
+
 function record(tool: ToolCallView) {
   const payload = cachedToolPayload(read, tool);
-  // MCP can reject a call before the host returns its usual error envelope.
-  // Recognize only the validation prefix. The rest can contain addresses.
   const schemaFailure =
     payload === null
-      ? tool.isError && /^(?:MCP error -32602: )?Input validation error:/.test(tool.output ?? "")
+      ? mcpValidationFailure(tool)
       : !payload.ok &&
         payload.tool === read.name &&
         payload.error.code === "invalid_input" &&
         payload.error.reason === "schema";
-  if (tool.input?.target === "freebusy" && schemaFailure) {
-    if (!isMixedCalendarFreeBusy(tool.input)) return null;
+  // A malformed target cannot make either list safe to echo in a refusal.
+  if (
+    schemaFailure ||
+    (tool.input?.calendars !== undefined && tool.input?.attendees !== undefined)
+  ) {
+    if (!schemaFailure || !isMixedCalendarFreeBusy(tool.input)) return null;
     return {
       ok: false as const,
       error: { message: "Use separate free/busy calls for calendars and attendees." },
     };
   }
-  if (tool.input?.target === "freebusy" && "calendars" in tool.input && "attendees" in tool.input)
-    return null;
   if (!payload || payload.tool !== read.name) return null;
   if (!payload.ok) return payload;
   const input = read.input.safeParse(tool.input);

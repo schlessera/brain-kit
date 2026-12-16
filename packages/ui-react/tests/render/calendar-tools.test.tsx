@@ -97,7 +97,11 @@ test("suggestions never establish free gaps and preserve unknown, omitted and fu
 });
 test("failed mixed queries show separate free/busy guidance in the card and copy", () => {
   const mixed = { ...busyInput, ...suggestionInput };
-  const error = "Input validation error: " + suggestionInput.attendees[0];
+  const error =
+    "Input validation error: Invalid arguments for tool " +
+    read +
+    ": " +
+    suggestionInput.attendees[0];
   const guidance = "Use separate free/busy calls for calendars and attendees.";
   for (const backend of ["claude", "pi"] as const) {
     const refusal = JSON.stringify({
@@ -105,13 +109,16 @@ test("failed mixed queries show separate free/busy guidance in the card and copy
       tool: read,
       error: { code: "invalid_input", reason: "schema", message: error },
     });
-    const mcp =
-      "MCP error -32602: Input validation error: Invalid arguments for tool " + read + ": " + error;
+    const mcp = "MCP error -32602: " + error;
     expect(draw(mixed, mcp, backend, true).copy).toBe(guidance);
     for (const unrelated of [
       refusal.replace('"schema"', '"cursor"'),
       output(busy).slice(0, -1),
       "Connection failed",
+      mcp.replace(read, CALENDAR_TOOL_NAMES.event),
+      "Input validation error:",
+      "Input validation error: Invalid arguments for tool " + read + ": ",
+      refusal.replace(read, CALENDAR_TOOL_NAMES.event),
     ]) {
       const { html, copy } = draw(mixed, unrelated, backend, true);
       expect(html, "CALENDAR_UNRELATED_FAILURE").toContain("Cannot display");
@@ -130,6 +137,9 @@ test("failed mixed queries show separate free/busy guidance in the card and copy
     for (const input of [
       busyInput,
       suggestionInput,
+      { ...mixed, target: undefined },
+      { ...mixed, target: "events" },
+      { calendars: mixed.calendars, attendees: mixed.attendees },
       { ...mixed, start: "invalid" },
       { ...mixed, end: mixed.start },
       { ...mixed, attendees: [] },
