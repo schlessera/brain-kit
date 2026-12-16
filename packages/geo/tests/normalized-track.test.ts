@@ -63,6 +63,56 @@ describe("normalized track adapters", () => {
     expect(normalizeTrack([[{ lat: "0", lon: 0 }]]).status).toBe("no_line");
   });
 
+  test("consecutive omissions keep global indices across empty sections and isolated fixes", () => {
+    const track = normalizeTrack([
+      [],
+      [
+        { lat: -90, lon: -180 },
+        { lat: -91, lon: 181 },
+        { lat: 0, lon: "1" },
+        { lat: 90, lon: 180 },
+      ],
+      [
+        { lat: 1, lon: 2 },
+        { lat: 3, lon: 4 },
+        { lat: null, lon: 0 },
+      ],
+      [],
+    ]);
+    expect(track).toEqual({
+      status: "partial",
+      partial: true,
+      kind: "track",
+      counts: { input: 7, retained: 4, omitted: 3, segments: 3 },
+      segments: [
+        [{ lat: -90, lon: -180, elevation_m: null, time: null }],
+        [{ lat: 90, lon: 180, elevation_m: null, time: null }],
+        [
+          { lat: 1, lon: 2, elevation_m: null, time: null },
+          { lat: 3, lon: 4, elevation_m: null, time: null },
+        ],
+      ],
+      omissions: [
+        {
+          index: 1,
+          reason: "latitude_out_of_range",
+          reasons: ["latitude_out_of_range", "longitude_out_of_range"],
+        },
+        {
+          index: 2,
+          reason: "longitude_missing_or_invalid",
+          reasons: ["longitude_missing_or_invalid"],
+        },
+        {
+          index: 6,
+          reason: "latitude_missing_or_invalid",
+          reasons: ["latitude_missing_or_invalid"],
+        },
+      ],
+      warnings: ["3 invalid point(s) omitted; gaps preserved; values cover usable sections only."],
+    });
+  });
+
   test("metadata is optional and unknown while a genuine zero remains valid", () => {
     const track = normalizeTrack(
       [
@@ -77,7 +127,12 @@ describe("normalized track adapters", () => {
       { lat: 0, lon: 0, elevation_m: 0, time: "2026-07-12T10:00:00.000Z" },
       { lat: 0, lon: 0, elevation_m: null, time: null },
     ]);
-    expect(track.warnings).toHaveLength(2);
+    expect(track.warnings.toSorted()).toEqual([
+      "Invalid elevations are treated as unknown.",
+      "Invalid timestamps are treated as unknown.",
+    ]);
+    expect(track.partial).toBe(false);
+    expect(track.status).toBe("ok");
     expect(track.kind).toBe("route");
   });
 
