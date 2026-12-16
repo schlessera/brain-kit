@@ -6,6 +6,7 @@ import {
   GEMINI_ASPECTS,
   NANO_BANANA_3_ASPECTS,
   parseAspect,
+  nearestPresetSize,
 } from "../src/shape";
 import { route } from "../src/routing";
 import { availableModels } from "../src/providers/index";
@@ -37,9 +38,25 @@ function dims(size: string) {
 }
 
 describe("parseAspect", () => {
-  test("accepts W:H", () => expect(parseAspect("16:9")).toEqual({ w: 16, h: 9 }));
+  test("accepts W:H", () => {
+    expect(parseAspect("16:9")).toEqual({ w: 16, h: 9 });
+    expect(parseAspect("  03:020 ")).toEqual({ w: 3, h: 20 });
+  });
   test("rejects nonsense", () => {
-    for (const bad of ["16-9", "16:", "a:b", "0:1", "", "16:9:2"]) {
+    for (const bad of [
+      "16-9",
+      "16:",
+      "a:b",
+      "0:1",
+      "3:0",
+      "-1:2",
+      "1.5:2",
+      "2: 3",
+      "x1:2",
+      "1:2x",
+      "",
+      "16:9:2",
+    ]) {
       expect(parseAspect(bad)).toBeNull();
     }
   });
@@ -58,34 +75,59 @@ describe("aspectToOpenAiSize", () => {
         expect(Math.max(w, h)).toBeLessThanOrEqual(3840);
         expect(total).toBeGreaterThanOrEqual(655_360);
         expect(total).toBeLessThanOrEqual(8_294_400);
+        expect(Math.max(w, h)).toBeLessThanOrEqual(3 * Math.min(w, h));
+        const [wide, tall] = aspect.split(":").map(Number);
+        expect(Math.abs(w * tall - h * wide) / (h * wide), `${aspect} at ${res}`).toBeLessThan(
+          0.05,
+        );
       }
     }
   });
 
   test("keeps the requested ratio within a few percent", () => {
-    for (const aspect of ["16:9", "9:16", "4:3", "1:1", "21:9"]) {
-      const { w, h } = dims(aspectToOpenAiSize(aspect, "1K")!);
-      const want = parseAspect(aspect)!;
-      const drift = Math.abs(w / h - want.w / want.h) / (want.w / want.h);
-      expect(drift).toBeLessThan(0.05);
+    // A square can be legal at every tier while silently ignoring the requested shape.
+    for (const [ratio, one, two, four] of [
+      ["1:1", "1024x1024", "2048x2048", "2880x2880"],
+      ["16:9", "1360x768", "2736x1536", "3840x2160"],
+      ["9:16", "768x1360", "1536x2736", "2160x3840"],
+      ["4:3", "1184x880", "2368x1776", "3312x2496"],
+      ["3:4", "880x1184", "1776x2368", "2496x3312"],
+      ["21:9", "1568x672", "3136x1344", "3840x1648"],
+    ]) {
+      expect(aspectToOpenAiSize(ratio), ratio).toBe(one);
+      expect(aspectToOpenAiSize(ratio, "2K"), ratio).toBe(two);
+      expect(aspectToOpenAiSize(ratio, "4K"), ratio).toBe(four);
     }
   });
 
   test("512px is scaled UP to OpenAI's floor rather than rejected", () => {
     // 512x512 is 262,144 pixels — below the 655,360 minimum.
-    const { total } = dims(aspectToOpenAiSize("1:1", "512px")!);
-    expect(total).toBeGreaterThanOrEqual(655_360);
+    expect(aspectToOpenAiSize("1:1", "512px")).toBe("816x816");
+    // Grid rounding leaves these just below the floor. Only the short edge grows.
+    expect(aspectToOpenAiSize("4:3", "512px")).toBe("928x720");
+    expect(aspectToOpenAiSize("3:4", "512px")).toBe("720x928");
   });
 
   test("4K at an extreme ratio stays inside both the edge and pixel caps", () => {
-    const { w, h, total } = dims(aspectToOpenAiSize("21:9", "4K")!);
-    expect(Math.max(w, h)).toBeLessThanOrEqual(3840);
-    expect(total).toBeLessThanOrEqual(8_294_400);
+    expect(aspectToOpenAiSize("5:2", "4K")).toBe("3840x1536");
+    expect(aspectToOpenAiSize("9:21", "4K")).toBe("1648x3840");
+    expect(aspectToOpenAiSize("1:3", "4K")).toBe("1280x3840");
+    expect(aspectToOpenAiSize("3:1", "4K")).toBe("3840x1280");
   });
 
   test("a malformed ratio yields null", () => {
     expect(aspectToOpenAiSize("wide", "1K")).toBeNull();
   });
+});
+
+test("preset selection uses the closest ratio, keeping the first tie", () => {
+  expect(nearestPresetSize("9:16")).toBe("1024x1536");
+  expect(nearestPresetSize("16:9")).toBe("1536x1024");
+  expect(nearestPresetSize("1:1")).toBe("1024x1024");
+  expect(nearestPresetSize("5:4", ["6x4", "4x4"])).toBe("6x4");
+  expect(nearestPresetSize("5:4", ["4x4", "6x4"])).toBe("4x4");
+  expect(nearestPresetSize("3:4", [])).toBeNull();
+  expect(nearestPresetSize("3x4")).toBeNull();
 });
 
 describe("isValidOpenAiSize", () => {
@@ -96,8 +138,12 @@ describe("isValidOpenAiSize", () => {
       [3840, 2160],
       [2400, 800],
       [816, 816],
+      [1024, 640],
+      [3840, 1280],
+      [2880, 2880],
     ]) {
-      expect(isValidOpenAiSize(w, h)).toBe(true);
+      expect(isValidOpenAiSize(w, h), `${w}x${h}`).toBe(true);
+      if (w !== h) expect(isValidOpenAiSize(h, w), `${h}x${w}`).toBe(true);
     }
   });
   test("refuses off-grid, too wide, too small, too large and too long", () => {
@@ -107,8 +153,17 @@ describe("isValidOpenAiSize", () => {
       [800, 800],
       [3840, 3840],
       [3856, 1024],
+      [3856, 1600],
+      [1024, 624],
+      [2416, 800],
+      [3840, 2176],
+      [2880, 2896],
+      [1032, 1024],
+      [0, 0],
+      [-1024, -1024],
     ]) {
-      expect(isValidOpenAiSize(w, h)).toBe(false);
+      expect(isValidOpenAiSize(w, h), `${w}x${h}`).toBe(false);
+      if (w !== h) expect(isValidOpenAiSize(h, w), `${h}x${w}`).toBe(false);
     }
   });
 });
@@ -124,7 +179,19 @@ describe("Gemini aspect lists", () => {
   });
   test("no list holds an off-list ratio", () => {
     for (const a of ["7:3", "1:2", "5:1"]) {
-      expect(NANO_BANANA_3_ASPECTS as readonly string[]).not.toContain(a);
+      for (const model of GEMINI_ONLY) {
+        expect(
+          route({
+            request: { prompt: "Ithaca", aspect: a },
+            available: ALL,
+            pinnedModel: model.id,
+          }),
+          model.id,
+        ).toMatchObject({
+          kind: "impossible",
+          reason: expect.stringContaining(`Aspect ratio ${a}`),
+        });
+      }
     }
   });
 });
@@ -170,13 +237,108 @@ describe("routing on shape", () => {
 
   test("2K drops the 1K-only model", () => {
     const d = route({ request: { prompt: "x", resolution: "2K" }, available: GEMINI_ONLY });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.id).not.toBe("gemini-3.1-flash-lite-image");
+    expect(d).toMatchObject({ kind: "resolved", model: { id: "gemini-nano-banana-3" } });
+    const lite = "gemini-3.1-flash-lite-image";
+    for (const resolution of ["512px", "1K", "2K", "4K"] as const) {
+      const pinned = route({
+        request: { prompt: "Ithaca", resolution },
+        available: GEMINI_ONLY,
+        pinnedModel: lite,
+      });
+      if (resolution === "512px" || resolution === "1K")
+        expect(pinned).toMatchObject({ kind: "resolved", model: { id: lite } });
+      else
+        expect(pinned).toMatchObject({
+          kind: "impossible",
+          reason: expect.stringContaining(`reaches ${resolution}`),
+        });
+    }
   });
 
   test("a legal ratio leaves both providers in play, and the default decides", () => {
     const d = route({ request: { prompt: "x", aspect: "16:9" }, available: ALL });
     expect(d.kind).toBe("resolved");
     expect((d as { model: ModelCapabilities }).model.id).toBe("gemini-nano-banana-3");
+  });
+});
+
+describe("pinned image dimensions", () => {
+  const sun = "gpt-image-2.6-sunburst";
+  const nano = "gemini-nano-banana-3";
+  const pro = "gemini-3-pro-image";
+  function pinned(
+    pinnedModel: string,
+    request: Omit<Parameters<typeof route>[0]["request"], "prompt">,
+  ) {
+    return route({ request: { prompt: "Ithaca", ...request }, pinnedModel, available: ALL });
+  }
+  test("exact pixel limits apply even with a model pin", () => {
+    for (const size of ["1024x640", "3840x2160", "2160x3840", "800x2400", "auto"]) {
+      expect(pinned(sun, { size }), size).toMatchObject({ kind: "resolved", model: { id: sun } });
+    }
+    for (const size of ["3840x2176", "3856x1600", "2400x784", "1024x639", "640x1008"]) {
+      expect(pinned(sun, { size }), size).toMatchObject({
+        kind: "impossible",
+        reason: expect.stringContaining(`exact ${size}`),
+      });
+    }
+    expect(pinned(nano, { size: "1024x1024" })).toMatchObject({ kind: "impossible" });
+    for (const size of ["1024X1024", "x1024", "1024x", "123x456x7"]) {
+      expect(pinned(sun, { size }), size).toMatchObject({
+        kind: "impossible",
+        reason: expect.stringContaining("WIDTHxHEIGHT"),
+      });
+    }
+  });
+  test("ratio lists and continuous ratios admit different model pools", () => {
+    expect(pinned(pro, { aspect: "3:1" })).toMatchObject({ kind: "impossible" });
+    for (const aspect of ["1:4", "4:1", "8:1", "1:8"]) {
+      expect(pinned(nano, { aspect })).toMatchObject({ kind: "resolved", model: { id: nano } });
+      for (const model of [sun, pro])
+        expect(pinned(model, { aspect })).toMatchObject({
+          kind: "impossible",
+          reason: expect.stringContaining(nano),
+        });
+    }
+    for (const aspect of ["1:3", "3:1", "7:3", "3:7"])
+      expect(pinned(sun, { aspect })).toMatchObject({ kind: "resolved", model: { id: sun } });
+    for (const aspect of ["31:10", "10:31", "wide"])
+      expect(pinned(sun, { aspect })).toMatchObject({ kind: "impossible" });
+    for (const model of [sun, pro, nano])
+      expect(pinned(model, { aspect: " 16:9 " })).toMatchObject({
+        kind: "resolved",
+        model: { id: model },
+      });
+  });
+  test("resolution buckets and edge limits are independent", () => {
+    for (const [model, allowed, denied] of [
+      [nano, "8K", "512px"],
+      [pro, "4K", "8K"],
+      [sun, "4K", "8K"],
+    ] as const) {
+      expect(pinned(model, { resolution: allowed })).toMatchObject({
+        kind: "resolved",
+        model: { id: model },
+      });
+      expect(pinned(model, { resolution: denied })).toMatchObject({
+        kind: "impossible",
+        reason: expect.stringContaining(`${model} does not offer ${denied}`),
+      });
+    }
+    const model = GEMINI_ONLY.find((m) => m.id === nano)!;
+    for (const [resolution, edge] of [
+      ["1K", 1024],
+      ["2K", 2048],
+      ["4K", 3840],
+      ["8K", 7680],
+    ] as const) {
+      const decide = (maxEdgePx: number) =>
+        route({ request: { prompt: "Ithaca", resolution }, available: [{ ...model, maxEdgePx }] });
+      expect(decide(edge).kind).toBe("resolved");
+      expect(decide(edge - 1)).toMatchObject({
+        kind: "impossible",
+        reason: expect.stringContaining(`reaches ${resolution}`),
+      });
+    }
   });
 });
