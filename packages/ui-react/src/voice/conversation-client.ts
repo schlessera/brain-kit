@@ -267,7 +267,10 @@ export function createConversationClient(
   function historyOwnerFor(key: string): string | undefined {
     return root.stores.chat.getState().historyOwners[key];
   }
-  function loadDialogue(key: string, older: boolean = false, automatic = !older) {
+  function loadDialogue(key: string, older: boolean = false) {
+    requestDialogue(key, older, !older);
+  }
+  function requestDialogue(key: string, older: boolean, automatic: boolean) {
     if (!durableAvailable || [...dialogueReads.values()].some((r) => r.key === key)) return;
     const page = state.getState().dialogue[key];
     if (older && (!page?.before || !page.cursor)) return;
@@ -1891,7 +1894,7 @@ export function createConversationClient(
           current.generation === retained.generation &&
           current.cursor === retained.cursor
         )
-          loadDialogue(key, true, true);
+          requestDialogue(key, true, true);
       });
     if (refreshCursor) queueMicrotask(() => loadDialogue(key));
   }
