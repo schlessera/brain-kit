@@ -119,7 +119,7 @@ function textOffsets(entry: TranscriptEntry) {
 
 // Restoring the host's ranges can split a whole typed reply into progress
 // and answer rows. The original key then belongs to progress, not the text.
-type ReadingSource = string | { messageId: string; start: number; offset: number };
+type ReadingSource = string | { messageId: string; start: number; offset: number; length?: number };
 
 function arrivalRow(el: HTMLElement, entry: TranscriptEntry) {
   return el.querySelector<HTMLElement>(`[data-arrival-key="${CSS.escape(entry.key)}"]`);
@@ -143,7 +143,25 @@ function answerRows(el: HTMLElement, entries: TranscriptEntry[], messageId: stri
     if (!rows.length) start = entry.start ?? 0;
     rows.push(row);
   }
-  return { rows, start };
+  const bodies = rows.flatMap((row) => [
+    ...row.querySelectorAll<HTMLElement>(".chat-message-body"),
+  ]);
+  return { bodies, start };
+}
+
+function* textNodes(body: HTMLElement) {
+  const markdown = body.classList.contains("chat-message-body");
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent;
+    if (text && (!markdown || text.trim())) yield { node, text };
+  }
+}
+
+function answerLength(bodies: HTMLElement[]) {
+  let length = 0;
+  for (const body of bodies) for (const { text } of textNodes(body)) length += text.length;
+  return length;
 }
 
 // Use the visible line, even when adding words rewraps the start of the row.
@@ -158,10 +176,7 @@ function textPoint(bodies: HTMLElement[], target: { top: number } | { offset: nu
       body.style.contentVisibility = "visible";
       requestAnimationFrame(() => body.style.removeProperty("content-visibility"));
     }
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = node.textContent;
-      if (!text || (markdown && !text.trim())) continue;
+    for (const { node, text } of textNodes(body)) {
       const start = offset;
       offset += text.length;
       let at = 0;
@@ -186,13 +201,6 @@ function textPoint(bodies: HTMLElement[], target: { top: number } | { offset: nu
       return { offset: start + at, y: range.getBoundingClientRect().top };
     }
   }
-}
-
-function answerPoint(rows: HTMLElement[], target: { top: number } | { offset: number }) {
-  return textPoint(
-    rows.flatMap((row) => [...row.querySelectorAll<HTMLElement>(".chat-message-body")]),
-    target,
-  );
 }
 
 function containsSource(entry: TranscriptEntry, source: ReadingSource) {
@@ -249,10 +257,13 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
         entry.message.parts[0]?.kind === "text" ||
         (row.querySelector(".chat-message-body")?.getBoundingClientRect().top ?? Infinity) <= top)
     ) {
-      const { rows, start } = answerRows(el, entries, entry.message.id);
-      const point = answerPoint(rows, { top });
+      const { bodies, start } = answerRows(el, entries, entry.message.id);
+      const point = textPoint(bodies, { top });
       if (point) {
-        const source = { messageId: entry.message.id, start, offset: point.offset };
+        // After a revisit the window may begin partway through an answer.
+        // Keep the length of the rendered suffix in case its prefix rejoins.
+        const length = start > 0 ? answerLength(bodies) : undefined;
+        const source = { messageId: entry.message.id, start, offset: point.offset, length };
         return { dialogueKey, source, y: point.y };
       }
     }
@@ -680,8 +691,12 @@ export function ChatPage() {
         if (!row) return;
         el.scrollTop += readingPosition(row, entry, source, anchor.character ?? 0) - anchor.y;
       } else {
-        const { rows } = answerRows(el, entries, source.messageId, source.start);
-        const point = answerPoint(rows, source);
+        const { bodies, start } = answerRows(el, entries, source.messageId, source.start);
+        const added =
+          start < source.start && source.length !== undefined
+            ? Math.max(0, answerLength(bodies) - source.length)
+            : 0;
+        const point = textPoint(bodies, { offset: source.offset + added });
         if (point) el.scrollTop += point.y - anchor.y;
       }
       trackScroll(el);

@@ -755,20 +755,27 @@ for (const [change, readProgress] of [
   ["progress", false],
   ["interleaved speech", false],
   ["rejoined after eviction", false],
+  ["rejoined after revisit", false],
   ["moved before speech", false],
   ["progress", true],
   ["rejoined after eviction", true],
 ] as const)
   test(`paging preserves the typed answer or its progress when its rows change: ${change}, readProgress=${readProgress}`, async (ctx) => {
-    const rejoin = change === "rejoined after eviction";
+    const revisit = change === "rejoined after revisit";
+    const rejoin = change === "rejoined after eviction" || revisit;
     const moved = change === "moved before speech";
-    const last = moved ? 2200 : rejoin ? 2001 : 20;
+    const through = moved || revisit ? 2200 : rejoin ? 2001 : 60;
+    const last = revisit ? through - 39 : moved || rejoin ? through : 20;
     const { host, ui, conversation, deliver, earlier, latest, snapshot } = await pagedChat(
       ctx,
-      Math.max(last, 60),
+      through,
     );
     const chat = ui.stores.chat.getState();
-    const text = "Sail on.\n\n".repeat(90);
+    const orders = Array.from(
+      { length: 90 },
+      (_, i) => `Sail on ${String(i).padStart(2, "0")}.\n\n`,
+    );
+    const text = orders.join("");
     const backend = async (
       sequence: number,
       start: number,
@@ -784,7 +791,7 @@ for (const [change, readProgress] of [
         evidence: { kind: "backend", turnId: "answer", start, end, digest, text: part },
       };
     };
-    const split = "Sail on.\n\n".length * 18;
+    const split = orders.slice(0, 18).join("").length;
     const ranges =
       change === "interleaved speech" || rejoin
         ? [
@@ -811,13 +818,14 @@ for (const [change, readProgress] of [
     if (rejoin || moved) {
       // Evict the last range, or the whole request and answer. In the
       // latter case the native answer moves ahead of the restored speech.
-      const before = last - 1999;
+      const before = through - 1999;
       const records = [
         ...Array.from({ length: request.sequence - before }, (_, i) =>
           retained(i + before, moved && !i ? "Raise the sail." : ""),
         ),
         request,
         ...ranges,
+        ...voyageNotes(last + 1, through - last),
       ];
       flushSync(() =>
         conversation.state.setState({
@@ -830,14 +838,29 @@ for (const [change, readProgress] of [
       deliver(voyageNotes(21, 40), 21);
       await expect.poll(() => host.textContent).toContain("Voyage note 21.");
     }
-    const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
-    const scroll = column.parentElement!;
+    let column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+    let scroll = column.parentElement!;
     scroll.scrollTop = 0;
     await expect.poll(() => latest.elements()).toHaveLength(1);
-    if (!rejoin && !moved) await userEvent.click(earlier);
+    if ((!rejoin && !moved) || revisit) await userEvent.click(earlier);
     await expect.poll(() => column.querySelectorAll(".chat-message-body p").length).toBe(90);
     scroll.scrollTop = 0;
     await userEvent.click(earlier);
+    const paragraphs = () => [...column.querySelectorAll(".chat-message-body p")];
+    const layout = () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    if (revisit) {
+      // Only the final answer segment and the 39 newer notes are mounted.
+      flushSync(() => ui.stores.chat.getState().setActiveSession(SESSION));
+      flushSync(() => ui.stores.chat.getState().setActiveSession(VOYAGE));
+      column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+      scroll = column.parentElement!;
+      await expect.poll(() => paragraphs().length).toBe(72);
+      scroll.scrollTop = scroll.scrollHeight;
+      await expect.poll(() => latest.elements()).toHaveLength(0);
+    }
     const scrolled = new Promise<void>((resolve) =>
       scroll.addEventListener("scroll", () => resolve(), { once: true }),
     );
@@ -848,36 +871,47 @@ for (const [change, readProgress] of [
         .getBoundingClientRect().top;
     scroll.scrollTop = readProgress
       ? progressTop() - scroll.getBoundingClientRect().top + 1
-      : rejoin
-        ? 1950
-        : moved
-          ? 1300
-          : 1000;
+      : revisit
+        ? 700
+        : rejoin
+          ? 1950
+          : moved
+            ? 1300
+            : 1000;
     await scrolled;
-    const paragraphs = () => [...column.querySelectorAll(".chat-message-body p")];
+    if (revisit) {
+      await expect.poll(() => latest.elements()).toHaveLength(1);
+      await layout();
+      scroll.scrollTop = 700;
+      await layout();
+    }
     const index = paragraphs().findIndex(
       (p) => p.getBoundingClientRect().bottom > scroll.getBoundingClientRect().top,
     );
+    const reading = paragraphs()[index]?.textContent;
     if (readProgress) expect(progressTop()).toBeCloseTo(scroll.getBoundingClientRect().top - 1, 0);
-    else expect(index).toBeGreaterThan(18);
+    else expect(orders.findIndex((order) => order.trim() === reading)).toBeGreaterThan(18);
     const readingTop = readProgress
       ? progressTop
-      : () => paragraphs()[index]!.getBoundingClientRect().top;
+      : () =>
+          paragraphs()
+            .find((p) => p.textContent === reading)!
+            .getBoundingClientRect().top;
     const y = readingTop();
     deliver(
-      moved
+      moved || revisit
         ? voyageNotes(1, 200)
         : rejoin
           ? voyageNotes(1, 1)
           : [...voyageNotes(1, request.sequence - 1), request, ...ranges],
     );
-    await expect
-      .poll(() => column.textContent)
-      .toContain(moved ? "Voyage note 161." : "Voyage note 1.");
+    if (revisit) await expect.poll(() => paragraphs().length).toBe(90);
+    else
+      await expect
+        .poll(() => column.textContent)
+        .toContain(moved ? "Voyage note 161." : "Voyage note 1.");
     // Let Chromium lay out offscreen prose after replacing the original row.
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
+    await layout();
     expect(paragraphs()).toHaveLength(90);
     expect(readingTop()).toBeCloseTo(y, 0);
   });
