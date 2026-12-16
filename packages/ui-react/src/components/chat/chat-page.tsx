@@ -116,8 +116,32 @@ function textOffsets(entry: TranscriptEntry) {
 // and answer rows. The original key then belongs to progress, not the text.
 type ReadingSource = string | { messageId: string; start: number; offset: number };
 
+function arrivalRow(el: HTMLElement, entry: TranscriptEntry) {
+  return el.querySelector<HTMLElement>(`[data-arrival-key="${CSS.escape(entry.key)}"]`);
+}
+
+// Count from the first mounted part of the answer in both directions. A
+// page can split the text around speech or rejoin it when a range is evicted.
+function answerRows(el: HTMLElement, entries: TranscriptEntry[], messageId: string, from = 0) {
+  const rows: HTMLElement[] = [];
+  let start = 0;
+  for (const entry of entries) {
+    if (
+      entry.kind !== "message" ||
+      entry.message.id !== messageId ||
+      entry.section === "progress" ||
+      (entry.end ?? Infinity) <= from
+    )
+      continue;
+    const row = arrivalRow(el, entry);
+    if (!row) continue;
+    if (!rows.length) start = entry.start ?? 0;
+    rows.push(row);
+  }
+  return { rows, start };
+}
+
 // Count the rendered text, excluding separators between Markdown blocks.
-// Speech can split one answer into several rows while the read is pending.
 function answerPoint(rows: HTMLElement[], target: { top: number } | { offset: number }) {
   const range = document.createRange();
   let offset = 0;
@@ -199,13 +223,10 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
       entry.message.role === "assistant" &&
       entry.section !== "progress"
     ) {
-      const point = answerPoint([row], { top });
+      const { rows, start } = answerRows(el, entries, entry.message.id);
+      const point = answerPoint(rows, { top });
       if (point) {
-        const source = {
-          messageId: entry.message.id,
-          start: entry.start ?? 0,
-          offset: point.offset,
-        };
+        const source = { messageId: entry.message.id, start, offset: point.offset };
         return { dialogueKey, source, y: point.y };
       }
     }
@@ -588,28 +609,14 @@ export function ChatPage() {
         root.connection.conversation.loadDialogue(dialogueKey);
     } else if (el && anchor.dialogueKey === dialogueKey) {
       const { source } = anchor;
-      const rowFor = (entry: TranscriptEntry) =>
-        columnRef.current?.querySelector<HTMLElement>(
-          `[data-arrival-key="${CSS.escape(entry.key)}"]`,
-        );
-      const entry = entries.find((e) => containsSource(e, source));
-      if (!entry) return;
-      const row = rowFor(entry);
-      if (!row) return;
       if (typeof source === "string") {
+        const entry = entries.find((e) => containsSource(e, source));
+        if (!entry) return;
+        const row = arrivalRow(el, entry);
+        if (!row) return;
         el.scrollTop += readingPosition(row, entry, source) - anchor.y;
       } else {
-        const rows = [row];
-        for (const e of entries) {
-          if (
-            e.kind !== "message" ||
-            e.message.id !== source.messageId ||
-            (e.start ?? 0) <= source.start
-          )
-            continue;
-          const next = rowFor(e);
-          if (next) rows.push(next);
-        }
+        const { rows } = answerRows(el, entries, source.messageId, source.start);
         const point = answerPoint(rows, source);
         if (point) el.scrollTop += point.y - anchor.y;
       }
