@@ -2,6 +2,7 @@
  * lock after the answer. The full event digest is part of the approval key. */
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import {
   CALENDAR_LIMITS,
   calendarAddress,
@@ -233,6 +234,23 @@ export function cancellationMatches(approved: string, cancelled: string) {
   return true;
 }
 
+// Google defines both principal self flags relative to the same calendar
+// copy. The read projection omits creator, so check the original evidence.
+const creatorIdentity = z.object({
+  email: calendarAddress.optional(),
+  self: z.boolean().optional(),
+});
+function consistentCreator(event: Event, account: string) {
+  const { creator } = JSON.parse(event.snapshot);
+  if (creator === undefined) return true;
+  const parsed = creatorIdentity.safeParse(creator);
+  if (!parsed.success) return false;
+  const { email, self } = parsed.data;
+  return (
+    self === undefined || (email !== undefined && self === googleAccountsMatch(account, email))
+  );
+}
+
 // Google can omit an empty repeated field. Only a complete event on the
 // verified organizer's primary copy supplies that evidence (#6356). Callers
 // still validate the full event with eventFields and bind the raw snapshot.
@@ -245,6 +263,7 @@ function audience(event: Event, account: string, calendar: string) {
       calendar !== "primary" ||
       organizer?.self !== true ||
       !calendarAddressMatches(account, organizer.email) ||
+      !consistentCreator(event, account) ||
       organizer.organizer === false ||
       organizer.additionalGuests ||
       organizer.resource ||

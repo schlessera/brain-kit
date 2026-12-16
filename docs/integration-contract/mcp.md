@@ -2007,9 +2007,10 @@ for primary.
 For write receipts, edits, deletions and separately approved compensation,
 an absent `attendees` field counts as zero attendees only on an otherwise
 complete primary event whose organizer matches the verified mailbox and
-has `self: true`. Truncated or hidden lists, conflicting organizer evidence
-and secondary copies cannot use this exception. It cannot verify an
-expected guest, an RSVP or calendar privacy. Locked snapshot checks still
+has `self: true`. Any explicit creator `self` flag must also agree with the
+creator's address on that copy. Truncated or hidden lists, conflicting
+identity evidence and secondary copies cannot use this exception. It cannot
+verify an expected guest, an RSVP or calendar privacy. Locked snapshot checks still
 distinguish an absent field from an empty list. Structured reads still
 report `attendee_count: null` for an absent list.
 

@@ -3368,12 +3368,13 @@ test("calendar distinguishes empty conference data from drift and unprojected co
 const ownerAssembly = {
   ...savedAssembly,
   organizer: { email: "odysseus@EXAMPLE.COM", self: true },
+  creator: { email: "odysseus@example.com", self: true },
   attendees: undefined,
   conferenceData: {},
 };
 
 test("calendar owner-only creation, locked edit and deletion keep omitted attendees distinct from an empty list", async () => {
-  const changed = { ...ownerAssembly, location: "Hall" };
+  const changed = { ...ownerAssembly, creator: undefined, location: "Hall" };
   const cards: unknown[] = [];
   const { fake } = await hostedTurn(
     "pi",
@@ -3563,6 +3564,10 @@ test("calendar refuses uncertain initial evidence before offering the edit", asy
     results: Result[] = [];
   const unknown = [
     { ...ownerAssembly, attendeesOmitted: true },
+    { ...ownerAssembly, creator: { email: "penelope@example.com", self: true } },
+    { ...ownerAssembly, creator: { ...ownerAssembly.creator, self: false } },
+    { ...ownerAssembly, creator: { self: true } },
+    { ...ownerAssembly, creator: { self: false } },
     { ...ownerAssembly, guestPermissions: { guestsCanSeeGuests: false } },
     { ...ownerAssembly, organizer: { email: "Odysseus@example.com", self: true } },
     { ...ownerAssembly, organizer: { ...ownerAssembly.organizer, self: false } },
