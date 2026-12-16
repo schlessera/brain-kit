@@ -10,11 +10,28 @@ const command = dockerfile
   .slice(dockerfile.indexOf("RUN ") + 4, dockerfile.indexOf("\nENTRYPOINT"))
   .replace(/\\\n/g, "");
 
+const archive = "http://archive.ubuntu.com/ubuntu/";
+const security = "http://security.ubuntu.com/ubuntu/";
+const sources = `Types: deb
+URIs: ${archive}
+Suites: noble noble-updates noble-backports
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: ${security}
+Suites: noble-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+`;
+
 type Phase = "update" | "download" | "install";
 
 function run(...failures: Phase[]) {
   const dir = mkdtempSync(join(tmpdir(), "native-prerequisites-"));
   try {
+    const list = join(dir, "ubuntu.sources");
+    writeFileSync(list, sources);
     const script = `#!/bin/sh
 read -r next remaining < "$PROBE_DIR/failures"
 case " $* " in
@@ -25,6 +42,7 @@ case " $* " in
   *" install "*) if [ "$next" = download ]; then phase=download; else phase=install; fi ;;
   *) exit 2 ;;
 esac
+cat "$PROBE_DIR/ubuntu.sources" >> "$PROBE_DIR/snapshots"
 echo "$phase $*" >> "$PROBE_DIR/calls"
 if [ "$phase" = "$next" ]; then
   echo "$remaining" > "$PROBE_DIR/failures"
@@ -37,11 +55,21 @@ fi
     writeFileSync(join(dir, "rm"), '#!/bin/sh\necho cleanup >> "$PROBE_DIR/calls"\n', {
       mode: 0o755,
     });
-    const result = Bun.spawnSync(["sh", "-ec", command], {
+    const isolated = command.replaceAll(
+      "/etc/apt/sources.list.d/ubuntu.sources",
+      '"$PROBE_DIR/ubuntu.sources"',
+    );
+    const result = Bun.spawnSync(["sh", "-ec", isolated], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PROBE_DIR: dir },
     });
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
-    return { code: result.exitCode, calls, phases: calls.map((line) => line.split(" ")[0]) };
+    const snapshots = readFileSync(join(dir, "snapshots"), "utf8");
+    return {
+      code: result.exitCode,
+      calls,
+      snapshots,
+      phases: calls.map((line) => line.split(" ")[0]),
+    };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -85,4 +113,15 @@ test("native prerequisite build does not hide a failed package install with clea
   const result = run("install");
   expect(result.code).toBe(100);
   expect(result.phases).toEqual(["update", "download", "install"]);
+});
+
+test("only failed downloads add the signed Ubuntu archive for the security suite, once", () => {
+  const recovered = run("download", "download");
+  const mirrored = sources.replace(`URIs: ${security}`, `URIs: ${security} ${archive}`);
+  expect(recovered.code).toBe(0);
+  expect(recovered.snapshots, "SECURITY_ARCHIVE_FALLBACK").toBe(
+    sources.repeat(2) + mirrored.repeat(5),
+  );
+  expect(run("update").snapshots).toBe(sources.repeat(4));
+  expect(run().snapshots).toBe(sources.repeat(3));
 });
