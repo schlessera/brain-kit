@@ -260,7 +260,8 @@ function readingPosition(
 function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey: string) {
   const top = el.getBoundingClientRect().top;
   for (const row of el.querySelectorAll<HTMLElement>("[data-arrival-key]")) {
-    if (row.getBoundingClientRect().bottom <= top) continue;
+    const bottom = row.getBoundingClientRect().bottom;
+    if (bottom <= top) continue;
     const entry = entries.find((e) => e.key === row.dataset.arrivalKey);
     if (!entry) continue;
     if (
@@ -273,8 +274,11 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
         entry.message.parts[0]?.kind === "text" ||
         (row.querySelector(".chat-message-body")?.getBoundingClientRect().top ?? Infinity) <= top)
     ) {
-      const { bodies, start } = answerRows(el, entries, entry.message.id);
+      const { bodies, start, last } = answerRows(el, entries, entry.message.id);
       const point = textPoint(bodies, { top });
+      // Only padding remains in this segment. Anchor the intervening speech
+      // before considering text in a later segment of the same answer.
+      if (row !== last && (!point || point.y >= bottom)) continue;
       if (point) {
         // After a revisit the window may begin partway through an answer.
         // Keep the length of the rendered suffix in case its prefix rejoins.
@@ -286,7 +290,7 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
       // The original row key may become the progress header after a split.
       if (bodies.length) {
         const source: ReadingSource = { messageId: entry.message.id, start, offset: null };
-        return { dialogueKey, source, y: row.getBoundingClientRect().bottom };
+        return { dialogueKey, source, y: bottom };
       }
     }
     const source = textOffsets(entry)?.keys().next().value ?? entry.key;
@@ -661,7 +665,11 @@ export function ChatPage() {
     top: number;
   } | null>(null);
   const trackScroll = useCallback((el: HTMLElement) => {
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
+    // A restored line can land near the bottom after eviction. Only apply
+    // the usual snap distance when the reader scrolls away from that line.
+    if (placement.current?.top !== el.scrollTop) placement.current = null;
+    const atBottom =
+      el.scrollHeight - el.scrollTop - el.clientHeight < (placement.current ? 1 : 20);
     autoScrollRef.current = atBottom;
     setScrolledUp(!atBottom);
   }, []);
@@ -728,8 +736,8 @@ export function ChatPage() {
             : textPoint(bodies, { offset: source.offset + added })?.y;
         if (y !== undefined) el.scrollTop += y - anchor.y;
       }
-      trackScroll(el);
       placement.current = { anchor, page: dialoguePage, top: el.scrollTop };
+      trackScroll(el);
       if (pendingPage && (loadingEarlier || !autoScrollRef.current))
         scrollAnchorRef.current = anchor;
     }

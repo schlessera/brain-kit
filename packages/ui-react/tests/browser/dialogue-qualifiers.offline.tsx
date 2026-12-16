@@ -784,6 +784,7 @@ for (const [change, readProgress, motion = false] of [
   ["interleaved speech", false],
   ["interleaved speech", false, true],
   ["trailing padding", false],
+  ["padding before speech", false],
   ["rejoined after eviction", false],
   ["rejoined after revisit", false],
   ["moved before speech", false],
@@ -799,9 +800,10 @@ for (const [change, readProgress, motion = false] of [
       await commands.dictationMotion("no-preference");
       await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(false);
     }
-    const padding = change === "trailing padding";
+    const beforeSpeech = change === "padding before speech";
+    const padding = change === "trailing padding" || beforeSpeech;
     const revisit = change === "rejoined after revisit";
-    const rejoin = change === "rejoined after eviction" || revisit;
+    const rejoin = change === "rejoined after eviction" || revisit || beforeSpeech;
     const moved = change === "moved before speech";
     const through = moved || revisit ? 2200 : rejoin ? 2001 : 60;
     const last = revisit ? through - 39 : moved || rejoin ? through : 20;
@@ -921,7 +923,9 @@ for (const [change, readProgress, motion = false] of [
         .getBoundingClientRect().top;
     const nextNoteTop = () =>
       [...column.querySelectorAll("[data-arrival-key]")]
-        .find((row) => row.textContent?.includes("Voyage note 21."))!
+        .find((row) =>
+          row.textContent?.includes(beforeSpeech ? "Check the sail." : "Voyage note 21."),
+        )!
         .getBoundingClientRect().top;
     scroll.scrollTop = padding
       ? nextNoteTop() - scroll.getBoundingClientRect().top - 4
