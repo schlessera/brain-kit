@@ -3314,10 +3314,65 @@ test("calendar journal restores only the approved edit and rejects corrupted, ex
   );
 }, 60_000);
 
+test("calendar distinguishes empty conference data from drift and unprojected conference details", async () => {
+  const empty = { ...savedAssembly, conferenceData: {} };
+  const results: Result[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const created = await call(calendarEvent, createAssembly);
+      results.push(created);
+      if (!created.ok) return;
+      const edit = {
+        action: "update",
+        calendar: "primary",
+        event: created.result!.event,
+        scope: "instance",
+        location: "Hall",
+      };
+      results.push(await call(calendarEvent, edit));
+      results.push(await call(calendarEvent, edit));
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: { data: empty },
+        get_event: [empty, savedAssembly, empty, empty].map((data) => ({ data })),
+        update_event: {
+          data: { ...empty, location: "Hall", conferenceData: { conferenceId: "ithaca" } },
+        },
+      },
+    },
+  );
+  expect(results[0], "CALENDAR_EMPTY_CONFERENCE").toMatchObject({ ok: true });
+  expect(results[1], "CALENDAR_CONFERENCE_DRIFT").toMatchObject({
+    ok: false,
+    error: { reason: "prepared_changed" },
+  });
+  expect(results[2], "CALENDAR_UNPROJECTED_CONFERENCE").toMatchObject({
+    ok: false,
+    error: { code: "outcome_unknown", reason: "event_unverified" },
+  });
+  expect(fake.calls).toEqual([
+    "create_event",
+    "get_event",
+    "get_event",
+    "get_event",
+    "get_event",
+    "update_event",
+  ]);
+}, 60_000);
+
 test("calendar refuses uncertain initial evidence before offering the edit", async () => {
   const cards: unknown[] = [],
     results: Result[] = [];
   const unknown = [
+    { conferenceData: { conferenceId: "ithaca" } },
+    { conferenceData: { videoEntryPoint: {} } },
+    { conferenceData: [] },
+    { conferenceData: {}, conferenceUrl: "https://example.com" },
     { attendees: undefined },
     { attendees: [savedAssembly.organizer, savedAssembly.organizer] },
     { attendees: [{ email: "penelope@example.com", self: true }] },

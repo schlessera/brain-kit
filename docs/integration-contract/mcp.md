@@ -1989,6 +1989,10 @@ see the event without email. Visibility accepts `default`, `private` or
 host refuses time changes that would lose the original named time zone.
 Only `instance` on a non-recurring target is supported. Recurrence, special
 event types, attachments and conferencing refuse before dispatch.
+An empty `conferenceData: {}` in the original event without a conference
+URL carries no conference details. Any key, including an unrecognized one,
+makes the object ineligible. Locked comparisons still distinguish an
+empty object from an absent field.
 Google defines both `DEFAULT` and explicit `EVENT_TYPE_UNSPECIFIED` as
 regular events. A missing or unrecognized event type cannot establish
 eligibility. Snapshot checks retain the exact value.

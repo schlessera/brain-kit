@@ -99,7 +99,9 @@ function eventFields(event: Event, copy: string, organizer = copy): Fields {
     ) ||
     event.status !== "confirmed" ||
     (event.eventType !== "DEFAULT" && event.eventType !== "EVENT_TYPE_UNSPECIFIED") ||
-    event.conferenceData ||
+    // The read projection drops unknown keys. Only the original object
+    // can prove that Google returned an empty conference placeholder.
+    (event.conferenceData && !isDeepStrictEqual(JSON.parse(event.snapshot).conferenceData, {})) ||
     event.conferenceUrl ||
     event.attachments?.length ||
     event.recurrence?.length ||
