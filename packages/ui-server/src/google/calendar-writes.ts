@@ -67,14 +67,17 @@ export function noGuestAudience(event: Event, account: string, calendar: string,
   );
 }
 
-export function noGuestFields(
+export function matchesNoGuestFields(
   event: Event,
   account: string,
   calendar: string,
   count: number,
-): Fields {
-  if (!noGuestAudience(event, account, calendar, count)) refuse("event_ineligible");
-  return eventFields(event, calendar === "primary" ? account : calendar);
+  expected: Fields,
+) {
+  return (
+    noGuestAudience(event, account, calendar, count) &&
+    matchesCalendarFields(eventFields(event, calendar === "primary" ? account : calendar), expected)
+  );
 }
 
 function eventFields(event: Event, copy: string, organizer = copy): Fields {
@@ -120,7 +123,7 @@ function eventFields(event: Event, copy: string, organizer = copy): Fields {
 /** Google may render the exact same instant in another display zone.
  * This only verifies returned fields. Approval and locked snapshot
  * comparisons still cover the complete, unmodified response. */
-export function matchesCalendarFields(actual: Fields, expected: Fields) {
+function matchesCalendarFields(actual: Fields, expected: Fields) {
   const { start, end, ...other } = actual;
   const { start: from, end: to, ...rest } = expected;
   return (
@@ -348,7 +351,14 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   const added = difference(attendees, previousAttendees);
   const removed = difference(previousAttendees, attendees);
   if (action === "update") {
-    if (added.some(self) || removed.some(self)) refuse("event_ineligible");
+    // A primary invitation requires the owner, but an edit cannot add
+    // the owner to an event where they were not already attending.
+    if (
+      added.some(self) ||
+      removed.some(self) ||
+      (calendar === "primary" && added.length && !attendees.some(self))
+    )
+      refuse("event_ineligible");
     if (!added.length && !removed.length && isDeepStrictEqual(before, after))
       refuse("event_unchanged");
     if (original && hasNamedZone(original) && before && after && changesCalendarTime(before, after))

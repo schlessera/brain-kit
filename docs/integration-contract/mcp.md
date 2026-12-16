@@ -2040,7 +2040,9 @@ sends only email objects on creation and only the differences as
 include the owner Google adds automatically on an invitation. The owner
 appears in the proposed audience and must match the invite list even when
 the caller supplied only the other guests. A create
-with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
+with 50 other addresses refuses before approval. An edit cannot add or
+remove that owner. If the owner is absent from the attendee list on
+primary, an edit cannot invite new guests.
 A primary invitation receipt missing the owner leaves the outcome uncertain.
 Restorations and compensating deletions check a recorded self attendee
 against today's list.

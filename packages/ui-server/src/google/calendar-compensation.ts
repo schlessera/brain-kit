@@ -25,9 +25,8 @@ import {
   calendarTarget,
   eventPatch,
   eventFingerprint,
-  noGuestFields,
+  matchesNoGuestFields,
   noGuestAudience,
-  matchesCalendarFields,
   exactConfirmation,
   uncertainEvent,
 } from "./calendar-writes.js";
@@ -339,8 +338,11 @@ export function createCalendarCompensation(options: Options) {
         read.value.id !== eventId ||
         hasNamedZone(read.value) !== record.result.calendarNamedZone ||
         eventFingerprint(read.value) !== record.result.fingerprint ||
-        !matchesCalendarFields(
-          noGuestFields(read.value, alias, record.calendar, card.payload.attendees.length),
+        !matchesNoGuestFields(
+          read.value,
+          alias,
+          record.calendar,
+          card.payload.attendees.length,
           fields.after,
         )
       )
@@ -425,8 +427,11 @@ export function createCalendarCompensation(options: Options) {
         !!returnedEvent &&
         answer.value.id === eventId &&
         (fields.before
-          ? matchesCalendarFields(
-              noGuestFields(answer.value, alias, record.calendar, card.payload.attendees.length),
+          ? matchesNoGuestFields(
+              answer.value,
+              alias,
+              record.calendar,
+              card.payload.attendees.length,
               fields.before,
             )
           : answer.value.status === "cancelled" &&

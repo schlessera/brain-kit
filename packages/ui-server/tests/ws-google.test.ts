@@ -3491,6 +3491,43 @@ for (const edit of [false, true])
     expect(fake.callsOf("delete_event")).toHaveLength(edit ? 0 : 1);
   }, 60_000);
 
+test("calendar owner-only edits cannot invite guests without the primary owner", async () => {
+  const cards: unknown[] = [];
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      const event = await calendarTargetHandle(call);
+      for (const attendees of [[penelope], [hostAddress, penelope]]) {
+        expect(
+          await call(calendarEvent, {
+            calendar: "primary",
+            action: "update",
+            scope: "instance",
+            event,
+            attendees,
+          }),
+          "CALENDAR_FIRST_GUEST",
+        ).toMatchObject({ ok: false, error: { reason: "event_ineligible" } });
+      }
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards.push(frame.input);
+        return approveCalendar(frame);
+      },
+      scenario: {
+        list_events: { data: { events: [ownerAssembly] } },
+        get_event: [{ data: ownerAssembly }, { data: ownerAssembly }],
+        update_event: { data: { ...ownerAssembly, attendees: [{ email: penelope }] } },
+      },
+    },
+  );
+  expect(cards).toEqual([]);
+  expect(fake.callsOf("update_event")).toHaveLength(0);
+}, 60_000);
+
 test("calendar owner-only inference excludes secondary copies, hidden replies and expected guests", async () => {
   const { fake } = await hostedTurn(
     "pi",
