@@ -3254,3 +3254,20 @@ test("Calendar reads retain session grants and a write tool can still raise a tr
     expect(s.answers()).toEqual([{ ...expected, turnId: "turn-ithaca" }]);
   }
 });
+
+test("Calendar approval shows the correct civil date when an offset crosses into year 10000", () => {
+  expect(
+    calendarApprovalTime("9999-12-31T23:00:00-03:00", "9999-12-31T23:30:00-03:00", "UTC"),
+    "CALENDAR_FIVE_DIGIT_YEAR",
+  ).toContain("Sat, 1 Jan 10000 02:00–02:30 (UTC)");
+});
+
+test("Calendar approval distinguishes the year before AD 1 and preserves two-digit years", () => {
+  expect(
+    calendarApprovalTime("0001-01-01T00:00:00+03:00", "0001-01-01T00:30:00+03:00", "UTC"),
+    "CALENDAR_FIRST_YEAR",
+  ).toContain("Sun, 31 Dec 1 BC 21:00–21:30 (UTC)");
+  expect(calendarApprovalTime("0099-01-01T00:00:00Z", "0099-01-01T00:30:00Z", "UTC")).toContain(
+    "Thu, 1 Jan 99 00:00–00:30 (UTC)",
+  );
+});
