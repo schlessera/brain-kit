@@ -112,14 +112,27 @@ function textOffsets(entry: TranscriptEntry) {
   return entry.kind === "speech" || entry.kind === "recognition" ? entry.textOffsets : undefined;
 }
 
-function containsSource(entry: TranscriptEntry, key: string) {
-  return entry.key === key || textOffsets(entry)?.has(key);
+// Restoring the host's ranges can split a whole typed reply into progress
+// and answer rows. The original key then belongs to progress, not the text.
+type ReadingSource = string | { messageId: string; start: number };
+
+function containsSource(entry: TranscriptEntry, source: ReadingSource) {
+  if (typeof source === "string") return entry.key === source || textOffsets(entry)?.has(source);
+  return (
+    entry.kind === "message" &&
+    entry.message.id === source.messageId &&
+    entry.section !== "progress" &&
+    (entry.start ?? 0) <= source.start &&
+    source.start < (entry.end ?? Infinity)
+  );
 }
 
 // A page can prepend words and evict the end of the same turn. Measure the
 // surviving fragment directly. Generated text shares one text node, while
 // recognition renders one child per visible fragment.
-function readingPosition(row: HTMLElement, entry: TranscriptEntry, source: string) {
+function readingPosition(row: HTMLElement, entry: TranscriptEntry, source: ReadingSource) {
+  if (typeof source !== "string")
+    return (row.querySelector(".chat-message-body") ?? row).getBoundingClientRect().top;
   const offset = textOffsets(entry)?.get(source) ?? 0;
   const node =
     entry.kind === "speech"
@@ -139,7 +152,13 @@ function readingAnchor(el: HTMLElement, entries: TranscriptEntry[], dialogueKey:
     if (row.getBoundingClientRect().bottom <= top) continue;
     const entry = entries.find((e) => e.key === row.dataset.arrivalKey);
     if (!entry) continue;
-    const source = textOffsets(entry)?.keys().next().value ?? entry.key;
+    const source =
+      entry.kind === "message" &&
+      entry.message.role === "assistant" &&
+      entry.section !== "progress" &&
+      row.querySelector(".chat-message-body")
+        ? { messageId: entry.message.id, start: entry.start ?? 0 }
+        : (textOffsets(entry)?.keys().next().value ?? entry.key);
     return { dialogueKey, source, y: readingPosition(row, entry, source) };
   }
   return null;
@@ -289,9 +308,10 @@ export function ChatPage() {
     : null;
   // Only the tail of a long transcript is rendered; the rest is one tap away.
   const [visibleCount, setVisibleCount] = useState(WINDOW_SIZE);
-  const [earlierRead, setEarlierRead] = useState<{ cursor: string; firstKey?: string } | null>(
-    null,
-  );
+  const [earlierRead, setEarlierRead] = useState<{
+    cursor: string;
+    firstKey?: ReadingSource;
+  } | null>(null);
   const dialogueReads = dialogueReadsFor(root.connection.conversation.state);
   const loadingEarlier = useStore(dialogueReads, (reads) =>
     loadingEarlierDialogue(reads, dialogueKey),
