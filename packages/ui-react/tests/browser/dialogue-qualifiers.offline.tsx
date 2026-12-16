@@ -589,6 +589,28 @@ test("a jump to latest waits for automatic paging when live arrivals displace sa
   await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
 });
 
+test("the earlier button reveals the first visible rows after an empty automatic page", async (ctx) => {
+  const { host, conversation, deliver, earlier, latest, reads } = await pagedChat(ctx, 600);
+  const empty = (first: number, count: number) =>
+    Array.from({ length: count }, (_, i) => retained(first + i, "", "output"));
+  conversation.loadDialogue(VOYAGE);
+  deliver([...voyageNotes(401, 40), ...empty(441, 160)], 401);
+  await expect.poll(() => host.textContent).toContain("Voyage note 401.");
+  const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
+  column.parentElement!.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  const first = column.querySelector<HTMLElement>("[data-arrival-key]")!;
+  const y = first.getBoundingClientRect().top;
+  await userEvent.click(earlier);
+  deliver(empty(201, 200), 201, "oldest");
+  await expect.poll(() => reads()[2]?.cursor).toBe("oldest");
+  deliver(voyageNotes(1, 200));
+  await expect.poll(() => earlier.element().textContent).toContain("hidden");
+  expect(earlier.element().textContent).toContain("160 hidden");
+  expect(column.textContent).toContain("Voyage note 161.");
+  expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
+});
+
 test("earlier dialogue is reachable when the saved page has no visible text", async (ctx) => {
   const { host, conversation, deliver, earlier, reads } = await pagedChat(ctx, 201);
   conversation.loadDialogue(VOYAGE);

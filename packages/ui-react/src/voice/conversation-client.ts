@@ -2049,17 +2049,10 @@ export function createConversationClient(
     }
     if (recoverPrefix || (queuedThrough !== undefined && retained?.cursor === read?.queuedCursor))
       requestDialogue(key, true, false);
-    if (continueSnapshot && retained)
-      queueMicrotask(() => {
-        const current = state.getState().dialogue[key];
-        if (
-          !disposed &&
-          current?.ownerId === retained.ownerId &&
-          current.generation === retained.generation &&
-          current.cursor === retained.cursor
-        )
-          requestDialogue(key, true, true);
-      });
+    // Register the continuation in the same turn. Otherwise Chat can see
+    // an idle read between an empty page and the one with visible rows.
+    if (continueSnapshot && retained && !disposed && state.getState().dialogue[key] === retained)
+      requestDialogue(key, true, true);
     if (refreshCursor) {
       // The evicted prefix invalidates an in-flight automatic cursor too.
       // Retire that request so its stale response cannot suppress the refresh.

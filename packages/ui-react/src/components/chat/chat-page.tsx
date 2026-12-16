@@ -448,10 +448,12 @@ export function ChatPage() {
   } else if (earlierRead) {
     const { cursor, firstKey } = earlierRead;
     const received = cursor !== earlierCursor;
-    if (!connected || !loadingEarlier || received) setEarlierRead(null);
     // Keep the first row mounted across live arrivals. Once the saved page
     // arrives, reveal up to one step before it, even in a mixed transcript.
     const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
+    // Empty finish markers can advance the cursor without revealing a row.
+    // Let the next automatic page complete the same click in that case.
+    if (!connected || !pendingPage || (received && first !== 0)) setEarlierRead(null);
     if (first >= 0) {
       const start = connected && received ? Math.max(0, first - WINDOW_STEP) : first;
       activeVisibleCount = Math.max(received ? WINDOW_SIZE : visibleCount, entries.length - start);
