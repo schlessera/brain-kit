@@ -415,6 +415,7 @@ const PURGE_WORDS: Record<string, string> = {
   google_calendar_handles: "Calendar handles and event details for approvals",
   google_read_item_gaps: "Notes of where those details are incomplete",
   google_call_events: "The record of each Google call",
+  google_write_receipts: "Google write receipts in chats you delete",
 };
 
 /** A store's words; one the kit has no words for is shown as itself. */
@@ -426,7 +427,7 @@ const UNREACHABLE_WORDS: Record<string, string> = {
   exports: "Exports you made",
   note_history: "Notes in your brain's git history",
   activity_records: "Other tools' calls listed in Activity",
-  gmail_write_receipts: "Gmail write receipts in the governance log",
+  gmail_write_receipts: "Google write receipts in kept chats",
   turn_journals: "Turn journals",
   offline_devices: "Chats on devices that were offline",
   google_always_choices: "Always choices saved on your Google account",

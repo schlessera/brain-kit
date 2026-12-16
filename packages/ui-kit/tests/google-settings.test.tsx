@@ -1612,7 +1612,11 @@ describe("GoogleDisconnectFlow", () => {
   });
 
   test("the review lists what Brain removes and what it can't reach", async () => {
-    await render(<GoogleDisconnectFlow {...flowProps()} />);
+    const preview = fx.preview();
+    const props = flowProps({
+      preview: { ...preview, purges: [...preview.purges, "google_write_receipts"] },
+    });
+    await render(<GoogleDisconnectFlow {...props} />);
     expect($$("[data-google-disconnect-purges] li").map((li) => li.textContent)).toEqual([
       "The token and the account's other Google files on this host",
       "Chats' read grants",
@@ -1620,6 +1624,7 @@ describe("GoogleDisconnectFlow", () => {
       "Mail details kept to name read requests",
       "Notes of where those details are incomplete",
       "The record of each Google call",
+      "Google write receipts in chats you delete",
     ]);
     expect(
       $$("[data-google-disconnect-unreachable] li").map((li) => li.textContent),
@@ -1630,7 +1635,7 @@ describe("GoogleDisconnectFlow", () => {
       "Exports you made",
       "Notes in your brain's git history",
       "Other tools' calls listed in Activity",
-      "Gmail write receipts in the governance log",
+      "Google write receipts in kept chats",
       "Turn journals",
       "Chats on devices that were offline",
       "Always choices saved on your Google account",

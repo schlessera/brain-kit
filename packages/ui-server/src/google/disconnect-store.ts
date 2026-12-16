@@ -6,7 +6,7 @@
  * disconnect started (`google_disconnect_deletions`, migration 110, #5571),
  * and the purge of each G1b host store that holds data from the account, the
  * account's training confirmations included, and of each G2 write store that
- * holds the account's rows (#5128), and the Gmail write receipts of every
+ * holds the account's rows (#5128), and the Google write receipts of every
  * chat the owner does not keep (#5793). Kept apart from `./disconnect.ts` so
  * the write worker loads no Google transport or token code.
  */
@@ -22,7 +22,7 @@ import {
 } from "../ws/chat-lifecycle.js";
 
 /**
- * The host stores the purge empties at G1b, in order, with the Gmail write receipts beside the other governance rows
+ * The host stores the purge empties at G1b, in order, with the Google write receipts beside the other governance rows
  * (#5793). A chat the owner keeps keeps its own rows in the chat-scoped ones. The training confirmations go last
  * (#5547): every one for the disconnected account, so a reconnect warns again.
  */
@@ -64,10 +64,9 @@ const STORE_SQL: Readonly<
     where: "kind='google_call'",
     chatScoped: false,
   },
-  // The governance receipt of each Gmail write decision (#5793; `createGoogleWriteEngine`): a reversible one's target
-  // names a draft, an irreversible one's input the message ids, the draft id and a send's digest. Deleted whole, as the
-  // same call's `google_call` line is, with every chat the owner does not keep, the chats a deletion already retired
-  // included; a kept chat's stay as they are. Another tool's outward action is never one.
+  // Gmail and Calendar write decisions, including separately approved compensation.
+  // Delete them for every chat the owner does not keep, even a retired one.
+  // A kept chat's receipts and other tools' outward actions stay unchanged.
   google_write_receipts: {
     table: "governance_events",
     where:

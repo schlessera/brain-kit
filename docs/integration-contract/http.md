@@ -2640,8 +2640,8 @@ confirm empties, in order:
 `google_calendar_handles` (including kept chats), `google_read_grants`,
 `google_read_answers` (read and Calendar write dialogs), `google_read_items`,
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
-`google_call_events`, since #5793 `google_write_receipts` (the Gmail write
-receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
+`google_call_events`, since #5793 `google_write_receipts` (the Gmail and Calendar
+write receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
 since #5128, the Google write stores: `google_inverses` (each inverse with its
 snapshot, the undo state it keeps and its `unknown` list),
 `google_session_allowances`, `google_send_locks`, and in the host's Google
@@ -2650,9 +2650,9 @@ ledger `google_remembered_approvals` and `google_sent_digests`.
 `provider_copies`, `backups`, `exports`, `note_history` and, additively
 since #5604, as the [hosting guide](../hosting/google.md#what-disconnect-cannot-reach)
 discloses them: `activity_records` (Activity's records of other tools, whose
-input a model may have written from mail), `gmail_write_receipts` (the Gmail
-write receipts in the governance log, with the message and draft ids they
-name; since #5793 only a kept chat's stay), `turn_journals`, `offline_devices` (a device that holds a deleted
+input a model may have written from mail), `gmail_write_receipts` (the stable
+key for Gmail and Calendar write receipts in the governance log of chats
+the owner keeps), `turn_journals`, `offline_devices` (a device that holds a deleted
 chat's text until it reconnects) and `google_always_choices` (an **Always**
 approval choice saved on the Google account). Each is a stable value, and the
 list may grow: a client shows a value it has no words for as itself. A kept
@@ -2732,12 +2732,11 @@ Otherwise confirm, in order:
    earlier disconnect's otherwise, whatever token the home holds by now),
    lower-cased, as the write path keys them, and so are the training
    confirmations; when the account is unknown every row of each goes. Another
-   account's rows stay. Since #5793 every Gmail write receipt in the
-   governance log (`google_reversible_action`, and `outward_action` with
-   `action` `google_write`, which name the message and draft ids a write acted
-   on and a send's digest) goes with every chat the owner does not keep, the
-   chats a deletion already retired included; a kept chat's stay unchanged,
-   and so does every other tool's outward action. The
+   account's rows stay. Every Gmail and Calendar write receipt in the
+   governance log (`google_reversible_action` and `outward_action` with
+   `action` `google_write`, including Calendar compensation) goes with every
+   chat the owner does not keep, including previously deleted chats. A kept
+   chat's receipts and other tools' outward actions stay unchanged. The
    ledger's standalone inverses are `brain google disconnect`'s
    ([cli](cli.md#google-commands-additive-0460-4208)): a standalone write
    refuses the server's home (`host_home`), so each belongs to a standalone
