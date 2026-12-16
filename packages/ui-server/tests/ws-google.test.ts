@@ -2963,7 +2963,7 @@ test("calendar records only a fixed validation category for an unreadable confir
     missing_tool: withField({ title: "Allow this change?" }),
     display: withParams({ message: "" }),
     extra_fields: withParams({ other_loom: { arguments: { summary: "Extra instruction" } } }),
-    result_metadata: { ...request, _meta: { title: "Extra title" } },
+    result_metadata: { ...request, _meta: { title: "Extra title", arguments: {} } },
     prompt_metadata: withParams({ _meta: { title: "Extra title" } }),
   };
   const { fake, audit, sent } = await hostedTurn(
@@ -3005,6 +3005,58 @@ test("calendar records only a fixed validation category for an unreadable confir
   expect(JSON.stringify(audit)).not.toMatch(
     /requestBinding|Ithaca assembly|other_loom|Extra instruction|Extra title|Allow this change/,
   );
+}, 60_000);
+
+test("calendar creates once after one card despite Google result metadata", async () => {
+  const form = invitationConfirmation();
+  const params = form.inputRequests.approval_choice.params;
+  params.message = "Ithaca assembly";
+  params.requestedSchema.properties.approval_choice.title = "Allow create_event?";
+  const result = { ...form, _meta: { title: "Ignored loom title", isConfirmation: true } };
+  let cards = 0;
+  const { fake, audit, sent } = await hostedTurn(
+    "claude",
+    async (call) => {
+      const response = await call(calendarEvent, {
+        ...createAssembly,
+        visibility: "private",
+        notification: "none",
+      });
+      expect(response, "CALENDAR_PRIVATE_CONFIRMATION").toMatchObject({ ok: true });
+      expect(JSON.stringify(response)).not.toContain("Ignored loom title");
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: writePolicy,
+      answer(frame) {
+        if (frame.type === "tool_approval_request") cards++;
+        return approveCalendar(frame);
+      },
+      scenario: {
+        create_event: [{ result }, { data: { ...savedAssembly, visibility: "private" } }],
+      },
+    },
+  );
+  expect(cards).toBe(1);
+  const receipts = sent
+    .map((text) => JSON.parse(text))
+    .filter((frame) => frame.type === "google_calendar_answered");
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0].answer).toMatchObject({
+    tool: "create_event",
+    choice: "ALLOW_ONCE",
+    message: params.message,
+  });
+  const calls = fake.callsOf("create_event");
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.params).toEqual({
+    ...calls[0]!.params,
+    requestState: form.requestState,
+    inputResponses: {
+      approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+    },
+  });
+  expect(JSON.stringify([sent, audit])).not.toContain("Ignored loom title");
 }, 60_000);
 
 test("calendar declines a different Google confirmation and answers the exact one once", async () => {

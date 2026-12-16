@@ -251,6 +251,35 @@ const calendarPromptEnvelope = z.object({
   isError: z.literal(false).optional(),
 });
 const calendarReadForm = approvalForm.extend(calendarPromptEnvelope.shape);
+
+// Google's elicitation guide allows presentation hints on InputRequiredResult.
+// None select a tool, supply a label for the receipt or travel in the answer.
+// Keep this separate from calendarPromptEnvelope: metadata alone cannot tell
+// us that a prompt was mixed with a completed write.
+const calendarIcons = z.array(
+  z.strictObject({
+    src: z.string(),
+    mimeType: z.string().optional(),
+    sizes: z.array(z.string()).optional(),
+    theme: z.enum(["light", "dark"]).optional(),
+  }),
+);
+const calendarResultMetadata = z.strictObject({
+  title: z.string().optional(),
+  icons: calendarIcons.optional(),
+  isConfirmation: z.literal(true).optional(),
+  "io.modelcontextprotocol/serverInfo": z
+    .strictObject({
+      name: z.string(),
+      version: z.string(),
+      title: z.string().optional(),
+      icons: calendarIcons.optional(),
+      description: z.string().optional(),
+      websiteUrl: z.string().optional(),
+    })
+    .optional(),
+});
+
 // Only fixed categories leave this parser. In particular, Zod paths, extra
 // keys, the opaque continuation and display strings are not diagnostics.
 function invalidCalendarForm(error: z.ZodError): CalendarConfirmationFailure {
@@ -473,8 +502,17 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     const parsed = calendarReadForm.safeParse(reply);
     if (!parsed.success) return { validation: invalidCalendarForm(parsed.error) };
     const form = parsed.data;
-    if (canonicalJson(form) !== canonicalJson(reply)) {
-      if (Object.hasOwn(reply, "_meta")) return { validation: "result_metadata" };
+    const { _meta, ...envelope } = reply;
+    if (_meta !== undefined) {
+      const metadata = calendarResultMetadata.safeParse(_meta);
+      if (
+        kind === "read" ||
+        !metadata.success ||
+        canonicalJson(metadata.data) !== canonicalJson(_meta)
+      )
+        return { validation: "result_metadata" };
+    }
+    if (canonicalJson(form) !== canonicalJson(envelope)) {
       const requests = reply.inputRequests;
       if (object(requests) && object(requests.approval_choice)) {
         const params = requests.approval_choice.params;
