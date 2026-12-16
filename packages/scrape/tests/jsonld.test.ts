@@ -63,8 +63,7 @@ describe("extractJsonLd", () => {
 
       const { documents, errors } = extractJsonLd(html);
       expect(errors).toEqual([]);
-      expect(documents).toHaveLength(1);
-      expect((documents[0] as Record<string, unknown>).title).toBe("Radar Software Engineer");
+      expect(documents).toEqual([JSON.parse(POSTING)]);
 
       // And the same input against the pattern this replaces.
       expect(bareTagMatches(html)).toBe(bareTagSees ? 1 : 0);
@@ -101,13 +100,37 @@ describe("extractJsonLd", () => {
     expect(errors[0]).toContain("JSON-LD script 1");
   });
 
+  test("numbers only JSON-LD scripts and keeps valid documents in order across errors", () => {
+    const { documents, errors } = extractJsonLd(`
+      <script type="application/ld+jsonx">{"ignored":1}</script>
+      <script type="xapplication/ld+json">{"ignored":2}</script>
+      <script data-type="application/ld+json">{bad}</script>
+      <script type=" application/ld+json ; charset=utf-8 ">[{"name":"Ithaca"}]</script >
+      <script type="application/ld+json"> </script>
+      <script type=application/ld+json>{</script>
+      <script type="application/json">{</script>
+      <SCRIPT TYPE='APPLICATION/LD+JSON'>{
+        "@graph":[{"name":"Troy"}]
+      }</SCRIPT>
+      <script type="application/ld+json">]</script>
+      <script type="application/ld+json">{"name":"Ithaca"}</script>`);
+    expect(documents).toEqual([
+      [{ name: "Ithaca" }],
+      { "@graph": [{ name: "Troy" }] },
+      { name: "Ithaca" },
+    ]);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toMatch(/^JSON-LD script 3 did not parse: \S/);
+    expect(errors[1]).toMatch(/^JSON-LD script 5 did not parse: \S/);
+  });
+
   test("one malformed tag costs its own rows and nothing else", () => {
     const html = `
       <script type="application/ld+json">{ truncated</script>
       <script id="second" type="application/ld+json">${POSTING}</script>`;
 
     const { documents, errors } = extractJsonLd(html);
-    expect(documents).toHaveLength(1);
+    expect(documents).toEqual([JSON.parse(POSTING)]);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("JSON-LD script 1");
   });
@@ -139,7 +162,7 @@ describe("jsonLdNodes", () => {
   test("walks a list of documents, as one page's several script tags give it", () => {
     expect(
       jsonLdByType([{ "@type": "BreadcrumbList" }, { "@graph": [posting] }], "JobPosting"),
-    ).toHaveLength(1);
+    ).toEqual([posting]);
   });
 
   test("does not descend into @context, which can be an object of terms", () => {
@@ -147,12 +170,38 @@ describe("jsonLdNodes", () => {
       "@context": { JobPosting: "https://schema.org/JobPosting" },
       "@type": "WebPage",
     };
-    expect(jsonLdNodes(document)).toHaveLength(1);
+    expect(jsonLdNodes(document)).toEqual([document]);
   });
 
   test("matches a @type that is a list, case-insensitively", () => {
     expect(hasJsonLdType({ "@type": ["Thing", "JobPosting"] }, "jobposting")).toBe(true);
     expect(hasJsonLdType({ "@type": "ItemList" }, "JobPosting")).toBe(false);
+  });
+
+  test("visits parents and siblings in document order and skips keyword metadata", () => {
+    const first = { "@type": ["Thing", null, "JobPosting"], title: "Sail" };
+    const second = { "@type": "jobposting", title: "Row" };
+    const graph = { "@graph": [first, null, 2, "text", [second]], "@id": { name: "ignored" } };
+    const root = { "@context": { "@type": "JobPosting" }, voyage: graph, next: posting };
+    expect(jsonLdNodes(root)).toEqual([root, graph, first, second, posting]);
+    expect(jsonLdByType(root, "JoBPoStInG")).toEqual([first, second, posting]);
+  });
+
+  test("type matching requires a whole string and ignores malformed alternatives", () => {
+    expect(hasJsonLdType({ "@type": [false, 42, "Thing"] }, "42")).toBe(false);
+    expect(hasJsonLdType({ "@type": "JobPosting" }, "Posting")).toBe(false);
+    expect(hasJsonLdType({ "@type": "Job" }, "JobPosting")).toBe(false);
+    expect(hasJsonLdType({ "@type": ["JobPosting", "Thing"] }, "JOBPOSTING")).toBe(true);
+    expect(hasJsonLdType({ type: "JobPosting" }, "JobPosting")).toBe(false);
+  });
+
+  test("includes depth twelve and excludes thirteen through both arrays and objects", () => {
+    for (const wrap of [(value: unknown) => [value], (value: unknown) => ({ child: value })]) {
+      let node: unknown = posting;
+      for (let depth = 0; depth < 12; depth++) node = wrap(node);
+      expect(jsonLdByType(node, "JobPosting")).toEqual([posting]);
+      expect(jsonLdByType(wrap(node), "JobPosting")).toEqual([]);
+    }
   });
 
   test("stops rather than recursing forever on a deeply nested document", () => {
@@ -188,8 +237,45 @@ describe("itemListEntries", () => {
       ],
     };
 
-    expect(itemListEntries(onTheListItem)[0].name).toBe("Solutions Architect");
-    expect(itemListEntries(inItem)[0].name).toBe("Kundenbetreuer");
+    expect(itemListEntries(onTheListItem)).toEqual([
+      {
+        "@type": "ListItem",
+        position: 1,
+        name: "Solutions Architect",
+        url: "https://example.test/a",
+      },
+    ]);
+    expect(itemListEntries(inItem)).toEqual([
+      { "@id": "https://example.test/b", name: "Kundenbetreuer" },
+    ]);
+  });
+
+  test("accepts single entries with and without a wrapper", () => {
+    const item = { name: "Ithaca", url: "https://example.org/port" };
+    expect(itemListEntries({ itemListElement: item })).toEqual([item]);
+    expect(itemListEntries({ itemListElement: { name: "Wrapper", item } })).toEqual([item]);
+  });
+
+  test("preserves valid entries in source order among malformed items", () => {
+    const entries = [
+      null,
+      "Troy",
+      7,
+      false,
+      [{ name: "Nested" }],
+      { position: 3, name: "Ithaca", description: "Home" },
+      { item: null },
+      { item: [] },
+      { item: "https://example.org/" },
+      { item: 0 },
+      { position: 1, name: "Wrapper", item: { "@id": "port", name: "Port" } },
+      { position: 2, name: "Sea" },
+    ];
+    expect(itemListEntries({ itemListElement: entries })).toEqual([
+      { position: 3, name: "Ithaca", description: "Home" },
+      { "@id": "port", name: "Port" },
+      { position: 2, name: "Sea" },
+    ]);
   });
 
   test("drops an item that is a bare URL string, which carries nothing to map", () => {
