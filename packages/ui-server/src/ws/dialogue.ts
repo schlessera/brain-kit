@@ -244,6 +244,8 @@ export class DialogueJournal {
     )
       return;
     if (msg.type === "tool_use_start" && msg.parentToolUseId) return;
+    // Native frames allow an empty ID. Keep those tools in native order.
+    if ((msg.type === "tool_use_start" || msg.type === "tool_result") && !msg.toolUseId) return;
     const { sessionId, turnId } = msg as {
       sessionId?: string;
       turnId?: string;

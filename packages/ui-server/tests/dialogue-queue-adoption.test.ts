@@ -475,6 +475,14 @@ test("native journal orders tool calls and results around voice without retainin
     const scope = { turnId: "mast", sessionId: "voyage" };
     const info = { ...scope, type: "session_info" as const, isNew: false };
     f.journal.backend(info);
+    f.journal.backend({ ...scope, type: "tool_use_start", toolUseId: "", toolName: "Read" });
+    f.journal.backend({
+      ...scope,
+      type: "tool_result",
+      toolUseId: "",
+      output: "Mast",
+      isError: false,
+    });
     f.journal.backend({
       ...scope,
       type: "tool_use_start",
