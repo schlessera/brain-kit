@@ -220,6 +220,7 @@ export function dialogueTailMissing(page: DialoguePage) {
 // deltas of one turn as a run, while retaining each exact witness for the join.
 // Bound both tiny deltas and long runs, including across page boundaries.
 const MAX_RUNS = 2000;
+const MAX_DIALOGUE_CHATS = 8;
 const MAX_WITNESSES = 16000;
 const MAX_BACKEND_CHARS = 4 * 1024 * 1024;
 function dialogueWindow(records: DialogueRecord[], older: boolean, liveCount = 0) {
@@ -312,6 +313,9 @@ export function createConversationClient(
   }
   const dialogueReads = createStore<DialogueReads>(() => new Map());
   readsByClient.set(state, dialogueReads);
+  // A live update can be the first record after an initial read fails.
+  // It carries no cursor and cannot establish the start of the archive.
+  const awaitingSnapshot = new Set<string>();
   function finishRead(id: string) {
     const next = new Map(dialogueReads.getState());
     if (next.delete(id)) dialogueReads.setState(next, true);
@@ -381,7 +385,11 @@ export function createConversationClient(
       ...(older && page ? { cursor: page.cursor, generation: page.generation } : {}),
     });
     if (!sent) finishRead(requestId);
-    else if (!automatic && page) pinSnapshot(key, page);
+    else if (!page) {
+      awaitingSnapshot.add(key);
+      if (awaitingSnapshot.size > MAX_DIALOGUE_CHATS)
+        awaitingSnapshot.delete(awaitingSnapshot.values().next().value!);
+    } else if (!automatic && page) pinSnapshot(key, page);
   }
   let generation = 0;
   let disposed = false;
@@ -1582,6 +1590,7 @@ export function createConversationClient(
     storageFailedScope = undefined;
     storageFailureCode = undefined;
     dialogueReads.setState(new Map(), true);
+    awaitingSnapshot.clear();
     requests.clear();
     contextualWork.clear();
     restoredRequests.clear();
@@ -1681,6 +1690,7 @@ export function createConversationClient(
     ) {
       const read = dialogueReads.getState().get(message.requestId)!;
       finishRead(message.requestId);
+      awaitingSnapshot.delete(read.key);
       state.setState((current) => ({
         dialogue: Object.fromEntries(
           Object.entries(current.dialogue).filter(([key]) => key !== read.key),
@@ -1896,6 +1906,7 @@ export function createConversationClient(
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
     if (previousPage && previousPage.generation !== message.generation && !read) return;
+    const firstLive = awaitingSnapshot.delete(read?.key ?? key) && !read;
     // Merge a matching refresh into the clicked window. Its records can
     // fill a gap even when a live arrival has advanced the last sequence.
     const restoredThrough = state.getState().dialogueRestoredThrough[key] ?? previousPage?.through;
@@ -2028,7 +2039,7 @@ export function createConversationClient(
         before: cursorSource?.before,
         cursor: cursorSource?.cursor,
       };
-      if (refreshCursor || recoverPrefix || (!read && old && evictedPrefixes.has(old)))
+      if (firstLive || refreshCursor || recoverPrefix || (!read && old && evictedPrefixes.has(old)))
         evictedPrefixes.add(page);
       if (!replace && old && displacedPages.has(old)) displacedPages.add(page);
       if (manualThrough !== undefined) {
@@ -2050,7 +2061,7 @@ export function createConversationClient(
       );
       // Background updates must leave the open chat's tail available for
       // the older page to join. Evict the oldest other chat instead.
-      if (entries.length > 8) {
+      if (entries.length > MAX_DIALOGUE_CHATS) {
         const active =
           root.stores.chat.getState().activeSessionId ??
           `dialogue:${current.profile?.historyOwnerId ?? ""}`;
@@ -2521,13 +2532,11 @@ export function createConversationClient(
   });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
-      // Reconnect healing skips chats with no native messages. Their old
-      // cursor still reaches earlier speech, but cannot include offline arrivals.
-      if (previous.wsStatus === "connected") {
-        const { buffers } = root.stores.chat.getState();
-        for (const [key, page] of Object.entries(state.getState().dialogue))
-          if (page.records.length && !buffers[key]?.messages.length) displacedPages.add(page);
-      }
+      // Old cursors can't include offline arrivals. A reconnect refresh
+      // may be skipped or meet an older read already in flight.
+      if (previous.wsStatus === "connected")
+        for (const page of Object.values(state.getState().dialogue))
+          if (page.records.length) displacedPages.add(page);
       dialogueReads.setState(new Map(), true);
       advertisedProfile = null;
       state.setState({

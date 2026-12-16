@@ -1495,54 +1495,98 @@ test("an earlier click during voice-only restoration finishes the resume exactly
   expect(chat.getState().historyLoads[VOYAGE]).toBe(loads + 1);
 });
 
-test("a jump to latest refreshes voice-only history after paging across a reconnect", async (ctx) => {
-  const { host, ui, network, conversation, earlier, latest, snapshot } = await pagedChat(ctx, 201);
-  ui.stores.chat.getState().setHistoryOwner(VOYAGE, snapshot.ownerId);
-  const speech = { ...snapshot, sessionId: undefined };
-  const reply = (records: DialogueRecord[], through: number, before?: number) => {
+for (const mixed of [false, true])
+  test(`a jump to latest refreshes history after paging across a reconnect, mixed=${mixed}`, async (ctx) => {
+    const { host, ui, network, conversation, earlier, latest, snapshot } = await pagedChat(
+      ctx,
+      201,
+    );
+    if (mixed)
+      ui.stores.chat.getState().addUserMessage(VOYAGE, "Read the sailing orders.", "typed");
+    else ui.stores.chat.getState().setHistoryOwner(VOYAGE, snapshot.ownerId);
+    const speech = mixed ? snapshot : { ...snapshot, sessionId: undefined };
+    const reply = (records: DialogueRecord[], through: number, before?: number) => {
+      const socket = network.socket()!;
+      socket.deliver({
+        ...speech,
+        through,
+        records,
+        requestId: socket.frames("dialogue_read").at(-1)?.requestId,
+        ...(before ? { before, cursor: "older" } : {}),
+      });
+    };
+    conversation.loadDialogue(VOYAGE);
+    reply(
+      [
+        retained(2, "Sail on. ".repeat(150), "output"),
+        ...Array.from({ length: 199 }, (_, i) => retained(i + 3, "", "output")),
+      ],
+      201,
+      2,
+    );
+    await expect.poll(() => host.textContent).toContain("Sail on.");
+    network.drop();
+    network.recover();
+    ui.connection.reconnectNow();
+    await expect.poll(() => ui.stores.connection.getState().wsStatus).toBe("connected");
     const socket = network.socket()!;
     socket.deliver({
-      ...speech,
-      through,
-      records,
-      requestId: socket.frames("dialogue_read").at(-1)?.requestId,
-      ...(before ? { before, cursor: "older" } : {}),
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey: "odysseus",
+      capabilities: { sessionDialogue: true },
     });
-  };
-  conversation.loadDialogue(VOYAGE);
-  reply(
-    [
-      retained(2, "Sail on. ".repeat(150), "output"),
-      ...Array.from({ length: 199 }, (_, i) => retained(i + 3, "", "output")),
-    ],
-    201,
-    2,
-  );
-  await expect.poll(() => host.textContent).toContain("Sail on.");
-  network.drop();
-  network.recover();
-  ui.connection.reconnectNow();
-  await expect.poll(() => ui.stores.connection.getState().wsStatus).toBe("connected");
-  const socket = network.socket()!;
-  socket.deliver({
-    type: "server_hello",
-    protocolRev: 5,
-    principalKey: "odysseus",
-    capabilities: { sessionDialogue: true },
+    host.querySelector("[data-reading-column]")!.parentElement!.scrollTop = 0;
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    expect(socket.frames("dialogue_read").at(-1)?.cursor).toBe("older");
+    if (mixed) {
+      expect(socket.frames("session_resume")).toContainEqual({
+        type: "session_resume",
+        sessionId: VOYAGE,
+      });
+      socket.deliver({ type: "session_info", sessionId: VOYAGE, isNew: false });
+    }
+    reply([retained(1, "Raise the sail. ", "output")], 201);
+    await expect.poll(() => host.textContent).toContain("Raise the sail.");
+    await userEvent.click(latest);
+    expect(socket.frames("dialogue_read")).toHaveLength(2);
+    expect(socket.frames("dialogue_read").at(-1)?.cursor).toBeUndefined();
+    reply([retained(202, "Ithaca is in sight.", "output")], 202);
+    await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
+    await expect.poll(() => latest.elements()).toHaveLength(0);
   });
-  host.querySelector("[data-reading-column]")!.parentElement!.scrollTop = 0;
-  await expect.poll(() => latest.elements()).toHaveLength(1);
-  await userEvent.click(earlier);
-  expect(socket.frames("dialogue_read").at(-1)?.cursor).toBe("older");
-  reply([retained(1, "Raise the sail. ", "output")], 201);
-  await expect.poll(() => host.textContent).toContain("Raise the sail.");
-  await userEvent.click(latest);
-  expect(socket.frames("dialogue_read")).toHaveLength(2);
-  expect(socket.frames("dialogue_read").at(-1)?.cursor).toBeUndefined();
-  reply([retained(202, "Ithaca is in sight.", "output")], 202);
-  await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
-  await expect.poll(() => latest.elements()).toHaveLength(0);
-});
+
+for (const liveFirst of [true, false])
+  test(`the earlier button can recover a failed initial history read after live speech, liveFirst=${liveFirst}`, async (ctx) => {
+    const { host, conversation, earlier, network, snapshot, reads, deliver } = await pagedChat(
+      ctx,
+      201,
+    );
+    const socket = network.socket()!;
+    const live = () =>
+      socket.deliver({ ...snapshot, records: [retained(201, "Ithaca is in sight.", "output")] });
+    conversation.loadDialogue(VOYAGE);
+    if (liveFirst) live();
+    socket.deliver({
+      type: "error",
+      code: "DIALOGUE_UNAVAILABLE",
+      requestId: reads()[0]!.requestId,
+      message: "History unavailable.",
+    });
+    expect(conversation.state.getState().dialogueNotice).toContain(
+      "Conversation history unavailable.",
+    );
+    if (!liveFirst) live();
+    await expect.poll(() => host.textContent).toContain("Ithaca is in sight.");
+    expect(earlier.elements()).toHaveLength(1);
+    await userEvent.click(earlier);
+    expect(reads()).toHaveLength(2);
+    expect(reads()[1]?.cursor).toBeUndefined();
+    deliver([...voyageNotes(2, 199), retained(201, "Ithaca is in sight.", "output")], 2);
+    await expect.poll(() => host.textContent).toContain("Voyage note 161.");
+    expect(host.textContent).toContain("Ithaca is in sight.");
+  });
 
 for (const visit of ["open", "away", "away with live speech"])
   test(`paging saved speech keeps the latest messages reachable when another chat fills the cache, ${visit}`, async (ctx) => {
