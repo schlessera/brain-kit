@@ -40,16 +40,23 @@ function duration(elapsed: bigint) {
 // As for mail, instants are shown in the reader's zone. A date is a civil
 // day, kept as a UTC day number for arithmetic only, even across a DST change.
 function dates(timeZone?: string) {
-  const date = new Intl.DateTimeFormat("en-GB", {
+  const options: Intl.DateTimeFormatOptions = {
     timeZone: "UTC",
     day: "numeric",
     month: "short",
     year: "numeric",
     weekday: "short",
-  });
+  };
+  const date = new Intl.DateTimeFormat("en-GB", options);
+  const dateFor = (at: number) =>
+    new Date(at).getUTCFullYear() < 1
+      ? new Intl.DateTimeFormat("en-GB", { ...options, era: "short" })
+      : date;
+  const label = (at: number) => dateFor(at).format(at);
   const local = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
+    era: "short",
     month: "2-digit",
     day: "2-digit",
   });
@@ -63,7 +70,15 @@ function dates(timeZone?: string) {
   const dateOf = (value: bigint) => {
     const parts = local.formatToParts(wholeSeconds(value).at);
     const field = (name: string) => parts.find((p) => p.type === name)!.value;
-    return Date.parse([field("year").padStart(4, "0"), field("month"), field("day")].join("-"));
+    // An offset can move a four-digit input outside years 1–9999.
+    // Avoid parsing a five-digit year in the machine's zone and Date.UTC's
+    // implicit 1900 offset for years 0–99.
+    const year = Number(field("year"));
+    return new Date(0).setUTCFullYear(
+      field("era") === "BC" ? 1 - year : year,
+      Number(field("month")) - 1,
+      Number(field("day")),
+    );
   };
   function time(value: bigint) {
     const { at, remainder } = wholeSeconds(value);
@@ -78,16 +93,15 @@ function dates(timeZone?: string) {
     return transition ? `${shown} ${offset}` : shown;
   }
   const span = (start: number, end: number) =>
-    start === end ? date.format(start) : date.formatRange(start, end);
+    start === end ? label(start) : dateFor(start).formatRange(start, end);
   function range(start: bigint, end: bigint, showDate = false) {
     const first = dateOf(start),
       last = dateOf(end);
-    if (first !== last)
-      return `${date.format(first)} ${time(start)} – ${date.format(last)} ${time(end)}`;
+    if (first !== last) return `${label(first)} ${time(start)} – ${label(last)} ${time(end)}`;
     const times = `${time(start)}–${time(end)}`;
-    return showDate ? `${date.format(first)} ${times}` : times;
+    return showDate ? `${label(first)} ${times}` : times;
   }
-  return { zone: local.resolvedOptions().timeZone, dateOf, label: date.format, time, span, range };
+  return { zone: local.resolvedOptions().timeZone, dateOf, label, time, span, range };
 }
 type Dates = ReturnType<typeof dates>;
 
@@ -338,4 +352,14 @@ export function calendarAvailability(
     groups.push({ complete: group.complete, label: group.label, intervals });
   }
   return { ...base, kind: "busy", groups };
+}
+
+/** Google uses an exclusive end for civil dates. Keep the exact wire
+ * instants too, so different offsets cannot collapse into an unchanged field. */
+export function calendarApprovalTime(start: string, end: string, timeZone?: string) {
+  const fmt = dates(timeZone);
+  if (start.length === 10) return fmt.span(Date.parse(start), Date.parse(end) - day) + " · All day";
+  return (
+    fmt.range(instant(start), instant(end), true) + " (" + fmt.zone + ") · " + start + " – " + end
+  );
 }

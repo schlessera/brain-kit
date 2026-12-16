@@ -56,6 +56,9 @@ export interface ChatMessage {
   content: string;
   thinking?: string;
   toolCalls: ToolCall[];
+  /** @internal Result frames without a flat tool row, including nested steps.
+   * A refresh signal only. Never copy a subagent's output into the transcript. */
+  nestedResults?: number;
   /**
    * Chronological thinking/text/tool segments, in arrival order. `content`,
    * `thinking` and `toolCalls` remain the aggregated views (used for sharing

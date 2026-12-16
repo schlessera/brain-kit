@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { z } from "zod";
+import {
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA,
+  GOOGLE_ERROR_SCHEMA,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { BrainUiRoot } from "../root.js";
 import { useBrainUiRoot } from "../root-context.js";
-import { ApiRequestError } from "./api-client.js";
+import { ApiRequestError, requestJson } from "./api-client.js";
 
 /*
- * A chat's recorded Gmail inverses as this screen knows them (#4217, #5599):
+ * A chat's recorded Google changes as this screen knows them (#4217, #5599):
  * one record per chat and root, shared by every turn journal of the chat and
  * by the chat's list of changes that may have happened, and kept while they
  * unmount and mount again. It holds the host's latest readable listing, each
@@ -26,11 +30,10 @@ import { ApiRequestError } from "./api-client.js";
  *
  * The listing is read when a journal with Google rows or the chat's list
  * appears (joining a read already in flight), again whenever what a
- * component shows it for may have changed it (a Gmail write's result in the
+ * component shows it for may have changed it (a Google write's result in the
  * chat), after every undo whatever it answered, just after the earliest
- * live inverse's `expiresAt`, and, while the host lists an undo running that
- * this screen did not start, again after a growing pause until it has
- * finished. Nothing is read while nothing on screen shows the chat's undo.
+ * live inverse's `expiresAt`, and on a backoff while a result is pending
+ * or a listing read failed transiently. Nothing is read while nothing on screen shows the chat's undo.
  * A write's result never cuts a read in flight short or moves its deadline:
  * however many results come while it is in flight, one more read follows it
  * once it settles, so a listing settles while results keep coming (#5599).
@@ -40,6 +43,7 @@ const ids = z.array(z.string());
 const UNKNOWN_CHANGE = z.object({
   inverseId: z.string(),
   operation: z.string(),
+  callId: z.string().optional().catch(undefined),
   cause: z.enum(["write", "undo"]),
   expired: z.boolean(),
   messageIds: ids,
@@ -87,6 +91,10 @@ const LISTING = z.object({
     z.object({
       inverseId: z.string().min(1),
       callId: z.string().min(1),
+      // Bad Calendar evidence withholds the review on this row alone.
+      turnId: z.string().optional().catch(undefined),
+      operation: z.string().optional().catch(undefined),
+      compensation: z.boolean().optional().catch(false),
       expiresAt: z.number().optional(),
       undo: z.object({ available: z.boolean(), reason: z.string().nullable() }),
       reads: ANSWERED_READS,
@@ -122,7 +130,7 @@ const UNDO_ANSWER_LOST =
 const NOT_OFFERED = new Set([401, 403, 404]);
 /** How long after the earliest live inverse's `expiresAt` the listing is read again: the host's clock may run behind. */
 const EXPIRY_GRACE_MS = 250;
-/** The first pause before reading again while the host lists an undo running that this screen did not start; it doubles. */
+/** Initial delay for checking a pending host result. Each further delay doubles up to the cap. */
 const RUNNING_RECHECK_MS = 1_000;
 const MAX_RUNNING_RECHECK_MS = 30_000;
 /** The largest delay a timer takes. */
@@ -141,6 +149,9 @@ const READ_DEADLINE_MS = 10_000;
  * watchdog, not a timing the screen promises.
  */
 const UNDO_DEADLINE_MS = 20_000;
+// Allow for the account lock (30s), full event read (30s), change (60s)
+// and connection setup. This bounds the UI wait, never the host's approval.
+const CALENDAR_CONFIRM_DEADLINE_MS = 180_000;
 /** What a request that outlived its deadline answers: nothing waits for it any more. */
 const LATE = Symbol("late");
 
@@ -161,7 +172,18 @@ function within<T>(
   return { answer, stop: () => clearTimeout(deadline) };
 }
 
-interface GoogleUndoView {
+interface CalendarSubmission {
+  callId: string;
+  turnId: string;
+  operation: string;
+  inverseId: string;
+}
+type CalendarAnswer = CalendarSubmission & {
+  status: "pending" | "confirmed" | "uncertain";
+  checkUntil?: number;
+};
+
+export interface GoogleUndoView {
   /** The host's latest readable listing, kept when a later read fails; null until one is read. */
   listing: GoogleUndoListingView | null;
   /**
@@ -173,6 +195,9 @@ interface GoogleUndoView {
   offered: boolean | null;
   /** The latest read failed for any other reason: the last word is in doubt, and nothing offers Undo. */
   unverified: boolean;
+  /** A disconnect can purge the inverse before the post-submit read. Keep
+   * the original identifiers and result, never the ticket or event details. */
+  calendarAnswers: ReadonlyMap<string, CalendarAnswer>;
   /** Each inverse's last refusal on this screen, by inverse id. */
   refusals: Readonly<Record<string, string>>;
   /**
@@ -191,6 +216,7 @@ const EMPTY: GoogleUndoView = Object.freeze({
   listing: null,
   offered: null,
   unverified: false,
+  calendarAnswers: new Map(),
   refusals: Object.freeze({}),
   reads: Object.freeze({}),
   running: Object.freeze([]) as readonly string[],
@@ -228,8 +254,10 @@ interface ChatUndo {
   trailing: boolean;
   undos: Map<string, Hold>;
   timer: ReturnType<typeof setTimeout> | null;
-  /** Consecutive reads that found an undo running which this screen did not start. */
+  /** Consecutive checks for a pending host result. */
   runningChecks: number;
+  /** A failed listing may recover. Do not retry a refusal of access. */
+  retryListing: boolean;
   /** Expiries already past when read again: each is read again once, whatever the host's clock says. */
   expiriesChecked: Set<number>;
 }
@@ -252,6 +280,7 @@ function chatUndo(root: BrainUiRoot, sessionId: string): ChatUndo {
       undos: new Map(),
       timer: null,
       runningChecks: 0,
+      retryListing: false,
       expiriesChecked: new Set(),
     };
     byChat.set(sessionId, chat);
@@ -265,23 +294,41 @@ function update(chat: ChatUndo, patch: Partial<GoogleUndoView>) {
   for (const listener of [...chat.listeners]) listener();
 }
 
-/** The next read this chat's listing waits for, while anything shows it: an expiry, or an undo running elsewhere. */
+/** While the listing is visible, refresh at expiry or while the host still has a pending result. */
 function schedule(chat: ChatUndo) {
   if (chat.timer) clearTimeout(chat.timer);
   chat.timer = null;
   const inverses = chat.view.listing?.inverses ?? [];
-  if (chat.listeners.size === 0 || inverses.length === 0) return;
+  if (chat.listeners.size === 0 || (chat.view.unverified && !chat.retryListing)) return;
   const now = Date.now();
   const expiries = inverses
-    .filter((entry) => entry.undo.available && typeof entry.expiresAt === "number")
+    .filter(
+      (entry) =>
+        (entry.undo.available || entry.compensation) && typeof entry.expiresAt === "number",
+    )
     .map((entry) => entry.expiresAt!)
     .filter((at) => at > now || !chat.expiriesChecked.has(at));
-  const elsewhere = inverses.some(
-    (entry) => entry.undo.reason === "undo_running" && !chat.undos.has(entry.inverseId),
-  );
-  if (!elsewhere) chat.runningChecks = 0;
+  // A Calendar tool can return before the host has saved its final outcome.
+  // Refresh only the listing, never the change itself.
+  const pending =
+    chat.retryListing ||
+    inverses.some((entry) => {
+      if (entry.undo.reason === "undo_running") return !chat.undos.has(entry.inverseId);
+      if (entry.undo.reason === "write_in_progress")
+        return entry.operation?.startsWith("calendar.");
+      // A reply lost before the host claims the change can leave its original
+      // proposal visible. Watch for settlement while the ticket could be used.
+      const answer = chat.view.calendarAnswers.get(entry.callId);
+      return (
+        entry.undo.reason === "separate_approval" &&
+        answer?.status === "uncertain" &&
+        entry.inverseId === answer.inverseId &&
+        (answer.checkUntil ?? 0) > now
+      );
+    });
+  if (!pending) chat.runningChecks = 0;
   let wait = expiries.length ? Math.max(0, Math.min(...expiries) - now) + EXPIRY_GRACE_MS : null;
-  if (elsewhere) {
+  if (pending) {
     const recheck = Math.min(RUNNING_RECHECK_MS * 2 ** chat.runningChecks, MAX_RUNNING_RECHECK_MS);
     wait = wait === null ? recheck : Math.min(wait, recheck);
   }
@@ -291,8 +338,8 @@ function schedule(chat: ChatUndo) {
       chat.timer = null;
       const at = Date.now();
       for (const expiry of expiries) if (expiry <= at) chat.expiriesChecked.add(expiry);
-      if (elsewhere) chat.runningChecks++;
-      void readGoogleUndo(chat.root, chat.sessionId, { fresh: true });
+      if (pending) chat.runningChecks++;
+      readAfterResult(chat.root, chat.sessionId);
     },
     Math.min(wait, MAX_TIMER_MS),
   );
@@ -314,7 +361,43 @@ function endRead(chat: ChatUndo) {
 /** Whether the listing shows the inverse's undo over: it lists it, offers no Undo, and is not running it. */
 function finished(listing: GoogleUndoListingView, inverseId: string): boolean {
   const entry = listing.inverses.find((candidate) => candidate.inverseId === inverseId);
-  return entry !== undefined && !entry.undo.available && entry.undo.reason !== "undo_running";
+  return (
+    entry !== undefined &&
+    !entry.undo.available &&
+    entry.undo.reason !== "undo_running" &&
+    entry.undo.reason !== "separate_approval"
+  );
+}
+
+/** A listing may settle a submission before its HTTP answer, or after a
+ * lost reply. Only the exact, unambiguous original row can confirm it. */
+function reconcileCalendarAnswers(
+  answers: GoogleUndoView["calendarAnswers"],
+  listing: GoogleUndoListingView,
+) {
+  let changed: Map<string, CalendarAnswer> | undefined;
+  for (const [callId, answer] of answers) {
+    if (answer.status === "confirmed") continue;
+    const matches = (entry: { callId?: string; inverseId: string }) =>
+      entry.callId === callId || entry.inverseId === answer.inverseId;
+    const rows = listing.inverses.filter(matches);
+    const row = rows[0];
+    if (
+      rows.length === 1 &&
+      row &&
+      row.callId === callId &&
+      row.inverseId === answer.inverseId &&
+      row.turnId === answer.turnId &&
+      row.operation === answer.operation &&
+      !row.undo.available &&
+      row.undo.reason === "undone" &&
+      !listing.unknown.changes.some(matches)
+    ) {
+      changed ??= new Map(answers);
+      changed.set(callId, { ...answer, status: "confirmed" });
+    }
+  }
+  return changed ?? answers;
 }
 
 /**
@@ -331,6 +414,8 @@ function applyRead(
   listing: GoogleUndoListingView | null,
   error: unknown,
 ) {
+  chat.retryListing =
+    !listing && !(error instanceof ApiRequestError && NOT_OFFERED.has(error.status));
   const patch: Partial<GoogleUndoView> = listing
     ? { listing, offered: true, unverified: false }
     : chat.view.listing === null &&
@@ -338,6 +423,8 @@ function applyRead(
         NOT_OFFERED.has(error.status)
       ? { offered: false, unverified: false }
       : { offered: chat.view.listing === null ? null : true, unverified: true };
+  if (listing && chat.view.calendarAnswers.size)
+    patch.calendarAnswers = reconcileCalendarAnswers(chat.view.calendarAnswers, listing);
   const refusals = { ...chat.view.refusals };
   const reads = { ...chat.view.reads };
   const released: Hold[] = [];
@@ -357,8 +444,8 @@ function applyRead(
 
 /**
  * Reads the chat's listing and returns the read's revision. A read already
- * in flight answers for this one unless `fresh`, which an undo and a timer ask
- * for: what they wait for may have changed since that read left, so the read
+ * in flight answers for this one unless `fresh`, which an undo asks for
+ * after its answer. The listing may have changed, so the read
  * in flight is cancelled. A read past its deadline is cancelled and counts as
  * failed. It never throws.
  */
@@ -402,7 +489,7 @@ function readGoogleUndo(
 }
 
 /**
- * Reads the chat's listing after a Gmail write's result (#5599): at once when
+ * Reads the chat's listing after a Google write's result (#5599): at once when
  * no read is in flight, or else once the read in flight has settled, which
  * keeps its deadline. However many results come while one is in flight, one
  * read follows it, and it leaves after the latest of them.
@@ -469,6 +556,17 @@ export function undoGoogleInverse(
   sessionId: string,
   inverseId: string,
 ): Promise<void> {
+  return holdChange(root, sessionId, inverseId, () => undoAnswer(root, sessionId, inverseId));
+}
+
+/** A Calendar approval and a Gmail undo use different endpoints but share
+ * the same hold across journal remounts until the listing reconciles. */
+function holdChange(
+  root: BrainUiRoot,
+  sessionId: string,
+  inverseId: string,
+  run: () => Promise<UndoAnswer>,
+) {
   const chat = chatUndo(root, sessionId);
   const running = chat.undos.get(inverseId);
   if (running) return running.done;
@@ -479,7 +577,7 @@ export function undoGoogleInverse(
   const hold: Hold = { done, release, after: null, refusal: null, reads: [] };
   chat.undos.set(inverseId, hold);
   update(chat, { running: [...chat.undos.keys()] });
-  void undoAnswer(root, sessionId, inverseId).then(({ refusal, reads }) => {
+  void run().then(({ refusal, reads }) => {
     // A listing already showed it finished: that word stands.
     if (chat.undos.get(inverseId) !== hold) return;
     hold.refusal = refusal;
@@ -545,4 +643,113 @@ export function useGoogleUndo(
     else void readGoogleUndo(root, sessionId);
   }, [root, sessionId, wanted, trigger]);
   return view;
+}
+
+const PREVIEW = z.strictObject({
+  ok: z.literal(true),
+  approvalId: z.uuid(),
+  card: GOOGLE_CALENDAR_APPROVAL_SCHEMA,
+});
+export type CalendarPreview = z.infer<typeof PREVIEW> & { validUntil: number };
+const CONFIRMED = z.strictObject({ ok: z.literal(true), operation: z.string() });
+
+const REFUSED = z.strictObject({
+  ok: z.literal(false),
+  error: GOOGLE_ERROR_SCHEMA,
+});
+
+// The route returns a 4xx before dispatch. A lost answer or a server
+// error may follow a write and must keep the outcome uncertain.
+const HTTP_REFUSED = Symbol("refused");
+
+async function compensationRequest(root: BrainUiRoot, sessionId: string, body: object) {
+  const controller = new AbortController();
+  const { answer, stop } = within(
+    () =>
+      requestJson<unknown>(
+        root.request,
+        root.apiBase() +
+          "/sessions/" +
+          encodeURIComponent(sessionId) +
+          "/google/inverses/compensation",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          cache: "no-store",
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        },
+      ),
+    "approvalId" in body ? CALENDAR_CONFIRM_DEADLINE_MS : UNDO_DEADLINE_MS,
+    () => controller.abort(),
+  );
+  try {
+    return await answer;
+  } catch (reason) {
+    return reason instanceof ApiRequestError && reason.status >= 400 && reason.status < 500
+      ? HTTP_REFUSED
+      : null;
+  } finally {
+    stop();
+  }
+}
+
+/** Measure the five minutes from before the request. The host enforces the
+ * actual ticket lifetime and consumes it on the first answer. */
+export async function previewCalendarChange(
+  root: BrainUiRoot,
+  sessionId: string,
+  inverseId: string,
+  operation: string,
+) {
+  const validUntil = Date.now() + 300_000;
+  const result = parsed(PREVIEW, await compensationRequest(root, sessionId, { inverseId }));
+  if (
+    !result?.card.payload.compensation ||
+    result.card.operation !==
+      (operation === "calendar.event.create" ? "calendar.event.delete" : "calendar.event.update")
+  )
+    return null;
+  return { ...result, validUntil };
+}
+
+export function confirmCalendarChange(
+  root: BrainUiRoot,
+  sessionId: string,
+  submission: CalendarSubmission,
+  preview: CalendarPreview,
+) {
+  const { inverseId, callId } = submission;
+  return holdChange(root, sessionId, inverseId, async () => {
+    const chat = chatUndo(root, sessionId);
+    const pending: CalendarAnswer = { ...submission, status: "pending" };
+    update(chat, { calendarAnswers: new Map(chat.view.calendarAnswers).set(callId, pending) });
+    const { approvalId, card } = preview;
+    const response = await compensationRequest(root, sessionId, {
+      inverseId,
+      approvalId,
+      channel: "card",
+      card,
+    });
+    // A matching listing can already have confirmed this change. A late
+    // answer must not replace that evidence or a newer submission.
+    if (chat.view.calendarAnswers.get(callId) !== pending) return { refusal: null, reads: [] };
+    const calendarAnswers = new Map(chat.view.calendarAnswers);
+    const refused = parsed(REFUSED, response);
+    if (response === HTTP_REFUSED || (refused && refused.error.code !== "outcome_unknown")) {
+      calendarAnswers.delete(callId);
+      update(chat, { calendarAnswers });
+      return lostAnswer("Separate change refused. Request a fresh review.");
+    }
+    const confirmed = parsed(CONFIRMED, response)?.operation === card.operation;
+    calendarAnswers.set(
+      callId,
+      confirmed
+        ? { ...submission, status: "confirmed" }
+        : { ...submission, status: "uncertain", checkUntil: preview.validUntil },
+    );
+    update(chat, { calendarAnswers });
+    return { refusal: null, reads: [] };
+  });
 }
