@@ -788,6 +788,30 @@ test("a failed older read leaves local reveals and retries available", async (ct
   await expect.poll(() => host.textContent).toContain("The crew is ready.");
 });
 
+for (const jump of [false, true])
+  test(`a failed older read without a request ID leaves navigation available, latest=${jump}`, async (ctx) => {
+    const { host, network, conversation, deliver, earlier, latest, reads, snapshot } =
+      await pagedChat(ctx, 2400);
+    const empty = (first: number, count: number) =>
+      Array.from({ length: count }, (_, i) => retained(first + i, "", "output"));
+    conversation.loadDialogue(VOYAGE);
+    for (let first = 2201; first >= 401; first -= 200)
+      deliver([retained(first, "Sail on. ", "output"), ...empty(first + 1, 199)], first);
+    await expect.poll(() => host.textContent).toContain("Sail on.");
+    await userEvent.click(earlier);
+    deliver(empty(201, 200), 201, "oldest");
+    expect(reads().at(-1)?.cursor).toBe("oldest");
+    await expect.poll(() => latest.elements()).toHaveLength(1);
+    const count = reads().length;
+    network.socket()!.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames." });
+    await userEvent.click(jump ? latest : earlier);
+    expect(reads()).toHaveLength(count + 1);
+    expect(reads().at(-1)?.cursor).toBe(jump ? undefined : "oldest");
+    const text = jump ? "Ithaca is in sight." : "The crew is ready.";
+    deliver([retained(jump ? snapshot.through : 1, text)]);
+    await expect.poll(() => host.textContent).toContain(text);
+  });
+
 test("a failed older read can retry while the unsaved buffer warning stays visible", async (ctx) => {
   const { host, network, conversation, deliver, earlier, reads } = await pagedChat(ctx, 2);
   const current = profile();
@@ -1171,16 +1195,18 @@ for (const kind of ["input", "output"] as const)
     expect(wordTop("Sail on. ".length * 200)).toBeCloseTo(y, 0);
   });
 
-for (const failed of [false, true])
-  test(`the earlier button recovers the prefix evicted by live speech, failed refresh=${failed}`, async (ctx) => {
-    const through = failed ? 2000 : 2001;
+for (const refresh of ["pending", "failed", "overlap"])
+  test(`the earlier button recovers the prefix evicted by live speech, refresh=${refresh}`, async (ctx) => {
+    const failed = refresh === "failed";
+    const overlap = refresh === "overlap";
+    const through = overlap ? 2200 : failed ? 2000 : 2001;
     const { host, conversation, earlier, latest, reads, deliver, snapshot, network } =
       await pagedChat(ctx, through);
     const notes = (first: number, count = 200) =>
       Array.from({ length: count }, (_, i) =>
         retained(
           first + i,
-          first + i <= 3
+          (overlap ? first + i <= 2 || first + i === 202 : first + i <= 3)
             ? `Voyage note ${first + i}. `
             : first + i === through + 1
               ? "Ithaca is in sight."
@@ -1189,7 +1215,7 @@ for (const failed of [false, true])
         ),
       );
     conversation.loadDialogue(VOYAGE);
-    for (let first = through - 199; first > 0; first -= 200) {
+    for (let first = through - 199; first >= through - 1999; first -= 200) {
       deliver(notes(first), first > 1 ? first : undefined, `old-${first}`);
       await Promise.resolve();
     }
@@ -1212,12 +1238,15 @@ for (const failed of [false, true])
     await userEvent.click(earlier);
     expect(reads()).toHaveLength(failed ? 12 : 11);
     expect(reads().at(-1)?.cursor).toBeUndefined();
-    const firstRetained = through - 1998;
-    for (let first = through - 198; first >= firstRetained; first -= 200) {
+    // A byte-limited first page shifts the boundary: the last recovery
+    // page contains note 202 again, but no new words until the next page.
+    const firstPage = through - (overlap ? 197 : 198);
+    const lastPage = overlap ? 3 : through - 1998;
+    for (let first = firstPage; first >= lastPage; first -= 200) {
       socket.deliver({
         ...live,
         requestId: reads().at(-1)!.requestId,
-        records: notes(first),
+        records: notes(first, overlap && first === firstPage ? 199 : 200),
         before: first,
         cursor: `fresh-${first}`,
       });
@@ -1228,11 +1257,15 @@ for (const failed of [false, true])
     socket.deliver({
       ...live,
       requestId: reads().at(-1)!.requestId,
-      records: notes(1, firstRetained - 1),
+      records: notes(1, lastPage - 1),
     });
     await expect
       .poll(() => host.textContent)
-      .toContain("Voyage note 1. Voyage note 2. Voyage note 3.");
+      .toContain(
+        overlap
+          ? "Voyage note 1. Voyage note 2. Voyage note 202."
+          : "Voyage note 1. Voyage note 2. Voyage note 3.",
+      );
     expect(conversation.state.getState().dialogue[VOYAGE]!.records).toHaveLength(2000);
     expect(earlier.elements()).toHaveLength(0);
     expect(latest.elements()).toHaveLength(1);

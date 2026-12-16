@@ -675,7 +675,7 @@ export function ChatPage() {
   }, []);
   const showEarlier = () => {
     const el = scrollRef.current;
-    if (!el || (loadingEarlier && hiddenCount === 0)) return;
+    if (!el || (loadingEarlier && !pendingPage.retryable && hiddenCount === 0)) return;
     const anchor = readingAnchor(el, entries, dialogueKey);
     if (hiddenCount === 0 && earlierCursor) {
       root.connection.conversation.loadDialogue(dialogueKey, true);
@@ -1078,7 +1078,8 @@ export function ChatPage() {
   const scrollToBottom = useCallback(() => {
     // The request can outlive a visit to this chat.
     scrollAnchorRef.current = pendingPage ? { latest: dialogueKey } : null;
-    if (latestMissing && !pendingPage) root.connection.conversation.loadDialogue(dialogueKey);
+    if (latestMissing && (!pendingPage || pendingPage.retryable))
+      root.connection.conversation.loadDialogue(dialogueKey);
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;

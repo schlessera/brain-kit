@@ -188,6 +188,7 @@ type DialogueRead = {
   automatic: boolean;
   queuedCursor?: string;
   before?: number;
+  retryable?: boolean;
 };
 type DialogueReads = ReadonlyMap<string, DialogueRead>;
 const readsByClient = new WeakMap<StoreApi<ConversationClientState>, StoreApi<DialogueReads>>();
@@ -326,7 +327,8 @@ export function createConversationClient(
     const page = state.getState().dialogue[key];
     const recoverPrefix = older && !automatic && page && evictedPrefixes.has(page);
     const pending = [...dialogueReads.getState()].find(([, read]) => read.key === key);
-    if (pending) {
+    if (pending?.[1].retryable) finishRead(pending[0]);
+    else if (pending) {
       // A click can catch the automatic fetch for this very cursor. Use
       // its response for the requested page without issuing a second read.
       const [id, read] = pending;
@@ -1652,6 +1654,18 @@ export function createConversationClient(
       durableAvailable = message.capabilities?.sessionDialogue === true;
       state.setState({ durableAvailable });
     }
+    // Socket refusals carry no request ID. Keep accepting a valid reply
+    // for any other chat, but let the next navigation replace a lost read.
+    if (
+      message.type === "error" &&
+      !message.requestId &&
+      (message.code === "RATE_LIMITED" || message.code === "PARSE_ERROR") &&
+      dialogueReads.getState().size
+    ) {
+      const reads = new Map(dialogueReads.getState());
+      for (const [id, read] of reads) reads.set(id, { ...read, retryable: true });
+      dialogueReads.setState(reads, true);
+    }
     // A turn acknowledgement is not a resume. Replacing the whole archive
     // on every send would briefly hide earlier pages and re-read every delta.
     if (
@@ -1985,11 +1999,12 @@ export function createConversationClient(
       continueManual =
         recoverPrefix ||
         (advances &&
-          read.older &&
+          (read.older || recoverBefore !== undefined) &&
           !read.automatic &&
           !message.records.some(
-            ({ evidence }) =>
-              evidence.kind === "voice_end" || (evidence.kind === "voice" && evidence.event.text),
+            ({ sequence, evidence }) =>
+              (recoverBefore === undefined || sequence < recoverBefore) &&
+              (evidence.kind === "voice_end" || (evidence.kind === "voice" && evidence.event.text)),
           ));
       continueSnapshot = !continueManual && advances && window.room;
       if (overflow && !preferOlder) refreshCursor = true;
