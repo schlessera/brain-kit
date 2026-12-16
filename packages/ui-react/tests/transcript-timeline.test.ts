@@ -1077,6 +1077,31 @@ test("incomplete live coverage is one chat entry after the earlier turns; comple
       timeline.getState().entries.some((e) => e.kind === "voice-coverage"),
       "complete coverage claims nothing",
     ).toBe(false);
+    voice.setState({
+      dialogue: {
+        ithaca: {
+          ownerId: "ithaca",
+          sessionId: "ithaca",
+          generation: 1,
+          through: 1,
+          coverage: "complete",
+          records: [
+            {
+              sequence: 1,
+              identity: "end",
+              evidence: {
+                kind: "voice_end",
+                conversationId: "calm",
+                epoch: 1,
+                providerId: "gpt-live",
+                startedAt: 1,
+                endedAt: 2,
+              },
+            },
+          ],
+        },
+      },
+    });
     voice.setState({ active: true, sessionId: "ithaca", profile: profile("windy", "bounded") });
     // A reconnect later in the section does not move or repeat it.
     voice.setState({ profile: { ...voice.getState().profile!, epoch: 2 } });
@@ -1087,6 +1112,7 @@ test("incomplete live coverage is one chat entry after the earlier turns; comple
       .map((e) => e.kind);
     expect(kinds, "VOICE_COVERAGE_OPENS_LIVE_SECTION").toEqual([
       "message",
+      "voice-boundary",
       "voice-coverage",
       "voice-boundary",
       "message",
@@ -1592,6 +1618,25 @@ test("tool start, intervening speech, result and answer have distinct positions 
     expect(rows()).toEqual(expected);
     chat.finishAssistantMessage("voyage");
     expect(rows()).toEqual(expected);
+    const messages = root.stores.chat.getState().buffers.voyage!.messages;
+    chat.setMessages(
+      "voyage",
+      messages.map((m) =>
+        m.role === "user"
+          ? m
+          : {
+              ...m,
+              toolCalls: m.toolCalls.map((t) => ({ ...t, name: "mcp__brain-ui__ask_user" })),
+              askUserExchanges: [{ requestId: "rope", questions: [] }],
+            },
+      ),
+    );
+    const cards = timeline
+      .getState()
+      .entries.flatMap((e) =>
+        e.kind === "message" ? (transcriptMessage(e).askUserExchanges ?? []) : [],
+      );
+    expect(cards.map((e) => e.requestId)).toEqual(["rope"]);
   } finally {
     root.dispose();
   }

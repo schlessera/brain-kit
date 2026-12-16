@@ -1,7 +1,8 @@
+import { matchAskExchanges } from "./ask-exchanges.js";
 import { recognitionIdentity, isRestoredConversationOutput } from "../voice/conversation-client.js";
 import { rewriteTexts } from "./promoted-links.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ChatMessage, ChatState } from "../stores/chat-state.js";
+import type { AskUserExchange, ChatMessage, ChatState } from "../stores/chat-state.js";
 import type {
   ConversationClientState,
   ConversationClientOutput,
@@ -1007,7 +1008,7 @@ export function createTranscriptTimeline(
         profile.epoch,
         sequence,
       ]);
-      position(key);
+      position(key, undefined, parts.get(next.sessionId)?.archive.at(-1)?.record.sequence);
       latest.set(next.sessionId, key);
       dirty.add(next.sessionId);
       voiceStale = true;
@@ -1029,7 +1030,7 @@ export function createTranscriptTimeline(
       !coverages.has(JSON.stringify(["voice-coverage", next.profile.conversationId]))
     ) {
       const key = JSON.stringify(["voice-coverage", next.profile.conversationId]);
-      position(key);
+      position(key, undefined, parts.get(next.sessionId)?.archive.at(-1)?.record.sequence);
       latest.set(next.sessionId, key);
       dirty.add(next.sessionId);
       voiceStale = true;
@@ -1075,6 +1076,30 @@ export function createTranscriptTimeline(
   };
 }
 
+// Match against the complete turn before projecting individual tool cards.
+// A reused ID or a legacy positional exchange must have exactly one owner.
+const askOwners = new WeakMap<ChatMessage, Map<AskUserExchange, number>>();
+function projectedExchanges(entry: MessageEntry) {
+  const m = entry.message;
+  if (!m.askUserExchanges || entry.section === "tool-start") return undefined;
+  let owners = askOwners.get(m);
+  if (!owners) {
+    owners = new Map();
+    const { byPart } = matchAskExchanges(m.parts, m.toolCalls, m.askUserExchanges);
+    for (const [index, exchange] of byPart) {
+      const part = m.parts[index];
+      if (part?.kind === "tool") owners.set(exchange, part.toolIndex);
+    }
+    askOwners.set(m, owners);
+  }
+  return m.askUserExchanges.filter((exchange) => {
+    const index = owners.get(exchange);
+    return entry.section === "tool"
+      ? entry.toolIndex === index
+      : index === undefined || !entry.positionedTools?.includes(index);
+  });
+}
+
 /** Data-only display projections. Text ordinals stay intact for classified blocks. */
 function projectTranscriptMessage(
   entry: Extract<TranscriptEntry, { kind: "message" }>,
@@ -1093,9 +1118,7 @@ function projectTranscriptMessage(
       failure: undefined,
       runtimeNotice: undefined,
       retry: undefined,
-      askUserExchanges: m.askUserExchanges?.filter(
-        (e) => e.requestId === m.toolCalls[entry.toolIndex!]!.id,
-      ),
+      askUserExchanges: projectedExchanges(entry),
     };
   }
   if (entry.section === "answer") {
@@ -1136,9 +1159,7 @@ function projectTranscriptMessage(
       (p) =>
         p.kind !== "text" && (p.kind !== "tool" || !entry.positionedTools?.includes(p.toolIndex)),
     ),
-    askUserExchanges: m.askUserExchanges?.filter(
-      (e) => !entry.positionedTools?.some((i) => m.toolCalls[i]?.id === e.requestId),
-    ),
+    askUserExchanges: projectedExchanges(entry),
     blocks: undefined,
   };
 }
