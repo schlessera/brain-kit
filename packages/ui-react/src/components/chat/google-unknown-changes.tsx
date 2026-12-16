@@ -59,7 +59,13 @@ export function GoogleUnknownChangesPanel() {
     [view.listing],
   );
   if (!sessionId || changes.length === 0) return null;
+  const gmail = changes.filter((change) => change.operation.startsWith("gmail."));
   const calendar = changes.filter((change) => change.operation.startsWith("calendar."));
+  // A damaged record can lose the service itself. Each such row represents
+  // one uncertain change even though the host cannot name any messages.
+  const other = changes.filter(
+    (change) => !change.operation.startsWith("gmail.") && !change.operation.startsWith("calendar."),
+  );
   return (
     <div className="py-2" data-google-unknown-changes-panel="">
       {calendar.length > 0 && (
@@ -78,9 +84,33 @@ export function GoogleUnknownChangesPanel() {
           </ul>
         </section>
       )}
-      <GoogleUnknownChanges
-        changes={changes.filter((change) => !change.operation.startsWith("calendar."))}
-      />
+      {other.length > 0 && (
+        <section>
+          <h3 className="font-medium">
+            {other.length} Google {other.length === 1 ? "change" : "changes"} may have happened
+          </h3>
+          <p>
+            Brain could not identify the service. Check your Google account before trying again.
+          </p>
+          <ul>
+            {other.map(({ id, cause, setAside }) => (
+              <li key={id}>
+                {cause === "undo" ? "Separate change" : "Original change"} · Outcome unknown
+                {setAside && (
+                  <>
+                    {" · "}
+                    {setAside.reason === "undo_record_unreadable"
+                      ? "Unreadable undo record"
+                      : "Unreadable change record"}{" "}
+                    set aside on <time dateTime={setAside.at.iso}>{setAside.at.full}</time>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <GoogleUnknownChanges changes={gmail} />
     </div>
   );
 }

@@ -2205,6 +2205,109 @@ test("Calendar preview expires without submitting or silently extending its tick
   expect(posts).toEqual([{ inverseId: "inv-1" }]);
 });
 
+test("an unreadable Google write counts once without naming a service", async () => {
+  const at = "2026-07-12T09:30:00.000Z";
+  const { routes } = undoHost([
+    listing(
+      [],
+      [
+        {
+          ...unknownWrite,
+          operation: "unknown",
+          messageIds: [],
+          setAside: { reason: "write_record_unreadable", at: Date.parse(at) },
+        },
+      ],
+    ),
+  ]);
+  const { panel, heading } = unknownChanges(journalRoot({}, routes));
+  await settle();
+  expect(heading(), "GOOGLE_UNIDENTIFIED_SERVICE").toHaveLength(0);
+  expect(panel.container.textContent).toContain("1 Google change may have happened");
+  expect(panel.container.textContent).toContain("Unreadable change record");
+  expect(panel.container.querySelector("time")?.dateTime).toBe(at);
+  expect(panel.container.textContent).not.toMatch(/Gmail|Calendar|0 items/);
+  expect(panel.queryByRole("button")).toBeNull();
+});
+
+test("unidentified Google changes stay separate from both Calendar and Gmail totals", async () => {
+  const at = "2026-07-12T11:00:00.000Z";
+  const { routes } = undoHost([
+    listing(
+      [],
+      [
+        unknownWrite,
+        {
+          ...unknownWrite,
+          inverseId: "inv-2",
+          callId: "call-2",
+          operation: "calendar.event.respond",
+          messageIds: [],
+        },
+        {
+          ...unknownWrite,
+          inverseId: "inv-3",
+          callId: "call-3",
+          operation: "unknown",
+          messageIds: [],
+          cause: "undo",
+          setAside: { reason: "undo_record_unreadable", at: Date.parse(at) },
+        },
+        {
+          ...unknownWrite,
+          inverseId: "inv-4",
+          callId: "call-4",
+          operation: "future.change",
+          messageIds: [],
+        },
+      ],
+    ),
+  ]);
+  const { panel, heading } = unknownChanges(journalRoot({}, routes));
+  await settle();
+  const mail = heading()[0]?.closest("section");
+  expect(mail?.querySelectorAll("[data-google-unknown-change]"), "GOOGLE_MAIL_ONLY").toHaveLength(
+    1,
+  );
+  expect(mail?.textContent).toContain("1 message or draft");
+  expect(panel.container.querySelector("[data-calendar-unknown]")?.textContent).toContain(
+    "Calendar RSVP",
+  );
+  const other = panel
+    .getByRole("heading", { name: "2 Google changes may have happened" })
+    .closest("section")!;
+  expect(other.querySelectorAll("li")).toHaveLength(2);
+  expect(other.textContent).toContain("Unreadable undo record");
+  expect(other.querySelector("time")?.dateTime).toBe(at);
+  expect(other.textContent).not.toMatch(/Gmail|Calendar|future.change/);
+  expect(panel.queryByRole("button")).toBeNull();
+});
+
+test("unidentified receipts and inverses cannot borrow Gmail Undo", async () => {
+  const { routes } = undoHost([
+    listing([
+      entry("call-1", "inv-1", LIVE, "unknown"),
+      entry("call-2", "inv-2", LIVE),
+      { ...entry("call-3", "inv-3", LIVE), operation: undefined } as unknown as GoogleUndoEntry,
+      { ...entry("call-4", "inv-4", LIVE), operation: null } as unknown as GoogleUndoEntry,
+    ]),
+  ]);
+  const { view } = await journal(
+    {
+      outwardActions: [
+        outward(1, "approved", draft, "gmail.draft.save"),
+        outward(2, "approved", null, "unknown"),
+        outward(4, "approved", draft, "gmail.draft.save"),
+      ],
+      googleActions: [reversible(3, "gmail.modify", "allowed", "gmail.modify")],
+    },
+    routes,
+  );
+  await settle();
+  expect(undoLines(view, "Reversible Google calls")).toEqual(["available"]);
+  expect(undoLines(view, "Outward actions"), "GOOGLE_ONLY_GMAIL_UNDO").toEqual([null, null, null]);
+});
+
 test("a Calendar result refreshes the open chat and keeps uncertain Gmail changes separate", async () => {
   const { routes, host } = undoHost([
     listing([], [unknownWrite]),

@@ -76,9 +76,15 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
   );
 
   const byCall = new Map(view.listing?.inverses.map((entry) => [entry.callId, entry]) ?? []);
-  const undoFor = (callId: string): GoogleCallUndo | undefined => {
+  const undoFor = (callId: string, operation: string): GoogleCallUndo | undefined => {
     const entry = byCall.get(callId);
-    if (!entry || entry.operation?.startsWith("calendar.") || entry.compensation !== undefined)
+    if (
+      !entry ||
+      typeof operation !== "string" ||
+      !operation.startsWith("gmail.") ||
+      (entry.operation !== undefined && !entry.operation.startsWith("gmail.")) ||
+      entry.compensation !== undefined
+    )
       return undefined;
     const refusal = view.refusals[entry.inverseId];
     // The reads its undo answered (#5774): the listing's for a used inverse, else what this screen's last answer named.
@@ -127,7 +133,7 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
   const google = hasGoogleRows(details);
   const { view, undoFor, onUndo, unverified } = useJournalUndo(details.sessionId, google);
   const calls: GoogleJournalCall[] = (details.googleActions ?? []).map((action) => {
-    const undo = undoFor(action.callId);
+    const undo = undoFor(action.callId, action.operation);
     return {
       id: action.id,
       operation: action.operation,
@@ -154,9 +160,7 @@ export function JournalGoogle({ details }: { details: TurnJournalDetails }) {
     return action;
   });
   const receiptUndo = (action: JournalOutwardAction) =>
-    action.google && !action.google.operation.startsWith("calendar.")
-      ? undoFor(action.google.callId)
-      : undefined;
+    action.google ? undoFor(action.google.callId, action.google.operation) : undefined;
   const outwardSection = outward.length > 0 && (
     <section className="min-w-0">
       <h3 className="font-medium">Outward actions</h3>
