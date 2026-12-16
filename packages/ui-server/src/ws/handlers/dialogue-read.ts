@@ -20,7 +20,15 @@ export const handleDialogueRead: ClientMessageHandler<"dialogue_read"> = async (
   try {
     const page = await catalog.dialogueRead(connection.authorization.principalId, msg);
     if (connection.closed || !connection.authorization.valid) return;
-    if (page) host.sendMessage(ws, { type: "dialogue_history", requestId: msg.requestId, ...page });
+    if (page)
+      host.sendMessage(ws, {
+        type: "dialogue_history",
+        requestId: msg.requestId,
+        ...page,
+        records: connection.capabilities.dialogueTools
+          ? page.records
+          : page.records.filter((r) => r.evidence.kind !== "tool"),
+      });
     else if (msg.sessionId)
       host.sendMessage(ws, {
         type: "dialogue_history",

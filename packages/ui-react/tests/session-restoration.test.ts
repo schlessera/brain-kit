@@ -768,3 +768,203 @@ test("a legacy hello without a disclosure profile keeps voice unavailable", () =
     "OLD_SERVER_CANNOT_RECEIVE_UNDISCLOSED_START",
   ).toHaveLength(0);
 });
+
+test("reload follows the frozen cursor past thousands of backend deltas to saved speech", async () => {
+  const root = reloaded();
+  const socket = connect(root);
+  socket.deliver({
+    type: "server_hello",
+    protocolRev: 5,
+    capabilities: { sessionDialogue: true },
+  });
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
+  for (let n = 12; n >= 0; n--) {
+    const request = socket.frames("dialogue_read")[12 - n];
+    expect(request?.sessionId).toBe(OGYGIA);
+    if (n < 12) expect(request?.cursor).toBe("page-" + n);
+    const records =
+      n === 0
+        ? [
+            {
+              sequence: 1,
+              identity: "wind",
+              evidence: {
+                kind: "voice",
+                conversationId: "ithaca",
+                epoch: 1,
+                providerId: "gpt-live",
+                event: {
+                  kind: "unassigned_input_fragment",
+                  sequence: 1,
+                  text: "Wind",
+                  timing: { kind: "unavailable" },
+                },
+              },
+            },
+          ]
+        : Array.from({ length: 200 }, (_, i) => {
+            const start = (n - 1) * 200 + i;
+            return {
+              sequence: start + 2,
+              identity: "mast-" + start,
+              evidence: {
+                kind: "backend",
+                turnId: "mast",
+                start,
+                end: start + 1,
+                text: "a",
+                digest: "a".repeat(64),
+              },
+            };
+          });
+    socket.deliver({
+      type: "dialogue_history",
+      sessionId: OGYGIA,
+      ownerId: "ithaca",
+      generation: 1,
+      through: 2401,
+      coverage: "complete",
+      requestId: request!.requestId,
+      records,
+      ...(n ? { before: records[0]!.sequence, cursor: "page-" + (n - 1) } : {}),
+    });
+    if (n === 12)
+      socket.deliver({
+        type: "dialogue_history",
+        sessionId: OGYGIA,
+        ownerId: "ithaca",
+        generation: 1,
+        through: 2402,
+        coverage: "complete",
+        records: [
+          { sequence: 2402, identity: "next", evidence: { kind: "request", turnId: "sails" } },
+        ],
+      });
+    await Promise.resolve();
+  }
+  const records = root.connection.conversation.state.getState().dialogue[OGYGIA]!.records;
+  expect(records[0]!.evidence.kind).toBe("voice");
+  expect(records.map((r) => r.sequence)).toEqual(Array.from({ length: 2402 }, (_, i) => i + 1));
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false, requestId: "sails" });
+  expect(socket.frames("dialogue_read")).toHaveLength(13);
+});
+
+test("an automatic page displaced by a live arrival stays available to manual paging", async () => {
+  const root = reloaded(),
+    socket = connect(root);
+  socket.deliver({ type: "server_hello", protocolRev: 5, capabilities: { sessionDialogue: true } });
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
+  const page = {
+    type: "dialogue_history",
+    sessionId: OGYGIA,
+    ownerId: "ithaca",
+    generation: 1,
+    through: 2200,
+    coverage: "complete",
+  };
+  const row = (sequence: number) => ({
+    sequence,
+    identity: "mast-" + sequence,
+    evidence: { kind: "request", turnId: "mast-" + sequence },
+  });
+  for (let n = 9; n >= 0; n--) {
+    const requestId = socket.frames("dialogue_read").at(-1)!.requestId;
+    if (n === 0) socket.deliver({ ...page, through: 2201, records: [row(2201)] });
+    socket.deliver({
+      ...page,
+      requestId,
+      records: Array.from({ length: 200 }, (_, i) => row(200 * n + i + 201)),
+      ...(n ? { before: 200 * n + 201, cursor: "page-" + n } : {}),
+    });
+    await Promise.resolve();
+  }
+  const client = root.connection.conversation;
+  expect(client.state.getState().dialogue[OGYGIA]?.cursor).toBe("page-1");
+  client.loadDialogue(OGYGIA, true);
+  const retry = socket.frames("dialogue_read").at(-1)!;
+  expect(retry.cursor).toBe("page-1");
+  socket.deliver({ ...page, through: 2202, records: [row(2202)] });
+  socket.deliver({
+    ...page,
+    requestId: retry.requestId,
+    records: Array.from({ length: 200 }, (_, i) => row(i + 201)),
+    before: 201,
+    cursor: "earliest",
+  });
+  expect(client.state.getState().dialogue[OGYGIA]?.records[0]?.sequence).toBe(201);
+  const retained = client.state.getState().dialogue[OGYGIA]!.records;
+  expect(retained.slice(-2).map((r) => r.sequence)).toEqual([2201, 2202]);
+  expect(retained.length).toBe(2000);
+  const reads = socket.frames("dialogue_read").length;
+  socket.deliver({ ...page, through: 2203, records: [row(2203)] });
+  await Promise.resolve();
+  const updated = client.state.getState().dialogue[OGYGIA]!.records;
+  expect(updated[0]?.sequence).toBe(201);
+  expect(updated.at(-1)?.sequence).toBe(2203);
+  expect(socket.frames("dialogue_read").length).toBe(reads);
+  for (let n = 2204; n <= 4004; n += 100)
+    socket.deliver({
+      ...page,
+      through: n + 99,
+      records: Array.from({ length: 100 }, (_, i) => row(n + i)),
+    });
+  client.loadDialogue(OGYGIA, true);
+  const oldest = socket.frames("dialogue_read").at(-1)!;
+  expect(oldest.cursor).toBe("earliest");
+  socket.deliver({
+    ...page,
+    requestId: oldest.requestId,
+    records: Array.from({ length: 200 }, (_, i) => row(i + 1)),
+  });
+  const final = client.state.getState().dialogue[OGYGIA]!;
+  expect(final.records[0]?.sequence).toBe(1);
+  expect(final.records.at(-1)?.sequence).toBe(4103);
+  expect(final.cursor).toBeUndefined();
+});
+
+test("live eviction during automatic paging renews the cursor after the pending response", async () => {
+  const root = reloaded(),
+    socket = connect(root);
+  socket.deliver({ type: "server_hello", protocolRev: 5, capabilities: { sessionDialogue: true } });
+  socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
+  const page = {
+    type: "dialogue_history",
+    sessionId: OGYGIA,
+    ownerId: "ithaca",
+    generation: 1,
+    through: 2200,
+    coverage: "complete",
+  };
+  const rows = (first: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      sequence: first + i,
+      identity: "mast-" + (first + i),
+      evidence: { kind: "request", turnId: "mast-" + (first + i) },
+    }));
+  for (let first = 2001; first >= 401; first -= 200) {
+    socket.deliver({
+      ...page,
+      requestId: socket.frames("dialogue_read").at(-1)!.requestId,
+      records: rows(first, 200),
+      before: first,
+      cursor: "before-" + first,
+    });
+    await Promise.resolve();
+  }
+  const pending = socket.frames("dialogue_read").at(-1)!;
+  expect(pending.cursor).toBe("before-401");
+  socket.deliver({ ...page, through: 2400, records: rows(2201, 200) });
+  socket.deliver({ ...page, through: 2401, records: rows(2401, 1) });
+  await Promise.resolve();
+  socket.deliver({
+    ...page,
+    requestId: pending.requestId,
+    records: rows(201, 200),
+    before: 201,
+    cursor: "before-201",
+  });
+  await Promise.resolve();
+  const refresh = socket.frames("dialogue_read").at(-1)!;
+  expect(refresh.cursor).toBeUndefined();
+  expect(refresh.requestId).not.toBe(pending.requestId);
+});

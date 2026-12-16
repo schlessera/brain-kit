@@ -9272,6 +9272,12 @@ signatures (every public export and the types it is made of)
         startedAt: number;
         endedAt: number;
     } | {
+        kind: "tool";
+        turnId: string;
+        toolUseId: string;
+        phase: "call" | "result";
+        occurrence?: number;
+    } | {
         kind: "request";
         turnId: string;
         requestId?: string;

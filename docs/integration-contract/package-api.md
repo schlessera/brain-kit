@@ -8323,3 +8323,10 @@ and, under it or beside it, the argument verbatim as one line of
 `UntrustedText` code, cut at 200 characters. `accept` draws an Accept beside
 Show, named "Accept {time}" unless `ariaLabel` is given. Without them an
 occurrence draws exactly as before.
+
+### Chat replay metadata
+
+The optional `ChatMessage.fromHistory` flag marks rows reconstructed from
+native history for display ordering. It grants no turn identity. The SDK's
+`DialogueEvidence` includes the negotiated tool positions described in
+[the wire contract](wire.md).

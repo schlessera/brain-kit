@@ -1,7 +1,9 @@
+import { isAskExchangeTool } from "./tool-names.js";
+import { matchAskExchanges } from "./ask-exchanges.js";
 import { recognitionIdentity, isRestoredConversationOutput } from "../voice/conversation-client.js";
 import { rewriteTexts } from "./promoted-links.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ChatMessage, ChatState } from "../stores/chat-state.js";
+import type { AskUserExchange, ChatMessage, ChatState } from "../stores/chat-state.js";
 import type {
   ConversationClientState,
   ConversationClientOutput,
@@ -16,7 +18,10 @@ export type TranscriptEntry =
       kind: "message";
       message: ChatMessage;
       index: number;
-      section: "whole" | "progress" | "answer";
+      section: "whole" | "progress" | "answer" | "tool" | "tool-start";
+      toolIndex?: number;
+      positionedTools?: number[];
+      terminal?: true;
       start?: number;
       end?: number;
     }
@@ -60,6 +65,86 @@ export type TranscriptEntry =
     };
 
 type MessageEntry = Extract<TranscriptEntry, { kind: "message" }>;
+
+// The same interactive card can move from native order to a witnessed
+// call and then to a separated result. Its React identity must survive.
+function toolCardKey(entry: MessageEntry, index: number) {
+  return JSON.stringify(["native-tool", entry.key, index]);
+}
+
+// A missing tool record supplies no cross-stream position. Keep the card
+// immediately after its native predecessor, splitting a text run if needed.
+function placeNativeTools(entries: TranscriptEntry[]) {
+  const anchors = new Map<
+    ChatMessage,
+    { text: { offset: number; tool: MessageEntry }[]; after: Map<number, MessageEntry[]> }
+  >();
+  for (const entry of entries) {
+    if (entry.kind !== "message" || entry.section !== "progress" || !entry.message.toolCalls.length)
+      continue;
+    const positioned = new Set(entry.positionedTools);
+    const text: { offset: number; tool: MessageEntry }[] = [];
+    const after = new Map<number, MessageEntry[]>();
+    let offset = 0;
+    let previous: number | undefined;
+    for (const part of entry.message.parts) {
+      if (part.kind === "text" && part.text.length) {
+        offset += part.text.length;
+        previous = undefined;
+      } else if (part.kind === "tool") {
+        if (positioned.has(part.toolIndex)) {
+          previous = part.toolIndex;
+          continue;
+        }
+        if (!offset && previous === undefined) previous = -1;
+        const tool: MessageEntry = {
+          ...entry,
+          section: "tool",
+          toolIndex: part.toolIndex,
+          key: toolCardKey(entry, part.toolIndex),
+        };
+        (entry.positionedTools ??= []).push(part.toolIndex);
+        if (previous === undefined) text.push({ offset, tool });
+        else {
+          const tools = after.get(previous) ?? [];
+          tools.push(tool);
+          after.set(previous, tools);
+        }
+      }
+    }
+    if (text.length || after.size) anchors.set(entry.message, { text: text.reverse(), after });
+  }
+  if (!anchors.size) return entries;
+  const result: TranscriptEntry[] = [];
+  for (const entry of entries) {
+    const anchorsForMessage = entry.kind === "message" ? anchors.get(entry.message) : undefined;
+    if (entry.kind !== "message" || !anchorsForMessage) {
+      result.push(entry);
+      continue;
+    }
+    const { text, after } = anchorsForMessage;
+    if (entry.section === "answer") {
+      let run = entry;
+      while (text.length && text.at(-1)!.offset <= entry.end!) {
+        const { offset, tool } = text.pop()!;
+        if (offset > run.start!) result.push({ ...run, end: offset });
+        result.push(tool);
+        run = { ...run, start: offset, key: JSON.stringify([entry.key, offset]) };
+      }
+      if (run.start! < run.end!) result.push(run);
+    } else {
+      result.push(entry);
+      if (entry.section === "progress") result.push(...(after.get(-1) ?? []));
+      if (entry.section === "tool-start" || entry.section === "tool") {
+        // Only the first position of a split call is its native start.
+        result.push(...(after.get(entry.toolIndex!) ?? []));
+        after.delete(entry.toolIndex!);
+      }
+    }
+  }
+  return result;
+}
+
 type BoundaryEntry = Extract<TranscriptEntry, { kind: "voice-boundary" }>;
 type CoverageEntry = Extract<TranscriptEntry, { kind: "voice-coverage" }>;
 type SessionKey = string | null;
@@ -143,12 +228,12 @@ function liveness(drop: (key: string) => void) {
 }
 
 /**
- * Display order is first observation, not a clock or inferred voice/turn pairing.
+ * Committed positions order the shared timeline. New arrivals follow the observed prefix.
  * Subscribe outside React so batched renders cannot reverse two received events.
  * Updates keep their slot. A task's status and its eventual words have separate
  * slots: starting work is not evidence that its answer already existed.
- * Historical batches retain their supplied order; no cross-stream historical
- * timing can be recovered from these records. This never modifies host history.
+ * Native history supplies message order, including when a replay reuses live keys.
+ * This never modifies host history.
  *
  * The projection is kept per session (#4741). A session is projected again
  * only when a buffer field it reads (`messages`, `isStreaming`) or a voice
@@ -405,12 +490,51 @@ export function createTranscriptTimeline(
     v: ConversationClientState,
     previousEntries: readonly TranscriptEntry[],
   ) => {
-    const entries: TranscriptEntry[] = [];
+    let entries: TranscriptEntry[] = [];
     const ownRuns = new Set<string>();
     const ownMessages = new Set<string>();
     const speakingHere = v.active && v.sessionId === sessionId;
+    const archive = inputs.archive;
+    // The existing first-observation slot retains the durable prefix visible
+    // when a transient tail arrived. Paging cannot move that tail before it.
+    let observedPrefix: number | undefined;
+    for (const { record } of archive)
+      observedPrefix = Math.max(observedPrefix ?? 0, record.sequence);
+    const observedThrough =
+      observedPrefix ?? (speakingHere && v.profile?.historyOwnerId ? 0 : undefined);
+    const ordered = new Map<string, number>();
+    const requests = new Map<string, number>();
+    const requestIds = new Map<string, number>();
+    const nativeAfter = new Map<string, number>();
+    const replayParents = new Map<string, string>();
+    const lastByTurn = new Map<string, number>();
+    const toolPositions = new Map<string, { call?: number; result?: number; separate?: boolean }>();
+    const interleaved = new Set<string>();
+    let priorSequence: number | undefined;
+    for (const { record } of archive) {
+      const e = record.evidence;
+      if ("turnId" in e) {
+        const previous = lastByTurn.get(e.turnId);
+        if (e.kind === "tool" || (previous !== undefined && previous !== priorSequence))
+          interleaved.add(e.turnId);
+        lastByTurn.set(e.turnId, record.sequence);
+      }
+      if (e.kind === "request") {
+        requests.set(e.turnId, record.sequence);
+        if (e.requestId) requestIds.set(e.requestId, record.sequence);
+      }
+      if (e.kind === "tool") {
+        const key = JSON.stringify([e.turnId, e.toolUseId, e.occurrence ?? 0]);
+        const at = toolPositions.get(key) ?? {};
+        if (e.phase === "result") at.separate = priorSequence !== at.call;
+        at[e.phase] = record.sequence;
+        toolPositions.set(key, at);
+      }
+      priorSequence = record.sequence;
+    }
     for (const buffer of buffers) {
       let contextual = false;
+      let previousTurn: number | undefined;
       const messages = buffer?.messages ?? [];
       const keys = messages.map((message) => messageKey(message.id));
       const successors: Array<string | undefined> = [];
@@ -423,14 +547,53 @@ export function createTranscriptTimeline(
         ownMessages.add(message.id);
         if (message.role === "user") contextual = message.source === "voice-context";
         const primary = keys[index]!;
+        const turnId = message.turnId ?? message.streamTurnId;
+        // Native history proves turn identity on the assistant only. The
+        // preceding prompt belongs at that same boundary, even after replay
+        // has removed its live request ID. Never override an explicit ID.
+        const next = messages[index + 1];
+        const answer = message.role === "user" && next?.role === "assistant" ? next : undefined;
+        const boundary = turnId ?? answer?.turnId ?? answer?.streamTurnId;
+        const request =
+          (message.requestId ? requestIds.get(message.requestId) : undefined) ??
+          (boundary ? requests.get(boundary) : undefined);
+        if (request !== undefined) ordered.set(primary, request);
+        else if (previousTurn !== undefined) {
+          // A pending prompt can predate the first journal page. Its native
+          // predecessor remains a lower bound even before a request ID exists.
+          const arrival = positions.get(primary);
+          const observed = message.fromHistory
+            ? undefined
+            : arrival
+              ? arrival.afterHostSequence
+              : observedThrough;
+          nativeAfter.set(primary, Math.max(previousTurn, observed ?? 0));
+        }
+        if (turnId) previousTurn = lastByTurn.get(turnId) ?? previousTurn;
         const add = (section: "whole" | "progress" | "answer") => {
           if (!positions.has(primary) && !successors[index]) latest.set(sessionId, primary);
-          position(primary, successors[index]);
-          entries.push({ kind: "message", key: primary, sessionId, message, index, section });
+          // A replayed prefix may predate the first voice record. Only a
+          // newly appended live row inherits the current tail.
+          position(
+            primary,
+            successors[index],
+            successors[index] || message.fromHistory ? undefined : observedThrough,
+          );
+          entries.push({
+            kind: "message",
+            key: primary,
+            sessionId,
+            message,
+            index,
+            section,
+          });
         };
         if (
           message.role === "assistant" &&
-          (contextual || (speakingHere && (!positions.has(primary) || !message.content)))
+          (contextual ||
+            message.toolCalls.some((tool) => isAskExchangeTool(tool.name)) ||
+            (turnId && interleaved.has(turnId)) ||
+            (speakingHere && (!positions.has(primary) || !message.content)))
         ) {
           split.add(message.id);
         }
@@ -442,22 +605,44 @@ export function createTranscriptTimeline(
             .join("");
           const key = JSON.stringify(["answer", message.id]);
           ownRuns.add(key);
-          for (const run of segments(key, text, sessionId, message.linkRewrite?.links)) {
-            entries.push({ kind: "message", sessionId, message, index, section: "answer", ...run });
+          for (const run of segments(
+            key,
+            text,
+            sessionId,
+            message.linkRewrite?.links,
+            observedThrough,
+          )) {
+            // Until exact ranges replace them, restored words stay with
+            // their native turn even if an older page is missing.
+            const slot = ordered.get(primary);
+            if (!message.isStreaming && slot !== undefined) ordered.set(run.key, slot);
+            else if (slot !== undefined)
+              nativeAfter.set(
+                run.key,
+                Math.max(slot, positions.get(run.key)?.afterHostSequence ?? 0),
+              );
+            else if (nativeAfter.has(primary)) nativeAfter.set(run.key, nativeAfter.get(primary)!);
+            else if (
+              message.fromHistory ||
+              (!message.isStreaming && turnId && interleaved.has(turnId))
+            )
+              replayParents.set(run.key, primary);
+            entries.push({
+              kind: "message",
+              sessionId,
+              message,
+              index,
+              section: "answer",
+              ...run,
+            });
           }
         } else add("whole");
       });
     }
-    const emptyArchive: Array<{ fragment: ConversationRecognition; sequence: number }> = [];
-    const archive = inputs.archive;
-    // The existing first-observation slot retains the durable prefix visible
-    // when a transient tail arrived. Paging cannot move that tail before it.
-    let observedPrefix: number | undefined;
-    for (const { record } of archive)
-      observedPrefix = Math.max(observedPrefix ?? 0, record.sequence);
-    const observedThrough =
-      observedPrefix ?? (speakingHere && v.profile?.historyOwnerId ? 0 : undefined);
-    const ordered = new Map<string, number>();
+    const emptyArchive: Array<{
+      fragment: ConversationRecognition;
+      sequence: number;
+    }> = [];
     const backendRanges = new Map<
       string,
       Array<{ sequence: number; start: number; end: number; text: string }>
@@ -513,109 +698,112 @@ export function createTranscriptTimeline(
         const ranges = backendRanges.get(e.turnId) ?? [];
         ranges.push({ sequence: record.sequence, ...e });
         backendRanges.set(e.turnId, ranges);
-      } else if (e.kind === "request") {
-        const matching = entries.filter(
-          (en) =>
-            en.kind === "message" &&
-            (en.message.turnId === e.turnId ||
-              en.message.streamTurnId === e.turnId ||
-              (e.requestId && en.message.requestId === e.requestId)),
-        );
-        const hasRanges = archive.some(
-          (item) =>
-            item.record.evidence.kind === "backend" && item.record.evidence.turnId === e.turnId,
-        );
-        if (hasRanges)
-          for (const entry of matching) {
-            if (entry.kind === "message" && entry.section !== "answer")
-              ordered.set(entry.key, record.sequence);
-          }
-        else if (
-          matching.some(
-            (en) =>
-              en.kind === "message" && en.message.role === "assistant" && !en.message.isStreaming,
-          ) &&
-          !entries.some((en) => en.key === `dialogue-gap:${sessionId}`)
-        )
-          entries.push({
-            key: `dialogue-gap:${sessionId}`,
-            sessionId,
-            kind: "history-notice",
-            label: "Original discussion position unknown.",
-          });
       }
     }
-    // A range is only a position witness for exact backend-owned text. Never
-    // render its copy as an independent answer or rewrite a native transcript.
     const gapKey = `dialogue-gap:${sessionId}`;
-    for (const [turnId, ranges] of backendRanges) {
-      const messageEntry = entries.find(
-        (en): en is MessageEntry =>
-          en.kind === "message" &&
-          en.message.role === "assistant" &&
-          (en.message.turnId === turnId || en.message.streamTurnId === turnId),
-      );
-      if (!messageEntry) {
-        if (buffers.some((buffer) => buffer?.isStreaming)) continue;
-        if (!entries.some((e) => e.key === gapKey))
+    const gap = () => {
+      if (!entries.some((en) => en.key === gapKey))
+        entries.push({
+          key: gapKey,
+          sessionId,
+          kind: "history-notice",
+          label: "Original discussion position unknown.",
+        });
+    };
+    const assistants = new Map<string, MessageEntry>();
+    const occurrences = new Map<string, number>();
+    const cuts = new Map<ChatMessage, { offset: number; sequence: number }[]>();
+    for (const entry of entries) {
+      if (
+        entry.kind !== "message" ||
+        (entry.section !== "progress" && entry.section !== "whole") ||
+        entry.message.role !== "assistant"
+      )
+        continue;
+      const m = entry.message;
+      const turnId = m.turnId ?? m.streamTurnId;
+      if (!turnId) continue;
+      if (!assistants.has(turnId)) assistants.set(turnId, entry);
+      if (requests.has(turnId) && !backendRanges.has(turnId) && !m.isStreaming && m.content) gap();
+      let offset = 0;
+      for (const part of m.parts) {
+        if (part.kind === "text") offset += part.text.length;
+        if (part.kind !== "tool") continue;
+        const tool = m.toolCalls[part.toolIndex];
+        if (!tool) continue;
+        const identity = JSON.stringify([turnId, tool.id]);
+        const occurrence = occurrences.get(identity) ?? 0;
+        occurrences.set(identity, occurrence + 1);
+        const at = toolPositions.get(JSON.stringify([turnId, tool.id, occurrence]));
+        // The call can be on an older page. Its retained result still
+        // places the interactive card, without inventing a start marker.
+        const position = at?.call ?? at?.result;
+        if (!position) continue;
+        const boundaries = cuts.get(m) ?? [];
+        boundaries.push({ offset, sequence: position });
+        cuts.set(m, boundaries);
+        (entry.positionedTools ??= []).push(part.toolIndex);
+        const addTool = (section: "tool" | "tool-start", sequence: number) => {
+          const key =
+            section === "tool" ? toolCardKey(entry, part.toolIndex) : `dialogue:${sequence}`;
+          ordered.set(key, sequence);
           entries.push({
-            key: gapKey,
+            kind: "message",
+            section,
             sessionId,
-            kind: "history-notice",
-            label: "Original discussion position unknown.",
+            key,
+            index: entry.index,
+            message: m,
+            toolIndex: part.toolIndex,
           });
+        };
+        // One interactive card. A separated result shows its originating
+        // call at the earlier position without duplicating any controls.
+        if (at?.call && at.result && at.separate) {
+          addTool("tool-start", at.call);
+          addTool("tool", at.result);
+        } else addTool("tool", position);
+      }
+    }
+    // A range is only a position witness for exact backend-owned text.
+    const replaced = new Map<ChatMessage, { end: number; sequence: number }>();
+    const committedAnswers: MessageEntry[] = [];
+    for (const [turnId, ranges] of backendRanges) {
+      const messageEntry = assistants.get(turnId);
+      if (!messageEntry) {
+        if (!buffers.some((buffer) => buffer?.isStreaming)) gap();
         continue;
       }
-      if (messageEntry.message.isStreaming) continue;
       const text = messageEntry.message.parts
         .filter((p) => p.kind === "text")
         .map((p) => p.text)
         .join("");
-      const byOffset = [...ranges].sort((a, b) => a.start - b.start);
-      const complete =
-        byOffset[0]?.start === 0 &&
-        byOffset.at(-1)?.end === text.length &&
-        byOffset.every((r, i) => i === 0 || byOffset[i - 1]!.end === r.start);
-      if (!complete || !ranges.every((r) => text.slice(r.start, r.end) === r.text)) {
-        // A page or a failed witness write must never truncate the native answer.
-        // Keep the complete native source group together, with unknown cross-stream order.
-        const requestIds = new Set(
-          archive.flatMap((item) =>
-            item.record.evidence.kind === "request" && item.record.evidence.turnId === turnId
-              ? [item.record.evidence.requestId]
-              : [],
-          ),
-        );
-        for (const entry of entries)
-          if (
-            entry.kind === "message" &&
-            (entry.message.turnId === turnId ||
-              entry.message.streamTurnId === turnId ||
-              (entry.message.requestId && requestIds.has(entry.message.requestId)))
-          )
-            ordered.delete(entry.key);
-        if (!entries.some((en) => en.key === gapKey))
-          entries.push({
-            key: gapKey,
-            sessionId,
-            kind: "history-notice",
-            label: "Original discussion position unknown.",
-          });
-        continue;
+      const last = ranges.at(-1)!;
+      const exact = ranges.every(
+        (r, i) =>
+          r.start === (ranges[i - 1]?.end ?? 0) &&
+          r.end <= text.length &&
+          text.slice(r.start, r.end) === r.text,
+      );
+      const partial = last.end !== text.length;
+      if (!exact || partial) {
+        if (!messageEntry.message.isStreaming) gap();
+        // Keep verified rows stable while the journal catches up. Only a
+        // split message has arrival runs to carry the remaining native text.
+        if (!exact || messageEntry.section === "whole") continue;
       }
-      for (let i = entries.length - 1; i >= 0; i--)
-        if (
-          entries[i]!.kind === "message" &&
-          (entries[i] as MessageEntry).message === messageEntry.message &&
-          (entries[i] as MessageEntry).section !== "progress"
-        )
-          entries.splice(i, 1);
-      if (!entries.some((en) => en.kind === "message" && en.message === messageEntry.message))
-        entries.push({ ...messageEntry, section: "progress" });
+      // No other event interrupted this turn. Its native parts already
+      // interleave text and tools, including on hosts predating tool records.
+      if (messageEntry.section === "whole" && requests.has(turnId)) continue;
+      replaced.set(messageEntry.message, {
+        end: last.end,
+        sequence: last.sequence,
+      });
+      if (messageEntry.section === "whole") messageEntry.section = "progress";
       for (const r of ranges) {
         const arrivalKey = `dialogue:${r.sequence}`;
         ordered.set(arrivalKey, r.sequence);
-        entries.push({
+        committedAnswers.push({
           ...messageEntry,
           key: arrivalKey,
           section: "answer",
@@ -623,6 +811,25 @@ export function createTranscriptTimeline(
           end: r.end,
         });
       }
+    }
+    if (replaced.size) {
+      entries = entries
+        .filter((entry) => {
+          if (entry.kind !== "message" || entry.section !== "answer") return true;
+          const prefix = replaced.get(entry.message);
+          if (!prefix) return true;
+          if ((entry.end ?? Infinity) <= prefix.end) return false;
+          entry.start = Math.max(entry.start ?? 0, prefix.end);
+          ordered.delete(entry.key);
+          // A replay's observation time belongs to the page, not the words.
+          // Only a live delta can supply a later arrival within this turn.
+          const observed = entry.message.isStreaming
+            ? (nativeAfter.get(entry.key) ?? positions.get(entry.key)?.afterHostSequence ?? 0)
+            : 0;
+          nativeAfter.set(entry.key, Math.max(prefix.sequence, observed));
+          return true;
+        })
+        .concat(committedAnswers);
     }
     for (const output of inputs.outputs) {
       if (
@@ -674,8 +881,9 @@ export function createTranscriptTimeline(
     const rank = (key: string): readonly number[] => {
       const durable = ordered.get(key);
       if (durable !== undefined) return [durable, 0, 0];
-      const at = position(key),
-        anchor = positions.get(key)?.afterHostSequence;
+      const at = position(replayParents.get(key) ?? key),
+        anchor =
+          nativeAfter.get(key) ?? positions.get(replayParents.get(key) ?? key)?.afterHostSequence;
       return anchor === undefined ? [-1, 0, at] : [anchor, 1, at];
     };
     const compareRanks = (x: readonly number[], y: readonly number[]) =>
@@ -683,9 +891,47 @@ export function createTranscriptTimeline(
     const compareKeys = (a: string, b: string) => compareRanks(rank(a), rank(b));
     // Each entry's rank once, in source order: a key first ranked here (a
     // history notice) takes its arrival now, even when it is alone.
-    const ranked = entries.map((entry) => ({ entry, rank: rank(entry.key) }));
-    ranked.sort((a, b) => compareRanks(a.rank, b.rank));
+    const ranked: { entry: TranscriptEntry; rank: readonly number[] }[] = [];
+    // Unwitnessed native text can straddle a journaled call. Split it at
+    // the native offset and keep each piece between its adjacent calls.
+    const cursors = new Map<ChatMessage, number>();
+    for (const entry of entries) {
+      const observed = rank(entry.key);
+      const boundaries = entry.kind === "message" ? cuts.get(entry.message) : undefined;
+      if (
+        entry.kind !== "message" ||
+        entry.section !== "answer" ||
+        !boundaries ||
+        entry.key.startsWith("dialogue:")
+      ) {
+        ranked.push({ entry, rank: observed });
+        continue;
+      }
+      let index = cursors.get(entry.message) ?? 0;
+      let start = entry.start!;
+      while (start < entry.end!) {
+        while (index < boundaries.length && boundaries[index]!.offset <= start) index++;
+        const before = boundaries[index];
+        const after = boundaries[index - 1];
+        const end = Math.min(entry.end!, before?.offset ?? Infinity);
+        const key = start === entry.start ? entry.key : JSON.stringify([entry.key, start]);
+        const slot =
+          after && observed[0]! <= after.sequence
+            ? [after.sequence, 1, 0]
+            : before && observed[0]! >= before.sequence
+              ? [before.sequence, -1, 0]
+              : observed;
+        ranked.push({ entry: { ...entry, start, end, key }, rank: slot });
+        start = end;
+      }
+      cursors.set(entry.message, index);
+    }
+    // A plain native transcript already has a total order. Reused display
+    // keys must not override a corrected history or a draft adoption.
+    if (!entries.every((e) => e.kind === "message" && e.section === "whole"))
+      ranked.sort((a, b) => compareRanks(a.rank, b.rank));
     for (const [index, { entry }] of ranked.entries()) entries[index] = entry;
+    entries = placeNativeTools(entries);
     const stream = (f: ConversationRecognition) =>
       JSON.stringify([
         f.conversationId,
@@ -760,8 +1006,18 @@ export function createTranscriptTimeline(
         entry.fragments.sort((a, b) => compareKeys(recognitionIdentity(a), recognitionIdentity(b)));
     // One tag per interrupted reply, on its last drawn segment.
     const tagged = new Set<string>();
+    const ended = new Set<ChatMessage>();
     for (let i = grouped.length - 1; i >= 0; i--) {
       const entry = grouped[i]!;
+      if (
+        entry.kind === "message" &&
+        entry.section !== "tool-start" &&
+        (entry.message.failure || entry.message.runtimeNotice) &&
+        !ended.has(entry.message)
+      ) {
+        entry.terminal = true;
+        ended.add(entry.message);
+      }
       if (entry.kind !== "speech") continue;
       const id = outputIdentity(
         entry.output.conversationId,
@@ -933,7 +1189,7 @@ export function createTranscriptTimeline(
         profile.epoch,
         sequence,
       ]);
-      position(key);
+      position(key, undefined, parts.get(next.sessionId)?.archive.at(-1)?.record.sequence);
       latest.set(next.sessionId, key);
       dirty.add(next.sessionId);
       voiceStale = true;
@@ -955,7 +1211,7 @@ export function createTranscriptTimeline(
       !coverages.has(JSON.stringify(["voice-coverage", next.profile.conversationId]))
     ) {
       const key = JSON.stringify(["voice-coverage", next.profile.conversationId]);
-      position(key);
+      position(key, undefined, parts.get(next.sessionId)?.archive.at(-1)?.record.sequence);
       latest.set(next.sessionId, key);
       dirty.add(next.sessionId);
       voiceStale = true;
@@ -1001,12 +1257,51 @@ export function createTranscriptTimeline(
   };
 }
 
+// Match against the complete turn before projecting individual tool cards.
+// A reused ID or a legacy positional exchange must have exactly one owner.
+const askOwners = new WeakMap<ChatMessage, Map<AskUserExchange, number>>();
+function projectedExchanges(entry: MessageEntry) {
+  const m = entry.message;
+  if (!m.askUserExchanges || entry.section === "tool-start") return undefined;
+  let owners = askOwners.get(m);
+  if (!owners) {
+    owners = new Map();
+    const { byPart } = matchAskExchanges(m.parts, m.toolCalls, m.askUserExchanges);
+    for (const [index, exchange] of byPart) {
+      const part = m.parts[index];
+      if (part?.kind === "tool") owners.set(exchange, part.toolIndex);
+    }
+    askOwners.set(m, owners);
+  }
+  return m.askUserExchanges.filter((exchange) => {
+    const index = owners.get(exchange);
+    return entry.section === "tool"
+      ? entry.toolIndex === index
+      : index === undefined || !entry.positionedTools?.includes(index);
+  });
+}
+
 /** Data-only display projections. Text ordinals stay intact for classified blocks. */
 function projectTranscriptMessage(
   entry: Extract<TranscriptEntry, { kind: "message" }>,
 ): ChatMessage {
   const m = entry.message;
   if (entry.section === "whole") return m;
+  const terminal = entry.terminal ? {} : { failure: undefined, runtimeNotice: undefined };
+  if (entry.section === "tool" || entry.section === "tool-start") {
+    return {
+      ...m,
+      content: "",
+      thinking: undefined,
+      parts: m.parts.filter((p) => p.kind === "tool" && p.toolIndex === entry.toolIndex),
+      blocks: undefined,
+      journal: undefined,
+      journalLive: undefined,
+      ...terminal,
+      retry: undefined,
+      askUserExchanges: projectedExchanges(entry),
+    };
+  }
   if (entry.section === "answer") {
     const start = entry.start ?? 0,
       end = entry.end ?? Infinity;
@@ -1033,14 +1328,21 @@ function projectTranscriptMessage(
       askUserExchanges: undefined,
       journal: undefined,
       journalLive: undefined,
-      failure: undefined,
+      ...terminal,
       retry: undefined,
     };
   }
+  const parts = m.parts.filter(
+    (p) =>
+      p.kind !== "text" && (p.kind !== "tool" || !entry.positionedTools?.includes(p.toolIndex)),
+  );
   return {
     ...m,
     content: "",
-    parts: m.parts.filter((p) => p.kind !== "text"),
+    parts,
+    ...terminal,
+    isStreaming: entry.positionedTools?.length && !parts.length && !m.retry ? false : m.isStreaming,
+    askUserExchanges: projectedExchanges(entry),
     blocks: undefined,
   };
 }
@@ -1056,7 +1358,7 @@ export function transcriptMessage(
     own = new Map();
     projections.set(entry.message, own);
   }
-  const key = `${entry.section}:${entry.start}:${entry.end}`;
+  const key = `${entry.section}:${entry.start}:${entry.end}:${entry.toolIndex}:${entry.positionedTools}:${entry.terminal}`;
   let projected = own.get(key);
   if (!projected) {
     projected = projectTranscriptMessage(entry);

@@ -374,6 +374,7 @@ export class BrainUiClient {
                 [FOLLOW_UP_QUEUE_CAPABILITY]: true,
                 toolResolution: true,
                 sessionDialogue: true,
+                dialogueTools: true,
                 [ACTIVITY_COMPUTE_CAPABILITY]: true,
                 [ATTACHMENT_READS_CAPABILITY]: true,
                 [IMAGE_MARKUP_CAPABILITY]: true,

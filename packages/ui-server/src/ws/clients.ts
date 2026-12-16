@@ -195,6 +195,12 @@ export class ClientSet {
     for (const { ws, capabilities, principalId } of this.clients.values()) {
       if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
+      if (
+        msg.type === "dialogue_history" &&
+        !capabilities?.dialogueTools &&
+        msg.records.some((r) => r.evidence.kind === "tool")
+      )
+        continue;
       try {
         // Bun's ServerWebSocket reports a dropped write by RETURNING 0 (closed
         // connection) rather than throwing, and hono's WSContext.send discards

@@ -270,6 +270,7 @@ signatures (every public export and the types it is made of)
     export type ChatKey = string | null;
   ChatMessage (packages/ui-react/src/stores/chat-state.ts)
     export interface ChatMessage {
+        fromHistory?: true;
         id: string;
         role: "user" | "assistant";
         content: string;

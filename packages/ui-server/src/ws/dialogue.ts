@@ -15,6 +15,7 @@ export class DialogueJournal {
   private readonly adopting = new Map<string, DialogueOwner>();
   /** The login whose typed turn adopts a provisional history, by turn. */
   private readonly adopters = new Map<string, string>();
+  private readonly toolOccurrences = new Map<string, Map<string, number>>();
   private readonly offsets = new Map<string, number>();
   private failure: unknown;
   private readonly failedOwners = new Set<string>();
@@ -231,9 +232,20 @@ export class DialogueJournal {
     this.adopting.delete(turnId);
     this.adopters.delete(turnId);
     this.offsets.delete(turnId);
+    this.toolOccurrences.delete(turnId);
   }
   backend(msg: ServerMessage): void {
-    if (msg.type !== "session_info" && msg.type !== "text_delta" && msg.type !== "result") return;
+    if (
+      msg.type !== "session_info" &&
+      msg.type !== "text_delta" &&
+      msg.type !== "result" &&
+      msg.type !== "tool_use_start" &&
+      msg.type !== "tool_result"
+    )
+      return;
+    if (msg.type === "tool_use_start" && msg.parentToolUseId) return;
+    // Native frames allow an empty ID. Keep those tools in native order.
+    if ((msg.type === "tool_use_start" || msg.type === "tool_result") && !msg.toolUseId) return;
     const { sessionId, turnId } = msg as {
       sessionId?: string;
       turnId?: string;
@@ -244,7 +256,17 @@ export class DialogueJournal {
     const start = this.offsets.get(turnId) ?? 0;
     const end = msg.type === "text_delta" ? start + msg.text.length : start;
     if (msg.type === "text_delta") this.offsets.set(turnId, end);
-    if (msg.type === "result") this.offsets.delete(turnId);
+    if (msg.type === "result") {
+      this.offsets.delete(turnId);
+      this.toolOccurrences.delete(turnId);
+    }
+    // Count starts even before ownership, as with text offsets. A repeated
+    // tool ID has a distinct position in the native parts of the same turn.
+    if (msg.type === "tool_use_start") {
+      const counts = this.toolOccurrences.get(turnId) ?? new Map<string, number>();
+      counts.set(msg.toolUseId, (counts.get(msg.toolUseId) ?? 0) + 1);
+      this.toolOccurrences.set(turnId, counts);
+    }
     if (!sessionId) return;
     const adopting = this.adopting.get(turnId);
     if (msg.type === "session_info" && adopting) {
@@ -262,6 +284,19 @@ export class DialogueJournal {
     const owner = this.sessions.get(sessionId) ?? this.catalog.dialogueOwnerForSession?.(sessionId);
     if (!owner) return;
     this.rememberSession(sessionId, owner);
+    if (msg.type === "tool_use_start" || msg.type === "tool_result") {
+      const phase = msg.type === "tool_use_start" ? "call" : "result";
+      const count = this.toolOccurrences.get(turnId)?.get(msg.toolUseId);
+      if (!count) return;
+      const occurrence = count - 1;
+      this.append(owner, JSON.stringify(["tool", turnId, msg.toolUseId, phase, occurrence]), {
+        ...(occurrence ? { occurrence } : {}),
+        kind: "tool",
+        turnId,
+        toolUseId: msg.toolUseId,
+        phase,
+      });
+    }
     if (msg.type === "session_info")
       this.append(owner, `request:${turnId}`, {
         kind: "request",
@@ -340,7 +375,7 @@ export class DialogueJournal {
       pendingCount >= CONVERSATION_LIMITS.maxPendingDialogueObservations ||
       pendingBytes + bytes > CONVERSATION_LIMITS.maxPendingDialogueBytes
     ) {
-      if (evidence.kind !== "backend") owner.coverage = "partial";
+      if (evidence.kind !== "backend" && evidence.kind !== "tool") owner.coverage = "partial";
       this.failure ??= new Error("Dialogue pending writes exceeded their bound");
       if (after) {
         const refused = this.refusals.get(owner) ?? new Set<() => void>();
@@ -444,7 +479,7 @@ export class DialogueJournal {
     cause: "queue_pressure" | "storage_error" | "storage_indeterminate",
     kind?: DialogueEvidence["kind"],
   ): void {
-    if (kind !== "backend") owner.coverage = "partial";
+    if (kind !== "backend" && kind !== "tool") owner.coverage = "partial";
     if (this.failedOwners.has(owner.id)) return;
     this.failedOwners.add(owner.id);
     // A bounded notice latch, not retained history or a lifetime admission cap.
