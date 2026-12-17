@@ -15,6 +15,7 @@ import ts from "typescript";
 import type { CheckPlan, Workspace } from "./ci-plan";
 import { git } from "./lib/git";
 import { parseSource, resolveRuntime, resolveTypeOnly } from "./lib/plan-sources";
+import { hasAsciiStringEscape, hasAsciiUnicodeEscape, leadingImportsEnd } from "./lib/source";
 import { discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
 
 export interface UnitIndirectInput {
@@ -47,24 +48,1393 @@ export const UNIT_PROOF_INPUTS_PATH = "scripts/unit-proof-inputs.json";
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 const sourceExtension = /\.[cm]?[jt]sx?$/i;
 const computedSourceTail = /^[^\s"'`]*\.[cm]?[jt]sx?$/i;
+const testOrScriptFile = /^(?:tests\/|scripts\/|packages\/[^/]+\/(?:tests|scripts)\/)/;
 const inside = (root: string, path: string) => {
   const value = relative(root, path).replaceAll("\\", "/");
   return value && !value.startsWith("../") && !isAbsolute(value) ? value : undefined;
 };
 const stem = (path: string) => basename(path).replace(/\.[cm]?[jt]sx?$/i, "");
 
+const transpilers = {
+  ts: new Bun.Transpiler({ loader: "ts" }),
+  tsx: new Bun.Transpiler({ loader: "tsx" }),
+  js: new Bun.Transpiler({ loader: "js" }),
+  jsx: new Bun.Transpiler({ loader: "jsx" }),
+};
+const jsxReactTranspilers = {
+  tsx: new Bun.Transpiler({
+    loader: "tsx",
+    tsconfig: { compilerOptions: { jsx: "react" } },
+  }),
+  jsx: new Bun.Transpiler({
+    loader: "jsx",
+    tsconfig: { compilerOptions: { jsx: "react" } },
+  }),
+};
+const transpilerFor = (file: string) =>
+  /\.tsx$/i.test(file)
+    ? transpilers.tsx
+    : /\.jsx$/i.test(file)
+      ? transpilers.jsx
+      : /\.[cm]?js$/i.test(file)
+        ? transpilers.js
+        : transpilers.ts;
+
+// Bun.Transpiler injects synthetic JSX runtime imports as `require-call` for TSX/JSX files.
+// We only skip them when the source text contains no `require`/`createRequire` identifier.
+const JSX_SYNTHETIC_IMPORTS = new Set(["react", "react/jsx-runtime", "react/jsx-dev-runtime"]);
+
+// Single combined guard for fast non-test files (Tier 1A): if none of these patterns appear,
+// `Bun.Transpiler.scanImports()` (plus leading type-only imports if `type` is present) is exact.
+const RAW_UNSAFE_SRC =
+  /\b(?:require|createRequire|declare\s+module)\b|["'](?:node:)?module["']|\bimport(?:\s*(?:\(|=|\.\s*meta\b))|\bBun\b|\bmodule\b|\bexport\s+type(?:\s*\*|\s*\{)|\bexport\s*\{[^}]*\btype\b[^}]*\}\s*from\b/;
+const RAW_TYPE_IMPORT_HEAD =
+  /\bimport(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)+type\b|\bimport(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*(?:\*(?:\s|\/\*[\s\S]*?\*\/)*as(?:\s|\/\*[\s\S]*?\*\/)+[A-Za-z_$][\w$]*(?:\s|\/\*[\s\S]*?\*\/)*,|[A-Za-z_$][\w$]*(?:\s|\/\*[\s\S]*?\*\/)*,)?(?:\s|\/\*[\s\S]*?\*\/)*\{[^}]*\btype\b/;
+const RAW_IMPORT_HEAD = /\bimport(?:\s|\/\*|\/\/|["'{*])/;
+const RAW_EXPORT_TYPE_FROM =
+  /\bexport(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)+type(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*(?:\*(?:(?:\s|\/\*[\s\S]*?\*\/)+as(?:\s|\/\*[\s\S]*?\*\/)+[A-Za-z_$][\w$]*)?|\{[^}]*\})(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*from\b|\bexport(?:\s|\/\*[\s\S]*?\*\/)*\{[^}]*\btype\b[^}]*\}(?:\s|\/\*[\s\S]*?\*\/)*from\b/;
+const RAW_DYNAMIC_IMPORT = /\bimport(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*\(/;
+const RAW_IMPORT_EQ = /\bimport(?:\s+type)?\s+[A-Za-z_$][\w$]*\s*=/;
+const RAW_LEADING_ATTR = /\b(?:with|assert)\s*\{/;
+const RAW_LEADING_DIRECTIVE = /^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*["']/;
+const RAW_DECLARE_MODULE = /\bdeclare\s+module\b/;
+const RAW_QUOTED_SIMPLE = /["']([./\w-]+)["']/g;
+const SIMPLE_FIXTURE_TOKEN = /^[./\w-]+$/;
+const EMBEDDED_FIXTURE_PATH = /(?:^|[\s"'`])([./\w-]+\.[cm]?[jt]sx?)(?=$|[\s"'`?])/g;
+const PLAIN_WORD = /^[A-Za-z0-9_-]+$/;
+
+const isIdentStart = (c: number) =>
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36;
+const isIdentPart = (c: number) =>
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+
+const REGEX_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "instanceof",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+]);
+
+function decodeJsString(rawWithQuotes: string): string | null {
+  const sc = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    false,
+    ts.LanguageVariant.Standard,
+    rawWithQuotes,
+  );
+  const k = sc.scan();
+  if (
+    k === ts.SyntaxKind.StringLiteral ||
+    k === ts.SyntaxKind.NoSubstitutionTemplateLiteral ||
+    k === ts.SyntaxKind.TemplateHead ||
+    k === ts.SyntaxKind.TemplateMiddle ||
+    k === ts.SyntaxKind.TemplateTail
+  ) {
+    return sc.getTokenValue();
+  }
+  return null;
+}
+
+const enum Tok {
+  None = 0,
+  RegexPre = 1,
+  DivPre = 2,
+  Dot = 3,
+  QDot = 4,
+  Colon = 5,
+  LParen = 6,
+  RParen = 7,
+  LBracket = 8,
+  LBrace = 9,
+  RBrace = 10,
+  Comma = 11,
+  Eq = 12,
+  Arrow = 13,
+  Plus = 14,
+  Typeof = 15,
+  Ident = 16,
+  Str = 17,
+}
+
+interface FastFileImports {
+  imports: Array<{ specifier: string; typeOnly: boolean; allowNodeModule?: boolean }>;
+  fixtureStrings: string[];
+  unresolved?: string[];
+}
+
+/** Extracts static `import` declarations from a leading import prefix already bounded by `leadingImportsEnd`. */
+function scanLeadingImports(
+  prefix: string,
+): Array<{ specifier: string; typeOnly: boolean }> | null {
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    true,
+    ts.LanguageVariant.Standard,
+    prefix,
+  );
+  const imports: Array<{ specifier: string; typeOnly: boolean }> = [];
+  let tok = scanner.scan();
+  while (tok === ts.SyntaxKind.StringLiteral) {
+    tok = scanner.scan();
+    if (tok === ts.SyntaxKind.SemicolonToken) tok = scanner.scan();
+  }
+  while (tok === ts.SyntaxKind.ImportKeyword) {
+    let isTypeOnly = false;
+    tok = scanner.scan();
+    if (tok === ts.SyntaxKind.StringLiteral) {
+      const spec = scanner.getTokenValue();
+      if (spec === "module" || spec === "node:module") return null;
+      imports.push({ specifier: spec, typeOnly: false });
+      tok = scanner.scan();
+    } else {
+      if (tok === ts.SyntaxKind.TypeKeyword) {
+        const after = scanner.scan();
+        if (
+          after !== ts.SyntaxKind.FromKeyword &&
+          after !== ts.SyntaxKind.CommaToken &&
+          after !== ts.SyntaxKind.EqualsToken
+        ) {
+          isTypeOnly = true;
+          tok = after;
+        } else {
+          tok = after;
+        }
+      }
+      let braceDepth = 0;
+      let found = false;
+      while (tok !== ts.SyntaxKind.EndOfFileToken) {
+        if (braceDepth === 0 && tok === ts.SyntaxKind.EqualsToken) return null;
+        if (tok === ts.SyntaxKind.OpenBraceToken) braceDepth++;
+        else if (tok === ts.SyntaxKind.CloseBraceToken) braceDepth--;
+        else if (braceDepth === 0 && tok === ts.SyntaxKind.FromKeyword) {
+          tok = scanner.scan();
+          if (tok !== ts.SyntaxKind.StringLiteral) return null;
+          const spec = scanner.getTokenValue();
+          if (!isTypeOnly && (spec === "module" || spec === "node:module")) return null;
+          imports.push({ specifier: spec, typeOnly: isTypeOnly });
+          found = true;
+          tok = scanner.scan();
+          break;
+        }
+        tok = scanner.scan();
+      }
+      if (!found) return null;
+    }
+    if (
+      tok === ts.SyntaxKind.WithKeyword ||
+      tok === ts.SyntaxKind.AssertKeyword ||
+      (tok === ts.SyntaxKind.Identifier && scanner.getTokenValue() === "assert")
+    ) {
+      tok = scanner.scan();
+      if (tok !== ts.SyntaxKind.OpenBraceToken) return null;
+      let depth = 1;
+      tok = scanner.scan();
+      while (depth > 0 && tok !== ts.SyntaxKind.EndOfFileToken) {
+        if (tok === ts.SyntaxKind.OpenBraceToken) depth++;
+        else if (tok === ts.SyntaxKind.CloseBraceToken) depth--;
+        tok = scanner.scan();
+      }
+      if (depth !== 0) return null;
+    }
+    if (tok === ts.SyntaxKind.SemicolonToken) tok = scanner.scan();
+  }
+  return tok === ts.SyntaxKind.EndOfFileToken ? imports : null;
+}
+
+function mightMatchFixture(text: string, fixtures: Map<string, string[]>): boolean {
+  if (!text) return false;
+  if (PLAIN_WORD.test(text)) return fixtures.has(text);
+  if (SIMPLE_FIXTURE_TOKEN.test(text)) return fixtures.has(stem(text));
+  if (!text.includes(".")) return false;
+  for (const match of text.matchAll(EMBEDDED_FIXTURE_PATH)) {
+    if (fixtures.has(stem(match[1]!))) return true;
+  }
+  return false;
+}
+
+function skipWsComments(s: string, i: number, n: number): number {
+  while (i < n) {
+    const c = s.charCodeAt(i);
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+    if (c === 47) {
+      const next = s.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = s.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = s.indexOf("*/", i + 2);
+        i = close === -1 ? n : close + 2;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+function readStringLiteral(
+  s: string,
+  start: number,
+  n: number,
+): { val: string; next: number } | null {
+  const quote = s.charCodeAt(start);
+  let i = start + 1;
+  let hasEscape = false;
+  while (i < n) {
+    const c = s.charCodeAt(i);
+    if (c === 92) {
+      hasEscape = true;
+      i += 2;
+      continue;
+    }
+    if (c === quote) {
+      i++;
+      const val = hasEscape ? decodeJsString(s.slice(start, i)) : s.slice(start + 1, i - 1);
+      return val === null ? null : { val, next: i };
+    }
+    if (c === 10 || c === 13) return null;
+    i++;
+  }
+  return null;
+}
+
+interface ScanImportResult {
+  next: number;
+  lastTok: Tok;
+  importEntry?: { specifier: string; typeOnly: boolean; allowNodeModule?: boolean };
+  dynImport?: boolean;
+  fixture?: string;
+}
+
+function handleImportKeyword(
+  s: string,
+  afterKw: number,
+  n: number,
+  lastTok: Tok,
+  isTestOrScript: boolean,
+  fixtures: Map<string, string[]>,
+  scannedDynSet: Set<string> | undefined,
+): ScanImportResult | null {
+  if (lastTok === Tok.Dot || lastTok === Tok.QDot) {
+    return { next: afterKw, lastTok: Tok.Ident };
+  }
+  let i = skipWsComments(s, afterKw, n);
+  const pc = s.charCodeAt(i);
+  if (pc === 58 /* ':' */) {
+    return { next: afterKw, lastTok: Tok.Ident };
+  }
+  if (pc === 40 /* '(' */) {
+    i = skipWsComments(s, i + 1, n);
+    const argC = s.charCodeAt(i);
+    let argVal: string | null = null;
+    if (argC === 96) {
+      const sStart = i;
+      i++;
+      let hasEsc = false;
+      let ok = false;
+      while (i < n) {
+        const tc = s.charCodeAt(i);
+        if (tc === 92) {
+          hasEsc = true;
+          i += 2;
+          continue;
+        }
+        if (tc === 36 && s.charCodeAt(i + 1) === 123) break;
+        if (tc === 96) {
+          i++;
+          argVal = hasEsc ? decodeJsString(s.slice(sStart, i)) : s.slice(sStart + 1, i - 1);
+          ok = true;
+          break;
+        }
+        i++;
+      }
+      if (!ok || argVal === null) return null;
+    } else if (argC === 34 || argC === 39) {
+      const r = readStringLiteral(s, i, n);
+      if (!r) return null;
+      argVal = r.val;
+      i = r.next;
+    } else {
+      return null;
+    }
+    i = skipWsComments(s, i, n);
+    if (s.charCodeAt(i) !== 41 /* ')' */) return null;
+    i++;
+    const isTypeImportNode = lastTok === Tok.Typeof || !scannedDynSet?.has(argVal);
+    if (!isTypeImportNode && (argVal === "module" || argVal === "node:module")) return null;
+    return {
+      next: i,
+      lastTok: Tok.RParen,
+      importEntry: { specifier: argVal, typeOnly: isTypeImportNode },
+      dynImport: !isTypeImportNode,
+      fixture: isTestOrScript && mightMatchFixture(argVal, fixtures) ? argVal : undefined,
+    };
+  }
+  if (pc === 46 /* '.' */) {
+    i = skipWsComments(s, i + 1, n);
+    const ms = i;
+    while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+    if (i - ms !== 4 || s.slice(ms, i) !== "meta") return null;
+    i = skipWsComments(s, i, n);
+    if (s.charCodeAt(i) !== 46) return null;
+    i = skipWsComments(s, i + 1, n);
+    const ps = i;
+    while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+    if (i === ps) return null;
+    const prop = s.slice(ps, i);
+    if (prop === "resolve" || prop === "resolveSync" || prop === "require" || prop === "glob")
+      return null;
+    return { next: i, lastTok: Tok.Ident };
+  }
+  if (pc === 34 || pc === 39) {
+    const r = readStringLiteral(s, i, n);
+    if (!r) return null;
+    if (r.val === "module" || r.val === "node:module") return null;
+    return { next: r.next, lastTok: Tok.Str, importEntry: { specifier: r.val, typeOnly: false } };
+  }
+  let isTypeOnly = false;
+  if (isIdentStart(pc)) {
+    let tsEnd = i + 1;
+    while (tsEnd < n && isIdentPart(s.charCodeAt(tsEnd))) tsEnd++;
+    if (tsEnd - i === 4 && s.slice(i, tsEnd) === "type") {
+      const afterType = skipWsComments(s, tsEnd, n);
+      const nc = s.charCodeAt(afterType);
+      let isFrom = false;
+      if (nc === 102 /* 'f' */) {
+        let fe = afterType + 1;
+        while (fe < n && isIdentPart(s.charCodeAt(fe))) fe++;
+        if (fe - afterType === 4 && s.slice(afterType, fe) === "from") isFrom = true;
+      }
+      if (!isFrom && nc !== 44 /* ',' */ && nc !== 61 /* '=' */) {
+        isTypeOnly = true;
+        i = afterType;
+      }
+    }
+  }
+  let braceDepth = 0;
+  let clauseSafeForNodeModule = s.charCodeAt(i) === 123;
+  let namedCount = 0;
+  let sawAsInClause = false;
+  while (i < n) {
+    i = skipWsComments(s, i, n);
+    if (i >= n) return null;
+    const ch = s.charCodeAt(i);
+    if (braceDepth === 0 && ch === 61 /* '=' */) return null;
+    if (isTestOrScript && (ch === 34 || ch === 39)) return null;
+    if (ch === 123) {
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === 125) {
+      braceDepth--;
+      i++;
+      continue;
+    }
+    if (ch === 44 || ch === 42) {
+      if (ch === 42) clauseSafeForNodeModule = false;
+      i++;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      const ws = i;
+      i++;
+      while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+      const wl = i - ws;
+      if (braceDepth === 0 && wl === 4 && ch === 102 && s.slice(ws, i) === "from") {
+        i = skipWsComments(s, i, n);
+        const qc = s.charCodeAt(i);
+        if (qc !== 34 && qc !== 39) return null;
+        const r = readStringLiteral(s, i, n);
+        if (!r) return null;
+        const spec = r.val;
+        const isNodeMod = spec === "module" || spec === "node:module";
+        const allowNodeModule =
+          !isTypeOnly && isNodeMod && clauseSafeForNodeModule && namedCount > 0 && !sawAsInClause;
+        if (!isTypeOnly && isNodeMod && !allowNodeModule) return null;
+        return {
+          next: r.next,
+          lastTok: Tok.Str,
+          importEntry: { specifier: spec, typeOnly: isTypeOnly, allowNodeModule },
+        };
+      }
+      if (braceDepth === 1 && clauseSafeForNodeModule) {
+        const w = s.slice(ws, i);
+        if (w === "as") {
+          sawAsInClause = true;
+          clauseSafeForNodeModule = false;
+        } else if (w === "builtinModules" || w === "createRequire") {
+          namedCount++;
+        } else {
+          clauseSafeForNodeModule = false;
+        }
+      }
+      continue;
+    }
+    if (ch === 34 || ch === 39) {
+      const r = readStringLiteral(s, i, n);
+      if (!r) return null;
+      i = r.next;
+      clauseSafeForNodeModule = false;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+function handleExportKeyword(
+  s: string,
+  afterKw: number,
+  n: number,
+  lastTok: Tok,
+  isTestOrScript: boolean,
+): ScanImportResult | null {
+  if (lastTok === Tok.Dot || lastTok === Tok.QDot) {
+    return { next: afterKw, lastTok: Tok.Ident };
+  }
+  let i = skipWsComments(s, afterKw, n);
+  let ch = s.charCodeAt(i);
+  let isTypeOnly = false;
+  if (ch === 116 /* 't' */) {
+    let te = i + 1;
+    while (te < n && isIdentPart(s.charCodeAt(te))) te++;
+    if (te - i === 4 && s.slice(i, te) === "type") {
+      const afterType = skipWsComments(s, te, n);
+      const nc = s.charCodeAt(afterType);
+      if (nc === 42 || nc === 123) {
+        isTypeOnly = true;
+        i = afterType;
+        ch = nc;
+      } else {
+        return { next: afterKw, lastTok: Tok.RegexPre };
+      }
+    }
+  }
+  if (ch === 42 /* '*' */) {
+    i = skipWsComments(s, i + 1, n);
+    if (!isIdentStart(s.charCodeAt(i))) return null;
+    const ws = i;
+    i++;
+    while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+    const w = s.slice(ws, i);
+    if (w === "as") {
+      i = skipWsComments(s, i, n);
+      const nc = s.charCodeAt(i);
+      if (nc === 34 || nc === 39) {
+        if (isTestOrScript) return null;
+        const r = readStringLiteral(s, i, n);
+        if (!r) return null;
+        i = r.next;
+      } else if (isIdentStart(nc)) {
+        while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+      } else {
+        return null;
+      }
+      i = skipWsComments(s, i, n);
+      const fs = i;
+      while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+      if (s.slice(fs, i) !== "from") return null;
+    } else if (w !== "from") {
+      return null;
+    }
+    i = skipWsComments(s, i, n);
+    const qc = s.charCodeAt(i);
+    if (qc !== 34 && qc !== 39) return null;
+    const r = readStringLiteral(s, i, n);
+    if (!r) return null;
+    if (!isTypeOnly && (r.val === "module" || r.val === "node:module")) return null;
+    return {
+      next: r.next,
+      lastTok: Tok.Str,
+      importEntry: { specifier: r.val, typeOnly: isTypeOnly },
+    };
+  }
+  if (ch === 123 /* '{' */) {
+    i++;
+    let depth = 1;
+    while (depth > 0 && i < n) {
+      i = skipWsComments(s, i, n);
+      const bc = s.charCodeAt(i);
+      if (bc === 123) {
+        depth++;
+        i++;
+      } else if (bc === 125) {
+        depth--;
+        i++;
+      } else if (bc === 34 || bc === 39) {
+        if (isTestOrScript) return null;
+        const r = readStringLiteral(s, i, n);
+        if (!r) return null;
+        i = r.next;
+      } else {
+        i++;
+      }
+    }
+    if (depth !== 0) return null;
+    const afterBrace = i;
+    const fPos = skipWsComments(s, afterBrace, n);
+    if (s.charCodeAt(fPos) === 102 /* 'f' */) {
+      let fe = fPos + 1;
+      while (fe < n && isIdentPart(s.charCodeAt(fe))) fe++;
+      if (fe - fPos === 4 && s.slice(fPos, fe) === "from") {
+        const qPos = skipWsComments(s, fe, n);
+        const qc = s.charCodeAt(qPos);
+        if (qc !== 34 && qc !== 39) return null;
+        const r = readStringLiteral(s, qPos, n);
+        if (!r) return null;
+        if (!isTypeOnly && (r.val === "module" || r.val === "node:module")) return null;
+        return {
+          next: r.next,
+          lastTok: Tok.Str,
+          importEntry: { specifier: r.val, typeOnly: isTypeOnly },
+        };
+      }
+    }
+    return { next: afterBrace, lastTok: Tok.RBrace };
+  }
+  return { next: afterKw, lastTok: Tok.RegexPre };
+}
+
+/**
+ * Tight register-local single-pass scanner for non-JSX files without unicode escapes.
+ * Zero nested closures capturing the loop index `i`, so JavaScriptCore compiles it in FTL.
+ */
+function fastScanBody(
+  s: string,
+  isTestOrScript: boolean,
+  fixtures: Map<string, string[]>,
+  expectedDynImports: number,
+  scannedDynSet: Set<string> | undefined,
+  trackJsx: boolean,
+  initialImports?: Array<{ specifier: string; typeOnly: boolean; allowNodeModule?: boolean }>,
+): FastFileImports | null {
+  const imports: Array<{ specifier: string; typeOnly: boolean; allowNodeModule?: boolean }> =
+    initialImports ? [...initialImports] : [];
+  const fixtureStrings: string[] = [];
+  const unresolvedReasons: string[] = [];
+  const tplBraceStack: number[] = [];
+  const createElStack: Array<{
+    parenDepth: number;
+    braceDepth: number;
+    bracketDepth: number;
+    argIndex: number;
+  }> = [];
+  let parenDepth = 0;
+  let braceDepthAll = 0;
+  let bracketDepth = 0;
+  const n = s.length;
+  let i = 0;
+  let lastTok = Tok.RegexPre;
+  let lastIdentStart = 0;
+  let lastIdentEnd = 0;
+  let prevIdentWasSpyOn = false;
+  let dynImportCallsSeen = 0;
+
+  while (i < n) {
+    const c = s.charCodeAt(i);
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+
+    // String literals: " or '
+    if (c === 34 || c === 39) {
+      const fullStart = i;
+      const contentStart = i + 1;
+      i++;
+      let hasEscape = false;
+      let isPlainWord = true;
+      let isSimpleToken = true;
+      let hasDot = false;
+      let closed = false;
+      while (i < n) {
+        const ch = s.charCodeAt(i);
+        if (ch === 92) {
+          hasEscape = true;
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          closed = true;
+          i++;
+          break;
+        }
+        if (ch === 10 || ch === 13) return null;
+        if (isTestOrScript && !hasEscape) {
+          if (ch === 46) {
+            hasDot = true;
+            isPlainWord = false;
+          } else if (ch === 47) {
+            isPlainWord = false;
+          } else if (!(
+            (ch >= 97 && ch <= 122) ||
+            (ch >= 65 && ch <= 90) ||
+            (ch >= 48 && ch <= 57) ||
+            ch === 95 ||
+            ch === 45
+          )) {
+            isPlainWord = false;
+            isSimpleToken = false;
+          }
+        }
+        i++;
+      }
+      if (!closed) return null;
+      if (isTestOrScript) {
+        const contentEnd = i - 1;
+        let candidate: string | undefined;
+        if (lastTok === Tok.Plus) {
+          const val = hasEscape
+            ? decodeJsString(s.slice(fullStart, i))
+            : s.slice(contentStart, contentEnd);
+          if (val === null) return null;
+          if (computedSourceTail.test(val)) return null;
+          if (mightMatchFixture(val, fixtures)) candidate = val;
+        } else if (!hasEscape) {
+          if (contentEnd > contentStart) {
+            if (isPlainWord) {
+              const sub = s.slice(contentStart, contentEnd);
+              if (fixtures.has(sub)) candidate = sub;
+            } else if (isSimpleToken || hasDot) {
+              const sub = s.slice(contentStart, contentEnd);
+              if (mightMatchFixture(sub, fixtures)) candidate = sub;
+            }
+          }
+        } else {
+          const val = decodeJsString(s.slice(fullStart, i));
+          if (val === null) return null;
+          if (mightMatchFixture(val, fixtures)) candidate = val;
+        }
+        if (candidate !== undefined) {
+          if (trackJsx && createElStack.length) {
+            const top = createElStack[createElStack.length - 1]!;
+            if (
+              top.parenDepth === parenDepth &&
+              top.braceDepth === braceDepthAll &&
+              top.bracketDepth === bracketDepth
+            ) {
+              if (top.argIndex === 0) candidate = undefined;
+              else if (top.argIndex >= 2) return null;
+            }
+          }
+          if (candidate !== undefined) fixtureStrings.push(candidate);
+        }
+      }
+      lastTok = Tok.Str;
+      prevIdentWasSpyOn = false;
+      continue;
+    }
+
+    // Template literal start ` or template continuation after }
+    if (
+      c === 96 ||
+      (c === 125 && tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === 0)
+    ) {
+      const isTail = c === 125;
+      if (isTail) tplBraceStack.pop();
+      const contentStart = i + 1;
+      i++;
+      let hasEscape = false;
+      let isPlainWord = true;
+      let isSimpleToken = true;
+      let hasDot = false;
+      let done = false;
+      while (i < n) {
+        const ch = s.charCodeAt(i);
+        if (ch === 92) {
+          hasEscape = true;
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          const contentEnd = i;
+          i++;
+          if (isTestOrScript) {
+            if (isTail) {
+              const val = hasEscape
+                ? decodeJsString("`" + s.slice(contentStart, contentEnd) + "`")
+                : s.slice(contentStart, contentEnd);
+              if (val === null) return null;
+              if (computedSourceTail.test(val)) return null;
+              if (mightMatchFixture(val, fixtures)) fixtureStrings.push(val);
+            } else if (lastTok === Tok.Plus) {
+              const val = hasEscape
+                ? decodeJsString("`" + s.slice(contentStart, contentEnd) + "`")
+                : s.slice(contentStart, contentEnd);
+              if (val === null) return null;
+              if (computedSourceTail.test(val)) return null;
+              if (mightMatchFixture(val, fixtures)) fixtureStrings.push(val);
+            } else if (!hasEscape) {
+              if (contentEnd > contentStart) {
+                if (isPlainWord) {
+                  const sub = s.slice(contentStart, contentEnd);
+                  if (fixtures.has(sub)) fixtureStrings.push(sub);
+                } else if (isSimpleToken || hasDot) {
+                  const sub = s.slice(contentStart, contentEnd);
+                  if (mightMatchFixture(sub, fixtures)) fixtureStrings.push(sub);
+                }
+              }
+            } else {
+              const val = decodeJsString("`" + s.slice(contentStart, contentEnd) + "`");
+              if (val === null) return null;
+              if (mightMatchFixture(val, fixtures)) fixtureStrings.push(val);
+            }
+          }
+          lastTok = Tok.Str;
+          prevIdentWasSpyOn = false;
+          done = true;
+          break;
+        }
+        if (ch === 36 && s.charCodeAt(i + 1) === 123) {
+          const contentEnd = i;
+          i += 2;
+          tplBraceStack.push(0);
+          if (isTestOrScript) {
+            if (!hasEscape) {
+              if (contentEnd > contentStart) {
+                if (isPlainWord) {
+                  const sub = s.slice(contentStart, contentEnd);
+                  if (fixtures.has(sub)) fixtureStrings.push(sub);
+                } else if (isSimpleToken || hasDot) {
+                  const sub = s.slice(contentStart, contentEnd);
+                  if (mightMatchFixture(sub, fixtures)) fixtureStrings.push(sub);
+                }
+              }
+            } else {
+              const val = decodeJsString("`" + s.slice(contentStart, contentEnd) + "`");
+              if (val === null) return null;
+              if (mightMatchFixture(val, fixtures)) fixtureStrings.push(val);
+            }
+          }
+          lastTok = Tok.RegexPre;
+          prevIdentWasSpyOn = false;
+          done = true;
+          break;
+        }
+        if (isTestOrScript && !hasEscape) {
+          if (ch === 46) {
+            hasDot = true;
+            isPlainWord = false;
+          } else if (ch === 47) {
+            isPlainWord = false;
+          } else if (!(
+            (ch >= 97 && ch <= 122) ||
+            (ch >= 65 && ch <= 90) ||
+            (ch >= 48 && ch <= 57) ||
+            ch === 95 ||
+            ch === 45
+          )) {
+            isPlainWord = false;
+            isSimpleToken = false;
+          }
+        }
+        i++;
+      }
+      if (!done) return null;
+      continue;
+    }
+
+    // Slash: comment, regex, or division
+    if (c === 47) {
+      const next = s.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = s.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = s.indexOf("*/", i + 2);
+        if (close === -1) return null;
+        i = close + 2;
+        continue;
+      }
+      if (
+        lastTok === Tok.RegexPre ||
+        lastTok === Tok.LParen ||
+        lastTok === Tok.LBracket ||
+        lastTok === Tok.LBrace ||
+        lastTok === Tok.Comma ||
+        lastTok === Tok.Colon ||
+        lastTok === Tok.Eq ||
+        lastTok === Tok.Arrow ||
+        lastTok === Tok.Plus ||
+        lastTok === Tok.Typeof ||
+        (lastTok === Tok.Ident &&
+          lastIdentEnd > lastIdentStart &&
+          lastIdentEnd - lastIdentStart <= 10 &&
+          REGEX_KEYWORDS.has(s.slice(lastIdentStart, lastIdentEnd)))
+      ) {
+        i++;
+        let inClass = false;
+        let closed = false;
+        while (i < n) {
+          const ch = s.charCodeAt(i);
+          if (ch === 92) {
+            i += 2;
+            continue;
+          }
+          if (ch === 91) inClass = true;
+          else if (ch === 93) inClass = false;
+          else if (ch === 47 && !inClass) {
+            i++;
+            while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+            closed = true;
+            break;
+          } else if (ch === 10 || ch === 13) {
+            return null;
+          }
+          i++;
+        }
+        if (!closed) return null;
+        lastTok = Tok.DivPre;
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (lastTok === Tok.RParen) {
+        const nextSlash = s.indexOf("/", i + 1);
+        const nextLine = s.indexOf("\n", i + 1);
+        if (nextSlash !== -1 && (nextLine === -1 || nextSlash < nextLine)) return null;
+        i += next === 61 ? 2 : 1;
+        lastTok = Tok.RegexPre;
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (lastTok === Tok.DivPre || lastTok === Tok.Ident || lastTok === Tok.Str) {
+        i += next === 61 ? 2 : 1;
+        lastTok = Tok.RegexPre;
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      return null;
+    }
+
+    // Identifiers and keywords
+    if (isIdentStart(c)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(s.charCodeAt(i))) i++;
+      if (i < n && s.charCodeAt(i) >= 128) return null;
+      const len = i - start;
+
+      if (len === 6 && c === 105 /* 'i' */ && s.slice(start, i) === "import") {
+        const res = handleImportKeyword(s, i, n, lastTok, isTestOrScript, fixtures, scannedDynSet);
+        if (!res) return null;
+        i = res.next;
+        lastTok = res.lastTok;
+        lastIdentStart = 0;
+        lastIdentEnd = 0;
+        if (res.importEntry) imports.push(res.importEntry);
+        if (res.dynImport) dynImportCallsSeen++;
+        if (res.fixture) fixtureStrings.push(res.fixture);
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (len === 6 && c === 101 /* 'e' */ && s.slice(start, i) === "export") {
+        const res = handleExportKeyword(s, i, n, lastTok, isTestOrScript);
+        if (!res) return null;
+        i = res.next;
+        lastTok = res.lastTok;
+        lastIdentStart = 0;
+        lastIdentEnd = 0;
+        if (res.importEntry) imports.push(res.importEntry);
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (len === 7 && c === 114 /* 'r' */ && s.slice(start, i) === "require") {
+        return null;
+      }
+      if (len === 13 && c === 99 /* 'c' */ && s.slice(start, i) === "createRequire") {
+        return null;
+      }
+      if (len === 3 && c === 66 /* 'B' */ && s.slice(start, i) === "Bun") {
+        if (lastTok !== Tok.Dot && lastTok !== Tok.QDot && lastTok !== Tok.Typeof) {
+          const pPos = skipWsComments(s, i, n);
+          const pc = s.charCodeAt(pPos);
+          if (pc === 46 || (pc === 63 && s.charCodeAt(pPos + 1) === 46)) {
+            let p = skipWsComments(s, pPos + (pc === 63 ? 2 : 1), n);
+            const ps = p;
+            if (!isIdentStart(s.charCodeAt(p))) return null;
+            p++;
+            while (p < n && isIdentPart(s.charCodeAt(p))) p++;
+            const prop = s.slice(ps, p);
+            if (prop === "resolve" || prop === "resolveSync" || prop === "require") return null;
+            i = p;
+            lastTok = Tok.Ident;
+            lastIdentStart = 0;
+            lastIdentEnd = 0;
+            prevIdentWasSpyOn = false;
+            continue;
+          }
+          if (pc === 58) {
+            lastTok = Tok.Ident;
+            lastIdentStart = 0;
+            lastIdentEnd = 0;
+            prevIdentWasSpyOn = false;
+            continue;
+          }
+          if (prevIdentWasSpyOn && lastTok === Tok.LParen && pc === 44) {
+            const afterComma = skipWsComments(s, pPos + 1, n);
+            const qc = s.charCodeAt(afterComma);
+            if (qc === 34 || qc === 39) {
+              unresolvedReasons.push("Unsupported loader object or resolver alias");
+              lastTok = Tok.Ident;
+              lastIdentStart = 0;
+              lastIdentEnd = 0;
+              prevIdentWasSpyOn = false;
+              continue;
+            }
+          }
+          return null;
+        }
+        lastTok = Tok.Ident;
+        lastIdentStart = 0;
+        lastIdentEnd = 0;
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (len === 6 && c === 109 /* 'm' */ && s.slice(start, i) === "module") {
+        if (lastTok !== Tok.Dot && lastTok !== Tok.QDot) {
+          const pPos = skipWsComments(s, i, n);
+          const pc = s.charCodeAt(pPos);
+          if (pc === 46 || (pc === 63 && s.charCodeAt(pPos + 1) === 46)) {
+            let p = skipWsComments(s, pPos + (pc === 63 ? 2 : 1), n);
+            const ps = p;
+            if (!isIdentStart(s.charCodeAt(p))) return null;
+            p++;
+            while (p < n && isIdentPart(s.charCodeAt(p))) p++;
+            const prop = s.slice(ps, p);
+            if (
+              prop === "require" ||
+              prop === "createRequire" ||
+              prop === "_load" ||
+              prop === "constructor"
+            )
+              return null;
+            i = p;
+            lastTok = Tok.Ident;
+            lastIdentStart = 0;
+            lastIdentEnd = 0;
+            prevIdentWasSpyOn = false;
+            continue;
+          }
+          if (pc === 91 || lastTok === Tok.Eq || lastTok === Tok.LParen || lastTok === Tok.Comma) {
+            const isArrow = pc === 61 && s.charCodeAt(pPos + 1) === 62;
+            if (pc !== 58 && !isArrow) return null;
+          }
+        }
+        lastTok = Tok.Ident;
+        lastIdentStart = 0;
+        lastIdentEnd = 0;
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (trackJsx && len === 5 && c === 82 /* 'R' */ && s.slice(start, i) === "React") {
+        const dPos = skipWsComments(s, i, n);
+        if (s.charCodeAt(dPos) === 46) {
+          let p = skipWsComments(s, dPos + 1, n);
+          const ps = p;
+          while (p < n && isIdentPart(s.charCodeAt(p))) p++;
+          if (p - ps === 13 && s.slice(ps, p) === "createElement") {
+            const lp = skipWsComments(s, p, n);
+            if (s.charCodeAt(lp) === 40) {
+              i = lp + 1;
+              parenDepth++;
+              createElStack.push({
+                parenDepth,
+                braceDepth: braceDepthAll,
+                bracketDepth,
+                argIndex: 0,
+              });
+              lastTok = Tok.LParen;
+              prevIdentWasSpyOn = false;
+              continue;
+            }
+          }
+        }
+      }
+      if (len === 6 && c === 116 /* 't' */ && s.slice(start, i) === "typeof") {
+        lastTok = Tok.Typeof;
+        lastIdentStart = 0;
+        lastIdentEnd = 0;
+        prevIdentWasSpyOn = false;
+        continue;
+      }
+      if (len === 5 && c === 115 /* 's' */ && s.slice(start, i) === "spyOn") {
+        lastTok = Tok.Ident;
+        lastIdentStart = start;
+        lastIdentEnd = i;
+        prevIdentWasSpyOn = true;
+        continue;
+      }
+      lastTok = Tok.Ident;
+      lastIdentStart = start;
+      lastIdentEnd = i;
+      prevIdentWasSpyOn = false;
+      continue;
+    }
+
+    // Numbers
+    if (c >= 48 && c <= 57) {
+      i++;
+      while (i < n) {
+        const ch = s.charCodeAt(i);
+        if (
+          (ch >= 48 && ch <= 57) ||
+          (ch >= 65 && ch <= 90) ||
+          (ch >= 97 && ch <= 122) ||
+          ch === 95 ||
+          ch === 46
+        ) {
+          i++;
+        } else {
+          break;
+        }
+      }
+      lastTok = Tok.DivPre;
+      prevIdentWasSpyOn = false;
+      continue;
+    }
+
+    // Punctuation & delimiters
+    switch (c) {
+      case 40: // (
+        if (trackJsx) parenDepth++;
+        lastTok = Tok.LParen;
+        i++;
+        continue;
+      case 41: // )
+        if (trackJsx) {
+          const top = createElStack[createElStack.length - 1];
+          if (top && top.parenDepth === parenDepth) createElStack.pop();
+          parenDepth--;
+        }
+        lastTok = Tok.RParen;
+        prevIdentWasSpyOn = false;
+        i++;
+        continue;
+      case 123: // {
+        if (tplBraceStack.length) tplBraceStack[tplBraceStack.length - 1]!++;
+        if (trackJsx) braceDepthAll++;
+        lastTok = Tok.LBrace;
+        prevIdentWasSpyOn = false;
+        i++;
+        continue;
+      case 125: // }
+        if (tplBraceStack.length) tplBraceStack[tplBraceStack.length - 1]!--;
+        if (trackJsx) braceDepthAll--;
+        lastTok = Tok.RBrace;
+        prevIdentWasSpyOn = false;
+        i++;
+        continue;
+      case 91: // [
+        if (trackJsx) bracketDepth++;
+        lastTok = Tok.LBracket;
+        prevIdentWasSpyOn = false;
+        i++;
+        continue;
+      case 93: // ]
+        if (trackJsx) bracketDepth--;
+        lastTok = Tok.DivPre;
+        prevIdentWasSpyOn = false;
+        i++;
+        continue;
+      case 44: // ,
+        if (trackJsx && createElStack.length) {
+          const top = createElStack[createElStack.length - 1]!;
+          if (
+            top.parenDepth === parenDepth &&
+            top.braceDepth === braceDepthAll &&
+            top.bracketDepth === bracketDepth
+          ) {
+            top.argIndex++;
+          }
+        }
+        lastTok = Tok.Comma;
+        prevIdentWasSpyOn = false;
+        i++;
+        continue;
+      case 46: // .
+        if (s.charCodeAt(i + 1) === 46 && s.charCodeAt(i + 2) === 46) {
+          i += 3;
+          lastTok = Tok.RegexPre;
+        } else {
+          i++;
+          lastTok = Tok.Dot;
+        }
+        prevIdentWasSpyOn = false;
+        continue;
+      case 63: // ?
+        if (s.charCodeAt(i + 1) === 46) {
+          const afterDot = s.charCodeAt(i + 2);
+          if (!(afterDot >= 48 && afterDot <= 57)) {
+            i += 2;
+            lastTok = Tok.QDot;
+            prevIdentWasSpyOn = false;
+            continue;
+          }
+        }
+        i++;
+        lastTok = Tok.RegexPre;
+        prevIdentWasSpyOn = false;
+        continue;
+      case 58: // :
+        i++;
+        lastTok = Tok.Colon;
+        prevIdentWasSpyOn = false;
+        continue;
+      case 61: // =
+        if (s.charCodeAt(i + 1) === 62) {
+          i += 2;
+          lastTok = Tok.Arrow;
+        } else if (s.charCodeAt(i + 1) === 61) {
+          i += s.charCodeAt(i + 2) === 61 ? 3 : 2;
+          lastTok = Tok.RegexPre;
+        } else {
+          i++;
+          lastTok = Tok.Eq;
+        }
+        prevIdentWasSpyOn = false;
+        continue;
+      case 43: // +
+        if (s.charCodeAt(i + 1) === 43) {
+          i += 2;
+          lastTok = Tok.DivPre;
+        } else if (s.charCodeAt(i + 1) === 61) {
+          i += 2;
+          lastTok = Tok.RegexPre;
+        } else {
+          i++;
+          lastTok = Tok.Plus;
+        }
+        prevIdentWasSpyOn = false;
+        continue;
+      case 45: // -
+        if (s.charCodeAt(i + 1) === 45) {
+          i += 2;
+          lastTok = Tok.DivPre;
+        } else {
+          i++;
+          lastTok = Tok.RegexPre;
+        }
+        prevIdentWasSpyOn = false;
+        continue;
+      case 33: // !
+        if (
+          s.charCodeAt(i + 1) !== 61 &&
+          (lastTok === Tok.Ident || lastTok === Tok.RParen || lastTok === Tok.DivPre)
+        ) {
+          i++;
+          lastTok = Tok.DivPre;
+        } else {
+          i++;
+          lastTok = Tok.RegexPre;
+        }
+        prevIdentWasSpyOn = false;
+        continue;
+      case 59: // ;
+      case 126: // ~
+      case 42: // *
+      case 37: // %
+      case 60: // <
+      case 62: // >
+      case 38: // &
+      case 124: // |
+      case 94: // ^
+        i++;
+        lastTok = Tok.RegexPre;
+        prevIdentWasSpyOn = false;
+        continue;
+      default:
+        i++;
+        lastTok = Tok.None;
+        prevIdentWasSpyOn = false;
+        continue;
+    }
+  }
+
+  if (dynImportCallsSeen !== expectedDynImports) return null;
+  return {
+    imports,
+    fixtureStrings,
+    unresolved: unresolvedReasons.length ? unresolvedReasons : undefined,
+  };
+}
+
+/**
+ * Fast-path import and fixture-string extractor backed by `Bun.Transpiler.scanImports()` and,
+ * when test/script files or comments/type-only imports require lexical inspection, a
+ * register-local single-pass scanner (plus `jsx: "react"` transpilation with exact TS-type
+ * fixture preservation verification for TSX/JSX). Returns `null` to fall back to
+ * `ts.createSourceFile` on any dynamic/indirect loader, syntax error, declaration owner, or
+ * ambiguous edge.
+ */
+function tryFastDiscoverFile(
+  file: string,
+  source: string,
+  isTestOrScript: boolean,
+  fixtures: Map<string, string[]>,
+): FastFileImports | null {
+  const jsx = /\.[jt]sx$/i.test(file);
+
+  let scanned: Bun.Import[];
+  try {
+    scanned = transpilerFor(file).scanImports(source);
+  } catch {
+    return null;
+  }
+
+  // Tier 1A: fast path for non-test/script `src/` files without loader/module/export-type markers.
+  if (
+    !isTestOrScript &&
+    !hasAsciiUnicodeEscape(source) &&
+    !RAW_UNSAFE_SRC.test(source) &&
+    scanned.every(
+      (entry) =>
+        entry.path !== "module" &&
+        entry.path !== "node:module" &&
+        (entry.kind === "import-statement" ||
+          (jsx && entry.kind === "require-call" && JSX_SYNTHETIC_IMPORTS.has(entry.path))),
+    )
+  ) {
+    const hasTypeImport = source.includes("type") && RAW_TYPE_IMPORT_HEAD.test(source);
+    if (!hasTypeImport) {
+      const imports: Array<{ specifier: string; typeOnly: boolean }> = [];
+      for (const entry of scanned) {
+        if (entry.kind === "import-statement")
+          imports.push({ specifier: entry.path, typeOnly: false });
+      }
+      return { imports, fixtureStrings: [] };
+    }
+    const end = leadingImportsEnd(source);
+    if (end >= 0 && !RAW_IMPORT_HEAD.test(source.slice(end))) {
+      const leading = end > 0 ? scanLeadingImports(source.slice(0, end)) : [];
+      if (leading !== null) {
+        const imports: Array<{ specifier: string; typeOnly: boolean }> = [...leading];
+        const seenRuntime = new Set<string>();
+        for (const item of leading) {
+          if (!item.typeOnly) seenRuntime.add(item.specifier);
+        }
+        for (const entry of scanned) {
+          if (entry.kind === "import-statement" && !seenRuntime.has(entry.path)) {
+            seenRuntime.add(entry.path);
+            imports.push({ specifier: entry.path, typeOnly: false });
+          }
+        }
+        return { imports, fixtureStrings: [] };
+      }
+    }
+  }
+
+  if (hasAsciiUnicodeEscape(source)) return null;
+
+  let scanSource = source;
+  let initialImports:
+    | Array<{ specifier: string; typeOnly: boolean; allowNodeModule?: boolean }>
+    | undefined;
+  let jsxLeadEnd = 0;
+
+  if (jsx) {
+    if (
+      (source.includes("declare") && RAW_DECLARE_MODULE.test(source)) ||
+      (source.includes("import") &&
+        (RAW_DYNAMIC_IMPORT.test(source) || RAW_IMPORT_EQ.test(source))) ||
+      (source.includes("export") && source.includes("type") && RAW_EXPORT_TYPE_FROM.test(source))
+    ) {
+      return null;
+    }
+    const end = leadingImportsEnd(source);
+    if (
+      end < 0 ||
+      (source.slice(end).includes("type") && RAW_TYPE_IMPORT_HEAD.test(source.slice(end))) ||
+      (isTestOrScript &&
+        (RAW_LEADING_ATTR.test(source.slice(0, end)) ||
+          RAW_LEADING_DIRECTIVE.test(source.slice(0, end))))
+    ) {
+      return null;
+    }
+    const leading = end > 0 ? scanLeadingImports(source.slice(0, end)) : [];
+    if (leading === null) return null;
+    initialImports = leading;
+    jsxLeadEnd = end;
+    try {
+      const tx = /\.tsx$/i.test(file) ? jsxReactTranspilers.tsx : jsxReactTranspilers.jsx;
+      scanSource = tx.transformSync(source);
+    } catch {
+      return null;
+    }
+  }
+
+  let expectedDynImports = 0;
+  let scannedDynSet: Set<string> | undefined;
+  for (const entry of scanned) {
+    if (entry.kind === "dynamic-import") {
+      expectedDynImports++;
+      (scannedDynSet ??= new Set()).add(entry.path);
+    } else if (
+      entry.kind !== "import-statement" &&
+      !(jsx && entry.kind === "require-call" && JSX_SYNTHETIC_IMPORTS.has(entry.path))
+    ) {
+      return null;
+    }
+  }
+
+  const result = fastScanBody(
+    scanSource,
+    isTestOrScript,
+    fixtures,
+    expectedDynImports,
+    scannedDynSet,
+    jsx && isTestOrScript,
+    initialImports,
+  );
+  if (!result) return null;
+
+  // For TSX/JSX test/script files, `transformSync` erases TypeScript type annotations (e.g.
+  // `geometry?: "fixture"`), which the AST walker still visits as string literals. Verify that
+  // every quoted fixture-stem string in the original body is already accounted for; otherwise
+  // fall back to `parseSource` to preserve exact parity.
+  if (jsx && isTestOrScript) {
+    const body = source.slice(jsxLeadEnd);
+    if (hasAsciiStringEscape(body)) return null;
+    const foundSet = new Set(result.fixtureStrings);
+    const importSpecs = new Set(result.imports.map((entry) => entry.specifier));
+    for (const match of body.matchAll(RAW_QUOTED_SIMPLE)) {
+      const val = match[1]!;
+      if (!foundSet.has(val) && !importSpecs.has(val) && fixtures.has(stem(val))) {
+        return null;
+      }
+    }
+  }
+  return result;
+}
+
 const LOADER_IDENTIFIERS = new Set(["require", "createRequire", "globalThis", "global"]);
 
-function initializerUsesLoader(expr: ts.Expression): boolean {
+function initializerUsesLoader(expr: ts.Expression, exprParent: ts.Node): boolean {
   let unsafe = false;
-  const visit = (node: ts.Node) => {
+  const visit = (node: ts.Node, parent: ts.Node) => {
     if (unsafe) return;
     if (node.kind === ts.SyntaxKind.ImportKeyword) {
       unsafe = true;
       return;
     }
     if (ts.isMetaProperty(node)) {
-      const parent = node.parent;
       const isStaticPathMeta =
         ts.isPropertyAccessExpression(parent) &&
         parent.expression === node &&
@@ -75,7 +1445,6 @@ function initializerUsesLoader(expr: ts.Expression): boolean {
       }
     }
     if (ts.isIdentifier(node)) {
-      const parent = node.parent;
       const isPropertyKey =
         (ts.isPropertyAssignment(parent) && parent.name === node) ||
         (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
@@ -85,9 +1454,9 @@ function initializerUsesLoader(expr: ts.Expression): boolean {
         return;
       }
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (child) => visit(child, node));
   };
-  visit(expr);
+  visit(expr, exprParent);
   return unsafe;
 }
 
@@ -104,10 +1473,10 @@ function bindingNamesFromDeclaration(node: ts.Node): Array<{ name: string; safe:
   let safe = true;
   if (ts.isVariableDeclaration(node)) {
     collectBindingNames(node.name, names);
-    if (node.initializer && initializerUsesLoader(node.initializer)) safe = false;
+    if (node.initializer && initializerUsesLoader(node.initializer, node)) safe = false;
   } else if (ts.isParameter(node)) {
     collectBindingNames(node.name, names);
-    if (node.initializer && initializerUsesLoader(node.initializer)) safe = false;
+    if (node.initializer && initializerUsesLoader(node.initializer, node)) safe = false;
   } else if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
     if (node.name) names.add(node.name.text);
   } else if (ts.isCatchClause(node) && node.variableDeclaration) {
@@ -181,11 +1550,16 @@ function collectImmediateBindings(container: ts.Node): Map<string, boolean> {
 }
 
 /** Resolve whether a bare `module` identifier is a safe local lexical binding (#5174). */
-function isSafeLocalModuleBinding(node: ts.Identifier, ast: ts.SourceFile): boolean {
+function isSafeLocalModuleBinding(
+  node: ts.Identifier,
+  ast: ts.SourceFile,
+  ancestors: readonly ts.Node[],
+): boolean {
   if (node.text !== "module") return false;
   // Walk enclosing lexical scopes from innermost to outermost; fail closed on eval/with/shadowing.
   let foundSafe: boolean | undefined;
-  for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+  for (let idx = ancestors.length - 1; idx >= 0; idx--) {
+    const current = ancestors[idx]!;
     if (ts.isWithStatement(current)) return false;
     if (
       ts.isBlock(current) ||
@@ -236,18 +1610,21 @@ function isSafeLocalModuleBinding(node: ts.Identifier, ast: ts.SourceFile): bool
   return !unsafe;
 }
 
-function lexicalScope(node: ts.Node): string {
+function lexicalScope(ancestors: readonly ts.Node[]): string {
   const names: string[] = [];
-  for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+  for (let idx = ancestors.length - 1; idx >= 0; idx--) {
+    const parent = ancestors[idx]!;
+    if (ts.isSourceFile(parent)) break;
     if (ts.isFunctionDeclaration(parent) && parent.name) names.unshift(parent.name.text);
     else if (ts.isMethodDeclaration(parent) && ts.isIdentifier(parent.name))
       names.unshift(parent.name.text);
     else if (
       (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) &&
-      ts.isVariableDeclaration(parent.parent) &&
-      ts.isIdentifier(parent.parent.name)
+      idx > 0 &&
+      ts.isVariableDeclaration(ancestors[idx - 1]!) &&
+      ts.isIdentifier((ancestors[idx - 1] as ts.VariableDeclaration).name)
     )
-      names.unshift(parent.parent.name.text);
+      names.unshift(((ancestors[idx - 1] as ts.VariableDeclaration).name as ts.Identifier).text);
   }
   return names.join("/");
 }
@@ -352,7 +1729,9 @@ export function discoverUnitImports(
   root: string,
   explicitDeclarations?: readonly UnitInputDeclaration[],
   view?: Pick<TreeViewLike, "content">,
+  options?: { fastPath?: boolean },
 ): UnitImportGraph {
+  const useFastPath = options?.fastPath !== false;
   root = realpathSync(root);
   const roots = TEST_ROOTS.filter((path) => existsSync(join(root, path)));
   const tests = discoverTests(root, roots),
@@ -449,6 +1828,14 @@ export function discoverUnitImports(
   };
   for (const path of roots) inventory(path);
   const visited = new Set<string>();
+  const queued = new Set<string>();
+  const queue: string[] = [];
+  const enqueue = (file: string) => {
+    if (!queued.has(file)) {
+      queued.add(file);
+      queue.push(file);
+    }
+  };
   const input = (owner: string, target: string) => {
     const consumers = reverse.get(target) ?? new Set<string>();
     consumers.add(owner);
@@ -462,15 +1849,25 @@ export function discoverUnitImports(
   // Resolution reads package scopes as well as source bytes. Include absent
   // scopes too: adding/deleting package.json can redirect the same import.
   // These are metadata inputs, not missing executable source dependencies.
+  const scopePathsCache = new Map<string, string[]>();
+  const scopePaths = (target: string): string[] => {
+    const dir = dirname(target);
+    let list = scopePathsCache.get(dir);
+    if (!list) {
+      list = [];
+      for (let d = dir; d !== "."; d = dirname(d)) list.push(`${d}/package.json`);
+      list.push("package.json");
+      scopePathsCache.set(dir, list);
+    }
+    return list;
+  };
   const scopes = (owner: string, target: string) => {
-    for (let dir = dirname(target); dir !== "."; dir = dirname(dir))
-      input(owner, `${dir}/package.json`);
-    input(owner, "package.json");
+    for (const pkgJson of scopePaths(target)) input(owner, pkgJson);
   };
   const edge = (owner: string, target: string) => {
     input(owner, target);
     scopes(owner, target);
-    visit(target);
+    enqueue(target);
   };
   const applyTarget = (owner: string, target: string) => {
     const absolute = resolve(root, target);
@@ -531,11 +1928,12 @@ export function discoverUnitImports(
     const absolute = resolve(root, file);
     let source: string;
     try {
+      const stat = lstatSync(absolute);
       if (
         inside(root, absolute) !== file ||
         realpathSync(absolute) !== absolute ||
-        !(lstatSync(absolute).mode & 0o444) ||
-        !lstatSync(absolute).isFile()
+        !(stat.mode & 0o444) ||
+        !stat.isFile()
       ) {
         unknown(file, "Unsupported, unreadable or symbolic input");
         return;
@@ -546,44 +1944,10 @@ export function discoverUnitImports(
       unknown(file, "Missing or unreadable input");
       return;
     }
-    const ast = parseSource(file, source);
-    if (
-      (ast as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics
-        .length
-    )
-      unknown(file, "Invalid source");
     const ownerDeclarations = declared.get(file);
-    const uses = new Set<string>(),
-      sites = new Set<string>();
-    const covered = new Set<ts.Node>();
-    const markSubtreeCovered = (node: ts.Node) => {
-      covered.add(node);
-      ts.forEachChild(node, markSubtreeCovered);
-    };
-    const declarationAt = (node: ts.Node): UnitIndirectInput | undefined => {
-      if (!ownerDeclarations) return undefined;
-      const expression = node.getText(ast);
-      const general = ownerDeclarations.get(expression);
-      const scoped = ownerDeclarations.get(`${lexicalScope(node)}\0${expression}`);
-      if (general && scoped) {
-        unknown(file, `Ambiguous declaration scope: ${expression}`);
-        return undefined;
-      }
-      return scoped ?? general;
-    };
-    const matchDeclaration = (node: ts.Node): boolean => {
-      const declaration = declarationAt(node);
-      if (!declaration) return false;
-      const key = inputKey(declaration);
-      if (sites.has(key)) {
-        unknown(file, `Ambiguous declaration site: ${declaration.expression}`);
-        return false;
-      }
-      sites.add(key);
-      uses.add(key);
-      for (const target of declaration.targets) applyTarget(file, target);
-      return true;
-    };
+    const isTestOrScript = testOrScriptFile.test(file);
+    let ownScoped = false;
+    const seenImports = new Set<string>();
     const imported = (
       specifier: string,
       typeOnly = false,
@@ -596,8 +1960,20 @@ export function discoverUnitImports(
       if (!typeOnly && !allowNodeModule && (specifier === "module" || specifier === "node:module"))
         unknown(file, "Unsupported module loader access");
       if (builtins.has(specifier) || specifier.startsWith("bun:")) return;
-      const fromRel = inside(root, fromFile) ?? file;
-      scopes(file, fromRel);
+      const dedupeKey =
+        fromFile === absolute
+          ? `${typeOnly ? "t" : "r"}\0${specifier}`
+          : `${typeOnly ? "t" : "r"}\0${fromFile}\0${specifier}`;
+      if (seenImports.has(dedupeKey)) return;
+      seenImports.add(dedupeKey);
+      if (fromFile === absolute) {
+        if (!ownScoped) {
+          ownScoped = true;
+          scopes(file, file);
+        }
+      } else {
+        scopes(file, inside(root, fromFile) ?? file);
+      }
       const result = typeOnly
         ? resolveTypeOnly(view, specifier, fromFile)
         : resolveRuntime(view, specifier, fromFile);
@@ -625,8 +2001,87 @@ export function discoverUnitImports(
       }
       edge(file, target);
     };
+    const matchFixtureText = (text: string) => {
+      if (!text) return;
+      if (PLAIN_WORD.test(text)) {
+        const targets = fixtures.get(text);
+        if (targets?.length) {
+          for (const target of targets) edge(file, target);
+        }
+        return;
+      }
+      // Fixed names also occur in shell payloads or extension-appending helpers.
+      // This never evaluates interpolations; ambiguous names retain all matches.
+      const values = SIMPLE_FIXTURE_TOKEN.test(text)
+        ? [text]
+        : text.includes(".")
+          ? [...text.matchAll(EMBEDDED_FIXTURE_PATH)].map((match) => match[1]!)
+          : [];
+      for (const value of values) {
+        const targets = fixtures.get(stem(value));
+        if (!targets?.length) continue;
+        const resolved = value.startsWith(".")
+          ? resolveRuntime(view, value, absolute)?.resolvedFileName
+          : undefined;
+        for (const target of targets)
+          if (!resolved || resolve(root, target) === resolved) edge(file, target);
+      }
+    };
+    if (useFastPath && !ownerDeclarations) {
+      const fast = tryFastDiscoverFile(file, source, isTestOrScript, fixtures);
+      if (fast) {
+        for (const entry of fast.imports)
+          imported(entry.specifier, entry.typeOnly, absolute, entry.allowNodeModule === true);
+        if (fast.unresolved) {
+          for (const reason of fast.unresolved) unknown(file, reason);
+        }
+        for (const text of fast.fixtureStrings) matchFixtureText(text);
+        return;
+      }
+    }
+    const ast = parseSource(file, source, false);
+    if (
+      (ast as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics
+        .length
+    )
+      unknown(file, "Invalid source");
+    const uses = new Set<string>(),
+      sites = new Set<string>();
+    const covered = new Set<ts.Node>();
+    const markSubtreeCovered = (node: ts.Node) => {
+      covered.add(node);
+      ts.forEachChild(node, markSubtreeCovered);
+    };
+    const ancestors: ts.Node[] = [];
+    const declarationAt = (node: ts.Node): UnitIndirectInput | undefined => {
+      if (!ownerDeclarations) return undefined;
+      const expression = node.getText(ast);
+      const general = ownerDeclarations.get(expression);
+      const scoped = ownerDeclarations.get(`${lexicalScope(ancestors)}\0${expression}`);
+      if (general && scoped) {
+        unknown(file, `Ambiguous declaration scope: ${expression}`);
+        return undefined;
+      }
+      return scoped ?? general;
+    };
+    const matchDeclaration = (node: ts.Node): boolean => {
+      const declaration = declarationAt(node);
+      if (!declaration) return false;
+      const key = inputKey(declaration);
+      if (sites.has(key)) {
+        unknown(file, `Ambiguous declaration site: ${declaration.expression}`);
+        return false;
+      }
+      sites.add(key);
+      uses.add(key);
+      for (const target of declaration.targets) applyTarget(file, target);
+      return true;
+    };
     const walk = (node: ts.Node) => {
       if (covered.has(node)) return;
+      const depth = ancestors.length;
+      const parent = depth > 0 ? ancestors[depth - 1] : undefined;
+      const grandparent = depth > 1 ? ancestors[depth - 2] : undefined;
       if (ts.isImportTypeNode(node)) {
         if (ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
           imported(node.argument.literal.text, true);
@@ -658,9 +2113,11 @@ export function discoverUnitImports(
       if (
         ts.isCallExpression(node) &&
         (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-          /^(?:require|require\.resolve|import\.meta\.resolve|Bun\.resolveSync)$/.test(
-            node.expression.getText(ast),
-          ))
+          (ts.isIdentifier(node.expression) && node.expression.text === "require") ||
+          (ts.isPropertyAccessExpression(node.expression) &&
+            /^(?:require\.resolve|import\.meta\.resolve|Bun\.resolveSync)$/.test(
+              node.expression.getText(ast),
+            )))
       ) {
         const callee = node.expression.getText(ast);
         const value = node.arguments[0];
@@ -673,7 +2130,9 @@ export function discoverUnitImports(
           const baseDir = staticResolveBase(node.arguments[1]!, ast, root, absolute);
           if (baseDir) {
             imported(value.text, false, join(baseDir, "package.json"));
+            ancestors.push(node);
             ts.forEachChild(node, walk);
+            ancestors.pop();
             return;
           }
         }
@@ -690,14 +2149,15 @@ export function discoverUnitImports(
         else unknown(file, `Computed import: ${node.getText(ast)}`);
       }
       if (
+        parent &&
         ts.isIdentifier(node) &&
         node.text === "require" &&
-        !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) &&
-        !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
+        !(ts.isVariableDeclaration(parent) && parent.name === node) &&
+        !(ts.isCallExpression(parent) && parent.expression === node) &&
         !(
-          ts.isPropertyAccessExpression(node.parent) &&
-          node.parent.expression === node &&
-          node.parent.name.text === "resolve"
+          ts.isPropertyAccessExpression(parent) &&
+          parent.expression === node &&
+          parent.name.text === "resolve"
         )
       )
         unknown(file, "Unsupported require alias");
@@ -708,32 +2168,39 @@ export function discoverUnitImports(
       )
         unknown(file, "Unsupported require factory alias");
       if (
+        parent &&
         ts.isIdentifier(node) &&
         node.text === "createRequire" &&
-        !ts.isImportSpecifier(node.parent) &&
-        !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
-        !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
-        !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+        !ts.isImportSpecifier(parent) &&
+        !(ts.isPropertyAccessExpression(parent) && parent.name === node) &&
+        !(ts.isPropertyAssignment(parent) && parent.name === node) &&
+        !(ts.isCallExpression(parent) && parent.expression === node)
       )
         unknown(file, "Unsupported require factory alias");
       if (
         ts.isCallExpression(node) &&
-        /^(?:createRequire|import\.meta\.glob)$/.test(node.expression.getText(ast))
+        ((ts.isIdentifier(node.expression) && node.expression.text === "createRequire") ||
+          (ts.isPropertyAccessExpression(node.expression) &&
+            node.expression.getText(ast) === "import.meta.glob"))
       ) {
         const callee = node.expression.getText(ast);
-        const parent = node.parent;
         const outerDirectCall =
-          callee === "createRequire" && ts.isCallExpression(parent) && parent.expression === node
+          callee === "createRequire" &&
+          parent &&
+          ts.isCallExpression(parent) &&
+          parent.expression === node
             ? parent
             : undefined;
         const outerResolveCall =
           callee === "createRequire" &&
+          parent &&
           ts.isPropertyAccessExpression(parent) &&
           parent.expression === node &&
           parent.name.text === "resolve" &&
-          ts.isCallExpression(parent.parent) &&
-          parent.parent.expression === parent
-            ? parent.parent
+          grandparent &&
+          ts.isCallExpression(grandparent) &&
+          grandparent.expression === parent
+            ? grandparent
             : undefined;
         const outer = outerDirectCall ?? outerResolveCall;
         if (
@@ -755,17 +2222,19 @@ export function discoverUnitImports(
         unknown(file, "Runtime-selected loader");
       }
       if (
-        (ts.isIdentifier(node) && (node.text === "Bun" || node.text === "module")) ||
-        (ts.isMetaProperty(node) && node.getText(ast) === "import.meta")
+        parent &&
+        ((ts.isIdentifier(node) && (node.text === "Bun" || node.text === "module")) ||
+          (ts.isMetaProperty(node) && node.getText(ast) === "import.meta"))
       ) {
-        const parent = node.parent;
         const object = node.getText(ast);
         const property =
           ts.isPropertyAccessExpression(parent) && parent.expression === node
             ? parent.name.text
             : undefined;
         const directCall =
-          ts.isCallExpression(parent.parent) && parent.parent.expression === parent;
+          grandparent !== undefined &&
+          ts.isCallExpression(grandparent) &&
+          grandparent.expression === parent;
         const indirectObject =
           (ts.isVariableDeclaration(parent) && parent.initializer === node) ||
           (ts.isElementAccessExpression(parent) && parent.expression === node) ||
@@ -777,13 +2246,13 @@ export function discoverUnitImports(
         if (
           object === "module"
             ? (property && /^(?:require|createRequire|_load|constructor)$/.test(property)) ||
-              (indirectObject && !isSafeLocalModuleBinding(node as ts.Identifier, ast))
+              (indirectObject && !isSafeLocalModuleBinding(node as ts.Identifier, ast, ancestors))
             : indirectObject || (resolver && !supportedCall)
         )
           unknown(file, "Unsupported loader object or resolver alias");
       }
       if (
-        /^(?:tests\/|scripts\/|packages\/[^/]+\/(?:tests|scripts)\/)/.test(file) &&
+        isTestOrScript &&
         ((ts.isTemplateExpression(node) &&
           computedSourceTail.test(node.templateSpans.at(-1)!.literal.text)) ||
           (ts.isBinaryExpression(node) &&
@@ -798,39 +2267,29 @@ export function discoverUnitImports(
         unknown(file, "Computed source/fixture reference");
       }
       if (
+        isTestOrScript &&
+        parent &&
         (ts.isStringLiteralLike(node) ||
           ts.isTemplateHead(node) ||
           ts.isTemplateMiddle(node) ||
           ts.isTemplateTail(node)) &&
-        /^(?:tests\/|scripts\/|packages\/[^/]+\/(?:tests|scripts)\/)/.test(file) &&
-        !ts.isImportDeclaration(node.parent) &&
-        !ts.isExportDeclaration(node.parent) &&
-        !ts.isExternalModuleReference(node.parent)
+        !ts.isImportDeclaration(parent) &&
+        !ts.isExportDeclaration(parent) &&
+        !ts.isExternalModuleReference(parent)
       ) {
-        // Fixed names also occur in shell payloads or extension-appending helpers.
-        // This never evaluates interpolations; ambiguous names retain all matches.
-        const values = /^[./\w-]+$/.test(node.text)
-          ? [node.text]
-          : [...node.text.matchAll(/(?:^|[\s"'`])([./\w-]+\.[cm]?[jt]sx?)(?=$|[\s"'`?])/g)].map(
-              (match) => match[1]!,
-            );
-        for (const value of values) {
-          const resolved = value.startsWith(".")
-            ? resolveRuntime(view, value, absolute)?.resolvedFileName
-            : undefined;
-          const targets = fixtures.get(stem(value)) ?? [];
-          for (const target of targets)
-            if (!resolved || resolve(root, target) === resolved) edge(file, target);
-        }
+        matchFixtureText(node.text);
       }
+      ancestors.push(node);
       ts.forEachChild(node, walk);
+      ancestors.pop();
     };
     walk(ast);
     for (const [key, declaration] of ownerDeclarations ?? []) {
       if (!uses.has(key)) unknown(file, `Stale declaration: ${declaration.expression}`);
     }
   };
-  for (const test of tests) visit(test);
+  for (const test of tests) enqueue(test);
+  for (let i = 0; i < queue.length; i++) visit(queue[i]!);
   for (const owner of declared.keys()) {
     if (!visited.has(owner)) declarationErrors.push(`Unused declaration owner: ${owner}`);
   }
@@ -862,6 +2321,11 @@ export function unitImportOwners(graph: UnitImportGraph, inputs: readonly string
   return graph.tests.filter((file) => seen.has(file));
 }
 
+const fallbackTestsCache = new WeakMap<
+  UnitImportGraph,
+  { unresolvedSize: number; declErrorLen: number; tests: string[] }
+>();
+
 export function selectUnitImportConsumers(
   graph: UnitImportGraph,
   changed: readonly string[],
@@ -869,9 +2333,17 @@ export function selectUnitImportConsumers(
   tests: string[];
   fallbackTests: string[];
 } {
-  const fallbackTests = graph.declarationErrors?.length
-    ? [...graph.tests]
-    : unitImportOwners(graph, [...graph.unresolved.keys()]);
+  const unresolvedSize = graph.unresolved.size;
+  const declErrorLen = graph.declarationErrors?.length ?? 0;
+  let cached = fallbackTestsCache.get(graph);
+  if (!cached || cached.unresolvedSize !== unresolvedSize || cached.declErrorLen !== declErrorLen) {
+    const tests = declErrorLen
+      ? [...graph.tests]
+      : unitImportOwners(graph, [...graph.unresolved.keys()]);
+    cached = { unresolvedSize, declErrorLen, tests };
+    fallbackTestsCache.set(graph, cached);
+  }
+  const fallbackTests = [...cached.tests];
   return {
     tests: [...new Set([...unitImportOwners(graph, changed), ...fallbackTests])].sort(),
     fallbackTests,
@@ -943,6 +2415,7 @@ interface RootTestIndex {
   testAreaPaths: string[];
   references: Map<string, Set<string>>;
   imports: Map<string, Set<string>>;
+  affectedSeeds: Map<string, string[]>;
 }
 
 const rootTestIndexCache = new WeakMap<TreeViewLike, RootTestIndex>();
@@ -987,7 +2460,13 @@ function buildRootTestIndex(resolvedRoot: string, tree: TreeViewLike): RootTestI
       references.set(key, owners);
     }
   }
-  const index = { listed, testAreaPaths, references, imports };
+  const index: RootTestIndex = {
+    listed,
+    testAreaPaths,
+    references,
+    imports,
+    affectedSeeds: new Map(),
+  };
   rootTestIndexCache.set(tree, index);
   return index;
 }
@@ -1008,38 +2487,75 @@ export function rootPackageTestConsumers(
   try {
     const resolvedRoot = realpathSync(root);
     const tree = view ?? defaultTreeView(resolvedRoot);
-    const { listed, testAreaPaths, references, imports } = buildRootTestIndex(resolvedRoot, tree);
+    const { listed, testAreaPaths, references, imports, affectedSeeds } = buildRootTestIndex(
+      resolvedRoot,
+      tree,
+    );
     for (const path of changed) {
       if (!listed.has(path)) throw new Error(`Missing changed package input: ${path}`);
     }
     const pkgNames = readPackageNames(resolvedRoot, packages, tree);
-    const patterns: RegExp[] = [];
-    for (const dir of affected) {
-      patterns.push(new RegExp(`packages/${escapeRegex(dir)}(?![A-Za-z0-9_-])`));
-      const pkgName = pkgNames.get(dir);
-      if (pkgName) patterns.push(new RegExp(`${escapeRegex(pkgName)}(?![A-Za-z0-9_-])`));
-    }
-    for (const file of changed) {
-      if (!file.startsWith("packages/")) continue;
-      patterns.push(new RegExp(escapeRegex(file)));
-      const withoutExt = file.replace(/\.[^. /]+$/, "");
-      if (withoutExt !== file)
-        patterns.push(new RegExp(`${escapeRegex(withoutExt)}(?![A-Za-z0-9_/-])`));
-    }
-    if (!patterns.length) return [];
-    const rootTestSet = new Set(rootTests);
     const text = (path: string) => {
       const content = tree.content(path);
       return typeof content === "string" ? content : "";
     };
-    const seeds: string[] = [];
-    for (const path of testAreaPaths) {
-      const content = text(path);
-      if (patterns.some((pattern) => pattern.test(content))) seeds.push(path);
+    const seedSet = new Set<string>();
+    let hasAnyPattern = false;
+    for (const dir of affected) {
+      hasAnyPattern = true;
+      const pkgName = pkgNames.get(dir);
+      const cacheKey = `${dir}\0${pkgName ?? ""}`;
+      let dirSeeds = affectedSeeds.get(cacheKey);
+      if (!dirSeeds) {
+        const dirNeedle = `packages/${dir}`;
+        const dirPattern = new RegExp(`packages/${escapeRegex(dir)}(?![A-Za-z0-9_-])`);
+        const pkgPattern = pkgName
+          ? new RegExp(`${escapeRegex(pkgName)}(?![A-Za-z0-9_-])`)
+          : undefined;
+        dirSeeds = [];
+        for (const path of testAreaPaths) {
+          const content = text(path);
+          if (
+            (content.includes(dirNeedle) && dirPattern.test(content)) ||
+            (pkgName && pkgPattern && content.includes(pkgName) && pkgPattern.test(content))
+          ) {
+            dirSeeds.push(path);
+          }
+        }
+        affectedSeeds.set(cacheKey, dirSeeds);
+      }
+      for (const path of dirSeeds) seedSet.add(path);
     }
-    if (!seeds.length) return [];
-    const closure = new Set(seeds);
-    const pending = [...seeds];
+    const fileChecks: Array<{ needle: string; pattern?: RegExp }> = [];
+    for (const file of changed) {
+      if (!file.startsWith("packages/")) continue;
+      hasAnyPattern = true;
+      fileChecks.push({ needle: file });
+      const withoutExt = file.replace(/\.[^. /]+$/, "");
+      if (withoutExt !== file) {
+        fileChecks.push({
+          needle: withoutExt,
+          pattern: new RegExp(`${escapeRegex(withoutExt)}(?![A-Za-z0-9_/-])`),
+        });
+      }
+    }
+    if (!hasAnyPattern) return [];
+    if (fileChecks.length) {
+      for (const path of testAreaPaths) {
+        if (seedSet.has(path)) continue;
+        const content = text(path);
+        for (const check of fileChecks) {
+          if (content.includes(check.needle) && (!check.pattern || check.pattern.test(content))) {
+            seedSet.add(path);
+            break;
+          }
+        }
+      }
+    }
+    if (!seedSet.size) return [];
+    const rootTestSet = new Set(rootTests);
+    const closure = new Set(seedSet);
+    const pending = [...seedSet];
     for (let i = 0; i < pending.length; i++) {
       const dependency = pending[i]!;
       if (
@@ -1067,6 +2583,28 @@ export function rootPackageTestConsumers(
   }
 }
 
+const discoveredTestsCache = new WeakMap<TreeViewLike, Map<string, string[]>>();
+
+function discoverTestsCached(
+  root: string,
+  roots: readonly string[],
+  view?: TreeViewLike,
+): string[] {
+  if (!view) return discoverTests(root, roots);
+  let byRoots = discoveredTestsCache.get(view);
+  if (!byRoots) {
+    byRoots = new Map();
+    discoveredTestsCache.set(view, byRoots);
+  }
+  const key = `${root}\0${roots.join("\0")}`;
+  let cached = byRoots.get(key);
+  if (!cached) {
+    cached = discoverTests(root, roots);
+    byRoots.set(key, cached);
+  }
+  return cached;
+}
+
 /** Preserve the affected package floor and all categories; scope root tests via imports,
  * reverse reference closure and always-on fast invariants (#5179 Option 2A). */
 export function addUnitImportConsumers(
@@ -1081,8 +2619,8 @@ export function addUnitImportConsumers(
     .map((dir) => `packages/${dir}`)
     .filter((path) => existsSync(join(root, path)));
   const defaultRoots = ["tests", ...packageRoots].filter((path) => existsSync(join(root, path)));
-  const defaultInventory = discoverTests(root, defaultRoots);
-  const discovered = new Set(graph?.tests ?? discoverTests(root, TEST_ROOTS));
+  const defaultInventory = discoverTestsCached(root, defaultRoots, view);
+  const discovered = new Set(graph?.tests ?? discoverTestsCached(root, TEST_ROOTS, view));
   let floor: string[];
   if (plan.unitTests) {
     floor = plan.unitTests;
@@ -1093,8 +2631,10 @@ export function addUnitImportConsumers(
     )
       throw new Error("Invalid explicit unit inventory before consumer expansion");
   } else {
-    const packageFloor = discoverTests(root, packageRoots);
-    const allRootTests = existsSync(join(root, "tests")) ? discoverTests(root, ["tests"]) : [];
+    const packageFloor = discoverTestsCached(root, packageRoots, view);
+    const allRootTests = existsSync(join(root, "tests"))
+      ? discoverTestsCached(root, ["tests"], view)
+      : [];
     const rootFloor = rootPackageTestConsumers(
       root,
       plan.changed,

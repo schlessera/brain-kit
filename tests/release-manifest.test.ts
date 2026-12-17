@@ -20,6 +20,7 @@ import {
 import { join, resolve } from "path";
 import { tmpdir } from "os";
 import { pendingChangesetPackageErrors } from "../scripts/checks/check-changeset-packages";
+import { changesetGateCommands } from "../scripts/ci-changeset-gates";
 import { expandWorkflow, loadActions } from "../scripts/merge/workflow-actions";
 import {
   consumerManifest,
@@ -507,12 +508,17 @@ describe("pending changeset package gate", () => {
     const install = commands.findIndex((command) =>
       command.startsWith("bun install --frozen-lockfile"),
     );
-    const validate = commands.indexOf("bun scripts/checks/check-changeset-packages.ts");
+    const gatesStep = commands.indexOf("bun scripts/ci-changeset-gates.ts");
     expect(install).toBeGreaterThanOrEqual(0);
-    expect(validate).toBeGreaterThan(install);
-    expect(commands.slice(validate + 1).join("\n")).toContain(
-      "bun scripts/checks/check-changeset.ts",
-    );
+    expect(gatesStep).toBeGreaterThan(install);
+    const gateCommands = changesetGateCommands({
+      GITHUB_EVENT_NAME: "pull_request",
+      CADENCE: "confirmation",
+      BASE_SHA: "origin/main",
+      BEFORE_SHA: "",
+    }).map((gate) => gate.argv.join(" "));
+    expect(gateCommands).toContain("bun scripts/checks/check-changeset-packages.ts");
+    expect(gateCommands).toContain("bun scripts/checks/check-changeset.ts origin/main");
   });
 });
 
