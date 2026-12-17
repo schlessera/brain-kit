@@ -153,7 +153,9 @@ export function installPiToolSafety(
           ...final,
           content: [
             ...(final?.content ?? context.result.content),
-            { type: "text" as const, text: workspaceNote },
+            // Its own paragraph: text blocks join without a separator, and the result's
+            // last line (Pi's `[exit N]`) must stay a line of its own.
+            { type: "text" as const, text: `\n\n${workspaceNote}` },
           ],
         }
       : final;

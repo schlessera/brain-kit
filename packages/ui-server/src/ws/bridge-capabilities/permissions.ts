@@ -18,6 +18,7 @@ import {
 import { approvalSession, calendarCardCurrent } from "../../google/calendar-card.js";
 import { approvalRequestFrame, withTurnScope } from "../frames.js";
 import type { BridgeContext, BridgeSlice } from "./context.js";
+import { createShellNetworkWindows, type ShellNetworkCardState } from "./shell-network.js";
 import { waitWhile } from "../../brain/authority-hold.js";
 import { STORAGE_SETTLEMENT_MS } from "../../db/settlement.js";
 import { stopTurnForHost } from "../host-stop.js";
@@ -38,9 +39,11 @@ const UNDELIVERABLE =
 export function createPermissions(
   ctx: BridgeContext,
   self: () => BackendBridge,
-): BridgeSlice<"requestPermission"> {
+): BridgeSlice<"requestPermission" | "shellNetwork"> {
   const { host, turn, turnId, principalId, recorder } = ctx;
   const { coordinator } = host;
+  // The Network cards each shell call raised while it ran, for its result's note (#5710).
+  const shellWindows = createShellNetworkWindows();
   // This bridge's turn: a late storage failure never stops the successor (#4565).
   const controller = turn.abortController;
   const requestPermission: BackendBridge["requestPermission"] = async (req) => {
@@ -227,6 +230,8 @@ export function createPermissions(
       });
     }
     return new Promise<PermissionDecision>((resolve) => {
+      // What a shell call's note says about this card once it is on the owner's screen (#5710).
+      let cardState: ShellNetworkCardState = "pending";
       let unsubscribe: (() => void) | undefined;
       let detachOrphan: (() => void) | undefined;
       let detachWithdrawal: (() => void) | undefined;
@@ -248,6 +253,7 @@ export function createPermissions(
         expired?: { cause: ApprovalExpiryCause; reason: string; outcome: "timeout" | "cancelled" },
       ) => {
         cleanupWatchers();
+        if (cardState === "pending") cardState = expired ? "withdrawn" : "answered";
         if (!spanRecorded) {
           spanRecorded = true;
           if (expired) {
@@ -292,6 +298,7 @@ export function createPermissions(
       }
       const expire = (reason: string, cause: ApprovalExpiryCause) => {
         cleanupWatchers();
+        if (cardState === "pending") cardState = "withdrawn";
         // Record the write-once approval expiry on the Activity span immediately
         // so a fast tool_result or turn finish cascadeClose("cancelled") after
         // synchronous abort cannot claim the span before the durable write settles (#1763).
@@ -533,6 +540,10 @@ export function createPermissions(
       }
       const liveRequest = coordinator.pendingApprovals.get(req.toolUseId)?.request ?? req;
       delivered = true;
+      if (req.toolName === "Network") {
+        const target = req.network?.host ?? (req.input as { host?: unknown }).host;
+        shellWindows.cardRaised({ host: String(target ?? ""), state: () => cardState });
+      }
       host.sendToTurnAudience(
         principalId,
         withTurnScope(
@@ -565,6 +576,15 @@ export function createPermissions(
     });
   };
   return {
+    shellNetwork: {
+      ...shellWindows.bridge,
+      end(toolUseId) {
+        const note = shellWindows.bridge.end(toolUseId);
+        // Where a backend appends the note to the result's text, the result is classified without it.
+        if (note !== null) recorder?.shellNoteAppended?.(toolUseId, note);
+        return note;
+      },
+    },
     requestPermission: (req) => {
       if (coordinator.drainedReason(turn, turnId) !== undefined) return requestPermission(req);
       if (ctx.sessionBinding.failed)
