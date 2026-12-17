@@ -105,7 +105,7 @@ function fetched(hostRefusal?: string) {
 test("a tool whose result is the host relay's refusal shows the host's account, not a failed sign-in", () => {
   const card = fetched(HOST_ACCOUNT);
   expect(card.textContent, "TOOL_CARD_SHOWS_HOST_REFUSAL").toContain(
-    `${HOST_ACCOUNT} This tool's result is that refusal: you didn't refuse it, and no sign-in failed.`,
+    `${HOST_ACCOUNT} This tool's result is that refusal, not a failed sign-in.`,
   );
   expect(card.textContent, "NO_AUTH_FAILURE_TEXT").not.toContain("Failed to authenticate");
 });

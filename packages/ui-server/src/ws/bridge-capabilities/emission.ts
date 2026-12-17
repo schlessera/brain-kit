@@ -518,6 +518,14 @@ export function createEmission(
     return turn.stopLedger;
   };
   const noteForStop = (msg: ReturnType<typeof normalizeFrame>) => {
+    // The model answered, so its request carried this turn's prompt and the note it held.
+    if (
+      msg.type === "text_delta" ||
+      msg.type === "thinking_delta" ||
+      msg.type === "tool_use_start" ||
+      (msg.type === "result" && msg.outcome === "success")
+    )
+      ledger().responded = true;
     if (
       (msg.type === "tool_use_start" || msg.type === "tool_use_complete") &&
       !msg.parentToolUseId

@@ -174,3 +174,29 @@ test("a result whose status and message contradict the relay's refusal carries n
     "MATCHING_REFUSAL_BINDS",
   ).toBe(hostRefusalMessage("turn_cancelled"));
 });
+
+// Review round 2 on #6403: a named refusal still has to be repeated in its own words, and a result naming two
+// refusals binds neither.
+test("a named result binds only a refusal it repeats in its own words, and two names bind none", () => {
+  const contradicting = new RelayRefusalLog();
+  expect(
+    webFetch(
+      contradicting,
+      `API Error: 403 Inference network admission refused (${IDENTITY_A})`,
+      () => contradicting.observe(refused("turn_cancelled", IDENTITY_A)),
+    ).hostRefusal,
+    "NAMED_CONTRADICTION_BINDS_NOTHING",
+  ).toBeUndefined();
+  const both = new RelayRefusalLog();
+  expect(
+    webFetch(
+      both,
+      `API Error: 499 Inference request cancelled (${IDENTITY_A}) (${IDENTITY_B})`,
+      () => {
+        both.observe(refused("turn_cancelled", IDENTITY_A));
+        both.observe(refused("turn_cancelled", IDENTITY_B));
+      },
+    ).hostRefusal,
+    "TWO_NAMES_BIND_NOTHING",
+  ).toBeUndefined();
+});

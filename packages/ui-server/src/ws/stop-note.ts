@@ -12,6 +12,9 @@
  * turn request, which hands it to the backend's owned new-tail context.
  */
 import type { HostStopCause } from "@schlessera/brain-ui-sdk/protocol";
+import { isHostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
+import { BudgetUnavailable } from "../brain/turn-budgets.js";
+import { SCOPE_STOPPED_BY_OWNER } from "../brain/turn-scope.js";
 import { HOST_STOP_REASONS } from "./host-stop.js";
 
 /** One turn's top-level tool calls and the relay refusal that ended it (#5690). */
@@ -24,6 +27,8 @@ export interface TurnStopLedger {
    * (`hostRefusalMessage`), or null when the failure carried no such sentence.
    */
   refusal?: string | null;
+  /** The model answered in this turn (text, thinking or a tool call), so its request carried the turn's prompt. */
+  responded?: boolean;
 }
 
 /** A host note and the stop it describes, by that turn's id (#5690). */
@@ -52,15 +57,28 @@ interface TurnEndFacts {
 export const OWNER_CANCEL_NOTE =
   "The owner stopped the previous turn. Do not resume the interrupted calls unless asked.";
 
-/** The host's reviewed sentence for a relay refusal (`hostRefusalMessage`), and nothing else, is quoted. */
-const HOST_REFUSAL_SENTENCE = /^The host refused this model request(?: \([a-z' ]+\))?\.$/;
-
 /** The words for a stop the turn's own stops record, in the host's terms; never an error's own text. */
 const STOP_CAUSES: Readonly<Record<NonNullable<TurnEndFacts["stop"]>, string>> = {
-  scope: "the turn's scope could not be observed",
+  scope: "of its scope checks",
   budget_exceeded: "an inference budget limit was reached",
   budget_unavailable: "inference budget accounting became unavailable",
 };
+
+/**
+ * What a turn's own stops (`TurnStops`) say ended it, for its note: the owner's Stop at a scope limit is the owner's
+ * cancel (`SCOPE_STOPPED_BY_OWNER`); any other scope stop, and a budget stop, is the host's, named by kind.
+ */
+export function stopCause(stops: { readonly scope?: string; readonly budget?: Error }): {
+  owner: boolean;
+  stop?: NonNullable<TurnEndFacts["stop"]>;
+} {
+  if (stops.scope === SCOPE_STOPPED_BY_OWNER) return { owner: true };
+  if (stops.scope) return { owner: false, stop: "scope" };
+  if (stops.budget instanceof BudgetUnavailable)
+    return { owner: false, stop: "budget_unavailable" };
+  if (stops.budget) return { owner: false, stop: "budget_exceeded" };
+  return { owner: false };
+}
 
 /** At most this many tool names are listed; the rest are counted. */
 const NAMED_CALLS = 8;
@@ -86,13 +104,15 @@ function interruptedCalls(ledger: TurnStopLedger | undefined): string | undefine
 export function previousTurnNote(facts: TurnEndFacts): string | undefined {
   const calls = interruptedCalls(facts.ledger);
   const interrupted = calls
-    ? `Interrupted tool calls: ${calls}. The owner did not refuse them and no credential failed: their results came from the host's stop.`
+    ? `Interrupted tool calls: ${calls}. The owner did not refuse them: their results came from the host's stop.`
     : undefined;
+  const noCredential =
+    "No credential failed: an authentication error in that turn's last request came from the host's stop.";
   const join = (...parts: Array<string | undefined>) => parts.filter(Boolean).join(" ");
   if (facts.ownerCancelled && !facts.hostStop) return OWNER_CANCEL_NOTE;
   if (facts.hostStop) {
     const why = HOST_STOP_REASONS[facts.hostStop].replace(/^Stopped by the host: /, "");
-    return join(`The host stopped the previous turn because ${why}.`, interrupted);
+    return join(`The host stopped the previous turn because ${why}.`, interrupted, noCredential);
   }
   if ((facts.cancelled || facts.aborted) && !facts.timedOut)
     return join(
@@ -100,12 +120,13 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
         ? `The host stopped the previous turn because ${STOP_CAUSES[facts.stop]}.`
         : "The host stopped the previous turn.",
       interrupted,
+      noCredential,
     );
   const refusal = facts.ledger?.refusal;
   if (refusal !== undefined)
     return join(
       "The previous turn ended because the host's inference relay refused its model request.",
-      refusal && HOST_REFUSAL_SENTENCE.test(refusal) ? refusal : undefined,
+      refusal && isHostRefusalMessage(refusal) ? refusal : undefined,
       "No credential failed: the authentication error it showed came from that refusal.",
       interrupted,
     );

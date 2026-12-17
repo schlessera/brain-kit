@@ -19,7 +19,10 @@ correction was a standing line in the system append that says a tool error is "u
    `safety_changed`. The turn proxy checks the turn's own stop state before it classifies a safety refusal
    (`refuseSafety` in `startEgressProxy`, `packages/host-runtime/src/server/egress-proxy.ts`): its own stop, its
    signal, and the owner's cancel before the signal fires (`turnEnded`, passed as `cancelled` by
-   `prepareRelayedEgress`, `packages/ui-server/src/ws/session-run/backend-entry.ts`). The snapshot
+   `prepareRelayedEgress`, `packages/ui-server/src/ws/session-run/backend-entry.ts`). The host's own checks that run
+   before it read the same stop first: the session binding join (`settleTurnSessionBinding`,
+   `packages/ui-server/src/ws/bridge-session-binding.ts`) and the Google history gate (`prepareTurnEgress`,
+   `packages/ui-server/src/brain/turn-egress.ts`). The snapshot
    (`AdmissionSafetySnapshot`) is unchanged: the turn's stop state is the proxy's to read, not a safety fact. A real
    change of safety, authority, policy or scope during a live turn still records `safety_changed`.
 2. **A tool whose result is the relay's refusal shows the host's account.** WebFetch's own model call, for example,
@@ -33,14 +36,16 @@ correction was a standing line in the system append that says a tool error is "u
    one `previousTurn` line (`previousTurnNote`, `packages/ui-server/src/ws/stop-note.ts`):
    - **Host stop**, or an abort that was not the owner's nor the time limit: names the cause (a `HostStopCause`, or a
      scope or budget stop in the host's own words, never an error's text) and the interrupted tool calls, and says the
-     owner did not refuse those calls and no credential failed.
+     owner did not refuse those calls and that no credential failed, the latter even when no call was interrupted.
    - **Host refusal**: says the host relay refused the previous turn's model request, quotes the host's own refusal
-     sentence (`hostRefusalMessage`) when the failure carried it, and says the authentication error came from that
-     refusal, not a credential.
+     sentence when the failure carried exactly one `hostRefusalMessage` gives (`isHostRefusalMessage`), and says the
+     authentication error came from that refusal, not a credential. It does not say the owner refused nothing: a
+     Google history refusal can be the owner's own choice.
 
    The disclaimer covers only what the host caused, so an owner's real denial earlier in the turn is not disowned.
-   - **Owner cancel**: "The owner stopped the previous turn. Do not resume the interrupted calls unless asked." It
-     never says the owner did not refuse them.
+   - **Owner cancel**, including the owner's Stop at a scope limit (`SCOPE_STOPPED_BY_OWNER`): "The owner stopped
+     the previous turn. Do not resume the interrupted calls unless asked." It never says the owner did not refuse
+     them.
 
    A host stop outranks a cancel that landed while it unwound, as the turn's outcome does. A turn that ends any other
    way, a deferred ask's included (#5691), and a turn the time limit ended, leave no note.
@@ -49,8 +54,8 @@ correction was a standing line in the system append that says a tool error is "u
 
 - **Once, by ownership.** The host keeps the note, named by the stopped turn's id, for the chat's next turn requests
   (`setStopNote`, `peekStopNote` on the coordinator) and hands it over as `StartTurnRequest.hostNote`. It settles the
-  note (`settleStopNote`) once a turn that carried it ends with its backend call resolved; a turn whose backend
-  rejected first offers it again. The Claude backend queues it in the session's owned prompt context (`queueNote` on
+  note (`settleStopNote`) only once the model answered in a turn that carried it (text, thinking or a tool call),
+  so a turn whose backend rejected or failed before the model saw the note offers it again. The Claude backend queues it in the session's owned prompt context (`queueNote` on
   `sessionPromptContext`), which adds it after the changed facts until a turn carrying it is acknowledged, then drops
   it and remembers its id, so a note offered again reaches the model once. An acknowledgement clears only the notes
   its turn carried, by id, so a second stop in the same words stays pending. The key is never latched, so a later

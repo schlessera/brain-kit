@@ -2097,7 +2097,8 @@ adds it after the changed and once-per-chat facts until a turn carrying it is
 acknowledged, which drops it; unlike `queueOnce` the key is never latched, so
 a later note can use it again. `id` (a random one when omitted) tells a note
 from another with the same words: an acknowledgement clears only the notes its
-turn carried, and a note whose `id` was already delivered is not queued again.
+turn carried, and a note whose `id` is among the chat's latest 64 delivered
+ones is not queued again.
 A note never enters the delivered facts. The
 Claude backend queues the host's account of how the previous turn ended there
 ([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains

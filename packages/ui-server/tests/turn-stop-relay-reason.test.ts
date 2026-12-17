@@ -34,7 +34,13 @@ afterEach(async () => {
 
 type Ending = "aborted" | "cancelled" | "revoked";
 
-async function requestAfter(ending: Ending) {
+/** A Google history gate that refuses every request: the chat holds results the owner has not confirmed. */
+const unconfirmedGate = {
+  admit: async () => "training_unconfirmed",
+  holds: () => "training_unconfirmed",
+};
+
+async function requestAfter(ending: Ending | "live", gate?: typeof unconfirmedGate) {
   const root = mkdtempSync(join(tmpdir(), "odysseus-turn-stop-relay-"));
   const db = createUiDb(join(root, "ui.db")),
     writer = openSqliteWriter(db),
@@ -112,6 +118,7 @@ async function requestAfter(ending: Ending) {
     bridge,
     controller,
     cancelled: () => turn.cancelled,
+    ...(gate ? { inferenceAdmission: gate } : {}),
     turnId: "voyage",
     sessionId: () => turn.sessionId,
     model: () => null,
@@ -140,7 +147,7 @@ async function requestAfter(ending: Ending) {
   // The owner's Stop sets the flag before the signal fires (`cancelTurn`); the host aborts it.
   if (ending === "aborted") controller.abort();
   else if (ending === "cancelled") turn.cancelled = true;
-  else authorized = false;
+  else if (ending === "revoked") authorized = false;
   const body = JSON.stringify({ model: "odysseus-model", messages: [] });
   const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
     const outgoing = request(
@@ -185,6 +192,23 @@ for (const ending of ["aborted", "cancelled"] as const)
 test("a principal revoked during a live turn still refuses its model request as a safety change", async () => {
   const { answer, event, hits } = await requestAfter("revoked");
   expect(event?.denialReason, "LIVE_REVOCATION_KEEPS_SAFETY_CHANGED").toBe("safety_changed");
+  expect(answer.status).toBe(403);
+  expect(hits).toBe(0);
+});
+
+// Review round 2 on #6403: the Google history gate runs before the proxy's own admission, so an ended turn in a chat
+// awaiting a Google confirmation is still refused as its stop.
+for (const ending of ["aborted", "cancelled"] as const)
+  test(`a model request after the turn was ${ending} is refused as the stop before the Google history gate`, async () => {
+    const { answer, event, hits } = await requestAfter(ending, unconfirmedGate);
+    expect(event?.denialReason, "STOP_BEFORE_GOOGLE_GATE").toBe("turn_cancelled");
+    expect(answer.status).toBe(499);
+    expect(hits).toBe(0);
+  });
+
+test("a live turn's Google history gate still refuses with its own reason", async () => {
+  const { answer, event, hits } = await requestAfter("live", unconfirmedGate);
+  expect(event?.denialReason, "LIVE_GOOGLE_GATE_KEEPS_ITS_REASON").toBe("training_unconfirmed");
   expect(answer.status).toBe(403);
   expect(hits).toBe(0);
 });

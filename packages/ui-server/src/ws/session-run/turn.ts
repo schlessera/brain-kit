@@ -21,8 +21,7 @@ import {
   UNCLASSIFIED_OUTCOME,
   type TurnOutcome,
 } from "./outcome.js";
-import { BudgetUnavailable } from "../../brain/turn-budgets.js";
-import { previousTurnNote } from "../stop-note.js";
+import { previousTurnNote, stopCause } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
@@ -374,7 +373,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     outcome = failed;
     recorder?.finish(failed.recorder, failed.recorderReason);
   } finally {
-    keepStopNote(run, held.enteredBackend && rejection === undefined);
+    keepStopNote(run);
     await teardownTurn(run, outcome);
   }
   return outcome;
@@ -383,28 +382,26 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
 /**
  * How this turn ended, for the chat's next turn (#5690): a host stop, the owner's cancel or the host relay's refusal
  * leaves one host note, sampled with the same facts its outcome was classified from, under this turn's identity. A
- * note this turn's request carried is settled once its backend call resolved (`taken`), so the backend's owned store
- * now holds it; one whose call was rejected first is offered again. Any other ending leaves an earlier note in place:
- * a turn that never reached the model is not the model's previous turn.
+ * note this turn's request carried is settled only once the model answered in this turn, so its request carried the
+ * note; until then it is offered again, and the backend's owned store delivers one identity once. Any other ending
+ * leaves an earlier note in place: a turn that never reached the model is not the model's previous turn. The owner's
+ * Stop at a scope limit is the owner's cancel, whichever path recorded it.
  */
-function keepStopNote(run: TurnRun, taken: boolean): void {
+function keepStopNote(run: TurnRun): void {
   const { host, turn, turnId, held, stops } = run;
   try {
+    const ledger = turn.stopLedger?.turnId === turnId ? turn.stopLedger : undefined;
     const offered = held.stopNoteOffered;
-    if (offered && taken) host.coordinator.settleStopNote(offered.sessionId, offered.id);
+    if (offered && ledger?.responded)
+      host.coordinator.settleStopNote(offered.sessionId, offered.id);
     const sessionId = turn.sessionId;
     if (!sessionId || turn.turnId !== turnId) return;
+    const recorded = stopCause(stops);
     const text = previousTurnNote({
       ...abortFacts(run),
-      ownerCancelled: turn.ownerCancelledTurnId === turnId,
-      stop: stops.scope
-        ? "scope"
-        : stops.budget instanceof BudgetUnavailable
-          ? "budget_unavailable"
-          : stops.budget
-            ? "budget_exceeded"
-            : undefined,
-      ledger: turn.stopLedger?.turnId === turnId ? turn.stopLedger : undefined,
+      ownerCancelled: turn.ownerCancelledTurnId === turnId || recorded.owner,
+      ...(recorded.stop ? { stop: recorded.stop } : {}),
+      ledger,
     });
     if (text) host.coordinator.setStopNote(sessionId, { id: turnId, text });
   } catch {

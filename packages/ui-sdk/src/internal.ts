@@ -75,6 +75,7 @@ export { rewriteInstalledRtk } from "./server/rtk.js";
 export { rewriteLinkDestinations } from "./markdown-links.js";
 export { safetySnapshotRefusal } from "./server/admission-safety.js";
 export { googleHistoryRefusal } from "./server/google-history-refusal.js";
+export { isHostRefusalMessage } from "./server/host-refusal.js";
 export { decodeCharacterReferences } from "./server/character-references.js";
 export {
   at,

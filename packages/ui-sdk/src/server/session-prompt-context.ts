@@ -244,9 +244,9 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      * the same chat; a note queued under a pending key replaces it. It never
      * enters `delivered`, so its absence from a later turn says nothing.
      * `id` tells a note from another with the same words: an acknowledgement
-     * clears only the notes its turn carried, and a note whose `id` was
-     * already delivered is not queued again, so one offered twice reaches
-     * the model once.
+     * clears only the notes its turn carried, and a note whose `id` is among
+     * the chat's latest 64 delivered ones is not queued again, so a note the
+     * host offers again until its turn is answered reaches the model once.
      */
     queueNote(key: string, text: string, id: string = randomUUID()): void {
       const state = read();

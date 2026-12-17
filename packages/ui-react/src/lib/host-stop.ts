@@ -38,7 +38,7 @@ export function hostStopNoticeCopy(cause: HostStopCause | null): { tag: string; 
  * ("Failed to authenticate. API Error: 403 …"), which reads as a failed sign-in. `account` is the host's own sentence.
  */
 export function hostRefusalToolOutput(account: string): string {
-  return `${account} This tool's result is that refusal: you didn't refuse it, and no sign-in failed.`;
+  return `${account} This tool's result is that refusal, not a failed sign-in.`;
 }
 
 /** What a tool the host cut short shows in place of the runtime's refusal text. */
