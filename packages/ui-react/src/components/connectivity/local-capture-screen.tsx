@@ -5,10 +5,11 @@ import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import type { RecordingStore, Recording } from "../../lib/recordings.js";
 import { useLocalCapture } from "../../voice/use-local-capture.js";
 import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
-import { RecordingItem } from "../voice/recordings-tray.js";
+import { LocalRecordingItem } from "../voice/local-recording-item.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 
-export { LOCAL_CAPTURE_UNSUPPORTED } from "./local-capture-copy.js";
+export const LOCAL_CAPTURE_UNSUPPORTED =
+  "This browser can't save recordings on the device. You can type a note and send it when you're back online.";
 
 /** Shell-only capture. Account content is never opened, even after the probe recovers. */
 export function LocalCaptureScreen({
@@ -241,13 +242,10 @@ function LocalCaptureArea({
           </h2>
           {removed && <p className="text-sm">{removed}</p>}
           {rows.map((row) => (
-            <RecordingItem
+            <LocalRecordingItem
               store={store}
               key={row.id}
               row={row}
-              offline
-              localOnly
-              onAccepted={() => {}}
               onDiscard={async () => {
                 await store.discard("unassigned", row.id);
                 focusRecord();

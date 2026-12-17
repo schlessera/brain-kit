@@ -45,23 +45,36 @@ const LazyMessageShareMenu = memo(function LazyMessageShareMenu({
   message: ChatMessage;
 }) {
   const [engaged, setEngaged] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const wrapperClass = menuOpen
+    ? "mt-1 flex justify-end opacity-100"
+    : "mt-1 flex justify-end opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100";
   if (engaged) {
-    return <LazyMessageShareMenuInner message={message} defaultOpen />;
+    return (
+      <div className={wrapperClass}>
+        <LazyMessageShareMenuInner message={message} defaultOpen onOpenChange={setMenuOpen} />
+      </div>
+    );
   }
   return (
-    <div
-      className="relative inline-flex"
-      onPointerEnter={LazyMessageShareMenuInner.preload}
-      onFocus={LazyMessageShareMenuInner.preload}
-    >
-      <IconButton
-        size="sm"
-        name="Share message"
-        glyph={<Share2 className="h-3.5 w-3.5" />}
-        haspopup="menu"
-        expanded={false}
-        onClick={() => setEngaged(true)}
-      />
+    <div className={wrapperClass}>
+      <div
+        className="relative inline-flex"
+        onPointerEnter={LazyMessageShareMenuInner.preload}
+        onFocus={LazyMessageShareMenuInner.preload}
+      >
+        <IconButton
+          size="sm"
+          name="Share message"
+          glyph={<Share2 className="h-3.5 w-3.5" />}
+          haspopup="menu"
+          expanded={false}
+          onClick={() => {
+            setMenuOpen(true);
+            setEngaged(true);
+          }}
+        />
+      </div>
     </div>
   );
 });
@@ -511,11 +524,7 @@ function AssistantContent({
                     syncFallback={slots.syncMarkdownFallback}
                   />
                 </div>
-                {showShare && (
-                  <div className="mt-1 flex justify-end opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                    <LazyMessageShareMenu message={semanticMessage} />
-                  </div>
-                )}
+                {showShare && <LazyMessageShareMenu message={semanticMessage} />}
               </div>
             ) : (
               <div key={i} className="chat-message-body">

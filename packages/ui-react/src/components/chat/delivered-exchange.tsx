@@ -1,3 +1,4 @@
+import { AskUserCard } from "./ask-user-card.js";
 import { AskUserRankExchangeCard } from "./ask-user-rank-card.js";
 import { AskUserListExchangeCard } from "./ask-user-list-card.js";
 import { AskUserFormExchangeCard } from "./ask-user-form-card.js";
@@ -10,6 +11,7 @@ import {
 export type { DeliveredExchangeProps };
 
 const SYNC_CARDS: DeliveredExchangeCards = {
+  AskCard: AskUserCard,
   FormCard: AskUserFormExchangeCard,
   RankCard: AskUserRankExchangeCard,
   ListCard: AskUserListExchangeCard,

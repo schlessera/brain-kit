@@ -3,7 +3,7 @@ import type { AskUserAnnotation, AskUserFormAnswers } from "@schlessera/brain-ui
 import { useBrainUiRoot } from "../../root-context.js";
 import { useChatStore, type AskUserExchange } from "../../stores/chat-store.js";
 import { isRefusedAdmission, type AnswerPayload } from "../../lib/answer-delivery/types.js";
-import { AskUserCard } from "./ask-user-card.js";
+import type { AskUserCard } from "./ask-user-card.js";
 import type { AskUserRankExchangeCard } from "./ask-user-rank-card.js";
 import type { AskUserListExchangeCard } from "./ask-user-list-card.js";
 import type { AskUserFormExchangeCard } from "./ask-user-form-card.js";
@@ -11,6 +11,7 @@ import { AnswerDeliveryStatus } from "./answer-delivery-status.js";
 import { answerAsMessage, UNCONFIRMED_RECORD, withSubmittedAnswer } from "./answer-text.js";
 
 export interface DeliveredExchangeCards {
+  AskCard: ComponentType<Parameters<typeof AskUserCard>[0]>;
   FormCard: ComponentType<Parameters<typeof AskUserFormExchangeCard>[0]>;
   RankCard: ComponentType<Parameters<typeof AskUserRankExchangeCard>[0]>;
   ListCard: ComponentType<Parameters<typeof AskUserListExchangeCard>[0]>;
@@ -104,7 +105,7 @@ export function DeliveredExchangeShell({
   const base = ended ? { ...exchange, cancelled: undefined } : exchange;
   const ex = shown ? withSubmittedAnswer(base, delivery) : base;
   const record = shown && delivery.state !== "answered" ? UNCONFIRMED_RECORD : undefined;
-  const { FormCard, RankCard, ListCard } = cards;
+  const { AskCard, FormCard, RankCard, ListCard } = cards;
   const card = ex.form ? (
     <FormCard
       record={record}
@@ -153,7 +154,7 @@ export function DeliveredExchangeShell({
       onReask={onAskUserReask}
     />
   ) : (
-    <AskUserCard
+    <AskCard
       record={record}
       requestId={ex.requestId}
       questions={ex.questions}

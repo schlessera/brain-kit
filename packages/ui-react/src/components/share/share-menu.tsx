@@ -52,6 +52,8 @@ interface ShareMenuProps {
   className?: string;
   /** Open the menu immediately on first mount (used by lazy trigger handoffs). */
   defaultOpen?: boolean;
+  /** Called whenever the menu opens or closes. */
+  onOpenChange?: (open: boolean) => void;
   /**
    * Optional render-prop for a custom trigger. Receives the click handler plus
    * the status icon, so a custom trigger keeps the busy/done/error feedback
@@ -101,6 +103,7 @@ export function ShareMenu({
   title = "Share",
   className,
   defaultOpen = false,
+  onOpenChange,
   renderTrigger,
 }: ShareMenuProps) {
   const root = useBrainUiRoot();
@@ -154,6 +157,17 @@ export function ShareMenu({
     };
     return invalidate;
   }, [root]);
+
+  useEffect(() => {
+    if (!defaultOpen) return;
+    // Restore focus onto the mounted trigger button after lazy placeholder handoff
+    // so keyboard/touch users do not drop focus to document.body.
+    wrapperRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [defaultOpen]);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
 
   useEffect(() => {
     if (!open) return;

@@ -5,7 +5,6 @@ import { Brain, WifiOff, ShieldAlert } from "../icons.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
-import { LOCAL_CAPTURE_UNSUPPORTED } from "./local-capture-copy.js";
 import { useLocalCaptureSupport } from "../../voice/use-local-capture.js";
 import { lazyChunk } from "../../lib/lazy-chunk.js";
 import { useVpnStatus } from "../../hooks/use-vpn-status.js";
@@ -15,10 +14,9 @@ import { useNotificationZoneRefresh } from "../../hooks/use-notification-zone.js
 import { formatBytes } from "../../lib/format-bytes.js";
 
 import { LoginScreen } from "./login-screen.js";
+import { LOCAL_CAPTURE_UNSUPPORTED, LocalCaptureScreen } from "./local-capture-screen.js";
+import { ErrorBoundary } from "../layout/error-boundary.js";
 
-const LocalCaptureScreen = lazyChunk(() =>
-  import("./local-capture-screen.js").then((m) => ({ default: m.LocalCaptureScreen })),
-);
 const AssociateRecordings = lazyChunk(() =>
   import("../voice/associate-recordings.js").then((m) => ({ default: m.AssociateRecordings })),
 );
@@ -203,21 +201,19 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
 
   if (localMode) {
     return (
-      <Suspense fallback={null}>
-        <LocalCaptureScreen
-          reachable={
-            localStatus === "connected" ||
-            localStatus === "unauthorized" ||
-            localStatus === "forbidden"
-          }
-          onContinue={() => {
-            setCaptureRoot(null);
-            root.recheckVpn();
-            // Leaving the local screen is explicit. The next probe selects auth/chat.
-            root.stores.connection.getState().setVpnStatus("checking");
-          }}
-        />
-      </Suspense>
+      <LocalCaptureScreen
+        reachable={
+          localStatus === "connected" ||
+          localStatus === "unauthorized" ||
+          localStatus === "forbidden"
+        }
+        onContinue={() => {
+          setCaptureRoot(null);
+          root.recheckVpn();
+          // Leaving the local screen is explicit. The next probe selects auth/chat.
+          root.stores.connection.getState().setVpnStatus("checking");
+        }}
+      />
     );
   }
 
@@ -269,9 +265,19 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
         </div>
         <LockedRecordingSize />
         {associationRoot === root && (
-          <Suspense fallback={null}>
-            <AssociateRecordings onClose={() => setAssociationRoot(null)} />
-          </Suspense>
+          <ErrorBoundary
+            fallback={() => null}
+            onError={(error) =>
+              console.error(
+                "[associate-recordings] Failed to load recording association dialog.",
+                error,
+              )
+            }
+          >
+            <Suspense fallback={null}>
+              <AssociateRecordings onClose={() => setAssociationRoot(null)} />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </>
     );

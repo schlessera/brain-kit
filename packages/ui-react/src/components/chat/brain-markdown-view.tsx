@@ -361,6 +361,7 @@ const BrainMarkdownInner = memo(function BrainMarkdownInner({
                   components={blockComponents}
                   skipCache={skipCache}
                   fast={!entityTags && blockRehype.length === 0}
+                  range={range}
                   syncFallback={syncFallback}
                 />
                 {i === blocks.length - 1 ? null : "\n"}
@@ -376,6 +377,7 @@ const BrainMarkdownInner = memo(function BrainMarkdownInner({
               components={blockComponents}
               skipCache={skipCache}
               fast={false}
+              range={range}
               syncFallback={syncFallback}
             />
           );
@@ -391,6 +393,7 @@ type BlockProps = {
   components: MarkdownComponents;
   skipCache: boolean;
   fast: boolean;
+  range?: { start: number; end: number } | null;
   syncFallback?: FallbackRenderer;
 };
 
@@ -400,6 +403,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   components,
   skipCache,
   fast,
+  range,
   syncFallback,
 }: BlockProps) {
   let cache: Map<string, React.ReactNode> | null = null;
@@ -443,8 +447,10 @@ const MarkdownBlock = memo(function MarkdownBlock({
       const immediate = renderFastMarkdown(text, components);
       if (immediate !== null) return immediate;
     }
+    const visible = range ? text.slice(Math.max(0, range.start), Math.max(0, range.end)) : text;
+    if (!visible) return null;
     const P = (components as Record<string, React.ElementType | undefined>).p ?? "p";
-    return React.createElement(P, null, text);
+    return React.createElement(P, null, visible);
   }
 
   const rendered = fallbackRenderer(text, needsGfm(text), rehypePlugins, components);

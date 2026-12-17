@@ -28,9 +28,27 @@ const BARE_AUTOLINK_RE = /(?:https?:\/\/|www\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\
 const SAFE_URL_PROTOCOL_RE = /^(?:https?|ircs?|mailto|xmpp):/i;
 // CommonMark §4.2: optional closing `#` sequence must be preceded by a space.
 const ATX_HEADING_RE = /^(#{1,6})(?:[ ]+(.*?))?(?:[ ]+#+)?[ ]*$/;
-const FENCE_OPEN_RE = /^(`{3,})[ ]*([^\s`]*)[ ]*$/;
+const FENCE_OPEN_RE = /^(`{3,})[ ]*([^\s`]*)[ \t]*$/;
 const FENCE_ANY_OPEN_RE = /^[ ]{0,3}`{3,}/;
-const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,})[ ]*$/;
+const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,})[ \t]*$/;
+const UNICODE_PUNCT_RE = /[\p{P}\p{S}]/u;
+const UNICODE_WS_RE = /\s/;
+
+function isLeftFlanking(text: string, start: number, end: number): boolean {
+  const before = start > 0 ? text[start - 1]! : " ";
+  const after = end < text.length ? text[end]! : " ";
+  if (UNICODE_WS_RE.test(after)) return false;
+  if (!UNICODE_PUNCT_RE.test(after)) return true;
+  return UNICODE_WS_RE.test(before) || UNICODE_PUNCT_RE.test(before);
+}
+
+function isRightFlanking(text: string, start: number, end: number): boolean {
+  const before = start > 0 ? text[start - 1]! : " ";
+  const after = end < text.length ? text[end]! : " ";
+  if (UNICODE_WS_RE.test(before)) return false;
+  if (!UNICODE_PUNCT_RE.test(before)) return true;
+  return UNICODE_WS_RE.test(after) || UNICODE_PUNCT_RE.test(after);
+}
 const HR_RE = /^(?:\*[ ]*){3,}$|^(?:-[ ]*){3,}$|^(?:_[ ]*){3,}$/;
 const SETEXT_RE = /^[ ]{0,3}(?:=+|-+)[ ]*$/;
 const UL_ITEM_RE = /^([-*+])[ ]+(.*)$/;
@@ -174,11 +192,6 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
     if (ch === 91 /* [ */ || (ch === 33 /* ! */ && i + 1 < len && text.charCodeAt(i + 1) === 91)) {
       const isImage = ch === 33;
       const openBracket = isImage ? i + 1 : i;
-      // Skip wikilinks `[[...]]` — those stay plain text for bare-path linkification.
-      if (!isImage && openBracket + 1 < len && text.charCodeAt(openBracket + 1) === 91) {
-        i += 2;
-        continue;
-      }
       let depth = 1;
       let j = openBracket + 1;
       while (j < len && depth > 0) {
@@ -264,9 +277,10 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         if (i + 2 < len && text.charCodeAt(i + 2) === 126) return null;
         const close = text.indexOf("~~", i + 2);
         if (close !== -1 && close > i + 2) {
+          if (close + 2 < len && text.charCodeAt(close + 2) === 126) return null;
           const innerText = text.slice(i + 2, close);
           if (innerText.includes("`") || innerText.includes("[")) return null;
-          if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
+          if (isLeftFlanking(text, i, i + 2) && isRightFlanking(text, close, close + 2)) {
             if (!flushPlain(i)) return null;
             const inner = parseInline(innerText, components);
             if (!inner) return null;
@@ -277,6 +291,9 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
             plainStart = i;
             continue;
           }
+          const openBefore = i > 0 ? text[i - 1]! : " ";
+          const openAfter = i + 2 < len ? text[i + 2]! : " ";
+          if (!(openBefore === " " && openAfter === " ")) return null;
         }
         i += 2;
         continue;
@@ -297,7 +314,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
           if (close + 2 < len && text.charCodeAt(close + 2) === 42) return null;
           const innerText = text.slice(i + 2, close);
           if (innerText.includes("`") || innerText.includes("[")) return null;
-          if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
+          if (isLeftFlanking(text, i, i + 2) && isRightFlanking(text, close, close + 2)) {
             if (!flushPlain(i)) return null;
             const inner = parseInline(innerText, components);
             if (!inner) return null;
@@ -308,6 +325,9 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
             plainStart = i;
             continue;
           }
+          const openBefore = i > 0 ? text[i - 1]! : " ";
+          const openAfter = i + 2 < len ? text[i + 2]! : " ";
+          if (!(openBefore === " " && openAfter === " ")) return null;
         }
         i += 2;
         continue;
@@ -323,7 +343,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         // Delegate code spans or links inside `*...*` so delimiters inside code/URLs
         // never split early or render as literal `*<code>...</code>*`.
         if (innerText.includes("`") || innerText.includes("[")) return null;
-        if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
+        if (isLeftFlanking(text, i, i + 1) && isRightFlanking(text, close, close + 1)) {
           if (!flushPlain(i)) return null;
           const inner = parseInline(innerText, components);
           if (!inner) return null;
@@ -332,6 +352,9 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
           plainStart = i;
           continue;
         }
+        const openBefore = i > 0 ? text[i - 1]! : " ";
+        const openAfter = i + 1 < len ? text[i + 1]! : " ";
+        if (!(openBefore === " " && openAfter === " ")) return null;
       }
       i++;
       continue;
@@ -525,6 +548,9 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
           bodyRows.push(React.createElement("tr", { key: rowKey++ }, tdNodes));
           i++;
         }
+        // GFM §4.10 continues a table across non-blank, non-block-interrupting
+        // lines even without `|`: delegate such tables to react-markdown.
+        if (i < count && lines[i]!.trim() !== "" && !isBlockStart(lines, i)) return null;
         const tableChildren = [
           React.createElement("thead", { key: "h" }, React.createElement("tr", null, thNodes)),
           ...(bodyRows.length > 0 ? [React.createElement("tbody", { key: "b" }, bodyRows)] : []),

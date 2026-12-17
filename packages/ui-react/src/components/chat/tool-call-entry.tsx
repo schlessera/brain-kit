@@ -11,6 +11,7 @@ import { cn } from "../../lib/utils.js";
 import { ClampedPre, formatTokenCount, getToolLabel, PlainInputView } from "./tool-views.js";
 import { formatDuration } from "../../lib/duration.js";
 import { fallbackRenderer, GENERIC_RENDERER, registerCoreRenderers } from "./renderers/core.js";
+import { needsHeavyRenderer } from "./renderers/heavy-names.js";
 import { linkToolView } from "./renderers/payload-cache.js";
 import { ToolRendererBoundary } from "./tool-renderer-boundary.js";
 import { RefusedPressFocus } from "../../lib/refused-press-focus.js";
@@ -164,9 +165,17 @@ function ToolCallEntryView({
   // Resolve the renderer for this tool (backend-scoped exact -> global exact ->
   // shape-sniffing predicate). Falls back to the generic renderer. After a
   // renderer failed, a renderer with `copyText` keeps its shown text instead.
+  // While a heavy pack (e.g. Gmail/Calendar untrusted-output renderers) is
+  // still loading or failed to load, fail closed instead of exposing raw
+  // output/copy through GENERIC_RENDERER.
+  const resolved = fallback ? null : root.renderers.resolve(toolCall, backendId);
+  const pendingHeavy =
+    !fallback &&
+    needsHeavyRenderer(toolCall.name) &&
+    (resolved === null || resolved === GENERIC_RENDERER);
   const renderer: ToolRenderer = fallback
     ? fallbackRenderer(resolveQuietly(root.renderers, toolCall, backendId))
-    : (root.renderers.resolve(toolCall, backendId) ?? GENERIC_RENDERER);
+    : (resolved ?? GENERIC_RENDERER);
   const Icon = renderer.icon ?? FileText;
   const label =
     typeof renderer.label === "function"
@@ -331,27 +340,33 @@ function ToolCallEntryView({
               />
             )}
 
-            {toolCall.output && Output && (
-              <div className="relative">
-                <span className="absolute right-1 top-1 z-10 flex">
-                  <CopyButton
-                    label="Copy output"
-                    getText={() =>
-                      googleRefusal ?? renderer.copyText?.(toolCall) ?? toolCall.output!
-                    }
-                    size="sm"
-                    tone="overlay"
-                  />
-                </span>
-                <EnclosingCopyControl>
-                  {googleRefusal ? (
-                    <ClampedPre text={googleRefusal} isError />
-                  ) : (
-                    <Output tool={toolCall} />
-                  )}
-                </EnclosingCopyControl>
-              </div>
-            )}
+            {toolCall.output &&
+              Output &&
+              (pendingHeavy ? (
+                <p className="text-xs text-muted-foreground" role="status">
+                  Loading tool view…
+                </p>
+              ) : (
+                <div className="relative">
+                  <span className="absolute right-1 top-1 z-10 flex">
+                    <CopyButton
+                      label="Copy output"
+                      getText={() =>
+                        googleRefusal ?? renderer.copyText?.(toolCall) ?? toolCall.output!
+                      }
+                      size="sm"
+                      tone="overlay"
+                    />
+                  </span>
+                  <EnclosingCopyControl>
+                    {googleRefusal ? (
+                      <ClampedPre text={googleRefusal} isError />
+                    ) : (
+                      <Output tool={toolCall} />
+                    )}
+                  </EnclosingCopyControl>
+                </div>
+              ))}
 
             {toolCall.outputCut && (
               <ToolResultCut

@@ -12,8 +12,11 @@ import {
 } from "../../src/lib/lazy-chunk.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
+import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
+import { LAZY_CHAT_SLOTS } from "../../src/components/chat/chat-slots-lazy.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
+import type { ToolCall } from "../../src/stores/chat-store.js";
 
 afterEach(cleanup);
 afterAll(unregisterDom);
@@ -193,6 +196,42 @@ describe("eagerLazyChunk", () => {
       });
       expect(capturedBack).not.toBeNull();
       expect(document.activeElement).toBe(capturedBack);
+      view.unmount();
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("ToolCallEntry fails closed on Gmail/Calendar rows when heavy renderers are not yet registered", () => {
+    const root = createBrainUiRoot();
+    // Fresh root has only core renderers; heavy Gmail/Calendar packs are absent.
+    const gmailCall: ToolCall = {
+      id: "t-gmail-1",
+      name: "brain_google_gmail_read",
+      input: { id: "m1" },
+      inputJson: '{"id":"m1"}',
+      output: "raw-sender-secret \u202e notes/private.md",
+      status: "complete",
+    };
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <ToolCallEntry
+            toolCall={gmailCall}
+            backendId="pi"
+            onApproval={() => {}}
+            slots={LAZY_CHAT_SLOTS}
+            rendererRev={0}
+          />
+        </BrainUiProvider>,
+      );
+      const toggle = view.container.querySelector("button") as HTMLButtonElement;
+      fireEvent.click(toggle);
+      // Must fail closed: never render raw output or expose a Copy output button before heavy packs register.
+      expect(view.container.textContent).not.toContain("raw-sender-secret");
+      expect(view.container.textContent).not.toContain("notes/private.md");
+      expect(view.container.querySelector('button[aria-label="Copy output"]')).toBeNull();
+      expect(view.container.textContent).toContain("Loading tool view");
       view.unmount();
     } finally {
       root.dispose();

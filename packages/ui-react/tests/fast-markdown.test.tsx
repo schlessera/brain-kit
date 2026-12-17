@@ -136,9 +136,21 @@ describe("renderFastMarkdown", () => {
       '<a href="notes/file.md" data-raw-href="notes/file.md"><code>a]b</code></a>',
     );
 
-    // Single isolated tilde and snake_case stay on the fast path.
-    expect(renderHtml("About ~50% of snake_case_items")).toBe(
-      "<p>About ~50% of snake_case_items</p>",
+    // Bracketed markdown link `[[foo](notes/a.md)]` parses the inner link while `[[wikilink]]` stays plain.
+    const bracketedLink = renderHtml("[[foo](notes/a.md)] and [[wikilink]]");
+    expect(bracketedLink).not.toBeNull();
+    expect(bracketedLink!).toContain('[<a href="notes/a.md" data-raw-href="notes/a.md">foo</a>]');
+    expect(bracketedLink!).toContain("[[wikilink]]");
+
+    // Closing fence with trailing tab (CommonMark §4.5) closes cleanly without swallowing following prose.
+    const tabClose = renderHtml(["```ts", "const knots = 8;", "```\t", "", "After."].join("\n"));
+    expect(tabClose).not.toBeNull();
+    expect(tabClose!).toContain('<pre><code class="language-ts">const knots = 8;\n</code></pre>');
+    expect(tabClose!).toContain("<p>After.</p>");
+
+    // Single isolated tilde, inline multiplication, and snake_case stay on the fast path.
+    expect(renderHtml("About ~50% of 2 * 3 * 4 snake_case_items")).toBe(
+      "<p>About ~50% of 2 * 3 * 4 snake_case_items</p>",
     );
   });
 
@@ -174,6 +186,14 @@ describe("renderFastMarkdown", () => {
       "Single ~deleted~ text",
       "Punctuation foo-_bar_ emphasis",
       "Double __bold__ underscore",
+      // CommonMark §6.2 flanking rules and newline-adjacent emphasis/strikethrough
+      "foo*, bar*",
+      "**foo:**bar**",
+      "foo**(bar)**",
+      "a *\nb*",
+      "a ~~\nb~~",
+      // GFM §4.10 pipe table continued by non-pipe line
+      "| A | B |\n| - | - |\n| 1 | 2 |\nTotal",
       // Lazy list continuation
       "- first item\nlazy continuation line",
       // 1-3 space indented headings, lists, and blockquotes
