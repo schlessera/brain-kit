@@ -23,7 +23,7 @@ import {
   readModuleList,
 } from "../cron/module-discovery.js";
 import { runJob } from "../cron/run-job.js";
-import { persistExpectedJobs } from "../cron/schedule-check.js";
+import { emitTimeZone, persistExpectedJobs } from "../cron/schedule-check.js";
 import { openSharedUiDb } from "../db/client.js";
 import { createHostExecution } from "../brain/host-execution.js";
 import { cronGoogleHomes, cronWorkerMaskPaths } from "../google/home.js";
@@ -313,7 +313,7 @@ if (subcommand === "crontab") {
   });
   // What the server checks each job's runs against (#5714); fail-open like
   // the discovery outcome above.
-  persistExpectedJobs(target, jobs);
+  persistExpectedJobs(target, jobs, { timeZone: emitTimeZone(config.childEnv.TZ) });
   process.stdout.write(crontab);
   process.exit(0);
 }

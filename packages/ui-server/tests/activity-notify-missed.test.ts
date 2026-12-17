@@ -57,7 +57,7 @@ function setup() {
     await notifier.tick(now);
     await sender.deliverPending(notifier);
   }
-  return { db, notifier, pushes, tick };
+  return { db, notifier, sender, pushes, tick };
 }
 
 function emitted(db: Db, jobs: Array<[string, string]>, emittedAt: number) {
@@ -225,6 +225,40 @@ describe("a missed scheduled job's inbox item", () => {
     await tick(at(20, 3));
     expect(items(db, "argos-watch")).toHaveLength(1);
     expect(pushes).toEqual([]);
+  });
+
+  test("a check that cannot run withdraws missed items instead of leaving them standing", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await notifier.tick(at(9, 3));
+    expect(notifier.pending()).toHaveLength(1);
+    // An emit time no date can hold: the evaluation throws.
+    db.query("UPDATE cron_expected_jobs SET emitted_at = ?").run(9e15);
+    await tick(at(9, 3, 1));
+    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 1) }]);
+    expect(pushes).toEqual([]);
+  });
+
+  test("a queued push is dropped once the job starts or leaves the record, before any check", async () => {
+    const { db, notifier, sender, pushes } = stalled();
+    await notifier.tick(at(9, 3));
+    ran(db, "argos-watch", at(9, 3, 1), "running");
+    await sender.deliverPending(notifier);
+    expect(pushes).toEqual([]);
+
+    const removed = stalled();
+    await removed.notifier.tick(at(9, 3));
+    emitted(removed.db, [["sync", "0 2 * * *"]], at(9, 3, 1));
+    await removed.sender.deliverPending(removed.notifier);
+    expect(removed.pushes).toEqual([]);
+  });
+
+  test("a new crontab emit is checked on the next tick, not 15 minutes later", async () => {
+    const { db, notifier, tick } = stalled();
+    await tick(at(9, 3));
+    emitted(db, [["sync", "0 2 * * *"]], at(9, 3, 1));
+    await tick(at(9, 3, 2));
+    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 2) }]);
+    expect(notifier.inbox()).toEqual([]);
   });
 
   test("an outage after a restart is a new item, even when no check ran in between", async () => {

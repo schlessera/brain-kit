@@ -28,7 +28,11 @@ cron evaluates it in its own local time, from `TZ` or `/etc/localtime`. The
 emitter resolves the zone from the same sources
 (`Intl.DateTimeFormat().resolvedOptions().timeZone`). A container that runs
 `brain-ui-cron crontab` and starts the cron daemon in the same environment,
-without setting `CRON_TZ`, gets one zone for both.
+without setting `CRON_TZ`, gets one zone for both. Cron also reads POSIX
+rules in `TZ` (`UTC-3` is three hours east), which this process would resolve
+to UTC; such a `TZ` is recorded as given, so its jobs stay unchecked rather
+than being evaluated hours off (`emitTimeZone`,
+`packages/ui-server/src/cron/schedule-check.ts`).
 
 **Missed means two due times at least an hour old, after the baseline, with no
 run started.** The baseline is the later of the job's last `cron_runs` start

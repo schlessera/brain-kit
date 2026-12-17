@@ -38,6 +38,7 @@ import type { Database } from "bun:sqlite";
 import type { Logger } from "@opentelemetry/api-logs";
 import { isFailureOutcome } from "@schlessera/brain-ui-sdk/protocol";
 
+import { MODULE_DISCOVERY_JOB_NAME } from "../cron/record.js";
 import {
   checkCronSchedules,
   type CronScheduleState,
@@ -161,6 +162,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   const stuckFlagged = new Set<string>();
   /** When this notifier last compared schedules with runs; the first tick always does. */
   let lastScheduleCheck = -Infinity;
+  /** The emit record that check read: a new one is checked on the next tick. */
+  let lastRecordKey: string | undefined;
 
   function latestCursor(database: Database): number {
     const row = database
@@ -711,7 +714,16 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * nothing is raised and no item still says a job is missed.
    */
   function missedJobs(now: number): void {
-    const check = checkCronSchedules(db, now);
+    // A check that cannot run knows nothing: like no record, it withdraws
+    // every missed item instead of rolling back and leaving them standing.
+    let failure: unknown;
+    let check: ReturnType<typeof checkCronSchedules>;
+    try {
+      check = checkCronSchedules(db, now);
+    } catch (error) {
+      failure = error;
+      check = { available: false };
+    }
     const expected = new Map(check.available ? check.jobs.map((job) => [job.name, job]) : []);
     const open = db
       .query(
@@ -734,6 +746,31 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     }
     for (const job of expected.values()) {
       if (job.check.state === "missed") jobMissed(job, job.check, now);
+    }
+    if (failure !== undefined)
+      log?.emit({
+        severityText: "WARN",
+        body: "missed schedule check failed",
+        attributes: { error: failure instanceof Error ? failure.message : String(failure) },
+      });
+  }
+
+  /**
+   * What identifies the emit record the last check read: its emit time and
+   * the latest crontab emit's discovery run. A new emit (a restart, or a
+   * failed one that leaves the record stale) changes it.
+   */
+  function recordKey(): string {
+    try {
+      const row = db
+        .query(
+          `SELECT (SELECT MAX(emitted_at) FROM cron_expected_jobs) AS emitted,
+                  (SELECT MAX(started_at) FROM cron_runs WHERE job_name = ?) AS discovered`,
+        )
+        .get(MODULE_DISCOVERY_JOB_NAME) as { emitted: number | null; discovered: number | null };
+      return `${row.emitted}:${row.discovered}`;
+    } catch {
+      return "unreadable";
     }
   }
 
@@ -1023,10 +1060,13 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           attributes: { error: err instanceof Error ? err.message : String(err) },
         });
       }
-      // Missed schedules (#5714), every 15 minutes: their own transaction, so
-      // a failure here holds back neither detection nor the watchdog.
-      if (now - lastScheduleCheck >= SCHEDULE_CHECK_MS) {
+      // Missed schedules (#5714), every 15 minutes and on the first tick after
+      // a new crontab emit: their own transaction, so a failure here holds
+      // back neither detection nor the watchdog.
+      const key = recordKey();
+      if (now - lastScheduleCheck >= SCHEDULE_CHECK_MS || key !== lastRecordKey) {
         lastScheduleCheck = now;
+        lastRecordKey = key;
         try {
           db.transaction(() => missedJobs(now)).immediate();
         } catch (err) {
@@ -1055,6 +1095,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       // Acknowledged means dismissed in the inbox — never push it later.
       // send_failed is retried with backoff until the attempt budget is
       // spent: one transient push-service failure must not forfeit push.
+      // A missed job's push is dropped once the job has started again or is
+      // no longer expected (#5714), even between the notifier's checks: the
+      // push sender reads this again before each send.
       return (
         db
           .query(
@@ -1062,6 +1105,12 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
              WHERE acknowledged = 0
                AND (status = 'pending'
                     OR (status = 'send_failed' AND send_attempts < ? AND updated_at < ?))
+               AND (substr(tag, 1, ${MISSED_TAG.length}) != '${MISSED_TAG}' OR (
+                 NOT EXISTS (SELECT 1 FROM cron_runs
+                   WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1})
+                     AND started_at >= notification_intents.first_failed_at)
+                 AND EXISTS (SELECT 1 FROM cron_expected_jobs
+                   WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1}))))
              ORDER BY created_at LIMIT ?`,
           )
           .all(MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS, limit) as IntentDbRow[]

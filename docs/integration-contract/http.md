@@ -543,7 +543,9 @@ Clients must tolerate either mode being absent.
 `brain-ui-cron crontab` records the jobs it emitted, base and module jobs, in
 the UI database it already records module discovery in, under the same rules:
 each job's name and schedule, the time zone this process resolves (a crontab
-without `CRON_TZ` runs in it), and the emit time. Each emit replaces the whole
+without `CRON_TZ` runs in it; a `TZ` that is not an IANA name, such as a POSIX
+rule, is recorded as given and leaves its jobs `unchecked`), and the emit
+time. Each emit replaces the whole
 set. The write fails open: the crontab is emitted either way, and a failure is
 reported on stderr. A schedule the check cannot evaluate is reported there
 too, once per emit.
@@ -586,7 +588,9 @@ job is no longer missed after a restart, becomes unchecked, or is no longer in
 the record; while checking is unavailable no item says a job is missed. A
 missed spell that starts at another first due time is a new item, so an
 earlier dismissal never hides it. `cronJobs` and `cronScheduleCheck` come from
-one evaluation of one database snapshot. The check
+one evaluation of one database snapshot. A queued push is dropped once the job
+has started or left the record, and a new crontab emit is checked on the next
+notifier tick. The check
 runs on every status read and every 15 minutes on the server's notifier tick
 ([decision](../decisions/missed-scheduled-jobs.md)).
 

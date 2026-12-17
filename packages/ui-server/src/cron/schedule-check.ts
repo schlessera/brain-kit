@@ -65,6 +65,18 @@ export function systemTimeZone(): string {
 }
 
 /**
+ * The zone to record for a crontab emitted under this `TZ`. Cron reads `TZ`
+ * through libc, which also takes POSIX rules (`UTC-3` is three hours east);
+ * this process's own resolution falls back to UTC for those. So a `TZ` that is
+ * not an IANA name is recorded as given, and its jobs stay unchecked rather
+ * than being evaluated hours off. Without `TZ`, both read `/etc/localtime`.
+ */
+export function emitTimeZone(tz: string | undefined): string {
+  if (tz === undefined || tz === "") return systemTimeZone();
+  return canonicalTimeZone(tz.startsWith(":") ? tz.slice(1) : tz) ?? tz;
+}
+
+/**
  * Replace the emit record with this set, in one transaction. A crontab is
  * emitted whether or not this lands; the caller logs a failure.
  */

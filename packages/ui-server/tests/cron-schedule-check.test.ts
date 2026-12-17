@@ -11,7 +11,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
 
-import { persistExpectedJobs, systemTimeZone } from "../src/cron/schedule-check";
+import { emitTimeZone, persistExpectedJobs, systemTimeZone } from "../src/cron/schedule-check";
 import { createCronScheduler } from "../src/cron/scheduler";
 import { createUiDb } from "../src/db/client";
 import { createTestApp } from "./helpers/test-app";
@@ -434,6 +434,30 @@ describe("the emit record", () => {
       "schedule of ithaca-scrape cannot be checked for missed runs: 2 crontab lines run it on different schedules",
     ]);
     expect(record(where.dbPath)).toHaveLength(2);
+  });
+
+  test("a TZ that is not an IANA name is recorded as given, so its jobs stay unchecked", () => {
+    // POSIX: three hours east, which this process would read as UTC.
+    expect(emitTimeZone("UTC-3")).toBe("UTC-3");
+    expect(emitTimeZone(":Europe/Athens")).toBe("Europe/Athens");
+    expect(emitTimeZone("Europe/Athens")).toBe("Europe/Athens");
+    expect(emitTimeZone(undefined)).toBe(systemTimeZone());
+    const lines: string[] = [];
+    const where = target("posix-zone", lines);
+    persistExpectedJobs(where, [{ name: "sync", schedule: "0 2 * * *" }], {
+      timeZone: emitTimeZone("UTC-3"),
+      emittedAt: at(1, 0),
+    });
+    expect(lines).toEqual([
+      "schedule of sync cannot be checked for missed runs: unknown time zone UTC-3",
+    ]);
+    const db = createUiDb(where.dbPath);
+    try {
+      const status = createCronScheduler({ db, now: () => at(20, 10) }).getCronStatus();
+      expect(status.find((job) => job.name === "sync")?.schedule?.state).toBe("unchecked");
+    } finally {
+      db.close();
+    }
   });
 
   test("the zone defaults to the one this process resolves", () => {
