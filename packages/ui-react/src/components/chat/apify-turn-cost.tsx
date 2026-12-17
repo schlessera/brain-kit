@@ -1,9 +1,98 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { Button, Callout } from "@schlessera/brain-ui-kit";
 import type { ApifySettingsRead, TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
+import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { openApifySettings } from "../../lib/apify-focus.js";
 import { COVERAGE_NOTE, receiptApify, runLine, scopeSummary, usd } from "../../lib/apify.js";
+
+interface ApifyTurnSnapshot {
+  read: ApifySettingsRead | null;
+  checking: boolean;
+}
+
+const EMPTY_APIFY_SNAPSHOT: ApifyTurnSnapshot = { read: null, checking: false };
+
+interface ApifyTurnEntry {
+  snapshot: ApifyTurnSnapshot;
+  listeners: Set<() => void>;
+  generation: number;
+  loaded: boolean;
+  inFlight: boolean;
+}
+
+const apifyTurnBooks = new WeakMap<
+  BrainUiRoot,
+  { epoch: number; entries: Map<string, ApifyTurnEntry> }
+>();
+
+function getApifyEntry(root: BrainUiRoot, sessionId: string, turnId: string): ApifyTurnEntry {
+  const epoch = root.authLock.epoch();
+  let book = apifyTurnBooks.get(root);
+  if (!book || book.epoch !== epoch) {
+    book = { epoch, entries: new Map() };
+    apifyTurnBooks.set(root, book);
+  }
+  const key = `${sessionId}\0${turnId}`;
+  let entry = book.entries.get(key);
+  if (!entry) {
+    entry = {
+      snapshot: EMPTY_APIFY_SNAPSHOT,
+      listeners: new Set(),
+      generation: 0,
+      loaded: false,
+      inFlight: false,
+    };
+    book.entries.set(key, entry);
+  }
+  return entry;
+}
+
+function updateApifyEntry(entry: ApifyTurnEntry, patch: Partial<ApifyTurnSnapshot>): void {
+  entry.snapshot = { ...entry.snapshot, ...patch };
+  for (const listener of entry.listeners) listener();
+}
+
+function fetchApifyTurn(
+  root: BrainUiRoot,
+  sessionId: string,
+  turnId: string,
+  refresh: boolean,
+): void {
+  const epoch = root.authLock.epoch();
+  const entry = getApifyEntry(root, sessionId, turnId);
+  if (!refresh && (entry.loaded || entry.inFlight)) return;
+  const token = ++entry.generation;
+  entry.inFlight = true;
+  if (refresh) updateApifyEntry(entry, { checking: true });
+  void root.api
+    .apify({ refresh, session: sessionId, turn: turnId })
+    .then(
+      (next) => {
+        if (token === entry.generation && epoch === root.authLock.epoch()) {
+          entry.loaded = true;
+          updateApifyEntry(entry, { read: next });
+        }
+      },
+      () => {
+        /* Not an owner, or unavailable: the receipt's own facts still show. */
+      },
+    )
+    .finally(() => {
+      if (token === entry.generation) {
+        entry.inFlight = false;
+        if (entry.snapshot.checking) updateApifyEntry(entry, { checking: false });
+      }
+    });
+}
+
+function noopSubscribe(): () => void {
+  return () => {};
+}
+
+function readEmptySnapshot(): ApifyTurnSnapshot {
+  return EMPTY_APIFY_SNAPSHOT;
+}
 
 /**
  * A turn's Apify share, beside its inference (#3163, R3 A). Model inference
@@ -15,6 +104,10 @@ import { COVERAGE_NOTE, receiptApify, runLine, scopeSummary, usd } from "../../l
  * settled, a notice stays above the turn: a local Stop never proves the
  * remote run stopped, so possible further charges stay visible with Check
  * again and Details until the host settles them.
+ *
+ * State is shared per `(root, authEpoch, sessionId, turnId)` so
+ * `ApifyTurnNoticeRow` and lazy `TurnJournalBody` deduplicate `/api/apify`
+ * reads and stay synchronized when Check again refreshes.
  */
 export function useApifyTurn(
   receipt: TurnBudgetReceipt | undefined,
@@ -24,58 +117,32 @@ export function useApifyTurn(
   const root = useBrainUiRoot();
   const share = receiptApify(receipt);
   const relevant = share.state === "unknown" || (share.state === "known" && share.apifyUsd > 0);
-  const [read, setRead] = useState<ApifySettingsRead | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [prevKey, setPrevKey] = useState({ relevant, root, sessionId, turnId });
-  if (
-    prevKey.relevant !== relevant ||
-    prevKey.root !== root ||
-    prevKey.sessionId !== sessionId ||
-    prevKey.turnId !== turnId
-  ) {
-    setPrevKey({ relevant, root, sessionId, turnId });
-    setRead(null);
-    setChecking(false);
-  }
-  const generation = useRef(0);
+  const entry = relevant && sessionId && turnId ? getApifyEntry(root, sessionId, turnId) : null;
+
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (!entry) return noopSubscribe();
+      entry.listeners.add(onChange);
+      return () => {
+        entry.listeners.delete(onChange);
+      };
+    },
+    [entry],
+  );
+  const getSnapshot = useCallback(() => (entry ? entry.snapshot : EMPTY_APIFY_SNAPSHOT), [entry]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, readEmptySnapshot);
+
   const check = useCallback(() => {
     if (!relevant || !sessionId || !turnId) return;
-    const token = ++generation.current,
-      epoch = root.authLock.epoch();
-    setChecking(true);
-    void root.api
-      .apify({ refresh: true, session: sessionId, turn: turnId })
-      .then(
-        (next) => {
-          if (token === generation.current && epoch === root.authLock.epoch()) setRead(next);
-        },
-        () => {
-          /* Not an owner, or unavailable: the receipt's own facts still show. */
-        },
-      )
-      .finally(() => {
-        if (token === generation.current) setChecking(false);
-      });
+    fetchApifyTurn(root, sessionId, turnId, true);
   }, [relevant, root, sessionId, turnId]);
+
   useEffect(() => {
-    const token = ++generation.current;
-    if (relevant && sessionId && turnId) {
-      const epoch = root.authLock.epoch();
-      void root.api.apify({ refresh: false, session: sessionId, turn: turnId }).then(
-        (next) => {
-          if (token === generation.current && epoch === root.authLock.epoch()) setRead(next);
-        },
-        () => {
-          /* Not an owner, or unavailable: the receipt's own facts still show. */
-        },
-      );
-    }
-    const invalidate = () => {
-      generation.current++;
-    };
-    return invalidate;
+    if (!relevant || !sessionId || !turnId) return;
+    fetchApifyTurn(root, sessionId, turnId, false);
   }, [relevant, root, sessionId, turnId]);
-  return { share, read, checking, check, root };
+
+  return { share, read: snapshot.read, checking: snapshot.checking, check, root };
 }
 
 /** Above the turn: unresolved remote work after a local stop or an unknown start. */

@@ -1131,4 +1131,166 @@ describe("eagerLazyChunk", () => {
       console.error = prevError;
     }
   });
+
+  test("TurnJournal shares one /api/apify read between ApifyTurnNoticeRow and TurnJournalBody and syncs Check again", async () => {
+    const apifyCalls: string[] = [];
+    let settled = false;
+    const apifyAnswer = () => ({
+      state: "ready",
+      policy: { grants: [] },
+      spend: {
+        ledger: "read",
+        observed_at: 1_783_860_000_000,
+        turn: { settled_usd: settled ? 0.42 : 0, liability_usd: settled ? 0 : 1.15 },
+        unresolved: settled
+          ? []
+          : [
+              {
+                key: "run-1",
+                actor_id: "apify/web-scraper",
+                build_number: "1.0.0",
+                state: "aborting",
+                liability_usd: 1.15,
+                abort: "sent",
+                remote_outcome_unknown: false,
+              },
+            ],
+      },
+    });
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const parsed = new URL(String(url), "http://localhost/");
+        if (parsed.pathname.endsWith("/apify")) {
+          apifyCalls.push(parsed.search);
+          if (parsed.searchParams.get("refresh") === "1") settled = true;
+          return Response.json(apifyAnswer());
+        }
+        if (parsed.pathname.endsWith("/journal")) {
+          return Response.json({
+            sessionId: "s-apify",
+            turnId: "t-apify",
+            summary: {
+              state: "complete",
+              changedFiles: 0,
+              keptFiles: 0,
+              steeringFiles: 0,
+              costUsd: 0.89,
+              costIsEstimate: false,
+              actor: "interactive",
+              observedAt: 1_783_860_000_000,
+              profile: null,
+              model: null,
+              policyHash: null,
+              sharedAttribution: false,
+            },
+            changes: [],
+            missing: [],
+          });
+        }
+        if (parsed.pathname.endsWith("/revert/plan")) {
+          return Response.json({
+            sessionId: "s-apify",
+            turnId: "t-apify",
+            action: "revert",
+            paths: [],
+          });
+        }
+        if (parsed.pathname.endsWith("/revert")) {
+          return Response.json({ receipt: null });
+        }
+        return Response.json({}, { status: 404 });
+      },
+    });
+    const flush = () =>
+      act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
+      });
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <TurnJournal
+            sessionId="s-apify"
+            turnId="t-apify"
+            summary={{
+              state: "complete",
+              changedFiles: 0,
+              keptFiles: 0,
+              steeringFiles: 0,
+              costUsd: 0.89,
+              costIsEstimate: false,
+              actor: "interactive",
+              observedAt: 1_783_860_000_000,
+              profile: null,
+              model: null,
+              policyHash: null,
+              sharedAttribution: false,
+              budget: {
+                observedAt: 1_783_860_000_000,
+                listPriceCostUsd: 0.89,
+                listPriceIsEstimate: false,
+                tokens: 1000,
+                coverage:
+                  "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered",
+                scopes: [
+                  {
+                    scope: "turn",
+                    costUsd: 0.89,
+                    tokens: 1000,
+                    warnUsd: 2,
+                    blockUsd: 5,
+                    blockTokens: 100_000,
+                    apifyUsd: 1.15,
+                    unknownRuns: 0,
+                    warning: false,
+                    blocked: false,
+                  },
+                ],
+              },
+            }}
+          />
+        </BrainUiProvider>,
+      );
+      await flush();
+
+      // Notice loaded from one /api/apify call.
+      const notice = view.container.querySelector("[data-apify-turn-notice]");
+      expect(notice).not.toBeNull();
+      expect(apifyCalls).toHaveLength(1);
+
+      // Opening TurnJournalBody + Turn facts must reuse the shared read without a duplicate /api/apify call.
+      const disclosure = view.container.querySelector<HTMLElement>(
+        "[data-turn-journal] [role='button'][aria-expanded]",
+      )!;
+      fireEvent.click(disclosure);
+      await flush();
+      const factsBtn = view.container.querySelector<HTMLElement>(
+        "button[aria-label='Turn facts'], [role='button'][aria-label='Turn facts']",
+      )!;
+      fireEvent.click(factsBtn);
+      await flush();
+      expect(apifyCalls).toHaveLength(1);
+      const costBefore = view.container.querySelector("[data-apify-turn-cost='known']");
+      expect(costBefore?.textContent).toContain("apify/web-scraper");
+
+      // Clicking Check again on ApifyTurnNotice refreshes BOTH notice (disappears) and ApifyTurnCost!
+      const checkBtn = Array.from(notice!.querySelectorAll<HTMLElement>("[role='button']")).find(
+        (el) => el.textContent?.trim() === "Check again",
+      )!;
+      fireEvent.click(checkBtn);
+      await flush();
+      expect(apifyCalls).toHaveLength(2);
+      expect(apifyCalls[1]).toContain("refresh=1");
+      expect(view.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+      expect(
+        view.container.querySelector("[data-apify-turn-cost='known']")?.textContent,
+      ).not.toContain("apify/web-scraper");
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      root.dispose();
+    }
+  });
 });
