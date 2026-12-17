@@ -288,6 +288,7 @@ import {
   type BackendRegistry,
 } from "./agent/backend.js";
 import { createBrainClient, probeBrainCliVersion, requeueWhenBusy } from "./brain/client.js";
+import { createModuleMetadataCache } from "./brain/module-cache.js";
 import { boundaryPlanner } from "./brain/application.js";
 import { createIndexBatch } from "./brain/index-batch.js";
 import { INDEX_READ_ROUTES, indexReadBarrier } from "./routes/index-barrier.js";
@@ -1153,6 +1154,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       closing: closeBegun.signal,
       shutdown: shutdown.signal,
     });
+    const moduleCache = createModuleMetadataCache(brain, config.brainPath);
     // After a curated application, a credential-free worker indexed the change
     // without provider keys (#1648). The credentialed reindex that fills in its
     // vectors waits for the writer gate; one at a time, and one more if more
@@ -2533,9 +2535,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         getNativeRecovery: () => nativeReady.recovery,
         getContentRenderers: async (signal) =>
           brain.modules
-            ? declaredContentRenderers((await brain.modules({ signal })).enabled)
+            ? declaredContentRenderers((await moduleCache.list({ signal })).enabled)
             : undefined,
         getCronStatus: () => cron.getCronStatus(),
+        getCronReport: () => cron.getCronReport(),
         isTurnActive: () => host.coordinator.isTurnActive(),
         // Undefined when the injected consumer cannot be read back (a real OTel
         // SDK exports elsewhere), in which case the field is simply absent.
@@ -2647,6 +2650,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         brainCliMinimum,
         log: brainLog,
         boundary,
+        onBrainChanged: () => moduleCache.invalidateAll(),
       }),
     );
     // The rule every WebSocket message acting on a session asks (#5931), for every HTTP route naming one (#5939):
@@ -3353,7 +3357,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }),
     );
     app.route("/api", createToolPermissionRoutes({ db, settingsWrites, log: dbLog }));
-    app.route("/api", createModuleRoutes(brain));
+    app.route("/api", createModuleRoutes(brain, { cache: moduleCache }));
     // An account reads its chats' events and its turns' roadblocks; host material, the host's owner (#5946).
     app.route(
       "/api",
@@ -3374,6 +3378,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         brainPath: config.brainPath,
         syncSkills: () => brain.skillsSync(),
         log: observability.logger("skills"),
+        onSkillsChanged: () => moduleCache.invalidateAll(),
       }),
     );
     app.route(
@@ -3555,6 +3560,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     disposal.own("requests", async () => {
       await Promise.allSettled([...httpRequests.keys()]);
+      await moduleCache.drain();
     });
     let closing: Promise<void> | undefined;
     markAppPhase(db, "serving");

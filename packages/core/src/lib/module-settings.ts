@@ -92,14 +92,13 @@ function currentSnapshot(brain: BrainContext, mod: LoadedModule) {
   const revision = digest([mod.key, configSource, saved.source]);
   const ui = mod.declaration?.settings;
   const migrationTarget = ui?.migration?.target;
-  const lastSubject = git(brain.root, [
-    "log",
-    "-1",
-    "--format=%s",
-    "--",
-    `settings/${name}.json`,
-  ]).stdout;
-  const migrated = migrationTarget && lastSubject === `brain: migrate ${name} settings`;
+  // Migration provenance only applies to saved overrides when the module declares
+  // a migration target; skipping `git log` otherwise avoids a cold subprocess.
+  const lastSubject =
+    migrationTarget && saved.source !== null
+      ? git(brain.root, ["log", "-1", "--format=%s", "--", `settings/${name}.json`]).stdout
+      : "";
+  const migrated = Boolean(migrationTarget) && lastSubject === `brain: migrate ${name} settings`;
   const provenance: Record<string, "default" | "brain-config" | "saved" | "migrated"> = {};
   const inheritedProvenance: Record<string, "default" | "brain-config"> = {};
   function visit(value: unknown, path: string, base: unknown, override: unknown): void {

@@ -23,6 +23,7 @@ import {
 } from "../icons.js";
 import { useUIStore, type SettingsTab } from "../../stores/ui-store.js";
 import { SlidePanel } from "../layout/slide-panel.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { cn } from "../../lib/utils.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -38,20 +39,51 @@ import {
   Surface,
   type IconName,
 } from "@schlessera/brain-ui-kit";
+import { useStore } from "zustand";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
-import {
-  createModuleSettingsSession,
-  type ModuleSettingsSessionStore,
-} from "./module-settings-state.js";
-import { ModelsTab } from "./models-tab.js";
-import { VoiceTab } from "./voice-tab.js";
-import { AccountsTab } from "./accounts-tab.js";
-import { PasskeyTab } from "./passkey-tab.js";
-import { DevicesAgentsTab } from "./devices-agents-tab.js";
-import { SkillsTab } from "./skills-tab.js";
-import { ModulesTab } from "./modules-tab.js";
-import { StorageTab } from "./storage-tab.js";
+import type { ModuleSettingsSessionStore } from "./module-settings-state.js";
+import { moduleSettingsSession, prefetchModulesList } from "./settings-cache.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+
+// The frame stays eager; each data-owning pane loads its own data on activation
+// while its JS chunk preloads once Settings opens so tab switches render
+// synchronously without suspending.
+const ModelsTab = eagerLazyChunk(() =>
+  import("./models-tab.js").then((m) => ({ default: m.ModelsTab })),
+);
+const VoiceTab = eagerLazyChunk(() =>
+  import("./voice-tab.js").then((m) => ({ default: m.VoiceTab })),
+);
+const AccountsTab = eagerLazyChunk(() =>
+  import("./accounts-tab.js").then((m) => ({ default: m.AccountsTab })),
+);
+const PasskeyTab = eagerLazyChunk(() =>
+  import("./passkey-tab.js").then((m) => ({ default: m.PasskeyTab })),
+);
+const DevicesAgentsTab = eagerLazyChunk(() =>
+  import("./devices-agents-tab.js").then((m) => ({ default: m.DevicesAgentsTab })),
+);
+const SkillsTab = eagerLazyChunk(() =>
+  import("./skills-tab.js").then((m) => ({ default: m.SkillsTab })),
+);
+const ModulesTab = eagerLazyChunk(() =>
+  import("./modules-tab.js").then((m) => ({ default: m.ModulesTab })),
+);
+const StorageTab = eagerLazyChunk(() =>
+  import("./storage-tab.js").then((m) => ({ default: m.StorageTab })),
+);
+
+const TAB_CHUNKS: Partial<Record<SettingsTab, { preload(): Promise<void> }>> = {
+  models: ModelsTab,
+  voice: VoiceTab,
+  accounts: AccountsTab,
+  security: PasskeyTab,
+  devices: DevicesAgentsTab,
+  skills: SkillsTab,
+  modules: ModulesTab,
+  storage: StorageTab,
+};
 
 /**
  * A standard pane keeps the 720px column, header included. A wide pane spans
@@ -159,6 +191,7 @@ const SettingsTabButton = memo(function SettingsTabButton({
   focusable,
   disabled,
   onFocusTab,
+  onPointerEnterTab,
   onSelectTab,
   onTraverse,
 }: {
@@ -174,6 +207,7 @@ const SettingsTabButton = memo(function SettingsTabButton({
   focusable: boolean;
   disabled: boolean;
   onFocusTab: (section: SettingsTab) => void;
+  onPointerEnterTab: (section: SettingsTab) => void;
   onSelectTab: (section: SettingsTab) => void;
   onTraverse: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
@@ -191,6 +225,7 @@ const SettingsTabButton = memo(function SettingsTabButton({
       tabIndex={focusable ? 0 : -1}
       disabled={disabled}
       onFocus={() => onFocusTab(section)}
+      onPointerEnter={() => onPointerEnterTab(section)}
       onKeyDown={onTraverse}
       onClick={() => onSelectTab(section)}
       className={cn(
@@ -304,16 +339,13 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
   const tab = useUIStore((s) => s.settingsTab);
   const setTab = useUIStore((s) => s.setSettingsTab);
   const root = useBrainUiRoot();
-  // Drafts survive width changes, but never a replacement brain root.
-  const [moduleSessions, setModuleSessions] = useState(() => ({
-    root,
-    session: createModuleSettingsSession(),
-  }));
-  let moduleSession = moduleSessions.session;
-  if (moduleSessions.root !== root) {
-    moduleSession = createModuleSettingsSession();
-    setModuleSessions({ root, session: moduleSession });
-  }
+  // Subscribe to auth lock phase and connection account so sign-out/lock or account switches swap to a clean session.
+  useStore(root.authLock.state, (s) => s.phase);
+  useStore(root.stores.connection, (s) => s.accountKey);
+  useStore(root.stores.connection, (s) => s.vpnStatus);
+  // Drafts and loaded module lists survive panel close/reopen, page switches
+  // and width changes, but never a replacement brain root or auth lock.
+  const moduleSession = moduleSettingsSession(root);
   const stripRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const [focusOverride, setFocusOverride] = useState<{
@@ -352,6 +384,15 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
     setFocusTab(tab);
     focusFirst([selected()], keyboard);
   });
+
+  // Preload lazy settings tab JS chunks once Settings opens (zero API requests).
+  useEffect(() => {
+    if (!open) return;
+    void ModulesTab.preload();
+    for (const [section, chunk] of Object.entries(TAB_CHUNKS)) {
+      if (section !== "modules") void chunk?.preload();
+    }
+  }, [open]);
 
   useEffect(() => {
     if (previousTab.current !== tab && open) {
@@ -440,6 +481,16 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
     [setTab],
   );
 
+  const handlePointerEnterTab = useCallback(
+    (section: SettingsTab) => {
+      void TAB_CHUNKS[section]?.preload();
+      if (section === "modules" && !tabStateRef.current.credentialProtected) {
+        void prefetchModulesList(root);
+      }
+    },
+    [root],
+  );
+
   const effectiveFocusTab = credentialProtected ? tab : focusTab;
   const tabs = SECTIONS.map(({ id: section, label, meta, group, icon, glyph }, index) => (
     <Fragment key={section}>
@@ -464,6 +515,7 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
         focusable={effectiveFocusTab === section}
         disabled={credentialProtected && tab !== section}
         onFocusTab={setFocusTab}
+        onPointerEnterTab={handlePointerEnterTab}
         onSelectTab={handleSelectTab}
         onTraverse={traverse}
       />
@@ -637,25 +689,36 @@ const SectionBody = memo(function SectionBody({
   open: boolean;
   moduleSession: ModuleSettingsSessionStore;
 }) {
-  return tab === "appearance" ? (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <AppearanceSection />
-    </div>
-  ) : tab === "models" ? (
-    <ModelsTab active={open} />
-  ) : tab === "voice" ? (
-    <VoiceTab active={open} />
-  ) : tab === "accounts" ? (
-    <AccountsTab active={open} />
-  ) : tab === "skills" ? (
-    <SkillsTab active={open} />
-  ) : tab === "modules" ? (
-    <ModulesTab active={open} session={moduleSession} />
-  ) : tab === "storage" ? (
-    <StorageTab active={open} />
-  ) : tab === "security" ? (
-    <PasskeyTab active={open} />
-  ) : (
-    <DevicesAgentsTab active={open} />
+  if (tab === "appearance") {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <AppearanceSection />
+      </div>
+    );
+  }
+  return (
+    <LazyChunkBoundary
+      key={tab}
+      label={`settings-tab:${tab}`}
+      message="This settings section couldn’t load. Retry when back online."
+    >
+      {tab === "models" ? (
+        <ModelsTab active={open} />
+      ) : tab === "voice" ? (
+        <VoiceTab active={open} />
+      ) : tab === "accounts" ? (
+        <AccountsTab active={open} />
+      ) : tab === "skills" ? (
+        <SkillsTab active={open} />
+      ) : tab === "modules" ? (
+        <ModulesTab active={open} session={moduleSession} />
+      ) : tab === "storage" ? (
+        <StorageTab active={open} />
+      ) : tab === "security" ? (
+        <PasskeyTab active={open} />
+      ) : (
+        <DevicesAgentsTab active={open} />
+      )}
+    </LazyChunkBoundary>
   );
 });

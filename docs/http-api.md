@@ -432,12 +432,14 @@ It never exposes release, source commit, runtime, credentials or session state;
 healthy does not certify upstream model or brain CLI availability.
 
 **GET /api/status** is protected, accepts no inputs, and returns
-`{ healthy: boolean, uptime, version, software, cronJobs, activeSession, metrics,
+`{ healthy: boolean, uptime, version, software, cronJobs, cronScheduleCheck?, activeSession, metrics,
 runtime?, subscription?, backendAvailability?, nativeRecovery? }`. `version` is the configured source commit (default
 `"dev"`), not a release; `software` is `{ release, sourceCommit }`. `cronJobs`
-contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError }`, nullable
-when a job has not run; it includes recorded jobs and configured in-process
-jobs. `activeSession` means any active turn, not simply an open socket.
+contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError, schedule? }`, nullable
+when a job has not run; it includes recorded jobs, configured in-process
+jobs and the jobs the crontab was last emitted with. `schedule` and
+`cronScheduleCheck` report jobs that silently stopped running
+([contract](integration-contract/http.md#missed-scheduled-jobs-additive-0460-5714)). `activeSession` means any active turn, not simply an open socket.
 `metrics` is the recorded metric-series snapshot, or `[]` without a reader;
 series have name, kind (counter/updowncounter/histogram/gauge), numeric
 value and scalar attributes; histogram value is the observation count.

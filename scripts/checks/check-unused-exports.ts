@@ -439,13 +439,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     owner: "#915",
     reason: "staged for the schedule runner; #915 wires it into production",
   },
-  {
-    file: "packages/ui-server/src/schedules/time.ts",
-    name: "cronInstantsBetween",
-    kind: "test-only",
-    owner: "#915",
-    reason: "staged for the schedule runner; #915 wires it into production",
-  },
 
   // #2524 removes the unrendered timeline.
   {

@@ -7,6 +7,7 @@ import { ApiRequestError } from "../../lib/api-client.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { PANE_GRID, Prose, WIDE_CONTENT } from "./prose.js";
+import { prefetchModuleSettings } from "./settings-cache.js";
 
 const LazySettingsFields = eagerLazyChunk(() =>
   import("./module-settings-fields.js").then((m) => ({ default: m.SettingsFields })),
@@ -56,6 +57,7 @@ export function ModulesTab({
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   const lifecycleRef = useRef<HTMLDivElement>(null);
+  const listRequestRef = useRef(0);
   const root = useBrainUiRoot();
   const api = root.api;
   const session = useStore(store);
@@ -125,21 +127,47 @@ export function ModulesTab({
     };
   }, [api, store, session.name, session.draft, session.variants, session.busy, dirty]);
 
-  const reload = useCallback(async () => {
-    if (store.getState().busy || settingsDirty(store.getState())) return;
-    const generation = store.getState().generation + 1;
-    store.setState({ loading: true, error: null, generation });
-    try {
-      const result = await api.modulesList();
-      if (store.getState().generation !== generation) return;
-      store.setState({ modules: result.enabled, loading: false });
-    } catch (error) {
-      if (store.getState().generation === generation)
-        store.setState({ loading: false, error: errorText(error) });
-    }
-  }, [api, store]);
+  const reload = useCallback(
+    async (forceLoading = false) => {
+      const current = store.getState();
+      if (current.busy || settingsDirty(current)) return;
+      const request = ++listRequestRef.current;
+      const showLoading = forceLoading || (!current.loaded && !current.name);
+      if (showLoading) store.setState({ loading: true, error: null });
+      else if (current.error && !current.name) store.setState({ error: null });
+      try {
+        const result = await api.modulesList();
+        if (listRequestRef.current !== request) return;
+        const latest = store.getState();
+        store.setState({
+          modules: result.enabled,
+          loaded: true,
+          // Do not clear loading if a detail view open() is currently loading.
+          ...(latest.name ? {} : { loading: false, error: null }),
+        });
+      } catch (error) {
+        if (listRequestRef.current !== request) return;
+        const latest = store.getState();
+        if (!latest.name && (forceLoading || !latest.loaded)) {
+          store.setState({ loading: false, error: errorText(error) });
+        }
+      }
+    },
+    [api, store],
+  );
   useEffect(() => {
-    if (active && !store.getState().loading) void reload();
+    if (active) {
+      void LazySettingsFields.preload();
+      void reload();
+    }
+    const invalidate = () => {
+      listRequestRef.current++;
+      const state = store.getState();
+      if (!state.loaded && state.loading && !state.name) {
+        store.setState({ loading: false });
+      }
+    };
+    return invalidate;
   }, [active, store, reload]);
 
   function focusFirstError() {
@@ -172,16 +200,22 @@ export function ModulesTab({
   }
   async function retry() {
     const name = store.getState().name;
-    await reload();
-    if (name) await open(name);
+    await reload(true);
+    if (name) await open(name, true);
   }
-  async function open(name: string) {
-    const generation = store.getState().generation + 1;
+  async function open(name: string, forceLoading = false) {
+    const previous = store.getState();
+    const generation = previous.generation + 1;
+    const unavailable = previous.modules.find(
+      (module) => module.name === name && module.state === "unavailable",
+    );
+    const cached = forceLoading || unavailable ? null : (previous.snapshots[name] ?? null);
     store.setState({
       name,
-      loading: true,
-      error: null,
-      snapshot: null,
+      loading: !unavailable && cached === null,
+      error: unavailable ? (unavailable.error ?? "This module could not be loaded.") : null,
+      snapshot: cached,
+      draft: cached ? cached.overrides : {},
       generation,
       preview: null,
       confirm: null,
@@ -196,23 +230,22 @@ export function ModulesTab({
       message: null,
       draftNotes: null,
     });
-    const unavailable = store
-      .getState()
-      .modules.find((module) => module.name === name && module.state === "unavailable");
-    if (unavailable) {
-      store.setState({
-        loading: false,
-        error: unavailable.error ?? "This module could not be loaded.",
-      });
-      return;
-    }
+    if (unavailable) return;
     try {
       const snapshot = await api.moduleSettings(name);
-      if (store.getState().generation !== generation) return;
-      store.setState({ snapshot, draft: snapshot.overrides, loading: false });
+      store.setState((state) => {
+        if (state.generation !== generation || state.name !== name) return state;
+        const snapshots = { ...state.snapshots, [name]: snapshot };
+        // Preserve edits if the user already started modifying the cached form.
+        if (state.busy || settingsDirty(state)) return { snapshots, loading: false };
+        return { snapshots, snapshot, draft: snapshot.overrides, loading: false, error: null };
+      });
     } catch (error) {
-      if (store.getState().generation === generation)
+      const latest = store.getState();
+      if (latest.generation === generation && latest.name === name && !latest.snapshot)
         store.setState({ error: errorText(error), loading: false });
+      else if (latest.generation === generation && latest.name === name)
+        store.setState({ loading: false });
     }
   }
   function back() {
@@ -254,10 +287,14 @@ export function ModulesTab({
     current.leave?.();
   }
   function accept(snapshot: ModuleSettingsSnapshot) {
-    const leave = store.getState().leave;
+    listRequestRef.current++;
+    const current = store.getState();
+    const leave = current.leave;
     store.setState({
       snapshot,
+      snapshots: { ...current.snapshots, [snapshot.module]: snapshot },
       draft: snapshot.overrides,
+      generation: current.generation + 1,
       busy: null,
       errors: [],
       localErrors: {},
@@ -288,7 +325,12 @@ export function ModulesTab({
       requestAnimationFrame(focusFirstError);
       return;
     }
-    store.setState({ busy: "Saving settings", message: null, errors: [] });
+    store.setState({
+      busy: "Saving settings",
+      message: null,
+      errors: [],
+      generation: current.generation + 1,
+    });
     try {
       accept(
         await api.moduleSettingsSave(
@@ -338,7 +380,11 @@ export function ModulesTab({
   async function applyMigration() {
     const current = store.getState();
     if (!current.name || !current.preview || current.busy || settingsDirty(current)) return;
-    store.setState({ busy: "Moving settings", message: null });
+    store.setState({
+      busy: "Moving settings",
+      message: null,
+      generation: current.generation + 1,
+    });
     try {
       accept(await api.moduleMigrationApply(current.name, current.preview.revision));
     } catch (error) {
@@ -359,30 +405,36 @@ export function ModulesTab({
       settingsDirty(current)
     )
       return;
+    const moduleName = current.name;
     const operation = current.confirm;
+    listRequestRef.current++;
     store.setState({
       busy: operation === "state" ? "Changing module state" : "Running action",
       message: null,
+      generation: current.generation + 1,
     });
     try {
       if (operation === "state") {
         const result = await api.moduleState(
-          current.name,
+          moduleName,
           current.snapshot.state === "active" ? "dormant" : "active",
         );
-        const refreshed = await api.moduleSettings(current.name);
-        store.setState({
-          modules: current.modules.map((m) =>
-            m.name === current.name ? { ...m, state: result.state } : m,
+        const refreshed = await api.moduleSettings(moduleName);
+        listRequestRef.current++;
+        store.setState((state) => ({
+          modules: state.modules.map((m) =>
+            m.name === moduleName ? { ...m, state: result.state } : m,
           ),
+          snapshots: { ...state.snapshots, [moduleName]: refreshed },
           snapshot: refreshed,
           draft: refreshed.overrides,
+          generation: state.generation + 1,
           busy: null,
           confirm: null,
-          message: `${title(current.name)} is ${result.state}. ${result.context.left.length ? `Left context: ${result.context.left.join(", ")}. ` : ""}${result.context.entered.length ? `Entered context: ${result.context.entered.join(", ")}. ` : ""}Running sessions keep their loaded state.`,
-        });
+          message: `${title(moduleName)} is ${result.state}. ${result.context.left.length ? `Left context: ${result.context.left.join(", ")}. ` : ""}${result.context.entered.length ? `Entered context: ${result.context.entered.join(", ")}. ` : ""}Running sessions keep their loaded state.`,
+        }));
       } else {
-        const result = await api.moduleAction(current.name, operation);
+        const result = await api.moduleAction(moduleName, operation);
         store.setState({
           busy: null,
           confirm: null,
@@ -479,7 +531,16 @@ export function ModulesTab({
           (session.modules.length ? (
             <ul data-settings-grid="" className={`gap-2 ${PANE_GRID}`}>
               {session.modules.map((module) => (
-                <li key={module.key} className="[&>*]:h-full">
+                <li
+                  key={module.key}
+                  className="[&>*]:h-full"
+                  onPointerEnter={() => {
+                    if (module.state !== "unavailable") {
+                      void LazySettingsFields.preload();
+                      void prefetchModuleSettings(root, module.name);
+                    }
+                  }}
+                >
                   <Surface pad={3}>
                     <div className="flex min-w-0 flex-col gap-2">
                       <span className="break-words text-sm font-semibold">
