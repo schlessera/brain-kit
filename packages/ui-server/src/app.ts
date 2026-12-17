@@ -3123,8 +3123,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           journal,
           gate: hostExecution.gate()!,
           lock: host.workerLock,
-          // The reader turns are admitted with: an invalid edit keeps the last valid policy's protect entries.
-          protect: () => governancePolicyReaderFor(config.brainPath).load().policy.protect,
           index: () => brain.index(requeueWhenBusy({ lock: host.workerLock })),
         }),
         hostOwner: googleOwner,

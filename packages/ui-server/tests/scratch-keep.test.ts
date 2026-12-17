@@ -80,6 +80,7 @@ afterAll(async () => {
 async function setup(
   options: {
     protect?: string[];
+    realPolicy?: boolean;
     gateWaitMs?: number;
     shared?: boolean;
     index?: () => Promise<void>;
@@ -114,7 +115,8 @@ async function setup(
     journal,
     gate,
     lock: createKeyedLock(),
-    protect: () => options.protect ?? [],
+    // `realPolicy` reads the brain's own governance policy, as the server does.
+    ...(options.realPolicy ? {} : { protect: () => options.protect ?? [] }),
     // The real index (#5704 acceptance): the core CLI in this process, keyless.
     index:
       options.index ??
@@ -470,6 +472,21 @@ test("a policy protect entry is refused", async () => {
   expect([r.status, r.body.error], "KEEP_POLICY_PROTECT").toEqual([422, "destination_protected"]);
   const beside = await f.keepAs({ source: NOTES, destination: "ledgers/raft.md" });
   expect(beside.status, "KEEP_POLICY_PROTECT_SIBLING_ALLOWED").toBe(201);
+});
+
+test("the brain's own governance policy protect entries are refused, read as the server reads them", async () => {
+  const f = await setup({ realPolicy: true });
+  put(
+    f.root,
+    "context/policies/governance.md",
+    "---\nschema_version: 1\nprotect:\n  - ledgers/treasury\n---\nOdysseus keeps the treasury ledger out of reach.\n",
+  );
+  const r = await f.keepAs({ source: NOTES, destination: "ledgers/treasury/raft.md" });
+  expect([r.status, r.body.error], "KEEP_REAL_POLICY_PROTECT").toEqual([
+    422,
+    "destination_protected",
+  ]);
+  expect(existsSync(join(f.root, "ledgers")), "KEEP_REAL_POLICY_PROTECT_UNWRITTEN").toBe(false);
 });
 
 test("an existing destination is not overwritten without confirmation", async () => {

@@ -53,6 +53,7 @@ import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
 import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
 import { BRAIN_LOCK_KEY, type KeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { GIT_LOCK_KEY } from "@schlessera/brain-ui-sdk/internal";
+import { governancePolicyReaderFor } from "./governance-policy.js";
 import type { TurnJournal } from "./turn-journal.js";
 import type { WriterGate } from "./writer-gate.js";
 
@@ -323,8 +324,12 @@ interface ScratchKeepOptions {
   journal: TurnJournal;
   gate: WriterGate;
   lock: KeyedLock;
-  /** The policy's `protect` entries, read for each keep. */
-  protect(): readonly string[];
+  /**
+   * The policy's `protect` entries, read for each keep. Default: the reader
+   * turns are admitted with (`governancePolicyReaderFor`), so an invalid edit
+   * keeps the last valid policy's entries.
+   */
+  protect?(): readonly string[];
   /** Index the brain after a Markdown copy; a failure leaves the copy in place and reports it. */
   index(): Promise<void>;
   /** How long to wait for the writer gate; default `SCRATCH_KEEP_GATE_WAIT_MS`. */
@@ -336,11 +341,12 @@ interface ScratchKeepOptions {
 export function createScratchKeep(options: ScratchKeepOptions) {
   const brain = options.brainPath;
   const gateWaitMs = options.gateWaitMs ?? SCRATCH_KEEP_GATE_WAIT_MS;
+  const protect = options.protect ?? (() => governancePolicyReaderFor(brain).load().policy.protect);
   const indexWaitMs = options.indexWaitMs ?? SCRATCH_KEEP_INDEX_WAIT_MS;
 
   /** Check what can be checked without the gate: a refusal here waits on nothing. */
   function precheck(request: ScratchKeepRequest): void {
-    const named = destinationRefusal(request.destination, options.protect());
+    const named = destinationRefusal(request.destination, protect());
     if (named) refuse(named);
     readSource(brain, request.source, false);
     const destination = inspectDestination(brain, request.destination);
@@ -380,7 +386,7 @@ export function createScratchKeep(options: ScratchKeepOptions) {
     request: ScratchKeepRequest,
   ): Promise<{ bytes: Buffer; replaced: boolean }> {
     // Everything is read again under the locks: either side may have changed since the precheck.
-    const named = destinationRefusal(request.destination, options.protect());
+    const named = destinationRefusal(request.destination, protect());
     if (named) refuse(named);
     const bytes = readSource(brain, request.source);
     const destination = inspectDestination(brain, request.destination);
