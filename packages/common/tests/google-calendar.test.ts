@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inputFor, readCatalog } from "../src/google/mcp/tools.js";
+import { catalogMissing, inputFor, readCatalog } from "../src/google/mcp/tools.js";
 import { outputs } from "../src/google/mcp/codecs.js";
 import {
   calendarEscalations,
@@ -1008,6 +1008,7 @@ test("Calendar write confirmations discard only recognized result metadata", asy
           startTime: start,
           endTime: end,
           allDay: false,
+          addGoogleMeetUrl: false,
           notificationLevel: "NONE",
         },
         new AbortController().signal,
@@ -1087,6 +1088,7 @@ test("calendar MCP writes pin the service, explicit notification level, complete
       startTime: start,
       endTime: end,
       allDay: false,
+      addGoogleMeetUrl: false,
       notificationLevel: "NONE",
     } as const;
     const signal = new AbortController().signal;
@@ -1126,7 +1128,7 @@ test("calendar MCP writes pin the service, explicit notification level, complete
     expect(
       await client.write(
         "update_event",
-        { summary: "Repair", eventId: "raft", notificationLevel: "NONE" },
+        { summary: "Repair", eventId: "raft", addGoogleMeetUrl: false, notificationLevel: "NONE" },
         signal,
         hooks,
       ),
@@ -1189,6 +1191,7 @@ test("calendar never admits an irreversible create from standing or session appr
 test("calendar write codecs require matching inclusive start and exclusive end shapes", () => {
   const args = {
     summary: create.title,
+    addGoogleMeetUrl: false,
     notificationLevel: "NONE",
     allDay: true,
     startTime: "2026-07-12",
@@ -1270,6 +1273,35 @@ test("calendar event snapshots refuse numbers that lose precision", async () => 
     expect(await read()).toMatchObject({ ok: true });
   } finally {
     fake.stop();
+  }
+});
+
+test("calendar creates and edits require explicit Meet suppression and compatible catalog support", () => {
+  for (const name of ["create_event", "update_event"] as const) {
+    const input =
+      name === "create_event"
+        ? { startTime: "2026-07-12", endTime: "2026-07-13", allDay: true }
+        : { eventId: "raft" };
+    const args = { ...input, summary: create.title, notificationLevel: "NONE" };
+    const codec = inputFor(name);
+    expect(codec.safeParse(args).success, "CALENDAR_MEET_MISSING").toBe(false);
+    expect(codec.safeParse({ ...args, addGoogleMeetUrl: true }).success).toBe(false);
+    expect(codec.safeParse({ ...args, addGoogleMeetUrl: false }).success).toBe(true);
+    expect(
+      codec.safeParse({ ...args, addGoogleMeetUrl: false, googleMeetUrl: "https://example.com" })
+        .success,
+    ).toBe(false);
+
+    for (const field of [undefined, { type: "string" }, { type: "boolean", enum: [true] }]) {
+      const tools = calendarCatalog();
+      const schema = tools.find((t) => t.name === name)!.inputSchema;
+      const properties = { ...schema.properties, addGoogleMeetUrl: field };
+      const catalog = readCatalog(
+        "calendar",
+        tools.map((t) => (t.name === name ? { name, inputSchema: { ...schema, properties } } : t)),
+      );
+      expect(catalogMissing("calendar", catalog), "CALENDAR_MEET_CATALOG").toEqual([name]);
+    }
   }
 });
 

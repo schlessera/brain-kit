@@ -233,6 +233,7 @@ export function calendarCatalog(): Listed[] {
                 startTime: string,
                 endTime: string,
                 allDay: { type: "boolean" },
+                addGoogleMeetUrl: { type: "boolean" },
                 description: string,
                 location: string,
                 visibility: string,

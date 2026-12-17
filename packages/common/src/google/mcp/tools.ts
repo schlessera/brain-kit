@@ -144,6 +144,7 @@ const invitees = z
   .max(CALENDAR_LIMITS.attendees)
   .refine((rows) => calendarAttendees.safeParse(rows.map((row) => row.email)).success);
 const eventFields = {
+  addGoogleMeetUrl: z.literal(false),
   description: z.string().max(CALENDAR_LIMITS.description).optional(),
   location: z.string().max(CALENDAR_LIMITS.location).optional(),
   visibility: z.enum(["default", "private", "public"]).optional(),

@@ -1989,6 +1989,11 @@ see the event without email. Visibility accepts `default`, `private` or
 host refuses time changes that would lose the original named time zone.
 Only `instance` on a non-recurring target is supported. Recurrence, special
 event types, attachments and conferencing refuse before dispatch.
+The host sends `addGoogleMeetUrl: false` on every Google `create_event`
+and `update_event`, including separately approved restorations and any
+confirmation continuation. If the Google tool catalog cannot accept this
+choice, that tool is unavailable. An unexpected conference in the returned
+event leaves the outcome `outcome_unknown/event_unverified` without retry.
 An empty `conferenceData: {}` in the original event without a conference
 URL carries no conference details. Any key, including an unrecognized one,
 makes the object ineligible. Locked comparisons still distinguish an

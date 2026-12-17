@@ -2281,11 +2281,13 @@ for (const backend of ["pi", "claude"] as const)
       startTime: windowAtIthaca.start,
       endTime: windowAtIthaca.end,
       allDay: false,
+      addGoogleMeetUrl: false,
       notificationLevel: "NONE",
     });
     expect(fake.callsOf("update_event")[0]?.params.arguments).toEqual({
       eventId: assembly.id,
       location: "Hall",
+      addGoogleMeetUrl: false,
       notificationLevel: "NONE",
     });
   }, 60_000);
@@ -2442,7 +2444,12 @@ test("calendar can narrow public visibility without offering a public restoratio
     { payload: { before: { visibility: "public" }, after: { visibility: "private" } } },
   ]);
   expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
-    { eventId: original.id, visibility: "private", notificationLevel: "NONE" },
+    {
+      eventId: original.id,
+      visibility: "private",
+      addGoogleMeetUrl: false,
+      notificationLevel: "NONE",
+    },
   ]);
 }, 60000);
 
@@ -3310,7 +3317,12 @@ test("calendar journal restores only the approved edit and rejects corrupted, ex
     },
   );
   expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
-    ["Hall", ""].map((location) => ({ eventId: assembly.id, notificationLevel: "NONE", location })),
+    ["Hall", ""].map((location) => ({
+      eventId: assembly.id,
+      addGoogleMeetUrl: false,
+      notificationLevel: "NONE",
+      location,
+    })),
   );
 }, 60_000);
 
@@ -5410,7 +5422,12 @@ test("calendar edit accepts an unchanged self attendee without modifying members
   );
   expect(cards).toHaveLength(1);
   expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
-    { eventId: assembly.id, summary: "Assembly in the hall", notificationLevel: "NONE" },
+    {
+      eventId: assembly.id,
+      summary: "Assembly in the hall",
+      addGoogleMeetUrl: false,
+      notificationLevel: "NONE",
+    },
   ]);
 }, 60000);
 
@@ -5589,6 +5606,7 @@ for (const eventType of ["DEFAULT", "EVENT_TYPE_UNSPECIFIED"])
     expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual(
       ["Hall", ""].map((location) => ({
         eventId: assembly.id,
+        addGoogleMeetUrl: false,
         notificationLevel: "NONE",
         location,
       })),
@@ -5710,6 +5728,7 @@ test("calendar secondary organizer must match the selected calendar, including f
     ["Hall", ""].map((location) => ({
       eventId: assembly.id,
       calendarId,
+      addGoogleMeetUrl: false,
       notificationLevel: "NONE",
       location,
     })),
@@ -5917,6 +5936,66 @@ test("calendar withholds the answer if the dialog cannot be recorded", async () 
   expect(fake.callsOf("create_event")).toHaveLength(1);
   expect(sent.some((text) => text.includes("google_calendar_answered"))).toBe(false);
 }, 60000);
+
+test("calendar invitations decline Meet through confirmation and leave unexpected conferences unverified", async () => {
+  const request = {
+    ...createAssembly,
+    attendees: [penelope],
+    notification: "all",
+    visibility: "private",
+  };
+  const saved = { ...invited, visibility: "private", conferenceData: {} };
+  const conferenceUrl = "https://example.com/assembly";
+  const { fake } = await hostedTurn(
+    "pi",
+    async (call) => {
+      expect(await call(calendarEvent, request)).toMatchObject({ ok: true });
+      expect(await call(calendarEvent, request), "CALENDAR_UNEXPECTED_MEET").toMatchObject({
+        ok: false,
+        error: { code: "outcome_unknown", reason: "event_unverified" },
+      });
+    },
+    {
+      calendarScopes: calendarWrites,
+      policy: invitePolicy,
+      answer: approveCalendar,
+      scenario: {
+        create_event: [
+          { result: invitationConfirmation() },
+          { data: saved },
+          { result: invitationConfirmation() },
+          {
+            data: {
+              ...saved,
+              id: "loom",
+              conferenceUrl,
+              conferenceData: { videoEntryPoint: { uri: conferenceUrl } },
+            },
+          },
+        ],
+      },
+    },
+  );
+  const args = {
+    summary: assembly.summary,
+    startTime: windowAtIthaca.start,
+    endTime: windowAtIthaca.end,
+    allDay: false,
+    visibility: "private",
+    attendees: [{ email: penelope }],
+    notificationLevel: "ALL",
+    addGoogleMeetUrl: false,
+  };
+  const calls = fake.callsOf("create_event").map((c) => c.params);
+  expect(
+    calls.map((c) => c.arguments),
+    "CALENDAR_MEET_CHOICE",
+  ).toEqual([args, args, args, args]);
+  const once = {
+    approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+  };
+  expect(calls.map((c) => c.inputResponses)).toEqual([undefined, once, undefined, once]);
+}, 60_000);
 
 test("calendar invitation continues Google's localized approval form once for exactly the approved call", async () => {
   const exact = invitationConfirmation();
@@ -6193,6 +6272,7 @@ for (const backend of ["pi", "claude"] as const)
         startTime: windowAtIthaca.start,
         endTime: windowAtIthaca.end,
         allDay: false,
+        addGoogleMeetUrl: false,
         notificationLevel: "NONE",
         attendees: [{ email: penelope }],
       },
@@ -6200,6 +6280,7 @@ for (const backend of ["pi", "claude"] as const)
     expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
       {
         eventId: assembly.id,
+        addGoogleMeetUrl: false,
         notificationLevel: "EXTERNAL_ONLY",
         addedAttendees: [{ email: telemachus }],
         removedAttendeeEmails: [penelope],
@@ -6948,7 +7029,7 @@ test("calendar allows a fresh edit and cancellation after guest replies but stop
   const digests = cards.map((card) => GOOGLE_CALENDAR_APPROVAL_SCHEMA.parse(card).payload.snapshot);
   expect(digests[2]).not.toBe(digests[3]);
   expect(fake.callsOf("update_event").map((c) => c.params.arguments)).toEqual([
-    { eventId: invited.id, location: "Hall", notificationLevel: "NONE" },
+    { eventId: invited.id, location: "Hall", addGoogleMeetUrl: false, notificationLevel: "NONE" },
   ]);
   expect(fake.callsOf("delete_event")).toHaveLength(1);
 }, 60000);
