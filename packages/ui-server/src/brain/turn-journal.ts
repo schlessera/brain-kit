@@ -292,10 +292,12 @@ function parseMissingObservations(raw: string): {
  *
  * - `corrupt` or `pending` set: WARN;
  * - a pass skipped because the journal is busy: DEBUG;
- * - `quarantined` or `unaccounted` set, or any other sign the pass did not
- *   simply finish clean (a read failure, a capacity block, another skip, a
- *   partial pass): INFO, so it stays visible at the default level;
- * - a clean, complete pass: DEBUG.
+ * - `quarantined` or `unaccounted` set, or another sign the quarantine is held
+ *   up (a read failure, a capacity block, `reason: "quarantine_pending"`):
+ *   INFO, so it stays visible at the default level;
+ * - otherwise a clean pass: DEBUG. That includes a `partial` pass with no
+ *   reason, which only means the listing continues on the next pass: a pass
+ *   reads at most a batch of the directory, so most clean passes are partial.
  */
 export function journalScrubSeverity(result: JournalScrubResult): "WARN" | "INFO" | "DEBUG" {
   if (result.corrupt || result.pending) return "WARN";
@@ -305,7 +307,7 @@ export function journalScrubSeverity(result: JournalScrubResult): "WARN" | "INFO
     result.unaccounted ||
     result.capacityBlocked ||
     result.readFailures?.length ||
-    result.state !== "complete"
+    result.reason === "quarantine_pending"
   )
     return "INFO";
   return "DEBUG";

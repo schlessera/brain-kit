@@ -55,7 +55,14 @@ describe("journalScrubSeverity", () => {
       },
       "INFO",
     ],
-    ["a partial pass", { ...CLEAN, state: "partial" }, "INFO"],
+    // A pass reads at most a batch of the directory; until the listing ends a
+    // clean pass is partial with no reason, and it is still a clean pass.
+    ["a clean partial pass whose listing continues", { ...CLEAN, state: "partial" }, "DEBUG"],
+    [
+      "a partial pass held up by its quarantine",
+      { ...CLEAN, state: "partial", reason: "quarantine_pending" },
+      "INFO",
+    ],
   ];
   for (const [name, result, severity] of cases)
     test(`${name}: ${severity}`, () => {
