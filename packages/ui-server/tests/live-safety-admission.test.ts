@@ -2572,7 +2572,11 @@ test("Claude callback returns an explicit denial when unavailable-state diagnost
         toolUseID: "unavailable",
         signal: f.controller.signal,
       } as never),
-    ).toMatchObject({ behavior: "deny", message: "Causal state is unavailable." });
+    ).toMatchObject({
+      behavior: "deny",
+      // The host's own error text never reaches the model (#5711).
+      message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    });
     expect(releases).toContain("unavailable");
   } finally {
     await f.close();

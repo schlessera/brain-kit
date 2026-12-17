@@ -37,6 +37,12 @@ import { safetyCatalogCreated, safetyRecords } from "../src/governance/safety-st
 import * as pendingWriter from "./fixtures/pending-safety-writer";
 import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence";
 
+/** The cause each invalidation withdraws an approval with (#5711). */
+const invalidatedBy = (invalidation: string) =>
+  invalidation === "authority" || invalidation === "policy" || invalidation === "scope"
+    ? SAFETY_ADMISSION_REFUSALS.authority_changed
+    : SAFETY_ADMISSION_REFUSALS.evidence_changed;
+
 const PUSH_COMMAND = "git push https://github.com/odysseus/voyage.git main";
 const OUTWARD_ALLOW = [{ command: "^git push ", remotes: ["github.com/odysseus/*"], index: 0 }];
 
@@ -907,7 +913,7 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
           const result = await call;
           expect(result, `CLAUDE_INVALIDATES_${invalidation}`).toEqual({
             behavior: "deny",
-            message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+            message: invalidatedBy(invalidation),
           });
         } else {
           process.env.PATH = `${f.bin}:/usr/bin:/bin`;
@@ -975,7 +981,7 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
             refused = error;
           }
           expect(String(refused), `PI_INVALIDATES_${invalidation}`).toContain(
-            SAFETY_ADMISSION_REFUSALS.evidence_changed,
+            invalidatedBy(invalidation),
           );
           expect(f.executed()).toBe(false);
         }
