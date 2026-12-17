@@ -1,6 +1,7 @@
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { until } from "../../../../tests/helpers/until.js";
 /** The caller confines the SDK, bundled CLI and every tool to loopback. */
+import { createHash } from "node:crypto";
 import { chmodSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism, homedir } from "node:os";
@@ -15,7 +16,11 @@ import {
   restrictedReadPaths,
   startInferenceRelay,
 } from "@schlessera/brain-host-runtime/internal";
-import { createKeyedLock, sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
+import {
+  createKeyedLock,
+  sessionPromptContext,
+  sessionPromptContextLocation,
+} from "@schlessera/brain-ui-sdk/server";
 import { envSnapshot } from "../../src/config/env.js";
 import { brainInventoryEntry, probeBrainBridgeInventory } from "../../src/brain-tool-forwarder.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
@@ -36,6 +41,7 @@ import {
 } from "../../../../tests/fixtures/provider-history-brain.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
 import {
+  SUBAGENT_PROMPT,
   GMAIL_CALLS,
   GMAIL_SCENARIOS,
   RETAINED_GMAIL_SCENARIO,
@@ -75,6 +81,43 @@ const RETAINED_BRIEF = "Retained brief from before the host Gmail tools: GitHub 
 /** The exact prior Gmail guidance is retained while new sessions get read approval guidance. */
 const RETAINED_READ_BRIEF = "- **Gmail goes through the host tools.** This worker holds no Google\n  credential, so `gog`, `curl` and WebFetch cannot act as the user on Google.\n  Search and read mail with `mcp__brain-ui__brain_google_gmail_search` and `mcp__brain-ui__brain_google_gmail_read`; ask for\n  view structured when ids, labels and dates are enough to act on, which keeps\n  this session untainted, and content only to read what was written. Change\n  mail only with `mcp__brain-ui__brain_google_gmail_modify`, `mcp__brain-ui__brain_google_gmail_trash`, `mcp__brain-ui__brain_google_gmail_draft` and\n  `mcp__brain-ui__brain_google_gmail_send`. If these tools answer unavailable or policy_denied, tell the\n  user what they said and stop.";
 
+/**
+ * #5696: what the release before the token-reminder pin left for a session it
+ * created: no pin in the environment or the flag settings, and a retained
+ * selection without the field, under that release's digest.
+ */
+function asPreReminderSession(brain: string, turn: ReturnType<typeof createClaudeSdkTurn>) {
+  // The new-session tests hold that the current release sets these.
+  delete turn.options.env?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER;
+  delete (turn.options.settings as { env?: Record<string, string> }).env
+    ?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER;
+  const env = envSnapshot();
+  sessionPromptContext(
+    env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+    brain,
+    turn.options.sessionId!,
+  ).retained(["claudeRequestShape"], ({ claudeRequestShape }) => {
+    const earlier = { ...(claudeRequestShape as Record<string, unknown>) };
+    delete earlier.totalTokensReminder;
+    const { version, disallowedTools, toolSearch, brainBridge } = earlier;
+    return {
+      claudeRequestShape: {
+        ...earlier,
+        selectionDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              version,
+              disallowedTools,
+              toolSearch,
+              ...(brainBridge ? { brainBridge } : {}),
+            }),
+          )
+          .digest("hex"),
+      },
+    };
+  });
+}
+
 /** Scenarios whose turns call Gmail as the shared Gmail scenarios do. */
 const callsGmail = (scenario: string) =>
   GMAIL_SCENARIOS.includes(scenario) || scenario === RETAINED_GMAIL_SCENARIO;
@@ -92,7 +135,10 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
       if (path !== "/v1/messages") return Response.json({});
       const raw = await request.text(),
         body = JSON.parse(raw);
-      const main = body.tools?.some((tool: any) => tool.name === "Read") === true;
+      // #5696: a subagent's requests open with the prompt its Agent call gave it.
+      const subagent =
+        scenario === "subagent" && JSON.stringify(body.messages?.[0]).includes(SUBAGENT_PROMPT);
+      const main = !subagent && body.tools?.some((tool: any) => tool.name === "Read") === true;
       const discoveryStep = scenario === "discovery" && main ? discoveryQueue.shift() : undefined;
       const tool =
         scenario === "discovery"
@@ -123,7 +169,18 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
             ]
         : tool
           ? [
-              scenario === "compute"
+              scenario === "subagent"
+                ? {
+                    type: "tool_use",
+                    id: "toolu_odysseus_agent",
+                    name: "Agent",
+                    input: {
+                      description: "Count the suitors",
+                      prompt: SUBAGENT_PROMPT,
+                      subagent_type: "general-purpose",
+                    },
+                  }
+                : scenario === "compute"
                 ? {
                     type: "tool_use",
                     id: `toolu_odysseus_${turnIndex}`,
@@ -177,7 +234,9 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
           : [
               {
                 type: "text",
-                text: !main
+                text: subagent
+                  ? "Penelope counts one hundred and eight suitors."
+                  : !main
                   ? JSON.stringify({ title: "Odysseus checks the mast" })
                   : scenario === "promotion"
                     ? "[Raft plan](/tmp/raft.txt)"
@@ -358,11 +417,12 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
           }),
         },
         abortController: controller,
-        allowedTools: ["Read", "Bash"],
+        allowedTools: ["Read", "Bash", ...(scenario === "subagent" ? ["Agent"] : [])],
         confirmPatterns: [],
         turnLock: { acquire: () => undefined, release: () => undefined } as never,
         log() {},
       });
+      if (scenario === "legacy_reminder" && turnIndex === 0) asPreReminderSession(brain, turn);
       capture.appends.push(turn.options.systemPrompt);
       const timer = setTimeout(() => controller.abort(), watchdogMs(30_000));
       try {
@@ -767,6 +827,8 @@ const STANDARD_SCENARIOS = [
   "safety",
   "retained",
   "retained_read",
+  "legacy_reminder",
+  "subagent",
 ] as const;
 
 const ALL_SCENARIOS = [

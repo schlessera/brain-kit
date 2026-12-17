@@ -104,3 +104,6 @@ export const GMAIL_NAMED_CARDS = [null,
  * the provider received earlier would show. Neither the warning nor the refusal changes it.
  */
 export const RETAINED_GMAIL_SCENARIO = "gmail_retained";
+
+/** #5696: the prompt a Claude scenario's Agent call gives its subagent, which marks that subagent's requests. */
+export const SUBAGENT_PROMPT = "Penelope counts the suitors in the hall.";

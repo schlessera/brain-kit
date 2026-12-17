@@ -228,18 +228,27 @@ export function sameProviderRequests(
     identical(messages(exchange), messages(after[index]!), `${label} messages ${index}`);
   });
 }
+/**
+ * Rule 4: budgets stay internal. Both brain-kit's own retired notes (#2051) and
+ * what the Claude runtime injects on its own (#5696): the `budget_usd` reminder
+ * `maxBudgetUsd` turns on, and the `total_tokens` countdown, in the system
+ * prompt or as a reminder attachment. Every exchange is checked, auxiliary and
+ * subagent requests included.
+ */
+const INTERNAL_NOTES: ReadonlyArray<[RegExp, string]> = [
+  [
+    /Host inference capabilities|list-price usage limits|unpriced token stop/,
+    "internal budget note in provider request (#2051)",
+  ],
+  [/USD budget:|<total_tokens>/, "runtime budget reminder in provider request (#5696)"],
+];
 export function noInternalNotes(capture: HistoryCapture): void {
   for (const exchange of capture.exchanges) {
     const raw = bytes(body(exchange));
-    const match = /Host inference capabilities|list-price usage limits|unpriced token stop/.exec(
-      raw,
-    );
-    if (match)
-      compareBytes(
-        raw.slice(0, match.index),
-        raw,
-        "internal budget note in provider request (#2051)",
-      );
+    for (const [pattern, label] of INTERNAL_NOTES) {
+      const match = pattern.exec(raw);
+      if (match) compareBytes(raw.slice(0, match.index), raw, label);
+    }
   }
 }
 
