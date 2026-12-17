@@ -726,7 +726,7 @@ function prepareSandboxNote(
 
 /** The owned new-tail fact that carries how the chat's previous turn ended (#5690). */
 const PREVIOUS_TURN_FACT = "previousTurn";
-/** The owned new-tail fact for an earlier stop's note the turn since may not have delivered (#5690). */
+/** The owned new-tail facts, numbered oldest first, for earlier stops' notes not yet known delivered (#5690). */
 const EARLIER_TURN_FACT = "earlierTurn";
 
 /**
@@ -829,8 +829,9 @@ export function assemblePromptContext(
     ? () => {
         // How the previous turn ended, once, in the new tail (#5690): queued in the owned store only as the prompt is
         // released, so a turn its settings gate refuses persists nothing, and replay strips it by ownership.
-        if (req.hostNote?.earlier)
-          context.queueNote(EARLIER_TURN_FACT, req.hostNote.earlier.text, req.hostNote.earlier.id);
+        // Oldest first, each under its own key, so a newer earlier note never replaces an undelivered one.
+        for (const [index, earlier] of (req.hostNote?.earlier ?? []).entries())
+          context.queueNote(`${EARLIER_TURN_FACT}${index + 1}`, earlier.text, earlier.id);
         if (req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
         return context.prepare(
           req.prompt,

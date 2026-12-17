@@ -1823,8 +1823,8 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
 - **The model's account** (0.46.0, #5690, #6426). After a host stop (the
   turn's time limit included), an owner's cancel or a host relay refusal, the
   chat's next turn carries one owned new-tail line, `previousTurn: …`, worded
-  by cause, and an `earlierTurn: …` line for a still-pending earlier stop the
-  backend had not delivered; replay strips them by ownership
+  by cause, and numbered `earlierTurn1: …` lines, oldest first, for up to
+  three still-pending earlier stops the backend had not delivered; replay strips them by ownership
   ([the ruling](../decisions/host-stop-note.md)). No frame carries them.
 - **Activity.** The turn's run ends `outcome: "error"` with a reason naming
   the cause (`Stopped by the host: …`) where it used to end `timeout`. A

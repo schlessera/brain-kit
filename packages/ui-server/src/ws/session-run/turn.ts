@@ -21,7 +21,7 @@ import {
   UNCLASSIFIED_OUTCOME,
   type TurnOutcome,
 } from "./outcome.js";
-import { stoppedTurnNote } from "../stop-note.js";
+import { EARLIER_NOTES_KEPT, stoppedTurnNote } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
@@ -418,7 +418,13 @@ function keepStopNote(run: TurnRun): void {
     host.coordinator.setStopNote(sessionId, {
       id: turnId,
       text,
-      ...(earlier ? { earlier: { id: earlier.id, text: earlier.text } } : {}),
+      ...(earlier
+        ? {
+            earlier: [...(earlier.earlier ?? []), { id: earlier.id, text: earlier.text }].slice(
+              -EARLIER_NOTES_KEPT,
+            ),
+          }
+        : {}),
     });
   } catch {
     /* A note is advice to the model: losing it never fails the turn's teardown. */

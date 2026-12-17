@@ -77,7 +77,7 @@ async function chat(endings: Ending[], turnTimeoutMs = 30_000) {
   const requests: Array<{
     hostNote?: string;
     noteId?: string;
-    earlier?: { id: string; text: string };
+    earlier?: readonly { id: string; text: string }[];
     sessionId?: string;
   }> = [];
   let host!: WsHost;
@@ -530,7 +530,7 @@ test("a turn stopped before the model answered hands the earlier note on under i
   expect(requests[1]!.hostNote).toBe(HOST_STOP_NOTE);
   expect(requests[2], "BOTH_STOPS_HANDED_ON").toMatchObject({
     hostNote: OWNER_CANCEL_NOTE,
-    earlier: { id: requests[1]!.noteId, text: HOST_STOP_NOTE },
+    earlier: [{ id: requests[1]!.noteId, text: HOST_STOP_NOTE }],
   });
   expect(requests[2]!.noteId, "LATEST_NOTE_HAS_ITS_OWN_IDENTITY").not.toBe(requests[1]!.noteId);
   expect(requests[3]!.hostNote).toBeUndefined();
@@ -611,4 +611,23 @@ test("a time limit that fired after a scope or budget stop does not relabel it",
     }),
     "LIMIT_FIRST_NAMES_THE_STOP",
   ).toBe(`The host stopped the previous turn because it reached its time limit. ${NO_CREDENTIAL}`);
+});
+
+// Review round 11 on #6403: three stops in a row before the model answers hand every earlier note on, oldest first.
+test("three stops in a row before the model answers hand both earlier notes on", async () => {
+  const requests = await chat([
+    "host_stop",
+    "owner_cancel_silent",
+    "owner_cancel_silent",
+    "completed",
+    "completed",
+  ]);
+  expect(requests[3], "EVERY_EARLIER_STOP_HANDED_ON").toMatchObject({
+    hostNote: OWNER_CANCEL_NOTE,
+    earlier: [
+      { id: requests[1]!.noteId, text: HOST_STOP_NOTE },
+      { id: requests[2]!.noteId, text: OWNER_CANCEL_NOTE },
+    ],
+  });
+  expect(requests[4]!.hostNote).toBeUndefined();
 });

@@ -57,8 +57,8 @@ correction was a standing line in the system append that says a tool error is "u
    deferred ask's included (#5691), and a turn stopped before it reached the backend, leave no note; a pending
    earlier note stays. A stopped turn that carried a pending earlier note and in which the model never answered may
    have delivered that note or not, which only the backend's owned store knows: the next turn's request carries both
-   notes, each under its own identity (`StopNote.earlier`, an `earlierTurn` line), and the store skips the one it
-   delivered. The time limit names the stop only when it came first: a scope or budget stop that aborted the turn
+   notes, each under its own identity (`StopNote.earlier`, numbered `earlierTurn` lines, oldest first, at most
+   `EARLIER_NOTES_KEPT`), and the store skips each it delivered. The time limit names the stop only when it came first: a scope or budget stop that aborted the turn
    first keeps its cause, though it leaves the limit armed.
 
 ## How the note is carried

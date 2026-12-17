@@ -33,15 +33,19 @@ export interface TurnStopLedger {
   responded?: boolean;
 }
 
+/** How many earlier stops' notes travel beside the latest one (#5690): stops in a row before the model answers. */
+export const EARLIER_NOTES_KEPT = 3;
+
 /** A host note and the stop it describes, by that turn's id (#5690). */
 export interface StopNote {
   readonly id: string;
   readonly text: string;
   /**
-   * The still-pending note of the stop before, when the turn that ended since showed no answer: that turn may or may
-   * not have delivered it, which only the backend's owned store knows, so it travels under its own identity.
+   * The still-pending notes of the stops before, oldest first, when the turns that ended since showed no answer: they
+   * may or may not have delivered them, which only the backend's owned store knows, so each travels under its own
+   * identity. At most `EARLIER_NOTES_KEPT`: an older one drops.
    */
-  readonly earlier?: { readonly id: string; readonly text: string };
+  readonly earlier?: readonly { readonly id: string; readonly text: string }[];
 }
 
 /** How the previous turn ended, sampled once it has stopped. */
