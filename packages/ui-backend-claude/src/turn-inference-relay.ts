@@ -15,6 +15,7 @@ import {
 
 import { apiKeyRelayCredential, type ApiKeyRelayCredential } from "./api-key-relay.js";
 import type { RelayRefusal } from "./host-refusal.js";
+import { RelayRefusalLog } from "./relay-refusal-log.js";
 import { resolveEnv } from "./config/env.js";
 import { authorizeDestination, resolveClaudeHostOAuth } from "./host-oauth.js";
 import type { retainNativeRouteInputs } from "./native-route-inputs.js";
@@ -113,6 +114,15 @@ export class TurnInferenceRelay {
     const stop = this.#evidence.claimStop();
     return stop ? { reason: stop.reason } : undefined;
   }
+
+  /** Every refusal this relay answered, read without spending it, to bind a tool's result to one (#5690). */
+  readonly #refusals = new RelayRefusalLog();
+
+  /** The refusal this relay answered at or after `since` that a tool's result `text` repeats (`RelayRefusalLog`). */
+  refusalDuring(since: number, text: string): RelayRefusal | undefined {
+    return this.#refusals.during(since, text);
+  }
+
   /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */
   readonly #unsettled = new Set<string>();
   readonly #log: BackendLogFn | undefined;
@@ -237,6 +247,7 @@ export class TurnInferenceRelay {
    */
   observe(event: InferenceRelayEvent): void {
     this.#evidence.observe(event);
+    this.#refusals.observe(event);
     if (event.outcome !== "refused") return;
     const code = event.denialReason ?? "unknown";
     if (event.recording !== "unsettled" || this.#unsettled.has(code)) return;

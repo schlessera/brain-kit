@@ -1502,6 +1502,14 @@ export interface ServerToolResult extends SessionScoped {
    * means the host did not stop the turn while the tool ran.
    */
   hostStop?: HostStopCause;
+  /**
+   * The host's account, in its own words, when this tool's result is a refusal by the turn's host inference relay
+   * (additive; #5690): the relay's own record shows it refused a model request while the tool was in progress, and the
+   * result repeats the relay's refusal. Display only: `output` is still the runtime's text (for a Claude turn,
+   * "Failed to authenticate. API Error: 403 …"), which the model received as written. Never set from the result
+   * text alone. Absent means no such refusal is bound to this result.
+   */
+  hostRefusal?: string;
 }
 
 export interface ServerToolApprovalRequest extends SessionScoped {

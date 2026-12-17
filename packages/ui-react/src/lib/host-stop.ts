@@ -33,6 +33,14 @@ export function hostStopNoticeCopy(cause: HostStopCause | null): { tag: string; 
   };
 }
 
+/**
+ * What a tool shows when its result is the host inference relay's refusal (#5690), in place of the runtime's text
+ * ("Failed to authenticate. API Error: 403 …"), which reads as a failed sign-in. `account` is the host's own sentence.
+ */
+export function hostRefusalToolOutput(account: string): string {
+  return `${account} This tool's result is that refusal: you didn't refuse it, and no sign-in failed.`;
+}
+
 /** What a tool the host cut short shows in place of the runtime's refusal text. */
 export function hostStopToolOutput(cause: HostStopCause): string {
   return `The host stopped this turn before this tool finished, because ${BECAUSE[cause]}. You didn't refuse it.`;

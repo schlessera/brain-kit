@@ -1,0 +1,143 @@
+/**
+ * #5690: a tool whose result is the host relay's refusal (WebFetch's own model
+ * call, say) carries the host's account on its `tool_result` frame, only when
+ * the turn's relay recorded a refusal while the call was in progress. The
+ * result text itself is never rewritten, and the same text with no matching
+ * relay record (a fetched page that repeats it) carries nothing.
+ */
+import { expect, test } from "bun:test";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
+import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
+import { RelayRefusalLog } from "../src/relay-refusal-log";
+import { StreamAdapter } from "../src/stream-adapter";
+
+const asMsg = (m: unknown) => m as SDKMessage;
+/** The Claude runtime's words for a relay refusal, as WebFetch returned them. */
+const RUNTIME_REFUSAL =
+  "Failed to authenticate. API Error: 403 Inference network admission refused";
+const IDENTITY_A = `brain-refusal-${"a".repeat(32)}`;
+const IDENTITY_B = `brain-refusal-${"b".repeat(32)}`;
+
+function refused(denialReason: string, refusal?: string): InferenceRelayEvent {
+  return {
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 403,
+    reason: "Inference network admission refused",
+    denialReason,
+    ...(refusal ? { refusal } : {}),
+  } as InferenceRelayEvent;
+}
+
+/** A WebFetch call through one adapter whose relay log is `log`; `during` runs while the call is in progress. */
+function webFetch(log: RelayRefusalLog, output: string, during: () => void = () => {}) {
+  const adapter = new StreamAdapter(undefined, {
+    relayRefusalDuring: (since, text) => log.during(since, text),
+  });
+  adapter.adapt(
+    asMsg({
+      type: "stream_event",
+      event: {
+        type: "content_block_start",
+        content_block: {
+          type: "tool_use",
+          id: "fetch-ithaca",
+          name: "WebFetch",
+        },
+      },
+    }),
+  );
+  adapter.adapt(
+    asMsg({
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "fetch-ithaca",
+            name: "WebFetch",
+            input: { url: "https://ithaca.example/harbour" },
+          },
+        ],
+      },
+    }),
+  );
+  during();
+  const native = {
+    type: "user",
+    message: {
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "fetch-ithaca",
+          content: output,
+          is_error: true,
+        },
+      ],
+    },
+  };
+  const before = JSON.stringify(native);
+  const frames = adapter.adapt(asMsg(native));
+  expect(JSON.stringify(native), "NATIVE_RESULT_UNTOUCHED").toBe(before);
+  const result = frames.find((frame) => frame.type === "tool_result");
+  if (result?.type !== "tool_result") throw new Error("no tool_result frame");
+  return result;
+}
+
+test("a WebFetch result that is the relay's refusal, during a turn whose relay refused, carries the host's account", () => {
+  const log = new RelayRefusalLog();
+  const result = webFetch(log, RUNTIME_REFUSAL, () => log.observe(refused("turn_cancelled")));
+  expect(result.output, "RESULT_TEXT_BYTE_IDENTICAL").toBe(RUNTIME_REFUSAL);
+  expect(result.hostRefusal, "TOOL_RESULT_CARRIES_HOST_REFUSAL").toBe(
+    hostRefusalMessage("turn_cancelled"),
+  );
+  expect(result.hostRefusal).toBe("The host refused this model request (the turn was cancelled).");
+});
+
+test("the same result text with no relay refusal record carries no marker", () => {
+  const log = new RelayRefusalLog();
+  const result = webFetch(log, RUNTIME_REFUSAL);
+  expect(result.output).toBe(RUNTIME_REFUSAL);
+  expect(result.hostRefusal, "PAGE_TEXT_ALONE_BINDS_NOTHING").toBeUndefined();
+});
+
+test("a refusal the relay answered before the call started does not bind its result", () => {
+  const log = new RelayRefusalLog();
+  log.observe(refused("safety_changed"), performance.now() - 60_000);
+  expect(
+    webFetch(log, RUNTIME_REFUSAL).hostRefusal,
+    "OUTSIDE_WINDOW_BINDS_NOTHING",
+  ).toBeUndefined();
+});
+
+test("a result naming a refusal's identity binds only that refusal", () => {
+  const named = `API Error: 499 Inference request cancelled (${IDENTITY_A})`;
+  const other = new RelayRefusalLog();
+  expect(
+    webFetch(other, named, () => other.observe(refused("turn_cancelled", IDENTITY_B))).hostRefusal,
+    "OTHER_IDENTITY_BINDS_NOTHING",
+  ).toBeUndefined();
+  const own = new RelayRefusalLog();
+  expect(
+    webFetch(own, named, () => own.observe(refused("turn_cancelled", IDENTITY_A))).hostRefusal,
+  ).toBe(hostRefusalMessage("turn_cancelled"));
+});
+
+test("a result that is not in the relay's words carries no marker, whatever the relay refused", () => {
+  const log = new RelayRefusalLog();
+  const result = webFetch(log, "The harbour master is away until Tuesday.", () =>
+    log.observe(refused("turn_cancelled")),
+  );
+  expect(result.hostRefusal).toBeUndefined();
+});
+
+test("refusals with different causes in the window bind the result without naming a cause", () => {
+  const log = new RelayRefusalLog();
+  const result = webFetch(log, RUNTIME_REFUSAL, () => {
+    log.observe(refused("turn_cancelled"));
+    log.observe(refused("safety_changed"));
+  });
+  expect(result.hostRefusal).toBe("The host refused this model request.");
+});

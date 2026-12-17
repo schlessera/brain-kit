@@ -2059,6 +2059,8 @@ export const serverToolResultSchema = z.looseObject({
   isError: z.boolean(),
   // Display-only (#4565): an unreadable cause drops, the result stays.
   hostStop: z.enum(HOST_STOP_CAUSES).optional().catch(undefined),
+  // Display-only (#5690): an unreadable account drops, the result stays.
+  hostRefusal: z.string().max(2000).optional().catch(undefined),
   ...sessionScoped,
 }) satisfies z.ZodType<ServerToolResult>;
 

@@ -3,7 +3,7 @@ import {
   HOST_TIMEOUT_OUTCOME_DETAIL,
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { hostStopToolOutput } from "../../lib/host-stop.js";
+import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   ASK_USER_FORM_INPUT_SCHEMA,
@@ -466,11 +466,17 @@ export const chatFrameHandlers = {
   },
   tool_result: (msg, context) => {
     // A tool the host cut short shows the host's stop, not the runtime's
-    // refusal text (#4565); the model already received that text as written.
+    // refusal text (#4565), and a tool whose result is the host relay's
+    // refusal shows the host's account (#5690); the model already received
+    // that text as written.
     context.state.setToolResult(
       context.key,
       msg.toolUseId,
-      msg.hostStop ? hostStopToolOutput(msg.hostStop) : msg.output,
+      msg.hostStop
+        ? hostStopToolOutput(msg.hostStop)
+        : msg.hostRefusal
+          ? hostRefusalToolOutput(msg.hostRefusal)
+          : msg.output,
       msg.isError,
       msg.policyChange,
       msg.hostStop,

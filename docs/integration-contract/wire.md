@@ -1790,6 +1790,7 @@ HOST_TIMEOUT_OUTCOME_DETAIL = "host_timeout"          // exported from @schlesse
 result.outcomeDetail?: "host_stop:<cause>"            // on outcome: "cancelled"
 status.detail?: "Stopped by the host"                 // on the same turn's status: "cancelled"
 tool_result.hostStop?: HostStopCause                  // on a tool the host cut short
+tool_result.hostRefusal?: string                      // additive in 0.46.0 (#5690): the host's account of a relay refusal
 HostStopCause = "safety_recording" | "change_journal" | "approval_record" | "inbox_share" | "egress_record"
 HOST_STOP_CAUSES, HOST_STOP_OUTCOME_DETAIL_PREFIX = "host_stop:",
 hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported from @schlessera/brain-ui-sdk/protocol
@@ -1807,6 +1808,20 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
   runtime's own text, which the model received as written. For a Claude turn
   that text reads as the user refusing the tool; a client shows the host's
   stop instead.
+- **`tool_result.hostRefusal`** (additive in 0.46.0, #5690) is the host's
+  own sentence when a tool's result is a refusal by the turn's host inference
+  relay (for example WebFetch's internal model call): the result is in the
+  relay's words and the relay's own record shows it refused a model request
+  while the call was in progress. Text alone never sets it. Display only:
+  `output` is still the runtime's text (for a Claude turn, `Failed to
+  authenticate. API Error: 403 …`). The backend that owns the turn's relay
+  sets it; a client shows it in place of `output`. A client that validates
+  with `@schlessera/brain-ui-sdk/schemas` drops an unreadable value and keeps
+  the result.
+- **The model's account** (0.46.0, #5690). After a host stop, an owner's
+  cancel or a host relay refusal, the chat's next turn carries one owned
+  new-tail line, `previousTurn: …`, worded by cause; replay strips it by
+  ownership ([the ruling](../decisions/host-stop-note.md)). No frame carries it.
 - **Activity.** The turn's run ends `outcome: "error"` with a reason naming
   the cause (`Stopped by the host: …`) where it used to end `timeout`. A
   journal stop the turn's own journal raised keeps the journal's words on the
