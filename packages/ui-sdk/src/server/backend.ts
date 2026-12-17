@@ -458,6 +458,22 @@ export interface BackendBridge {
   /** Synchronous server checkpoint before a no-grant denial; never an approval promise. */
   checkpointPermission?(req: PermissionRequest): void;
   requestPermission(req: PermissionRequest): Promise<PermissionDecision>;
+  /**
+   * @internal The Network cards one shell call raised while it ran (#5710).
+   * `begin` opens one admission's window when the backend admits a shell
+   * call (`admission` counts the runtime's admissions of one id from 1; a
+   * second one while the first runs is another call), `discard` closes that
+   * admission's window (the latest when omitted) without a note when the
+   * backend refuses it, and `end` closes the earliest when a result returns,
+   * answering the fixed host note to append to that result, or null when its
+   * window raised no card.
+   * The note never carries ids, receipts or display data. Never a grant.
+   */
+  shellNetwork?: {
+    begin(toolUseId: string, admission?: number): void;
+    discard(toolUseId: string, admission?: number): void;
+    end(toolUseId: string): string | null;
+  };
   askUser?(requestId: string, questions: AskUserQuestion[]): Promise<AskUserResult>;
   /**
    * Ask the user to place every item of a list on one scale, in one card.

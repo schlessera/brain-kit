@@ -1418,6 +1418,9 @@ export async function prepareTurnEgress(options: {
           kind: "command",
           input: destination,
           description: `${destination.method} to ${networkAuthority(destination)}`,
+          // The connection that asked can close while its card waits: the card is then
+          // withdrawn as `operation_cancelled`, not left on screen (#5688).
+          withdrawal: { signal },
         },
         { noGrantSurface: options.origin === "voice" },
       );

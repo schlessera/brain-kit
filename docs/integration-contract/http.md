@@ -1265,6 +1265,22 @@ records `taint_not_approved`. When `taintReason` is present, roadblock detail
 formats it as `egress taint_allowlist (<taintReason>)`; stored records without
 `taintReason` retain `egress taint_allowlist`.
 
+A shell call's tool result names the Network cards it raised (additive,
+0.46.0, #5710). When a Claude `Bash` or Pi `bash` call's result returns,
+successful or not, the host appends one fixed note to it if Network cards were
+delivered while that call ran: from its `PreToolUse` (Pi: its final dispatch
+admission) to its result. When it was the only shell call running for that
+whole window, the note names each card's host (canonicalised to lower-case
+punycode, at most 64 characters, at most five entries and then `and N more`)
+with its state at that moment: `still pending`, `withdrawn` or `answered`.
+When another shell call overlapped it, including a second admission of the
+same call id, the note only counts the cards raised.
+Cards raised outside every shell call's window are never reported, and a call
+the backend refused gets no note. The note is new text at the end of that one
+result, with no ids, receipts or times, so identical card states give the same
+bytes. It is host-authored, so it is not recorded as the tool's input, and
+roadblock classification reads the command's output without it.
+
 The `outward_action` kind's `action` gains `compute_run` and the `taint`
 kind's `source` gains `compute_output` (both additive, #3108): a hosted
 external compute run's approval decision, its target the instance id, and a

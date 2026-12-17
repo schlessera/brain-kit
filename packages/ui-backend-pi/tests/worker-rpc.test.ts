@@ -822,3 +822,122 @@ test.each([
     expect(recorded[0]).toContain("managed worktree");
   },
 );
+
+test("a bash call's result carries the host note on the Network cards it raised, without recording it as input (#5710)", async () => {
+  const { createShellNetworkWindows } =
+    await import("../../ui-server/src/ws/bridge-capabilities/shell-network.js");
+  const windows = createShellNetworkWindows();
+  const recorded: string[] = [];
+  const { dispatch } = harness(
+    {},
+    {
+      shellNetwork: windows.bridge,
+      inputSafety: {
+        ready: async () => {},
+        begin: async () => {},
+        allowed: async () => {},
+        result: async (_id: string, _name: string, output: string) => {
+          recorded.push(output);
+        },
+      } as never,
+    },
+  );
+  const run = async (id: string, cards: Array<[string, "pending" | "withdrawn"]>) => {
+    const input = { command: "chromium --headless --screenshot island.html" };
+    expect(await dispatch(rpc("permission", "bash", input, id)), "PI_BASH_ALLOWED").toMatchObject({
+      behavior: "allow",
+    });
+    // Raised after the grant but before the command runs: not this call's.
+    windows.cardRaised({ host: "before.example", state: () => "pending" });
+    expect(await dispatch(rpc("admission", "bash", input, id)), "PI_BASH_DISPATCHED").toEqual({
+      ok: true,
+    });
+    for (const [host, state] of cards) windows.cardRaised({ host, state: () => state });
+    return dispatch(rpc("safetyResult", "bash", { output: "Written island.png" }, id));
+  };
+  const note =
+    "Host note: this command's network connections raised Network approval cards: aeolus.example (withdrawn), xn--bcher-kva.example (still pending). A pending card stays on the owner's screen until it is answered or withdrawn.";
+  expect(
+    await run("render", [
+      ["BÜCHER.example", "pending"],
+      ["aeolus.example", "withdrawn"],
+    ]),
+    "PI_SUCCESS_RESULT_CARRIES_NETWORK_NOTE",
+  ).toEqual({ ok: true, workspaceNote: note });
+  // The note names hosts the command contacted: it is not recorded as the tool's input.
+  expect(recorded.at(-1), "PI_NOTE_NOT_RECORDED_AS_INPUT").toBe("Written island.png");
+  expect(await run("quiet", []), "PI_NO_CARD_NO_NOTE").toEqual({ ok: true });
+});
+
+test("a host note after a failed bash result keeps its `[exit N]` line a line of its own (#5710)", async () => {
+  const { Agent } = await import("@earendil-works/pi-agent-core"),
+    { installPiToolSafety } = await import("../src/tool-safety.js");
+  const agent = new Agent({
+    streamFn: () => {
+      throw new Error("No inference in this hook test");
+    },
+  });
+  const note = "Host note: 1 Network approval card was raised while this and other commands ran.";
+  installPiToolSafety(
+    agent,
+    {
+      permission: async () => ({ behavior: "allow" }),
+      result: async () => note,
+      stop() {},
+    },
+    () => false,
+  );
+  const result = {
+    content: [{ type: "text" as const, text: "chromium: render failed\n[exit 7]" }],
+    details: { exitCode: 7 },
+  };
+  const answer = await agent.afterToolCall!({
+    toolCall: { id: "render", name: "bash" },
+    args: { command: "chromium --headless --screenshot island.html" },
+    result,
+    isError: false,
+  } as never);
+  // Text blocks reach Activity and the roadblock classifier joined with no separator.
+  const joined = answer!.content!.map((part) => (part as { text: string }).text).join("");
+  expect(joined, "PI_EXIT_LINE_STAYS_ITS_OWN_LINE").toMatch(/^\[exit 7\]\s*$/m);
+  expect(joined, "PI_NOTE_IS_ITS_OWN_PARAGRAPH").toEndWith(`[exit 7]\n\n${note}`);
+});
+
+test("two bash calls dispatched under one id are two calls: each result gets the count (#5710)", async () => {
+  const { createShellNetworkWindows } =
+    await import("../../ui-server/src/ws/bridge-capabilities/shell-network.js");
+  const windows = createShellNetworkWindows();
+  const { dispatch } = harness(
+    {},
+    {
+      shellNetwork: windows.bridge,
+      inputSafety: {
+        ready: async () => {},
+        begin: async () => {},
+        allowed: async () => {},
+        result: async () => {},
+      } as never,
+    },
+  );
+  const input = { command: "chromium --headless --screenshot island.html" };
+  for (let i = 0; i < 2; i++) {
+    expect(
+      await dispatch(rpc("permission", "bash", input, "oar")),
+      "PI_BASH_ALLOWED",
+    ).toMatchObject({ behavior: "allow" });
+    expect(await dispatch(rpc("admission", "bash", input, "oar")), "PI_BASH_DISPATCHED").toEqual({
+      ok: true,
+    });
+  }
+  windows.cardRaised({ host: "ithaca.example", state: () => "pending" });
+  const count = {
+    ok: true,
+    workspaceNote:
+      "Host note: 1 Network approval card was raised while this and other commands ran.",
+  };
+  for (const label of ["PI_FIRST_CALL_COUNT_ONLY", "PI_SECOND_CALL_COUNT_ONLY"])
+    expect(
+      await dispatch(rpc("safetyResult", "bash", { output: "Written island.png" }, "oar")),
+      label,
+    ).toEqual(count);
+});
