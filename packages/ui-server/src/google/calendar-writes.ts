@@ -167,6 +167,7 @@ export function eventPatch(
     ...calendarTarget(calendar),
     eventId,
     notificationLevel: "NONE",
+    addGoogleMeetUrl: false,
     ...(after.title !== before.title ? { summary: after.title } : {}),
     ...(after.description !== before.description ? { description: after.description } : {}),
     ...(after.location !== before.location ? { location: after.location } : {}),
@@ -521,6 +522,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
         }
         const args: McpWriteInput<"create_event"> = {
           ...target,
+          addGoogleMeetUrl: false,
           summary: after.title,
           ...times(after),
           ...(requested.length ? { attendees: requested.map((email) => ({ email })) } : {}),
