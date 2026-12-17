@@ -13,7 +13,7 @@ import { createStaticBackendRegistry } from "../../../ui-server/src/agent/backen
 import { createRecordingObservability } from "../../../ui-server/src/observability/index.js";
 import { createPrincipal } from "../../../ui-server/src/db/principals.js";
 import { createClaudeBackend } from "../../../ui-backend-claude/src/backend.js";
-import { nativeModelReply } from "../../../ui-backend-claude/tests/helpers/native-model-reply.js";
+import { isSessionTitleRequest, nativeModelReply } from "../../../ui-backend-claude/tests/helpers/native-model-reply.js";
 import { serializeSigned } from "hono/utils/cookie";
 import { seedServingDb } from "../../../ui-server/tests/helpers/serving-seed.js";
 
@@ -32,10 +32,13 @@ const brain = "/brain-fixture/brain", root = profile === "strict" ? "/identity-s
 const home = join(root, "home"), config = join(home, ".claude"), data = root;
 mkdirSync(data, { mode: 0o700, recursive: true }); mkdirSync(config, { recursive: true, mode: 0o700 });
 const requests: Array<{ model: string; history: number; apiCredential: boolean }> = [];
+let titleRequests = 0;
 // Native worker calls this loopback provider directly. The outer Docker network
 // namespace has no external route; no fetch implementation or native SDK is mocked.
 const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const body = await request.json() as { model: string; messages: unknown[] };
+  // A new session's title request (#5694) is not one of the turn's own requests.
+  if (isSessionTitleRequest(body)) { titleRequests++; return nativeModelReply(); }
   requests.push({ model: body.model, history: body.messages.length, apiCredential: request.headers.get("x-api-key") === "odysseus-fictional-api-key" });
   return nativeModelReply();
 } });
@@ -160,6 +163,7 @@ try {
   console.log(JSON.stringify({ profile, warm, admittedProfiles, backendProfiles, requests, terminal: frames.filter(frame => frame.type === "result" || frame.type === "error"),
     limitations: observability.logs.records().filter(log => log.severity === "WARN" || String(log.body).includes("governed profile is unavailable")).map(log => log.body) }));
   expect(requests, "SCRATCH_FIXTURE_PROVIDER_SCOPE").toEqual(profile === "governed" ? [] : [{ model: "claude-haiku-4-5", history: 1, apiCredential: true }]);
+  expect(titleRequests, "SCRATCH_FIXTURE_TITLE_REQUEST_SCOPE").toBe(profile === "governed" ? 0 : 1);
   expect(frames.some(frame => frame.type === "result" && frame.outcome === "success"), "ACTUAL_MANAGED_WS_NATIVE_RESULT").toBe(true);
   expect(frames.some(frame => frame.type === "error"), "ACTUAL_MANAGED_WS_ADMISSION_NO_ERROR").toBe(false);
   const unavailable = observability.logs.records().filter(log => String(log.body).includes("the governed profile is unavailable"));

@@ -10,6 +10,7 @@
  * stdio) runs identically to production without leaving loopback.
  */
 import { join } from "node:path";
+import { isSessionTitleRequest } from "../../packages/ui-backend-claude/tests/helpers/native-model-reply.js";
 import type { IthacaTimeline, ScheriaTiming } from "./pi-inference.js";
 
 type Event = (kind: string, data?: object) => void;
@@ -232,6 +233,8 @@ export function startClaudeNativeInference(options: ClaudeNativeInferenceOptions
   const { event, authorityCommand, egressCommand, timing, timeline } = options;
   let attempts = 0;
   let auxiliaryExchanges = 0;
+  /** A new relayed session's explicit title request (#5694), counted apart from other helpers. */
+  let titleRequests = 0;
   const seen = new Map<string, number>();
   const exchanges: ClaudeCapturedExchange[] = [];
 
@@ -263,7 +266,8 @@ export function startClaudeNativeInference(options: ClaudeNativeInferenceOptions
       const toolNames = (body.tools ?? []).map((tool) => tool.name);
       const main = toolNames.includes("Read");
       if (!main) {
-        auxiliaryExchanges++;
+        if (isSessionTitleRequest(body)) titleRequests++;
+        else auxiliaryExchanges++;
         const answer = [
           { type: "text" as const, text: JSON.stringify({ title: "Odysseus records the voyage" }) },
         ];
@@ -632,7 +636,7 @@ export function startClaudeNativeInference(options: ClaudeNativeInferenceOptions
   return {
     url: server.url.origin,
     model: CLAUDE_PRODUCTION_MODEL,
-    capture: () => ({ exchanges: [...exchanges], auxiliaryExchanges }),
+    capture: () => ({ exchanges: [...exchanges], auxiliaryExchanges, titleRequests }),
     close() {
       if (shouldIntercept) globalThis.fetch = previousFetch;
       server.stop(true);
