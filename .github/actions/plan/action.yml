@@ -1,7 +1,10 @@
-name: Recompute the affected selection
+name: Verify or recompute the affected selection
 description: >-
-  Reruns the planner on a proof job's own checkout (#4675). The defaults are
-  the CI event's candidate; draft heavy feedback passes its admitted PR base,
+  Downloads the metadata job's shared CI plan artifact when available and
+  reuses it only when every checkout, diff-base, event, cadence, draft and
+  red-main binding field matches strictly; otherwise fails closed to full
+  planner recomputation on this checkout (#4675). The defaults are the CI
+  event's candidate; draft heavy feedback passes its admitted PR base,
   requested head and PR number instead.
 inputs:
   base-sha:
@@ -16,6 +19,10 @@ inputs:
     description: The candidate head.
     required: false
     default: ${{ github.event.pull_request.head.sha || github.sha }}
+  pr-draft:
+    description: Whether the pull request is a draft.
+    required: false
+    default: ${{ github.event.pull_request.draft }}
   red-main-oid:
     description: The metadata job's red-main coordination snapshot, so every job of one run reads the same one.
     required: false
@@ -27,11 +34,19 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Download shared CI plan (best effort)
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: ci-plan
+        path: tmp
     - shell: bash
       env:
         BASE_SHA: ${{ inputs.base-sha }}
         BEFORE_SHA: ${{ inputs.before-sha }}
         HEAD_SHA: ${{ inputs.head-sha }}
+        PR_DRAFT: ${{ inputs.pr-draft }}
         RED_MAIN_OID: ${{ inputs.red-main-oid }}
         FEEDBACK_PR: ${{ inputs.feedback-pr }}
+        CI_PLAN_SHARED_PATH: tmp/ci-plan-shared.json
       run: bun scripts/ci-plan.ts
