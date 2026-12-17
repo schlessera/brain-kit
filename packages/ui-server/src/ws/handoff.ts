@@ -41,6 +41,7 @@ import {
   composeRetriedHandoffText,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
+  HANDOFF_RETRY_NOT_FIRST,
   SHARE_MAX_FILES,
   SHARE_MAX_TOTAL_BYTES,
   type ClientChatMessage,
@@ -514,29 +515,27 @@ export async function startHandoff(
       /* unreadable: not proven first */
     }
     if (verbatim && (!onlyRequest || recordedOther))
-      return refuse(
-        host,
-        ws,
-        msg,
-        "This message wasn't the chat's first. Review the handoff to retry it on another profile.",
-      );
+      return refuse(host, ws, msg, HANDOFF_RETRY_NOT_FIRST);
     if (!connection.authorization.valid) return;
     // The text the destination's first message carries: the reviewed handoff, then the retained request after it.
     const handoffText = composeHandoffText(msg.text, references);
     // A first message that was itself a handoff (a chained Retry-on) keeps its shape: a reviewed handoff stays a card,
     // and a Retry-on's first message keeps where its own request starts. Only the user's own text is a plain message.
-    let chainedOffset: number | null = 0;
+    // A reviewed handoff's offset is its whole text: no request of the user's follows it, so it renders as its card,
+    // and its send time is still recorded with it.
+    let chainedOffset = 0;
     if (verbatim && retained?.request.source === "handoff") {
+      let chained: { offset: number } | null;
       try {
-        chainedOffset =
-          catalog.retriedMessage?.(handoff.sourceSessionId, retained.turnId)?.offset ?? null;
+        chained = catalog.retriedMessage?.(handoff.sourceSessionId, retained.turnId) ?? null;
       } catch {
-        chainedOffset = null;
+        return refuse(host, ws, msg, "The server couldn't check the original message. Try again.");
       }
+      chainedOffset = chained ? chained.offset : retained.request.text.length;
     }
     const composed = retained
       ? verbatim
-        ? { text: retained.request.text, offset: chainedOffset ?? 0 }
+        ? { text: retained.request.text, offset: chainedOffset }
         : composeRetriedHandoffText(handoffText, retained.request.text)
       : { text: handoffText, offset: 0 };
     // A first message longer than any message may be could never be retained or retried itself.
@@ -587,15 +586,10 @@ export async function startHandoff(
         ? {
             // Delivered late: the destination's turn is a retry of the original (#5713), never stamped now.
             isRetry: true,
-            // A resent reviewed handoff stays a handoff card: it carries no `retried` marker.
-            ...(verbatim && chainedOffset === null
-              ? {}
-              : {
-                  retried: {
-                    offset: composed.offset,
-                    ...(retained.sentAt !== undefined ? { sentAt: retained.sentAt } : {}),
-                  },
-                }),
+            retried: {
+              offset: composed.offset,
+              ...(retained.sentAt !== undefined ? { sentAt: retained.sentAt } : {}),
+            },
           }
         : {}),
       providerId: destination.id,

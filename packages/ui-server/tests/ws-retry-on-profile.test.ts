@@ -1143,9 +1143,9 @@ test("a chained Retry-on keeps a handoff's first message in its shape: retried s
   const recorded = (sessionId: string) =>
     h.t.app.db
       .query(
-        "SELECT source, retried_offset FROM message_sources WHERE session_id = ? ORDER BY rowid",
+        "SELECT source, retried_offset, retried_sent_at IS NOT NULL AS timed FROM message_sources WHERE session_id = ? ORDER BY rowid",
       )
-      .all(sessionId) as { source: string; retried_offset: number | null }[];
+      .all(sessionId) as { source: string; retried_offset: number | null; timed: number }[];
   const failedOn = async (answer: ServerMessage) => {
     const failed = answer as { type: string; sessionId: string; retryOfTurnId?: string };
     expect(failed.type, JSON.stringify(answer)).toBe("result");
@@ -1175,6 +1175,20 @@ test("a chained Retry-on keeps a handoff's first message in its shape: retried s
       providerId: "pi",
     }),
   );
+  // The first message's shape can't be read: refused rather than guessed, and the request stays the chat's.
+  const catalog = h.t.app.wsHost.catalog;
+  const read = catalog.retriedMessage!.bind(catalog);
+  catalog.retriedMessage = () => {
+    throw new Error("database is locked");
+  };
+  const unread = await h.retryOn({
+    handoffId: "h-council-26a",
+    sourceSessionId: first.sessionId,
+    failedTurnId: first.retryOfTurnId!,
+    providerId: "claude",
+  });
+  expect(unread).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  catalog.retriedMessage = read;
   const again = await h.retryOn({
     handoffId: "h-council-26",
     sourceSessionId: first.sessionId,
@@ -1184,7 +1198,7 @@ test("a chained Retry-on keeps a handoff's first message in its shape: retried s
   expect(again.type, JSON.stringify(again)).toBe("result");
   const chained = (again as { sessionId: string }).sessionId;
   await until(() => recorded(chained).length === 1);
-  expect(recorded(chained)).toEqual([{ source: "handoff", retried_offset: 0 }]);
+  expect(recorded(chained)).toEqual([{ source: "handoff", retried_offset: 0, timed: 1 }]);
 
   // A reviewed handoff whose destination fails, retried on in one click: still a handoff card, never a user message.
   const plain = await h.failedChat({ profile: "claude", text: "Plan the voyage." });
@@ -1218,7 +1232,10 @@ test("a chained Retry-on keeps a handoff's first message in its shape: retried s
   expect(card.type, JSON.stringify(card)).toBe("result");
   const resent = (card as { sessionId: string }).sessionId;
   await until(() => recorded(resent).length === 1);
-  expect(recorded(resent)).toEqual([{ source: "handoff", retried_offset: null }]);
+  // Its whole text is the card, and its send time is recorded with it.
+  expect(recorded(resent)).toEqual([
+    { source: "handoff", retried_offset: "Asked: Plan the voyage.".length, timed: 1 },
+  ]);
 });
 
 test("a resent reviewed handoff, which carries no retried marker, never falls back to another profile either", async () => {

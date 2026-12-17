@@ -1917,6 +1917,7 @@ chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
 server_hello.capabilities.handoffAttachments?: true                       // #5708
 server_hello.capabilities.handoffRetry?: true                             // #5692
 HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:"
+HANDOFF_RETRY_NOT_FIRST = "This message wasn't the chat's first. Review the handoff to retry it on another profile."
 SessionHistoryMessage.retried?: { offset: number, sentAt?: number }       // #5692
 client → { type: "handoff_prepare", handoffId, sourceSessionId, turns }
 client → { type: "handoff_prepare_cancel", handoffId }
@@ -1991,8 +1992,11 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   that request or a Retry of it, no replayed turn answered anything, and an
   empty text (images only) was sent once. A verbatim request that was itself
   a handoff destination's first message keeps that message's shape: a Retry-on's
-  keeps its `retried.offset`, and a reviewed handoff carries no `retried`, so it
-  stays a handoff. It then also refuses
+  keeps its `retried.offset`, and a reviewed handoff takes its whole text as its
+  offset, so it stays a handoff card and still records its send time. A first
+  message whose shape the host cannot read is refused, never guessed. The
+  refusal of a verbatim request that was not the chat's first is exactly
+  `HANDOFF_RETRY_NOT_FIRST`; a client reviews after it and after no other. It then also refuses
   `references` and `handoff.attachmentRefs`. With a reviewed `text`, the
   message is `composeRetriedHandoffText(composeHandoffText(text, references),
   request)`: the handoff, a blank line, `HANDOFF_RETRIED_HEADING`, a blank line

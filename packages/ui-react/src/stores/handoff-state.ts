@@ -51,9 +51,9 @@ export interface HandoffRetry {
   checkOnly?: boolean;
   /**
    * Where the user's own request starts in `text`, when it is itself a handoff's first message (a chained
-   * Retry-on): a Retry-on's offset, or null for a reviewed handoff, which stays a card. Absent means 0.
+   * Retry-on): a Retry-on's offset, or the whole text for a reviewed handoff, which stays a card. Absent means 0.
    */
-  firstOffset?: number | null;
+  firstOffset?: number;
 }
 
 /** What became of the last one-click Retry-on that got no destination (#5692), for its failure card. */

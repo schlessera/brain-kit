@@ -19,6 +19,7 @@ import {
   composeRetriedHandoffText,
   HANDOFF_RETRIED_HEADING,
   HANDOFF_RETRY_CAPABILITY,
+  HANDOFF_RETRY_NOT_FIRST,
   PROTOCOL_REV,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
@@ -1582,8 +1583,9 @@ describe("retry on another profile (#5692)", () => {
   });
 
   test("a chained one-click retry keeps a handoff's first message as it was: a card stays a card", async () => {
+    // A reviewed handoff's offset is its whole text: a card, with its send time; a Retry-on's keeps its own.
     for (const [askHandoff, retried] of [
-      [{}, undefined],
+      [{}, { offset: "Draft a pre-call brief from this council transcript.".length }],
       [{ retriedOffset: 0 }, { offset: 0 }],
     ] as const) {
       const { root, socket } = failedChat({ askHandoff });
@@ -1806,7 +1808,7 @@ describe("retry on another profile (#5692)", () => {
     });
   });
 
-  test("a refused one-click retry says why, and the next click opens the review", async () => {
+  test("a passing refusal leaves the next click a one-click retry of the first message", async () => {
     const { socket } = failedChat();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
@@ -1816,14 +1818,33 @@ describe("retry on another profile (#5692)", () => {
         type: "error",
         code: "HANDOFF_REJECTED",
         requestId: first.requestId,
-        message: "The original request is unavailable or is no longer the latest turn.",
+        message: "The server is shutting down. Try again once it is back.",
+      }),
+    );
+    await flush();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    expect(screen.q.queryByRole("dialog")).toBeNull();
+    const second = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(second).toMatchObject({ text: "", providerId: "codex" });
+  });
+
+  test("the host's 'not the first' refusal makes the next click open the review", async () => {
+    const { socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const first = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        requestId: first.requestId,
+        message: HANDOFF_RETRY_NOT_FIRST,
       }),
     );
     await flush();
     expect(
-      screen.q.getByText(
-        "Couldn't retry on another profile: The original request is unavailable or is no longer the latest turn.",
-      ),
+      screen.q.getByText(`Couldn't retry on another profile: ${HANDOFF_RETRY_NOT_FIRST}`),
     ).toBeTruthy();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
@@ -1927,6 +1948,18 @@ describe("a retried first message (#5692)", () => {
   test("an image-only retried message still shows what it carried", () => {
     renderMessage("", { offset: 0 }, { attachmentCount: 1 });
     expect(screen.q.getByText("1 image")).toBeTruthy();
+  });
+
+  test("a resent reviewed handoff stays its card, with where and when it was first sent", () => {
+    const sentAt = Date.parse("2026-07-12T09:14:00Z");
+    const content = composeHandoffText("Asked: Plan the voyage.", ["plans/ithaca.md"]);
+    renderMessage(content, { offset: content.length, sentAt });
+    const card = document.querySelector("[data-handoff-card]")!;
+    expect(card.textContent).toContain("Asked: Plan the voyage.");
+    expect(card.textContent).toContain("This chat only knows what is in this card.");
+    expect(document.querySelector("[data-retried-from]")!.textContent).toContain(
+      `sent ${sentAtLabel(sentAt)}`,
+    );
   });
 
   test("with no recorded send time it shows none", () => {

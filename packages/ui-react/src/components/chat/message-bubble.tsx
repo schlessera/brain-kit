@@ -284,6 +284,20 @@ export const MessageBubble = memo(function MessageBubble({
  */
 function RetriedTurn({ message }: { message: ChatMessage }) {
   const { handoff, request } = splitRetried(message.content, message.retried!.offset);
+  const sentAt = message.retried!.sentAt;
+  // A reviewed handoff resent as it was (a chained Retry-on): its card, as it was, with where and when it came from.
+  if (handoff !== null && !request)
+    return (
+      <div className="flex w-full flex-col">
+        <HandoffCard
+          content={handoff}
+          {...(message.attachmentFiles?.length
+            ? { files: <SentFiles files={message.attachmentFiles} /> }
+            : {})}
+        />
+        <RetriedFrom {...(sentAt !== undefined ? { sentAt } : {})} />
+      </div>
+    );
   return (
     <div className="flex w-full flex-col gap-3">
       {handoff !== null ? (

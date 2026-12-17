@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { TurnErrorCard } from "@schlessera/brain-ui-kit";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
+  HANDOFF_RETRY_NOT_FIRST,
   PROTOCOL_REV,
   SUBSCRIPTION_AUTH_INSTRUCTIONS,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -119,9 +120,11 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     const store = root.stores.handoff.getState();
     const failedTurnId = message.retryOfTurnId;
     // A chat's first message goes over as it was, in one click; any later one is reviewed first. So is one the host
-    // refused to send as it was (it may know of an earlier message this view does not show): the next click reviews.
+    // said was not the first (it may know of an earlier message this view does not show). Any other refusal leaves
+    // the next click a one-click retry.
     const verbatim =
-      asked.first && !(retryOutcome?.kind === "refused" && retryOutcome.providerId === providerId);
+      asked.first &&
+      !(retryOutcome?.kind === "refused" && retryOutcome.message === HANDOFF_RETRY_NOT_FIRST);
     store.setRetryOutcome(sessionId, null);
     store.open(sessionId, verbatim ? store.retryKey(failedTurnId, providerId) : mintHandoffId(), {
       retry: {
@@ -135,7 +138,11 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
         ...(asked.ask.files?.length ? { files: asked.ask.files } : {}),
         // A handoff's own first message keeps its shape on the new chat (a chained Retry-on).
         ...(asked.ask.source === "handoff"
-          ? { firstOffset: asked.ask.retried ? asked.ask.retried.offset : null }
+          ? {
+              firstOffset: asked.ask.retried
+                ? asked.ask.retried.offset
+                : (message.retryText ?? asked.ask.content).length,
+            }
           : {}),
         ...(asked.ask.attachmentCount || asked.ask.attachments?.length
           ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }

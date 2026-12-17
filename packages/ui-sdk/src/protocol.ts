@@ -457,6 +457,12 @@ export const HANDOFF_RETRY_CAPABILITY = "handoffRetry";
  * request (#5692): the request's text starts after it.
  */
 export const HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:";
+/**
+ * The host's refusal of a one-click Retry-on whose request was not the chat's first (#5692): the one refusal after
+ * which a client reviews instead. Any other refusal leaves the next click a one-click retry.
+ */
+export const HANDOFF_RETRY_NOT_FIRST =
+  "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
 /** The heading that opens a handoff's references block in its first message. */
 export const HANDOFF_REFERENCES_HEADING = "References:";
 

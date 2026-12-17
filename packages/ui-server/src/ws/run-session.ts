@@ -167,7 +167,7 @@ async function runRetainedSession(
     }
     // A Retry-on goes to the profile the owner chose or nowhere (#5692): routing's fallback could be the profile that
     // refused it. Refused here, before any session exists, its reservation is given back.
-    // Keyed on the retry itself: a resent reviewed handoff carries no `retried` marker, and is a Retry-on all the same.
+    // Keyed on the retry itself, never only on the `retried` marker.
     if (
       (initial.retried || (initial.isRetry && initial.handoffHooks)) &&
       !initial.sessionId &&
