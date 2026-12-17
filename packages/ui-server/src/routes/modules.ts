@@ -1,17 +1,26 @@
 import { Hono } from "hono";
 import type { BrainClient } from "../brain/client.js";
+import type { ModuleMetadataCache } from "../brain/module-cache.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireJson } from "../middleware/origin.js";
 
 /** Mount behind the same principal/origin guards as the other Settings writers. */
-export function createModuleRoutes(brain: BrainClient): Hono {
+export function createModuleRoutes(
+  brain: BrainClient,
+  options?: { cache?: ModuleMetadataCache },
+): Hono {
+  const cache = options?.cache;
   const app = new Hono();
   const valid = (name: string) => /^[a-z][a-z0-9-]{0,30}$/.test(name);
   app.get("/modules", async (c) => {
     if (!brain.modules)
       return c.json({ error: "Module settings are unavailable with this brain CLI" }, 501);
     try {
-      return c.json(await brain.modules({ signal: c.req.raw.signal }));
+      return c.json(
+        await (cache
+          ? cache.list({ signal: c.req.raw.signal })
+          : brain.modules({ signal: c.req.raw.signal })),
+      );
     } catch (error) {
       return c.json({ error: (error as Error).message }, 500);
     }
@@ -21,7 +30,9 @@ export function createModuleRoutes(brain: BrainClient): Hono {
     if (!valid(name)) return c.json({ error: "Invalid module name" }, 400);
     if (!brain.moduleSettings) return c.json({ error: "Module settings are unavailable" }, 501);
     try {
-      const result = (await brain.moduleSettings(name, "get")) as Record<string, unknown>;
+      const result = (await (cache
+        ? cache.settings(name, { signal: c.req.raw.signal })
+        : brain.moduleSettings(name, "get"))) as Record<string, unknown>;
       if (typeof result.status === "number")
         return c.json(result, result.status as 404 | 409 | 422 | 500);
       c.header("Cache-Control", "no-store");
@@ -67,6 +78,8 @@ export function createModuleRoutes(brain: BrainClient): Hono {
       );
     } catch (error) {
       return c.json({ error: (error as Error).message }, 500);
+    } finally {
+      cache?.invalidate(name);
     }
   });
   app.post("/modules/:name/settings/preview", requireJson(), async (c) => {
@@ -134,6 +147,8 @@ export function createModuleRoutes(brain: BrainClient): Hono {
       );
     } catch (error) {
       return c.json({ error: (error as Error).message }, 500);
+    } finally {
+      cache?.invalidate(name);
     }
   });
   app.post("/modules/:name/state", requireJson(), async (c) => {
@@ -162,6 +177,8 @@ export function createModuleRoutes(brain: BrainClient): Hono {
       );
     } catch (error) {
       return c.json({ error: (error as Error).message }, 500);
+    } finally {
+      cache?.invalidate(name);
     }
   });
   app.post("/modules/:name/actions/:id", requireJson(), async (c) => {
@@ -172,6 +189,8 @@ export function createModuleRoutes(brain: BrainClient): Hono {
       return c.json(await brain.moduleSettings(name, "action", { action: c.req.param("id") }));
     } catch (error) {
       return c.json({ error: (error as Error).message }, 500);
+    } finally {
+      cache?.invalidate(name);
     }
   });
   return app;

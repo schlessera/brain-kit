@@ -63,7 +63,7 @@ export type {
 
 // Taxonomy, the corpus walk and the index registry
 export { buildTaxonomy } from "./lib/taxonomy.js";
-export { getMarkdownFiles } from "./lib/indexer.js";
+export { getMarkdownFiles } from "./lib/indexer/scan.js";
 export { runRegistry } from "./lib/index-registry.js";
 export type { RegistryRun, RegistryProblem } from "./lib/index-registry.js";
 export type { ValidationIssue } from "./lib/validate.js";

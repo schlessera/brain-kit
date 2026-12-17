@@ -37,15 +37,16 @@ import {
   Surface,
   type IconName,
 } from "@schlessera/brain-ui-kit";
+import { useStore } from "zustand";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
-import {
-  createModuleSettingsSession,
-  type ModuleSettingsSessionStore,
-} from "./module-settings-state.js";
+import type { ModuleSettingsSessionStore } from "./module-settings-state.js";
+import { moduleSettingsSession, prefetchModulesList } from "./settings-cache.js";
 import { lazyChunk } from "../../lib/lazy-chunk.js";
 
-// The frame stays eager; each data-owning pane loads only on activation.
+// The frame stays eager; each data-owning pane loads its own data on activation
+// while its JS chunk preloads once Settings opens so tab switches render
+// synchronously without suspending.
 const ModelsTab = lazyChunk(() =>
   import("./models-tab.js").then((m) => ({ default: m.ModelsTab })),
 );
@@ -68,6 +69,17 @@ const ModulesTab = lazyChunk(() =>
 const StorageTab = lazyChunk(() =>
   import("./storage-tab.js").then((m) => ({ default: m.StorageTab })),
 );
+
+const TAB_CHUNKS: Partial<Record<SettingsTab, { preload(): Promise<void> }>> = {
+  models: ModelsTab,
+  voice: VoiceTab,
+  accounts: AccountsTab,
+  security: PasskeyTab,
+  devices: DevicesAgentsTab,
+  skills: SkillsTab,
+  modules: ModulesTab,
+  storage: StorageTab,
+};
 
 /**
  * A standard pane keeps the 720px column, header included. A wide pane spans
@@ -165,16 +177,13 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   const settingsProtected = useUIStore((s) => s.settingsNavigationProtected);
   const setTab = useUIStore((s) => s.setSettingsTab);
   const root = useBrainUiRoot();
-  // Drafts survive width changes, but never a replacement brain root.
-  const [moduleSessions, setModuleSessions] = useState(() => ({
-    root,
-    session: createModuleSettingsSession(),
-  }));
-  let moduleSession = moduleSessions.session;
-  if (moduleSessions.root !== root) {
-    moduleSession = createModuleSettingsSession();
-    setModuleSessions({ root, session: moduleSession });
-  }
+  // Subscribe to auth lock phase and connection account so sign-out/lock or account switches swap to a clean session.
+  useStore(root.authLock.state, (s) => s.phase);
+  useStore(root.stores.connection, (s) => s.accountKey);
+  useStore(root.stores.connection, (s) => s.vpnStatus);
+  // Drafts and loaded module lists survive panel close/reopen, page switches
+  // and width changes, but never a replacement brain root or auth lock.
+  const moduleSession = moduleSettingsSession(root);
   const mintPending = usePrincipalStore((s) => s.mintPending);
   const oneTimeCredential = usePrincipalStore((s) => s.oneTimeCredential);
   const credentialProtected = mintPending || oneTimeCredential !== null;
@@ -201,6 +210,15 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     setFocusTab(tab);
     focusFirst([selected()], keyboard);
   });
+
+  // Preload lazy settings tab JS chunks once Settings opens (zero API requests).
+  useEffect(() => {
+    if (!open) return;
+    void ModulesTab.preload();
+    for (const [section, chunk] of Object.entries(TAB_CHUNKS)) {
+      if (section !== "modules") void chunk?.preload();
+    }
+  }, [open]);
 
   useEffect(() => {
     if (previousTab.current !== tab && open) {
@@ -291,6 +309,12 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
         tabIndex={(credentialProtected ? tab : focusTab) === section ? 0 : -1}
         disabled={credentialProtected && tab !== section}
         onFocus={() => setFocusTab(section)}
+        onPointerEnter={() => {
+          void TAB_CHUNKS[section]?.preload();
+          if (section === "modules" && !credentialProtected) {
+            void prefetchModulesList(root);
+          }
+        }}
         onKeyDown={traverse}
         onClick={() => {
           if (!credentialProtected && section !== tab) setTab(section);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SkillDetail, SkillEntry, SkillInstallOutcome } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { SkillEditor, SkillsList } from "./skills-list.js";
 
 /**
@@ -34,7 +35,8 @@ export function SkillsTab({ active }: { active: boolean }) {
   const api = root.api;
   const lifetime = useRef(0);
   const listRequest = useRef(0);
-  const [skills, setSkills] = useState<SkillEntry[]>([]);
+  const cachedSkills = active ? settingsTabCache(root).skills : null;
+  const [skills, setSkills] = useState<SkillEntry[]>(() => cachedSkills ?? []);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -53,21 +55,23 @@ export function SkillsTab({ active }: { active: boolean }) {
   const reload = useCallback(async () => {
     const generation = lifetime.current;
     const request = ++listRequest.current;
+    const cacheScope = settingsCacheScope(root);
     const current = () => generation === lifetime.current && request === listRequest.current;
     try {
       const { skills } = await api.skillsList();
       if (!current()) return;
+      writeSettingsTabCache(root, cacheScope, "skills", skills);
       setSkills(skills);
       setError(null);
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : "Could not load skills");
     }
-  }, [api]);
+  }, [api, root]);
 
   const [scope, setScope] = useState({ active, root, api });
   if (scope.active !== active || scope.root !== root || scope.api !== api) {
     setScope({ active, root, api });
-    setSkills([]);
+    setSkills(cachedSkills ?? []);
     setError(null);
     setWarning(null);
     setBusy(null);
@@ -83,11 +87,13 @@ export function SkillsTab({ active }: { active: boolean }) {
     const generation = ++lifetime.current;
     if (active) {
       const request = ++listRequest.current;
+      const cacheScope = settingsCacheScope(root);
       const current = () => generation === lifetime.current && request === listRequest.current;
       void api
         .skillsList()
         .then(({ skills }) => {
           if (!current()) return;
+          writeSettingsTabCache(root, cacheScope, "skills", skills);
           setSkills(skills);
           setError(null);
         })
@@ -103,6 +109,7 @@ export function SkillsTab({ active }: { active: boolean }) {
 
   async function run(name: string, fn: () => Promise<{ warning?: string } | void>) {
     const generation = lifetime.current;
+    listRequest.current++;
     setBusy(name);
     setError(null);
     setWarning(null);
@@ -162,6 +169,7 @@ export function SkillsTab({ active }: { active: boolean }) {
 
   async function install(fn: () => Promise<{ outcomes: SkillInstallOutcome[]; warning?: string }>) {
     const generation = lifetime.current;
+    listRequest.current++;
     setInstalling(true);
     setError(null);
     setWarning(null);

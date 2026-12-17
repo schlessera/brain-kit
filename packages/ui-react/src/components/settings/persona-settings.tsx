@@ -23,6 +23,7 @@ import { ApiRequestError } from "../../lib/api-client.js";
 import { loadReports, requestFailure } from "../../lib/load-failures.js";
 import type { BrainUiRoot } from "../../root.js";
 import { conversationService } from "../../voice/conversation-client.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
 /** What Settings says about a persona file that cannot be used. */
 const PERSONA_REASON: Record<LivePersonaInvalidReason, string> = {
@@ -88,9 +89,16 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const profile = useStore(root.connection.conversation.state, (s) => s.conversationProfile);
   const pushed = useStore(root.connection.conversation.state, (s) => s.livePersona);
   const services = personaServices(profile);
-  const [personas, setPersonas] = useState<LivePersonaSummary[] | null>(null);
-  const [selection, setSelection] = useState<{ value: string; revision: number } | null>(null);
-  const [status, setStatus] = useState<LivePersonaStatus | null>(null);
+  const cachedPersonas = active ? settingsTabCache(root).personas : null;
+  const [personas, setPersonas] = useState<LivePersonaSummary[] | null>(
+    () => cachedPersonas?.personas ?? null,
+  );
+  const [selection, setSelection] = useState<{ value: string; revision: number } | null>(
+    () => cachedPersonas?.selection ?? null,
+  );
+  const [status, setStatus] = useState<LivePersonaStatus | null>(
+    () => cachedPersonas?.status ?? null,
+  );
   const [load, setLoad] = useState<"idle" | "loading" | "failed" | "forbidden">(() =>
     active ? "loading" : "idle",
   );
@@ -113,10 +121,16 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const applyRefresh = useCallback(
     (
       mine: number,
+      cacheScope: string,
       list: Awaited<ReturnType<typeof api.livePersonas>>,
       settings: Awaited<ReturnType<typeof api.voiceSettings>>,
     ) => {
       if (mine !== generation.current) return;
+      writeSettingsTabCache(root, cacheScope, "personas", {
+        personas: list.personas,
+        selection: settings.persona,
+        status: settings.livePersona,
+      });
       setPersonas(list.personas);
       setSelection(settings.persona);
       setStatus(settings.livePersona);
@@ -138,17 +152,18 @@ export function PersonaSettings({ active }: { active: boolean }) {
 
   const refresh = useCallback(async () => {
     const mine = ++generation.current;
+    const cacheScope = settingsCacheScope(root);
     setLoad((current) => (current === "idle" || current === "failed" ? "loading" : current));
     // Both answers came back: a failure from here on is one of using them.
     let answered = false;
     try {
       const [list, settings] = await Promise.all([api.livePersonas(), api.voiceSettings()]);
       answered = true;
-      applyRefresh(mine, list, settings);
+      applyRefresh(mine, cacheScope, list, settings);
     } catch (error) {
       applyRefreshError(mine, error, answered);
     }
-  }, [api, applyRefresh, applyRefreshError]);
+  }, [api, applyRefresh, applyRefreshError, root]);
 
   const [loadScope, setLoadScope] = useState({ active, api, root, pushed });
   if (
@@ -158,7 +173,16 @@ export function PersonaSettings({ active }: { active: boolean }) {
     loadScope.pushed !== pushed
   ) {
     setLoadScope({ active, api, root, pushed });
-    if (active && (load === "idle" || load === "failed")) {
+    if (loadScope.root !== root || loadScope.api !== api || loadScope.active !== active) {
+      setPersonas(cachedPersonas?.personas ?? null);
+      setSelection(cachedPersonas?.selection ?? null);
+      setStatus(cachedPersonas?.status ?? null);
+      if (loadScope.root !== root || loadScope.api !== api) {
+        setNotice("");
+        setFailure("");
+      }
+      setLoad(active ? "loading" : "idle");
+    } else if (active && (load === "idle" || load === "failed")) {
       setLoad("loading");
     }
   }
@@ -167,17 +191,18 @@ export function PersonaSettings({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
     const mine = ++generation.current;
+    const cacheScope = settingsCacheScope(root);
     // Both answers came back: a failure from here on is one of using them.
     let answered = false;
     void Promise.all([api.livePersonas(), api.voiceSettings()])
       .then(([list, settings]) => {
         answered = true;
-        applyRefresh(mine, list, settings);
+        applyRefresh(mine, cacheScope, list, settings);
       })
       .catch((error: unknown) => {
         applyRefreshError(mine, error, answered);
       });
-  }, [active, api, applyRefresh, applyRefreshError, pushed]);
+  }, [active, api, applyRefresh, applyRefreshError, pushed, root]);
   useEffect(() => {
     if (!active) return;
     const again = () => {
@@ -209,6 +234,9 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const select = async (value: string) => {
     if (!selection) return;
     const before = selection;
+    const mine = ++generation.current;
+    const cacheScope = settingsCacheScope(root);
+    setLoad((current) => (current === "loading" ? "idle" : current));
     // Shown at once, as the Dictation radios do; a refused save puts it back.
     setSelection({ value, revision: before.revision });
     setStatus((current) => current && { ...current, selectedMissing: false });
@@ -216,10 +244,19 @@ export function PersonaSettings({ active }: { active: boolean }) {
     setFailure("");
     try {
       const saved = await api.saveLivePersonaSelection(value, before.revision);
+      if (mine !== generation.current) return;
+      if (personas) {
+        writeSettingsTabCache(root, cacheScope, "personas", {
+          personas,
+          selection: saved.persona,
+          status: saved.livePersona,
+        });
+      }
       setSelection(saved.persona);
       setStatus(saved.livePersona);
       setNotice("");
     } catch (error) {
+      if (mine !== generation.current) return;
       if (error instanceof ApiRequestError && error.message === "LIVE_PERSONA_CHANGED") {
         setNotice("Changed on another device. Showing the latest.");
         await refresh();
@@ -278,6 +315,8 @@ export function PersonaSettings({ active }: { active: boolean }) {
   };
 
   const duplicate = async (summary: LivePersonaSummary) => {
+    generation.current++;
+    setLoad((current) => (current === "loading" ? "idle" : current));
     setFailure("");
     try {
       const source = await api.livePersona(summary.id);
@@ -308,6 +347,8 @@ export function PersonaSettings({ active }: { active: boolean }) {
   };
 
   const remove = async (summary: LivePersonaSummary) => {
+    generation.current++;
+    setLoad((current) => (current === "loading" ? "idle" : current));
     setConfirm(null);
     setFailure("");
     try {
@@ -330,6 +371,8 @@ export function PersonaSettings({ active }: { active: boolean }) {
       setView({ ...current, errors });
       return;
     }
+    generation.current++;
+    setLoad((current) => (current === "loading" ? "idle" : current));
     setView({ ...current, errors: [], saving: true });
     try {
       // After a conflict, saving again is the deliberate choice to replace the newer version.
