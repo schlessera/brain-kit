@@ -253,7 +253,18 @@ for (const adapter of ["claude", "pi"] as const)
             [reportsAtReturn > 0, reportsAtReturn],
             "LATE_RESPONSE_RETURNS_WITH_EVERY_REPORT_SUBMITTED",
           ).toEqual([true, reports.length]);
-        expect(maxBudget).toBe(10);
+        // #5696: the host passes the runtime no USD budget, so the turn's USD
+        // stop is the host's own mid-turn block, recorded as a budget_block.
+        expect(maxBudget, "HOST_PASSES_NO_SDK_BUDGET").toBeUndefined();
+        if (priced && !backstop && !unavailable)
+          expect(
+            app.db
+              .query(
+                "SELECT json_extract(payload,'$.stage') AS stage, json_extract(payload,'$.unit') AS unit FROM governance_events WHERE kind='budget_block' AND turn_id=?",
+              )
+              .all(frames().findLast((frame) => frame.type === "error")!.turnId!),
+            "HOST_MID_TURN_USD_BLOCK_RECORDED",
+          ).toEqual([{ stage: "mid_turn", unit: "usd" }]);
         const failure = frames().findLast((frame) => frame.type === "error")!;
         expect(failure).toMatchObject(
           unavailable

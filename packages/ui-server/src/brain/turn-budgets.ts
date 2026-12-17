@@ -964,11 +964,6 @@ export function createTurnBudgets(
   };
 }
 export type TurnBudgets = ReturnType<typeof createTurnBudgets>;
-/** The SDK backstop uses the same turn scope as the limits and warning context. */
-export function remainingTurnBudgetUsd(receipt: TurnBudgetReceipt): number {
-  const own = receipt.scopes[0]!;
-  return Math.max(0, own.blockUsd - (own.costUsd ?? 0));
-}
 /** Configured limits only: no observation timestamp, reset time or running usage. */
 export function inferenceBudgetLimits(receipt: TurnBudgetReceipt): string {
   return `Host inference limits (list-price limits, not subscription invoices; ${receipt.coverage}): ${receipt.scopes.map((item) => `${item.scope}: warn $${item.warnUsd}; stop $${item.blockUsd}; unpriced token warn ${item.warnTokens ?? "unconfigured"}; stop ${item.blockTokens}`).join(". ")}. Stops preserve partial work for review.`;

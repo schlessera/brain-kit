@@ -17,7 +17,6 @@ import {
   BudgetExceeded,
   createTurnBudgets,
   inferenceBudgetLimits,
-  remainingTurnBudgetUsd,
   TURN_BUDGET_APIFY_COVERAGE,
   TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE,
   TURN_BUDGET_COVERAGE,
@@ -178,8 +177,6 @@ test("Apify turn liability plus inference blocks mid-turn exactly as inference a
     expect(result.blocked?.scope, "APIFY_LIABILITY_BLOCKS_MID_TURN").toBe("turn");
     expect(result.blocked!.costUsd).toBe(2.5);
     expect(result.receipt.listPriceCostUsd, "OWN_INFERENCE_STAYS_SEPARATE").toBe(1);
-    // The SDK backstop shrinks by the same liability.
-    expect(remainingTurnBudgetUsd(result.receipt)).toBe(0);
     // The relay refuses the next CLI provider request on the same block.
     expect((await f.budgets.providerAdmission("polyphemus", policy()))?.scope).toBe("turn");
   } finally {
