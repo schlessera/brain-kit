@@ -44,7 +44,7 @@ export interface ConsoleLoggerProviderOptions {
   /** Records below this severity are dropped before formatting. Default INFO. */
   minSeverity?: Severity;
   write?: LogWriter;
-  /** Wall clock in ms, read once per record. Default `Date.now`; injected so tests fix the time. */
+  /** @internal Wall clock in ms, read once per record. Default `Date.now`; a test injects it to fix the time. */
   now?: () => number;
 }
 

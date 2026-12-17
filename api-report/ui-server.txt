@@ -552,7 +552,6 @@ signatures (every public export and the types it is made of)
     export interface ConsoleLoggerProviderOptions {
         minSeverity?: Severity;
         write?: LogWriter;
-        now?: () => number;
     }
   CreateAppOptions (packages/ui-server/src/app.ts)
     export interface CreateAppOptions {
