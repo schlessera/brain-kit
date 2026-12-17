@@ -15,7 +15,7 @@ registerRefusedRepliesDom();
 
 import { installSmokeHarness, PageSocket, flushPromises, render } from "./smoke-harness.js";
 import { describe, expect, test } from "bun:test";
-import { act, fireEvent } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
 import {
   ASK_RECEIPTS_CAPABILITY,
@@ -216,6 +216,15 @@ describe("ask cancel (#5421)", () => {
       .find((e) => e.requestId === ASK_REQUEST.requestId);
   const dismiss = (view: ReturnType<typeof render>) =>
     view.getAllByRole("button").find((b) => b.textContent === "Dismiss");
+  const findDismiss = (view: ReturnType<typeof render>) =>
+    waitFor(
+      () => {
+        const button = dismiss(view);
+        expect(button).toBeDefined();
+        return button!;
+      },
+      { timeout: 5_000 },
+    );
 
   test("Dismiss names the ask's own turn, which the client has forgotten", async () => {
     const p = await page();
@@ -228,7 +237,7 @@ describe("ask cancel (#5421)", () => {
         reason: "probe",
       });
       expect(exchange(p.root)?.turnId, "the card holds its request's turn").toBe(TURN);
-      fireEvent.click(dismiss(p.view)!);
+      fireEvent.click(await findDismiss(p.view));
       expect(p.frames("ask_user_cancel"), "the cancel names the ask's turn").toEqual([
         {
           type: "ask_user_cancel",
@@ -249,7 +258,7 @@ describe("ask cancel (#5421)", () => {
       // An ask that named no turn: a current host refuses a reply naming none,
       // so the client does not send it.
       p.deliver(ASK_REQUEST);
-      fireEvent.click(dismiss(p.view)!);
+      fireEvent.click(await findDismiss(p.view));
       expect(p.frames("ask_user_cancel"), "nothing went out").toEqual([]);
       expect(exchange(p.root)?.cancelled, "the card is not dismissed").toBeUndefined();
       expect(dismiss(p.view), "the card still offers Dismiss").toBeDefined();
@@ -274,7 +283,7 @@ describe("ask cancel (#5421)", () => {
       });
       const delivery = () => p.root.stores.chat.getState().deliveries[ASK_REQUEST.requestId];
       expect(delivery()?.state, "the answer was not saved").toBe("notSaved");
-      fireEvent.click(dismiss(p.view)!);
+      fireEvent.click(await findDismiss(p.view));
       expect(p.frames("ask_user_cancel"), "nothing went out").toEqual([]);
       expect(delivery()?.state, "the unsaved answer is kept for Try again").toBe("notSaved");
     } finally {

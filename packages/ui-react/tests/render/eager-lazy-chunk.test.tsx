@@ -1006,11 +1006,15 @@ describe("eagerLazyChunk", () => {
           />
         </BrainUiProvider>,
       );
-      await act(async () => {
-        for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 15));
-      });
-      const entitySpan = view.container.querySelector("code .entity-p");
-      expect(entitySpan?.textContent).toBe("Odysseus");
+      const entitySpan = await waitFor(
+        () => {
+          const span = view.container.querySelector("code .entity-p");
+          expect(span?.textContent).toBe("Odysseus");
+          return span!;
+        },
+        { timeout: 5_000 },
+      );
+      expect(entitySpan.textContent).toBe("Odysseus");
       expect(view.container.querySelector("code .hljs-string")).toBeNull();
       expect(view.container.textContent).not.toContain("\u200b");
       await act(async () => {
