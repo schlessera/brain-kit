@@ -1838,7 +1838,9 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
 
 ```
 result.retryOfTurnId?: string
+result.retrySentAt?: number                     // epoch ms, #5692
 SessionHistoryMessage.retryOfTurnId?: string
+SessionHistoryMessage.retrySentAt?: number      // epoch ms, #5692
 client → { type: "retry_turn", sessionId, failedTurnId, requestId }
 client → { type: "retry_status", sessionId, requestId }
 server → { type: "retry_receipt", sessionId, requestId,
@@ -1873,6 +1875,17 @@ to the caller and session; another principal receives `unknown`.
 Unreadable optional handles are dropped while preserving the failure frame.
 Older peers ignore these additions and show the failure without Retry.
 
+The host records when each retained request was first sent (additive,
+#5692): the time it received the original message, never a client's claim.
+`retrySentAt` carries it beside `retryOfTurnId`, and a Retry or a Retry on
+another profile delivers the request with that time. It is absent when the
+host does not know it, including for a request retained before 0.46.0; a
+retry then has no send time and never takes its own time as one. A retained
+request is consumed exactly once across Retry and Retry on another profile
+(below, "Session handoff"): once either is accepted, the other is refused
+with the receipt message "The original request is unavailable or is no
+longer the latest turn."
+
 <a id="cross-backend-handoff-additive-61"></a>
 
 ### Session handoff (additive, #61, #1621)
@@ -1891,8 +1904,12 @@ it never resumes or mutates the source session.
 HANDOFF_MAX_CHARS = 4000            HANDOFF_MAX_REFERENCES = 8
 HANDOFF_DRAFT_MESSAGES = 6          HANDOFF_REFERENCES_HEADING = "References:"
 chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
-                         attachmentRefs?: ChatAttachmentReference[] }   // ≤ 10, #5708
+                         attachmentRefs?: ChatAttachmentReference[],    // ≤ 10, #5708
+                         retryOfTurnId?: string }                       // #5692
 server_hello.capabilities.handoffAttachments?: true                       // #5708
+server_hello.capabilities.handoffRetry?: true                             // #5692
+HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:"
+SessionHistoryMessage.retried?: { offset: number, sentAt?: number }       // #5692
 client → { type: "handoff_prepare", handoffId, sourceSessionId, turns }
 client → { type: "handoff_prepare_cancel", handoffId }
 client → { type: "handoff_status", handoffId }
@@ -1951,6 +1968,35 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   the source's attachments only when the current socket's hello carries it.
   A handoff from a destination whose reference write failed restores those
   references before it checks them.
+- **Retry on another profile** (additive, #5692,
+  [decision](../decisions/retry-on-profile.md)). `handoff.retryOfTurnId` names
+  the source's retained failed turn (its failure's `retryOfTurnId`). The
+  destination's first user message then carries that retained request by
+  server-side reference: its text, image frames, track files and composer
+  originals, read from what the host retained and never from the client, so
+  `HANDOFF_MAX_CHARS` does not apply to it. Its originals are checked and
+  admitted for the destination as carried attachments are (above), together
+  with any the review also checked. With an empty `text` the message is the
+  retained request alone, verbatim; the host accepts that only when the
+  request was the source's first user message, and then also refuses
+  `references` and `handoff.attachmentRefs`. With a reviewed `text`, the
+  message is `composeRetriedHandoffText(composeHandoffText(text, references),
+  request)`: the handoff, a blank line, `HANDOFF_RETRIED_HEADING`, a blank line
+  and the request's text. The host refuses the profile the source runs on,
+  which is Retry, and a request that is not the source's latest retained one
+  or not the caller's. Every check runs before the request is reserved;
+  reserving it uses `handoffId` as its retry request id and consumes it exactly
+  as `retry_turn` does. A destination that is then refused before it exists
+  (routing refuses its originals, or its creation fails) gives the request
+  back: the receipt for `handoffId` becomes `refused`, and the request is
+  retained again unless the source accepted another input meanwhile. No
+  summary runs for a Retry-on, on any backend. The destination's turn is
+  delivered as a retry of the original: its send time is the retained one,
+  absent when unknown. The replayed first message carries `retried`:
+  `offset` is where the request's text starts in `content` (0 when it was sent
+  verbatim), and `sentAt` is when the original was first sent, absent when
+  unknown. `server_hello.capabilities.handoffRetry` says the host honors
+  `retryOfTurnId`; a host without it ignores the field.
 - **Attachment kinds and readers stay open** (#5708). A client parses any
   lowercase token (`^[a-z][a-z0-9-]{0,31}$`) as `AttachmentFile.kind` and
   `.reader` and keeps it unchanged, so a value a newer host adds reaches it

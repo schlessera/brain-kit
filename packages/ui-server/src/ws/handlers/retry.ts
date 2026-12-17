@@ -180,6 +180,8 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         replayPrompt: reserved.prompt,
         isRetry: true,
+        // The original's own send time, kept with it (#5692); absent when it was retained without one.
+        ...(reserved.original?.sentAt !== undefined ? { sentAt: reserved.original.sentAt } : {}),
       });
     }
   } catch {

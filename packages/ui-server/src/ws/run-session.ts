@@ -476,6 +476,8 @@ export async function handleChatMessage(
      * message defaults to now.
      */
     sentAt?: number;
+    /** A Retry-on destination's first message (#5692); only on a new conversation. */
+    retried?: { offset: number; sentAt?: number };
     handoffHooks?: HandoffHooks;
     /** Host-orchestrated work (#957); always queues as its own turn. */
     work?: HostWork;
@@ -620,6 +622,7 @@ export async function handleChatMessage(
       // turn whose system prompt was already built and cannot be revised.
       host.catalog.clearRetryRequest?.(sessionId);
       runningTurn.retryRequest = undefined;
+      runningTurn.retrySentAt = undefined;
       // Recorded at the hand-off, not when followUp() settles: a backend may
       // settle after its turn has ended and the recorder has finished. One the
       // backend refuses keeps this event, since its sender did write during
@@ -757,6 +760,7 @@ export async function handleChatMessage(
     ...(revision !== undefined ? { revision } : {}),
     ...(!sessionId && localExchanges?.length ? { localExchanges } : {}),
     ...(!sessionId && msg.handoffHooks ? { handoffHooks: msg.handoffHooks } : {}),
+    ...(!sessionId && msg.retried ? { retried: msg.retried } : {}),
     ...(work ? { work } : {}),
   });
   if (msg.historyOwnerId)

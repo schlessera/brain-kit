@@ -1,0 +1,609 @@
+import { afterEach, expect, test } from "bun:test";
+import { generateSignedCookie } from "hono/cookie";
+import type {
+  AttachmentFile,
+  ServerMessage,
+  SessionHistoryMessage,
+  StartTurnRequest,
+} from "@schlessera/brain-ui-sdk/server";
+import {
+  composeHandoffText,
+  composeRetriedHandoffText,
+  HANDOFF_RETRY_CAPABILITY,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { createStaticBackendRegistry } from "../src/agent/backend";
+import { withChatFiles } from "../src/attachments/context";
+import { createPrincipal } from "../src/db/principals";
+import { makeFakeBackend } from "./helpers/fake-backend";
+import { httpContractApp } from "./helpers/http-contract-app";
+import { seedServingDb } from "./helpers/serving-seed.js";
+import { until } from "../../../tests/helpers/until";
+
+// Retry on another profile (#5692, docs/decisions/retry-on-profile.md), through
+// a real composition root and socket with keyless scripted backends: a failed
+// request the host retained is carried into a new linked chat on another
+// profile by server-side reference, consumed exactly once across Retry and
+// Retry-on, and given back when no destination comes of it.
+
+const SECRET = "retry-on-profile-fixture-secret-0123456789";
+const HeaderWebSocket = WebSocket as unknown as {
+  new (url: string, options: { headers: Record<string, string> }): WebSocket;
+};
+/** A Word document as far as detection goes: a zip container, named `.docx`. */
+const VOYAGE_DOCX = new Uint8Array([
+  0x50,
+  0x4b,
+  0x03,
+  0x04,
+  ...new TextEncoder().encode("word/document.xml The council of Ithaca meets at dawn."),
+]);
+/** One transparent pixel. */
+const PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const LIMIT = {
+  errorClass: "rate_limit",
+  status: 429,
+  message: "You've hit your weekly limit",
+} as const;
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+async function harness() {
+  /** Every turn each backend was asked to run. */
+  const starts: Record<"claude" | "pi", StartTurnRequest[]> = { claude: [], pi: [] };
+  /** What each session's transcript replays: its prompts as user messages, each followed by an answer. */
+  const histories = new Map<string, SessionHistoryMessage[]>();
+  let sessions = 0;
+  /** Which backend's next turn fails on the weekly limit, and which refuses before it names a session. */
+  const script = { failNext: new Set<string>(), throwNext: new Set<string>() };
+  const startTurn = (backendId: "claude" | "pi") => async (req: StartTurnRequest) => {
+    starts[backendId].push(req);
+    if (script.throwNext.delete(backendId)) throw new Error("The provider refused the connection.");
+    const sessionId = req.sessionId ?? `${backendId}-chat-${++sessions}`;
+    req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
+    const history = histories.get(sessionId) ?? [];
+    history.push({ role: "user", content: req.prompt, toolCalls: [] });
+    history.push({ role: "assistant", content: "", toolCalls: [] });
+    histories.set(sessionId, history);
+    if (script.failNext.delete(backendId)) {
+      req.bridge.emit({
+        type: "result",
+        sessionId,
+        durationMs: 1,
+        numTurns: 1,
+        isError: true,
+        outcome: "error",
+        failure: LIMIT,
+      });
+      return;
+    }
+    req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+  };
+  const backend = (id: "claude" | "pi") =>
+    makeFakeBackend({
+      id,
+      capabilities: { attachments: true },
+      getHistory: async (sessionId) => structuredClone(histories.get(sessionId) ?? []),
+      startTurn: startTurn(id),
+    });
+  const t = await httpContractApp({
+    registry: createStaticBackendRegistry([backend("claude"), backend("pi")], "claude"),
+    env: {
+      AUTH_MODE: "password",
+      BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
+      COOKIE_SECRET: SECRET,
+      BRAIN_UI_ALLOW_LOOPBACK_ORIGIN: "1",
+    },
+  });
+  cleanups.push(() => t.close());
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: t.app.fetch,
+    websocket: t.app.websocket,
+  });
+  cleanups.push(() => {
+    server.stop(true);
+  });
+  const owner = seedServingDb(t.app.db, (seeding) =>
+    createPrincipal(seeding, { authMethod: "password", label: "Penelope tablet", ttlSeconds: 3600 }),
+  );
+  const cookie = (await generateSignedCookie("brain_ui_session", owner.id, SECRET)).split(";")[0]!;
+  const call = (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("cookie", cookie);
+    headers.set("origin", "http://localhost");
+    headers.set("host", "localhost");
+    return t.fetch(path, { ...init, headers });
+  };
+  const frames: ServerMessage[] = [];
+  const ws = new HeaderWebSocket(`ws://127.0.0.1:${server.port}/ws`, {
+    headers: { cookie, origin: `http://127.0.0.1:${server.port}` },
+  });
+  cleanups.push(() => ws.close());
+  await new Promise<void>((resolve) =>
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as ServerMessage;
+      frames.push(frame);
+      if (frame.type === "server_hello") resolve();
+    }),
+  );
+  const send = (frame: Record<string, unknown>) => ws.send(JSON.stringify(frame));
+
+  /** Upload one original to a draft, to be sent from it. */
+  async function upload(draftId: string, name: string, body: Uint8Array, text: string) {
+    const uploaded = await call(`/api/drafts/${draftId}/files`, {
+      method: "POST",
+      headers: {
+        "idempotency-key": `${draftId}-${name}`,
+        "content-type": "application/octet-stream",
+        "x-file-name": encodeURIComponent(name),
+      },
+      body: body as BodyInit,
+    });
+    expect(uploaded.status).toBe(201);
+    const file = (await uploaded.json()) as AttachmentFile;
+    const saved = await call(`/api/drafts/${draftId}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "if-match": "0",
+        "idempotency-key": `${draftId}-save`,
+      },
+      body: JSON.stringify({ sessionId: null, attachmentIds: [], text, fileIds: [file.fileId] }),
+    });
+    expect(saved.status).toBe(200);
+    return file;
+  }
+
+  /** The session a request named, once that session's result arrived after `seen`. */
+  async function requestResult(seen: number, requestId: string) {
+    let result: { sessionId: string; retryOfTurnId?: string; retrySentAt?: number } | undefined;
+    await until(() => {
+      const later = frames.slice(seen);
+      const named = later.find((f) => f.type === "session_info" && f.requestId === requestId) as
+        | { sessionId: string }
+        | undefined;
+      if (!named) return false;
+      result = later.find((f) => f.type === "result" && f.sessionId === named.sessionId) as
+        | typeof result
+        | undefined;
+      return result !== undefined;
+    });
+    return result!;
+  }
+
+  /**
+   * A chat whose message fails on the weekly limit on `profile`, retained for Retry. With `earlier`, an answered
+   * message comes first, so the failed one is not the chat's first.
+   */
+  async function failedChat(input: {
+    profile: "claude" | "pi";
+    text: string;
+    earlier?: string;
+    image?: boolean;
+    file?: AttachmentFile & { draftId: string };
+  }) {
+    let sessionId: string | undefined;
+    if (input.earlier) {
+      const seen = frames.length;
+      send({
+        type: "chat_message",
+        text: input.earlier,
+        providerId: input.profile,
+        requestId: "earlier-send",
+      });
+      sessionId = (await requestResult(seen, "earlier-send")).sessionId;
+    }
+    script.failNext.add(input.profile);
+    const seen = frames.length;
+    const before = Date.now();
+    send({
+      type: "chat_message",
+      text: input.text,
+      ...(sessionId ? { sessionId } : { providerId: input.profile }),
+      requestId: "failed-send",
+      ...(input.image ? { attachments: [{ mediaType: "image/png", data: PIXEL }] } : {}),
+      ...(input.file
+        ? {
+            draftId: input.file.draftId,
+            draftRef: { draftId: input.file.draftId, revision: 1 },
+            attachmentRefs: [{ kind: "attachment", fileId: input.file.fileId }],
+          }
+        : {}),
+    });
+    const failed = await requestResult(seen, "failed-send");
+    const after = Date.now();
+    // Its slot is free once the host says the session is idle: Retry refuses a busy one.
+    await until(() =>
+      frames
+        .slice(seen)
+        .some((f) => f.type === "status" && f.status === "idle" && f.sessionId === failed.sessionId),
+    );
+    expect(failed.retryOfTurnId).toBeDefined();
+    // Retained rows commit off the event loop: the request is retryable once it is stored.
+    await until(
+      () =>
+        t.app.db
+          .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+          .get(failed.sessionId) !== null,
+    );
+    return {
+      sessionId: failed.sessionId,
+      failedTurnId: failed.retryOfTurnId!,
+      sentAt: failed.retrySentAt,
+      before,
+      after,
+    };
+  }
+
+  /** Send one Retry-on and wait for its answer: the destination's result, a refusal or a receipt. */
+  async function retryOn(input: {
+    handoffId: string;
+    sourceSessionId: string;
+    failedTurnId: string;
+    providerId: string;
+    text?: string;
+    references?: string[];
+  }): Promise<ServerMessage> {
+    const requestId = `${input.handoffId}-send`;
+    const seen = frames.length;
+    send({
+      type: "chat_message",
+      text: input.text ?? "",
+      providerId: input.providerId,
+      requestId,
+      draftId: input.handoffId,
+      source: "handoff",
+      handoff: {
+        handoffId: input.handoffId,
+        sourceSessionId: input.sourceSessionId,
+        references: input.references ?? [],
+        retryOfTurnId: input.failedTurnId,
+      },
+    });
+    let answer: ServerMessage | undefined;
+    await until(() => {
+      const later = frames.slice(seen);
+      const named = later.find((f) => f.type === "session_info" && f.requestId === requestId) as
+        | { sessionId: string }
+        | undefined;
+      answer = later.find(
+        (f) =>
+          (f.type === "error" && f.requestId === requestId) ||
+          (f.type === "handoff_receipt" && f.handoffId === input.handoffId) ||
+          (f.type === "result" && named !== undefined && f.sessionId === named.sessionId),
+      );
+      return answer !== undefined;
+    });
+    return answer!;
+  }
+
+  /** Retry on the source itself, and its receipt. */
+  async function retrySource(sessionId: string, failedTurnId: string, requestId: string) {
+    const seen = frames.length;
+    send({ type: "retry_turn", sessionId, failedTurnId, requestId });
+    let receipt: Extract<ServerMessage, { type: "retry_receipt" }> | undefined;
+    await until(() => {
+      receipt = frames
+        .slice(seen)
+        .find((f) => f.type === "retry_receipt" && f.requestId === requestId) as typeof receipt;
+      return receipt !== undefined;
+    });
+    return receipt!;
+  }
+
+  /** The replayed history the host serves for a session, with its recorded metadata joined on. */
+  async function replay(sessionId: string): Promise<SessionHistoryMessage[]> {
+    const seen = frames.length;
+    send({ type: "session_resume", sessionId });
+    let history: { messages: SessionHistoryMessage[] } | undefined;
+    await until(() => {
+      history = frames
+        .slice(seen)
+        .find((f) => f.type === "session_history" && f.sessionId === sessionId) as
+        | typeof history
+        | undefined;
+      return history !== undefined;
+    });
+    return history!.messages;
+  }
+
+  const sessionsOn = (backendId: string) =>
+    (
+      t.app.db
+        .query("SELECT COUNT(*) AS n FROM sessions WHERE backend_id = ?")
+        .get(backendId) as { n: number }
+    ).n;
+
+  return {
+    t,
+    hello: frames.find((f) => f.type === "server_hello") as Extract<
+      ServerMessage,
+      { type: "server_hello" }
+    >,
+    script,
+    starts,
+    frames,
+    upload,
+    failedChat,
+    retryOn,
+    retrySource,
+    replay,
+    sessionsOn,
+  };
+}
+
+test("the host says it retries a message on another profile", async () => {
+  const h = await harness();
+  expect(h.hello.capabilities?.[HANDOFF_RETRY_CAPABILITY]).toBe(true);
+});
+
+test("Retry on another profile creates one destination whose first message is the retained original, by reference", async () => {
+  const h = await harness();
+  const file = await h.upload("draft-council", "council.docx", VOYAGE_DOCX, "Brief me");
+  const source = await h.failedChat({
+    profile: "claude",
+    text: "Brief me on the council meeting.",
+    image: true,
+    file: { ...file, draftId: "draft-council" },
+  });
+  // The original's send time travels with the failure, and was taken when the host received it.
+  expect(source.sentAt).toBeGreaterThanOrEqual(source.before);
+  expect(source.sentAt).toBeLessThanOrEqual(source.after);
+  const failedPrompt = h.starts.claude.at(-1)!;
+  const claudeTurns = h.starts.claude.length;
+
+  const answer = await h.retryOn({
+    handoffId: "h-council-1",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  // Exactly one destination, on the other profile, and no turn ran on the one that refused.
+  expect(h.starts.pi).toHaveLength(1);
+  // Catalog rows commit off the event loop.
+  await until(() => h.sessionsOn("pi") === 1);
+  expect(h.starts.claude).toHaveLength(claudeTurns);
+  const destination = h.starts.pi[0]!;
+  // The same text, the same image frame and the same original, as the destination admits a carried one.
+  expect(destination.prompt).toBe(
+    withChatFiles("Brief me on the council meeting.", undefined, [
+      { ...file, ...(file.kind === "image" ? { inline: false } : {}) },
+    ]),
+  );
+  expect(failedPrompt.prompt).toContain(file.fileId);
+  expect(destination.attachments).toEqual([{ mediaType: "image/png", data: PIXEL }]);
+  // A dropped acknowledgement, then a second click with the same key: the same destination, nothing new runs.
+  const again = await h.retryOn({
+    handoffId: "h-council-1",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(again).toMatchObject({
+    type: "handoff_receipt",
+    state: "created",
+    sessionId: answer.type === "result" ? answer.sessionId : "",
+  });
+  expect(h.starts.pi).toHaveLength(1);
+  expect(h.sessionsOn("pi")).toBe(1);
+});
+
+test("the destination's first message records the original send time, and replay shows it as a retried message", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "When does the council meet?" });
+  const answer = await h.retryOn({
+    handoffId: "h-council-2",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type).toBe("result");
+  const sessionId = (answer as { sessionId: string }).sessionId;
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM message_sources WHERE session_id = ? AND retried_offset IS NOT NULL")
+        .get(sessionId) !== null,
+  );
+  const [first] = await h.replay(sessionId);
+  expect(first).toMatchObject({
+    role: "user",
+    content: "When does the council meet?",
+    retried: { offset: 0, sentAt: source.sentAt },
+  });
+});
+
+test("a request retained before its send time was recorded still retries, and never takes the retry's time", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Who sits on the council?" });
+  // As a row stored before the column existed.
+  seedServingDb(h.t.app.db, (db) =>
+    db.query("UPDATE retry_requests SET sent_at = NULL WHERE session_id = ?").run(source.sessionId),
+  );
+  const answer = await h.retryOn({
+    handoffId: "h-council-3",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  const sessionId = (answer as { sessionId: string }).sessionId;
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM message_sources WHERE session_id = ? AND retried_offset IS NOT NULL")
+        .get(sessionId) !== null,
+  );
+  const row = h.t.app.db
+    .query("SELECT retried_sent_at FROM message_sources WHERE session_id = ?")
+    .get(sessionId) as { retried_sent_at: number | null };
+  expect(row.retried_sent_at).toBeNull();
+  const [first] = await h.replay(sessionId);
+  expect(first!.retried).toEqual({ offset: 0 });
+});
+
+test("once Retry-on is accepted, Retry on the source is refused as no longer the latest turn", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Summon the council." });
+  const answer = await h.retryOn({
+    handoffId: "h-council-4",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type).toBe("result");
+  const turns = h.starts.claude.length;
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-on");
+  expect(receipt).toMatchObject({
+    state: "refused",
+    message: "The original request is unavailable or is no longer the latest turn.",
+  });
+  expect(h.starts.claude).toHaveLength(turns);
+});
+
+test("once Retry on the source is accepted, Retry-on is refused as no longer the latest turn, and creates nothing", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Summon the council again." });
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-first");
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+  const answer = await h.retryOn({
+    handoffId: "h-council-5",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer).toMatchObject({
+    type: "error",
+    code: "HANDOFF_REJECTED",
+    message: "The original request is unavailable or is no longer the latest turn.",
+  });
+  expect(h.starts.pi).toHaveLength(0);
+  expect(h.sessionsOn("pi")).toBe(0);
+});
+
+test("a 10,000-character first message with an attachment is retried on another profile in one click", async () => {
+  const h = await harness();
+  const transcript = `Meeting transcript, council of Ithaca.\n${"Telemachus: the suitors must leave. ".repeat(280)}`.slice(
+    0,
+    10_000,
+  );
+  expect(transcript).toHaveLength(10_000);
+  const file = await h.upload("draft-transcript", "council-notes.docx", VOYAGE_DOCX, transcript);
+  const source = await h.failedChat({
+    profile: "claude",
+    text: transcript,
+    file: { ...file, draftId: "draft-transcript" },
+  });
+  const answer = await h.retryOn({
+    handoffId: "h-council-6",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  const destination = h.starts.pi[0]!;
+  // The full text and the attachment, named by reference: no bytes were sent by the client.
+  expect(destination.prompt.startsWith(transcript)).toBe(true);
+  expect(destination.prompt).toContain(file.fileId);
+  expect(destination.prompt).not.toContain("The council of Ithaca meets at dawn");
+});
+
+test("a message that was not the chat's first is not sent verbatim; reviewed, it follows the handoff", async () => {
+  const h = await harness();
+  const source = await h.failedChat({
+    profile: "claude",
+    earlier: "Who called the council?",
+    text: "Draft a pre-call brief.",
+  });
+  const claudeTurns = h.starts.claude.length;
+  const verbatim = await h.retryOn({
+    handoffId: "h-council-7",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(verbatim).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+  // Refused before it was reserved: the reviewed send still finds the request.
+  const reviewed = await h.retryOn({
+    handoffId: "h-council-8",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+    text: "Asked: Who called the council?",
+  });
+  expect(reviewed.type, JSON.stringify(reviewed)).toBe("result");
+  const expected = composeRetriedHandoffText(
+    composeHandoffText("Asked: Who called the council?", []),
+    "Draft a pre-call brief.",
+  );
+  expect(h.starts.pi[0]!.prompt).toBe(expected.text);
+  // No summary and no other turn ran on the refusing profile.
+  expect(h.starts.claude).toHaveLength(claudeTurns);
+  expect(h.frames.some((f) => f.type === "handoff_draft")).toBe(false);
+  const sessionId = (reviewed as { sessionId: string }).sessionId;
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM message_sources WHERE session_id = ? AND retried_offset IS NOT NULL")
+        .get(sessionId) !== null,
+  );
+  const [first] = await h.replay(sessionId);
+  expect(first!.retried).toEqual({ offset: expected.offset, sentAt: source.sentAt });
+  expect(first!.content.slice(expected.offset)).toBe("Draft a pre-call brief.");
+});
+
+test("a Retry-on the destination refuses releases the reservation, so Retry on the source still succeeds", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Send word to the council." });
+  h.script.throwNext.add("pi");
+  const answer = await h.retryOn({
+    handoffId: "h-council-9",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("error");
+  expect(h.sessionsOn("pi")).toBe(0);
+  // The reservation is given back once the refused destination settles.
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+        .get(source.sessionId) !== null,
+    "the refused Retry-on's reservation given back to the source",
+  );
+  const turns = h.starts.claude.length;
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-refusal");
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+  await until(() => h.starts.claude.length === turns + 1);
+  // The refused key itself never dispatches again.
+  const replayed = await h.retryOn({
+    handoffId: "h-council-9",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(replayed.type).toBe("error");
+  expect(h.sessionsOn("pi")).toBe(0);
+});
+
+test("Retry-on refuses the profile that failed: that is Retry", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Is the council still on?" });
+  const answer = await h.retryOn({
+    handoffId: "h-council-10",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "claude",
+  });
+  expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-same");
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+});

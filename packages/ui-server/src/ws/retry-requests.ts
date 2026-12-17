@@ -13,6 +13,17 @@ export interface RetainedRetry {
   request: ClientChatMessage;
   failureMessage: string;
   prompt: string;
+  /** When the original was first sent (#5692); absent when unknown, never the retry's time. */
+  sentAt?: number;
+}
+
+/** What a reservation returns: its receipt, and once accepted the request it consumed. */
+export interface ReservedRetry {
+  receipt: ServerRetryReceipt;
+  request?: ClientChatMessage;
+  prompt?: string;
+  /** The retained row as it was consumed, so a refused Retry-on can give it back (`releaseRetry`). */
+  original?: RetainedRetry;
 }
 
 /** One eligible original per session. The next accepted input removes its bytes. */
@@ -24,16 +35,19 @@ export function saveRetryRequest(
   request: ClientChatMessage,
   prompt: string,
   failure: TurnFailure,
+  sentAt?: number,
 ) {
-  db.query(`INSERT INTO retry_requests (session_id, turn_id, principal_id, request_json, prompt, failure_message)
-    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET turn_id=excluded.turn_id,
-    principal_id=excluded.principal_id, request_json=excluded.request_json, prompt=excluded.prompt, failure_message=excluded.failure_message`).run(
+  db.query(`INSERT INTO retry_requests (session_id, turn_id, principal_id, request_json, prompt, failure_message, sent_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET turn_id=excluded.turn_id,
+    principal_id=excluded.principal_id, request_json=excluded.request_json, prompt=excluded.prompt,
+    failure_message=excluded.failure_message, sent_at=excluded.sent_at`).run(
     sessionId,
     turnId,
     principalId,
     JSON.stringify(request),
     prompt,
     failure.message,
+    sentAt ?? null,
   );
 }
 
@@ -44,7 +58,7 @@ export function clearRetryRequest(db: Database, sessionId: string) {
 export function retained(db: Database, sessionId: string): RetainedRetry | null {
   const row = db
     .query(
-      "SELECT turn_id, principal_id, request_json, prompt, failure_message FROM retry_requests WHERE session_id = ?",
+      "SELECT turn_id, principal_id, request_json, prompt, failure_message, sent_at FROM retry_requests WHERE session_id = ?",
     )
     .get(sessionId) as {
     turn_id: string;
@@ -52,6 +66,7 @@ export function retained(db: Database, sessionId: string): RetainedRetry | null 
     request_json: string;
     prompt: string;
     failure_message: string;
+    sent_at: number | null;
   } | null;
   if (!row) return null;
   try {
@@ -63,6 +78,7 @@ export function retained(db: Database, sessionId: string): RetainedRetry | null 
       request: parsed.data,
       failureMessage: row.failure_message,
       prompt: row.prompt,
+      ...(typeof row.sent_at === "number" && row.sent_at > 0 ? { sentAt: row.sent_at } : {}),
     };
   } catch {
     return null;
@@ -107,7 +123,7 @@ export function reserveRetry(
   requestId: string,
   principalId: string,
   expectedPrompt?: string,
-): { receipt: ServerRetryReceipt; request?: ClientChatMessage; prompt?: string } {
+): ReservedRetry {
   return db
     .transaction(() => {
       const existing = retryReceipt(db, sessionId, requestId, principalId);
@@ -163,9 +179,47 @@ export function reserveRetry(
         receipt: retryReceipt(db, sessionId, requestId, principalId),
         request,
         prompt: original.prompt,
+        original,
       };
     })
     .immediate();
+}
+
+/**
+ * Give back a reservation whose request never reached a turn (#5692): a Retry
+ * on another profile whose destination was refused before it existed. The
+ * accepted receipt becomes a refusal with `message`, so its request id never
+ * dispatches again, and the retained request is stored again unless the
+ * session has retained or accepted anything since, which keeps the newer state.
+ */
+export function releaseRetry(
+  db: Database,
+  sessionId: string,
+  requestId: string,
+  original: RetainedRetry,
+  restore = true,
+): void {
+  db.transaction(() => {
+    db.query(
+      "UPDATE retry_receipts SET state = 'refused' WHERE request_id = ? AND session_id = ? AND principal_id = ? AND state = 'accepted'",
+    ).run(requestId, sessionId, original.principalId);
+    const work = db
+      .query("SELECT turn_id FROM session_work WHERE session_id = ?")
+      .get(sessionId) as { turn_id: string | null } | null;
+    if (!restore || (work && work.turn_id !== original.turnId)) return;
+    db.query(
+      `INSERT INTO retry_requests (session_id, turn_id, principal_id, request_json, prompt, failure_message, sent_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`,
+    ).run(
+      sessionId,
+      original.turnId,
+      original.principalId,
+      JSON.stringify(original.request),
+      original.prompt,
+      original.failureMessage,
+      original.sentAt ?? null,
+    );
+  }).immediate();
 }
 
 /** Only the latest matching failure receives a handle; historical cards cannot resend. */
@@ -183,5 +237,12 @@ export function attachRetryRequest(
     last.failure.message !== original.failureMessage
   )
     return messages;
-  return [...messages.slice(0, -1), { ...last, retryOfTurnId: original.turnId }];
+  return [
+    ...messages.slice(0, -1),
+    {
+      ...last,
+      retryOfTurnId: original.turnId,
+      ...(original.sentAt !== undefined ? { retrySentAt: original.sentAt } : {}),
+    },
+  ];
 }

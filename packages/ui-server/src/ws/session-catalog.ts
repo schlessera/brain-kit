@@ -268,6 +268,8 @@ export interface SessionCatalog {
     request: ClientChatMessage,
     prompt: string,
     failure: TurnFailure,
+    /** When the original was first sent (#5692); absent when unknown. */
+    sentAt?: number,
   ): boolean;
   clearRetryRequest?(sessionId: string): void;
   /** Required to advertise Retry for file-backed requests; reads precede reservation. */
@@ -280,7 +282,17 @@ export interface SessionCatalog {
     requestId: string,
     principalId: string,
     expectedPrompt?: string,
-  ): Promise<{ receipt: ServerRetryReceipt; request?: ClientChatMessage; prompt?: string }>;
+  ): Promise<retries.ReservedRetry>;
+  /**
+   * Give back a reservation whose request never reached a turn (#5692,
+   * `releaseRetry`): a Retry on another profile refused before its
+   * destination existed. Settles once stored.
+   */
+  releaseRetry?(
+    sessionId: string,
+    requestId: string,
+    original: retries.RetainedRetry,
+  ): Promise<void>;
   refuseRetry?(
     sessionId: string,
     requestId: string,
@@ -379,6 +391,8 @@ export interface SessionCatalog {
       turnId: string;
       files?: import("@schlessera/brain-ui-sdk/protocol").SharedFileMeta[];
       attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
+      /** A Retry-on destination's first message (#5692). */
+      retried?: { offset: number; sentAt?: number };
     },
   ): void;
   recordEffectiveThinkingLevel?(sessionId: string, turnId: string, level: ThinkingLevel): void;
@@ -955,10 +969,19 @@ export function createSessionCatalog(
         return unreadTurnFailures(messages);
       }
     },
-    saveRetryRequest(sessionId, turnId, principalId, request, prompt, failure) {
+    saveRetryRequest(sessionId, turnId, principalId, request, prompt, failure, sentAt) {
       const generation = retryGenerations.get(sessionId) ?? 0;
       const save = () =>
-        submit("saveRetryRequest", sessionId, turnId, principalId, request, prompt, failure).then(
+        submit(
+          "saveRetryRequest",
+          sessionId,
+          turnId,
+          principalId,
+          request,
+          prompt,
+          failure,
+          sentAt,
+        ).then(
           () => {
             if ((retryGenerations.get(sessionId) ?? 0) === generation) {
               invalidatedRetries.delete(sessionId);
@@ -1018,6 +1041,9 @@ export function createSessionCatalog(
     },
     refuseRetry(sessionId, requestId, principalId, message) {
       return submit("refuseRetry", sessionId, requestId, principalId, message);
+    },
+    releaseRetry(sessionId, requestId, original) {
+      return submit("releaseRetry", sessionId, requestId, original);
     },
     retryReceipt(sessionId, requestId, principalId) {
       return retries.retryReceipt(db(), sessionId, requestId, principalId);

@@ -60,6 +60,8 @@ export function saveMessageSource(
     turnId: string;
     files?: SharedFileMeta[];
     attachmentFiles?: MessageAttachment[];
+    /** A Retry-on destination's first message (#5692). */
+    retried?: { offset: number; sentAt?: number };
   },
   at = Date.now(),
 ): void {
@@ -69,8 +71,8 @@ export function saveMessageSource(
       .query("SELECT COUNT(*) AS n FROM message_sources WHERE session_id = ? AND text_hash = ?")
       .get(sessionId, hash) as { n: number };
     db.query(
-      `INSERT INTO message_sources (session_id, text_hash, ordinal, source, created_at, thinking_level, turn_id, track_files, attachment_files)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO message_sources (session_id, text_hash, ordinal, source, created_at, thinking_level, turn_id, track_files, attachment_files, retried_offset, retried_sent_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       sessionId,
       hash,
@@ -81,6 +83,8 @@ export function saveMessageSource(
       effort?.turnId ?? null,
       effort?.files?.length ? JSON.stringify(effort.files) : null,
       effort?.attachmentFiles?.length ? JSON.stringify(effort.attachmentFiles) : null,
+      effort?.retried ? effort.retried.offset : null,
+      effort?.retried?.sentAt ?? null,
     );
   }).immediate();
 }
@@ -110,7 +114,7 @@ export function attachMessageSources(
   if (strict) return attachLiveSources(db, sessionId, messages, latestTurnId);
   const rows = db
     .query(
-      "SELECT text_hash AS hash, ordinal, source, thinking_level, effective_thinking_level, track_files, attachment_files FROM message_sources WHERE session_id = ?",
+      "SELECT text_hash AS hash, ordinal, source, thinking_level, effective_thinking_level, track_files, attachment_files, retried_offset, retried_sent_at FROM message_sources WHERE session_id = ?",
     )
     .all(sessionId) as Array<{
     hash: string;
@@ -120,6 +124,8 @@ export function attachMessageSources(
     effective_thinking_level: string | null;
     track_files: string | null;
     attachment_files: string | null;
+    retried_offset: number | null;
+    retried_sent_at: number | null;
   }>;
   const stored = new Map<string, Partial<SessionHistoryMessage>>();
   const decode = (row: (typeof rows)[number]): Partial<SessionHistoryMessage> => {
@@ -149,6 +155,14 @@ export function attachMessageSources(
     }
     const attached = decodeAttachmentFiles(row.attachment_files);
     if (attached) metadata.attachmentFiles = attached;
+    // A Retry-on destination's first message (#5692). A send time that is not a positive time is unknown.
+    if (Number.isInteger(row.retried_offset) && row.retried_offset! >= 0)
+      metadata.retried = {
+        offset: row.retried_offset!,
+        ...(Number.isInteger(row.retried_sent_at) && row.retried_sent_at! > 0
+          ? { sentAt: row.retried_sent_at! }
+          : {}),
+      };
     return metadata;
   };
   for (const row of rows) {

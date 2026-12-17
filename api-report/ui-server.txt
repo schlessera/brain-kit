@@ -2477,6 +2477,13 @@ signatures (every public export and the types it is made of)
     }
   ReferenceWorktreeJournalPool (packages/ui-server/src/brain/reference-worktree-journal.ts)
     export type ReferenceWorktreeJournalPool = Pick<Client, "poolCheckpoint" | "poolDelta" | "poolRelease" | "poolReadCheckpoint" | "poolStatCheckpoint" | "poolListCheckpoint">;
+  ReservedRetry (packages/ui-server/src/ws/retry-requests.ts)
+    export interface ReservedRetry {
+        receipt: ServerRetryReceipt;
+        request?: ClientChatMessage;
+        prompt?: string;
+        original?: RetainedRetry;
+    }
   RetainedRetry (packages/ui-server/src/ws/retry-requests.ts)
     export interface RetainedRetry {
         turnId: string;
@@ -2484,6 +2491,7 @@ signatures (every public export and the types it is made of)
         request: ClientChatMessage;
         failureMessage: string;
         prompt: string;
+        sentAt?: number;
     }
   RetireChatInput (packages/ui-server/src/ws/chat-lifecycle.ts)
     export interface RetireChatInput {
@@ -2685,14 +2693,11 @@ signatures (every public export and the types it is made of)
         attachTurnBoundaries?(sessionId: string, messages: SessionHistoryMessage[]): SessionHistoryMessage[];
         getStoredProviderId(sessionId: string): string | null;
         getStoredOutputSpeed?(sessionId: string): OutputSpeed | null;
-        saveRetryRequest?(sessionId: string, turnId: string, principalId: string, request: ClientChatMessage, prompt: string, failure: TurnFailure): boolean;
+        saveRetryRequest?(sessionId: string, turnId: string, principalId: string, request: ClientChatMessage, prompt: string, failure: TurnFailure, sentAt?: number): boolean;
         clearRetryRequest?(sessionId: string): void;
         peekRetry?(sessionId: string): retries.RetainedRetry | null;
-        reserveRetry?(sessionId: string, failedTurnId: string, requestId: string, principalId: string, expectedPrompt?: string): Promise<{
-            receipt: ServerRetryReceipt;
-            request?: ClientChatMessage;
-            prompt?: string;
-        }>;
+        reserveRetry?(sessionId: string, failedTurnId: string, requestId: string, principalId: string, expectedPrompt?: string): Promise<retries.ReservedRetry>;
+        releaseRetry?(sessionId: string, requestId: string, original: retries.RetainedRetry): Promise<void>;
         refuseRetry?(sessionId: string, requestId: string, principalId: string, message: string): Promise<ServerRetryReceipt>;
         retryReceipt?(sessionId: string, requestId: string, principalId: string): ServerRetryReceipt;
         attachRetryRequest?(sessionId: string, messages: SessionHistoryMessage[]): SessionHistoryMessage[];
@@ -2704,6 +2709,10 @@ signatures (every public export and the types it is made of)
             turnId: string;
             files?: import("@schlessera/brain-ui-sdk/protocol").SharedFileMeta[];
             attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
+            retried?: {
+                offset: number;
+                sentAt?: number;
+            };
         }): void;
         recordEffectiveThinkingLevel?(sessionId: string, turnId: string, level: ThinkingLevel): void;
         attachMessageSources?(sessionId: string, messages: SessionHistoryMessage[], strict?: boolean): SessionHistoryMessage[];
