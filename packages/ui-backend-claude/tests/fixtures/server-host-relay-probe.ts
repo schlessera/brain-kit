@@ -75,6 +75,8 @@ if (mode === "project-custom" || mode === "api-key-project-custom") {
 
 const requests: Array<{ credential: number; model: string; history: number }> = [];
 const apiRequests: Array<{ apiKey: string | null; authorization: string | null }> = [];
+/** A new relayed session's title request (#5694), kept apart from the turns' own requests. */
+const titleRequests: Array<{ credential: number; model: string; apiKey: string | null }> = [];
 const nativeEnvironments: string[] = [];
 let liveWorker: { pid: number; state?: { root: string } } | undefined;
 let stateFiles = "";
@@ -114,13 +116,18 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request
     refreshes++; return Response.json({ access_token: tokens[2], refresh_token: "odysseus-rotated", expires_in: 3600,
       scope: "user:inference user:profile" });
   }
-  const body = await request.json() as { model: string; messages: unknown[] };
+  const body = await request.json() as { model: string; messages: unknown[]; output_config?: { format?: unknown } };
+  const credential = tokens.indexOf(request.headers.get("authorization")?.replace("Bearer ", "") ?? "");
+  if (JSON.stringify(body.output_config?.format ?? "").includes('"title"')) {
+    titleRequests.push({ credential, model: body.model, apiKey: request.headers.get("x-api-key") });
+    return nativeModelReply();
+  }
   if (mode === "outside-masks") workerViewOfHostLogin();
   if (apiBilled) {
     nativeEnvironment(); if (liveWorker?.state) stateFiles += files(liveWorker.state.root);
     apiRequests.push({ apiKey: request.headers.get("x-api-key"), authorization: request.headers.get("authorization") });
   }
-  requests.push({ credential: tokens.indexOf(request.headers.get("authorization")?.replace("Bearer ", "") ?? ""), model: body.model, history: body.messages.length });
+  requests.push({ credential, model: body.model, history: body.messages.length });
   return nativeModelReply();
 } });
 const nativeFetch = globalThis.fetch;
@@ -226,7 +233,7 @@ try {
     }
   }
   const observed = JSON.stringify({ nativeEnvironments, stateFiles });
-  console.log(JSON.stringify({ requests, refreshes, apiRequests, nativeEnvironmentCount: nativeEnvironments.length, hostLoginVisible, controlVisible,
+  console.log(JSON.stringify({ requests, titleRequests, refreshes, apiRequests, nativeEnvironmentCount: nativeEnvironments.length, hostLoginVisible, controlVisible,
     secretInWorker: [apiSecret, hostLogin, ambientBearer, ambientRouter, cliGemini, cliTypesafe].some(secret => observed.includes(secret)),
     withheldKeys: nativeEnvironments.map(value => /(?:^|\0)BRAIN_WITHHELD_KEYS=([^\0]*)/.exec(value)?.[1] ?? null),
     workerPlaceholders: nativeEnvironments.map(value => ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ODYSSEUS_ANTHROPIC_KEY"]
