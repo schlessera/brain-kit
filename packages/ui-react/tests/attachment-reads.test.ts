@@ -30,6 +30,15 @@ const CREW: AttachmentFile = {
   kind: "text",
   reader: "text",
 };
+const LEDGER: AttachmentFile = {
+  ...PERMIT,
+  fileId: "00000000-0000-4000-8000-000000000004",
+  name: "loom-ledger.docx",
+  mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  bytes: 18_432,
+  kind: "document",
+  reader: "docx",
+};
 const SIRENS: AttachmentFile = {
   ...PERMIT,
   fileId: "00000000-0000-4000-8000-000000000003",
@@ -125,6 +134,8 @@ describe("attachmentRowProps", () => {
   test("with records, an unread readable file is not read yet and an unreadable one has no reader", () => {
     expect(meta(PERMIT, [])).toBe("PDF · 2.4 MB · not read yet");
     expect(meta(CREW, [])).toBe("Text · 2 KB · not read yet");
+    // A Word document has a reader (#5702).
+    expect(meta(LEDGER, []), "ROW_DOCX_READABLE").toBe("Document · 18 KB · not read yet");
     expect(meta(SIRENS, [])).toBe("3.1 MB · no reader for this kind of file");
   });
   test("a recorded read drives the meta and tone", () => {

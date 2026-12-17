@@ -1,6 +1,8 @@
-/** What the extractor parent and child exchange (#3154). Internal; never on the wire. */
+/** What the extractor parent and child exchange (#3154, #5702). Internal; never on the wire. */
 
-export interface ExtractRequest {
+/** A PDF read by page range; `format` is absent on requests made before the DOCX reader. */
+export interface PdfExtractRequest {
+  format?: "pdf";
   /** 1-based, inclusive. */
   startPage: number;
   endPage: number;
@@ -9,6 +11,17 @@ export interface ExtractRequest {
   /** Most UTF-8 bytes of text, page markers included, this call returns. */
   maxBytes: number;
 }
+
+/** A Word document read by byte range over its extracted text. */
+export interface DocxExtractRequest {
+  format: "docx";
+  /** UTF-8 bytes of the extracted text already returned by an earlier call. */
+  offset: number;
+  /** Most UTF-8 bytes of text this call returns. */
+  maxBytes: number;
+}
+
+export type ExtractRequest = PdfExtractRequest | DocxExtractRequest;
 
 export type ExtractResponse =
   | {
@@ -21,8 +34,20 @@ export type ExtractResponse =
     }
   | { outcome: "out_of_range"; pageCount: number }
   | { outcome: "encrypted" }
+  | {
+      outcome: "document";
+      text: string;
+      /** The byte range of the extracted text this result covers, end exclusive. */
+      bytes: [number, number];
+      totalBytes: number;
+    }
+  /** The document's extracted text is empty. */
+  | { outcome: "no_text" }
+  /** The cursor's offset is not a code-point start inside this document's text. */
+  | { outcome: "bad_cursor" }
   | { outcome: "malformed" }
-  | { outcome: "failed"; reason: "error" };
+  /** `resource_limit`: a part inflated past the DOCX reader's cap. */
+  | { outcome: "failed"; reason: "error" | "resource_limit" };
 
 /** The marker that opens each page's text, so a reader always knows where it is. */
 export function pageHeader(page: number, continued: boolean): string {

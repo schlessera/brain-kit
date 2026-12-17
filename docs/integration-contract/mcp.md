@@ -1621,16 +1621,31 @@ text was returned, by the text inside an
 | Field | Meaning |
 | --- | --- |
 | `id`, `name`, `kind` | The original, as recorded; `name` and `kind` are absent when the id was refused. |
-| `outcome` | `read`: the requested scope in full. `partial`: an output bound cut it (`truncated`, `next`), or some pages had no text (`pagesWithoutText`). `no_text`: a valid PDF with no extractable text in the scope; no OCR is run. `encrypted`: a password is needed; none is supplied. `malformed`: not a readable PDF, or not valid UTF-8. `failed` (`reason`: `timeout`, `resource_limit`, `crash` or `error`). `unavailable`: no reader for this kind, or none could start. `changed`: the bytes no longer match the recorded digest; nothing is returned. `refused`: unknown id, not sent to this conversation, deleted, hidden by the turn's provider masks, a bad range or cursor. |
-| `scope` | `{ pages: [first, last], pageCount }` for a PDF, `{ bytes: [start, end), totalBytes }` for text. A result never claims more than it covers. |
+| `outcome` | `read`: the requested scope in full. `partial`: an output bound cut it (`truncated`, `next`), or some pages had no text (`pagesWithoutText`). `no_text`: a valid PDF with no extractable text in the scope, or a Word document whose body and comments have none; no OCR is run. `encrypted`: a password is needed; none is supplied. `malformed`: not a readable PDF or Word document, or not valid UTF-8. `failed` (`reason`: `timeout`, `resource_limit`, `crash` or `error`; a Word document whose parts inflate past the reader's cap is `resource_limit`). `unavailable`: no reader for this kind, or none could start. `changed`: the bytes no longer match the recorded digest; nothing is returned. `refused`: unknown id, not sent to this conversation, deleted, hidden by the turn's provider masks, a bad range or cursor. |
+| `scope` | `{ pages: [first, last], pageCount }` for a PDF, `{ bytes: [start, end), totalBytes }` for text and for a Word document's extracted text. A result never claims more than it covers. |
 | `pagesWithoutText`, `truncated`, `next`, `message`, `reason` | As above; `message` is one sentence. |
 
 Every outcome except `read` and `partial` is a tool error. Text pages open with
 `[page N]`, or `[page N, continued]` when a cursor resumes inside a page. Text
-is cut on a code-point boundary. Claude text-file results allow 40,000 UTF-8
+is cut on a code-point boundary. Claude text-file and Word results allow 40,000 UTF-8
 bytes per call so that the cursor stays inline. Other reads allow 65,536
 bytes per call. All reads share the 262,144-byte turn budget. Past that budget the result is `partial` with an empty text and a
 `next` for a later turn.
+
+**Word documents (additive, 0.46.0, #5702).** An original with `reader: "docx"`
+is read in the extractor child. Of the ZIP it inflates only `word/document.xml`
+and, when present, `word/comments.xml`, at most 32 MiB each and 40 MiB
+together, checked as the bytes decompress; it never starts, lists or returns
+another member. A ZIP64 archive, a member whose local header disagrees with
+the central directory, an encrypted member or one that does not match its
+recorded size and CRC-32 is `malformed`. The text has one line per paragraph:
+`#` to `######` for `Heading1`–`Heading6`, `- ` for a list item, and
+`| a | b |` for a table row. Tracked insertions are plain text, deletions and
+moved-away text are dropped, and one line `[tracked changes: N insertions, M
+deletions]` follows the body when either is non-zero. Comments come last, one
+`[comment N] text` line each. Headers, footers, footnotes, endnotes, text boxes,
+images, link targets and the `mc:Fallback` copy of alternate content are not
+read. A cursor is a `next` over the extracted text, as for a text file.
 
 Only originals a **message of the calling session** references are readable:
 draft and outgoing bindings are not. Each call rechecks the record, that the
@@ -1643,7 +1658,8 @@ authenticated turn and are never inputs. Each call taints the session as `chat_a
 whatever its outcome. The read appends an ordinary tool result; no earlier
 message, tool or system text changes, and the host's read records are UI data
 that never reach the provider. The bounds and reasons are in
-[the attachment decision](../decisions/chat-attachments.md#what-3154-built).
+[the attachment decision](../decisions/chat-attachments.md#what-3154-built)
+and, for Word documents, [the DOCX reader decision](../decisions/docx-reader.md).
 
 ## Host GitHub tools (additive, 0.45.0, #3797)
 

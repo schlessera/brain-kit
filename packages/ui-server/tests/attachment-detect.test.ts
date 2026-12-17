@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeText, detectKind } from "../src/attachments/detect";
+import { docxText } from "../src/attachments/docx";
+import { ZIP_DIRECTORY_BOUNDS } from "../src/attachments/zip-directory";
+import { docxMembers, LEDGER_BODY, loomLedgerDocx, zip } from "./helpers/odysseus-docx";
 
 // Routing on stored bytes (#3153, docs/plans/chat-attachments.md §4). Names and
 // MIME types are hints; the bytes decide. Odysseus fixtures only.
@@ -104,4 +107,104 @@ test("valid tracks keep the shared parser's evidence; a failed parse never forge
     ),
   ).toMatchObject({ trackRejected: true });
   expect(detectKind(bytes("plain"), at("plain.txt"))).not.toHaveProperty("trackRejected");
+});
+
+const WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+test("a ZIP whose directory names a Word document's parts is a document; any other ZIP stays an archive", () => {
+  expect(detectKind(loomLedgerDocx(), at("loom-ledger.docx", WORD)), "DETECT_DOCX").toEqual({
+    kind: "document",
+    reader: "docx",
+    mediaType: WORD,
+  });
+  // The name is a hint only: the same bytes under another name are still a document.
+  expect(detectKind(loomLedgerDocx(), at("ledger.bin"))).toMatchObject({ kind: "document" });
+  const charts = zip([
+    { name: "[Content_Types].xml", data: "<Types/>" },
+    { name: "charts/ithaca.kml", data: "<kml/>" },
+  ]);
+  expect(detectKind(charts, at("charts.zip")), "DETECT_ZIP_WITHOUT_DOCUMENT").toEqual({
+    kind: "archive",
+    reader: "none",
+    mediaType: null,
+  });
+  expect(detectKind(charts, at("loom-ledger.docx", WORD)), "DETECT_DOCX_NAMED_ZIP").toEqual({
+    kind: "archive",
+    reader: "none",
+    mediaType: null,
+  });
+  // Both names are required: a main part without the content-type map is not a Word document.
+  const bare = zip(docxMembers(LEDGER_BODY).filter((m) => m.name !== "[Content_Types].xml"));
+  expect(detectKind(bare, at("loom-ledger.docx"))).toMatchObject({ kind: "archive" });
+  // A ZIP64 directory is not parsed; neither is a ZIP with no end record.
+  expect(detectKind(zip(docxMembers(LEDGER_BODY), { zip64: true }), at("big.docx"))).toMatchObject({
+    kind: "archive",
+    reader: "none",
+  });
+  expect(detectKind(loomLedgerDocx().subarray(0, 200), at("torn.docx"))).toMatchObject({
+    kind: "archive",
+    reader: "none",
+  });
+});
+
+test("detection reads central-directory names only and inflates no member", () => {
+  // Every member's data is garbage that cannot inflate; only the directory names are real.
+  const garbage = new Uint8Array(64).fill(0xff);
+  const ledger = zip(docxMembers(LEDGER_BODY).map((member) => ({ ...member, body: garbage })));
+  expect(() => docxText(ledger), "the members really cannot be inflated").toThrow();
+  expect(detectKind(ledger, at("loom-ledger.docx")), "DETECT_NO_INFLATE").toMatchObject({
+    kind: "document",
+    reader: "docx",
+  });
+});
+
+test("a directory past the entry bound stays an archive", () => {
+  const filler = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: `word/media/thread-${i}.txt`,
+      data: "",
+      method: 0 as const,
+    }));
+  const within = zip(
+    docxMembers(LEDGER_BODY, { extra: filler(ZIP_DIRECTORY_BOUNDS.maxEntries - 2) }),
+  );
+  expect(detectKind(within, at("loom-ledger.docx"))).toMatchObject({ kind: "document" });
+  const past = zip(
+    docxMembers(LEDGER_BODY, { extra: filler(ZIP_DIRECTORY_BOUNDS.maxEntries - 1) }),
+  );
+  expect(detectKind(past, at("loom-ledger.docx")), "DETECT_ENTRY_BOUND").toEqual({
+    kind: "archive",
+    reader: "none",
+    mediaType: null,
+  });
+});
+
+test("a directory past the byte bound stays an archive", () => {
+  const longName = (i: number) =>
+    `word/media/${String(i).padStart(4, "0")}-${"loom".repeat(15_000)}.txt`;
+  const entries = Math.ceil(ZIP_DIRECTORY_BOUNDS.maxDirectoryBytes / 60_000);
+  const past = zip(
+    docxMembers(LEDGER_BODY, {
+      extra: Array.from({ length: entries }, (_, i) => ({
+        name: longName(i),
+        data: "",
+        method: 0 as const,
+      })),
+    }),
+  );
+  expect(detectKind(past, at("loom-ledger.docx")), "DETECT_BYTE_BOUND").toEqual({
+    kind: "archive",
+    reader: "none",
+    mediaType: null,
+  });
+  const within = zip(
+    docxMembers(LEDGER_BODY, {
+      extra: Array.from({ length: entries - 2 }, (_, i) => ({
+        name: longName(i),
+        data: "",
+        method: 0 as const,
+      })),
+    }),
+  );
+  expect(detectKind(within, at("loom-ledger.docx"))).toMatchObject({ kind: "document" });
 });

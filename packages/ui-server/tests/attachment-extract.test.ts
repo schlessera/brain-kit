@@ -4,6 +4,13 @@ import { ATTACHMENT_READ_MAX_CALL_BYTES } from "@schlessera/brain-ui-sdk/tool-co
 import { createExtractor, EXTRACTOR_BOUNDS } from "../src/attachments/extract";
 import { cutUtf8 } from "../src/attachments/extract-protocol";
 import { ithacaPermitPdf, logbookPdf, odysseusPdf, PERMIT_FACT } from "./helpers/odysseus-pdf";
+import {
+  docxMembers,
+  LEDGER_BODY,
+  LEDGER_TEXT,
+  loomLedgerDocx,
+  zip,
+} from "./helpers/odysseus-docx";
 
 // The PDF extractor child and its bounds (#3154, docs/plans/chat-attachments.md
 // §7.3). Every case runs the real child process over a deterministic Odysseus
@@ -205,5 +212,57 @@ test("cancelling the turn kills a running child and drops a queued one", async (
   // The slot is free again afterwards.
   expect(await single.extract(new Uint8Array(8), request(1, 1, 10), live())).toEqual({
     outcome: "malformed",
+  });
+});
+
+test("the child reads a Word document, and its inflate cap and malformed archives get their outcomes (#5702)", async () => {
+  const extractor = createExtractor();
+  const docx = (offset = 0, maxBytes = ATTACHMENT_READ_MAX_CALL_BYTES) =>
+    ({ format: "docx", offset, maxBytes }) as const;
+  expect(await extractor.extract(loomLedgerDocx(), docx(), live()), "EXTRACT_DOCX").toEqual({
+    outcome: "document",
+    text: LEDGER_TEXT,
+    bytes: [0, Buffer.byteLength(LEDGER_TEXT)],
+    totalBytes: Buffer.byteLength(LEDGER_TEXT),
+  });
+  // 40 MiB of XML in 41 KB, with the size understated: the production cap stops it in the child.
+  const bomb = zip(
+    docxMembers(`<w:p><w:r><w:t>${"a".repeat(41_943_040)}</w:t></w:r></w:p>`, {
+      document: { declaredSize: 1_000 },
+    }),
+  );
+  expect(bomb.length).toBeLessThan(100_000);
+  expect(await extractor.extract(bomb, docx(), live()), "EXTRACT_DOCX_INFLATE_CAP").toEqual({
+    outcome: "failed",
+    reason: "resource_limit",
+  });
+  const ledger = loomLedgerDocx();
+  expect(await extractor.extract(ledger.subarray(0, ledger.length - 10), docx(), live())).toEqual({
+    outcome: "malformed",
+  });
+  expect(
+    await extractor.extract(
+      zip(docxMembers(LEDGER_BODY, { document: { localName: "word/other.xml" } })),
+      docx(),
+      live(),
+    ),
+  ).toEqual({ outcome: "malformed" });
+  // Large media members are never started: together they would pass the cap, yet the read costs nothing.
+  const illustrated = zip(
+    docxMembers(LEDGER_BODY, {
+      comments: ["Do not let the suitors see this."],
+      extra: [
+        { name: "word/media/loom.png", data: new Uint8Array(24_000_000) },
+        { name: "word/media/shroud.png", data: new Uint8Array(24_000_000) },
+      ],
+    }),
+  );
+  expect(
+    await extractor.extract(illustrated, docx(10, 20), live()),
+    "EXTRACT_DOCX_MEMBERS",
+  ).toMatchObject({
+    outcome: "document",
+    bytes: [10, 30],
+    totalBytes: Buffer.byteLength(LEDGER_TEXT),
   });
 });

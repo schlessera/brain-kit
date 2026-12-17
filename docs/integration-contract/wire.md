@@ -2923,6 +2923,14 @@ attachment pool, default 1073741824). It is advertised only together with
 `sessionDrafts`. Without the flag a client offers no generic file and keeps
 D52's tab-only track path.
 
+- **Kinds and readers.** `AttachmentKind` is `pdf`, `text`, `track`, `image`,
+  `document`, `archive` or `binary`; `AttachmentReader` is `pdf`, `text`,
+  `track`, `image`, `docx` or `none`. `document`/`docx` (additive, 0.46.0,
+  #5702) is a Word (.docx) document, with media type
+  `application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
+  any other ZIP stays `archive`/`none`, and an original stored before 0.46.0
+  keeps the kind it was stored with. Clients keep a value they do not know
+  (see [session handoff](#cross-backend-handoff-additive-61), #5708).
 - **`chat_message.attachmentRefs?: ChatAttachmentReference[]`**, each
   `{ kind: "attachment"; fileId }`, at most 10. The message must carry the
   `draftRef` of the draft the files were uploaded to. The host resolves every
@@ -2943,7 +2951,9 @@ D52's tab-only track path.
   `<brain-attachments>` block. It lists `id`, `name`, `path`
   (`.brain-ui/attachments/<fileId>/<name>`), `kind`, `bytes` and `sha256` for
   each original, and `inline` for images. It says the contents have not been
-  read. Contents are never injected. A validated track is also listed in the
+  read; since 0.46.0 (#5702) a new message's guidance also names Word
+  documents and what of them is not read, while a message recorded earlier
+  keeps its own wording. Contents are never injected. A validated track is also listed in the
   track block, at its attachment path. The block is recorded with the
   message's source and is part of the turn's prompt, so it never changes
   afterwards; Retry requires the same files, still matching, and a message

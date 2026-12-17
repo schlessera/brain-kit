@@ -23,6 +23,14 @@ import { createProviderMaskGuard } from "../src/brain/provider-mask-refusal";
 import { createAttachmentRead } from "../src/ws/bridge-capabilities/attachments";
 import { storeOriginal } from "./helpers/attachment-fixture";
 import { ithacaPermitPdf, logbookPdf, odysseusPdf, PERMIT_FACT } from "./helpers/odysseus-pdf";
+import {
+  docxMembers,
+  LEDGER_BODY,
+  LEDGER_DELETED,
+  LEDGER_TEXT,
+  loomLedgerDocx,
+  zip,
+} from "./helpers/odysseus-docx";
 
 // The host half of read_attachment (#3154): authority from this session's
 // own message references, the digest re-checked on every read, every bound
@@ -455,4 +463,126 @@ test("a turn's bridge hands its provider mask guard to the reader (#6383)", asyn
     "REFUSAL_TOOL_AS_CALLED",
   ).toEqual(["mcp__brain-ui__read_attachment"]);
   expect((await bridge()({ id: log!.fileId })).outcome).toBe("read");
+});
+
+test("a Word document is read through the production path, in document order, with its tracked changes (#5702)", async () => {
+  const h = setup();
+  const [ledger, torn, blank, charts] = h.send("draft-ithaca", "voyage-1", [
+    ["loom-ledger.docx", loomLedgerDocx()],
+    ["torn.docx", loomLedgerDocx().subarray(0, 600)],
+    ["blank.docx", zip(docxMembers("<w:p><w:r><w:delText>unravelled</w:delText></w:r></w:p>"))],
+    ["charts.docx", zip([{ name: "charts/ithaca.kml", data: "<kml/>" }])],
+  ]);
+  expect([ledger!.kind, ledger!.reader, ledger!.mediaType]).toEqual([
+    "document",
+    "docx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ]);
+  const read = h.turn("voyage-1");
+  const total = Buffer.byteLength(LEDGER_TEXT);
+  const whole = await read({ id: ledger!.fileId });
+  expect(whole, "READ_DOCX_LEDGER").toEqual({
+    id: ledger!.fileId,
+    name: "loom-ledger.docx",
+    kind: "document",
+    outcome: "read",
+    scope: { bytes: [0, total], totalBytes: total },
+    text: LEDGER_TEXT,
+  });
+  expect(whole.text).not.toContain(LEDGER_DELETED);
+  expect(whole.text!.split("\n").at(-2)).toBe("[tracked changes: 1 insertion, 1 deletion]");
+  // A truncated upload keeps no central directory, so it is stored as an archive with no reader.
+  expect(torn!.kind).toBe("archive");
+  expect(await read({ id: torn!.fileId })).toMatchObject({ outcome: "unavailable" });
+  expect(await read({ id: blank!.fileId })).toMatchObject({ kind: "document", outcome: "no_text" });
+  expect(await read({ id: charts!.fileId })).toMatchObject({
+    kind: "archive",
+    outcome: "unavailable",
+    message: "Archives are not expanded here.",
+  });
+  expect(await read({ id: ledger!.fileId, pages: "1" })).toMatchObject({ outcome: "refused" });
+  expect(h.store.attachmentReads("voyage-1").map((r) => [r.fileId, r.outcome])).toEqual([
+    [ledger!.fileId, "read"],
+    [torn!.fileId, "unavailable"],
+    [blank!.fileId, "no_text"],
+    [charts!.fileId, "unavailable"],
+  ]);
+});
+
+test("a stored Word document that no longer parses, or inflates past the cap, says so (#5702)", async () => {
+  const h = setup();
+  // Detection reads the directory only, so a document whose main part does not inflate is stored as one.
+  const [broken, bomb] = h.send("draft-ithaca", "voyage-1", [
+    [
+      "broken.docx",
+      zip(docxMembers(LEDGER_BODY, { document: { body: new Uint8Array([0xff, 0xfe, 0xfd]) } })),
+    ],
+    [
+      "shroud.docx",
+      zip(
+        docxMembers(`<w:p><w:r><w:t>${"a".repeat(41_943_040)}</w:t></w:r></w:p>`, {
+          document: { declaredSize: 1_000 },
+        }),
+      ),
+    ],
+  ]);
+  const read = h.turn("voyage-1");
+  expect(await read({ id: broken!.fileId }), "READ_DOCX_MALFORMED").toMatchObject({
+    kind: "document",
+    outcome: "malformed",
+    message: "This file is not a readable Word document.",
+  });
+  expect(await read({ id: bomb!.fileId }), "READ_DOCX_INFLATE_CAP").toMatchObject({
+    kind: "document",
+    outcome: "failed",
+    reason: "resource_limit",
+  });
+});
+
+test("a long Word document continues by cursor on code points, and a cursor from another attachment is refused (#5702)", async () => {
+  const h = setup();
+  const line = "Ὀδυσσεύς strings the bow. ";
+  const body = Array.from({ length: 4_000 }, () => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`).join(
+    "",
+  );
+  const [epic, log] = h.send("draft-ithaca", "voyage-1", [
+    ["epic.docx", zip(docxMembers(body))],
+    ["voyage.log", VOYAGE_LOG],
+  ]);
+  const expected = Array.from({ length: 4_000 }, () => line.trim()).join("\n");
+  const read = h.turn("voyage-1");
+  const first = await read({ id: epic!.fileId });
+  expect(first, "READ_DOCX_PARTIAL").toMatchObject({
+    kind: "document",
+    outcome: "partial",
+    truncated: true,
+    message: "The output bound was reached; continue with next.",
+  });
+  expect(Buffer.byteLength(first.text!)).toBeLessThanOrEqual(ATTACHMENT_READ_MAX_CALL_BYTES);
+  expect(first.next).toMatch(/^t\.[a-f0-9]{12}\.\d+$/);
+  // A cursor belongs to one file, and continues only from a code point it handed out.
+  expect(
+    await read({ id: log!.fileId, cursor: first.next! }),
+    "READ_DOCX_FOREIGN_CURSOR",
+  ).toMatchObject({
+    outcome: "refused",
+    message: "This cursor does not belong to this attachment.",
+  });
+  const [, digest, at] = /^t\.([a-f0-9]{12})\.(\d+)$/.exec(first.next!)!;
+  expect(await read({ id: epic!.fileId, cursor: `t.${digest}.${Number(at) + 1}` })).toMatchObject({
+    outcome: "refused",
+  });
+  expect(await read({ id: epic!.fileId, cursor: `t.${"0".repeat(12)}.0` })).toMatchObject({
+    outcome: "refused",
+  });
+  let collected = first.text!;
+  let cursor = first.next;
+  for (let i = 0; cursor && i < 10; i++) {
+    const part = await h.turn("voyage-1")({ id: epic!.fileId, cursor });
+    expect((part.scope as { bytes: [number, number] }).bytes[0]).toBe(Buffer.byteLength(collected));
+    collected += part.text!;
+    cursor = part.next;
+    if (!cursor) expect(part.outcome).toBe("read");
+  }
+  expect(collected, "READ_DOCX_CONTINUATION_EXACT").toBe(expected);
 });

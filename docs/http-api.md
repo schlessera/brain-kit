@@ -1305,8 +1305,12 @@ counting and hashing them, detects the kind from the stored bytes and
 publishes the file read-only at `.brain-ui/attachments/<fileId>/<name>` by one
 atomic rename. Detection is by signature first (`%PDF-`; JPEG, PNG, GIF,
 WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR), then strict UTF-8 text, then the shared
-track parser for text up to 20 MiB. Anything else is `binary`. A name or MIME
-type is only a hint: it never makes a file a track or a PDF.
+track parser for text up to 20 MiB. Anything else is `binary`. A ZIP whose
+central directory names both `[Content_Types].xml` and `word/document.xml` is
+a Word document (`kind: "document"`, `reader: "docx"`, since 0.46.0, #5702);
+detection reads at most 4,096 directory entries and 1 MiB of directory, never
+inflates a member, and leaves any other ZIP an `archive`. A name or MIME
+type is only a hint: it never makes a file a track, a PDF or a document.
 `trackRejected: true` says a track hint did not parse. Upload never claims the
 contents were read.
 

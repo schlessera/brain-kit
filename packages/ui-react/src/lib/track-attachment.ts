@@ -123,7 +123,11 @@ export function attachmentRowProps(
   const label = file.incomingName || file.name || "Unnamed file";
   const size = Number.isFinite(file.bytes) && file.bytes >= 0 ? trackBytes(file.bytes) : undefined;
   const kind = file.trackRejected ? "Text" : fileKindLabel(file);
-  const readable = file.reader === "pdf" || file.reader === "text" || file.reader === "track";
+  const readable =
+    file.reader === "pdf" ||
+    file.reader === "text" ||
+    file.reader === "track" ||
+    file.reader === "docx";
   const state =
     read?.text ??
     (reads && readable

@@ -3622,9 +3622,17 @@ export interface ChatAttachmentReference {
  * a newer host adds reaches it unchanged (#5708); it shows one it does not know
  * as a plain file.
  */
-export type AttachmentKind = "pdf" | "text" | "track" | "image" | "archive" | "binary";
-/** Which reader applies. `none` means the agent has the file but no reader here. */
-export type AttachmentReader = "pdf" | "text" | "track" | "image" | "none";
+export type AttachmentKind =
+  | "pdf"
+  | "text"
+  | "track"
+  | "image"
+  /** A Word (.docx) document (#5702): a ZIP whose directory names its parts. Any other ZIP is `archive`. */
+  | "document"
+  | "archive"
+  | "binary";
+/** Which reader applies. `none` means the agent has the file but no reader here. `docx` since #5702. */
+export type AttachmentReader = "pdf" | "text" | "track" | "image" | "docx" | "none";
 
 /** `201` of `POST /api/drafts/:draftId/files`, and each entry of `Draft.files`. Stored is not read. */
 export interface AttachmentFile {
