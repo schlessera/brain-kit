@@ -85,8 +85,11 @@ export "./internal" (./src/internal.ts)
   type SessionRetirement
   type SessionRetirementOptions
   type StateLedger
+  TURN_TEMP_LEFT_FACT
   TURN_TEMP_ROOT
   type TurnTempAccess
+  type TurnTempLeftoverOptions
+  type TurnTempLeftovers
   type TurnTempPromotionCandidate
   type TurnTempPromotionGate
   type TurnTempPromotionRecord
@@ -242,6 +245,8 @@ export "./internal" (./src/internal.ts)
   startInferenceRelay
   startProviderRelay
   takeAdmissionWalk
+  turnTempLeftFact
+  turnTempLeftovers
   turnTempLimit
   turnTempSpace
   unqualifiedLaunches
