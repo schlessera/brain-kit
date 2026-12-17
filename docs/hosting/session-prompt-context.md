@@ -18,6 +18,15 @@ new user's text in that new message. An unchanged acknowledged fact adds no
 new context. Prompt text grants no permission: worker mounts, tool boundaries
 and budget checks continue to enforce the actual current state.
 
+A once-per-chat fact is news only the first time (#5715). The first time a
+turn ends with entries the agent left in turn temp (`/tmp` and
+`$BRAIN_WORKER_SCRATCH`, without the places the host and the agent runtime
+make), the host queues one fact for the next turn: what the previous answer
+left there is gone, with the count and up to three plain names. It follows the
+changed facts until a turn carrying it is acknowledged, and is never queued
+again in that chat, a restart included. A name outside `[A-Za-z0-9._-]` or
+longer than 64 characters is counted, never shown.
+
 The host keeps the user's original text, a digest of the exact transmitted
 text and its provider-message identity as internal ownership records. Replay
 uses those records without editing provider transcripts or matching a textual

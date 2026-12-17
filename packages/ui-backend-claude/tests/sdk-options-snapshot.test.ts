@@ -94,6 +94,8 @@ afterEach(() => {
  * for new interactive sessions. Both autonomous modes stay byte-identical.
  * #6341 updates only the tool digest in those four modes for the new
  * Calendar read description. Resumed sessions retain their original wording.
+ * #5707 re-records only the turn-temp rule in the non-restricted autonomous
+ * mode's note: each answer is a new turn. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

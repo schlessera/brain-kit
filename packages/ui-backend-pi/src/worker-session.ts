@@ -1,6 +1,11 @@
 import { workerExecHelpers } from "@schlessera/brain-host-runtime";
 import { sessionPromptContext, describeClient } from "@schlessera/brain-ui-sdk/server";
-import { NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
+import {
+  NativeFileVersions,
+  TURN_TEMP_LEFT_FACT,
+  turnTempLeftFact,
+  turnTempLeftovers,
+} from "@schlessera/brain-host-runtime/internal";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -26,6 +31,7 @@ import { ambientExecConfig } from "./config/env.js";
 import { readPiSession, readPiSessionWithBytes, piSessionDirectory } from "./session-storage.js";
 import { admitPiWorker, launchPiWorker, savedModel, superviseWorker } from "./worker-launch.js";
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "./worker-reader.js";
+import { PI_WORKER_STATE } from "./worker-protocol.js";
 import { createPiWorkerReceipts } from "./worker-receipts.js";
 import { createPiWorkerRpcDispatcher, type PiWorkerRpc } from "./worker-rpc.js";
 import { discoversPiExtensions } from "./extension-policy.js";
@@ -295,6 +301,28 @@ export async function openPiWorkerSession(
     admission,
     answerText: () => receipts.answerText(),
   });
+  /**
+   * What this turn left in turn temp, read before promotion closes it, so the
+   * chat learns once that it is gone (#5715). Never fails the turn.
+   */
+  function recordTurnTempLeft(): void {
+    if (!promptContext || !turnTemp || restricted) return;
+    try {
+      promptContext.queueOnce(TURN_TEMP_LEFT_FACT, () =>
+        turnTempLeftFact(
+          turnTempLeftovers({
+            tmp: turnTemp.root,
+            exclude: [PI_WORKER_STATE, ...(child.tmpMounts ?? [])],
+          }),
+        ),
+      );
+    } catch (error) {
+      backend.log?.(
+        "warn",
+        `What this turn left in turn temp could not be recorded (${error instanceof Error ? error.name : typeof error}).`,
+      );
+    }
+  }
   let killSent = false;
   function killWorkerOnce(): void {
     if (killSent) return;
@@ -538,6 +566,7 @@ export async function openPiWorkerSession(
           try {
             await child.exited;
             await received;
+            recordTurnTempLeft();
             await receipts.promote({ turnTemp, sandbox, closeTurnTemp });
           } finally {
             try {

@@ -371,7 +371,7 @@ const AREA_LINES: Record<
 > = {
   scratch: ({ rel, mount }, target) =>
     mount.writable
-      ? `   - \`${target}/\` is writable. Write the file there, then link its repo-relative destination, such as \`${rel}/<name>.pdf\`.`
+      ? `   - \`${target}/\` is writable. Write the file there, then link its repo-relative destination, such as \`${rel}/<name>.pdf\`. It also keeps work in progress that a later answer in this conversation needs: that is \`${rel}/\`, not \`$BRAIN_WORKER_SCRATCH\`.`
       : `   - \`${rel}/\` is read-only this turn: ${mount.reason}. There is nowhere to put a file for the reader; say so instead of linking a turn-temp file.`,
   workspaces: ({ rel, mount }, target, codeChanges) =>
     mount.writable

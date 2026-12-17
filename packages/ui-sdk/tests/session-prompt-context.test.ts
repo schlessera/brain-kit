@@ -458,3 +458,60 @@ test("a store written before #4859, with facts on acknowledged turns, replays an
     "Again.",
   );
 });
+
+// #5715: a once-per-chat fact rides the next turns until one carrying it is
+// acknowledged, and is never queued again in that chat, a restart included.
+test("a once-per-chat fact is delivered once, after the changed facts, and never again", () => {
+  const { store } = fixture();
+  const gone = "Turn temp from your previous answer is gone.";
+  let asked = 0;
+  const left = (value: string | undefined) => () => {
+    asked++;
+    return value;
+  };
+  expect(store().queueOnce("turnTemp", left(undefined)), "NOTHING_LEFT_QUEUES_NOTHING").toBe(false);
+  const quiet = store().prepare("Sail", FACTS);
+  expect(quiet.text, "NO_FACT_BEFORE_ANYTHING_LEFT").not.toContain(gone);
+  store().acknowledge(quiet.id);
+  expect(store().queueOnce("turnTemp", left(gone)), "FIRST_LEFTOVERS_QUEUE").toBe(true);
+  expect(
+    store().queueOnce("turnTemp", left("a later turn's leftovers")),
+    "PENDING_NOT_REPLACED",
+  ).toBe(false);
+  const told = store().prepare("Row", { ...FACTS, device: "tablet" });
+  expect(told.text, "ONCE_FACT_AFTER_CHANGED_FACTS").toBe(
+    `Row${block(["device: tablet", `turnTemp: ${gone}`])}`,
+  );
+  // A send that was never acknowledged does not latch it: the retry carries it again.
+  const retry = store().prepare("Row again", { ...FACTS, device: "tablet" });
+  expect(retry.text, "UNACKNOWLEDGED_ONCE_FACT_RETRIED").toContain(`turnTemp: ${gone}`);
+  store().acknowledge(retry.id);
+  const before = asked;
+  expect(store().queueOnce("turnTemp", left("/tmp/other")), "LATCHED_NOT_QUEUED").toBe(false);
+  expect(asked, "LATCHED_NOT_LISTED").toBe(before);
+  // A fresh store reads the same file, as after a server restart.
+  const after = store().prepare("Anchor", { ...FACTS, device: "tablet" });
+  expect(after.text, "ONCE_FACT_NOT_REPEATED_AFTER_RESTART").toBe("Anchor");
+  expect(after.text, "NO_WITHDRAWAL_NOTICE_FOR_ONCE_FACT").not.toContain("No current host notice");
+});
+
+test("a queued once-per-chat fact survives a restart before its turn", () => {
+  const { store } = fixture();
+  expect(store().queueOnce("turnTemp", () => "Gone.")).toBe(true);
+  expect(store().prepare("Sail", {}).text, "PENDING_SURVIVES_RESTART").toBe(
+    `Sail${block(["turnTemp: Gone."])}`,
+  );
+});
+
+test("a once-per-chat key is matched as an own key, never an inherited one", () => {
+  const { store } = fixture();
+  expect(store().queueOnce("turnTemp", () => "Gone.")).toBe(true);
+  for (const key of ["constructor", "toString", "hasOwnProperty"])
+    expect(
+      store().queueOnce(key, () => `${key} fact`),
+      `OWN_KEY_${key}`,
+    ).toBe(true);
+  expect(store().prepare("Sail", {}).text, "INHERITED_NAMES_DELIVERED").toContain(
+    "toString: toString fact",
+  );
+});

@@ -94,7 +94,8 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
       const raw = (
         request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes
       ).toString();
-      const tool = TOOL_SCENARIOS.includes(scenario) || callsGmail(scenario) ? turnOpen : sequence === 0;
+      // #5715: every promotion turn writes turn temp, so a later turn's leftovers show.
+      const tool = TOOL_SCENARIOS.includes(scenario) || callsGmail(scenario) || scenario === "promotion" ? turnOpen : sequence === 0;
       sequence++;
       turnOpen = false;
       const id = `msg_odysseus_${sequence}`;
@@ -147,7 +148,7 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
                     : REFERENCE_SCENARIOS.includes(scenario)
                       ? REFERENCE_ACTIONS[turnIndex]
                       : scenario === "promotion"
-                        ? { command: "printf 'Odysseus raft plan' > /tmp/raft.txt" }
+                        ? { command: `mkdir -p /tmp/${turnIndex === 0 ? "work" : "other"} && printf 'Odysseus raft plan' > /tmp/raft.txt` }
                         : { path: "notes/raft.md" },
             ),
           }
