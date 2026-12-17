@@ -225,6 +225,8 @@ export async function prepareTurnEgress(options: {
   controller: AbortController;
   /** Stops the turn when a record cannot be retained, naming why (#4565); defaults to aborting `controller`. */
   stop?: (error: Error) => void;
+  /** The owner cancelled the turn before `controller` aborted (#5690): lost authority is then that stop. */
+  cancelled?: () => boolean;
   turnId: string;
   sessionId: () => string | null;
   model: () => string | null;
@@ -1375,6 +1377,7 @@ export async function prepareTurnEgress(options: {
     ],
     outwardPorts: MAIL_SUBMISSION_PORTS,
     signal: options.controller.signal,
+    ...(options.cancelled ? { turnEnded: options.cancelled } : {}),
     observe: report,
     admitted,
     // A worker connection joins this bridge's announced session binding

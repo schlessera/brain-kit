@@ -634,6 +634,7 @@ export async function prepareRelayedEgress(
     controller: abortController,
     stop: (error) =>
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
+    cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
