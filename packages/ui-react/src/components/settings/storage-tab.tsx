@@ -94,10 +94,15 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
   // to pane open time before the first read), so neither an independent
   // inventory status arrival nor `view.snapshot.staleAfter` can advance the
   // history chart clock ahead of `guidance.history`.
-  const historyNow = guidance.historyReceivedAt ?? guidance.guidanceReceivedAt ?? openedAt;
+  const guidanceNow =
+    guidance.guidanceReceivedAt !== null || guidance.historyReceivedAt !== null
+      ? Math.max(guidance.guidanceReceivedAt ?? 0, guidance.historyReceivedAt ?? 0)
+      : null;
+  const historyNow = guidanceNow ?? openedAt;
   // The measurement status line also ticks when `view.snapshot.staleAfter`
-  // elapses and follows `view.statusReceivedAt`.
-  const statusNow = Math.max(statusTickNow, historyNow, view.statusReceivedAt ?? 0);
+  // elapses and follows `view.statusReceivedAt`, without pinning to `openedAt`
+  // when guidance is unavailable so wall-clock step-back still recovers.
+  const statusNow = Math.max(statusTickNow, guidanceNow ?? 0, view.statusReceivedAt ?? 0);
   const refreshGuidance = guidance.refresh;
   const observed = Math.max(
     view.status?.snapshot?.observedAt ?? 0,
