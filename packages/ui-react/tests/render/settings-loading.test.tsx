@@ -1111,4 +1111,100 @@ describe("settings loading and modules optimization", () => {
       root.dispose();
     }
   });
+
+  test("PersonaSettings selection during SWR revalidation clears aria-busy and ignores stale revalidation", async () => {
+    let personaReads = 0;
+    const staleRevalidation = deferred<Response>();
+    const personasPayload = {
+      personas: [
+        {
+          id: "standard",
+          name: "Standard",
+          voices: {},
+          instructionBytes: 0,
+          revision: "1",
+          builtIn: true,
+        },
+        {
+          id: "mentor",
+          name: "Mentor",
+          voices: {},
+          instructionBytes: 42,
+          revision: "1",
+          builtIn: false,
+        },
+      ],
+    };
+    const voiceResponse = (selected: string, revision: number) => ({
+      defaultProvider: null,
+      revision,
+      persona: { value: selected, revision },
+      livePersona: {
+        selected,
+        selectedMissing: false,
+        selectedInvalid: false,
+        persona: personasPayload.personas.find((p) => p.id === selected)!,
+        personaRef: { id: selected, revision: "1" },
+        providers: {},
+      },
+    });
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/voice/personas") {
+          personaReads++;
+          if (personaReads === 1) return Response.json(personasPayload);
+          return staleRevalidation.promise;
+        }
+        if (path === "/api/settings/voice" && init?.method === "PUT") {
+          return Response.json(voiceResponse("mentor", 2));
+        }
+        if (path === "/api/settings/voice") {
+          return Response.json(voiceResponse("standard", 1));
+        }
+        return Response.json({});
+      },
+    });
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <PersonaSettings active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(view.getByText("Mentor")).toBeTruthy();
+
+      // Reopen so SWR shows cached personas while background revalidation is in flight (aria-busy=true).
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <PersonaSettings active={false} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <PersonaSettings active />
+        </BrainUiProvider>,
+      );
+      const section = view.container.querySelector("[data-persona-settings]")!;
+      expect(section.getAttribute("aria-busy")).toBe("true");
+
+      // Select Mentor while mount revalidation is still in flight.
+      fireEvent.click(view.getByRole("radio", { name: /Mentor/ }));
+      await act(flushPromises);
+      expect(section.getAttribute("aria-busy")).toBeNull();
+      expect((view.getByRole("radio", { name: /Mentor/ }) as HTMLInputElement).checked).toBe(true);
+
+      // Stale pre-select revalidation resolves with "standard": must not revert Mentor or re-set aria-busy.
+      staleRevalidation.resolve(Response.json(personasPayload));
+      await act(flushPromises);
+      expect(section.getAttribute("aria-busy")).toBeNull();
+      expect(settingsTabCache(root).personas?.selection.value).toBe("mentor");
+    } finally {
+      staleRevalidation.resolve(Response.json(personasPayload));
+      view.unmount();
+      root.dispose();
+    }
+  });
 });

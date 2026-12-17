@@ -236,6 +236,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
     const before = selection;
     const mine = ++generation.current;
     const epoch = root.authLock.epoch();
+    setLoad((current) => (current === "loading" ? "idle" : current));
     // Shown at once, as the Dictation radios do; a refused save puts it back.
     setSelection({ value, revision: before.revision });
     setStatus((current) => current && { ...current, selectedMissing: false });
@@ -315,6 +316,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
 
   const duplicate = async (summary: LivePersonaSummary) => {
     generation.current++;
+    setLoad((current) => (current === "loading" ? "idle" : current));
     setFailure("");
     try {
       const source = await api.livePersona(summary.id);
@@ -346,6 +348,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
 
   const remove = async (summary: LivePersonaSummary) => {
     generation.current++;
+    setLoad((current) => (current === "loading" ? "idle" : current));
     setConfirm(null);
     setFailure("");
     try {
@@ -369,6 +372,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
       return;
     }
     generation.current++;
+    setLoad((current) => (current === "loading" ? "idle" : current));
     setView({ ...current, errors: [], saving: true });
     try {
       // After a conflict, saving again is the deliberate choice to replace the newer version.
