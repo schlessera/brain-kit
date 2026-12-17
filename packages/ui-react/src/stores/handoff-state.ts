@@ -54,6 +54,13 @@ interface RetryOnOutcome {
   failedTurnId: string;
   providerId: string;
   kind: "refused" | "uncertain";
+  /**
+   * The source chat, its key and what it sent: an unanswered one is checked again under the same key, also once a
+   * replay has dropped the failure's Retry handle because the host consumed the request.
+   */
+  sourceSessionId: string;
+  handoffId: string;
+  retry: HandoffRetry;
   message?: string;
 }
 

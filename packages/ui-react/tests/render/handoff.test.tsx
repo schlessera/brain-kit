@@ -1472,6 +1472,41 @@ describe("retry on another profile (#5692)", () => {
     expect(root.stores.handoff.getState().sheet).toBeNull();
   });
 
+  test("an unanswered one-click retry can still be checked after a replay drops the failure's handle", async () => {
+    const { root, socket, failed } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    act(() => root.stores.handoff.getState().setPhase({ kind: "uncertain" }));
+    await flush();
+    // The host consumed the request for that very Retry-on: the replayed failure has no Retry handle any more.
+    cleanup();
+    const { retryOfTurnId: _gone, retrySentAt: _sent, ...replayed } = failed;
+    render(
+      <BrainUiProvider root={root}>
+        <Page />
+        <TurnError message={replayed} latest />
+      </BrainUiProvider>,
+    );
+    expect(screen.q.queryByRole("button", { name: "Retry on Codex" })).toBeNull();
+    expect(screen.q.getByText(/Didn't hear back about the new chat/)).toBeTruthy();
+    fireEvent.click(screen.q.getByRole("button", { name: "Check the new chat on Codex" }));
+    await flush();
+    const again = socket.frames().filter((f) => f.type === "chat_message");
+    expect(again).toHaveLength(2);
+    expect(again[1]!.handoff).toEqual(sent.handoff);
+    act(() =>
+      socket.deliver({
+        type: "handoff_receipt",
+        handoffId: sent.handoff.handoffId,
+        state: "created",
+        sessionId: "dst",
+      }),
+    );
+    await flush();
+    expect(root.stores.chat.getState().activeSessionId).toBe("dst");
+  });
+
   test("the new chat's live first message is the retried one, with its images and send time", async () => {
     const { root, socket, failed } = failedChat({ askImages: 2 });
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));

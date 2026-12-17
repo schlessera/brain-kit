@@ -81,9 +81,18 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
   const retryOnSheet = useHandoffStore((s) =>
     s.sheet?.retry && s.sheet.retry.failedTurnId === message.retryOfTurnId ? s.sheet.retry : null,
   );
+  // This failure's last one-click Retry-on, by its handle, or, once a replay dropped the handle (the host consumed
+  // the request, perhaps for that very Retry-on), by the latest failure of its source chat.
   const retryOutcome = useHandoffStore((s) =>
-    s.retryOutcome && s.retryOutcome.failedTurnId === message.retryOfTurnId ? s.retryOutcome : null,
+    s.retryOutcome &&
+    (message.retryOfTurnId
+      ? s.retryOutcome.failedTurnId === message.retryOfTurnId
+      : latest && s.retryOutcome.sourceSessionId === sessionId)
+      ? s.retryOutcome
+      : null,
   );
+  const checkLabel = (providerId: string) =>
+    available.find((profile) => profile.id === providerId)?.label ?? "the other profile";
   const asked = failedAsk(messages, message.id);
   const retryOn =
     latest &&
@@ -189,6 +198,23 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
           },
         ]
       : []),
+    // An unanswered Retry-on whose handle a replay dropped: the same key again only asks for the chat it made.
+    ...(retryOutcome?.kind === "uncertain" && !message.retryOfTurnId
+      ? [
+          {
+            label: `Check the new chat on ${checkLabel(retryOutcome.providerId)}`,
+            primary: true,
+            disabled: busy || !connected || retryingOn !== null,
+            onClick: () => {
+              const store = root.stores.handoff.getState();
+              store.setRetryOutcome(null);
+              store.open(retryOutcome.sourceSessionId, retryOutcome.handoffId, {
+                retry: retryOutcome.retry,
+              });
+            },
+          },
+        ]
+      : []),
     ...retryOn.map((profile, index) => ({
       label:
         retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
@@ -231,7 +257,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
               : retryOutcome?.kind === "refused"
                 ? `Couldn't retry on another profile: ${retryOutcome.message ?? "the new chat wasn't created."}`
                 : retryOutcome?.kind === "uncertain"
-                  ? "Didn't hear back about the new chat. Retrying on the same profile again checks; it won't start a second one."
+                  ? "Didn't hear back about the new chat. Checking again on the same profile won't start a second one."
                   : notice
         }
         retryWarning={latest && presentation.retry && Boolean(message.retryOfTurnId)}

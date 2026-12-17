@@ -201,10 +201,13 @@ function RetryOnSend({
       failedTurnId: retry.failedTurnId,
       providerId: retry.providerId,
       kind: phase.kind,
+      sourceSessionId,
+      handoffId,
+      retry,
       ...(phase.kind === "refused" ? { message: phase.message } : {}),
     });
     store.close();
-  }, [phase, retry, root]);
+  }, [phase, retry, root, sourceSessionId, handoffId]);
 
   // Created: link it both ways and open it; the source keeps its failure card.
   const created = handoff.created;
