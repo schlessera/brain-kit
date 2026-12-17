@@ -216,6 +216,74 @@ describe("assemblePromptContext", () => {
     }
   });
 
+  test("a message's send time rides the new tail only when it is news; voice follows the rule, autonomous never carries it (#5713)", () => {
+    const brain = mkdtempSync(join(tmpdir(), "odysseus-prompt-context-"));
+    const config = mkdtempSync(join(tmpdir(), "odysseus-claude-config-"));
+    const previous = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = config;
+    try {
+      const sandbox = {
+        brain,
+        profile: "governed",
+        restricted: false,
+        areas: [],
+        scratchAliasesRemoved: [],
+      } as never;
+      const sailed = Date.UTC(2026, 6, 12, 6, 14);
+      let sessionId: string | undefined;
+      const turn = (at: number, extra: Record<string, unknown> = {}) => {
+        const req = request({
+          sessionId,
+          sendTime: { at },
+          client: { formFactor: "phone", timeZone: "Europe/Athens" },
+          ...extra,
+        });
+        const prompt = assemblePromptContext(
+          { brainPath: brain },
+          req,
+          computeToolRoster(req, []),
+          sandbox,
+          "SANDBOX NOTE",
+        );
+        const owned = prompt.prepare!();
+        prompt.context!.acknowledge(owned.id);
+        sessionId = prompt.contextId;
+        return owned.text.split("\n").find((line) => line.startsWith("sent: "));
+      };
+      expect(turn(sailed), "CLAUDE_FIRST_MESSAGE_LINE").toBe("sent: 2026-07-12 09:14 +03:00");
+      expect(turn(sailed + 10 * 60_000), "CLAUDE_TEN_MINUTES_NO_LINE").toBeUndefined();
+      expect(turn(sailed + 71 * 60_000), "CLAUDE_GAP_LINE").toBe("sent: 2026-07-12 10:25 +03:00");
+      const lateNight = Date.UTC(2026, 6, 12, 20, 50);
+      expect(turn(lateNight)).toBeDefined();
+      expect(turn(lateNight + 15 * 60_000), "CLAUDE_NEW_DATE_LINE").toBe(
+        "sent: 2026-07-13 00:05 +03:00",
+      );
+      const voice = { posture: "voice", enforceAllowedTools: true, noGrantSurface: true };
+      expect(turn(lateNight + 20 * 60_000, voice), "CLAUDE_VOICE_FOLLOWS_RULE").toBeUndefined();
+      expect(turn(lateNight + 90 * 60_000, voice), "CLAUDE_VOICE_GAP_LINE").toBe(
+        "sent: 2026-07-13 01:20 +03:00",
+      );
+      const autonomous = request({
+        sendTime: { at: sailed },
+        autonomous: { origin: "autonomous", allowedTools: [], systemPromptAppend: "Tally." },
+      });
+      const scheduled = assemblePromptContext(
+        { brainPath: brain },
+        autonomous,
+        computeToolRoster(autonomous, []),
+        { brain } as never,
+        "SANDBOX NOTE",
+      );
+      expect(scheduled.prepare, "CLAUDE_AUTONOMOUS_NO_SEND_TIME").toBeUndefined();
+      expect(scheduled.append).not.toContain("2026-07-12");
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = previous;
+      rmSync(brain, { recursive: true, force: true });
+      rmSync(config, { recursive: true, force: true });
+    }
+  });
+
   test("an autonomous turn has no prompt context and appends its brief to the sandbox note", () => {
     const brain = mkdtempSync(join(tmpdir(), "odysseus-prompt-context-"));
     try {

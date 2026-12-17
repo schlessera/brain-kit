@@ -306,6 +306,67 @@ describe("runSession", () => {
     expect(host.coordinator.bySession.has("session-1")).toBe(false);
   });
 
+  test("each turn carries its host receipt time, and a queued follow-up says it was delivered late (#5713)", async () => {
+    const releaseFirst = deferred();
+    const requests: StartTurnRequest[] = [];
+    const backend = makeFakeBackend({
+      id: "fake",
+      startTurn: async (request) => {
+        requests.push(request);
+        request.bridge.emit({ type: "status", status: "thinking" });
+        if (request.prompt === "first") await releaseFirst.promise;
+      },
+    });
+    const setup = setupHost(backend);
+    const running = runSession(setup.host, {
+      text: "first",
+      sessionId: "session-1",
+      attachments: [],
+      sentAt: 1_000,
+    });
+    await until(() => requests.length === 1);
+    await handleChatMessage(setup.host, setup.ws, {
+      text: "second",
+      sessionId: "session-1",
+      attachments: [],
+      sentAt: 2_000,
+    });
+    expect(queuedStatuses(setup.sent)).toHaveLength(1);
+    const released = Date.now();
+    releaseFirst.resolve();
+    await running;
+    expect(requests[0]!.sendTime, "FIRST_TURN_NOT_DELAYED").toEqual({ at: 1_000 });
+    expect(requests[1]!.sendTime?.at, "QUEUED_KEEPS_RECEIPT_TIME").toBe(2_000);
+    expect(requests[1]!.sendTime?.delayed?.reason, "QUEUED_IS_DELAYED").toBe("queued");
+    expect(requests[1]!.sendTime!.delayed!.deliveredAt).toBeGreaterThanOrEqual(released);
+  });
+
+  test("a message the host receives without an explicit time is stamped on receipt; a retry never is (#5713)", async () => {
+    const requests: StartTurnRequest[] = [];
+    const backend = makeFakeBackend({
+      id: "fake",
+      startTurn: async (request) => {
+        requests.push(request);
+      },
+    });
+    const setup = setupHost(backend);
+    const before = Date.now();
+    await handleChatMessage(setup.host, setup.ws, { text: "fresh", attachments: [] });
+    await until(() => requests.length === 1);
+    const after = Date.now();
+    expect(requests[0]!.sendTime?.at).toBeGreaterThanOrEqual(before);
+    expect(requests[0]!.sendTime!.at!).toBeLessThanOrEqual(after);
+    expect(requests[0]!.sendTime?.delayed).toBeUndefined();
+    await until(() => setup.host.coordinator.activeRuns() === 0);
+    await handleChatMessage(setup.host, setup.ws, {
+      text: "retried",
+      attachments: [],
+      isRetry: true,
+    });
+    await until(() => requests.length === 2);
+    expect(requests[1]!.sendTime, "RETRY_WITHOUT_STORED_TIME_HAS_NONE").toBeUndefined();
+  });
+
   test("abort drops a follow-up queued while the backend unwinds and permits a later turn", async () => {
     const releaseUnwind = deferred();
     const prompts: string[] = [];

@@ -813,45 +813,50 @@ export function assemblePromptContext(
     toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
   const prepare = context
     ? () =>
-        context.prepare(req.prompt, {
-          device: req.client
-            ? describeClient(req.client)
-            : "Device unknown; hardware probe results are withheld until known.",
-          sandbox: sandboxNote,
-          capabilities: JSON.stringify({
-            posture: req.posture ?? "default",
-            noGrantSurface: req.noGrantSurface === true,
-            askUser: available("ask_user"),
-            askUserList: available("ask_user_list"),
-            askUserRank: available("ask_user_rank"),
-            askUserForm: available("ask_user_form"),
-            location: available("get_current_location"),
-            mask: available("request_image_mask"),
-            markup: available("request_image_markup"),
-            policyChange: available("propose_policy_change"),
-            activity: available("query_activity"),
-            inbox: {
-              list: available("inbox_list"),
-              get: available("inbox_get"),
-              add: available("inbox_add"),
-              resolveAction: available("resolve_action"),
-              completeShare: available("complete_share"),
-            },
-            reference: available("reference_source"),
-            compute: available("brain_compute_run"),
-            apify: available("brain_apify_discover"),
-            attachments: available("read_attachment"),
-            github: available("brain_github_issue_read"),
-            turnTemp: Boolean(turnTempTool),
-          }),
-          ...(req.turnBudgetMs && req.turnBudgetMs > 0
-            ? {
-                timeout: `The host hard budget for this turn is ${req.turnBudgetMs} ms (about ${Math.round(req.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
-              }
-            : {}),
-          ...(req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {}),
-          ...(req.budgetContext ? { budget: req.budgetContext } : {}),
-        })
+        context.prepare(
+          req.prompt,
+          {
+            device: req.client
+              ? describeClient(req.client)
+              : "Device unknown; hardware probe results are withheld until known.",
+            sandbox: sandboxNote,
+            capabilities: JSON.stringify({
+              posture: req.posture ?? "default",
+              noGrantSurface: req.noGrantSurface === true,
+              askUser: available("ask_user"),
+              askUserList: available("ask_user_list"),
+              askUserRank: available("ask_user_rank"),
+              askUserForm: available("ask_user_form"),
+              location: available("get_current_location"),
+              mask: available("request_image_mask"),
+              markup: available("request_image_markup"),
+              policyChange: available("propose_policy_change"),
+              activity: available("query_activity"),
+              inbox: {
+                list: available("inbox_list"),
+                get: available("inbox_get"),
+                add: available("inbox_add"),
+                resolveAction: available("resolve_action"),
+                completeShare: available("complete_share"),
+              },
+              reference: available("reference_source"),
+              compute: available("brain_compute_run"),
+              apify: available("brain_apify_discover"),
+              attachments: available("read_attachment"),
+              github: available("brain_github_issue_read"),
+              turnTemp: Boolean(turnTempTool),
+            }),
+            ...(req.turnBudgetMs && req.turnBudgetMs > 0
+              ? {
+                  timeout: `The host hard budget for this turn is ${req.turnBudgetMs} ms (about ${Math.round(req.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
+                }
+              : {}),
+            ...(req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {}),
+            ...(req.budgetContext ? { budget: req.budgetContext } : {}),
+          },
+          // When it was sent, only when that is news (#5713).
+          { sendTime: req.sendTime, timeZone: req.client?.timeZone },
+        )
     : undefined;
   return { contextId, context, append, prepare, calendarTools };
 }

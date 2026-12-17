@@ -217,6 +217,8 @@ export interface SessionEnv {
   /** Internal static limits and current actionable budget context. */
   sessionBudgetLimits?: string;
   budgetContext?: string;
+  /** The host's receipt time of this turn's message (#5713); told only when it is news. */
+  sendTime?: import("@schlessera/brain-ui-sdk/server").TurnSendTime;
   /** Trusted host acquisition cancellation; removed before worker serialization. */
   workerSignal?: AbortSignal;
   workerStartupView?: import("@schlessera/brain-host-runtime/internal").WorkerStartupView;

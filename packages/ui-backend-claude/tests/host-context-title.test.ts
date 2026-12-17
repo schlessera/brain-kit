@@ -34,3 +34,14 @@ test("title cleanup removes only a complete trailing block and preserves origina
   const nested = store().prepare(wire, { device: "phone" }).text;
   expect(stripHostContextFromTitle(nested)).toBe(wire);
 });
+
+test("a send-time line leaves the title unchanged (#5713)", () => {
+  const { store } = fixture();
+  const wire = store().prepare(
+    "Odysseus sets sail",
+    {},
+    { sendTime: { at: Date.UTC(2026, 6, 12, 6, 14) }, timeZone: "Europe/Athens" },
+  ).text;
+  expect(wire).toContain("sent: 2026-07-12 09:14 +03:00");
+  expect(stripHostContextFromTitle(wire), "TITLE_IGNORES_SEND_TIME").toBe("Odysseus sets sail");
+});

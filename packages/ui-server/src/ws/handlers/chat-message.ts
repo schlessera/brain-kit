@@ -15,6 +15,8 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
   { host, ws, connection },
   msg,
 ) => {
+  // The host's own receipt time, before attachments resolve (#5713).
+  const sentAt = Date.now();
   if (msg.handoff) {
     await startHandoff(host, ws, { ...msg, handoff: msg.handoff }, connection);
     return;
@@ -113,6 +115,7 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       ? { outputSpeed: msg.outputSpeed }
       : {}),
     client: msg.client,
+    sentAt,
     source: msg.source,
     draftId: msg.draftId,
     ...(msg.profileDraftId && !msg.sessionId ? { profileDraftId: msg.profileDraftId } : {}),

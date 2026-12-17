@@ -539,20 +539,25 @@ export async function openPiWorkerSession(
       claimTurnTempClose();
       // The send is inside the lifecycle: an oversized prompt still ends the
       // worker and removes its turn temp.
-      const preparedPrompt = promptContext?.prepare(text, {
-        device: env.client
-          ? describeClient(env.client)
-          : "Device unknown; hardware probe results are withheld until known.",
-        sandbox: sandboxNote,
-        capabilities: JSON.stringify({ ...(env.currentCaps ?? env.caps), ...env.currentSurface }),
-        ...(env.turnBudgetMs && env.turnBudgetMs > 0
-          ? {
-              timeout: `The host hard budget for this turn is ${env.turnBudgetMs} ms (about ${Math.round(env.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
-            }
-          : {}),
-        ...(env.sessionBudgetLimits ? { limits: env.sessionBudgetLimits } : {}),
-        ...(env.budgetContext ? { budget: env.budgetContext } : {}),
-      });
+      const preparedPrompt = promptContext?.prepare(
+        text,
+        {
+          device: env.client
+            ? describeClient(env.client)
+            : "Device unknown; hardware probe results are withheld until known.",
+          sandbox: sandboxNote,
+          capabilities: JSON.stringify({ ...(env.currentCaps ?? env.caps), ...env.currentSurface }),
+          ...(env.turnBudgetMs && env.turnBudgetMs > 0
+            ? {
+                timeout: `The host hard budget for this turn is ${env.turnBudgetMs} ms (about ${Math.round(env.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
+              }
+            : {}),
+          ...(env.sessionBudgetLimits ? { limits: env.sessionBudgetLimits } : {}),
+          ...(env.budgetContext ? { budget: env.budgetContext } : {}),
+        },
+        // When it was sent, only when that is news (#5713).
+        { sendTime: env.sendTime, timeZone: env.client?.timeZone },
+      );
       state.ownedPrompt = preparedPrompt
         ? { ...preparedPrompt, images: Boolean(options?.images?.length) }
         : undefined;
