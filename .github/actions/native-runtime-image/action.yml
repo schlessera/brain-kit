@@ -1,0 +1,14 @@
+name: Native runtime image cache
+description: Restore content-addressed cache for brain-kit-native-runtime:1 keyed by scripts/native-proof/Dockerfile.
+runs:
+  using: composite
+  steps:
+    - name: Compute native runtime image cache key
+      id: key
+      shell: bash
+      run: bun scripts/native-image-cache.ts key
+    - name: Restore cached native runtime image
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: tmp/native-runtime-image-cache
+        key: ${{ steps.key.outputs.key }}

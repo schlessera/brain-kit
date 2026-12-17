@@ -143,13 +143,13 @@ jobs:
         run: bun scripts/ci-verify-summary.ts
 
   build:
-    # One workspace build per run (#5257): pack, browser, layout, endurance and
-    # browser_determinism unpack this job's dist/ and build info instead of
-    # compiling every package again. A tar archive keeps the bins' modes.
-    # A pull request builds here, after its plan and only for a selected
-    # consumer; every other event builds in build_early (#5808).
+    # One workspace build per run (#5257): pack, runtime, browser, layout,
+    # captures, endurance and browser_determinism unpack this job's dist/ and
+    # build info instead of compiling every package again. A tar archive keeps
+    # the bins' modes. A pull request builds here, after its plan and only for a
+    # selected consumer; every other event builds in build_early (#5808).
     needs: changeset
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changeset.result == 'success' && (needs.changeset.outputs.pack == 'true' || needs.changeset.outputs.browser == 'true' || needs.changeset.outputs.layout == 'true' || needs.changeset.outputs.endurance == 'true' || needs.changeset.outputs.browser_determinism == 'true') }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changeset.result == 'success' && (needs.changeset.outputs.pack == 'true' || needs.changeset.outputs.runtime == 'true' || needs.changeset.outputs.browser == 'true' || needs.changeset.outputs.layout == 'true' || needs.changeset.outputs.captures == 'true' || needs.changeset.outputs.endurance == 'true' || needs.changeset.outputs.browser_determinism == 'true') }}
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
@@ -273,8 +273,8 @@ jobs:
             tmp/unit-worker-diagnostics/
 
   runtime:
-    needs: changeset
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.runtime == 'true' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.runtime == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     runs-on: ubuntu-24.04
     # 12 minutes setup + unchanged 15 minutes proof + 3 minutes for other steps (#2658).
     timeout-minutes: 30
@@ -284,6 +284,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/setup
+      - name: Start runtime setup beside planning
+        timeout-minutes: 12
+        run: bash scripts/ci-runtime-setup.sh --start
+      - name: Download the shared workspace build
+        uses: ./.github/actions/workspace-build
       - name: Recompute affected proof on the actual checkout
         uses: ./.github/actions/plan
         with:
@@ -291,10 +296,12 @@ jobs:
       - name: Real Chrome and offline Linux namespace prerequisites
         id: runtime_setup
         timeout-minutes: 12
-        run: bash scripts/ci-runtime-setup.sh --native
+        run: bash scripts/ci-runtime-setup.sh --wait
       - name: Complete runtime proof
         id: runtime_proof
         timeout-minutes: 15
+        env:
+          BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
         run: bun scripts/ci-proof.ts runtime
       - name: Environment setup and proof outcomes
         if: always()
@@ -329,14 +336,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/setup
+      - name: Start native host setup beside planning
+        timeout-minutes: 12
+        run: bash scripts/ci-runtime-setup.sh --start --native-host
       - name: Recompute affected proof on the actual checkout
         uses: ./.github/actions/plan
         with:
           red-main-oid: ${{ needs.changeset.outputs.red_main_oid }}
-      - name: Real Chrome and offline Linux namespace prerequisites
+      - name: Restore cached native runtime image
+        uses: ./.github/actions/native-runtime-image
+      - name: Real Chrome, native host and offline Linux namespace prerequisites
         id: runtime_setup
         timeout-minutes: 12
-        run: bash scripts/ci-runtime-setup.sh --native
+        run: bash scripts/ci-runtime-setup.sh --wait --native-image-cache tmp/native-runtime-image-cache
       - uses: ./.github/actions/native-host-trace-start
       - name: Complete native hosted runtime proof
         id: runtime_proof
@@ -438,8 +450,8 @@ jobs:
             tmp/hygiene-proof/
 
   captures:
-    needs: changeset
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.captures == 'true' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.captures == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -448,11 +460,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/setup
+      - name: Download the shared workspace build
+        uses: ./.github/actions/workspace-build
       - name: Recompute affected proof on the actual checkout
         uses: ./.github/actions/plan
         with:
           red-main-oid: ${{ needs.changeset.outputs.red_main_oid }}
       - name: Complete captures proof
+        env:
+          BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
         run: bun scripts/ci-proof.ts captures
       - name: Proof receipts and failure diagnostics
         if: always()

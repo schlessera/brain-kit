@@ -203,3 +203,114 @@ test.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+test.skipIf(process.platform !== "linux")(
+  "native-host staged setup overlaps single-pass apt installation with cached image preparation and fails closed on either error",
+  () => {
+    for (const imageFails of [false, true]) {
+      const dir = tempDir("ithaca-native-host-setup-"),
+        bin = join(dir, "bin"),
+        log = join(dir, "commands"),
+        githubEnv = join(dir, "github-env"),
+        cacheDir = join(dir, "image-cache");
+      mkdirSync(bin);
+      mkdirSync(cacheDir);
+      writeFileSync(log, "");
+      const script = (name: string, body: string) =>
+        writeFileSync(join(bin, name), `#!/bin/bash\nset -euo pipefail\n${body}\n`, {
+          mode: 0o755,
+        });
+      for (const command of ["bash", "mktemp", "rmdir", "setsid", "flock", "cat", "sleep"])
+        symlinkSync(Bun.which(command)!, join(bin, command));
+      script(
+        "timeout",
+        `[[ "$1" == "--kill-after=5" && "$2" == 720 ]] || exit 97
+exec "${Bun.which("timeout")!}" "$@"`,
+      );
+      script(
+        "sudo",
+        `printf 'sudo %s\\n' "$*" >> "$SETUP_LOG"
+case "$1" in
+  apt-get) exec "$@" ;;
+  test) [[ "$*" == 'test -s /etc/apt/sources.list.d/ubuntu.sources' ]] ;;
+  modprobe|sysctl|apparmor_parser) exit 0 ;;
+  *) exit 99 ;;
+esac`,
+      );
+      script(
+        "apt-get",
+        `printf 'apt-get %s\\n' "$*" >> "$SETUP_LOG"
+if [[ " $* " == *' install '* ]]; then
+  until [[ -f "$TMPDIR/image-ran" ]]; do
+    if (( SECONDS > ${Math.ceil(watchdogMs(10_000) / 1000)} )); then echo 'native host install was serialized' >&2; exit 98; fi
+    sleep 0.05
+  done
+fi`,
+      );
+      script("docker", `printf 'docker %s\\n' "$*" >> "$SETUP_LOG"\necho '["name=apparmor"]'`);
+      script(
+        "bun",
+        `printf 'bun %s\\n' "$*" >> "$SETUP_LOG"
+[[ "$1" == "scripts/native-image-cache.ts" && "$2" == "prepare" ]] || exit 96
+printf '' > "$TMPDIR/image-ran"
+${imageFails ? "echo 'simulated cache prepare failure' >&2; exit 37" : "exit 0"}`,
+      );
+      script("bwrap", "exit 0");
+      script("google-chrome-stable", "echo 'Chromium fixture'");
+
+      const baseEnv = {
+        PATH: bin,
+        TMPDIR: dir,
+        SETUP_LOG: log,
+        GITHUB_ENV: githubEnv,
+        RUNNER_TEMP: dir,
+      };
+      const start = Bun.spawnSync(
+        ["/bin/bash", join(ROOT, "scripts/ci-runtime-setup.sh"), "--start", "--native-host"],
+        { cwd: ROOT, env: baseEnv, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(start.exitCode, start.stderr.toString()).toBe(0);
+      const env = Object.fromEntries(
+        readFileSync(githubEnv, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
+      const wait = Bun.spawnSync(
+        [
+          "/bin/bash",
+          join(ROOT, "scripts/ci-runtime-setup.sh"),
+          "--wait",
+          "--native-image-cache",
+          cacheDir,
+        ],
+        { cwd: ROOT, env: { ...baseEnv, ...env }, stdout: "pipe", stderr: "pipe" },
+      );
+      const commands = readFileSync(log, "utf8");
+      expect(commands.match(/^apt-get .* install /gm), "SINGLE_APT_INSTALL_PASS").toHaveLength(1);
+      expect(commands, "NATIVE_HOST_PACKAGES_IN_ONE_PASS").toContain(
+        "install --yes bubblewrap iproute2 poppler-utils btrfs-progs build-essential apparmor",
+      );
+      expect(commands, "KERNEL_MODULES_AND_APPARMOR_LOADED").toContain("sudo modprobe loop");
+      expect(commands).toContain("sudo modprobe btrfs");
+      expect(commands).toContain(
+        "sudo apparmor_parser --replace --warn=all scripts/native-proof/apparmor.profile",
+      );
+      expect(commands, "NO_DIRECT_DOCKER_BUILD_ON_WAIT_CACHE_PATH").not.toContain("docker build");
+      expect(commands, "IMAGE_CACHE_PREPARE_INVOKED").toContain(
+        `bun scripts/native-image-cache.ts prepare ${cacheDir}`,
+      );
+      if (imageFails) {
+        expect(wait.exitCode, "IMAGE_PREPARE_FAILURE_IS_FATAL").toBe(37);
+        expect(readFileSync(githubEnv, "utf8"), "NO_CHROME_PUBLISHED_ON_IMAGE_ERROR").not.toContain(
+          "PUPPETEER_EXECUTABLE_PATH",
+        );
+      } else {
+        expect(wait.exitCode, wait.stderr.toString()).toBe(0);
+        expect(readFileSync(githubEnv, "utf8")).toContain(
+          `PUPPETEER_EXECUTABLE_PATH=${bin}/google-chrome-stable`,
+        );
+      }
+    }
+  },
+);

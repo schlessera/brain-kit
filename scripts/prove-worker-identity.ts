@@ -2,6 +2,7 @@
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   mkdtempSync,
   mkdirSync,
   openSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
+import { runBounded } from "./captures/pool.js";
 import {
   applicationQualificationSelected,
   applicationQualificationScenario,
@@ -130,6 +132,58 @@ process.exitCode = code;
   };
 }
 
+export const DEFAULT_IDENTITY_LOOP_MINOR = 1790;
+export const COMPANION_IDENTITY_LOOP_MINOR = 1791;
+
+export interface CompileHelperTask {
+  label: string;
+  source: string;
+  output: string;
+  log: string;
+}
+
+/** Compile identity C helper binaries concurrently on the host with bounded parallelism. */
+export async function compileIdentityHelpers(
+  tasks: readonly CompileHelperTask[],
+  concurrency = 8,
+): Promise<void> {
+  await runBounded(tasks, concurrency, async (task) => {
+    const child = Bun.spawn(["cc", "-O2", "-Wall", "-Wextra", task.source, "-o", task.output], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    writeFileSync(task.log, stdout + stderr);
+    if (exitCode !== 0) throw Error(`${task.label} compilation failed; inspect ${task.log}`);
+    chmodSync(task.output, 0o755); // Host binary is never setuid; installation is container-only.
+  });
+}
+
+/** Validate syntax of all generated Python fault scripts in a single isolated python3 invocation. */
+export function validateFaultScriptsBatch(
+  scripts: readonly { name: string; path: string }[],
+): void {
+  if (!scripts.length) return;
+  const program = `import ast, json, sys
+for entry in json.loads(sys.argv[1]):
+    try:
+        ast.parse(open(entry["path"]).read(), filename=entry["name"])
+    except SyntaxError as error:
+        print(f"Invalid fault fixture {entry['name']}: {error}", file=sys.stderr)
+        sys.exit(1)`;
+  const parsed = Bun.spawnSync(["python3", "-I", "-S", "-c", program, JSON.stringify(scripts)], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (parsed.exitCode !== 0) {
+    throw Error(parsed.stderr.toString().trim() || "Invalid fault fixture script");
+  }
+}
+
 export function workerIdentityDockerArgs(
   source: string,
   artifact: string,
@@ -138,7 +192,11 @@ export function workerIdentityDockerArgs(
   apparmor: boolean,
   variants: { db: boolean; boot: boolean; prune: boolean; inventory: boolean; scratch: boolean },
   bun: string,
+  loopMinor = DEFAULT_IDENTITY_LOOP_MINOR,
 ): string[] {
+  if (!Number.isSafeInteger(loopMinor) || loopMinor < 1790 || loopMinor > 1899) {
+    throw Error(`Invalid worker identity loop minor: ${loopMinor}`);
+  }
   const capabilities = [
     "SYS_ADMIN",
     "SYS_CHROOT",
@@ -158,13 +216,16 @@ export function workerIdentityDockerArgs(
     "--rm",
     "--pull=never",
     "--network=none",
+    ...(loopMinor !== DEFAULT_IDENTITY_LOOP_MINOR
+      ? [`--env=BRAIN_NATIVE_PROOF_LOOP_MINOR=${loopMinor}`]
+      : []),
     "--cap-drop=ALL",
     ...capabilities.map((cap) => `--cap-add=${cap}`),
     `--security-opt=seccomp=${join(source, "scripts/native-proof/seccomp.json")}`,
     ...(apparmor ? ["--security-opt=apparmor=brain-kit-native-proof"] : []),
     "--security-opt=systempaths=unconfined",
     "--device=/dev/loop-control",
-    "--device-cgroup-rule=b 7:1790 rwm",
+    `--device-cgroup-rule=b 7:${loopMinor} rwm`,
     "--mount",
     `type=bind,source=${dirname(artifact)},target=/proof-runs`,
     "--mount",
@@ -213,6 +274,7 @@ export function identityNativeFixture(
     applicationScenario?: string;
     bootPruneCapture: boolean;
     omitProbeStatePlacement: boolean;
+    phases?: "all" | "core" | "prepared-consumer";
   },
 ): string {
   const {
@@ -224,11 +286,18 @@ export function identityNativeFixture(
     applicationScenario,
     bootPruneCapture,
     omitProbeStatePlacement,
+    phases = "all",
   } = options;
+  const commands =
+    phases === "core"
+      ? `run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/scripts/native-proof/identity-manager.native.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/host-runtime/tests/fixtures/ordinary-identity-root.ts"], timeout=${applicationTimeoutMs / 1000})`
+      : phases === "prepared-consumer"
+        ? `run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts", "--cleanup-failure"], timeout=180)`
+        : `run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/scripts/native-proof/identity-manager.native.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/host-runtime/tests/fixtures/ordinary-identity-root.ts"], timeout=${applicationTimeoutMs / 1000})\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts", "--cleanup-failure"], timeout=180)`;
   let text = changed(
     fixture,
     'run(["/usr/local/bin/bun", "--no-env-file", "test", "--timeout", "30000", str(pathlib.Path(__file__).with_name("hosted-app.test.ts"))], timeout=HOSTED_TIMEOUT)',
-    `run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/scripts/native-proof/identity-manager.native.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/host-runtime/tests/fixtures/ordinary-identity-root.ts"], timeout=${applicationTimeoutMs / 1000})\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts", "--cleanup-failure"], timeout=180)`,
+    commands,
   );
   // Variants run without the native fixture's neighboring files. Embed the
   // pure timeout module under its own name so its CLI entrypoint stays inert.
@@ -422,18 +491,8 @@ if (import.meta.main) {
       );
     }
     const helperSource = join(source, "packages/host-runtime/tests/fixtures/identity-helper.c");
+    const helperSourceText = readFileSync(helperSource, "utf8");
     const helper = join(artifact, "identity-helper");
-    const compile = Bun.spawnSync(["cc", "-O2", "-Wall", "-Wextra", helperSource, "-o", helper], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    writeFileSync(
-      join(artifact, "compile.log"),
-      compile.stdout.toString() + compile.stderr.toString(),
-    );
-    if (compile.exitCode !== 0)
-      throw Error(`Identity fixture compilation failed; inspect ${artifact}`);
-    chmodSync(helper, 0o755); // Host binary is never setuid; installation is container-only.
     const filter = join(artifact, "filesystem-filter.py");
     writeFileSync(filter, WORKER_FILESYSTEM_FILTER_PROGRAM);
     let helperScript = readFileSync(
@@ -464,21 +523,11 @@ if (import.meta.main) {
     writeFileSync(
       nonDroppingC,
       changed(
-        readFileSync(helperSource, "utf8"),
+        helperSourceText,
         "/usr/local/lib/brain-identity-fixture/helper.py",
         "/usr/local/lib/brain-identity-fixture/non-dropping.py",
       ),
     );
-    const nonDroppingCompile = Bun.spawnSync(
-      ["cc", "-O2", "-Wall", "-Wextra", nonDroppingC, "-o", nonDroppingHelper],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    writeFileSync(
-      join(artifact, "compile-non-dropping.log"),
-      nonDroppingCompile.stdout.toString() + nonDroppingCompile.stderr.toString(),
-    );
-    if (nonDroppingCompile.exitCode !== 0) throw Error("Non-dropping fixture compilation failed");
-    chmodSync(nonDroppingHelper, 0o755);
     const faultEdits: Record<string, [string, string]> = {
       "malformed-status": [
         "    send(connection, {})\n    connection.close()",
@@ -537,7 +586,21 @@ if (import.meta.main) {
         "    time.sleep(1.5)\n    deadline, previous = time.monotonic() + 2, None",
       ],
     };
-    const faultHashes: Record<string, { script: string; binary: string }> = {};
+    const compileTasks: CompileHelperTask[] = [
+      {
+        label: "Identity fixture",
+        source: helperSource,
+        output: helper,
+        log: join(artifact, "compile.log"),
+      },
+      {
+        label: "Non-dropping fixture",
+        source: nonDroppingC,
+        output: nonDroppingHelper,
+        log: join(artifact, "compile-non-dropping.log"),
+      },
+    ];
+    const faultScripts: Array<{ name: string; path: string; script: string; binary: string }> = [];
     for (const [name, [before, after]] of Object.entries(faultEdits)) {
       const followup = faultFollowups[name];
       const script = followup
@@ -545,39 +608,28 @@ if (import.meta.main) {
           : changed(helperScript, before, after),
         scriptPath = join(artifact, `fault-${name}.py`);
       writeFileSync(scriptPath, script);
-      const parsed = Bun.spawnSync(
-        [
-          "python3",
-          "-I",
-          "-S",
-          "-c",
-          "import ast,sys;ast.parse(open(sys.argv[1]).read())",
-          scriptPath,
-        ],
-        { stdout: "pipe", stderr: "pipe" },
-      );
-      if (parsed.exitCode !== 0)
-        throw Error(`Invalid fault fixture ${name}: ${parsed.stderr.toString()}`);
       const cPath = join(artifact, `fault-${name}.c`),
         binary = join(artifact, `identity-helper-fault-${name}`);
       writeFileSync(
         cPath,
         changed(
-          readFileSync(helperSource, "utf8"),
+          helperSourceText,
           "/usr/local/lib/brain-identity-fixture/helper.py",
           `/usr/local/lib/brain-identity-fixture/fault-${name}.py`,
         ),
       );
-      const built = Bun.spawnSync(["cc", "-O2", "-Wall", "-Wextra", cPath, "-o", binary], {
-        stdout: "pipe",
-        stderr: "pipe",
+      compileTasks.push({
+        label: `Fault fixture ${name}`,
+        source: cPath,
+        output: binary,
+        log: join(artifact, `compile-fault-${name}.log`),
       });
-      writeFileSync(
-        join(artifact, `compile-fault-${name}.log`),
-        built.stdout.toString() + built.stderr.toString(),
-      );
-      if (built.exitCode !== 0) throw Error(`Fault fixture compilation failed: ${name}`);
-      chmodSync(binary, 0o755);
+      faultScripts.push({ name, path: scriptPath, script, binary });
+    }
+    validateFaultScriptsBatch(faultScripts);
+    await compileIdentityHelpers(compileTasks);
+    const faultHashes: Record<string, { script: string; binary: string }> = {};
+    for (const { name, script, binary } of faultScripts) {
       faultHashes[name] = { script: hash(script), binary: hash(readFileSync(binary)) };
     }
     const applicationPhases = ordinaryIdentityPhases({
@@ -595,10 +647,23 @@ if (import.meta.main) {
       240_000 +
       Math.max(0, applicationTimeoutMs - 180_000) +
       (nativePhaseOnly ? 0 : 2 * (SDK_RELAY_PROFILE_TIMEOUT_MS - SDK_RELAY_SINGLE_TURN_TIMEOUT_MS));
+    const parallelComplete =
+      !mutation &&
+      !sharedGit &&
+      !privateGitInputs &&
+      !nativePhaseOnly &&
+      !applicationQualification &&
+      !probeStatePlacement &&
+      !collectorInventory &&
+      !scratchMask &&
+      !ownedPruneDiagnostic &&
+      !bootPruneCapture &&
+      !applicationScenario;
+    const rawNativeFixture = readFileSync(join(source, "scripts/native-proof/fixture.py"), "utf8");
     const nativeFixturePath = join(artifact, "identity-fixture.py");
     writeFileSync(
       nativeFixturePath,
-      identityNativeFixture(readFileSync(join(source, "scripts/native-proof/fixture.py"), "utf8"), {
+      identityNativeFixture(rawNativeFixture, {
         applicationTimeoutMs,
         sharedGit,
         privateGitInputs,
@@ -607,12 +672,10 @@ if (import.meta.main) {
         applicationScenario,
         bootPruneCapture,
         omitProbeStatePlacement,
+        phases: parallelComplete ? "core" : "all",
       }),
     );
-    const setup = join(artifact, "setup.sh");
-    writeFileSync(
-      setup,
-      `set -eu
+    const setupBody = (runBlock: string) => `set -eu
 mkdir -p /usr/local/lib/brain-identity-fixture /run/brain-identity-fixture
 chmod 700 /run/brain-identity-fixture
 cp /fixture-helper /usr/local/bin/identity-helper
@@ -669,19 +732,8 @@ printf 'Odysseus private server sentinel' > /identity-server-private/sentinel
 chown 21001:21001 /identity-server-private/sentinel
 chmod ${mutation === "sentinel-modes" ? "640" : "600"} /identity-server-private/sentinel
 set +e
-setpriv --reuid 21001 --regid 21001 --clear-groups env BRAIN_UI_WORKER_IDENTITY_HELPER=/usr/local/bin/identity-helper /usr/local/bin/bun --preload /repo/scripts/test-network-child-preload.ts /repo/packages/host-runtime/tests/identity-broker-qualification.native.ts
-case_code=$?
+${runBlock}
 set -e
-if [ "$case_code" = 0 ]; then
-  set +e
-  /usr/bin/python3 -I -S /repo/scripts/native-proof/checkpoint-reader-controls.py
-  case_code=$?
-  if [ "$case_code" = 0 ]; then
-    /usr/bin/python3 -I -S /fixture-variants/identity-fixture.py claude 1000
-    case_code=$?
-  fi
-  set -e
-fi
 /usr/bin/python3 -I -S - <<'PY_CLEANUP'
 import json,os,pathlib,time
 records=pathlib.Path('/run/brain-identity-fixture')
@@ -705,25 +757,26 @@ for attempt in range(250):
 else:raise RuntimeError('IDENTITY_OWNED_RESOURCES_REMAIN: '+repr(dict(records=held,sources=sources,workers=workers)))
 PY_CLEANUP
 exit "$case_code"
-`,
+`;
+    const completeRunBlock = `setpriv --reuid 21001 --regid 21001 --clear-groups env BRAIN_UI_WORKER_IDENTITY_HELPER=/usr/local/bin/identity-helper /usr/local/bin/bun --preload /repo/scripts/test-network-child-preload.ts /repo/packages/host-runtime/tests/identity-broker-qualification.native.ts
+case_code=$?
+set -e
+if [ "$case_code" = 0 ]; then
+  set +e
+  /usr/bin/python3 -I -S /repo/scripts/native-proof/checkpoint-reader-controls.py
+  case_code=$?
+  if [ "$case_code" = 0 ]; then
+    /usr/bin/python3 -I -S /fixture-variants/identity-fixture.py claude 1000
+    case_code=$?
+  fi
+fi`;
+    const fixtureOnlyRunBlock = `/usr/bin/python3 -I -S /fixture-variants/identity-fixture.py claude 1000
+case_code=$?`;
+    const setup = join(artifact, "setup.sh");
+    writeFileSync(
+      setup,
+      setupBody(nativePhaseOnly || parallelComplete ? fixtureOnlyRunBlock : completeRunBlock),
     );
-    if (nativePhaseOnly) {
-      // Separately named partial proof; the complete default setup stays intact.
-      const complete = readFileSync(setup, "utf8");
-      const begin =
-        "setpriv --reuid 21001 --regid 21001 --clear-groups env BRAIN_UI_WORKER_IDENTITY_HELPER=/usr/local/bin/identity-helper";
-      const end = "/usr/bin/python3 -I -S - <<'PY_CLEANUP'";
-      const first = complete.indexOf(begin),
-        last = complete.indexOf(end, first);
-      if (first < 0 || last < first || complete.indexOf(begin, first + 1) !== -1)
-        throw Error("Native phase selector anchors changed");
-      writeFileSync(
-        setup,
-        complete.slice(0, first) +
-          "/usr/bin/python3 -I -S /fixture-variants/identity-fixture.py claude 1000\ncase_code=$?\nset -e\n" +
-          complete.slice(last),
-      );
-    }
     const inspect = Bun.spawnSync(["docker", "image", "inspect", image, "--format", "{{.Id}}"], {
       stdout: "pipe",
       stderr: "pipe",
@@ -822,66 +875,154 @@ exit "$case_code"
     };
     writeFileSync(join(artifact, "environment.json"), JSON.stringify(metadata, null, 2));
     writeFileSync(join(artifact, "native-environment.json"), JSON.stringify({ apparmor }));
-    const container = `brain-kit-identity-proof-${crypto.randomUUID()}`;
-    const argv = workerIdentityDockerArgs(
-      source,
-      artifact,
-      container,
-      image,
-      apparmor,
-      {
-        db: !!dbVariant,
-        boot: !!bootVariant,
-        prune: !!pruneVariant,
-        inventory: !!inventoryVariant,
-        scratch: scratchMask,
-      },
-      realpathSync(process.execPath),
-    );
-    console.log(`Worker identity proof artifacts: ${artifact}`);
-    const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const forward = (signal: NodeJS.Signals) => child.kill(signal);
-    for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, forward);
-    let code: number | undefined, cleanupFailure: Error | undefined, captureFailure: unknown;
-    const timeout = setTimeout(() => child.kill("SIGTERM"), containerTimeoutMs);
-    const capture = (stream: ReadableStream<Uint8Array>, channel: "stdout" | "stderr") =>
-      streamChannelToLog(stream, join(artifact, channel + ".log"), (text) => {
-        if (channel === "stdout") process.stdout.write(text);
-        else process.stderr.write(text);
-      });
-    try {
-      const [, , exit] = await Promise.all([
-        capture(child.stdout, "stdout"),
-        capture(child.stderr, "stderr"),
-        child.exited,
-      ]);
-      code = exit;
-    } catch (error) {
-      captureFailure = error;
-    } finally {
-      clearTimeout(timeout);
-      for (const signal of ["SIGINT", "SIGTERM"] as const) process.off(signal, forward);
-      const removed = Bun.spawnSync(["docker", "rm", "--force", container], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      if (removed.exitCode !== 0 && !/No such container/.test(removed.stderr.toString()))
-        cleanupFailure = Error("Identity proof owned container cleanup unconfirmed");
+    const bunPath = realpathSync(process.execPath);
+    const variantFlags = {
+      db: !!dbVariant,
+      boot: !!bootVariant,
+      prune: !!pruneVariant,
+      inventory: !!inventoryVariant,
+      scratch: scratchMask,
+    };
+
+    const runIdentityContainer = async (input: {
+      label: string;
+      runArtifact: string;
+      loopMinor: number;
+    }) => {
+      const container = `brain-kit-identity-proof-${input.label}-${crypto.randomUUID()}`;
+      const argv = workerIdentityDockerArgs(
+        source,
+        input.runArtifact,
+        container,
+        image,
+        apparmor,
+        variantFlags,
+        bunPath,
+        input.loopMinor,
+      );
+      console.log(
+        `Worker identity proof (${input.label}, loop ${input.loopMinor}) artifacts: ${input.runArtifact}`,
+      );
+      const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const forward = (signal: NodeJS.Signals) => child.kill(signal);
+      for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, forward);
+      let code: number | undefined, cleanupFailure: Error | undefined, captureFailure: unknown;
+      const timeout = setTimeout(() => child.kill("SIGTERM"), containerTimeoutMs);
+      const capture = (stream: ReadableStream<Uint8Array>, channel: "stdout" | "stderr") =>
+        streamChannelToLog(stream, join(input.runArtifact, channel + ".log"), (text) => {
+          if (channel === "stdout") process.stdout.write(text);
+          else process.stderr.write(text);
+        });
+      try {
+        const [, , exit] = await Promise.all([
+          capture(child.stdout, "stdout"),
+          capture(child.stderr, "stderr"),
+          child.exited,
+        ]);
+        code = exit;
+      } catch (error) {
+        captureFailure = error;
+      } finally {
+        clearTimeout(timeout);
+        for (const signal of ["SIGINT", "SIGTERM"] as const) process.off(signal, forward);
+        const removed = Bun.spawnSync(["docker", "rm", "--force", container], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (removed.exitCode !== 0 && !/No such container/.test(removed.stderr.toString()))
+          cleanupFailure = Error(
+            `Identity proof (${input.label}) owned container cleanup unconfirmed`,
+          );
+        writeFileSync(
+          join(input.runArtifact, "cleanup.json"),
+          JSON.stringify({
+            container,
+            loopMinor: input.loopMinor,
+            removed: cleanupFailure === undefined,
+          }),
+        );
+      }
+      if (cleanupFailure) throw cleanupFailure;
+      if (captureFailure) throw captureFailure;
+      if (code !== 0)
+        throw Error(
+          `Worker identity qualification (${input.label}) failed (${code}); inspect ${input.runArtifact}. No skip is passing proof.`,
+        );
+      return { container, exitCode: code, artifact: input.runArtifact, loopMinor: input.loopMinor };
+    };
+
+    if (parallelComplete) {
+      const companionArtifact = mkdtempSync(join(output, "run-companion-"));
+      chmodSync(companionArtifact, 0o755);
+      for (const name of [
+        "identity-helper",
+        "helper.py",
+        "non-dropping.py",
+        "identity-helper-non-dropping",
+        "filesystem-filter.py",
+        ...Object.keys(faultEdits).flatMap((fault) => [
+          `fault-${fault}.py`,
+          `identity-helper-fault-${fault}`,
+        ]),
+      ]) {
+        copyFileSync(join(artifact, name), join(companionArtifact, name));
+        if (name.startsWith("identity-helper")) chmodSync(join(companionArtifact, name), 0o755);
+      }
       writeFileSync(
-        join(artifact, "cleanup.json"),
-        JSON.stringify({ container, removed: cleanupFailure === undefined }),
+        join(companionArtifact, "identity-fixture.py"),
+        identityNativeFixture(rawNativeFixture, {
+          applicationTimeoutMs,
+          sharedGit: false,
+          privateGitInputs: false,
+          applicationQualification: false,
+          probeStatePlacement: false,
+          applicationScenario: undefined,
+          bootPruneCapture: false,
+          omitProbeStatePlacement: false,
+          phases: "prepared-consumer",
+        }),
+      );
+      writeFileSync(join(companionArtifact, "setup.sh"), setupBody(completeRunBlock));
+      writeFileSync(
+        join(companionArtifact, "native-environment.json"),
+        JSON.stringify({ apparmor }),
+      );
+      const [primary, companion] = await Promise.all([
+        runIdentityContainer({
+          label: "core",
+          runArtifact: artifact,
+          loopMinor: DEFAULT_IDENTITY_LOOP_MINOR,
+        }),
+        runIdentityContainer({
+          label: "companion",
+          runArtifact: companionArtifact,
+          loopMinor: COMPANION_IDENTITY_LOOP_MINOR,
+        }),
+      ]);
+      writeFileSync(
+        join(artifact, "receipt.json"),
+        JSON.stringify(
+          {
+            ...metadata,
+            result: "pass",
+            exitCode: primary.exitCode,
+            parallelContainers: { primary, companion },
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      const primary = await runIdentityContainer({
+        label: "single",
+        runArtifact: artifact,
+        loopMinor: DEFAULT_IDENTITY_LOOP_MINOR,
+      });
+      writeFileSync(
+        join(artifact, "receipt.json"),
+        JSON.stringify({ ...metadata, result: "pass", exitCode: primary.exitCode }, null, 2),
       );
     }
-    if (cleanupFailure) throw cleanupFailure;
-    if (captureFailure) throw captureFailure;
-    if (code !== 0)
-      throw Error(
-        `Worker identity qualification failed (${code}); inspect ${artifact}. No skip is passing proof.`,
-      );
-    writeFileSync(
-      join(artifact, "receipt.json"),
-      JSON.stringify({ ...metadata, result: "pass", exitCode: code }, null, 2),
-    );
   } catch (error) {
     console.error(error);
     process.exit(1);

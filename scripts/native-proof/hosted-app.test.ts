@@ -2672,7 +2672,9 @@ if (BACKEND === "pi" && APP_UID === 0)
 
 // #2872: one long-lived identity inspector serves every manager operation, and
 // each operation still refuses a changed identity, immutability or qualification.
-if (BACKEND === "pi" && APP_UID === 0)
+// Runs in the healthy pi/0 cell; the expected-failure cell only repeats the
+// release-interruption controls checked by verifyIndexReleaseReproduction.
+if (BACKEND === "pi" && APP_UID === 0 && !RETAIN_INDEX_NAMESPACE)
   test("every native manager check still refuses through one identity inspector", async () => {
     const brain = "/brain-fixture/brain",
       nested = join(brain, "nested-voyage");
