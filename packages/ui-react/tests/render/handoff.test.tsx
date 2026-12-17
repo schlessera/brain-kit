@@ -1344,7 +1344,9 @@ describe("retry on another profile (#5692)", () => {
    * A chat whose last message failed on the weekly limit on `claude`, with the host retaining it. With `earlier`,
    * an answered exchange comes first, so the failed message is not the chat's first.
    */
-  function failedChat(opts: { earlier?: boolean; others?: boolean; supported?: boolean } = {}) {
+  function failedChat(
+    opts: { earlier?: boolean; others?: boolean; supported?: boolean; askImages?: number } = {},
+  ) {
     const { root, socket } = setup();
     act(() => {
       root.stores.provider.setState({
@@ -1372,6 +1374,7 @@ describe("retry on another profile (#5692)", () => {
     );
     const ask: ChatMessage = {
       ...message("user", "Draft a pre-call brief from this council transcript."),
+      ...(opts.askImages ? { attachmentCount: opts.askImages } : {}),
     };
     const failed: ChatMessage = {
       ...message("assistant", ""),
@@ -1469,6 +1472,30 @@ describe("retry on another profile (#5692)", () => {
     expect(root.stores.handoff.getState().sheet).toBeNull();
   });
 
+  test("the new chat's live first message is the retried one, with its images and send time", async () => {
+    const { root, socket, failed } = failedChat({ askImages: 2 });
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    act(() =>
+      socket.deliver({
+        type: "session_info",
+        sessionId: "dst",
+        isNew: true,
+        draftId: sent.draftId,
+        requestId: sent.requestId,
+      }),
+    );
+    await flush();
+    const first = root.stores.chat.getState().buffers.dst!.messages[0]!;
+    expect(first).toMatchObject({
+      role: "user",
+      content: "Draft a pre-call brief from this council transcript.",
+      retried: { offset: 0, sentAt: failed.retrySentAt },
+      attachmentCount: 2,
+    });
+  });
+
   test("a refused one-click retry says why, and the next click is a new request", async () => {
     const { socket } = failedChat();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
@@ -1495,7 +1522,7 @@ describe("retry on another profile (#5692)", () => {
   });
 
   test("a later message opens the review with the failed message below a draft that leaves it out", async () => {
-    const { socket } = failedChat({ earlier: true });
+    const { root, socket } = failedChat({ earlier: true });
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
     expect(screen.q.getByRole("dialog", { name: "Retry on another profile" })).toBeTruthy();
@@ -1509,6 +1536,11 @@ describe("retry on another profile (#5692)", () => {
     expect(socket.frames().some((f) => f.type === "handoff_prepare")).toBe(false);
     expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
     await flush();
+    // A reconnect to a host that has not said it retries on another profile: nothing can be started until it does.
+    act(() => root.stores.handoff.getState().setRetrySupported(null));
+    expect(start().getAttribute("aria-disabled"), "AWAIT_RETRY_HELLO").toBe("true");
+    expect(screen.q.getByText(/waiting for the host/)).toBeTruthy();
+    act(() => root.stores.handoff.getState().setRetrySupported(true));
     fireEvent.click(start());
     const sent = socket.frames().filter((f) => f.type === "chat_message");
     expect(sent).toHaveLength(1);
@@ -1521,7 +1553,11 @@ describe("retry on another profile (#5692)", () => {
 });
 
 describe("a retried first message (#5692)", () => {
-  function renderMessage(content: string, retried: { offset: number; sentAt?: number }) {
+  function renderMessage(
+    content: string,
+    retried: { offset: number; sentAt?: number },
+    extra: Partial<ChatMessage> = {},
+  ) {
     const root = createBrainUiRoot({ storage: null, storagePrefix: "retried-message" });
     roots.push(root);
     root.stores.chat.getState().setActiveSession("dst");
@@ -1535,7 +1571,7 @@ describe("a retried first message (#5692)", () => {
     render(
       <BrainUiProvider root={root}>
         <MessageBubble
-          message={{ ...message("user", content), source: "handoff", retried }}
+          message={{ ...message("user", content), source: "handoff", retried, ...extra }}
           onToolApproval={() => {}}
           onAskUserSubmit={() => {}}
           onAskUserCancel={() => {}}
@@ -1558,6 +1594,11 @@ describe("a retried first message (#5692)", () => {
     );
   });
 
+  test("an image-only retried message still shows what it carried", () => {
+    renderMessage("", { offset: 0 }, { attachmentCount: 1 });
+    expect(screen.q.getByText("1 image")).toBeTruthy();
+  });
+
   test("with no recorded send time it shows none", () => {
     renderMessage("Who sits on the council?", { offset: 0 });
     expect(document.querySelector("[data-retried-from]")!.textContent).not.toContain("sent");
@@ -1573,6 +1614,10 @@ describe("a retried first message (#5692)", () => {
     expect(card.textContent).toContain("Asked: Who called the council?");
     expect(card.textContent).not.toContain("Draft a pre-call brief.");
     expect(card.textContent).not.toContain(HANDOFF_RETRIED_HEADING);
+    // The chat knows the message below too: the card never claims it knows only the card.
+    expect(card.textContent).toContain(
+      "This chat only knows what is in this card and the message below.",
+    );
     expect(screen.q.getByText("Draft a pre-call brief.")).toBeTruthy();
   });
 });

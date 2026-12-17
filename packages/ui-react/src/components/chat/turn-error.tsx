@@ -113,6 +113,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
           ...(asked.ask.attachmentFiles?.length
             ? { attachmentFiles: asked.ask.attachmentFiles }
             : {}),
+          ...(asked.ask.files?.length ? { files: asked.ask.files } : {}),
           ...(asked.ask.attachmentCount || asked.ask.attachments?.length
             ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
             : {}),

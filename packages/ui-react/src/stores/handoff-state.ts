@@ -1,5 +1,9 @@
 import { createStore } from "zustand/vanilla";
-import type { AttachmentFile, ChatSession } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  AttachmentFile,
+  ChatSession,
+  SharedFileMeta,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
 
 /**
@@ -37,6 +41,9 @@ export interface HandoffRetry {
   /** The failed message as the source shows it. */
   text: string;
   attachmentFiles?: AttachmentFile[];
+  /** Its track files, as the source shows them. */
+  files?: SharedFileMeta[];
+  /** Its images. */
   attachmentCount?: number;
   /** When it was first sent; absent when unknown. */
   sentAt?: number;
@@ -79,6 +86,9 @@ interface HandoffSend {
   attachmentFiles?: AttachmentFile[];
   /** A Retry-on's first message (#5692): where the retried request starts in `text`, and when it was sent. */
   retried?: { offset: number; sentAt?: number };
+  /** And what else the retried request carried: its track files and its images (#5692). */
+  files?: SharedFileMeta[];
+  attachmentCount?: number;
 }
 
 export interface HandoffLink {

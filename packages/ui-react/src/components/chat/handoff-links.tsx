@@ -34,7 +34,16 @@ export function useBackendName(): (backendId: string | undefined) => string {
  * the references it was given, and the one sentence that keeps the
  * provenance honest — this chat knows only what the card says.
  */
-export function HandoffCard({ content, files }: { content: string; files?: ReactNode }) {
+export function HandoffCard({
+  content,
+  files,
+  note,
+}: {
+  content: string;
+  files?: ReactNode;
+  /** What the chat knows, when it knows more than the card: a retried message below it (#5692). */
+  note?: string;
+}) {
   const sessionId = useChatStore((s) => s.activeSessionId);
   const source = useHandoffStore((s) => (sessionId ? s.from[sessionId] : undefined));
   const backendName = useBackendName();
@@ -104,9 +113,10 @@ export function HandoffCard({ content, files }: { content: string; files?: React
       {files ? <div className="mt-2">{files}</div> : null}
 
       <p className="mt-3 text-xs text-muted-foreground">
-        {files
-          ? "This chat only knows what is in this card and the files attached to it."
-          : "This chat only knows what is in this card."}
+        {note ??
+          (files
+            ? "This chat only knows what is in this card and the files attached to it."
+            : "This chat only knows what is in this card.")}
       </p>
     </section>
   );

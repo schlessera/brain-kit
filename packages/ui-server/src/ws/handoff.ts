@@ -401,7 +401,9 @@ export async function startHandoff(
     // A retained request's image originals went with their frames: they keep doing so (#5692), and only the rest
     // travel frameless as carried originals do.
     const framed = new Set(
-      (retained?.request.attachments ?? []).flatMap((image) => (image.fileId ? [image.fileId] : [])),
+      (retained?.request.attachments ?? []).flatMap((image) =>
+        image.fileId ? [image.fileId] : [],
+      ),
     );
     if (framed.size)
       attachmentFiles = attachmentFiles.map((file) =>

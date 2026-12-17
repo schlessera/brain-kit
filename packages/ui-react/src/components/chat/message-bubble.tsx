@@ -283,10 +283,22 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
   const { handoff, request } = splitRetried(message.content, message.retried!.offset);
   return (
     <div className="flex w-full flex-col gap-3">
-      {handoff !== null ? <HandoffCard content={handoff} /> : null}
+      {handoff !== null ? (
+        <HandoffCard
+          content={handoff}
+          note="This chat only knows what is in this card and the message below."
+        />
+      ) : null}
       <div className="flex flex-col">
         <UserTurn spoken={false}>
           <UserAttachments message={message} />
+          {!!message.files?.length && (
+            <div className="grid gap-2">
+              {message.files.map((file) => (
+                <AttachmentRow key={file.path} {...trackRowProps(file)} />
+              ))}
+            </div>
+          )}
           {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
           {request ? (
             <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">

@@ -563,7 +563,12 @@ export interface ChatState {
   setTurnRetry(sessionId: string, retry: PendingTurnRetry | null): void;
   setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined, retrySentAt?: number): void;
   /** Mark the user message `requestId` sent as a Retry-on's first message (#5692). */
-  markRetried(key: ChatKey, requestId: string, retried: { offset: number; sentAt?: number }): void;
+  markRetried(
+    key: ChatKey,
+    requestId: string,
+    retried: { offset: number; sentAt?: number },
+    carried?: { files?: SharedFileMeta[]; attachmentCount?: number },
+  ): void;
   /** Per-session transcript buffers, keyed by server sessionId. */
   buffers: Record<string, SessionChat>;
   /**

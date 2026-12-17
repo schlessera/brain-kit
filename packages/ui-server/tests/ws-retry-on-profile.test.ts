@@ -639,7 +639,11 @@ test("a refused Retry-on's key holds nothing once released, so Try again under i
   });
   expect(again.type, JSON.stringify(again)).toBe("result");
   expect(h.starts.pi.at(-1)!.prompt).toBe("Send word to the council again.");
-  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-try-again");
+  const receipt = await h.retrySource(
+    source.sessionId,
+    source.failedTurnId,
+    "retry-after-try-again",
+  );
   expect(receipt.state).toBe("refused");
 });
 

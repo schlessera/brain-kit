@@ -155,6 +155,8 @@ function RetryOnSend({
       text: retry.text,
       providerId: retry.providerId,
       ...(retry.attachmentFiles?.length ? { attachmentFiles: retry.attachmentFiles } : {}),
+      ...(retry.files?.length ? { files: retry.files } : {}),
+      ...(retry.attachmentCount ? { attachmentCount: retry.attachmentCount } : {}),
       retried: { offset: 0, ...(retry.sentAt !== undefined ? { sentAt: retry.sentAt } : {}) },
     });
     const ok = send({
@@ -543,6 +545,7 @@ function HandoffReview({
     setOrigin("user");
   }
 
+  const retrySupported = useHandoffStore((s) => s.retrySupported === true);
   // Only a host that carries them is offered them: an older one would ignore the references (#5708).
   const attachmentsSupported = useHandoffStore((s) => s.attachmentsSupported);
   // From the source as it stands, not the snapshot: a replay that completes after the snapshot (a cached chat
@@ -572,20 +575,23 @@ function HandoffReview({
   const busy = phase.kind === "creating" || phase.kind === "checking";
   const why = !connected
     ? "needs the host"
-    : (destinationWhy(destination, connected, unavailableDestination) ??
-      (over
-        ? "shorten the handoff"
-        : !text.trim()
-          ? "write the handoff"
-          : checking
-            ? "checking references"
-            : carried.length > ATTACHMENT_MAX_FILES
-              ? `carry at most ${ATTACHMENT_MAX_FILES} attached files`
-              : awaitingHost
-                ? "waiting for the host"
-                : awaitingSource
-                  ? "loading this chat"
-                  : undefined));
+    : // A host that does not say it retries on another profile would drop the message (#5692).
+      retry && !retrySupported
+      ? "waiting for the host"
+      : (destinationWhy(destination, connected, unavailableDestination) ??
+        (over
+          ? "shorten the handoff"
+          : !text.trim()
+            ? "write the handoff"
+            : checking
+              ? "checking references"
+              : carried.length > ATTACHMENT_MAX_FILES
+                ? `carry at most ${ATTACHMENT_MAX_FILES} attached files`
+                : awaitingHost
+                  ? "waiting for the host"
+                  : awaitingSource
+                    ? "loading this chat"
+                    : undefined));
 
   function start() {
     if (why || busy || !destination) return;
@@ -611,6 +617,8 @@ function HandoffReview({
               offset: composed.offset,
               ...(retry.sentAt !== undefined ? { sentAt: retry.sentAt } : {}),
             },
+            ...(retry.files?.length ? { files: retry.files } : {}),
+            ...(retry.attachmentCount ? { attachmentCount: retry.attachmentCount } : {}),
           }
         : {}),
     });

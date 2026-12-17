@@ -465,7 +465,11 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         sent.attachmentFiles,
       );
       // A Retry-on's first message reads as the retried request, as its replay will (#5692).
-      if (sent.retried) state.markRetried(frameSessionId, sent.requestId, sent.retried);
+      if (sent.retried)
+        state.markRetried(frameSessionId, sent.requestId, sent.retried, {
+          ...(sent.files?.length ? { files: sent.files } : {}),
+          ...(sent.attachmentCount ? { attachmentCount: sent.attachmentCount } : {}),
+        });
       state.startAssistantMessage(frameSessionId, undefined, sent.requestId);
       handoff.noteCreated(sent.handoffId, frameSessionId, true);
       return frameSessionId;

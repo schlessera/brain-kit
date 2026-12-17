@@ -42,11 +42,11 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       }));
     },
 
-    markRetried(key, requestId, retried) {
+    markRetried(key, requestId, retried, carried) {
       mutateBuffer(key, (chat) => ({
         messages: chat.messages.map((message) =>
           message.role === "user" && message.requestId === requestId
-            ? { ...message, retried }
+            ? { ...message, retried, ...carried }
             : message,
         ),
       }));
