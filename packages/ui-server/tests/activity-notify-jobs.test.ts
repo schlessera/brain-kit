@@ -246,8 +246,16 @@ describe("scheduled job failure items (#5699)", () => {
         run(db, store, "scrape", T0 + day * DAY);
         await tick(T0 + day * DAY + 60_000);
       }
-      notifier.acknowledgeAll();
       const delivered = pushes.length;
+      const id = notifier.inbox()[0]!.id;
+      // Replaying older runs must not walk the count back and cross the
+      // third failure a second time.
+      db.query("DELETE FROM settings WHERE key = 'activity.notify.cursor'").run();
+      await tick(T0 + 4 * DAY);
+      expect(pushes).toHaveLength(delivered);
+      expect(notifier.inbox().map((i) => [i.id, i.failures])).toEqual([[id, 4]]);
+
+      notifier.acknowledgeAll();
       db.query("DELETE FROM settings WHERE key = 'activity.notify.cursor'").run();
       await tick(T0 + 4 * DAY);
       expect(notifier.inbox()).toHaveLength(0);
