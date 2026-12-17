@@ -1,12 +1,13 @@
 /**
  * Provider request-shaping and response-decoding, with `fetch` stubbed.
  *
- * No network: these assert the exact wire shape each vendor documents, because
+ * Offline stubs and loopback transports check the wire shape each vendor documents, because
  * that is where a silent mistake lives — a header in the wrong place, a mask
  * sent as JSON, or a refusal read as success.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { inflateSync } from "node:zlib";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 
 import { PROVIDER_RESPONSE_LIMITS } from "../src/providers/bounded";
 import { estimateGeminiCost, geminiCostFromUsage, geminiProvider } from "../src/providers/gemini";
@@ -15,15 +16,16 @@ import {
   openAiCostFromUsage,
   openaiProvider,
 } from "../src/providers/openai";
-import { hardMask } from "../src/hard-mask";
-import { staticSvgProblem } from "../src/svg";
+import { pngChunks } from "../src/png";
+import { markupProblem } from "../src/markup";
+import { rasterLayers, staticSvgProblem } from "../src/svg";
 import { ImageProviderError, type ImageInput, type ImageRequest } from "../src/types";
-import { grainPng, png, rgbaMask } from "./image-bytes";
-import { rasterLayers } from "../src/svg";
+import { grainPng, jpeg, png, rgbaMask, webp } from "./image-bytes";
 
+const fetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
 const realFetch = globalThis.fetch;
 afterEach(() => {
-  globalThis.fetch = realFetch;
+  Object.defineProperty(globalThis, "fetch", fetchDescriptor);
 });
 
 /** One-shot fetch stub that records what it was called with. */
@@ -96,6 +98,8 @@ describe("openai provider", () => {
       "sk-test",
     );
 
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe("POST");
     expect(calls[0].url).toBe("https://api.openai.com/v1/images/generations");
     const headers = calls[0].init.headers as Record<string, string>;
     expect(headers.Authorization).toBe("Bearer sk-test");
@@ -109,6 +113,7 @@ describe("openai provider", () => {
     });
 
     expect(result.images).toHaveLength(1);
+    expect(result.images[0].mime).toBe("image/png");
     expect(Buffer.from(result.images[0].data).toString()).toBe("fake-png-bytes");
     expect(result.model).toBe(SUNBURST);
     // No usable usage in the reply: the cost is unknown, not a table lookup.
@@ -126,7 +131,7 @@ describe("openai provider", () => {
     });
     const result = await openaiProvider.generate(FLARE, { prompt: "x" }, "k");
     // 60 text in at $5/M + 40 image in at $8/M + 1000 image out at $30/M.
-    expect(result.costUsd).toBeCloseTo((60 * 5 + 40 * 8 + 1000 * 30) / 1_000_000, 10);
+    expect(result.costUsd).toBeCloseTo(0.03062, 10);
     expect(result.costIsEstimate).toBe(true);
     expect(openAiCostFromUsage(SUNBURST, { output_tokens: 1000 })).toBeUndefined();
     expect(
@@ -186,9 +191,68 @@ describe("openai provider", () => {
     expect(form.get("background")).toBe("transparent");
   });
 
+  test("generation preserves an explicit size, count and complexity with mixed image data", async () => {
+    const usage = { output_tokens: 2, input_tokens_details: { text_tokens: 10, image_tokens: 5 } };
+    const calls = stub({
+      data: [{ b64_json: "AAE=" }, {}, { b64_json: "" }, { b64_json: 42 }, { b64_json: "/wI=" }],
+      usage,
+    });
+    const result = await openaiProvider.generate(
+      FLARE,
+      {
+        prompt: "Ithaca",
+        size: "1360x768",
+        aspect: "1:1",
+        n: 2,
+        format: "webp",
+        quality: "medium",
+        complexity: "low",
+      },
+      "k",
+    );
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      model: FLARE,
+      prompt: "Ithaca",
+      size: "1360x768",
+      n: 2,
+      output_format: "webp",
+      quality: "medium",
+      complexity: "low",
+    });
+    expect(result).toMatchObject({ provider: "openai", model: FLARE, usage, costIsEstimate: true });
+    expect(result.images).toEqual([
+      { data: Uint8Array.of(0, 1), mime: "image/webp" },
+      { data: Uint8Array.of(255, 2), mime: "image/webp" },
+    ]);
+  });
+
+  test("aspect becomes pixels and single-image generation omits the count", async () => {
+    const calls = stub({ data: [{ b64_json: PNG_B64 }] });
+    await openaiProvider.generate(
+      SUNBURST,
+      { prompt: "Ithaca", aspect: "9:16", resolution: "2K", transparent: true, n: 1 },
+      "k",
+    );
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      model: SUNBURST,
+      prompt: "Ithaca",
+      quality: "max",
+      complexity: "high",
+      size: "1536x2736",
+      background: "transparent",
+      output_format: "png",
+    });
+  });
+
   test("a custom size is sent as exact pixels", async () => {
     const calls = stub({ data: [{ b64_json: PNG_B64 }] });
-    await openaiProvider.generate(FLARE, { prompt: "x", size: "1360x768", transparent: true }, "k");
+    const result = await openaiProvider.generate(
+      FLARE,
+      { prompt: "x", size: "1360x768", transparent: true },
+      "k",
+    );
+    expect(result.images[0].mime).toBe("image/png");
     expect(JSON.parse(calls[0].init.body as string)).toMatchObject({
       size: "1360x768",
       background: "transparent",
@@ -221,38 +285,113 @@ describe("openai provider", () => {
 
   test("references switch it to multipart /images/edits", async () => {
     const calls = stub({ data: [{ b64_json: PNG_B64 }] });
-    await openaiProvider.generate(FLARE, { prompt: "edit it", references: [ref()] }, "k");
+    const second = { data: Uint8Array.of(0, 9, 8, 7).subarray(1), mime: "image/jpeg" };
+    await openaiProvider.generate(
+      FLARE,
+      { prompt: "edit it", aspect: "16:9", complexity: "medium", references: [ref(), second] },
+      "k",
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe("POST");
 
     expect(calls[0].url).toBe("https://api.openai.com/v1/images/edits");
     const body = calls[0].init.body as FormData;
     expect(body).toBeInstanceOf(FormData);
     expect(body.get("model")).toBe(FLARE);
     // Reference images repeat under `image[]`, which is the documented field.
-    expect(body.getAll("image[]")).toHaveLength(1);
+    expect(body.get("prompt")).toBe("edit it");
+    expect(body.get("size")).toBe("1360x768");
+    expect(body.get("complexity")).toBe("medium");
+    const files = body.getAll("image[]") as File[];
+    expect(files.map((f) => [f.name, f.type])).toEqual([
+      ["a.png", "image/png"],
+      ["image-1.png", "image/jpeg"],
+    ]);
+    expect(
+      await Promise.all(files.map(async (f) => [...new Uint8Array(await f.arrayBuffer())])),
+    ).toEqual([
+      [1, 2, 3],
+      [9, 8, 7],
+    ]);
     // Content-Type must NOT be set by hand — fetch adds the multipart boundary.
-    expect((calls[0].init.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+    const headers = new Headers(calls[0].init.headers);
+    expect(headers.get("authorization")).toBe("Bearer k");
+    expect(headers.has("content-type")).toBe(false);
   });
 
   test("a mask rides along as a PNG part", async () => {
     const calls = stub({ data: [{ b64_json: PNG_B64 }] });
     await openaiProvider.generate(
       SUNBURST,
-      { prompt: "sky", references: [ref()], mask: ref() },
+      {
+        prompt: "sky",
+        references: [ref()],
+        mask: { ...ref(), data: Uint8Array.of(9, 0, 255) },
+        size: "auto",
+      },
       "k",
     );
     const body = calls[0].init.body as FormData;
-    expect(body.get("mask")).toBeInstanceOf(Blob);
+    expect(body.has("size")).toBe(false);
+    const part = body.get("mask") as File;
+    expect(part).toBeInstanceOf(Blob);
+    expect([part.name, part.type]).toEqual(["mask.png", "image/png"]);
+    expect([...new Uint8Array(await part.arrayBuffer())]).toEqual([9, 0, 255]);
   });
 
   test("a billing 429 is reported as not retryable", async () => {
-    stub({ error: { message: "quota", code: "insufficient_quota" } }, { status: 429 });
-    try {
-      await openaiProvider.generate(SUNBURST, { prompt: "x" }, "k");
-      throw new Error("should have thrown");
-    } catch (e) {
-      const err = e as ImageProviderError;
-      expect(err.opts.retryable).toBe(false);
-      expect(err.message).toMatch(/retrying will not help/);
+    for (const code of [
+      "credit_balance_exhausted",
+      "organization_spend_limit_exceeded",
+      "project_spend_limit_exceeded",
+      "organization_usage_limit_exceeded",
+      "insufficient_quota",
+    ]) {
+      const calls = stub(
+        { error: { message: "quota", code, type: "rate_limit_exceeded" } },
+        { status: 429 },
+      );
+      await expect(
+        openaiProvider.generate(SUNBURST, { prompt: "x" }, "k"),
+        code,
+      ).rejects.toMatchObject({
+        opts: { retryable: false, status: 429, code },
+        message: expect.stringContaining("billing limit — retrying will not help"),
+      });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  test("status, relay and preview errors give actionable hints", async () => {
+    for (const [status, type, message, format, hint] of [
+      [401, "invalid", "unknown", "png", "check OPENAI_API_KEY"],
+      [403, "invalid", "unavailable", "png", "region not supported, or the org is not verified"],
+      [403, "brain_provider_refused", "refused", "png", null],
+      [403, "budget_exceeded", "limit", "png", null],
+      [
+        400,
+        "invalid",
+        "Model unavailable",
+        "png",
+        "GPT-image models require API Organization Verification",
+      ],
+      [400, "invalid", "Model needs preview", "gif", "GIF output needs GIF preview access"],
+      [403, "invalid", "GIF disabled", "gif", "GIF output needs GIF preview access"],
+      [429, "insufficient_quota", "quota", "png", "billing limit"],
+      [499, "invalid", "closed", "png", null],
+      [500, "internal", "busy", "png", null],
+    ] as const) {
+      const calls = stub({ error: { message, type } }, { status });
+      const error = await openaiProvider
+        .generate(SUNBURST, { prompt: "Ithaca", format }, "k")
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(ImageProviderError);
+      expect(error.opts).toEqual({ status, code: type, retryable: status === 500 });
+      if (hint) expect(error.message).toContain(hint);
+      else expect(error.message).toBe(`OpenAI: ${message}`);
+      if (format === "gif")
+        expect(error.message).not.toMatch(/region not supported|Organization Verification/);
+      expect(calls).toHaveLength(1);
     }
   });
 
@@ -274,9 +413,10 @@ describe("openai provider", () => {
       },
       { status: 400 },
     );
-    await expect(openaiProvider.generate(SUNBURST, { prompt: "x" }, "k")).rejects.toThrow(
-      /refused by moderation/,
-    );
+    await expect(openaiProvider.generate(SUNBURST, { prompt: "x" }, "k")).rejects.toMatchObject({
+      opts: { status: 400, code: "moderation_blocked", retryable: false },
+      message: 'OpenAI: blocked (refused by moderation — {"stage":"prompt"})',
+    });
   });
 
   test("an empty data array is an error, not an empty file", async () => {
@@ -387,11 +527,16 @@ describe("openai provider — default quality falls back a tier on a quality rej
       const calls = sequence([QUALITY_REJECTED, IMAGE_OK]);
       const result = await openaiProvider.generate(SUNBURST, req, "k");
       expect(sentQualities(calls)).toEqual(["max", "xhigh"]);
-      expect(calls.map((c) => c.url)).toEqual([calls[0].url, calls[0].url]);
+      const endpoint = kind === "edit" ? "edits" : "generations";
+      for (const call of calls) {
+        expect(call.url).toBe(`https://api.openai.com/v1/images/${endpoint}`);
+        expect(call.init.method).toBe("POST");
+        expect(new Headers(call.init.headers).get("authorization")).toBe("Bearer k");
+      }
       expect(await sentWithoutQuality(calls[1])).toEqual(await sentWithoutQuality(calls[0]));
       expect(result.note).toBe("OpenAI rejected the default quality max; generated at xhigh");
       // The cost is the successful call's own usage.
-      expect(result.costUsd).toBe(openAiCostFromUsage(SUNBURST, JSON.parse(IMAGE_OK.body).usage));
+      expect(result.costUsd).toBeCloseTo(0.03005, 10);
     });
 
     test(`${kind}: rejected max and xhigh are retried at high`, async () => {
@@ -412,6 +557,18 @@ describe("openai provider — default quality falls back a tier on a quality rej
       expect(sentQualities(calls)).toEqual(["max", "xhigh", "high"]);
     });
   }
+
+  test("a different second error ends the fallback on an edit", async () => {
+    const calls = sequence([
+      QUALITY_REJECTED,
+      { status: 400, body: JSON.stringify({ error: { param: "size", message: "bad size" } }) },
+      IMAGE_OK,
+    ]);
+    await expect(
+      openaiProvider.generate(FLARE, { prompt: "Ithaca", references: [ref()] }, "k"),
+    ).rejects.toThrow("OpenAI: bad size");
+    expect(sentQualities(calls)).toEqual(["max", "xhigh"]);
+  });
 
   test("the 2.5 pair falls back the same way", async () => {
     for (const model of ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]) {
@@ -464,13 +621,34 @@ describe("openai provider — animated GIF (#3783)", () => {
   });
 
   test("a GIF response is decoded as image/gif", async () => {
-    stub({ data: [{ b64_json: PNG_B64 }] });
+    const calls = stub({ data: [{ b64_json: PNG_B64 }] });
     const result = await openaiProvider.generate(
       SUNBURST,
-      { prompt: "x", format: "gif", frames: 4 },
+      { prompt: "x", format: "gif", frames: 4, frameDurationMs: 125 },
       "k",
     );
     expect(result.images[0].mime).toBe("image/gif");
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({
+      output_format: "gif",
+      frame_count: 4,
+      frame_duration_ms: 125,
+    });
+  });
+
+  test("GIF edits send frame settings only when specified", async () => {
+    for (const settings of [{ frames: 6, frameDurationMs: 80 }, {}]) {
+      const calls = stub({ data: [{ b64_json: PNG_B64 }] });
+      await openaiProvider.generate(
+        FLARE,
+        { prompt: "Ithaca", format: "gif", references: [ref()], ...settings },
+        "k",
+      );
+      const form = calls[0].init.body as FormData;
+      expect(form.get("output_format")).toBe("gif");
+      expect([form.get("frame_count"), form.get("frame_duration_ms")]).toEqual(
+        settings.frames ? ["6", "80"] : [null, null],
+      );
+    }
   });
 
   const refusals: [string, Parameters<typeof openaiProvider.generate>[1], string, RegExp][] = [
@@ -486,6 +664,12 @@ describe("openai provider — animated GIF (#3783)", () => {
       { prompt: "x", format: "gif", transparent: true },
       SUNBURST,
       /transparent/,
+    ],
+    [
+      "duration without GIF",
+      { prompt: "x", format: "png", frameDurationMs: 20 },
+      SUNBURST,
+      /GIF output only/,
     ],
     ["frames without GIF", { prompt: "x", format: "png", frames: 4 }, SUNBURST, /GIF output only/],
   ];
@@ -578,7 +762,34 @@ describe("GPT Image 2.5 and 2.6 output-token estimate", () => {
       expect(estimateOpenAiOutputCost(model, "low", "1024x1024")).toBeCloseTo(0.00588, 10);
   });
 
+  test("token charges distinguish every input and output rate", () => {
+    for (const model of EVERY) {
+      const cost = (text: unknown, image: unknown, out: unknown) =>
+        openAiCostFromUsage(model, {
+          input_tokens_details: { text_tokens: text, image_tokens: image },
+          output_tokens: out,
+        });
+      expect(cost(1000, 0, 0), model).toBe(0.005);
+      expect(cost(0, 1000, 0), model).toBe(0.008);
+      expect(cost(0, 0, 1000), model).toBe(0.03);
+      for (const invalid of [undefined, null, "10"]) {
+        expect(cost(invalid, 2, 3)).toBeUndefined();
+        expect(cost(1, invalid, 3)).toBeUndefined();
+        expect(cost(1, 2, invalid)).toBeUndefined();
+      }
+    }
+  });
+
   test("follows quality and shape by the published formula", () => {
+    for (const [quality, w, h, dollars] of [
+      ["medium", 3840, 2160, 0.02595],
+      ["medium", 1024, 640, 0.00717],
+      ["high", 2400, 800, 0.02259],
+      ["max", 1360, 768, 0.11838],
+    ] as const) {
+      for (const size of [`${w}x${h}`, `${h}x${w}`])
+        expect(estimateOpenAiOutputCost(SUNBURST, quality, size), size).toBeCloseTo(dollars, 10);
+    }
     // high 1536x1024: short-edge grid 48 / 1.5 = 32 → 1372 tokens.
     expect(estimateOpenAiOutputCost(SUNBURST, "high", "1536x1024")).toBeCloseTo(0.04116, 10);
     // max 1024x1024: a 96x96 grid → 7024 tokens.
@@ -588,6 +799,8 @@ describe("GPT Image 2.5 and 2.6 output-token estimate", () => {
   });
 
   test("rounds a half-way short edge to even, as the calculator does", () => {
+    // 11.5 rounds up to 12, whereas 10.5 rounds down to 10.
+    expect(estimateOpenAiOutputCost(SUNBURST, "low", "1024x736")).toBeCloseTo(0.00399, 10);
     // low 1024x672: 16 / (1024/672) = 10.5 exactly. Half to even gives a 16x10
     // grid → 108 tokens; plain rounding would give 16x11 → 119.
     expect(estimateOpenAiOutputCost(SUNBURST, "low", "1024x672")).toBeCloseTo(
@@ -597,6 +810,16 @@ describe("GPT Image 2.5 and 2.6 output-token estimate", () => {
   });
 
   test("an unknown cost stays unknown", () => {
+    for (const size of [
+      "1024X1024",
+      "1024x1024px",
+      "x1024x1024",
+      "3856x1600",
+      "2400x784",
+      "3840x2176",
+      "1024x624",
+    ])
+      expect(estimateOpenAiOutputCost(SUNBURST, "high", size), size).toBeUndefined();
     expect(estimateOpenAiOutputCost(SUNBURST, "auto", "1024x1024")).toBeUndefined();
     expect(estimateOpenAiOutputCost(SUNBURST, undefined, "1024x1024")).toBeUndefined();
     expect(estimateOpenAiOutputCost(SUNBURST, "high", undefined)).toBeUndefined();
@@ -620,19 +843,28 @@ describe("gemini provider", () => {
     );
 
     expect(calls[0].url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions");
-    expect(calls[0].url).not.toContain("goog-key");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe("POST");
+    expect(new Headers(calls[0].init.headers).get("content-type")).toBe("application/json");
     expect((calls[0].init.headers as Record<string, string>)["x-goog-api-key"]).toBe("goog-key");
 
     const body = JSON.parse(calls[0].init.body as string);
     expect(body.model).toBe("gemini-3.1-flash-image");
     expect(body.input[0]).toEqual({ type: "text", text: "a cat" });
-    expect(body.response_format).toMatchObject({
+    expect(body.response_format).toEqual({
       type: "image",
+      mime_type: "image/png",
       aspect_ratio: "16:9",
       image_size: "2K",
     });
 
     expect(Buffer.from(result.images[0].data).toString()).toBe("fake-png-bytes");
+    expect(result).toMatchObject({
+      provider: "gemini",
+      model: "gemini-3.1-flash-image",
+      usage: { total_tokens: 5 },
+      images: [{ mime: "image/png" }],
+    });
     expect(result.costUsd).toBe(0.101); // flash @ 2K
   });
 
@@ -660,6 +892,24 @@ describe("gemini provider", () => {
     stub({ output_image: { data: PNG_B64 }, output_text: "here you go" });
     const result = await geminiProvider.generate("gemini-3.1-flash-image", { prompt: "x" }, "k");
     expect(result.note).toBe("here you go");
+  });
+
+  test("Gemini HTTP errors distinguish transient and final statuses", async () => {
+    for (const [status, retryable, hint] of [
+      [400, false, ""],
+      [429, true, " (rate limit or quota — RESOURCE_EXHAUSTED)"],
+      [499, false, ""],
+      [500, true, ""],
+    ] as const) {
+      const calls = stub({ error: { message: "try later" } }, { status });
+      await expect(
+        geminiProvider.generate("gemini-3.1-flash-image", { prompt: "Ithaca" }, "k"),
+      ).rejects.toMatchObject({
+        opts: { status, retryable },
+        message: `Gemini: try later${hint}`,
+      });
+      expect(calls).toHaveLength(1);
+    }
   });
 
   test("429 is retryable", async () => {
@@ -775,6 +1025,18 @@ describe("gemini provider — Nano Banana 3 (#5779)", () => {
     expect(estimateGeminiCost(NB3, "2K")).toBe(0.0504);
     expect(estimateGeminiCost(NB3, "4K")).toBe(0.113);
     expect(estimateGeminiCost(NB3, "8K")).toBe(0.3402);
+    for (const [model, prices] of [
+      ["gemini-3-pro-image", [0.134, 0.134, 0.134, 0.24]],
+      ["gemini-3.1-flash-image", [0.045, 0.067, 0.101, 0.151]],
+      ["gemini-3.1-flash-lite-image", [0.0336, 0.0336, 0.0336, 0.0336]],
+    ] as const) {
+      // An unlisted tier falls back to the model's 1K estimate.
+      expect(
+        ["512px", "1K", "2K", "4K"].map((tier) => estimateGeminiCost(model, tier)),
+        model,
+      ).toEqual([...prices]);
+    }
+    expect(estimateGeminiCost("unknown", "1K")).toBeUndefined();
   });
 
   test("8K and an extreme ratio reach the request as given (#5781)", async () => {
@@ -882,10 +1144,22 @@ describe("gemini provider — hard masks on Nano Banana 3 (#5786)", () => {
     ]);
     expect(input[0].data).toBe(Buffer.from(base.data).toString("base64"));
     expect(input[1].mime_type).toBe("image/png");
-    // The mask went out converted: white where it was transparent.
-    expect(input[1].data, "GEMINI_MASK_CONVERTED").toBe(
-      Buffer.from(hardMask(mask)).toString("base64"),
-    );
+    expect(input[0].annotations).toEqual([
+      { type: "image_metadata", reference_type: "base_image" },
+    ]);
+    expect(input[1].annotations).toEqual([{ type: "image_metadata", reference_type: "mask" }]);
+    // Check the actual upload independently of the provider's conversion.
+    const wire = Buffer.from(input[1].data, "base64");
+    expect([wire[24], wire[25]]).toEqual([8, 0]);
+    expect([wire.readUInt32BE(16), wire.readUInt32BE(20)]).toEqual([512, 512]);
+    const compressed = pngChunks(wire)
+      .filter((c) => c.type === "IDAT")
+      .map((c) => c.data);
+    // Each grayscale scanline starts with a zero filter byte. Only the
+    // first two pixels of the first row were transparent in the fixture.
+    const expected = Buffer.alloc(513 * 512);
+    expected.set([255, 255], 1);
+    expect(inflateSync(Buffer.concat(compressed)), "GEMINI_MASK_CONVERTED").toEqual(expected);
     expect(input[2].text).toBe("put a red sun in the sky");
   });
 
@@ -910,6 +1184,29 @@ describe("gemini provider — hard masks on Nano Banana 3 (#5786)", () => {
 });
 
 describe("gemini provider — markup on Nano Banana 3 (#5787)", () => {
+  test("markup follows the base and precedes the instruction and extra references", async () => {
+    const first = { ...ref(), data: jpeg(32, 64, 6), mime: "image/jpeg" };
+    const layer = { ...ref(), data: png(64, 32) };
+    const calls = stub({ output_image: { data: PNG_B64 } });
+    await geminiProvider.generate(
+      "gemini-nano-banana-3",
+      { prompt: "Ithaca", references: [first, ref()], markup: layer },
+      "k",
+    );
+    const input = JSON.parse(String(calls[0].init.body)).input;
+    expect(input).toEqual([
+      { type: "image", mime_type: "image/jpeg", data: Buffer.from(first.data).toString("base64") },
+      { type: "image", mime_type: "image/png", data: Buffer.from(layer.data).toString("base64") },
+      {
+        type: "text",
+        text: expect.stringMatching(
+          /^Image 2 is a transparent annotation layer.*Do not draw the marks into the result\.\n\nIthaca$/,
+        ),
+      },
+      { type: "image", mime_type: "image/png", data: "AQID" },
+    ]);
+  });
+
   test("a direct caller's markup is checked like OpenAI's, and refused on other Gemini models", async () => {
     const first: ImageInput = { data: png(64, 64), mime: "image/png", label: "ithaca.png" };
     const answer = {
@@ -986,6 +1283,31 @@ describe("gemini provider — upscale (#5785)", () => {
     );
   });
 
+  test("upscale accepts fourteen inputs in order and bills reported usage first", async () => {
+    const references = Array.from({ length: 14 }, (_, i) => ref(1024 + i, 1024));
+    const calls = stub({
+      ...answer(14),
+      usage: {
+        total_input_tokens: 1000,
+        total_output_tokens: 2000,
+        output_tokens_by_modality: [{ modality: "image", tokens: 2000 }],
+      },
+    });
+    const result = await geminiProvider.generate(
+      NB3,
+      { prompt: "", upscale: true, references },
+      "k",
+    );
+    expect(JSON.parse(String(calls[0].init.body)).input).toEqual(
+      references.map((r) => ({
+        type: "image",
+        mime_type: r.mime,
+        data: Buffer.from(r.data).toString("base64"),
+      })),
+    );
+    expect(result.costUsd).toBeCloseTo(0.0615, 10);
+  });
+
   test("the default tier is 2K", async () => {
     const calls = stub(answer(1));
     await geminiProvider.generate(
@@ -1004,6 +1326,12 @@ describe("gemini provider — upscale (#5785)", () => {
         { references: [ref(1024, 1024)] },
         /does not upscale/,
       ],
+      ["too many", NB3, { references: Array(15).fill(ref(512, 512)) }, /1 to 14 images; got 15/],
+      ["invalid last", NB3, { references: [ref(512, 512), ref(15, 100)] }, /16 to 16,384 px/],
+      ["low tier", NB3, { references: [ref(512, 512)], resolution: "1K" }, /2K, 4K or 8K/],
+      ["transparency", NB3, { references: [ref(512, 512)], transparent: true }, /takes no aspect/],
+      ["thinking", NB3, { references: [ref(512, 512)], thinking: "high" }, /takes no aspect/],
+      ["format", NB3, { references: [ref(512, 512)], format: "png" }, /takes no aspect/],
       ["no image", NB3, { references: [] }, /1 to 14 images/],
       ["a ratio", NB3, { references: [ref(1024, 1024)], aspect: "16:9" }, /takes no aspect/],
       ["1K to 8K", NB3, { references: [ref(1024, 1024)], resolution: "8K" }, /below the 2K tier/],
@@ -1118,8 +1446,9 @@ describe("gemini provider — Google Search grounding (#5789)", () => {
     await geminiProvider.generate("gemini-3-pro-image", { prompt: "x", search: true }, "k");
     expect(sent(calls).tools, "GEMINI_SEARCH_TOOL_PRO").toEqual([{ type: "google_search" }]);
     calls = stub(groundedAnswer());
-    await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    const plain = await geminiProvider.generate(NB3, { prompt: "x" }, "k");
     expect(sent(calls)).not.toHaveProperty("tools");
+    expect(plain.grounding).toBeUndefined();
   });
 
   test("the searches, their count and Google's suggestions come back", async () => {
@@ -1137,6 +1466,60 @@ describe("gemini provider — Google Search grounding (#5789)", () => {
       ],
       suggestionsHtml: [SUGGESTIONS_HTML],
     });
+  });
+
+  test("grounding combines only search steps and counts reported zero", async () => {
+    const html =
+      '<a href="https://www.google.com/search?q=Ithaca&amp;a=1&amp;b=2">  Ithaca   <b>harbour</b> </a>';
+    const other = '<a href="https://www.google.com/maps?q=Ithaca">map</a>';
+    for (const [counts, searches] of [
+      [[0], 0],
+      [[1, 3], 4],
+      [[2, "4"], null],
+    ] as const) {
+      stub({
+        steps: [
+          {
+            type: "other",
+            arguments: { queries: ["ignore"] },
+            result: [{ search_suggestions: "ignore" }],
+          },
+          { type: "google_search_call", arguments: { queries: [1, "Ithaca", null] } },
+          { type: "google_search_call", arguments: { queries: "invalid" } },
+          { type: "google_search_call", arguments: { queries: ["harbour"] } },
+          {
+            type: "google_search_result",
+            result: [
+              { search_suggestions: html },
+              { search_suggestions: false },
+              { search_suggestions: other },
+            ],
+          },
+          { type: "google_search_result", result: [{ search_suggestions: SUGGESTIONS_HTML }] },
+          { type: "model_output", content: [{ type: "image", data: PNG_B64 }] },
+        ],
+        usage: {
+          grounding_tool_count: [
+            { type: "other", count: 5 },
+            ...counts.map((count) => ({ type: "google_search", count })),
+          ],
+        },
+      });
+      const result = await geminiProvider.generate(NB3, { prompt: "Ithaca", search: true }, "k");
+      expect(result.grounding).toEqual({
+        queries: ["Ithaca", "harbour"],
+        searches,
+        suggestionsHtml: [html, other, SUGGESTIONS_HTML],
+        suggestions: [
+          { query: "Ithaca harbour", url: "https://www.google.com/search?q=Ithaca&a=1&b=2" },
+          {
+            query: "Athens weather",
+            url: "https://www.google.com/search?q=Athens+weather&client=app",
+          },
+          { query: "Athens forecast", url: "https://www.google.com/search?q=Athens+forecast" },
+        ],
+      });
+    }
   });
 
   test("an unreported search count is null, not zero", async () => {
@@ -1373,6 +1756,57 @@ describe("gemini provider — every image an interaction returns (#5782)", () =>
   };
   const usageUsd = (1000 * 1.5 + 960 * 7.5 + 2240 * 30) / 1_000_000;
 
+  test("a flat image wins over steps and retains the supplied type and commentary", async () => {
+    stub({
+      output_image: { data: b64("final"), mime_type: "image/webp" },
+      output_text: "harbour",
+      steps: [{ content: [image("preview")] }],
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "Ithaca" }, "k");
+    expect(decoded(result.images)).toEqual([["final", "image/webp"]]);
+    expect(result.note).toBe("harbour");
+  });
+
+  test("only answer steps supply nonempty images and commentary in order", async () => {
+    const steps = [
+      ...["processing_call", "processing_result", "thought"].map((type) => ({
+        type,
+        content: [image("draft"), { type: "text", text: "draft" }],
+      })),
+      { content: [{ type: "image", data: b64("first") }, { type: "text", text: "at" }, image("")] },
+      {
+        type: "model_output",
+        content: [
+          { type: "other", data: b64("omit"), text: "omit" },
+          { type: "text", text: "" },
+          { type: "text", text: "sea" },
+          image("last"),
+        ],
+      },
+    ];
+    for (const output_text of [undefined, "Ithaca"]) {
+      stub({ steps, output_text, output_image: { data: "" } });
+      const result = await geminiProvider.generate(NB3, { prompt: "Ithaca" }, "k");
+      expect(decoded(result.images)).toEqual([
+        ["first", "image/jpeg"],
+        ["last", "image/png"],
+      ]);
+      expect(result.note).toBe(output_text ?? "at sea");
+    }
+  });
+
+  test("a refusal combines status, messages, fallback codes and answer text", async () => {
+    stub({
+      status: "failed",
+      errors: [{ message: "first", code: "A" }, {}, { code: "B" }],
+      steps: [{ content: [{ type: "text", text: "no result" }] }],
+    });
+    await expect(geminiProvider.generate(NB3, { prompt: "Ithaca" }, "k")).rejects.toMatchObject({
+      opts: { retryable: false },
+      message: "Gemini returned no image (status: failed) — first; B — model said: no result",
+    });
+  });
+
   test("three image blocks across the model_output steps come back in order", async () => {
     stub({
       steps: [
@@ -1467,6 +1901,32 @@ describe("gemini provider — every image an interaction returns (#5782)", () =>
     }
   });
 
+  test("usage sums multiple image buckets and ignores unrelated modalities", () => {
+    const split = {
+      total_input_tokens: 1000,
+      total_output_tokens: 3000,
+      total_thought_tokens: 1000,
+      output_tokens_by_modality: [
+        { modality: "image", tokens: 1000 },
+        null,
+        { modality: "text", tokens: 1000 },
+        { modality: "image", tokens: 1000 },
+      ],
+    };
+    expect(geminiCostFromUsage(NB3, split)).toBeCloseTo(0.0765, 10);
+    expect(geminiCostFromUsage(NB3, { ...split, total_thought_tokens: "1000" })).toBeCloseTo(
+      0.069,
+      10,
+    );
+    for (const bad of [null, undefined, "0"]) {
+      expect(geminiCostFromUsage(NB3, { ...split, total_output_tokens: bad })).toBeUndefined();
+      expect(geminiCostFromUsage(NB3, { ...split, total_input_tokens: bad })).toBeUndefined();
+      expect(
+        geminiCostFromUsage(NB3, { ...split, output_tokens_by_modality: bad }),
+      ).toBeUndefined();
+    }
+  });
+
   test("the token price needs every count it uses, and a model with no rate has none", () => {
     expect(geminiCostFromUsage(NB3, usage)).toBeCloseTo(usageUsd, 10);
     expect(geminiCostFromUsage(NB3, { ...usage, total_thought_tokens: undefined })).toBeCloseTo(
@@ -1493,15 +1953,60 @@ describe("providers — markup layer guards for a direct caller (#3785)", () => 
   });
   const base = (): ImageInput => ({ data: png(64, 64), mime: "image/png", label: "ithaca.png" });
 
+  const overLimit = new Uint8Array(50 * 1024 * 1024 + 1);
+  overLimit.set(png(4096, 4096));
+
+  test("markup checks file size and both pixel budgets before dimension matching", () => {
+    const pixels = layer(png(4096, 4096));
+    const data = overLimit;
+    expect(markupProblem(layer(data.subarray(0, -1)), pixels)).toBeNull();
+    expect(markupProblem(layer(data), pixels)).toContain("notes.png is 52428801 bytes");
+    const large = png(4097, 4096);
+    expect(markupProblem(layer(large), base())).toContain(
+      "notes.png is 4097x4096, over the 16,777,216-pixel limit",
+    );
+    expect(markupProblem(layer(), { ...base(), data: large })).toContain(
+      "ithaca.png is 4097x4096, over the 16,777,216-pixel limit",
+    );
+    for (const [w, h] of [
+      [32, 64],
+      [64, 32],
+    ]) {
+      expect(markupProblem(layer(png(w, h)), base())).toContain(
+        `notes.png is ${w}x${h} but ithaca.png is 64x64`,
+      );
+    }
+  });
+
+  test("markup reads alpha and displayed dimensions from the header", () => {
+    const first = { data: webp(1025, 256), mime: "image/webp" };
+    for (const opts of [{ colorType: 4 }, { colorType: 6 }, { colorType: 2, trns: true }])
+      expect(markupProblem(layer(png(1025, 256, opts)), first)).toBeNull();
+    const rgb = png(1025, 256, { colorType: 2 });
+    const late = png(1025, 256, { colorType: 2, trns: true }).subarray(33, 51);
+    // A transparency chunk after IDAT cannot supply alpha.
+    expect(
+      markupProblem(layer(Buffer.concat([rgb.subarray(0, -12), late, rgb.subarray(-12)])), first),
+    ).toContain("no alpha channel");
+    expect(markupProblem(layer(jpeg(64, 64)), base())).toContain("notes.png is not a PNG");
+    expect(markupProblem(layer(png(64, 64).slice(0, 32)), base())).toContain(
+      "notes.png has no readable PNG header",
+    );
+    expect(markupProblem(layer(), { data: new Uint8Array(), mime: "image/png" })).toContain(
+      "width and height of the first --ref image",
+    );
+    expect(markupProblem(layer(), undefined)).toContain("add one with --ref");
+  });
+
   test("OpenAI sends the markup part beside the first image", async () => {
     const calls = stub({ data: [{ b64_json: PNG_B64 }] });
-    await openaiProvider.generate(
-      SUNBURST,
-      { prompt: "x", references: [base()], markup: layer() },
-      "k",
-    );
+    const markup = layer(png(64, 64, { colorType: 4 }));
+    await openaiProvider.generate(SUNBURST, { prompt: "x", references: [base()], markup }, "k");
     const form = calls[0].init.body as FormData;
     expect(form.get("markup"), "IMAGE_MARKUP_PROVIDER_PART").toBeInstanceOf(Blob);
+    const file = form.get("markup") as File;
+    expect([file.name, file.type]).toEqual(["markup.png", "image/png"]);
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([...markup.data]);
     expect(form.get("mask")).toBeNull();
   });
 
@@ -1514,11 +2019,7 @@ describe("providers — markup layer guards for a direct caller (#3785)", () => 
     ],
     [
       "a layer over 50 MB",
-      (() => {
-        const big = new Uint8Array(50 * 1024 * 1024 + 1);
-        big.set(png(64, 64));
-        return { prompt: "x", references: [base()], markup: layer(big) };
-      })(),
+      { prompt: "x", references: [layer(png(4096, 4096))], markup: layer(overLimit) },
       /50 MB/,
     ],
   ];
@@ -1542,19 +2043,24 @@ describe("providers — markup layer guards for a direct caller (#3785)", () => 
   });
 });
 
-describe("provider answers are read within a deadline and a byte cap (#5252)", () => {
-  const TIMEOUT_MS = 200;
+describe.serial("provider answers are read within a deadline and a byte cap (#5252)", () => {
+  // Exercise the real ten-minute provider budget with a controlled clock.
+  const TIMEOUT_MS = 600_000;
+  const FIRST_BYTES = 16;
   const MAX_BYTES = 4096;
-  /** A held body ends by itself after this long, so an unbounded reader resolves instead of hanging. */
-  const RELEASE_MS = 3_000;
-  const saved = { ...PROVIDER_RESPONSE_LIMITS };
+  const originalCap = PROVIDER_RESPONSE_LIMITS.maxBytes;
   const env = { openai: process.env.OPENAI_BASE_URL, gemini: process.env.GEMINI_BASE_URL };
-  type Served = { cancelled: boolean; finished: boolean; settled: Promise<void> };
+  type Served = {
+    cancelled: boolean;
+    finished: boolean;
+    settled: Promise<void>;
+    release: () => void;
+  };
   let served: Served[] = [];
   let mode: "stall" | "large" = "stall";
   let server: ReturnType<typeof Bun.serve>;
 
-  /** A valid image answer, of which only `first` bytes arrive before RELEASE_MS. */
+  /** Keep a valid response open until cancellation or teardown. */
   function answer(first: number): ReadableStream<Uint8Array> {
     const bytes = new TextEncoder().encode(
       JSON.stringify({
@@ -1563,19 +2069,15 @@ describe("provider answers are read within a deadline and a byte cap (#5252)", (
         pad: "o".repeat(2 * MAX_BYTES),
       }),
     );
-    let settle!: () => void;
+    const settled = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
     const record: Served = {
+      release: held.resolve,
       cancelled: false,
       finished: false,
-      settled: new Promise<void>((resolve) => {
-        settle = resolve;
-      }),
+      settled: settled.promise,
     };
     served.push(record);
-    let release!: () => void;
-    const cancelled = new Promise<void>((resolve) => {
-      release = resolve;
-    });
     let sentFirst = false;
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -1584,30 +2086,30 @@ describe("provider answers are read within a deadline and a byte cap (#5252)", (
           controller.enqueue(bytes.subarray(0, first));
           return;
         }
-        await Promise.race([cancelled, Bun.sleep(RELEASE_MS)]);
+        await held.promise;
         if (record.cancelled) return;
         controller.enqueue(bytes.subarray(first));
         record.finished = true;
         controller.close();
-        settle();
+        settled.resolve();
       },
       cancel() {
         record.cancelled = true;
-        release();
-        settle();
+        record.release();
+        settled.resolve();
       },
     });
   }
 
   beforeEach(() => {
     served = [];
-    Object.assign(PROVIDER_RESPONSE_LIMITS, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+    PROVIDER_RESPONSE_LIMITS.maxBytes = MAX_BYTES;
     globalThis.fetch = realFetch;
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: () =>
-        new Response(answer(mode === "stall" ? 16 : MAX_BYTES + 1), {
+        new Response(answer(mode === "stall" ? FIRST_BYTES : MAX_BYTES + 1), {
           headers: { "Content-Type": "application/json" },
         }),
     });
@@ -1615,8 +2117,9 @@ describe("provider answers are read within a deadline and a byte cap (#5252)", (
     process.env.GEMINI_BASE_URL = `http://127.0.0.1:${server.port}/v1beta`;
   });
   afterEach(() => {
+    for (const response of served) response.release();
     server.stop(true);
-    Object.assign(PROVIDER_RESPONSE_LIMITS, saved);
+    PROVIDER_RESPONSE_LIMITS.maxBytes = originalCap;
     for (const [name, value] of [
       ["OPENAI_BASE_URL", env.openai],
       ["GEMINI_BASE_URL", env.gemini],
@@ -1647,9 +2150,43 @@ describe("provider answers are read within a deadline and a byte cap (#5252)", (
     "%s: an answer that stalls mid-body fails at the deadline and is cancelled",
     async (name) => {
       mode = "stall";
-      expect(await failure(calls[name]()), `${name}_STALLED_ANSWER_TIMES_OUT`).toBe(
-        `${prefix(name)}: response not complete within ${TIMEOUT_MS} ms retryable=true`,
-      );
+      const reading = Promise.withResolvers<AbortSignal>();
+      const spies: Array<{ mockRestore(): void }> = [];
+      // Wait until the provider has consumed the whole prefix and has a
+      // read outstanding. A loopback transport can split that prefix.
+      globalThis.fetch = (async (input, init) => {
+        const response = await realFetch(input, init);
+        const stream = response.body!;
+        const reader = stream.getReader();
+        const read = reader.read.bind(reader);
+        let received = 0;
+        const readSpy = spyOn(reader, "read").mockImplementation(async () => {
+          const pending = read();
+          if (received === FIRST_BYTES) reading.resolve(init!.signal!);
+          const chunk = await pending;
+          if (chunk.done) return { done: true, value: undefined } as const;
+          received += chunk.value.byteLength;
+          return chunk;
+        });
+        spies.push(readSpy, spyOn(stream, "getReader").mockReturnValue(reader));
+        return response;
+      }) as typeof fetch;
+      jest.useFakeTimers({ now: new Date("2026-07-12T12:00:00Z") });
+      try {
+        const result = failure(calls[name]());
+        const signal = await Promise.race([reading.promise, result]);
+        if (typeof signal === "string") throw new Error(signal);
+        jest.advanceTimersByTime(TIMEOUT_MS - 1);
+        expect(signal.aborted).toBe(false);
+        jest.advanceTimersByTime(1);
+        expect(signal.aborted).toBe(true);
+        expect(await result, `${name}_STALLED_ANSWER_TIMES_OUT`).toBe(
+          `${prefix(name)}: response not complete within ${TIMEOUT_MS} ms retryable=true`,
+        );
+      } finally {
+        jest.useRealTimers();
+        for (const spy of spies) spy.mockRestore();
+      }
       await served[0]!.settled;
       expect(
         { cancelled: served[0]!.cancelled, finished: served[0]!.finished },
@@ -1657,6 +2194,34 @@ describe("provider answers are read within a deadline and a byte cap (#5252)", (
       ).toEqual({ cancelled: true, finished: false });
     },
   );
+
+  test("separate chunks share the exact byte cap even for an error response", async () => {
+    for (const status of [200, 500]) {
+      for (const extra of [0, 1]) {
+        const body = JSON.stringify({
+          data: [{ b64_json: PNG_B64 }],
+          error: { message: "busy" },
+        }).padEnd(MAX_BYTES + extra);
+        globalThis.fetch = (async (_input: string | URL | Request) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                const bytes = new TextEncoder().encode(body);
+                controller.enqueue(bytes.subarray(0, 1024));
+                controller.enqueue(bytes.subarray(1024));
+                controller.close();
+              },
+            }),
+            { status },
+          )) as typeof fetch;
+        const outcome = await failure(calls["openai generation"]());
+        const within = status === 200 ? "resolved" : "OpenAI: busy retryable=true";
+        expect(outcome).toBe(
+          extra ? "OpenAI: response body exceeds 4096 bytes retryable=false" : within,
+        );
+      }
+    }
+  });
 
   test.each(Object.keys(calls) as Array<keyof typeof calls>)(
     "%s: an answer past the byte cap is refused as it arrives and cancelled",
