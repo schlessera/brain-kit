@@ -2075,6 +2075,21 @@ Both shipped backends use it to say once that turn temp from an earlier answer
 is gone (`turnTempLeftFact`,
 `packages/host-runtime/src/server/worker-turn-temp-leftovers.ts`).
 
+**Additive (0.46.0, #5713): a message's send time, when it is news.**
+`StartTurnRequest` gains `sendTime` (`@experimental`): the host's receipt time of
+the turn's user message, and whether it reaches the model late, from a retry
+or the session queue. The host stamps it; a client never supplies it, and a
+retry without a stored time has none. `prepare` on the store
+`sessionPromptContext` returns takes an optional third argument,
+`{ sendTime, timeZone }`, and adds a `sent` line after the changed and queued
+facts only when the time is news (a chat's first message, a new local date, a
+gap of an hour or a delayed delivery); the line never enters the delivered
+facts. `@schlessera/brain-ui-sdk/server` exports the rule and its formatting as
+`sendTimeNews`, `formatSendTime`, `SEND_TIME_FACT`, `SEND_TIME_GAP_MS`,
+`TurnSendTime` and `SendTimeMark`, all `@experimental`. Both shipped backends
+pass the request's `sendTime` and the client's zone
+([the ruling](../decisions/send-time-host-fact.md)).
+
 **Additive (0.46.0, #6028): the stale-admission refusal text.**
 `STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
 the reason a tool call gets when safety or authority changed before its

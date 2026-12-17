@@ -3626,6 +3626,8 @@ export "./server" (./src/server/index.ts)
   type RuntimeNotice
   SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
+  SEND_TIME_FACT
+  SEND_TIME_GAP_MS
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
   SESSION_RECOVERY_CAPABILITY
@@ -3697,6 +3699,7 @@ export "./server" (./src/server/index.ts)
   type SavedAudioTranscription
   type ScopeCapReceipt
   type ScopeDimension
+  type SendTimeMark
   type ServerActivityDelta
   type ServerActivitySnapshot
   type ServerAskAnswerReceipt
@@ -3881,6 +3884,7 @@ export "./server" (./src/server/index.ts)
   type TurnRevertReceipt
   type TurnRevertRequest
   type TurnScopeSummary
+  type TurnSendTime
   type TurnTempAccess
   type TurnTempInput
   type TurnTempPromotionRefusal
@@ -3968,6 +3972,7 @@ export "./server" (./src/server/index.ts)
   fetchCoastline
   filterSubprocessEnv
   formatAttachmentRead
+  formatSendTime
   geoConfigSchema
   githubBoundedList
   githubDirectUrl
@@ -4030,6 +4035,7 @@ export "./server" (./src/server/index.ts)
   rtkRewriteCommand
   safeStartupTiming
   safetyAdmissionRefusal
+  sendTimeNews
   sessionPromptContext
   sessionPromptContextLocation
   sessionReplay
@@ -17897,6 +17903,10 @@ signatures (every public export and the types it is made of)
     const SAFETY_HOST_REVIEW_MAX_INPUTS: 100;
   SAFETY_READ_CAPABILITIES (packages/ui-sdk/src/safety-capabilities.ts)
     const SAFETY_READ_CAPABILITIES: SafetyCapabilities;
+  SEND_TIME_FACT (packages/ui-sdk/src/server/send-time.ts)
+    const SEND_TIME_FACT: "sent";
+  SEND_TIME_GAP_MS (packages/ui-sdk/src/server/send-time.ts)
+    const SEND_TIME_GAP_MS: number;
   SESSION_DRAFT_LIMITS (packages/ui-sdk/src/protocol.ts)
     const SESSION_DRAFT_LIMITS: Readonly<SessionDraftLimits>;
   SESSION_NOT_FOUND (packages/ui-sdk/src/protocol.ts)
@@ -19481,6 +19491,11 @@ signatures (every public export and the types it is made of)
     }
   ScopeDimension (packages/ui-sdk/src/turn-journal.ts)
     export type ScopeDimension = "files_changed" | "minutes" | "tool_calls" | "turn_bytes" | "free_space_floor";
+  SendTimeMark (packages/ui-sdk/src/server/send-time.ts)
+    export interface SendTimeMark {
+        at: number;
+        date: string;
+    }
   ServerActivityDelta (packages/ui-sdk/src/protocol.ts)
     export interface ServerActivityDelta {
         lifecycle?: ActivityTurnLifecycle;
@@ -20186,6 +20201,7 @@ signatures (every public export and the types it is made of)
     export interface StartTurnRequest {
         autonomous?: AutonomousTurnOptions;
         prompt: string;
+        sendTime?: import("./send-time.js").TurnSendTime;
         attachments?: ChatImageAttachment[];
         sessionId?: string;
         profileId?: string;
@@ -21232,6 +21248,14 @@ signatures (every public export and the types it is made of)
         sessionId: string;
         textDeltas: string[];
     }
+  TurnSendTime (packages/ui-sdk/src/server/send-time.ts)
+    export interface TurnSendTime {
+        at?: number;
+        delayed?: {
+            reason: "retry" | "queued";
+            deliveredAt: number;
+        };
+    }
   TurnTempAccess (packages/ui-sdk/src/server/turn-temp-access.ts)
     export interface TurnTempAccess {
         root(): string | undefined;
@@ -21945,6 +21969,13 @@ signatures (every public export and the types it is made of)
     export function filterSubprocessEnv(env: Readonly<Record<string, string | undefined>>, audience: SubprocessEnvAudience, extraNames?: readonly string[]): Record<string, string | undefined>;
   formatAttachmentRead (packages/ui-sdk/src/server/bridge-tools/attachment.ts)
     export function formatAttachmentRead(result: AttachmentReadResult, nonce?: string): string;
+  formatSendTime (packages/ui-sdk/src/server/send-time.ts)
+    export function formatSendTime(at: number, timeZone: string | undefined): {
+        stamp: string;
+        date: string;
+        clock: string;
+        offset: string;
+    };
   geoConfigSchema (packages/geo/src/config.ts) recorded in api-report/geo.txt
   getShareStore (packages/ui-sdk/src/client/share-store.ts)
     export function getShareStore(): ShareStore;
@@ -24633,6 +24664,11 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   safetyUpdateSchema (packages/ui-sdk/src/schemas.ts)
     const safetyUpdateSchema: z.ZodType<SafetyUpdate>;
+  sendTimeNews (packages/ui-sdk/src/server/send-time.ts)
+    export function sendTimeNews(sent: TurnSendTime | undefined, timeZone: string | undefined, last: SendTimeMark | undefined): {
+        fact?: string;
+        mark?: SendTimeMark;
+    };
   serverActivityDeltaSchema (packages/ui-sdk/src/schemas.ts)
     const serverActivityDeltaSchema: z.ZodType<ServerActivityDelta>;
   serverActivitySnapshotSchema (packages/ui-sdk/src/schemas.ts)
@@ -25142,7 +25178,10 @@ signatures (every public export and the types it is made of)
         append(): string | undefined;
         calendarRoster(): CalendarRoster;
         calendarTools(): boolean;
-        prepare(original: string, facts: SessionPromptFacts): {
+        prepare(original: string, facts: SessionPromptFacts, turn?: {
+            sendTime?: TurnSendTime;
+            timeZone?: string;
+        }): {
             id: string;
             text: string;
         };

@@ -470,6 +470,12 @@ export async function handleChatMessage(
     localExchanges?: LocalExchange[];
     replayPrompt?: string;
     isRetry?: boolean;
+    /**
+     * When the host received the message (#5713). A retry passes its retained
+     * request's stored time and is absent when none was stored; any other
+     * message defaults to now.
+     */
+    sentAt?: number;
     handoffHooks?: HandoffHooks;
     /** Host-orchestrated work (#957); always queues as its own turn. */
     work?: HostWork;
@@ -501,6 +507,8 @@ export async function handleChatMessage(
     return;
   }
   const sendOrder = ++host.nextSendOrder;
+  // A retry never stamps the retry time as its send time (#5713).
+  const sentAt = msg.isRetry ? msg.sentAt : (msg.sentAt ?? Date.now());
   // Exchanges sent with a message to a session that already exists are
   // recorded like `local_exchange` frames: the prompt handed over next
   // carries them, whichever of the paths below hands it over.
@@ -552,6 +560,7 @@ export async function handleChatMessage(
         ...(files?.length ? { files } : {}),
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         ...(client ? { client } : {}),
+        ...(sentAt !== undefined ? { sentAt } : {}),
         ...(source ? { source } : {}),
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(requestId ? { requestId } : {}),
@@ -575,6 +584,7 @@ export async function handleChatMessage(
       ...(files?.length ? { files } : {}),
       ...(attachmentFiles?.length ? { attachmentFiles } : {}),
       ...(client ? { client } : {}),
+      ...(sentAt !== undefined ? { sentAt } : {}),
       ...(source ? { source } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(requestId ? { requestId } : {}),
@@ -737,6 +747,7 @@ export async function handleChatMessage(
     providerId: requestedProviderId,
     ...(msg.outputSpeed && !sessionId ? { outputSpeed: msg.outputSpeed } : {}),
     ...(client ? { client } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {}),
     ...(source ? { source } : {}),
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(requestId ? { requestId } : {}),

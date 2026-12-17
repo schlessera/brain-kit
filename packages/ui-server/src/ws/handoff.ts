@@ -192,7 +192,11 @@ function carryAttachments(
 export async function startHandoff(
   host: WsHost,
   ws: WSContext,
-  msg: ClientChatMessage & { handoff: NonNullable<ClientChatMessage["handoff"]> },
+  msg: ClientChatMessage & {
+    handoff: NonNullable<ClientChatMessage["handoff"]>;
+    /** When the host received the frame (#5713), before the checks below ran. */
+    sentAt?: number;
+  },
   connection: ConnectionState,
 ): Promise<void> {
   const { handoff } = msg;
@@ -345,6 +349,7 @@ export async function startHandoff(
       ...(msg.outputSpeed ? { outputSpeed: msg.outputSpeed } : {}),
       source: "handoff",
       ...(msg.client ? { client: msg.client } : {}),
+      ...(msg.sentAt !== undefined ? { sentAt: msg.sentAt } : {}),
       ...(msg.requestId ? { requestId: msg.requestId } : {}),
       ...(msg.draftId ? { draftId: msg.draftId } : {}),
       ...(msg.thinkingLevel !== undefined ? { thinkingLevel: msg.thinkingLevel } : {}),

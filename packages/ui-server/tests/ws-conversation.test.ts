@@ -337,14 +337,24 @@ describe("pending work and continued input", () => {
 
     // Still pending: capture, recognition and a second commit are all accepted.
     await client.speak(conversation, "u2", "And note who brought gifts");
+    const committed = Date.now();
     client.commit(conversation, "u2", "r2", "And note who brought gifts");
     await until(() => client.receipts("r2").length > 0);
+    const admitted = Date.now();
     expect(client.last("r2").state).toBe("queued");
     await settle();
     expect(s.turns).toHaveLength(1);
 
+    const answered = Date.now();
     s.turns[0]!.answer("Antinous and Eurymachus.");
     await until(() => s.turns.length === 2);
+    // #5713: the waiting request keeps the time the host admitted it and says it reached the model late.
+    expect(s.turns[0]!.req.sendTime?.delayed, "VOICE_FIRST_NOT_DELAYED").toBeUndefined();
+    const sent = s.turns[1]!.req.sendTime;
+    expect(sent?.at, "VOICE_QUEUED_KEEPS_ADMISSION_TIME").toBeGreaterThanOrEqual(committed);
+    expect(sent!.at!).toBeLessThanOrEqual(admitted);
+    expect(sent?.delayed?.reason, "VOICE_QUEUED_IS_DELAYED").toBe("queued");
+    expect(sent!.delayed!.deliveredAt).toBeGreaterThanOrEqual(answered);
     // Same chat session, a distinct turn, never a parallel one.
     expect(s.turns[1]!.req.sessionId).toBe("sess-ithaca-1");
     expect(s.turns[1]!.req.prompt).toBe("And note who brought gifts");

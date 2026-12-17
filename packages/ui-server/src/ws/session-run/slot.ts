@@ -159,6 +159,7 @@ export function firstRequest(initial: RunSessionInput): QueuedFollowUp {
     ...(initial.files?.length ? { files: initial.files } : {}),
     ...(initial.attachmentFiles?.length ? { attachmentFiles: initial.attachmentFiles } : {}),
     ...(initial.client ? { client: initial.client } : {}),
+    ...(initial.sentAt !== undefined ? { sentAt: initial.sentAt } : {}),
     ...(initial.source ? { source: initial.source } : {}),
     ...(initial.thinkingLevel !== undefined ? { thinkingLevel: initial.thinkingLevel } : {}),
     ...(initial.requestId ? { requestId: initial.requestId } : {}),
