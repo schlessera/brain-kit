@@ -51,6 +51,8 @@ export function takeNextRequest(turn: RunningTurn, entry: QueuedFollowUp | null)
     // Keyed by turn id: a reader compares the id, so a stale value never applies to this turn.
     timedOutTurnId: turn.timedOutTurnId,
     hostStop: turn.hostStop,
+    ownerCancelledTurnId: turn.ownerCancelledTurnId,
+    stopLedger: turn.stopLedger,
   };
   for (const key of Object.keys(next) as Array<keyof TurnFields>) {
     if (!Object.is(turn[key], next[key])) (turn as TurnFields)[key] = next[key] as never;

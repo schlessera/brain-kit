@@ -672,6 +672,7 @@ export async function prepareRelayedEgress(
     controller: abortController,
     stop: (error) =>
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
+    cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
@@ -885,6 +886,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
   const budget = governedHold && (held.admissionBudget ?? host.budgets?.receipt(turn.turnId));
+  // How the chat's previous turn ended, for this turn's owned new tail (#5690): offered until a turn's backend took it.
+  const hostNote = resumeId ? host.coordinator.peekStopNote(resumeId) : undefined;
+  if (resumeId && hostNote) held.stopNoteOffered = { sessionId: resumeId, id: hostNote.id };
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,
@@ -935,6 +939,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
         }
       : {}),
     prompt,
+    ...(hostNote ? { hostNote } : {}),
     ...(budget
       ? {
           sessionBudgetLimits: inferenceBudgetLimits(budget),

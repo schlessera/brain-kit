@@ -45,6 +45,9 @@ type Live = {
   saveInFlight?: boolean;
   saveDirty?: boolean;
 };
+/** The reason a scope stop records when the owner chose Stop at its limit (#5690): the owner's, not the host's. */
+export const SCOPE_STOPPED_BY_OWNER = "You stopped the turn at its scope limit.";
+
 export const SCOPE_DISCONNECTED_MS = 30 * 60_000;
 /** Matches the former default byte scope without charging generated versions. */
 export const INDEX_OBSERVATION_CAP_BYTES = 4 * 1024 ** 3;
@@ -1036,7 +1039,7 @@ export function createTurnScope(
         }
       } else {
         liveReceipt.submissionId = msg.submissionId;
-        stop(msg.turnId, turn, liveReceipt, "stopped", "You stopped the turn at its scope limit.");
+        stop(msg.turnId, turn, liveReceipt, "stopped", SCOPE_STOPPED_BY_OWNER);
       }
       return response("accepted");
     } catch (error) {

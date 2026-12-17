@@ -9,6 +9,7 @@
  * toolkit on `/server` (docs/decisions/backend-authoring-toolkit.md).
  */
 import { googleHistoryRefusal } from "./google-history-refusal.js";
+import { GOOGLE_TRAINING_REFUSAL_REASONS } from "../tool-contracts/google.js";
 
 /** Host denial causes the relay reports (`InferenceRelayEvent.denialReason`), in plain words. */
 const DENIAL_DETAILS: Readonly<Record<string, string>> = {
@@ -46,3 +47,21 @@ export function hostRefusalMessage(reason: string | undefined): string {
       : undefined;
   return `The host refused this model request${detail ? ` (${detail})` : ""}.`;
 }
+
+/**
+ * Whether `text` is exactly one of the sentences `hostRefusalMessage` gives (#5690), for any cause it words, the
+ * Google history refusals included. Host-only: a surface that quotes a refusal's sentence to the model quotes only
+ * the host's reviewed words, never other text a failure carried.
+ */
+export function isHostRefusalMessage(text: string): boolean {
+  hostRefusalMessages ??= new Set(
+    [
+      undefined,
+      ...Object.keys(DENIAL_DETAILS),
+      ...GOOGLE_TRAINING_REFUSAL_REASONS,
+      "inference_admission_unavailable",
+    ].map((reason) => hostRefusalMessage(reason)),
+  );
+  return hostRefusalMessages.has(text);
+}
+let hostRefusalMessages: Set<string> | undefined;

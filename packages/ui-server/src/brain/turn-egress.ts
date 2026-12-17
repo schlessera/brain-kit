@@ -248,6 +248,8 @@ export async function prepareTurnEgress(options: {
   controller: AbortController;
   /** Stops the turn when a record cannot be retained, naming why (#4565); defaults to aborting `controller`. */
   stop?: (error: Error) => void;
+  /** The owner cancelled the turn before `controller` aborted (#5690): lost authority is then that stop. */
+  cancelled?: () => boolean;
   turnId: string;
   sessionId: () => string | null;
   model: () => string | null;
@@ -1509,6 +1511,7 @@ export async function prepareTurnEgress(options: {
     ],
     outwardPorts: MAIL_SUBMISSION_PORTS,
     signal: options.controller.signal,
+    ...(options.cancelled ? { turnEnded: options.cancelled } : {}),
     observe: report,
     admitted,
     // A worker connection joins this bridge's announced session binding
@@ -1599,6 +1602,15 @@ export async function prepareTurnEgress(options: {
       },
     });
   }
+  /** The turn was stopped or cancelled (#5690): its lost authority is that stop, never a safety or Google refusal. */
+  const turnEnded = () => {
+    if (options.controller.signal.aborted) return true;
+    try {
+      return options.cancelled?.() === true;
+    } catch {
+      return false;
+    }
+  };
   const relayOperation = (
     kind: "inference" | "relayed",
     method: string,
@@ -1618,6 +1630,13 @@ export async function prepareTurnEgress(options: {
       // send to this recipient sends nothing, before the operation is admitted or charged.
       async admit() {
         if (operation.signal.aborted) return false;
+        // A turn that already ended refuses as that stop before its Google check, which reads the ended turn's
+        // confirmations as missing (#5690 review).
+        if (turnEnded()) {
+          operation.mark("admitMs");
+          operation.finish("cancelled", "turn_cancelled");
+          return false;
+        }
         let refusal: string | null;
         try {
           refusal = await inferenceAdmission.admit(operation.signal, () => {
@@ -1637,6 +1656,8 @@ export async function prepareTurnEgress(options: {
       // confirmation withdrawn since the admission above stops the request here. The refusal's audit line joins
       // what the operation still records, which the relay waits for before it answers the refusal (#5612 item 22).
       dispatch(send: () => void) {
+        // An ended turn's own send refuses it as that stop (`maySendNow` in `startEgressProxy`), before its Google hold.
+        if (turnEnded()) return settled.dispatch(send);
         let refusal: string | null, line: Promise<void> | undefined;
         try {
           refusal = inferenceAdmission.holds((recorded) => {

@@ -42,7 +42,7 @@ import { assertClaudeRuntime, claudeRuntimeRequirements } from "./version-requir
 import type { KeyedLock } from "@schlessera/brain-ui-sdk/server";
 
 import { archiveIdleSessions, transcriptPaths } from "./transcript-archive.js";
-import { TurnInferenceRelay } from "./turn-inference-relay.js";
+import { relayAdapterOptions, TurnInferenceRelay } from "./turn-inference-relay.js";
 import { gatedPrompt, promptGateCheck } from "./turn-prompt-gate.js";
 import { reportTurnRuntime, turnActivityReporter, WorkerLimitReporter } from "./turn-reporting.js";
 import { runTurnStream } from "./turn-stream.js";
@@ -304,8 +304,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
   const { req, profile, abortController, input } = claim;
   let relay: TurnInferenceRelay | undefined;
   const adapter = new StreamAdapter(req.bridge.activity, {
-    claimRelayRefusal: (text, requestId) => relay?.claimRefusal(text, requestId),
-    claimRelayStop: () => relay?.claimStop(),
+    ...relayAdapterOptions(() => relay),
     subscriptionAuth: profile.billing !== "api",
     autonomousUsage: req.autonomous?.containment === "restricted",
     freshRuntimeUsage: req.autonomous?.persistence === "none" && req.sessionId === undefined,

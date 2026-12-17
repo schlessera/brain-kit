@@ -10,6 +10,8 @@ import type {
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk/server";
 import { usageLimitText } from "./usage-limit.js";
 import { liveHostRefusal, type RelayRefusal } from "./host-refusal.js";
+import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
+import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 import { AUTH_ERROR_CLASSES } from "./subscription.js";
 import { usageFromResult, CompletedResponseUsage } from "./usage.js";
 
@@ -75,6 +77,8 @@ function mainRequestContext(
 export class StreamAdapter {
   /** ID of the top-level tool_use block currently being streamed */
   private currentToolUseId: string = "";
+  /** When each tool call was first seen (`performance.now()`), so a relay refusal can be bound to it (#5690). */
+  private readonly toolStarted = new Map<string, { start: number; end?: number }>();
   /**
    * The top-level API error the runtime reported as an assistant message
    * (#575). It carries the class; the turn's `result` carries the status and
@@ -170,6 +174,7 @@ export class StreamAdapter {
           const block = event.content_block;
           if (block.type === "tool_use") {
             this.currentToolUseId = block.id;
+            this.noteToolStart(block.id);
             messages.push({
               type: "tool_use_start",
               toolUseId: block.id,
@@ -236,6 +241,7 @@ export class StreamAdapter {
         }
         for (const block of msg.message.content) {
           if (block.type === "tool_use") {
+            this.noteToolStart(block.id);
             if (parentToolUseId) {
               // Subagent tool call: no partial streaming happened, so the
               // start frame (with linkage) and the complete frame land
@@ -287,11 +293,13 @@ export class StreamAdapter {
                     ? textOfParts(block.content, "\n")
                     : String(block.content ?? "");
 
+              const hostRefusal = this.toolHostRefusal(block.tool_use_id, output);
               messages.push({
                 type: "tool_result",
                 toolUseId: block.tool_use_id,
                 output,
                 isError: block.is_error === true,
+                ...(hostRefusal ? { hostRefusal } : {}),
               });
             } else if (
               block.type === "text" &&
@@ -539,6 +547,32 @@ export class StreamAdapter {
     );
   }
 
+  private noteToolStart(toolUseId: string): void {
+    if (!this.toolStarted.has(toolUseId))
+      this.toolStarted.set(toolUseId, { start: performance.now() });
+  }
+
+  /**
+   * The host's account for a tool whose result is a relay refusal (#5690): only when the result is in the relay's words
+   * and the turn's own relay answered a refusal while the call was in progress, never from the text alone, since a
+   * fetched page can repeat the words. The result itself is never rewritten.
+   */
+  private toolHostRefusal(toolUseId: string, output: string): string | undefined {
+    const span = this.toolStarted.get(toolUseId);
+    if (!span || span.end !== undefined) return undefined;
+    span.end = performance.now();
+    if (!this.options.relayRefusalDuring || !inferenceRefusalText(output)) return undefined;
+    // A result that names no refusal binds one only while no other call was in progress: with two, the refusal
+    // could be either's (#5690 review).
+    const alone = (at: number) =>
+      [...this.toolStarted].every(
+        ([id, other]) =>
+          id === toolUseId || other.start > at || (other.end !== undefined && other.end < at),
+      );
+    const refusal = this.options.relayRefusalDuring(span.start, output, alone);
+    return refusal ? hostRefusalMessage(refusal.reason) : undefined;
+  }
+
   private failure(errorClass: string, message: string, status: number | undefined): TurnFailure {
     return this.hostRefused(message, status) ?? this.providerFailure(errorClass, message, status);
   }
@@ -576,6 +610,15 @@ export interface StreamAdapterOptions {
    * explains, spending it, or undefined (#5612 item 77). Asked once per such failure. Host-only.
    */
   claimRelayStop?: () => RelayRefusal | undefined;
+  /**
+   * The refusal the turn's own relay answered at or after `since` (`performance.now()`) that a tool result's `text`
+   * repeats, without spending it, or undefined (#5690). Asked once per tool result in the relay's words. Host-only.
+   */
+  relayRefusalDuring?: (
+    since: number,
+    text: string,
+    alone?: (at: number) => boolean,
+  ) => RelayRefusal | undefined;
   /** A fresh nonpersistent helper has no resumed history in its terminal totals. */
   freshRuntimeUsage?: boolean;
   /** Restricted autonomous accounting; no additional client frames. */
