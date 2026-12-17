@@ -19,6 +19,7 @@ import type {
   ClientActivitySubscribe,
   ClientActivityUnsubscribe,
   ClientApprovalResend,
+  ClientNetworkRulePrepare,
   ClientAskAnswerStatus,
   ClientAskUserCancel,
   ClientAskUserFormResponse,
@@ -121,6 +122,9 @@ import type {
   NetworkApprovalOffer,
   NetworkApprovalScope,
   NetworkGrantView,
+  NetworkRuleConfirm,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   QueueAddRequest,
   QueueAddResult,
   QueuedFollowUpView,
@@ -259,6 +263,7 @@ import {
   clientCancelSchema as raw_clientCancelSchema,
   clientSessionResumeSchema as raw_clientSessionResumeSchema,
   clientApprovalResendSchema as raw_clientApprovalResendSchema,
+  clientNetworkRulePrepareSchema as raw_clientNetworkRulePrepareSchema,
   clientAskUserResponseSchema as raw_clientAskUserResponseSchema,
   clientAskUserCancelSchema as raw_clientAskUserCancelSchema,
   clientAskUserListResponseSchema as raw_clientAskUserListResponseSchema,
@@ -338,6 +343,9 @@ import {
   networkGrantViewSchema as raw_networkGrantViewSchema,
   sessionNetworkGrantsResponseSchema as raw_sessionNetworkGrantsResponseSchema,
   serverNetworkGrantsSchema as raw_serverNetworkGrantsSchema,
+  networkRuleConfirmSchema as raw_networkRuleConfirmSchema,
+  networkRuleReviewSchema as raw_networkRuleReviewSchema,
+  serverNetworkRuleReviewSchema as raw_serverNetworkRuleReviewSchema,
   serverToolApprovalRequestSchema as raw_serverToolApprovalRequestSchema,
   serverGoogleCalendarAnsweredSchema as raw_serverGoogleCalendarAnsweredSchema,
   serverGoogleReadAnsweredSchema as raw_serverGoogleReadAnsweredSchema,
@@ -509,6 +517,8 @@ export const clientSessionResumeSchema: z.ZodType<ClientSessionResume> =
   raw_clientSessionResumeSchema;
 export const clientApprovalResendSchema: z.ZodType<ClientApprovalResend> =
   raw_clientApprovalResendSchema;
+export const clientNetworkRulePrepareSchema: z.ZodType<ClientNetworkRulePrepare> =
+  raw_clientNetworkRulePrepareSchema;
 export const clientAskUserResponseSchema: z.ZodType<ClientAskUserResponse> =
   raw_clientAskUserResponseSchema;
 export const clientAskUserCancelSchema: z.ZodType<ClientAskUserCancel> =
@@ -622,6 +632,10 @@ export const sessionNetworkGrantsResponseSchema: z.ZodType<SessionNetworkGrantsR
   raw_sessionNetworkGrantsResponseSchema;
 export const serverNetworkGrantsSchema: z.ZodType<ServerNetworkGrants> =
   raw_serverNetworkGrantsSchema;
+export const networkRuleConfirmSchema: z.ZodType<NetworkRuleConfirm> = raw_networkRuleConfirmSchema;
+export const networkRuleReviewSchema: z.ZodType<NetworkRuleReview> = raw_networkRuleReviewSchema;
+export const serverNetworkRuleReviewSchema: z.ZodType<ServerNetworkRuleReview> =
+  raw_serverNetworkRuleReviewSchema;
 export const serverToolApprovalRequestSchema: z.ZodType<ServerToolApprovalRequest> =
   raw_serverToolApprovalRequestSchema;
 export const serverGoogleCalendarAnsweredSchema: z.ZodType<ServerGoogleCalendarAnswered> =

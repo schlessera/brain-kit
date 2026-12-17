@@ -34,6 +34,8 @@ type ApprovalsSliceSlice = Pick<
   | "markGoogleReadGrant"
   | "markNetworkApprovalSending"
   | "resetNetworkApprovalSending"
+  | "setNetworkRule"
+  | "applyNetworkRuleReview"
   | "applyToolResolution"
   | "requestToolApproval"
   | "applyVoicePermission"
@@ -289,6 +291,50 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         };
       }),
 
+    setNetworkRule: (key, toolUseId, rule) =>
+      mutateBuffer(key, (chat) => {
+        const list = chat.networkApprovals;
+        if (!list?.some((item) => item.toolUseId === toolUseId)) return {};
+        return {
+          networkApprovals: list.map((item) => {
+            if (item.toolUseId !== toolUseId) return item;
+            const { rule: _rule, ...rest } = item;
+            return rule ? { ...rest, rule } : rest;
+          }),
+        };
+      }),
+
+    applyNetworkRuleReview: (msg) => {
+      const state = get();
+      const keys: ChatKey[] = [
+        ...(state.activeSessionId ? [state.activeSessionId] : []),
+        ...Object.keys(state.buffers).filter((k) => k !== state.activeSessionId),
+        null,
+      ];
+      for (const key of keys) {
+        const buf = key === null ? state.draft : state.buffers[key];
+        const item = buf?.networkApprovals?.find((pending) => pending.toolUseId === msg.toolUseId);
+        // Only a step this screen started is answered; a review nobody asked for here is dropped.
+        // A refusal also closes a confirm the host found stale (#5687 review 6).
+        if (
+          !item ||
+          !(
+            item.rule?.state === "preparing" ||
+            (item.rule?.state === "confirm" && msg.refused && !msg.review)
+          )
+        )
+          continue;
+        get().setNetworkRule(
+          key,
+          msg.toolUseId,
+          msg.review
+            ? { state: "confirm", review: msg.review }
+            : { state: "refused", code: msg.refused?.code ?? "unavailable" },
+        );
+        return;
+      }
+    },
+
     applyToolResolution: (msg) => {
       const state = get();
       const candidateKeys: ChatKey[] =
@@ -459,9 +505,12 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             const prev = list[idx]!;
             if (prev.readOnly && prev.readOnly !== "unlisted") return {};
             const revisionChanged = meta?.revision !== undefined && meta.revision !== prev.revision;
-            const { sending: _s, sendingScope: _sc, readOnly: _ro, ...basePrev } = prev;
+            const { sending: _s, sendingScope: _sc, readOnly: _ro, rule, ...basePrev } = prev;
             list[idx] = {
               ...basePrev,
+              // A review asked for on a socket that dropped never arrives: the host's
+              // redelivery (a reconnect) frees the choice again (#5687 review 3).
+              ...(rule && rule.state !== "preparing" ? { rule } : {}),
               input,
               origin,
               originLabel,

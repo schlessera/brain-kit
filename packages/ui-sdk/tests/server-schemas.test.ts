@@ -276,6 +276,20 @@ const SAMPLES: ServerMessage[] = [
       },
     ],
   },
+  {
+    type: "network_rule_review",
+    toolUseId: "t1",
+    turnId: "turn-1",
+    review: {
+      requestId: "req-ithaca",
+      reviewId: "rev-ithaca",
+      reviewedBytesHash: "a".repeat(64),
+      authority: "xn--bcher-kva.example:443",
+      selector: "tunnel_authority",
+      expiresAt: 1_783_814_400_000,
+    },
+  },
+  { type: "network_rule_review", toolUseId: "t1", refused: { code: "unauthorized" } },
   { type: "chat_retired", sessionId: "s1", historyOwnerIds: ["ithaca"], generation: 2 },
   {
     type: "attachment_read",

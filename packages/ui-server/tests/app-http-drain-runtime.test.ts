@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { chromium } from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as brainClient from "../src/brain/client.js";
@@ -23,8 +23,11 @@ test("a native browser's held status belongs to its first app while the next app
     capture = spyOn(brainClient, "createBrainClient").mockImplementation((options) => {
       const client = original(options),
         modules = client.modules!.bind(client);
+      let calls = 0;
       client.modules = async () => {
         const result = await modules();
+        // The boot warm of the renderer cache (#5698) passes; the held status's lookup is held.
+        if (++calls === 1) return result;
         events.push("first:module-result-ready");
         entered.resolve();
         await release.promise;
@@ -43,6 +46,11 @@ test("a native browser's held status belongs to its first app while the next app
       staticRoot: true,
     });
     capture.mockRestore();
+    // Join the boot warm, then change a module input as `brain module enable`
+    // would, so the held status below starts the next, held lookup.
+    expect(await (await first.fetch("/api/status")).json()).toHaveProperty("contentRenderers", []);
+    mkdirSync(join(first.brainPath, "settings"), { recursive: true });
+    writeFileSync(join(first.brainPath, "settings", "odysseus.json"), "{}\n");
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,

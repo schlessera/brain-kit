@@ -1166,6 +1166,8 @@ export class TurnCoordinator {
       always?: boolean;
       channel?: ApprovalChannel;
       networkScope?: NetworkApprovalScope;
+      /** What the answer did, when the default receipt would misname it (#5687). */
+      reason?: string;
     },
   ): boolean {
     if (this.#claimedApprovals.get(toolUseId) !== claimed) return false;
@@ -1182,6 +1184,7 @@ export class TurnCoordinator {
       sessionId: approvalSession(claimed.request, claimed.turn),
       ...(response.channel ? { channel: response.channel } : {}),
       ...(response.networkScope ? { networkScope: response.networkScope } : {}),
+      ...(response.reason ? { reason: response.reason } : {}),
     });
     claimed.resolve(decision, response);
     return true;

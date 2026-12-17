@@ -128,9 +128,11 @@ export { ApprovalCard, type ApprovalCardProps } from "./decisions/ApprovalCard.j
 export {
   NetworkApprovalCard,
   defaultNetworkOutcomeLabel,
+  networkRuleConfirmText,
   type NetworkApprovalCardProps,
   type NetworkApprovalScopeChoice,
   type NetworkApprovalState,
+  type NetworkRecipientRuleView,
 } from "./decisions/NetworkApprovalCard.js";
 export { ApprovalStack, type ApprovalStackProps } from "./decisions/ApprovalStack.js";
 export {

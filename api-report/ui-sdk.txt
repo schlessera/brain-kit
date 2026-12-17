@@ -141,6 +141,7 @@ export "." (./src/index.ts)
   type ClientMaskError
   type ClientMaskResponse
   type ClientMessage
+  type ClientNetworkRulePrepare
   type ClientPing
   type ClientRetryStatus
   type ClientRetryTurn
@@ -333,6 +334,8 @@ export "." (./src/index.ts)
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkGrantView
+  type NetworkRuleConfirm
+  type NetworkRuleReview
   OUTPUT_SPEEDS
   type OutputSpeed
   PILL_LABEL_MAX_CHARS
@@ -453,6 +456,7 @@ export "." (./src/index.ts)
   type ServerMessageBlocks
   type ServerMessageLinks
   type ServerNetworkGrants
+  type ServerNetworkRuleReview
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -835,6 +839,7 @@ export "./client" (./src/client/index.ts)
   type ClientMaskError
   type ClientMaskResponse
   type ClientMessage
+  type ClientNetworkRulePrepare
   type ClientPing
   type ClientRetryStatus
   type ClientRetryTurn
@@ -1267,6 +1272,8 @@ export "./client" (./src/client/index.ts)
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkGrantView
+  type NetworkRuleConfirm
+  type NetworkRuleReview
   OUTPUT_SPEEDS
   type OutputSpeed
   PILL_LABEL_MAX_CHARS
@@ -1455,6 +1462,7 @@ export "./client" (./src/client/index.ts)
   type ServerMessageBlocks
   type ServerMessageLinks
   type ServerNetworkGrants
+  type ServerNetworkRuleReview
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -2119,6 +2127,7 @@ export "./protocol" (./src/protocol.ts)
   type ClientMaskError
   type ClientMaskResponse
   type ClientMessage
+  type ClientNetworkRulePrepare
   type ClientPing
   type ClientRetryStatus
   type ClientRetryTurn
@@ -2303,6 +2312,8 @@ export "./protocol" (./src/protocol.ts)
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkGrantView
+  type NetworkRuleConfirm
+  type NetworkRuleReview
   OUTPUT_SPEEDS
   type OutputSpeed
   PILL_LABEL_MAX_CHARS
@@ -2423,6 +2434,7 @@ export "./protocol" (./src/protocol.ts)
   type ServerMessageBlocks
   type ServerMessageLinks
   type ServerNetworkGrants
+  type ServerNetworkRuleReview
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -2637,6 +2649,7 @@ export "./schemas" (./src/schemas.ts)
   clientMaskErrorSchema
   clientMaskResponseSchema
   clientMessageSchema
+  clientNetworkRulePrepareSchema
   clientPingSchema
   clientRetryStatusSchema
   clientRetryTurnSchema
@@ -2711,6 +2724,8 @@ export "./schemas" (./src/schemas.ts)
   networkApprovalOfferSchema
   networkApprovalScopeSchema
   networkGrantViewSchema
+  networkRuleConfirmSchema
+  networkRuleReviewSchema
   parseClientMessage
   parseServerMessage
   parseTrustGithub
@@ -2778,6 +2793,7 @@ export "./schemas" (./src/schemas.ts)
   serverMessageLinksSchema
   serverMessageSchema
   serverNetworkGrantsSchema
+  serverNetworkRuleReviewSchema
   serverPongSchema
   serverResultSchema
   serverRetryReceiptSchema
@@ -3091,6 +3107,7 @@ export "./server" (./src/server/index.ts)
   type ClientMaskError
   type ClientMaskResponse
   type ClientMessage
+  type ClientNetworkRulePrepare
   type ClientPing
   type ClientRetryStatus
   type ClientRetryTurn
@@ -3565,6 +3582,8 @@ export "./server" (./src/server/index.ts)
   type NetworkApprovalScope
   type NetworkCardController
   type NetworkGrantView
+  type NetworkRuleConfirm
+  type NetworkRuleReview
   OSM_ATTRIBUTION
   OUTPUT_SPEEDS
   type OutputSpeed
@@ -3759,6 +3778,7 @@ export "./server" (./src/server/index.ts)
   type ServerMessageBlocks
   type ServerMessageLinks
   type ServerNetworkGrants
+  type ServerNetworkRuleReview
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -8796,7 +8816,14 @@ signatures (every public export and the types it is made of)
         turnId?: string;
     }
   ClientMessage (packages/ui-sdk/src/protocol.ts)
-    export type ClientMessage = ClientSafetyRead | ClientSafetySubscribe | ClientSafetyUnsubscribe | ClientScopeDecision | ClientHello | ClientTurnReceipt | ClientRetryTurn | ClientRetryStatus | ClientChatMessage | ClientToolApproval | ClientToolDenial | ClientCancelRequest | ClientSessionResume | ClientApprovalResend | ClientAskUserResponse | ClientAskUserCancel | ClientAskUserListResponse | ClientAskUserRankResponse | ClientAskUserFormResponse | ClientAskAnswerStatus | ClientPing | ClientLocationResponse | ClientLocationError | ClientMaskResponse | ClientMaskError | ClientMarkupError | ClientActivitySubscribe | ClientActivityUnsubscribe | ClientLocalExchange | ClientHandoffPrepare | ClientHandoffPrepareCancel | ClientHandoffStatus | ClientInboxResolve | ClientInboxSnooze | ClientInboxSubscribe | ClientInboxUnsubscribe | ClientDialogueRead | ClientConversationStart | ClientConversationAudio | ClientConversationEndpoint | ClientConversationCommit | ClientConversationPlayback | ClientConversationStop;
+    export type ClientMessage = ClientSafetyRead | ClientSafetySubscribe | ClientSafetyUnsubscribe | ClientScopeDecision | ClientHello | ClientTurnReceipt | ClientRetryTurn | ClientRetryStatus | ClientChatMessage | ClientToolApproval | ClientToolDenial | ClientCancelRequest | ClientSessionResume | ClientApprovalResend | ClientNetworkRulePrepare | ClientAskUserResponse | ClientAskUserCancel | ClientAskUserListResponse | ClientAskUserRankResponse | ClientAskUserFormResponse | ClientAskAnswerStatus | ClientPing | ClientLocationResponse | ClientLocationError | ClientMaskResponse | ClientMaskError | ClientMarkupError | ClientActivitySubscribe | ClientActivityUnsubscribe | ClientLocalExchange | ClientHandoffPrepare | ClientHandoffPrepareCancel | ClientHandoffStatus | ClientInboxResolve | ClientInboxSnooze | ClientInboxSubscribe | ClientInboxUnsubscribe | ClientDialogueRead | ClientConversationStart | ClientConversationAudio | ClientConversationEndpoint | ClientConversationCommit | ClientConversationPlayback | ClientConversationStop;
+  ClientNetworkRulePrepare (packages/ui-sdk/src/protocol.ts)
+    export interface ClientNetworkRulePrepare {
+        type: "network_rule_prepare";
+        toolUseId: string;
+        turnId?: string;
+        revision?: string;
+    }
   ClientPing (packages/ui-sdk/src/protocol.ts)
     export interface ClientPing {
         type: "ping";
@@ -8846,6 +8873,7 @@ signatures (every public export and the types it is made of)
         turnId?: string;
         revision?: string;
         networkScope?: NetworkApprovalScope;
+        networkRule?: NetworkRuleConfirm;
     }
   ClientToolDenial (packages/ui-sdk/src/protocol.ts)
     export interface ClientToolDenial {
@@ -17163,6 +17191,7 @@ signatures (every public export and the types it is made of)
         scopes: NetworkApprovalScope[];
         suspendedGrant?: boolean;
         classes?: string[];
+        recipientRule?: boolean;
     }
   NetworkApprovalScope (packages/ui-sdk/src/protocol.ts)
     export type NetworkApprovalScope = "once" | "origin" | "session";
@@ -17182,7 +17211,7 @@ signatures (every public export and the types it is made of)
             reason: string;
         };
         revalidate(expectedRevision?: string): string | null;
-        commitScope?(scope: import("../protocol.js").NetworkApprovalScope | undefined, principalId: string, stillClaimed?: () => boolean): Promise<{
+        commitScope?(scope: import("../protocol.js").NetworkApprovalScope | undefined, principalId: string, stillClaimed?: () => boolean, rule?: import("../protocol.js").NetworkRuleConfirm): Promise<{
             ok: true;
             scope?: import("../protocol.js").NetworkApprovalScope;
             grantedByGrant?: boolean;
@@ -17207,6 +17236,19 @@ signatures (every public export and the types it is made of)
         grantedClasses: string[];
         suspended: boolean;
         createdAt: number;
+    }
+  NetworkRuleConfirm (packages/ui-sdk/src/protocol.ts)
+    export interface NetworkRuleConfirm {
+        requestId: string;
+        reviewId: string;
+        reviewedBytesHash: string;
+    }
+  NetworkRuleReview (packages/ui-sdk/src/protocol.ts)
+    export interface NetworkRuleReview extends NetworkRuleConfirm {
+        authority: string;
+        selector: "tunnel_authority" | "web_origin";
+        scheme?: "http" | "https";
+        expiresAt: number;
     }
   OSM_ATTRIBUTION (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   OUTPUT_SPEEDS (packages/ui-sdk/src/protocol.ts)
@@ -19784,7 +19826,7 @@ signatures (every public export and the types it is made of)
         instruction?: string;
     }
   ServerMessage (packages/ui-sdk/src/protocol.ts)
-    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants;
+    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkRuleReview;
   ServerMessageBlocks (packages/ui-sdk/src/protocol.ts)
     export interface ServerMessageBlocks extends SessionScoped {
         type: "message_blocks";
@@ -19802,6 +19844,16 @@ signatures (every public export and the types it is made of)
         type: "network_grants";
         sessionId: string;
         grants: NetworkGrantView[];
+    }
+  ServerNetworkRuleReview (packages/ui-sdk/src/protocol.ts)
+    export interface ServerNetworkRuleReview {
+        type: "network_rule_review";
+        toolUseId: string;
+        turnId?: string;
+        review?: NetworkRuleReview;
+        refused?: {
+            code: string;
+        };
     }
   ServerPong (packages/ui-sdk/src/protocol.ts)
     export interface ServerPong {
@@ -21886,6 +21938,8 @@ signatures (every public export and the types it is made of)
     const clientMaskResponseSchema: z.ZodType<ClientMaskResponse>;
   clientMessageSchema (packages/ui-sdk/src/schemas.ts)
     const clientMessageSchema: z.ZodType<ClientMessage>;
+  clientNetworkRulePrepareSchema (packages/ui-sdk/src/schemas.ts)
+    const clientNetworkRulePrepareSchema: z.ZodType<ClientNetworkRulePrepare>;
   clientPingSchema (packages/ui-sdk/src/schemas.ts)
     const clientPingSchema: z.ZodType<ClientPing>;
   clientRetryStatusSchema (packages/ui-sdk/src/schemas.ts)
@@ -22259,6 +22313,10 @@ signatures (every public export and the types it is made of)
     const networkApprovalScopeSchema: z.ZodType<NetworkApprovalScope>;
   networkGrantViewSchema (packages/ui-sdk/src/schemas.ts)
     const networkGrantViewSchema: z.ZodType<NetworkGrantView>;
+  networkRuleConfirmSchema (packages/ui-sdk/src/schemas.ts)
+    const networkRuleConfirmSchema: z.ZodType<NetworkRuleConfirm>;
+  networkRuleReviewSchema (packages/ui-sdk/src/schemas.ts)
+    const networkRuleReviewSchema: z.ZodType<NetworkRuleReview>;
   parseClientMessage (packages/ui-sdk/src/schemas-definitions.ts)
     export function parseClientMessage(raw: string | ArrayBufferView | ArrayBuffer): ParseFrameResult<ClientMessage>;
   parseGithubRepository (packages/ui-sdk/src/tool-contracts/github.ts)
@@ -24812,6 +24870,8 @@ signatures (every public export and the types it is made of)
     const serverMessageSchema: z.ZodType<ServerMessage>;
   serverNetworkGrantsSchema (packages/ui-sdk/src/schemas.ts)
     const serverNetworkGrantsSchema: z.ZodType<ServerNetworkGrants>;
+  serverNetworkRuleReviewSchema (packages/ui-sdk/src/schemas.ts)
+    const serverNetworkRuleReviewSchema: z.ZodType<ServerNetworkRuleReview>;
   serverPongSchema (packages/ui-sdk/src/schemas.ts)
     const serverPongSchema: z.ZodType<ServerPong>;
   serverResultSchema (packages/ui-sdk/src/schemas.ts)

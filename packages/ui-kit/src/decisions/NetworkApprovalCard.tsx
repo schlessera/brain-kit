@@ -20,6 +20,31 @@ export type NetworkApprovalState =
 /** Explicit approval scopes offered by the host (#3595). */
 export type NetworkApprovalScopeChoice = "once" | "origin" | "session";
 
+/**
+ * "Always allow this host" on the card (#5687): offered, waiting for the
+ * host's review, showing the confirm for the reviewed `host:port`, or refused.
+ */
+export type NetworkRecipientRuleView =
+  | { state: "offered" }
+  | { state: "preparing" }
+  | { state: "confirm"; authority: string }
+  | { state: "refused"; message: string };
+
+/**
+ * What saving a host as a standing recipient rule allows, as the confirm
+ * states it (#5687). `authority` is the host's canonical (punycode,
+ * lower-case) `host:port`; the text names only it, never anything the host
+ * says about itself.
+ */
+export function networkRuleConfirmText(authority: string): string {
+  return (
+    `Always allow ${authority}. Any restricted chat may send requests to this host, ` +
+    "including uploads to any account on this host, so a shared host such as code hosting, " +
+    "a paste site or file storage becomes a standing destination for every future chat " +
+    "that read untrusted content. Remove it in Settings → Security."
+  );
+}
+
 export interface NetworkApprovalCardProps {
   /** Short origin label shown in headings and buttons (e.g. `example.com`). */
   originLabel: string;
@@ -54,6 +79,14 @@ export interface NetworkApprovalCardProps {
   hideSessionButton?: boolean;
   /** Compact mode for the stack above the composer. */
   compact?: boolean;
+  /** "Always allow this host" (#5687); absent when the host does not offer it. */
+  recipientRule?: NetworkRecipientRuleView;
+  /** Choosing "Always allow this host": ask the host for its review. */
+  onRequestRule?: () => void;
+  /** The confirm's "Save rule and allow". */
+  onConfirmRule?: () => void;
+  /** Leave the confirm without saving. */
+  onCancelRule?: () => void;
   onSelectScope?: (scope: NetworkApprovalScopeChoice) => void;
   /** Unscoped legacy allow callback used when `scopes` is explicitly empty (`[]`). */
   onAllow?: () => void;
@@ -262,6 +295,23 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
     if (buttonsLocked) return;
     p.onDeny?.();
   };
+  const rule = p.managedReference ? undefined : p.recipientRule;
+  const confirming = rule?.state === "confirm";
+  const ruleBox: CSSProperties = {
+    display: "flex",
+    flexDirection: "column",
+    gap: 8,
+    padding: "9px 10px",
+    borderRadius: 10,
+    border: `1px solid ${token("surface-border-amber")}`,
+    background: color.surface,
+  };
+  const ruleText: CSSProperties = {
+    margin: 0,
+    font: `400 11.5px/1.5 ${font.body}`,
+    color: color.ink,
+    overflowWrap: "anywhere",
+  };
 
   return (
     <div
@@ -306,51 +356,97 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
 
       {p.description ? <p style={descStyle}>{p.description}</p> : null}
 
-      <div style={actionsRow} data-kit-network-actions="">
-        {offersOnce ? (
-          <Button
-            label={sending ? "Sending…" : `Allow once${keyOn("once")}`}
-            ariaLabel={
-              sending ? `Sending approval for ${p.originLabel}` : `Allow once for ${p.originLabel}`
-            }
-            tone="primary"
-            size="md"
-            center
-            block={false}
-            disabled={sending}
-            ariaDisabled={armed}
-            style={allowMount}
-            onClick={p.onSelectScope ? () => fireScope("once") : undefined}
-          />
-        ) : legacyUnscoped ? (
-          <Button
-            label={sending ? "Sending…" : `Allow${keyOn("legacy")}`}
-            ariaLabel={sending ? `Sending approval for ${p.originLabel}` : `Allow ${p.originLabel}`}
-            tone="primary"
-            size="md"
-            center
-            block={false}
-            disabled={sending}
-            ariaDisabled={armed}
-            style={allowMount}
-            onClick={p.onAllow ? fireAllow : undefined}
-          />
-        ) : null}
-        <Button
-          label={`Deny${p.shortcuts ? ` ${p.shortcuts.deny}` : ""}`}
-          ariaLabel={`Deny ${p.originLabel}`}
-          tone="danger"
-          size="md"
-          center
-          block={false}
-          disabled={sending}
-          ariaDisabled={armed}
-          style={denyMount}
-          onClick={p.onDeny ? fireDeny : undefined}
-        />
-      </div>
+      {confirming ? (
+        <div
+          style={ruleBox}
+          data-kit-network-rule-confirm=""
+          role="group"
+          aria-label="Confirm rule"
+        >
+          <p style={ruleText}>
+            {"Always allow "}
+            <span style={{ font: `600 11.5px/1.5 ${font.mono}` }}>{rule.authority}</span>
+            {networkRuleConfirmText(rule.authority).slice(`Always allow ${rule.authority}`.length)}
+          </p>
+          <div style={actionsRow}>
+            <Button
+              label={sending ? "Saving…" : "Save rule and allow"}
+              ariaLabel={`Save a rule always allowing ${rule.authority} and allow this connection`}
+              tone="primary"
+              size="md"
+              center
+              block={false}
+              disabled={sending}
+              ariaDisabled={armed}
+              style={allowMount}
+              onClick={p.onConfirmRule && !buttonsLocked ? () => p.onConfirmRule?.() : undefined}
+            />
+            <Button
+              label="Cancel"
+              ariaLabel="Cancel saving a rule"
+              tone="quiet"
+              size="md"
+              center
+              block={false}
+              disabled={sending}
+              style={denyMount}
+              onClick={p.onCancelRule && !sending ? () => p.onCancelRule?.() : undefined}
+            />
+          </div>
+        </div>
+      ) : null}
 
-      {offersOrigin || offersSession ? (
+      {confirming ? null : (
+        <div style={actionsRow} data-kit-network-actions="">
+          {offersOnce ? (
+            <Button
+              label={sending ? "Sending…" : `Allow once${keyOn("once")}`}
+              ariaLabel={
+                sending
+                  ? `Sending approval for ${p.originLabel}`
+                  : `Allow once for ${p.originLabel}`
+              }
+              tone="primary"
+              size="md"
+              center
+              block={false}
+              disabled={sending}
+              ariaDisabled={armed}
+              style={allowMount}
+              onClick={p.onSelectScope ? () => fireScope("once") : undefined}
+            />
+          ) : legacyUnscoped ? (
+            <Button
+              label={sending ? "Sending…" : `Allow${keyOn("legacy")}`}
+              ariaLabel={
+                sending ? `Sending approval for ${p.originLabel}` : `Allow ${p.originLabel}`
+              }
+              tone="primary"
+              size="md"
+              center
+              block={false}
+              disabled={sending}
+              ariaDisabled={armed}
+              style={allowMount}
+              onClick={p.onAllow ? fireAllow : undefined}
+            />
+          ) : null}
+          <Button
+            label={`Deny${p.shortcuts ? ` ${p.shortcuts.deny}` : ""}`}
+            ariaLabel={`Deny ${p.originLabel}`}
+            tone="danger"
+            size="md"
+            center
+            block={false}
+            disabled={sending}
+            ariaDisabled={armed}
+            style={denyMount}
+            onClick={p.onDeny ? fireDeny : undefined}
+          />
+        </div>
+      )}
+
+      {!confirming && (offersOrigin || offersSession) ? (
         <div style={scopeRow} data-kit-network-scope-actions="">
           {offersOrigin ? (
             <Button
@@ -379,6 +475,38 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
               style={secondaryMount}
               onClick={p.onSelectScope ? () => fireScope("session") : undefined}
             />
+          ) : null}
+        </div>
+      ) : null}
+
+      {rule && !confirming ? (
+        <div style={scopeRow} data-kit-network-rule="">
+          <Button
+            label={rule.state === "preparing" ? "Preparing rule…" : "Always allow this host"}
+            ariaLabel={`Always allow ${p.originLabel}: review a standing rule`}
+            tone="quiet"
+            size="sm"
+            center
+            block={false}
+            disabled={sending || rule.state === "preparing"}
+            ariaDisabled={armed}
+            style={secondaryMount}
+            onClick={
+              p.onRequestRule && rule.state !== "preparing"
+                ? () => {
+                    if (!buttonsLocked) p.onRequestRule?.();
+                  }
+                : undefined
+            }
+          />
+          {rule.state === "refused" ? (
+            <p
+              style={{ ...descStyle, flexBasis: "100%" }}
+              role="status"
+              data-kit-network-rule-refused=""
+            >
+              {rule.message}
+            </p>
           ) : null}
         </div>
       ) : null}
