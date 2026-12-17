@@ -1648,7 +1648,10 @@ export function createPermissionWiring(
   // runs a bare `allowedTools` entry or a rewrite hook's allow without asking,
   // so a deny of a second admission proves nothing about the first (#3812).
   const refuse = async (toolUseId: string | undefined) => {
-    if (toolUseId) await req.bridge.inputSafety?.refused?.(toolUseId, true).catch(() => {});
+    if (!toolUseId) return;
+    // A refused call never runs: its Network card window closes without a note (#5710).
+    req.bridge.shellNetwork?.discard(toolUseId);
+    await req.bridge.inputSafety?.refused?.(toolUseId, true).catch(() => {});
   };
   // The runtime dispatches every PreToolUse hook whose matcher takes the
   // call's tool name, once per call it admits, under that call's id. So for
@@ -1805,6 +1808,8 @@ export function createPermissionWiring(
     const seen = new Map<string, number>();
     return async (...args) => {
       const call = args[0].hook_event_name === "PreToolUse" ? args[0] : undefined;
+      // A shell call's Network card window opens at its PreToolUse (#5710); every hook of it opens the same one.
+      if (call?.tool_name === "Bash") req.bridge.shellNetwork?.begin(call.tool_use_id);
       const done = call ? req.bridge.inputSafety?.trackHook?.(call.tool_use_id) : undefined;
       // The admission of the call this run of the hook belongs to (#6055).
       const admission = call
@@ -1999,6 +2004,9 @@ export function createPermissionWiring(
     }
     if (input.hook_event_name !== "PostToolUseFailure" && input.hook_event_name !== "PostToolUse")
       return { continue: true };
+    // The Network cards this shell call raised while it ran, whether it succeeded or not (#5710).
+    const network =
+      input.tool_name === "Bash" ? (req.bridge.shellNetwork?.end(input.tool_use_id) ?? null) : null;
     const failure =
       input.hook_event_name === "PostToolUseFailure"
         ? input.error
@@ -2007,22 +2015,23 @@ export function createPermissionWiring(
             exitCode?: number;
             exit_code?: number;
           } | null);
-    if (
+    const succeeded =
       input.hook_event_name === "PostToolUse" &&
       !(
         failure &&
         typeof failure === "object" &&
         (failure.isError || failure.exitCode || failure.exit_code)
-      )
-    )
-      return { continue: true };
-    const note = workspaceWriteRefusal(
-      req.workerSandbox,
-      input.tool_name,
-      input.tool_input,
-      input.cwd,
-      failure,
-    );
+      );
+    const workspace = succeeded
+      ? null
+      : workspaceWriteRefusal(
+          req.workerSandbox,
+          input.tool_name,
+          input.tool_input,
+          input.cwd,
+          failure,
+        );
+    const note = [workspace, network].filter(Boolean).join("\n\n");
     return note
       ? {
           continue: true,
@@ -2089,7 +2098,10 @@ export function createPermissionWiring(
           // canUseTool deny releases up front.
           hooks: [
             async (_hookInput, toolUseID) => {
-              if (toolUseID) turnLock.releaseForTool(toolUseID);
+              if (toolUseID) {
+                turnLock.releaseForTool(toolUseID);
+                req.bridge.shellNetwork?.discard(toolUseID);
+              }
               return { continue: true };
             },
           ],

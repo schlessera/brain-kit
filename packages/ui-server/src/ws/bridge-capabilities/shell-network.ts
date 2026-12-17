@@ -1,0 +1,110 @@
+import { isIP } from "node:net";
+import { domainToASCII } from "node:url";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+
+/** Where one Network card stands when a shell call's note is written (#5710). */
+export type ShellNetworkCardState = "pending" | "withdrawn" | "answered";
+
+/** At most this many hosts are named in one note; the rest are counted. */
+export const SHELL_NOTE_MAX_HOSTS = 5;
+/** A longer hostname is cut to this many characters, ending in "...". */
+export const SHELL_NOTE_MAX_HOST_CHARS = 64;
+
+const STATE_WORDING: Record<ShellNetworkCardState, string> = {
+  pending: "still pending",
+  withdrawn: "withdrawn",
+  answered: "answered",
+};
+const STATE_ORDER: readonly ShellNetworkCardState[] = ["pending", "withdrawn", "answered"];
+
+/**
+ * A hostname as the note shows it. The command chose it, so it is
+ * canonicalised (punycode, lower case, no trailing dot), stripped to hostname
+ * characters, and capped in length before it reaches the model.
+ */
+export function shellNoteHost(value: string): string {
+  const lowered = value.trim().toLowerCase().replace(/\.$/, "");
+  const bare = lowered.startsWith("[") && lowered.endsWith("]") ? lowered.slice(1, -1) : lowered;
+  const ascii = isIP(bare) ? bare : domainToASCII(bare) || bare;
+  const safe = ascii.replace(/[^a-z0-9.:_-]/g, "?") || "?";
+  return safe.length > SHELL_NOTE_MAX_HOST_CHARS
+    ? `${safe.slice(0, SHELL_NOTE_MAX_HOST_CHARS - 3)}...`
+    : safe;
+}
+
+/**
+ * The fixed note for one shell call's window, or null when it raised no card.
+ * Identical card states give byte-identical text: entries are one per host and
+ * state, sorted, with no ids, times or counts beyond the template's own.
+ */
+export function shellNetworkNote(
+  cards: ReadonlyArray<{ host: string; state: ShellNetworkCardState }>,
+  overlapped: boolean,
+): string | null {
+  if (cards.length === 0) return null;
+  if (overlapped)
+    return cards.length === 1
+      ? "Host note: 1 Network approval card was raised while this and other commands ran."
+      : `Host note: ${cards.length} Network approval cards were raised while this and other commands ran.`;
+  const entries = [
+    ...new Set(
+      cards.map((card) =>
+        JSON.stringify([shellNoteHost(card.host), STATE_ORDER.indexOf(card.state)]),
+      ),
+    ),
+  ]
+    .map((entry) => JSON.parse(entry) as [string, number])
+    .sort(([a, sa], [b, sb]) => (a < b ? -1 : a > b ? 1 : sa - sb))
+    .map(([host, state]) => `${host} (${STATE_WORDING[STATE_ORDER[state]!]})`);
+  const shown = entries.slice(0, SHELL_NOTE_MAX_HOSTS);
+  const more = entries.length - shown.length;
+  return `Host note: this command's network connections raised Network approval cards: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. A pending card stays on the owner's screen until it is answered or withdrawn.`;
+}
+
+interface CardWindow {
+  cards: Array<{ host: string; state: () => ShellNetworkCardState }>;
+  overlapped: boolean;
+}
+
+/**
+ * One turn's shell-call windows (#5710). A card counts toward a call when it
+ * was raised while that call's window was open; when another shell call's
+ * window was open at any time during it, the note only counts its cards.
+ * A closed id never reopens, so a late hook of a refused call leaks nothing.
+ */
+export function createShellNetworkWindows(): {
+  bridge: NonNullable<BackendBridge["shellNetwork"]>;
+  cardRaised(card: { host: string; state: () => ShellNetworkCardState }): void;
+} {
+  const open = new Map<string, CardWindow>();
+  const closed = new Set<string>();
+  const close = (toolUseId: string) => {
+    const window = open.get(toolUseId);
+    open.delete(toolUseId);
+    closed.add(toolUseId);
+    return window;
+  };
+  return {
+    bridge: {
+      begin(toolUseId) {
+        if (open.has(toolUseId) || closed.has(toolUseId)) return;
+        for (const other of open.values()) other.overlapped = true;
+        open.set(toolUseId, { cards: [], overlapped: open.size > 0 });
+      },
+      discard(toolUseId) {
+        close(toolUseId);
+      },
+      end(toolUseId) {
+        const window = close(toolUseId);
+        if (!window) return null;
+        return shellNetworkNote(
+          window.cards.map((card) => ({ host: card.host, state: card.state() })),
+          window.overlapped,
+        );
+      },
+    },
+    cardRaised(card) {
+      for (const window of open.values()) window.cards.push(card);
+    },
+  };
+}

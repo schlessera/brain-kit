@@ -822,3 +822,49 @@ test.each([
     expect(recorded[0]).toContain("managed worktree");
   },
 );
+
+test("a bash call's result carries the host note on the Network cards it raised, and records it (#5710)", async () => {
+  const { createShellNetworkWindows } = await import(
+    "../../ui-server/src/ws/bridge-capabilities/shell-network.js"
+  );
+  const windows = createShellNetworkWindows();
+  const recorded: string[] = [];
+  const { dispatch } = harness(
+    {},
+    {
+      shellNetwork: windows.bridge,
+      inputSafety: {
+        ready: async () => {},
+        begin: async () => {},
+        allowed: async () => {},
+        result: async (_id: string, _name: string, output: string) => {
+          recorded.push(output);
+        },
+      } as never,
+    },
+  );
+  const run = async (id: string, cards: Array<[string, "pending" | "withdrawn"]>) => {
+    const input = { command: "chromium --headless --screenshot island.html" };
+    expect(await dispatch(rpc("permission", "bash", input, id)), "PI_BASH_ALLOWED").toMatchObject({
+      behavior: "allow",
+    });
+    // Raised after the grant but before the command runs: not this call's.
+    windows.cardRaised({ host: "before.example", state: () => "pending" });
+    expect(await dispatch(rpc("admission", "bash", input, id)), "PI_BASH_DISPATCHED").toEqual({
+      ok: true,
+    });
+    for (const [host, state] of cards) windows.cardRaised({ host, state: () => state });
+    return dispatch(rpc("safetyResult", "bash", { output: "Written island.png" }, id));
+  };
+  const note =
+    "Host note: this command's network connections raised Network approval cards: aeolus.example (withdrawn), xn--bcher-kva.example (still pending). A pending card stays on the owner's screen until it is answered or withdrawn.";
+  expect(
+    await run("render", [
+      ["BÜCHER.example", "pending"],
+      ["aeolus.example", "withdrawn"],
+    ]),
+    "PI_SUCCESS_RESULT_CARRIES_NETWORK_NOTE",
+  ).toEqual({ ok: true, workspaceNote: note });
+  expect(recorded.at(-1), "PI_NOTE_RECORDED_WITH_RESULT").toBe(`Written island.png\n\n${note}`);
+  expect(await run("quiet", []), "PI_NO_CARD_NO_NOTE").toEqual({ ok: true });
+});

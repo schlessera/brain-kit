@@ -3146,6 +3146,15 @@ its adapter-specific reported path is unchanged. An omitted argument adds no
 producer pins, and the hook retains its non-rejecting behavior. This additive
 optional parameter does not change the server-owned `applyImageMask` route.
 
+`BackendBridge.shellNetwork?` is an optional `@internal` host member (additive,
+0.46.0, #5710) with `begin(toolUseId)`, `discard(toolUseId)` and
+`end(toolUseId): string | null`. A backend calls `begin` when it admits a shell
+call, `discard` when it refuses that call, and `end` when the call's result
+returns; `end` answers the fixed note on the Network cards that call raised
+([wording and attribution](http.md#tainted-destinations-ask-additive-3430)),
+which the backend appends to that result, or null. A backend that omits the
+calls, or a host without the member, adds no note.
+
 | Interface | Imported from |
 |-----------|---------------|
 | `EmbeddingProvider` | `@schlessera/brain` |

@@ -547,6 +547,8 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
         dispatchesNow: true,
       });
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
+      // The command runs from here: its Network card window opens (#5710).
+      bridge.shellNetwork?.begin(msg.toolCallId);
       return { ok: true };
     } catch (error) {
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
@@ -590,7 +592,7 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
         status.truncated === undefined)
     )
       status = { complete: false };
-    const workspaceNote =
+    const workspaceRefusal =
       msg.input.failed === true && context.sandbox.brain && context.sandbox.areas
         ? workspaceWriteRefusal(
             context.sandbox as WorkerSandbox,
@@ -600,6 +602,10 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
             msg.input.output,
           )
         : undefined;
+    // The Network cards this shell call raised while it ran, whether it succeeded or not (#5710).
+    const network =
+      msg.toolName === "bash" ? (bridge.shellNetwork?.end(msg.toolCallId) ?? null) : null;
+    const workspaceNote = [workspaceRefusal, network].filter(Boolean).join("\n\n") || undefined;
     const output = workspaceNote ? `${msg.input.output}\n\n${workspaceNote}` : msg.input.output;
     const segments = msg.input.segments as string[] | undefined;
     await bridge.inputSafety?.result(
