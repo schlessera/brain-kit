@@ -54,7 +54,8 @@ correction was a standing line in the system append that says a tool error is "u
    A host stop outranks a cancel that landed while it unwound, as the turn's outcome does. Between the owner's cancel
    and a scope or budget stop, the one whose error aborted the turn first keeps its cause (`stopCause`). A turn that ends any other
    way, a deferred ask's included (#5691), a turn the time limit ended, and a turn stopped before it reached the
-   backend, leave no note; a pending earlier note stays.
+   backend, leave no note; a pending earlier note stays. So does a stopped turn that carried a pending earlier note and
+   in which the model never answered: it may have stopped before its backend released the prompt.
 
 ## How the note is carried
 

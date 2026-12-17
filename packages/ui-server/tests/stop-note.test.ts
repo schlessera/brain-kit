@@ -47,6 +47,8 @@ type Ending =
   | "quiet_failure"
   | "denied_then_stop"
   | "denied_no_result"
+  /** The owner cancels as the backend starts, before the model answered anything. */
+  | "owner_cancel_silent"
   /** Not a backend ending: the owner cancels this turn while it is still being admitted. */
   | "cancel_admitting";
 
@@ -113,6 +115,14 @@ async function chat(endings: Ending[]) {
           ...extra,
         });
       if (ending === "completed") return result("success");
+      if (ending === "owner_cancel_silent") {
+        const turn = host.coordinator.bySession.get(SESSION)!;
+        host.coordinator.recordCancellation(turn, principal.id);
+        host.coordinator.cancelTurn(turn, "Cancelled by user");
+        await waitForStop(signal);
+        bridge.emit({ type: "status", status: "cancelled" });
+        return result("cancelled");
+      }
       // A turn whose backend resolves with a failure before the model answered anything.
       if (ending === "quiet_failure")
         return result("error", {
@@ -461,4 +471,21 @@ test("a turn cancelled while being admitted leaves the earlier stop's note in pl
   expect(requests, "ADMITTING_CANCEL_NEVER_REACHED_BACKEND").toHaveLength(3);
   expect(requests[1]!.hostNote, "EARLIER_NOTE_SURVIVES_ADMITTING_CANCEL").toBe(HOST_STOP_NOTE);
   expect(requests[2]!.hostNote).toBeUndefined();
+});
+
+// Review round 6 on #6403: a turn stopped before the model answered may never have released its prompt, so an earlier
+// note it carried stays, under the same identity, rather than being replaced by this turn's.
+test("a turn stopped before the model answered keeps the earlier note it carried", async () => {
+  const requests = await chat(["host_stop", "owner_cancel_silent", "completed", "completed"]);
+  expect(requests[1]!.hostNote).toBe(HOST_STOP_NOTE);
+  expect(requests[2], "EARLIER_NOTE_SURVIVES_SILENT_STOP").toMatchObject({
+    hostNote: HOST_STOP_NOTE,
+    noteId: requests[1]!.noteId,
+  });
+  expect(requests[3]!.hostNote).toBeUndefined();
+});
+
+test("an owner cancel before the model answered, with no earlier note, still leaves the owner's note", async () => {
+  const requests = await chat(["completed", "owner_cancel_silent", "completed"]);
+  expect(requests[2]!.hostNote, "SILENT_OWNER_CANCEL_NOTED").toBe(OWNER_CANCEL_NOTE);
 });

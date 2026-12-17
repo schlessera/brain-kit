@@ -400,6 +400,9 @@ function keepStopNote(run: TurnRun): void {
     const sessionId = turn.sessionId;
     // A turn stopped before it reached the backend is not the model's previous turn: an earlier note stays.
     if (!sessionId || turn.turnId !== turnId || !held.enteredBackend) return;
+    // Nor is one that carried a still-pending earlier note and showed no answer: it may have stopped before its
+    // backend released the prompt, so that note, not this turn's, stays the account of the model's previous turn.
+    if (offered && !ledger?.responded) return;
     const recorded = stopCause(
       stops,
       turn.ownerCancelledTurnId === turnId,
