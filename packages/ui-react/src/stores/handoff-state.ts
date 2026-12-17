@@ -119,6 +119,11 @@ export interface HandoffState {
   draft: HandoffDraftState;
   phase: HandoffPhase;
   pendingSend: HandoffSend | null;
+  /**
+   * Request ids of this client's handoff sends (#5692), kept after their sheet closed: an answer that arrives
+   * late and names no session is the handoff's, never a turn of the chat in view. Most recent last, bounded.
+   */
+  sentRequestIds: readonly string[];
   /** The destination the open review created, once anything names it. */
   created: { handoffId: string; sessionId: string; live: boolean } | null;
   /** Destinations by source session: the source's forward markers. */
@@ -168,6 +173,9 @@ export interface HandoffState {
   addLink(sourceSessionId: string, destination: HandoffLink, source: HandoffLink): void;
 }
 
+/** How many handoff request ids are remembered for late answers. */
+const SENT_REQUEST_IDS = 32;
+
 export function createHandoffStore(_env?: StoreEnvironment) {
   return createStore<HandoffState>((set, get) => ({
     sheet: null,
@@ -175,6 +183,7 @@ export function createHandoffStore(_env?: StoreEnvironment) {
     draft: { state: "idle" },
     phase: { kind: "review" },
     pendingSend: null,
+    sentRequestIds: [],
     created: null,
     forward: {},
     from: {},
@@ -224,7 +233,12 @@ export function createHandoffStore(_env?: StoreEnvironment) {
       if (get().prepareId === prepareId) set({ draft });
     },
     setPhase: (phase) => set({ phase }),
-    beginSend: (pendingSend) => set({ pendingSend, phase: { kind: "creating" } }),
+    beginSend: (pendingSend) =>
+      set((state) => ({
+        pendingSend,
+        phase: { kind: "creating" },
+        sentRequestIds: [...state.sentRequestIds, pendingSend.requestId].slice(-SENT_REQUEST_IDS),
+      })),
     noteRefusal: (requestId, message) => {
       if (get().pendingSend?.requestId !== requestId) return;
       set({ phase: { kind: "refused", message } });

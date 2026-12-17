@@ -79,6 +79,9 @@ const HANDOFF_PREPARATION_TIMEOUT_MS = 120_000;
 const HANDOFF_TRANSCRIPT_BUDGET_CHARS = 40_000;
 /** What a handoff from a chat this server does not have for the caller is told (#5931). */
 const UNKNOWN_SOURCE = "The source chat isn't known to this server.";
+/** How often a refused Retry-on's release is written before it is given up, and the pause between tries (#5692). */
+const RELEASE_RETRY_ATTEMPTS = 3;
+const RELEASE_RETRY_DELAY_MS = 1_000;
 /** A Retry-on whose retained request is gone or was consumed: `reserveRetry`'s own refusal (#5692). */
 const RETRY_UNAVAILABLE = "The original request is unavailable or is no longer the latest turn.";
 
@@ -299,15 +302,28 @@ export async function startHandoff(
     const original = reserved?.original;
     if (!original || entry.sessionId) return;
     reserved = undefined;
-    void Promise.resolve(
-      catalog.releaseRetry?.(handoff.sourceSessionId, handoff.handoffId, original),
-    ).catch(() =>
-      host.log.emit({
-        severityText: "WARN",
-        body: "retry-on reservation not released; the source's Retry stays unavailable",
-        attributes: { "session.id": handoff.sourceSessionId, "handoff.id": handoff.handoffId },
-      }),
-    );
+    // The only copy is the one in hand: a write that fails is tried again by itself, a few times, before the
+    // request is given up and why is logged. Retry is then unavailable; the message can still be sent again.
+    const attempt = (left: number): void => {
+      void Promise.resolve(
+        catalog.releaseRetry?.(handoff.sourceSessionId, handoff.handoffId, original),
+      ).catch((error: unknown) => {
+        if (left > 0) {
+          setTimeout(() => attempt(left - 1), RELEASE_RETRY_DELAY_MS);
+          return;
+        }
+        host.log.emit({
+          severityText: "ERROR",
+          body: "retry-on reservation not released; the source's Retry stays unavailable",
+          attributes: {
+            "session.id": handoff.sourceSessionId,
+            "handoff.id": handoff.handoffId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      });
+    };
+    attempt(RELEASE_RETRY_ATTEMPTS - 1);
   };
   const release = () => {
     // Fail closed: a destination that exists but whose link could not be

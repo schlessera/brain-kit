@@ -856,3 +856,31 @@ test("Retry of a Retry-on destination's failed first turn replays its framed ima
   expect(h.starts.pi[1]!.prompt).toBe(h.starts.pi[0]!.prompt);
   expect(h.starts.pi[1]!.attachments).toEqual(h.starts.pi[0]!.attachments);
 });
+
+test("a release whose write fails is tried again by itself, so the request is not lost", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Keep the council's request." });
+  const catalog = h.t.app.wsHost.catalog;
+  const release = catalog.releaseRetry!.bind(catalog);
+  let calls = 0;
+  catalog.releaseRetry = (...args) => {
+    calls++;
+    return calls === 1 ? Promise.reject(new Error("database is locked")) : release(...args);
+  };
+  h.script.throwNext.add("pi");
+  const answer = await h.retryOn({
+    handoffId: "h-council-17",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type).toBe("error");
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+        .get(source.sessionId) !== null,
+    "the release written on its second try",
+  );
+  expect(calls).toBe(2);
+});

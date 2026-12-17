@@ -1351,6 +1351,8 @@ describe("retry on another profile (#5692)", () => {
       supported?: boolean;
       askImages?: number;
       askTracks?: boolean;
+      /** The request the failure names, and the one the row before it was sent as. */
+      requestIds?: { failure: string; ask: string };
     } = {},
   ) {
     const { root, socket } = setup();
@@ -1381,6 +1383,7 @@ describe("retry on another profile (#5692)", () => {
     const ask: ChatMessage = {
       ...message("user", "Draft a pre-call brief from this council transcript."),
       ...(opts.askImages ? { attachmentCount: opts.askImages } : {}),
+      ...(opts.requestIds ? { requestId: opts.requestIds.ask } : {}),
       ...(opts.askTracks
         ? {
             files: [
@@ -1400,6 +1403,7 @@ describe("retry on another profile (#5692)", () => {
       failure: LIMIT,
       retryOfTurnId: "turn-failed",
       retrySentAt: Date.parse("2026-07-12T09:14:00Z"),
+      ...(opts.requestIds ? { requestId: opts.requestIds.failure } : {}),
     };
     act(() =>
       root.stores.chat
@@ -1549,6 +1553,40 @@ describe("retry on another profile (#5692)", () => {
       content: "Draft a pre-call brief from this council transcript.",
       retried: { offset: 0, sentAt: failed.retrySentAt },
       attachmentCount: 2,
+    });
+  });
+
+  test("a failure whose own request row this tab never saw offers no Retry-on, never an earlier message", () => {
+    failedChat({ requestIds: { failure: "req-other-tab", ask: "req-earlier" } });
+    expect(actionLabels().some((label) => label?.startsWith("Retry on"))).toBe(false);
+    cleanup();
+    failedChat({ requestIds: { failure: "req-same", ask: "req-same" } });
+    expect(actionLabels()).toContain("Retry on Codex");
+  });
+
+  test("a late refusal after the one-click send closed still never lands in the source chat", async () => {
+    const { root, socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    // No answer in time: the send closed as uncertain, and its pending send is gone.
+    act(() => root.stores.handoff.getState().setPhase({ kind: "uncertain" }));
+    await flush();
+    expect(root.stores.handoff.getState().pendingSend).toBeNull();
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "BUDGET_EXCEEDED",
+        requestId: sent.requestId,
+        turnId: "turn-destination",
+        message: "The daily budget is spent.",
+        failure: { errorClass: "budget_exceeded", budgetScope: "day", message: "spent" },
+      }),
+    );
+    await flush();
+    expect(root.stores.chat.getState().buffers.src!.messages.at(-1)).toMatchObject({
+      failure: LIMIT,
+      retryOfTurnId: "turn-failed",
     });
   });
 

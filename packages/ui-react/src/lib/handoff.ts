@@ -214,8 +214,12 @@ export function failedAsk(
   if (!messages) return null;
   const at = messages.findIndex((message) => message.id === failureId);
   if (at < 0) return null;
+  // A live failure names the request it answered: only that request's own row is it. Another tab may have the
+  // failure without the row, and then shows no Retry-on rather than an earlier message as the one sent.
+  const requestId = messages[at]!.requestId;
   for (let index = at - 1; index >= 0; index--) {
     if (messages[index]!.role !== "user") continue;
+    if (requestId && messages[index]!.requestId !== requestId) return null;
     const first = !messages.slice(0, index).some((message) => message.role === "user");
     return { ask: messages[index]!, first };
   }
