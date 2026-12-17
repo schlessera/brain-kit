@@ -10,12 +10,25 @@ interface HeavyRenderersSnapshot {
 
 let heavyModule: HeavyModule | null = null;
 let heavyPromise: Promise<HeavyModule> | null = null;
+let generation = 0;
 let snapshot: HeavyRenderersSnapshot = { status: "idle", version: 0 };
 const listeners = new Set<() => void>();
 
 function publish(status: HeavyRenderersStatus): void {
   snapshot = { status, version: snapshot.version + 1 };
   for (const listener of listeners) listener();
+}
+
+/**
+ * Clear the cached heavy-renderer module and loader snapshot (test seam for
+ * cross-file and repeated-run isolation in one Bun process). Increments the
+ * generation so any stale in-flight load from an earlier test is ignored.
+ */
+export function resetHeavyRenderers(): void {
+  generation++;
+  heavyModule = null;
+  heavyPromise = null;
+  publish("idle");
 }
 
 export function subscribeHeavyRenderers(listener: () => void): () => void {
@@ -49,15 +62,18 @@ export function loadHeavyRenderers(
     return Promise.resolve(heavyModule);
   }
   if (!heavyPromise) {
+    const gen = generation;
     publish("loading");
     heavyPromise = loader().then(
       (mod) => {
+        if (gen !== generation) return mod;
         heavyModule = mod;
         mod.registerHeavyRenderers(registry);
         publish("loaded");
         return mod;
       },
       (error: unknown) => {
+        if (gen !== generation) throw error;
         heavyPromise = null;
         console.error("[renderers] Failed to load heavy tool renderers.", error);
         publish("error");
@@ -65,8 +81,10 @@ export function loadHeavyRenderers(
       },
     );
   } else {
+    const gen = generation;
     void heavyPromise
       .then((mod) => {
+        if (gen !== generation) return;
         mod.registerHeavyRenderers(registry);
       })
       .catch(() => {});

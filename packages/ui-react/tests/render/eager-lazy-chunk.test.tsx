@@ -3,8 +3,13 @@ registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Component, StrictMode, useRef, useState, type ReactNode } from "react";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { eagerLazyChunk, isStaleChunk, StaleChunkError } from "../../src/lib/lazy-chunk.js";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import {
+  eagerLazyChunk,
+  isStaleChunk,
+  RELOAD_MARKER_KEY,
+  StaleChunkError,
+} from "../../src/lib/lazy-chunk.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
@@ -16,7 +21,10 @@ import {
   type ChatProfileSlot,
 } from "../../src/components/chat/chat-policy-state.js";
 import { runStats } from "../../src/components/chat/use-chat-commands.js";
-import { loadHeavyRenderers } from "../../src/components/chat/renderers/heavy-loader.js";
+import {
+  loadHeavyRenderers,
+  resetHeavyRenderers,
+} from "../../src/components/chat/renderers/heavy-loader.js";
 import { Placeholder } from "@schlessera/brain-ui-kit";
 import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
 import { DraftIndicator } from "../../src/components/chat/draft-indicator.js";
@@ -163,6 +171,7 @@ describe("eagerLazyChunk", () => {
       throw new StaleChunkError(new TypeError("Failed to fetch dynamically imported module"));
     }
     try {
+      sessionStorage.removeItem(RELOAD_MARKER_KEY);
       const view = render(
         <BrainUiProvider root={root}>
           <PageBoundary reload={() => (reloaded = true)}>
@@ -176,6 +185,7 @@ describe("eagerLazyChunk", () => {
       expect(reloaded).toBe(true);
       view.unmount();
     } finally {
+      sessionStorage.removeItem(RELOAD_MARKER_KEY);
       console.error = prevError;
       root.dispose();
     }
@@ -221,6 +231,7 @@ describe("eagerLazyChunk", () => {
   });
 
   test("ToolCallEntry fails closed on Gmail/Calendar rows, surfaces an error + Retry on chunk failure, and recovers on retry", async () => {
+    resetHeavyRenderers();
     const root = createBrainUiRoot();
     const prevError = console.error;
     console.error = () => {};
@@ -296,17 +307,22 @@ describe("eagerLazyChunk", () => {
         (b) => b.textContent?.trim() === "Retry",
       );
       expect(retryBtn).toBeDefined();
-      await act(async () => {
+      act(() => {
         window.dispatchEvent(new Event("online"));
-        await new Promise((r) => setTimeout(r, 25));
       });
-      expect(view.container.querySelector('[role="alert"]')).toBeNull();
-      expect(view.container.textContent).toContain("U+202E");
-      expect(view.container.querySelector('button[aria-label="Copy output"]')).not.toBeNull();
+      await waitFor(
+        () => {
+          expect(view.container.querySelector('[role="alert"]')).toBeNull();
+          expect(view.container.textContent).toContain("U+202E");
+          expect(view.container.querySelector('button[aria-label="Copy output"]')).not.toBeNull();
+        },
+        { timeout: 5_000 },
+      );
       await act(async () => {
         view.unmount();
       });
     } finally {
+      resetHeavyRenderers();
       console.error = prevError;
       root.dispose();
     }
@@ -486,10 +502,6 @@ describe("eagerLazyChunk", () => {
         return Response.json({}, { status: 404 });
       },
     });
-    const flush = () =>
-      act(async () => {
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
-      });
     try {
       const view = render(
         <BrainUiProvider root={root}>
@@ -520,48 +532,68 @@ describe("eagerLazyChunk", () => {
         )!;
       // Open disclosure
       fireEvent.click(summaryToggle());
-      await flush();
+      const reviewBtn = await waitFor(
+        () => {
+          const btn = view.container.querySelector<HTMLElement>(
+            "[data-revert-review] [role='button']",
+          );
+          expect(btn).not.toBeNull();
+          return btn!;
+        },
+        { timeout: 5_000 },
+      );
 
       // Open whole-turn revert review and trigger a lost POST (outcome unknown)
-      const reviewBtn = view.container.querySelector<HTMLElement>(
-        "[data-revert-review] [role='button']",
-      )!;
-      expect(reviewBtn).not.toBeNull();
       fireEvent.click(reviewBtn);
-      await flush();
-      const confirmBtn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
-        (el) => el.textContent?.trim() === "Revert 1 file",
-      )!;
-      expect(confirmBtn).toBeDefined();
+      const confirmBtn = await waitFor(
+        () => {
+          const btn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
+            (el) => el.textContent?.trim() === "Revert 1 file",
+          );
+          expect(btn).toBeDefined();
+          return btn!;
+        },
+        { timeout: 5_000 },
+      );
       fireEvent.click(confirmBtn);
-      await flush();
-
-      expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
-      expect(postedOpId).not.toBeNull();
+      await waitFor(
+        () => {
+          expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
+          expect(postedOpId).not.toBeNull();
+        },
+        { timeout: 5_000 },
+      );
 
       // Collapse and reopen Disclosure: unconfirmed operation state must survive.
       fireEvent.click(summaryToggle());
-      await flush();
-      expect(view.container.querySelector("[data-revert-receipt]")).toBeNull();
+      await waitFor(() => expect(view.container.querySelector("[data-revert-receipt]")).toBeNull());
 
       fireEvent.click(summaryToggle());
-      await flush();
-
-      expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
-      const reviewAfter = view.container.querySelector<HTMLElement>(
-        "[data-revert-review] [role='button']",
-      )!;
-      expect(reviewAfter.getAttribute("aria-disabled")).toBe("true");
-      const checkBtn = Array.from(
-        view.container.querySelectorAll<HTMLElement>("[role='button']"),
-      ).find((el) => el.textContent?.trim() === "Check again")!;
-      expect(checkBtn).toBeDefined();
+      const checkBtn = await waitFor(
+        () => {
+          expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
+          const reviewAfter = view.container.querySelector<HTMLElement>(
+            "[data-revert-review] [role='button']",
+          )!;
+          expect(reviewAfter.getAttribute("aria-disabled")).toBe("true");
+          const btn = Array.from(
+            view.container.querySelectorAll<HTMLElement>("[role='button']"),
+          ).find((el) => el.textContent?.trim() === "Check again");
+          expect(btn).toBeDefined();
+          return btn!;
+        },
+        { timeout: 5_000 },
+      );
 
       // Check again polls the original operation ID and settles without a duplicate POST.
       failRevertPost = false;
       fireEvent.click(checkBtn);
-      await flush();
-      expect(view.container.querySelector("[data-revert-receipt='complete']")).not.toBeNull();
+      await waitFor(
+        () => {
+          expect(view.container.querySelector("[data-revert-receipt='complete']")).not.toBeNull();
+        },
+        { timeout: 5_000 },
+      );
       expect(
         requests.filter((r) => r.method === "POST" && r.path.endsWith("/revert")),
       ).toHaveLength(1);
@@ -647,12 +679,16 @@ describe("eagerLazyChunk", () => {
       );
 
       // First open while offline fails and shows offline guidance.
-      await act(async () => {
+      act(() => {
         root.stores.ui.getState().setPaletteOpen(true);
-        await new Promise((r) => setTimeout(r, 15));
       });
-      expect(attempts).toBe(1);
-      expect(document.body.textContent).toContain("You're offline");
+      await waitFor(
+        () => {
+          expect(attempts).toBe(1);
+          expect(document.body.textContent).toContain("You're offline");
+        },
+        { timeout: 5_000 },
+      );
       expect(document.body.textContent).not.toContain("A new version is ready");
 
       // Closing the offline overlay must not re-throw or immediately re-fetch while closed.
@@ -660,22 +696,23 @@ describe("eagerLazyChunk", () => {
         document.querySelectorAll<HTMLElement>("[role='button'], button"),
       ).find((el) => el.textContent?.trim() === "Close")!;
       expect(closeBtn).toBeDefined();
-      await act(async () => {
-        fireEvent.click(closeBtn);
-        await new Promise((r) => setTimeout(r, 15));
-      });
-      expect(root.stores.ui.getState().paletteOpen).toBe(false);
+      fireEvent.click(closeBtn);
+      await waitFor(() => expect(root.stores.ui.getState().paletteOpen).toBe(false));
       expect(attempts).toBe(1);
 
       // Going back online and reopening retries the import and loads cleanly without reload.
       Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
-      await act(async () => {
+      act(() => {
         root.stores.ui.getState().setPaletteOpen(true);
-        await new Promise((r) => setTimeout(r, 15));
       });
-      expect(attempts).toBe(2);
-      expect(view.container.querySelector("[data-palette-recovered]")?.textContent).toBe(
-        "Command palette ready",
+      await waitFor(
+        () => {
+          expect(attempts).toBe(2);
+          expect(view.container.querySelector("[data-palette-recovered]")?.textContent).toBe(
+            "Command palette ready",
+          );
+        },
+        { timeout: 5_000 },
       );
       expect(document.body.textContent).not.toContain("A new version is ready");
 
@@ -870,42 +907,51 @@ describe("eagerLazyChunk", () => {
           <TestPanel />
         </BrainUiProvider>,
       );
-      await act(async () => {
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 15));
-      });
       // Outer chunk failure must fail closed with a visible alert, never silently null.
-      expect(outerAttempts).toBe(1);
-      expect(
-        view.container.querySelector('[data-lazy-chunk-error="google-unknown-changes"]'),
-      ).not.toBeNull();
-      expect(view.container.textContent).toContain("Couldn’t check for unconfirmed Google changes");
+      await waitFor(
+        () => {
+          expect(outerAttempts).toBe(1);
+          expect(
+            view.container.querySelector('[data-lazy-chunk-error="google-unknown-changes"]'),
+          ).not.toBeNull();
+          expect(view.container.textContent).toContain(
+            "Couldn’t check for unconfirmed Google changes",
+          );
+        },
+        { timeout: 5_000 },
+      );
 
       // Reconnect (`online`) recovers outer chunk; inner Gmail chunk fails while Calendar stays visible.
-      await act(async () => {
+      act(() => {
         window.dispatchEvent(new Event("online"));
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 15));
       });
-      expect(outerAttempts).toBe(2);
-      expect(innerAttempts).toBe(1);
-      expect(view.container.querySelector("[data-calendar-unknown]")).not.toBeNull();
-      const gmailAlert = view.container.querySelector(
-        '[data-lazy-chunk-error="google-unknown-gmail"]',
+      const gmailAlert = await waitFor(
+        () => {
+          expect(outerAttempts).toBe(2);
+          expect(innerAttempts).toBe(1);
+          expect(view.container.querySelector("[data-calendar-unknown]")).not.toBeNull();
+          const el = view.container.querySelector('[data-lazy-chunk-error="google-unknown-gmail"]');
+          expect(el).not.toBeNull();
+          expect(el?.textContent).toContain("1 Gmail change may have happened");
+          return el!;
+        },
+        { timeout: 5_000 },
       );
-      expect(gmailAlert).not.toBeNull();
-      expect(gmailAlert?.textContent).toContain("1 Gmail change may have happened");
 
       // Clicking Retry on the inner Gmail boundary recovers the Gmail view while keeping Calendar.
-      const retryBtn = Array.from(
-        gmailAlert!.querySelectorAll<HTMLElement>("[role='button']"),
-      ).find((el) => el.textContent?.trim() === "Retry")!;
-      await act(async () => {
-        fireEvent.click(retryBtn);
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      expect(innerAttempts).toBe(2);
-      expect(view.container.querySelector("[data-calendar-unknown]")).not.toBeNull();
-      expect(view.container.querySelector("[data-gmail-unknown-recovered]")?.textContent).toBe(
-        "Gmail unknown: 1",
+      const retryBtn = Array.from(gmailAlert.querySelectorAll<HTMLElement>("[role='button']")).find(
+        (el) => el.textContent?.trim() === "Retry",
+      )!;
+      fireEvent.click(retryBtn);
+      await waitFor(
+        () => {
+          expect(innerAttempts).toBe(2);
+          expect(view.container.querySelector("[data-calendar-unknown]")).not.toBeNull();
+          expect(view.container.querySelector("[data-gmail-unknown-recovered]")?.textContent).toBe(
+            "Gmail unknown: 1",
+          );
+        },
+        { timeout: 5_000 },
       );
 
       await act(async () => {
@@ -942,9 +988,12 @@ describe("eagerLazyChunk", () => {
           <BrainMarkdownView content={"```ts\nconst knots = 8;\n```"} streaming={false} />
         </BrainUiProvider>,
       );
-      await act(async () => {
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 20));
-      });
+      await waitFor(
+        () => {
+          expect(warmup.container.querySelector("code .hljs-keyword")).not.toBeNull();
+        },
+        { timeout: 5_000 },
+      );
       warmup.unmount();
 
       // Now render a briefing-style block with entityTags=true containing a fenced code block with an entity tag.
@@ -1215,10 +1264,6 @@ describe("eagerLazyChunk", () => {
         return Response.json({}, { status: 404 });
       },
     });
-    const flush = () =>
-      act(async () => {
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
-      });
     try {
       const view = render(
         <BrainUiProvider root={root}>
@@ -1264,11 +1309,15 @@ describe("eagerLazyChunk", () => {
           />
         </BrainUiProvider>,
       );
-      await flush();
-
       // Notice loaded from one /api/apify call.
-      const notice = view.container.querySelector("[data-apify-turn-notice]");
-      expect(notice).not.toBeNull();
+      const notice = await waitFor(
+        () => {
+          const el = view.container.querySelector("[data-apify-turn-notice]");
+          expect(el).not.toBeNull();
+          return el!;
+        },
+        { timeout: 5_000 },
+      );
       expect(apifyCalls).toHaveLength(1);
 
       // Opening TurnJournalBody + Turn facts must reuse the shared read without a duplicate /api/apify call.
@@ -1276,28 +1325,42 @@ describe("eagerLazyChunk", () => {
         "[data-turn-journal] [role='button'][aria-expanded]",
       )!;
       fireEvent.click(disclosure);
-      await flush();
-      const factsBtn = view.container.querySelector<HTMLElement>(
-        "button[aria-label='Turn facts'], [role='button'][aria-label='Turn facts']",
-      )!;
+      const factsBtn = await waitFor(
+        () => {
+          const btn = view.container.querySelector<HTMLElement>(
+            "button[aria-label='Turn facts'], [role='button'][aria-label='Turn facts']",
+          );
+          expect(btn).not.toBeNull();
+          return btn!;
+        },
+        { timeout: 5_000 },
+      );
       fireEvent.click(factsBtn);
-      await flush();
+      await waitFor(
+        () => {
+          const costBefore = view.container.querySelector("[data-apify-turn-cost='known']");
+          expect(costBefore?.textContent).toContain("apify/web-scraper");
+        },
+        { timeout: 5_000 },
+      );
       expect(apifyCalls).toHaveLength(1);
-      const costBefore = view.container.querySelector("[data-apify-turn-cost='known']");
-      expect(costBefore?.textContent).toContain("apify/web-scraper");
 
       // Clicking Check again on ApifyTurnNotice refreshes BOTH notice (disappears) and ApifyTurnCost!
-      const checkBtn = Array.from(notice!.querySelectorAll<HTMLElement>("[role='button']")).find(
+      const checkBtn = Array.from(notice.querySelectorAll<HTMLElement>("[role='button']")).find(
         (el) => el.textContent?.trim() === "Check again",
       )!;
       fireEvent.click(checkBtn);
-      await flush();
-      expect(apifyCalls).toHaveLength(2);
-      expect(apifyCalls[1]).toContain("refresh=1");
-      expect(view.container.querySelector("[data-apify-turn-notice]")).toBeNull();
-      expect(
-        view.container.querySelector("[data-apify-turn-cost='known']")?.textContent,
-      ).not.toContain("apify/web-scraper");
+      await waitFor(
+        () => {
+          expect(apifyCalls).toHaveLength(2);
+          expect(apifyCalls[1]).toContain("refresh=1");
+          expect(view.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+          expect(
+            view.container.querySelector("[data-apify-turn-cost='known']")?.textContent,
+          ).not.toContain("apify/web-scraper");
+        },
+        { timeout: 5_000 },
+      );
 
       await act(async () => {
         view.unmount();
@@ -1418,19 +1481,19 @@ describe("eagerLazyChunk", () => {
         ],
       },
     };
-    const flush = () =>
-      act(async () => {
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
-      });
     try {
       const first = render(
         <BrainUiProvider root={root}>
           <TurnJournal sessionId="s-evict" turnId="t-evict" summary={summary} />
         </BrainUiProvider>,
       );
-      await flush();
-      expect(apifyCalls).toHaveLength(1);
-      expect(first.container.querySelector("[data-apify-turn-notice]")).not.toBeNull();
+      await waitFor(
+        () => {
+          expect(apifyCalls).toHaveLength(1);
+          expect(first.container.querySelector("[data-apify-turn-notice]")).not.toBeNull();
+        },
+        { timeout: 5_000 },
+      );
 
       // Unmount all subscribers, settle the remote run, and remount on the same root.
       await act(async () => {
@@ -1443,9 +1506,13 @@ describe("eagerLazyChunk", () => {
           <TurnJournal sessionId="s-evict" turnId="t-evict" summary={summary} />
         </BrainUiProvider>,
       );
-      await flush();
-      expect(apifyCalls).toHaveLength(2);
-      expect(second.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+      await waitFor(
+        () => {
+          expect(apifyCalls).toHaveLength(2);
+          expect(second.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+        },
+        { timeout: 5_000 },
+      );
 
       // Now transition auth epoch while mounted: expire drops state, signedIn refetches for the new epoch.
       root.localWork = {
@@ -1460,15 +1527,23 @@ describe("eagerLazyChunk", () => {
         await root.authLock.expire();
         root.authLock.dropContext();
       });
-      await flush();
-      expect(second.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+      await waitFor(
+        () => {
+          expect(second.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+        },
+        { timeout: 5_000 },
+      );
 
       await act(async () => {
         expect(await root.authLock.signedIn("odysseus-key")).toBe(true);
       });
-      await flush();
-      expect(apifyCalls).toHaveLength(3);
-      expect(second.container.querySelector("[data-apify-turn-notice]")).not.toBeNull();
+      await waitFor(
+        () => {
+          expect(apifyCalls).toHaveLength(3);
+          expect(second.container.querySelector("[data-apify-turn-notice]")).not.toBeNull();
+        },
+        { timeout: 5_000 },
+      );
 
       await act(async () => {
         second.unmount();
@@ -1569,14 +1644,18 @@ describe("eagerLazyChunk", () => {
       await flushRaf();
 
       // Switch to Settings › Accounts via openApifySettings("today"); /api/apify settles BEFORE rAF fires.
-      await act(async () => {
+      act(() => {
         openApifySettings(root, "today");
-        for (let i = 0; i < 6; i++) await Promise.resolve();
-        await new Promise((r) => setTimeout(r, 15));
       });
-      const todayHeading = document.getElementById("apify-today-heading");
-      expect(todayHeading).not.toBeNull();
-      expect(document.activeElement?.id).toBe("apify-today-heading");
+      const todayHeading = await waitFor(
+        () => {
+          const el = document.getElementById("apify-today-heading");
+          expect(el).not.toBeNull();
+          expect(document.activeElement?.id).toBe("apify-today-heading");
+          return el!;
+        },
+        { timeout: 5_000 },
+      );
       expect(document.activeElement === todayHeading).toBe(true);
 
       // Even after any scheduled animation frames fire, focus must remain on the Today heading.
@@ -1634,14 +1713,18 @@ describe("eagerLazyChunk", () => {
         expect(before).toBeNull();
       }
 
-      await act(async () => {
-        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
-      });
-      const after = view.container.querySelector("[data-ask-waiting]");
+      const after = await waitFor(
+        () => {
+          const el = view.container.querySelector("[data-ask-waiting]");
+          expect(el).not.toBeNull();
+          expect(
+            el!.querySelector("button, [role='button'], [role='radio'], input, textarea"),
+          ).not.toBeNull();
+          return el!;
+        },
+        { timeout: 5_000 },
+      );
       expect(after).not.toBeNull();
-      expect(
-        after!.querySelector("button, [role='button'], [role='radio'], input, textarea"),
-      ).not.toBeNull();
 
       await act(async () => {
         view.unmount();
@@ -1758,11 +1841,12 @@ describe("eagerLazyChunk", () => {
           <ZoneProbe count={1} />
         </BrainUiProvider>,
       );
-      await act(async () => {
-        for (let i = 0; i < 6; i++) await Promise.resolve();
-        await new Promise((r) => setTimeout(r, 25));
-      });
-      expect(zonePosts).toHaveLength(1);
+      await waitFor(
+        () => {
+          expect(zonePosts).toHaveLength(1);
+        },
+        { timeout: 5_000 },
+      );
       await act(async () => {
         view.unmount();
       });

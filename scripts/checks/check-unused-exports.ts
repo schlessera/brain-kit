@@ -421,6 +421,12 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason:
       "synchronous dictation wrapper for unit tests; production Composer uses useDictationCore with lazy ASR client registration",
   },
+  {
+    file: "packages/ui-react/src/components/chat/renderers/heavy-loader.ts",
+    name: "resetHeavyRenderers",
+    kind: "test-only",
+    reason: "test seam resetting the module-level heavy tool-renderer loader state between tests",
+  },
 
   // #5227 removes the unused Pi config-dir helper unmasked when #5161 deleted scripts/measure-real-provider-dispatch.ts.
   {
