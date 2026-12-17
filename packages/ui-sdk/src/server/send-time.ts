@@ -58,7 +58,7 @@ function zoneOrUtc(timeZone: string | undefined): string {
 export function formatSendTime(
   at: number,
   timeZone: string | undefined,
-): { stamp: string; date: string; clock: string } {
+): { stamp: string; date: string; clock: string; offset: string } {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", {
       timeZone: zoneOrUtc(timeZone),
@@ -77,7 +77,7 @@ export function formatSendTime(
   const offset = (parts.timeZoneName ?? "GMT").replace(/^GMT/, "") || "+00:00";
   const date = `${parts.year}-${parts.month}-${parts.day}`;
   const clock = `${parts.hour}:${parts.minute}`;
-  return { stamp: `${date} ${clock} ${offset}`, date, clock };
+  return { stamp: `${date} ${clock} ${offset}`, date, clock, offset };
 }
 
 /**
@@ -95,11 +95,17 @@ export function sendTimeNews(
   last: SendTimeMark | undefined,
 ): { fact?: string; mark?: SendTimeMark } {
   if (sent?.at === undefined || !Number.isFinite(sent.at)) return {};
-  const { stamp, date } = formatSendTime(sent.at, timeZone);
+  const { stamp, date, offset } = formatSendTime(sent.at, timeZone);
   const mark = { at: sent.at, date };
   if (sent.delayed) {
     const delivered = formatSendTime(sent.delayed.deliveredAt, timeZone);
-    const when = delivered.date === date ? delivered.clock : `${delivered.date} ${delivered.clock}`;
+    // A changed offset (daylight saving) is named, so delivery never reads as before receipt.
+    const when =
+      delivered.offset !== offset
+        ? delivered.stamp
+        : delivered.date === date
+          ? delivered.clock
+          : `${delivered.date} ${delivered.clock}`;
     return {
       fact: `${stamp} (delivered ${when} ${DELAY_NOTES[sent.delayed.reason]})`,
       mark,

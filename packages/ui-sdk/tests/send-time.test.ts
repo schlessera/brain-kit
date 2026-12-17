@@ -122,6 +122,19 @@ test("a delayed message carries its original send time and when it was delivered
   );
 });
 
+test("a delivery across a daylight-saving change names its own offset", () => {
+  const { send } = fixture();
+  // Ithaca's clocks fall back from 04:00 +03:00 to 03:00 +02:00 on 2026-10-25.
+  const received = Date.UTC(2026, 9, 25, 0, 55);
+  const queued = send("Light the lamps", {
+    at: received,
+    delayed: { reason: "queued", deliveredAt: received + 10 * MINUTE },
+  });
+  expect(sentLine(queued.text), "DST_DELIVERY_NAMES_OFFSET").toBe(
+    "sent: 2026-10-25 03:55 +03:00 (delivered 2026-10-25 03:05 +02:00 after it waited for the turn before it)",
+  );
+});
+
 test("a retained request with no stored time carries no line and invents none", () => {
   const { send } = fixture();
   const retried = send("The meeting notes from Aeolus", {

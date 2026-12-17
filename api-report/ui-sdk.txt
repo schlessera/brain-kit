@@ -21962,6 +21962,7 @@ signatures (every public export and the types it is made of)
         stamp: string;
         date: string;
         clock: string;
+        offset: string;
     };
   geoConfigSchema (packages/geo/src/config.ts) recorded in api-report/geo.txt
   getShareStore (packages/ui-sdk/src/client/share-store.ts)
