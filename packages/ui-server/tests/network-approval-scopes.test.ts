@@ -1853,6 +1853,20 @@ test("a Network card revalidated on a turn whose recording gap became unreadable
       t1.bridge.admissionSafety = real;
     }
     h.db.exec("UPDATE safety_collections SET restricted_begin=0 WHERE turn_id='t-gap'");
+    // A safety state that cannot be read refuses rather than throwing out of the fence.
+    t1.bridge.admissionSafety = {
+      ...real,
+      read: () => {
+        throw new Error("Safety history unreadable");
+      },
+    };
+    try {
+      expect(card.request.networkCard!.revalidate(), "UNREADABLE_SAFETY_REFUSES").toBe(
+        SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+      );
+    } finally {
+      t1.bridge.admissionSafety = real;
+    }
   } finally {
     await t1.stop();
     island.stop(true);

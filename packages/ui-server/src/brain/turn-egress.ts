@@ -23,6 +23,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import {
   requestToolPermission,
+  type AdmissionSafetySnapshot,
   type BackendActivityEvent,
   type BackendBridge,
   type NetworkCardController,
@@ -778,7 +779,13 @@ export async function prepareTurnEgress(options: {
         ...(susp ? { suspendedGrant: { newClasses: susp.newClasses } } : {}),
       });
     const checkRecordingAndAuthority = () => {
-      const now = options.bridge.admissionSafety?.read();
+      let now: AdmissionSafetySnapshot | undefined;
+      try {
+        now = options.bridge.admissionSafety?.read();
+      } catch {
+        // A safety state that cannot be read refuses; it never throws out of a card's fence (#5711).
+        return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
+      }
       // Authority first, as every other fence names it (#5711).
       if (now && initialSafety && !sameAuthority(now, initialSafety)) return STALE_SAFETY_ADMISSION;
       if (now && !now.authorityCurrent) return STALE_SAFETY_ADMISSION;
