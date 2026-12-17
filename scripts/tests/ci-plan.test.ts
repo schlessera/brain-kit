@@ -1145,7 +1145,7 @@ describe("one view of the tree per plan (#4669)", () => {
     try {
       const specs = () => [
         { project: "visual", file: "packages/ui-kit/tests/visual/sails.visual.tsx" },
-        { project: "ui-react-layout", file: "packages/ui-kit/src/unreadable.ts" },
+        { project: "ui-react-layout-a", file: "packages/ui-kit/src/unreadable.ts" },
         { project: "ui-react-endurance", file: "packages/ui-kit/tests/relative-escape.test.ts" },
       ];
       const closures = discoverBrowserClosures(f.dir, specs, view);
@@ -1587,8 +1587,8 @@ describe("changed browser specs repeat under load before merge (#4163)", () => {
     ...["rail-coarse", "rail-fine", "rail-mixed"].map(
       (project) => [project, `${browser}/oars.pointer.tsx`] as [string, string],
     ),
-    ["ui-react-layout", `${browser}/deck.layout.tsx`],
-    ["ui-react-layout", `${browser}/offline/fog.offline.tsx`],
+    ["ui-react-layout-a", `${browser}/deck.layout.tsx`],
+    ["ui-react-layout-b", `${browser}/offline/fog.offline.tsx`],
     ["ui-react-endurance", `${browser}/watch.endurance.tsx`],
   ];
   const pair = (project: string, file: string) => ({ project, file });
@@ -1705,7 +1705,7 @@ describe("changed browser specs repeat under load before merge (#4163)", () => {
       pair("storybook-light", `${stories}/Sail.stories.tsx`),
       pair("storybook", fleet[0]!),
       pair("storybook", `${stories}/Sail.stories.tsx`),
-      pair("ui-react-layout", `${browser}/offline/fog.offline.tsx`),
+      pair("ui-react-layout-b", `${browser}/offline/fog.offline.tsx`),
     ]);
     const selected = Object.fromEntries(
       cadences.map((cadence) => [
@@ -2075,7 +2075,7 @@ test("a scoped plan lists its browser specs beside the unit import graph and wai
       `const until = Date.now() + ${watchdogMs(10_000)};\n` +
       `while (!existsSync(markers + "/release") && Date.now() < until) await new Promise((done) => setTimeout(done, 10));\n` +
       `const output = process.argv.find((argument) => argument.startsWith("--json=")).slice("--json=".length);\n` +
-      `writeFileSync(output, JSON.stringify(["visual", "ui-react-layout", "ui-react-endurance"].map((project) => ({ projectName: project + " (chromium)", file: ${JSON.stringify(join(f.dir, "packages/ui-kit/tests/visual/sails.visual.tsx"))} }))));\n` +
+      `writeFileSync(output, JSON.stringify(["visual", "ui-react-layout-a", "ui-react-layout-b", "ui-react-endurance"].map((project) => ({ projectName: project + " (chromium)", file: ${JSON.stringify(join(f.dir, "packages/ui-kit/tests/visual/sails.visual.tsx"))} }))));\n` +
       `writeFileSync(markers + "/done", "");\n`,
   );
   f.git("add", "-f", ".");

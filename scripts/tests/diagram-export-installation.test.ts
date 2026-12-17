@@ -10,7 +10,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { diagramInstallationIdentity } from "../diagram-export-installation.mjs";
+import {
+  diagramInstallationIdentity,
+  diagramRuntimePackages,
+} from "../diagram-export-installation.mjs";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -102,4 +105,74 @@ test("native dependency aliases cannot mix different installation origins with i
     "dir",
   );
   expect(() => diagramInstallationIdentity(root)).toThrow("NATIVE_DEPENDENCY_ORIGIN_CHANGED");
+});
+
+test("diagramRuntimePackages resolves only transitive runtime deps and linux/x64/glibc optional binaries", () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-native-runtime-"));
+  roots.push(root);
+  const pkg = (rel: string, manifest: Record<string, unknown>) => {
+    const dir = join(root, rel);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
+  };
+  pkg("packages/core", {
+    name: "@schlessera/brain",
+    version: "1.0.0",
+    dependencies: { "runtime-dep": "^1.0.0", "@schlessera/brain-common": "workspace:*" },
+    devDependencies: { vitest: "^4.0.0" },
+  });
+  pkg("node_modules/playwright", {
+    name: "playwright",
+    version: "1.0.0",
+    dependencies: { "playwright-core": "1.0.0" },
+  });
+  pkg("node_modules/playwright-core", { name: "playwright-core", version: "1.0.0" });
+  pkg("node_modules/runtime-dep", {
+    name: "runtime-dep",
+    version: "1.0.0",
+    dependencies: { "transitive-dep": "1.0.0" },
+    optionalDependencies: {
+      "native-gnu": "1.0.0",
+      "native-musl": "1.0.0",
+      "native-darwin": "1.0.0",
+      "optional-toolkit": "1.0.0",
+    },
+  });
+  pkg("node_modules/transitive-dep", { name: "transitive-dep", version: "1.0.0" });
+  pkg("node_modules/native-gnu", {
+    name: "native-gnu",
+    version: "1.0.0",
+    os: ["linux"],
+    cpu: ["x64"],
+    libc: ["glibc"],
+  });
+  pkg("node_modules/native-musl", {
+    name: "native-musl",
+    version: "1.0.0",
+    os: ["linux"],
+    cpu: ["x64"],
+    libc: ["musl"],
+  });
+  pkg("node_modules/native-darwin", {
+    name: "native-darwin",
+    version: "1.0.0",
+    os: ["darwin"],
+    cpu: ["arm64"],
+  });
+  pkg("node_modules/optional-toolkit", { name: "optional-toolkit", version: "1.0.0" });
+  pkg("node_modules/vitest", { name: "vitest", version: "4.0.0" });
+
+  const closure = diagramRuntimePackages(root, ["core"]);
+  expect([...closure].sort()).toEqual([
+    "native-gnu",
+    "playwright",
+    "playwright-core",
+    "runtime-dep",
+    "transitive-dep",
+  ]);
+  const full = diagramInstallationIdentity(root);
+  const filtered = diagramInstallationIdentity(root, closure);
+  expect(filtered.packages).toBe(5);
+  expect(full.packages).toBe(9);
+  expect(filtered.sha256).not.toBe(full.sha256);
 });

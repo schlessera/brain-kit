@@ -51,7 +51,7 @@ export const hygieneLifecycleFailures: BrowserCommand<[Options], unknown> = asyn
   ctx,
   { mode },
 ) => {
-  const before = new Set(hygieneServerOwners().map((owner) => owner.id));
+  const before = new Set(hygieneServerOwners(ctx.project.name).map((owner) => owner.id));
   const browser = ctx.context.browser()!;
   const contexts: BrowserContext[] = [];
   const registrations: Array<Parameters<Page["route"]>> = [];
@@ -64,7 +64,8 @@ export const hygieneLifecycleFailures: BrowserCommand<[Options], unknown> = asyn
           "original aggregate acquisition failure",
         )
       : new Error("original context acquisition failure");
-  const owned = () => hygieneServerOwners().filter((owner) => !before.has(owner.id));
+  const owned = () =>
+    hygieneServerOwners(ctx.project.name).filter((owner) => !before.has(owner.id));
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const held = async (entered: ReturnType<typeof gate>, release: ReturnType<typeof gate>) => {
     const timer = setTimeout(release.release, 5000);

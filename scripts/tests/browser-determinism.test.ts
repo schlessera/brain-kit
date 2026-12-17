@@ -160,7 +160,7 @@ describe("which specs the gate repeats", () => {
       "diagrams-chromium",
       "diagrams-webkit",
     ]);
-    expect(projects(`${browser}/handoff-sheet.layout.tsx`)).toEqual(["ui-react-layout"]);
+    expect(projects(`${browser}/handoff-sheet.layout.tsx`)).toEqual(["ui-react-layout-b"]);
     expect(projects(`${visual}/contact-card-fact-keys.visual.tsx`)).toEqual(["visual"]);
     // The endurance project has no row and its one spec no pattern: real-time media proof keeps its own job.
     expect(recorded.filter((spec) => spec.project === "ui-react-endurance")).toEqual([]);
@@ -459,8 +459,8 @@ describe("hosted partitions by reviewed weight", () => {
     );
     const selection = [
       ...trust,
-      pair("ui-react-layout", `${browser}/safety-review.layout.tsx`),
-      pair("ui-react-layout", `${browser}/settings-structure.layout.tsx`),
+      pair("ui-react-layout-b", `${browser}/safety-review.layout.tsx`),
+      pair("ui-react-layout-b", `${browser}/settings-structure.layout.tsx`),
     ];
     // The spec has since left rail-mixed (`RAIL_TWO_LANE_SPECS`, packages/ui-kit/vitest.config.ts), so only the
     // pairs that still run keep a weight in the table.

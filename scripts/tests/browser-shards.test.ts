@@ -10,7 +10,7 @@ import {
   UNKNOWN_BROWSER_SECONDS,
 } from "../browser-shards";
 import { MeasuredBrowserSequencer } from "../browser-sequencer";
-import { PROOF_SHARDS } from "../proof-shards";
+import { isLayoutProject, LAYOUT_PROJECTS, PROOF_SHARDS } from "../proof-shards";
 import type { TestSpecification, Vitest } from "vitest/node";
 
 const roots: string[] = [];
@@ -122,12 +122,12 @@ test("single-test layout reports retain complete positive timing coverage", () =
 test("measured ordinary layout costs balance expensive files without admitting endurance or dropping unknowns", () => {
   const measured = readBrowserCosts();
   const entries = Object.keys(measured.seconds).filter((key) =>
-    key.startsWith("ui-react-layout::"),
+    LAYOUT_PROJECTS.some((project) => key.startsWith(`${project}::`)),
   );
   const emitted = [
     ...entries,
-    "ui-react-layout::packages/ui-react/tests/browser/odysseus-new.layout.tsx",
-  ].map((key) => ({ project: "ui-react-layout", key }));
+    "ui-react-layout-b::packages/ui-react/tests/browser/odysseus-new.layout.tsx",
+  ].map((key) => ({ project: key.split("::")[0]!, key }));
   const partitions = balanceBrowserSpecs(emitted, 2, measured);
   const totals = partitions.map((partition) =>
     partition.reduce(
@@ -156,10 +156,12 @@ test("the measured layout costs split into the four hosted layout shards: every 
   const root = resolve(import.meta.dir, "../..");
   const measured = readBrowserCosts();
   const keys = [
-    ...Object.keys(measured.seconds).filter((key) => key.startsWith("ui-react-layout::")),
-    "ui-react-layout::packages/ui-react/tests/browser/odysseus-new.layout.tsx",
+    ...Object.keys(measured.seconds).filter((key) =>
+      LAYOUT_PROJECTS.some((project) => key.startsWith(`${project}::`)),
+    ),
+    "ui-react-layout-b::packages/ui-react/tests/browser/odysseus-new.layout.tsx",
   ];
-  const emitted = keys.map((key) => ({ project: "ui-react-layout", key }));
+  const emitted = keys.map((key) => ({ project: key.split("::")[0]!, key }));
   // ci.yml's layout matrix and divisor are guarded to the same table (scripts/checks/check-ci-workflows.ts).
   expect(PROOF_SHARDS.layout, "FOUR_LAYOUT_SHARDS").toBe(4);
   const partitions = balanceBrowserSpecs(emitted, PROOF_SHARDS.layout, measured);
@@ -172,14 +174,20 @@ test("the measured layout costs split into the four hosted layout shards: every 
     ),
   );
   expect(Math.max(...totals) / Math.min(...totals), "EVEN_LAYOUT_LOAD").toBeLessThan(1.1);
+  // Both layout sub-projects land on every shard so each runner keeps concurrency=2.
+  for (const partition of partitions) {
+    for (const project of LAYOUT_PROJECTS) {
+      expect(partition.some((spec) => spec.project === project)).toBe(true);
+    }
+  }
   // The sequencer each layout job runs selects the same partition, so the four jobs together run every spec once.
-  const files = keys.map(
-    (key) =>
-      ({
-        project: { name: "ui-react-layout (chromium)" },
-        moduleId: join(root, key.slice("ui-react-layout::".length)),
-      }) as TestSpecification,
-  );
+  const files = keys.map((key) => {
+    const [project, file] = key.split("::") as [string, string];
+    return {
+      project: { name: `${project} (chromium)` },
+      moduleId: join(root, file),
+    } as TestSpecification;
+  });
   const selected: TestSpecification[][] = [];
   for (let index = 1; index <= PROOF_SHARDS.layout; index++) {
     const sequencer = new MeasuredBrowserSequencer({
@@ -237,10 +245,10 @@ test("MeasuredBrowserSequencer.sort orders heaviest projects and specs first whi
     }) as TestSpecification;
 
   const layoutKeys = Object.keys(measured.seconds)
-    .filter((key) => key.startsWith("ui-react-layout::"))
+    .filter((key) => key.startsWith("ui-react-layout-b::"))
     .sort((a, b) => measured.seconds[b]! - measured.seconds[a]!);
-  const heaviestLayout = layoutKeys[0]!.slice("ui-react-layout::".length);
-  const lightestLayout = layoutKeys.at(-1)!.slice("ui-react-layout::".length);
+  const heaviestLayout = layoutKeys[0]!.slice("ui-react-layout-b::".length);
+  const lightestLayout = layoutKeys.at(-1)!.slice("ui-react-layout-b::".length);
   expect(measured.seconds[layoutKeys[0]!]!).toBeGreaterThan(measured.seconds[layoutKeys.at(-1)!]!);
 
   const railKeys = Object.keys(measured.seconds)
@@ -248,8 +256,8 @@ test("MeasuredBrowserSequencer.sort orders heaviest projects and specs first whi
     .sort((a, b) => measured.seconds[b]! - measured.seconds[a]!);
   const heaviestRail = railKeys[0]!.slice("rail-fine::".length);
 
-  const lightFirst = pickSpec("ui-react-layout", lightestLayout, 0);
-  const heavyLayout = pickSpec("ui-react-layout", heaviestLayout, 0);
+  const lightFirst = pickSpec("ui-react-layout-b", lightestLayout, 0);
+  const heavyLayout = pickSpec("ui-react-layout-b", heaviestLayout, 0);
   const heavyRail = pickSpec("rail-fine", heaviestRail, 0);
   const laterGroup = pickSpec("rail-fine", heaviestRail, 1);
 
@@ -259,6 +267,44 @@ test("MeasuredBrowserSequencer.sort orders heaviest projects and specs first whi
   expect(new Set(ordered)).toEqual(new Set([laterGroup, lightFirst, heavyLayout, heavyRail]));
   // groupOrder 1 runs after groupOrder 0 regardless of weight.
   expect(ordered.at(-1)).toBe(laterGroup);
-  // Within ui-react-layout, the heavier spec precedes the lighter spec.
+  // Within ui-react-layout-b, the heavier spec precedes the lighter spec.
   expect(ordered.indexOf(heavyLayout)).toBeLessThan(ordered.indexOf(lightFirst));
+  expect(isLayoutProject("ui-react-layout-a")).toBe(true);
+  expect(isLayoutProject("ui-react-layout-b")).toBe(true);
+});
+
+test("balanceBrowserSpecs co-locates diagram-export specs onto a single shard when other units cover all shards", () => {
+  const exportFile = "packages/ui-react/tests/browser/diagrams-export.layout.tsx";
+  const mixedSpecs = [
+    { project: "diagrams-chromium", key: `diagrams-chromium::${exportFile}` },
+    { project: "diagrams-webkit", key: `diagrams-webkit::${exportFile}` },
+    {
+      project: "diagrams-chromium",
+      key: "diagrams-chromium::packages/ui-react/tests/browser/diagrams-axis.layout.tsx",
+    },
+    { project: "visual", key: "visual::packages/ui-kit/tests/visual/a.visual.tsx" },
+    { project: "visual", key: "visual::packages/ui-kit/tests/visual/b.visual.tsx" },
+    { project: "storybook", key: "storybook::packages/ui-kit/stories/a.stories.tsx" },
+  ];
+  const mixedCosts = {
+    seconds: {
+      [`diagrams-webkit::${exportFile}`]: 75,
+      [`diagrams-chromium::${exportFile}`]: 20,
+      "diagrams-chromium::packages/ui-react/tests/browser/diagrams-axis.layout.tsx": 12,
+      "visual::packages/ui-kit/tests/visual/a.visual.tsx": 80,
+      "visual::packages/ui-kit/tests/visual/b.visual.tsx": 50,
+      "storybook::packages/ui-kit/stories/a.stories.tsx": 40,
+    },
+  };
+  const shards = balanceBrowserSpecs(mixedSpecs, 4, mixedCosts);
+  assertBrowserPartition(mixedSpecs, shards);
+  const chromiumShard = shards.findIndex((s) =>
+    s.some((spec) => spec.key === `diagrams-chromium::${exportFile}`),
+  );
+  const webkitShard = shards.findIndex((s) =>
+    s.some((spec) => spec.key === `diagrams-webkit::${exportFile}`),
+  );
+  expect(chromiumShard).toBeGreaterThanOrEqual(0);
+  expect(chromiumShard).toBe(webkitShard);
+  expect(balanceBrowserSpecs([...mixedSpecs].reverse(), 4, mixedCosts)).toEqual(shards);
 });

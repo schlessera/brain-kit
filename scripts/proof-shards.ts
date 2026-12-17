@@ -1,8 +1,17 @@
 /** Hosted shard counts for the measured browser domains. The ci.yml matrices,
  * the merge path's job inventory and the weight refresh all read this one table (#2414).
- * Layout runs in four (#5808, docs/decisions/hosted-proof-topology.md). */
-export const PROOF_SHARDS = { browser: 3, layout: 4 } as const;
+ * Layout runs in four (#5808, docs/decisions/hosted-proof-topology.md); browser runs in
+ * four (docs/decisions/browser-shards-and-endurance-cadence.md). */
+export const PROOF_SHARDS = { browser: 4, layout: 4 } as const;
 export type ShardedDomain = keyof typeof PROOF_SHARDS;
+
+/** Layout proof runs as two complementary Vitest projects so each shard drives
+ * two Chromium contexts concurrently while keeping `--browser.fileParallelism=false`. */
+export const LAYOUT_PROJECTS = ["ui-react-layout-a", "ui-react-layout-b"] as const;
+export type LayoutProject = (typeof LAYOUT_PROJECTS)[number];
+export function isLayoutProject(project: string): project is LayoutProject {
+  return (LAYOUT_PROJECTS as readonly string[]).includes(project);
+}
 
 export function shardNumbers(domain: ShardedDomain): number[] {
   return Array.from({ length: PROOF_SHARDS[domain] }, (_, index) => index + 1);

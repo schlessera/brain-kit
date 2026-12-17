@@ -1,7 +1,7 @@
 /** Explicit reviewed measurement refresh; never called by contribution CI. */
 import { resolve } from "node:path";
 import { browserCostsFromLogs, browserTimingReports, type BrowserCosts } from "./browser-shards";
-import { PROOF_SHARDS, shardNumbers } from "./proof-shards";
+import { LAYOUT_PROJECTS, PROOF_SHARDS, shardNumbers } from "./proof-shards";
 import { browserPinUsesProducer, parseBrowserPin, resolveBrowserPin } from "./captures/provenance";
 import type { API } from "./proof-api";
 
@@ -11,7 +11,8 @@ type CostTable = BrowserCosts & {
   measurements?: Partial<Record<Domain, unknown>>;
 };
 const SHA = /^[a-f0-9]{40}$/;
-const layoutKey = (key: string) => key.startsWith("ui-react-layout::");
+const layoutKey = (key: string) =>
+  LAYOUT_PROJECTS.some((project) => key.startsWith(`${project}::`));
 const cleanLog = (log: string) => log.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
 
 /** Admit complete successful measurements only; a skipped or partial domain is not a timing source. */

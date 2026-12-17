@@ -8,8 +8,13 @@ import { fileURLToPath } from "node:url";
  */
 
 export const UNKNOWN_BROWSER_SECONDS = 1;
+const DIAGRAM_EXPORT_SUFFIX = "::packages/ui-react/tests/browser/diagrams-export.layout.tsx";
 /** @type {(a: string, b: string) => number} */
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** @type {(spec: BrowserSpec) => boolean} */
+const isDiagramExportSpec = (spec) =>
+  spec.project.startsWith("diagrams-") && spec.key.endsWith(DIAGRAM_EXPORT_SUFFIX);
 
 /**
  * @param {string} [path]
@@ -76,21 +81,57 @@ export function balanceBrowserSpecs(specs, count, costs) {
   let globalPeak = 0;
   /** @type {(spec: BrowserSpec) => number} */
   const weight = (spec) => costs.seconds[spec.key] ?? UNKNOWN_BROWSER_SECONDS;
-  for (const spec of [...specs].sort((a, b) => weight(b) - weight(a) || compare(a.key, b.key))) {
+  // Co-locate all `diagrams-*::.../diagrams-export.layout.tsx` specs onto one
+  // shard when doing so leaves at least one placement unit per shard: both
+  // browser engines share a single native Chromium diagram producer container
+  // and every other shard skips producer setup entirely (#5181).
+  const diagramExportSpecs = specs
+    .filter(isDiagramExportSpec)
+    .sort((a, b) => compare(a.key, b.key));
+  const otherSpecs = specs.filter((spec) => !isDiagramExportSpec(spec));
+  const groupDiagramExports = diagramExportSpecs.length > 1 && otherSpecs.length + 1 >= count;
+  /** @type {Array<{ items: T[]; totalWeight: number; key: string }>} */
+  const units = groupDiagramExports
+    ? [
+        {
+          items: diagramExportSpecs,
+          totalWeight: diagramExportSpecs.reduce((sum, spec) => sum + weight(spec), 0),
+          key: diagramExportSpecs[0].key,
+        },
+        ...otherSpecs.map((spec) => ({
+          items: [spec],
+          totalWeight: weight(spec),
+          key: spec.key,
+        })),
+      ]
+    : specs.map((spec) => ({
+        items: [spec],
+        totalWeight: weight(spec),
+        key: spec.key,
+      }));
+  for (const unit of units.sort((a, b) => b.totalWeight - a.totalWeight || compare(a.key, b.key))) {
     // Each browser project runs one file at a time while distinct projects run
     // concurrently. Avoid raising the global peak project critical path first;
     // when placement stays within the current global peak, balance total runner
     // work so a fractional peak difference in an unrelated project never piles
     // the rest of the suite onto one shard.
-    const w = weight(spec);
     /** @type {(index: number) => { raisedPeak: number; total: number; proj: number; len: number }} */
     const score = (index) => {
-      const nextProj = (projects[index].get(spec.project) ?? 0) + w;
-      const nextPeak = Math.max(curPeaks[index], nextProj);
+      let nextPeak = curPeaks[index];
+      let maxProj = 0;
+      /** @type {Map<string, number>} */
+      const delta = new Map();
+      for (const spec of unit.items) {
+        const nextProj =
+          (projects[index].get(spec.project) ?? 0) + (delta.get(spec.project) ?? 0) + weight(spec);
+        delta.set(spec.project, (delta.get(spec.project) ?? 0) + weight(spec));
+        if (nextProj > nextPeak) nextPeak = nextProj;
+        if (nextProj > maxProj) maxProj = nextProj;
+      }
       return {
         raisedPeak: nextPeak > globalPeak ? nextPeak : 0,
         total: totals[index],
-        proj: nextProj,
+        proj: maxProj,
         len: shards[index].length,
       };
     };
@@ -109,12 +150,15 @@ export function balanceBrowserSpecs(specs, count, costs) {
         best = cand;
       }
     }
-    shards[target].push(spec);
-    totals[target] += w;
-    const nextProj = (projects[target].get(spec.project) ?? 0) + w;
-    projects[target].set(spec.project, nextProj);
-    if (nextProj > curPeaks[target]) curPeaks[target] = nextProj;
-    if (curPeaks[target] > globalPeak) globalPeak = curPeaks[target];
+    for (const spec of unit.items) {
+      const w = weight(spec);
+      shards[target].push(spec);
+      totals[target] += w;
+      const nextProj = (projects[target].get(spec.project) ?? 0) + w;
+      projects[target].set(spec.project, nextProj);
+      if (nextProj > curPeaks[target]) curPeaks[target] = nextProj;
+      if (curPeaks[target] > globalPeak) globalPeak = curPeaks[target];
+    }
   }
   assertBrowserPartition(specs, shards);
   return shards.map((shard) => shard.sort((a, b) => compare(a.key, b.key)));

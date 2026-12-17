@@ -25,7 +25,12 @@ type Op =
   | { op: "capture"; name: string; selector: string };
 const servers = new Map<
   string,
-  { process: ChildProcess; url: string; routes: ReturnType<typeof hygieneRouteOwner> }
+  {
+    process: ChildProcess;
+    url: string;
+    routes: ReturnType<typeof hygieneRouteOwner>;
+    owner: string;
+  }
 >();
 /** Native server runs inside the same network-disabled browser container. */
 export const hygieneServer: BrowserCommand<[Op], unknown> = async (ctx, p) => {
@@ -102,7 +107,7 @@ export const hygieneServer: BrowserCommand<[Op], unknown> = async (ctx, p) => {
         body: await r.text(),
       });
     });
-    servers.set(id, { process: child, url, routes });
+    servers.set(id, { process: child, url, routes, owner: ctx.project.name });
     await ctx.page.route("**/api/hygiene/**", routes.handler);
     return { id, url, scratch: tmpdir() };
   }
@@ -445,7 +450,10 @@ declare module "vitest/browser" {
   }
 }
 
-/** Regression sentinels retain exact child identities, never provider state. */
-export function hygieneServerOwners() {
-  return [...servers].map(([id, server]) => ({ id, url: server.url, process: server.process }));
+/** Regression sentinels retain exact child identities, never provider state.
+ * Pass `owner` (the calling project's name) to isolate parallel layout projects. */
+export function hygieneServerOwners(owner?: string) {
+  return [...servers]
+    .filter(([, server]) => owner === undefined || server.owner === owner)
+    .map(([id, server]) => ({ id, url: server.url, process: server.process }));
 }

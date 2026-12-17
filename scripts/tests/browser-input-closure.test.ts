@@ -748,10 +748,12 @@ test("the listing's own exit code decides it: a child process or worker that exi
     "scripts/visual.mjs": 'const projects = projectArgs.length ? [] : ["visual"];\n',
     "packages/ui-kit/tests/visual/sails.visual.tsx": "export {};\n",
   });
-  const listing = ["visual", "ui-react-layout", "ui-react-endurance"].map((project) => ({
-    projectName: `${project} (chromium)`,
-    file: join(root, "packages/ui-kit/tests/visual/sails.visual.tsx"),
-  }));
+  const listing = ["visual", "ui-react-layout-a", "ui-react-layout-b", "ui-react-endurance"].map(
+    (project) => ({
+      projectName: `${project} (chromium)`,
+      file: join(root, "packages/ui-kit/tests/visual/sails.visual.tsx"),
+    }),
+  );
   const runner = (exit: number) =>
     `import { spawnSync } from "node:child_process";\n` +
     `import { writeFileSync } from "node:fs";\n` +
@@ -772,6 +774,53 @@ test("the listing's own exit code decides it: a child process or worker that exi
     listBrowserSpecs(root)
       .map((spec) => spec.project)
       .sort(),
-  ).toEqual(["ui-react-endurance", "ui-react-layout", "visual"]);
+  ).toEqual(["ui-react-endurance", "ui-react-layout-a", "ui-react-layout-b", "visual"]);
   expect(readdirSync(join(root, "tmp")), "LISTING_FILES_REMOVED").toEqual([]);
+});
+
+test("endurance input closure has zero unresolved edges and ignores unrelated server changes", () => {
+  const repoRoot = resolve(import.meta.dir, "../..");
+  const closures = discoverBrowserClosures(repoRoot);
+  expect(closures.endurance.unresolved, "ENDURANCE_ZERO_UNRESOLVED").toEqual([]);
+  expect(closures.endurance.files).toContain("packages/ui-kit/vitest.endurance.config.ts");
+  expect(closures.endurance.files).not.toContain("packages/ui-kit/vitest.config.ts");
+  expect(
+    closureSelects(["packages/ui-server/src/http/routes.ts"], closures.endurance, true),
+    "UNRELATED_SERVER_ROUTE_DOES_NOT_SELECT_ENDURANCE",
+  ).toBe(false);
+  expect(
+    closureSelects(["packages/ui-react/src/lib/recordings.ts"], closures.endurance, true),
+    "RECORDINGS_LIB_SELECTS_ENDURANCE",
+  ).toBe(true);
+  expect(
+    closureSelects(["packages/ui-react/src/voice/local-capture.ts"], closures.endurance, true),
+    "LOCAL_CAPTURE_SELECTS_ENDURANCE",
+  ).toBe(true);
+}, 30_000);
+
+test("write-only openSync is ignored while read/dynamic openSync and computed host calls stay fail-closed", () => {
+  const root = fixture({
+    "write-only.ts":
+      'import { openSync } from "node:fs"; openSync("/tmp/out.bin", "w", 0o600); openSync("/tmp/a.bin", "ax");',
+    "read-open.ts": 'import { openSync } from "node:fs"; openSync(target, "r");',
+    "rw-open.ts": 'import { openSync } from "node:fs"; openSync(target, "w+");',
+    "dynamic-open.ts": 'import { openSync } from "node:fs"; openSync(target, flags);',
+    "pure-dispatch.ts":
+      "const handlers: Record<string, (x: string) => void> = {}; handlers[kind](msg);",
+    "global-computed.ts": "globalThis[method](target);",
+  });
+  expect(discoverInputClosure(root, ["write-only.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["read-open.ts"]).unresolved).toEqual([
+    'Undeclared input read-open.ts: openSync(target, "r")',
+  ]);
+  expect(discoverInputClosure(root, ["rw-open.ts"]).unresolved).toEqual([
+    'Undeclared input rw-open.ts: openSync(target, "w+")',
+  ]);
+  expect(discoverInputClosure(root, ["dynamic-open.ts"]).unresolved).toEqual([
+    "Undeclared input dynamic-open.ts: openSync(target, flags)",
+  ]);
+  expect(discoverInputClosure(root, ["pure-dispatch.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["global-computed.ts"]).unresolved).toEqual([
+    "Undeclared input global-computed.ts: globalThis[method](target)",
+  ]);
 });

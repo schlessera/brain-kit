@@ -1,0 +1,189 @@
+{
+  "version": 1,
+  "projects": {
+    "diagrams-chromium": {
+      "include": ["../ui-react/tests/browser/diagrams-*.layout.tsx"]
+    },
+    "diagrams-webkit": {
+      "include": ["../ui-react/tests/browser/diagrams-*.layout.tsx"]
+    },
+    "ui-react-layout-a": {
+      "include": [
+        "../ui-react/tests/browser/**/[a-g]*.layout.tsx",
+        "../ui-react/tests/browser/**/[a-g]*.offline.tsx",
+        "../ui-react/tests/browser/dictation-notice.pointer.tsx",
+        "../ui-react/tests/browser/close-requests.pointer.tsx"
+      ],
+      "exclude": ["../ui-react/tests/browser/diagrams-*.layout.tsx"]
+    },
+    "ui-react-layout-b": {
+      "include": [
+        "../ui-react/tests/browser/**/*.layout.tsx",
+        "../ui-react/tests/browser/**/*.offline.tsx",
+        "../ui-react/tests/browser/dictation-notice.pointer.tsx",
+        "../ui-react/tests/browser/close-requests.pointer.tsx",
+        "../ui-react/tests/browser/session-profile.pointer.tsx",
+        "../ui-react/tests/browser/turn-budget.pointer.tsx"
+      ],
+      "exclude": [
+        "../ui-react/tests/browser/diagrams-*.layout.tsx",
+        "../ui-react/tests/browser/**/[a-g]*.layout.tsx",
+        "../ui-react/tests/browser/**/[a-g]*.offline.tsx",
+        "../ui-react/tests/browser/dictation-notice.pointer.tsx",
+        "../ui-react/tests/browser/close-requests.pointer.tsx"
+      ]
+    },
+    "ui-react-endurance": {
+      "include": ["../ui-react/tests/browser/**/*.endurance.tsx"]
+    },
+    "storybook": {
+      "include": ["stories/**/*.stories.ts", "stories/**/*.stories.tsx"]
+    },
+    "storybook-light": {
+      "include": ["stories/**/*.stories.ts", "stories/**/*.stories.tsx"]
+    },
+    "rail-fine": {
+      "include": [
+        "tests/visual/google-targets.visual.tsx",
+        "tests/visual/native-buttons.visual.tsx",
+        "tests/visual/filter-row-targets.visual.tsx",
+        "tests/visual/composer-targets.visual.tsx",
+        "tests/visual/side-rail-targets.visual.tsx",
+        "tests/visual/button-hover-contrast.visual.tsx",
+        "tests/visual/overlay-targets.visual.tsx",
+        "tests/visual/session-strip.visual.tsx",
+        "tests/visual/pending-follow-ups.visual.tsx",
+        "tests/visual/palette-reasons.visual.tsx",
+        "tests/visual/status-indicator-targets.visual.tsx",
+        "../ui-react/tests/browser/desktop-navigation.pointer.tsx",
+        "../ui-react/tests/browser/keyboard-hints.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.targets.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.app.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.settings.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.google.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.google-mail-approval.pointer.tsx",
+        "../ui-react/tests/browser/attach-tooltip.pointer.tsx",
+        "../ui-react/tests/browser/composer-mic.pointer.tsx",
+        "../ui-react/tests/browser/recordings-tray.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.desktop.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.desktop-medium.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.desktop-wide.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.parity.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.handoff.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.durable-actions.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.trust-settings.pointer.tsx",
+        "../ui-react/tests/browser/phone-navigation.pointer.tsx",
+        "../ui-react/tests/browser/destination-press.pointer.tsx",
+        "../ui-react/tests/browser/working-sessions.pointer.tsx",
+        "../ui-react/tests/browser/session-drafts.pointer.tsx",
+        "../ui-react/tests/browser/overlay-stacking.pointer.tsx",
+        "../ui-react/tests/browser/framed-diagram-controls.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.keyboard.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.inventory.pointer.tsx"
+      ]
+    },
+    "rail-coarse": {
+      "include": [
+        "tests/visual/google-targets.visual.tsx",
+        "tests/visual/native-buttons.visual.tsx",
+        "tests/visual/filter-row-targets.visual.tsx",
+        "tests/visual/composer-targets.visual.tsx",
+        "tests/visual/side-rail-targets.visual.tsx",
+        "tests/visual/button-hover-contrast.visual.tsx",
+        "tests/visual/overlay-targets.visual.tsx",
+        "tests/visual/session-strip.visual.tsx",
+        "tests/visual/pending-follow-ups.visual.tsx",
+        "tests/visual/palette-reasons.visual.tsx",
+        "tests/visual/status-indicator-targets.visual.tsx",
+        "../ui-react/tests/browser/desktop-navigation.pointer.tsx",
+        "../ui-react/tests/browser/keyboard-hints.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.targets.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.app.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.settings.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.google.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.google-mail-approval.pointer.tsx",
+        "../ui-react/tests/browser/attach-tooltip.pointer.tsx",
+        "../ui-react/tests/browser/composer-mic.pointer.tsx",
+        "../ui-react/tests/browser/recordings-tray.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.desktop.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.desktop-medium.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.desktop-wide.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.parity.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.handoff.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.durable-actions.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.trust-settings.pointer.tsx",
+        "../ui-react/tests/browser/phone-navigation.pointer.tsx",
+        "../ui-react/tests/browser/destination-press.pointer.tsx",
+        "../ui-react/tests/browser/working-sessions.pointer.tsx",
+        "../ui-react/tests/browser/session-drafts.pointer.tsx",
+        "../ui-react/tests/browser/overlay-stacking.pointer.tsx",
+        "../ui-react/tests/browser/framed-diagram-controls.pointer.tsx"
+      ]
+    },
+    "rail-mixed": {
+      "include": [
+        "tests/visual/google-targets.visual.tsx",
+        "tests/visual/native-buttons.visual.tsx",
+        "tests/visual/filter-row-targets.visual.tsx",
+        "tests/visual/composer-targets.visual.tsx",
+        "tests/visual/side-rail-targets.visual.tsx",
+        "tests/visual/button-hover-contrast.visual.tsx",
+        "tests/visual/overlay-targets.visual.tsx",
+        "tests/visual/session-strip.visual.tsx",
+        "tests/visual/pending-follow-ups.visual.tsx",
+        "tests/visual/palette-reasons.visual.tsx",
+        "tests/visual/status-indicator-targets.visual.tsx",
+        "../ui-react/tests/browser/desktop-navigation.pointer.tsx",
+        "../ui-react/tests/browser/keyboard-hints.pointer.tsx",
+        "../ui-react/tests/browser/navigation-reach.targets.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.app.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.settings.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.google.pointer.tsx",
+        "../ui-react/tests/browser/hit-reach.google-mail-approval.pointer.tsx",
+        "../ui-react/tests/browser/attach-tooltip.pointer.tsx",
+        "../ui-react/tests/browser/composer-mic.pointer.tsx"
+      ]
+    },
+    "visual": {
+      "include": ["tests/visual/**/*.visual.tsx"],
+      "exclude": [
+        "tests/visual/native-buttons.visual.tsx",
+        "tests/visual/filter-row-targets.visual.tsx",
+        "tests/visual/google-targets.visual.tsx",
+        "tests/visual/composer-targets.visual.tsx",
+        "tests/visual/rank-footer-touch.visual.tsx",
+        "tests/visual/module-settings.visual.tsx",
+        "tests/visual/subjects.visual.tsx",
+        "tests/visual/subjects-gmail.visual.tsx",
+        "tests/visual/subjects-google.visual.tsx",
+        "tests/visual/dictation-panel.visual.tsx",
+        "tests/visual/side-rail-targets.visual.tsx",
+        "tests/visual/button-hover-contrast.visual.tsx",
+        "tests/visual/overlay-targets.visual.tsx",
+        "tests/visual/session-strip.visual.tsx",
+        "tests/visual/pending-follow-ups.visual.tsx",
+        "tests/visual/palette-reasons.visual.tsx",
+        "tests/visual/status-indicator-targets.visual.tsx"
+      ]
+    },
+    "dictation": {
+      "include": ["tests/visual/dictation-panel.visual.tsx"]
+    },
+    "subjects": {
+      "include": [
+        "tests/visual/subjects.visual.tsx",
+        "tests/visual/subjects-gmail.visual.tsx",
+        "tests/visual/subjects-google.visual.tsx"
+      ]
+    },
+    "module-settings": {
+      "include": ["tests/visual/module-settings.visual.tsx"]
+    },
+    "rank-footer-touch": {
+      "include": ["tests/visual/rank-footer-touch.visual.tsx"]
+    },
+    "keyboard-hints-live": {
+      "include": ["../ui-react/tests/browser/keyboard-hints.pointer.tsx"]
+    }
+  }
+}

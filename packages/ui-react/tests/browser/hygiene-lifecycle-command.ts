@@ -28,8 +28,16 @@ async function attempt(errors: unknown[], step: () => unknown) {
     errors.push(error);
   }
 }
-const cleanups = new Set<() => Promise<void>>();
-function ownCleanup(cleanup: () => Promise<void>, release: () => void = () => {}) {
+const cleanupsByOwner = new Map<string, Set<() => Promise<void>>>();
+function ownerCleanups(owner: string) {
+  let set = cleanupsByOwner.get(owner);
+  if (!set) {
+    set = new Set();
+    cleanupsByOwner.set(owner, set);
+  }
+  return set;
+}
+function ownCleanup(owner: string, cleanup: () => Promise<void>, release: () => void = () => {}) {
   let running: Promise<void> | undefined;
   let closing = false;
   const acquisitions = new Set<Promise<unknown>>();
@@ -50,6 +58,7 @@ function ownCleanup(cleanup: () => Promise<void>, release: () => void = () => {}
     }
     return running;
   };
+  const cleanups = ownerCleanups(owner);
   cleanups.add(run);
   const close = async () => {
     try {
@@ -103,8 +112,9 @@ async function arrived(promise: Promise<void>, label: string) {
     clearTimeout(timer);
   }
 }
-export const hygieneLifecycleCleanup: BrowserCommand<[], void> = async () => {
+export const hygieneLifecycleCleanup: BrowserCommand<[], void> = async (ctx) => {
   const errors: unknown[] = [];
+  const cleanups = ownerCleanups(ctx.project.name);
   // Snapshot ownership: an old finally can only remove its own registration.
   for (const cleanup of [...cleanups]) {
     try {
@@ -274,6 +284,7 @@ export const hygieneLifecycle: BrowserCommand<
   }) as Page;
   const commandContext = { ...ctx, page };
   const cleanup = ownCleanup(
+    ctx.project.name,
     async () => {
       producing = false;
       const errors: unknown[] = [];
@@ -351,7 +362,9 @@ export const hygieneLifecycle: BrowserCommand<
       fixture = (await hygieneServer(commandContext, { op: "start" })) as typeof fixture;
     });
     assert.ok(fixture);
-    const child = hygieneServerOwners().find((owner) => owner.id === fixture!.id)!.process;
+    const child = hygieneServerOwners(ctx.project.name).find(
+      (owner) => owner.id === fixture!.id,
+    )!.process;
     const descriptor = Object.getOwnPropertyDescriptor(child, "kill"),
       kill = child.kill.bind(child);
     child.kill = (signal) => {
@@ -544,6 +557,7 @@ export const hygieneContextLifecycle: BrowserCommand<[], unknown> = async (ctx) 
   let nativeBody = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = ownCleanup(
+    ctx.project.name,
     async () => {
       const errors: unknown[] = [];
       const joined = await Promise.allSettled([

@@ -128,6 +128,16 @@ test("a disposed scene's sender cannot use the next scene's real socket", async 
   expect(frames.length, "no frame is sent through the next scene's socket").toBe(sent);
 });
 
+// Visual/theme parity captures (`c5-${theme}-${width}-failure.png`,
+// `c5-${theme}-${width}-complete.png`) cover all four theme × width cells.
+// Pure functional scenarios below pair `(theme, width)` per
+// docs/process/testing.md#light-and-dark-parity (`Refs #3331`) so both
+// themes and both widths stay covered without duplicating theme-agnostic runs.
+const PAIRED_THEME_WIDTH = [
+  ["dark", 320],
+  ["light", 1280],
+] as const;
+
 for (const theme of ["dark", "light"])
   for (const width of [320, 1280]) {
     test(`${theme} ${width}: failed outcomes retain the same finding and focus; never show the next card`, async () => {
@@ -195,47 +205,50 @@ for (const theme of ["dark", "light"])
         "Finding no longer detected",
       );
     });
-    test(`${theme} ${width}: field input accessibility tree and typing focus`, async () => {
-      await scene({ category: "required-field" }, width, theme);
-      const input = page.getByRole("textbox", { name: "created (YYYY-MM-DD)" });
-      await input.fill("2026-07-1");
-      await page.getByRole("button", { name: "Check preview", exact: true }).click();
-      await expect
-        .poll(() => current().querySelector("input")!.getAttribute("aria-invalid"))
-        .toBe("true");
-      const ax = (await commands.hygieneServer({ op: "ax", selector: "input" })) as {
-        nodes: Array<{
-          role?: { value: string };
-          name?: { value: string };
-          description?: { value: string };
-          properties?: Array<{ name: string; value: { value?: unknown } }>;
-        }>;
-      };
-      const node = ax.nodes.find(
-        (n) => n.role?.value === "textbox" && n.name?.value === "created (YYYY-MM-DD)",
-      )!;
-      expect(node.description?.value, "field error is in Chromium accessibility tree").toBe(
-        "Use YYYY-MM-DD, for example 2026-07-12.",
-      );
-      const error = current().querySelector("input")!.getAttribute("aria-describedby");
-      expect(document.getElementById(error!)?.textContent).toBe(
-        "Use YYYY-MM-DD, for example 2026-07-12.",
-      );
-      const disabledApply = ax.nodes.find(
-        (n) => n.role?.value === "button" && n.name?.value === "Apply fix",
-      )!;
-      expect(disabledApply.properties?.find((p) => p.name === "disabled")?.value.value).toBe(true);
-      await input.fill("2026-07-12");
-      const el = input.element();
-      expect(document.activeElement, "typing never moves focus").toBe(el);
-      await userEvent.keyboard("ald");
-      expect(
-        frames.filter((f) => f.type === "inbox_resolve"),
-        "letters while typing never submit",
-      ).toHaveLength(0);
-      expect(document.activeElement, "typing shortcuts preserve focus").toBe(el);
-    });
   }
+
+for (const [theme, width] of PAIRED_THEME_WIDTH) {
+  test(`${theme} ${width}: field input accessibility tree and typing focus`, async () => {
+    await scene({ category: "required-field" }, width, theme);
+    const input = page.getByRole("textbox", { name: "created (YYYY-MM-DD)" });
+    await input.fill("2026-07-1");
+    await page.getByRole("button", { name: "Check preview", exact: true }).click();
+    await expect
+      .poll(() => current().querySelector("input")!.getAttribute("aria-invalid"))
+      .toBe("true");
+    const ax = (await commands.hygieneServer({ op: "ax", selector: "input" })) as {
+      nodes: Array<{
+        role?: { value: string };
+        name?: { value: string };
+        description?: { value: string };
+        properties?: Array<{ name: string; value: { value?: unknown } }>;
+      }>;
+    };
+    const node = ax.nodes.find(
+      (n) => n.role?.value === "textbox" && n.name?.value === "created (YYYY-MM-DD)",
+    )!;
+    expect(node.description?.value, "field error is in Chromium accessibility tree").toBe(
+      "Use YYYY-MM-DD, for example 2026-07-12.",
+    );
+    const error = current().querySelector("input")!.getAttribute("aria-describedby");
+    expect(document.getElementById(error!)?.textContent).toBe(
+      "Use YYYY-MM-DD, for example 2026-07-12.",
+    );
+    const disabledApply = ax.nodes.find(
+      (n) => n.role?.value === "button" && n.name?.value === "Apply fix",
+    )!;
+    expect(disabledApply.properties?.find((p) => p.name === "disabled")?.value.value).toBe(true);
+    await input.fill("2026-07-12");
+    const el = input.element();
+    expect(document.activeElement, "typing never moves focus").toBe(el);
+    await userEvent.keyboard("ald");
+    expect(
+      frames.filter((f) => f.type === "inbox_resolve"),
+      "letters while typing never submit",
+    ).toHaveLength(0);
+    expect(document.activeElement, "typing shortcuts preserve focus").toBe(el);
+  });
+}
 
 test("refresh uses the server operation, supersedes the fingerprint card, and preserves position", async () => {
   await scene();
@@ -323,103 +336,97 @@ test("shortcuts are scoped to the card, and Later and Dismiss are confirmed sepa
   await page.getByRole("button", { name: "Confirm dismiss finding", exact: true }).click();
   await expect.poll(() => current().textContent).toContain("Another link points");
 });
-for (const theme of ["dark", "light"])
-  for (const width of [320, 1280]) {
-    test(`${theme} ${width}: manual recheck remains honest`, async () => {
-      await scene({ category: "manual" }, width, theme);
-      await page.getByRole("button", { name: "Done, check again", exact: true }).click();
-      await expect.poll(() => current().textContent).toContain("Still detected — nothing changed");
-      expect(host!.textContent).not.toContain("Another link points");
-    });
-    test(`${theme} ${width}: a Markdown manual finding opens its file`, async () => {
-      await scene({ category: "manual" }, width, theme);
-      await page.getByRole("button", { name: "Open file ›", exact: true }).click();
-      expect(ui!.stores.file.getState().currentPath).toBe("journeys/return-to-ithaca.md");
-    });
-    // #2723: a managed-worktree finding's path is the logical
-    // `reference-worktree://<id>` (#2431), never a brain file.
-    for (const kind of ["unknown", "check-failed"])
-      test(`${theme} ${width}: a managed-worktree card (${kind}) offers no file to open`, async () => {
-        await scene(
-          { category: kind === "unknown" ? "managed-worktree" : "managed-worktree-retained" },
-          width,
-          theme,
-        );
-        if (kind === "check-failed") {
-          await set({ mode: "check_failed" });
-          await apply();
-          await expect
-            .poll(() =>
-              current().querySelector("[data-hygiene-state]")?.getAttribute("data-hygiene-state"),
-            )
-            .toBe("check_failed");
-        } else expect(current().textContent).toContain("Check again later.");
-        expect(current().textContent, "the logical identity stays visible").toContain(
-          "reference-worktree://7c1e4a52-3d9b-4f0e-9a61-2b8d5e0c9f13",
-        );
-        await commands.hygieneServer({
-          op: "capture",
-          selector: ".bg-background.text-foreground",
-          name: `c5-${theme}-${width}-worktree-${kind}.png`,
-        });
-        const opens = [...current().querySelectorAll("button")].filter((b) =>
-          (b.textContent ?? "").startsWith("Open"),
-        );
-        for (const b of opens) b.click();
-        expect(
-          ui!.stores.file.getState().currentPath,
-          "no nonexistent brain file is opened",
-        ).toBeNull();
-        expect(opens.map((b) => b.textContent)).toEqual([]);
+for (const [theme, width] of PAIRED_THEME_WIDTH) {
+  test(`${theme} ${width}: manual recheck remains honest`, async () => {
+    await scene({ category: "manual" }, width, theme);
+    await page.getByRole("button", { name: "Done, check again", exact: true }).click();
+    await expect.poll(() => current().textContent).toContain("Still detected — nothing changed");
+    expect(host!.textContent).not.toContain("Another link points");
+  });
+  test(`${theme} ${width}: a Markdown manual finding opens its file`, async () => {
+    await scene({ category: "manual" }, width, theme);
+    await page.getByRole("button", { name: "Open file ›", exact: true }).click();
+    expect(ui!.stores.file.getState().currentPath).toBe("journeys/return-to-ithaca.md");
+  });
+  // #2723: a managed-worktree finding's path is the logical
+  // `reference-worktree://<id>` (#2431), never a brain file.
+  for (const kind of ["unknown", "check-failed"])
+    test(`${theme} ${width}: a managed-worktree card (${kind}) offers no file to open`, async () => {
+      await scene(
+        { category: kind === "unknown" ? "managed-worktree" : "managed-worktree-retained" },
+        width,
+        theme,
+      );
+      if (kind === "check-failed") {
+        await set({ mode: "check_failed" });
+        await apply();
+        await expect
+          .poll(() =>
+            current().querySelector("[data-hygiene-state]")?.getAttribute("data-hygiene-state"),
+          )
+          .toBe("check_failed");
+      } else expect(current().textContent).toContain("Check again later.");
+      expect(current().textContent, "the logical identity stays visible").toContain(
+        "reference-worktree://7c1e4a52-3d9b-4f0e-9a61-2b8d5e0c9f13",
+      );
+      await commands.hygieneServer({
+        op: "capture",
+        selector: ".bg-background.text-foreground",
+        name: `c5-${theme}-${width}-worktree-${kind}.png`,
       });
-  }
-for (const theme of ["dark", "light"])
-  for (const width of [320, 1280])
-    test(`${theme} ${width}: configuration blocker replaces the review; Start again retries; no open findings renders deferred counts`, async () => {
-      await scene({ mode: "blocked" }, width, theme);
-      await page.getByRole("tab", { name: /^needs you / }).click();
-      await expect.poll(() => host!.textContent).toContain("Review can't start");
-      expect(host!.querySelector("[data-hygiene-card]")).toBeNull();
-      await set({ mode: "", remaining: 0 });
-      await page.getByRole("button", { name: "Start again", exact: true }).click();
-      await expect.poll(() => host!.textContent).toContain("No open findings.");
-      expect(host!.textContent).toContain("3 informational markers not shown");
-      expect(host!.textContent).toContain("Show snoozed (2)");
-    });
-for (const theme of ["dark", "light"])
-  for (const width of [320, 1280])
-    test(`${theme} ${width}: Applying locks controls, and unknown receipt checks without replaying a repair`, async () => {
-      await scene({}, width, theme);
-      await chooseText();
-      await set({ mode: "hold" });
-      await apply();
-      await expect.poll(() => current().textContent).toContain("Applying… checking the file first");
+      const opens = [...current().querySelectorAll("button")].filter((b) =>
+        (b.textContent ?? "").startsWith("Open"),
+      );
+      for (const b of opens) b.click();
       expect(
-        current().querySelector('[data-disposition-bar] [aria-disabled="true"]'),
-      ).not.toBeNull();
-      await set({ mode: "unknown", release: true });
-      await expect.poll(() => current().textContent).toContain("Didn't hear back.");
-      await page.getByRole("button", { name: "Check again", exact: true }).click();
-      await settle();
-      expect(appliedCalls(await set({}))).toHaveLength(1);
+        ui!.stores.file.getState().currentPath,
+        "no nonexistent brain file is opened",
+      ).toBeNull();
+      expect(opens.map((b) => b.textContent)).toEqual([]);
     });
+}
+for (const [theme, width] of PAIRED_THEME_WIDTH)
+  test(`${theme} ${width}: configuration blocker replaces the review; Start again retries; no open findings renders deferred counts`, async () => {
+    await scene({ mode: "blocked" }, width, theme);
+    await page.getByRole("tab", { name: /^needs you / }).click();
+    await expect.poll(() => host!.textContent).toContain("Review can't start");
+    expect(host!.querySelector("[data-hygiene-card]")).toBeNull();
+    await set({ mode: "", remaining: 0 });
+    await page.getByRole("button", { name: "Start again", exact: true }).click();
+    await expect.poll(() => host!.textContent).toContain("No open findings.");
+    expect(host!.textContent).toContain("3 informational markers not shown");
+    expect(host!.textContent).toContain("Show snoozed (2)");
+  });
+for (const [theme, width] of PAIRED_THEME_WIDTH)
+  test(`${theme} ${width}: Applying locks controls, and unknown receipt checks without replaying a repair`, async () => {
+    await scene({}, width, theme);
+    await chooseText();
+    await set({ mode: "hold" });
+    await apply();
+    await expect.poll(() => current().textContent).toContain("Applying… checking the file first");
+    expect(current().querySelector('[data-disposition-bar] [aria-disabled="true"]')).not.toBeNull();
+    await set({ mode: "unknown", release: true });
+    await expect.poll(() => current().textContent).toContain("Didn't hear back.");
+    await page.getByRole("button", { name: "Check again", exact: true }).click();
+    await settle();
+    expect(appliedCalls(await set({}))).toHaveLength(1);
+  });
 
-for (const theme of ["dark", "light"])
-  for (const width of [320, 1280]) {
-    test(`${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`, async () => {
-      await scene();
-      const result = await commands.hygieneServer({ op: "native", id: fixture!.id, width, theme });
-      expect(result).toMatchObject({
-        sameAction: true,
-        reload: true,
-        reconnect: true,
-        foreignReceipt: true,
-        localReceipt: true,
-        touch: width === 320,
-      });
-      expect(appliedCalls(await set({}))).toHaveLength(1);
+for (const [theme, width] of PAIRED_THEME_WIDTH) {
+  test(`${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`, async () => {
+    await scene();
+    const result = await commands.hygieneServer({ op: "native", id: fixture!.id, width, theme });
+    expect(result).toMatchObject({
+      sameAction: true,
+      reload: true,
+      reconnect: true,
+      foreignReceipt: true,
+      localReceipt: true,
+      touch: width === 320,
     });
-  }
+    expect(appliedCalls(await set({}))).toHaveLength(1);
+  });
+}
 
 test("the palette Run group starts or resumes the same hygiene review", async () => {
   await scene({}, 1280);

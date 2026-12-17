@@ -14,7 +14,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { diagramSourceSetup, diagramSourceDomains } from "../diagram-export-source.mjs";
-import { DIAGRAM_EXPORT_SPEC, selectDiagramExportProjects } from "../diagram-export-producer.mjs";
+import {
+  DIAGRAM_EXPORT_SPEC,
+  discoverBrowserSpecsStatic,
+  selectDiagramExportProjects,
+} from "../diagram-export-producer.mjs";
 import { verifySharedDiagramProducerReceipt } from "../../packages/ui-react/tests/browser/diagram-export-command.ts";
 
 const roots: string[] = [];
@@ -48,14 +52,26 @@ async function invoke(
   nativeExit = 0,
   nativeOutput: "complete" | "missing-origin-pdf" = "complete",
   options: {
-    vitestList?: Array<{ projectName: string; file: string }> | "empty" | "malformed" | "fail";
+    projectManifest?:
+      | Record<string, { include: string[]; exclude?: string[] }>
+      | "missing"
+      | "malformed"
+      | "empty-project";
+    specFiles?: string[];
     shardCosts?: Record<string, number>;
     repeatPlanJson?: string;
   } = {},
 ) {
   const root = await mkdtemp(resolve(tmpdir(), "brain-visual-runner-"));
   roots.push(root);
-  for (const path of ["scripts/captures", "packages/ui-kit", "node_modules/vitest", "commands"]) {
+  for (const path of [
+    "scripts/captures",
+    "packages/ui-kit/tests",
+    "node_modules/vitest",
+    "node_modules/playwright",
+    "node_modules/zod",
+    "commands",
+  ]) {
     await mkdir(resolve(root, path), { recursive: true });
   }
   // Run the real source preparer as well as the wrapper. Its tiny tracked
@@ -82,6 +98,35 @@ async function invoke(
       resolve(root, "scripts/browser-shard-costs.json"),
       JSON.stringify({ seconds: options.shardCosts }),
     );
+  }
+  if (options.specFiles) {
+    for (const file of options.specFiles) {
+      await mkdir(dirname(resolve(root, file)), { recursive: true });
+      await writeFile(resolve(root, file), "// fixture spec\n");
+    }
+  }
+  if (options.projectManifest && options.projectManifest !== "missing") {
+    const manifestPath = resolve(root, "packages/ui-kit/tests/browser-projects.json");
+    if (options.projectManifest === "malformed") {
+      await writeFile(manifestPath, "{bad");
+    } else if (options.projectManifest === "empty-project") {
+      await writeFile(
+        manifestPath,
+        JSON.stringify({
+          version: 1,
+          projects: {
+            visual: { include: ["tests/visual/does-not-exist.visual.tsx"] },
+            "diagrams-chromium": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
+            "diagrams-webkit": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
+          },
+        }),
+      );
+    } else {
+      await writeFile(
+        manifestPath,
+        JSON.stringify({ version: 1, projects: options.projectManifest }),
+      );
+    }
   }
   if (options.repeatPlanJson !== undefined) {
     const planFlag = args
@@ -134,36 +179,21 @@ async function invoke(
     resolve(root, "node_modules/vitest/package.json"),
     JSON.stringify({ name: "vitest", version: "1.0.0" }),
   );
+  await writeFile(
+    resolve(root, "node_modules/playwright/package.json"),
+    JSON.stringify({ name: "playwright", version: "1.63.0" }),
+  );
+  await writeFile(
+    resolve(root, "node_modules/zod/package.json"),
+    JSON.stringify({ name: "zod", version: "3.0.0" }),
+  );
   const log = resolve(root, "calls.jsonl");
   const record = `import { appendFileSync } from "node:fs";
     appendFileSync(process.env.RUNNER_LOG, JSON.stringify({command: COMMAND,
       args: process.argv.slice(2), cwd: process.cwd()}) + "\\n");`;
-  const vitestListSpec =
-    options.vitestList === undefined
-      ? "fail"
-      : Array.isArray(options.vitestList)
-        ? options.vitestList.map((entry) => ({
-            projectName: entry.projectName,
-            file: entry.file.startsWith("/") ? entry.file : resolve(root, entry.file),
-          }))
-        : options.vitestList;
-  const vitestListHandler = `import { writeFileSync as vitestWriteFileSync } from "node:fs";
-    if (process.argv[2] === "list") {
-      const jsonArg = process.argv.find((a) => a.startsWith("--json="));
-      const spec = ${JSON.stringify(vitestListSpec)};
-      if (spec === "fail" || !jsonArg) process.exit(1);
-      const outPath = jsonArg.slice("--json=".length);
-      if (spec === "malformed") { vitestWriteFileSync(outPath, "{bad"); process.exit(0); }
-      if (spec === "empty") { vitestWriteFileSync(outPath, "[]"); process.exit(0); }
-      vitestWriteFileSync(outPath, JSON.stringify(spec));
-      process.exit(0);
-    }
-    `;
   await writeFile(
     resolve(root, "node_modules/vitest/vitest.mjs"),
-    vitestListHandler +
-      record.replace("COMMAND", '"vitest"') +
-      "process.exit(Number(process.env.RUNNER_EXIT));",
+    record.replace("COMMAND", '"vitest"') + "process.exit(Number(process.env.RUNNER_EXIT));",
   );
   // A stand-in for the container side of the browser repetition gate (#4163), recorded like Vitest.
   await writeFile(
@@ -227,7 +257,9 @@ async function invoke(
         assert(!nativeFs.existsSync(nativeJoin(volumePath(source.source),"README.md")));
         assert(!nativeFs.existsSync(nativeJoin(volumePath(source.source),"ambient-canary")));
         assert(nativeFs.readFileSync(nativeJoin(volumePath(runtime.source),"bun")).equals(nativeFs.readFileSync(nativeJoin(nativeRoot,"commands/bun"))));
-        assert.equal(JSON.parse(nativeFs.readFileSync(nativeJoin(volumePath(modules.source),"vitest/package.json"))).name,"vitest");
+        assert.equal(JSON.parse(nativeFs.readFileSync(nativeJoin(volumePath(modules.source),"playwright/package.json"))).name,"playwright");
+        assert.equal(JSON.parse(nativeFs.readFileSync(nativeJoin(volumePath(modules.source),"zod/package.json"))).name,"zod");
+        assert(!nativeFs.existsSync(nativeJoin(volumePath(modules.source),"vitest")));
         const name=nativeArgs[nativeArgs.indexOf("--name")+1];
         nativeFs.mkdirSync(nativeJoin(store,"containers"),{recursive:true});
         nativeFs.writeFileSync(containerPath(name),JSON.stringify({mounted,exit:null}));finish();
@@ -391,6 +423,7 @@ test("hosted proof adds project-aware case receipts while retaining human output
   expect(result.code, result.stderr).toBe(7);
   expect(result.calls[0]!.args).toEqual([
     "run",
+    "--config=vitest.endurance.config.ts",
     "--project=ui-react-endurance",
     "--browser.fileParallelism=false",
     "--reporter=default",
@@ -575,22 +608,25 @@ test("native volume handoff shares one Chromium producer across engines and drai
   expect(await readdir(resolve(result.root, "docker-state/containers"))).toEqual([]);
 });
 
-test("shard and repeat-plan selection skips the producer when zero diagram-export specs are assigned, and fails closed on incomplete discovery (#5181)", async () => {
-  const shardSpecs = [
-    { projectName: "visual (chromium)", file: "packages/ui-kit/tests/visual/a.visual.tsx" },
-    {
-      projectName: "diagrams-chromium (chromium)",
-      file: "packages/ui-react/tests/browser/diagrams-axis.layout.tsx",
-    },
-    { projectName: "diagrams-chromium (chromium)", file: DIAGRAM_EXPORT_SPEC },
-    { projectName: "diagrams-webkit (webkit)", file: DIAGRAM_EXPORT_SPEC },
+test("shard co-location and repeat-plan/filter selection skip the producer when zero diagram-export specs are assigned, and fail closed on incomplete discovery (#5181)", async () => {
+  const specFiles = [
+    "packages/ui-kit/tests/visual/a.visual.tsx",
+    "packages/ui-react/tests/browser/diagrams-axis.layout.tsx",
+    DIAGRAM_EXPORT_SPEC,
   ];
-  // Balance weights place heavy visual spec alone on shard 1/3, webkit export on shard 2/3, chromium export on shard 3/3.
+  const projectManifest = {
+    visual: { include: ["tests/visual/a.visual.tsx"] },
+    "diagrams-chromium": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
+    "diagrams-webkit": { include: ["../ui-react/tests/browser/diagrams-*.layout.tsx"] },
+  };
+  // Co-location places heavy visual spec on shard 1/3, BOTH diagram-export specs
+  // together on shard 2/3, and the non-export diagram spec on shard 3/3.
   const shardCosts = {
     "visual::packages/ui-kit/tests/visual/a.visual.tsx": 200,
     [`diagrams-webkit::${DIAGRAM_EXPORT_SPEC}`]: 80,
     [`diagrams-chromium::${DIAGRAM_EXPORT_SPEC}`]: 60,
     "diagrams-chromium::packages/ui-react/tests/browser/diagrams-axis.layout.tsx": 10,
+    "diagrams-webkit::packages/ui-react/tests/browser/diagrams-axis.layout.tsx": 10,
   };
   const shardArgs = [
     "--project=visual",
@@ -600,7 +636,8 @@ test("shard and repeat-plan selection skips the producer when zero diagram-expor
 
   // Shard 1/3 owns zero diagram-export specs -> skips source prep and producer completely.
   const shard1 = await invoke([...shardArgs, "--shard=1/3"], 0, "warm", 0, "complete", {
-    vitestList: shardSpecs,
+    projectManifest,
+    specFiles,
     shardCosts,
   });
   expect(shard1.code, shard1.stderr).toBe(0);
@@ -619,9 +656,10 @@ test("shard and repeat-plan selection skips the producer when zero diagram-expor
     "NO_PRODUCER_ENV_ON_SKIPPED_SHARD",
   ).toBe(false);
 
-  // Shard 2/3 owns only diagrams-webkit's export spec -> runs one Chromium producer attesting only ["webkit"].
+  // Shard 2/3 owns BOTH co-located diagram-export specs -> runs one shared Chromium producer attesting ["chromium", "webkit"].
   const shard2 = await invoke([...shardArgs, "--shard=2/3"], 0, "warm", 0, "complete", {
-    vitestList: shardSpecs,
+    projectManifest,
+    specFiles,
     shardCosts,
   });
   expect(shard2.code, shard2.stderr).toBe(0);
@@ -633,16 +671,58 @@ test("shard and repeat-plan selection skips the producer when zero diagram-expor
     ),
   );
   expect(r2.producer).toBe("chromium");
-  expect(r2.engines, "SHARD2_ONLY_WEBKIT_ATTESTED").toEqual(["webkit"]);
+  expect(r2.engines, "SHARD2_COLOCATES_BOTH_ENGINES").toEqual(["chromium", "webkit"]);
+
+  // Shard 3/3 owns only non-export diagram specs -> skips producer completely.
+  const shard3 = await invoke([...shardArgs, "--shard=3/3"], 0, "warm", 0, "complete", {
+    projectManifest,
+    specFiles,
+    shardCosts,
+  });
+  expect(shard3.code, shard3.stderr).toBe(0);
+  expect(
+    await Bun.file(resolve(shard3.root, "native-calls.jsonl")).exists(),
+    "SHARD3_WITHOUT_EXPORT_SKIPS_PRODUCER",
+  ).toBe(false);
+
+  // Single-engine invocation attests only that engine and refuses unattested engines fail-closed.
+  const webkitOnly = await invoke(["--project=diagrams-webkit"], 0, "warm", 0, "complete");
+  expect(webkitOnly.code, webkitOnly.stderr).toBe(0);
+  const [sw] = await readdir(resolve(webkitOnly.root, "tmp/diagram-export-native-prepared"));
+  const rw = JSON.parse(
+    await readFile(
+      resolve(webkitOnly.root, "tmp/diagram-export-native-prepared", sw!, "shared/producer.json"),
+      "utf8",
+    ),
+  );
+  expect(rw.engines, "SINGLE_ENGINE_ATTESTED").toEqual(["webkit"]);
   expect(
     () =>
       verifySharedDiagramProducerReceipt(
-        resolve(shard2.root, "tmp/diagram-export-native-prepared", s2!, "shared"),
-        s2!,
+        resolve(webkitOnly.root, "tmp/diagram-export-native-prepared", sw!, "shared"),
+        sw!,
         "chromium",
       ),
     "UNATTESTED_ENGINE_REFUSED",
   ).toThrow("NATIVE_EXPORT_PRODUCER_ENGINE");
+
+  // Unrelated filter skips producer completely without invoking Vitest.
+  const filterSkip = await invoke(
+    [
+      "--project=diagrams-chromium",
+      "--project=diagrams-webkit",
+      "--filter=diagrams-axis.layout.tsx",
+    ],
+    0,
+    "warm",
+    0,
+    "complete",
+  );
+  expect(filterSkip.code, filterSkip.stderr).toBe(0);
+  expect(
+    await Bun.file(resolve(filterSkip.root, "native-calls.jsonl")).exists(),
+    "UNRELATED_FILTER_SKIPS_PRODUCER",
+  ).toBe(false);
 
   // Repeat plan without diagrams-export.layout.tsx skips producer completely.
   const repeatSkip = await invoke(
@@ -668,16 +748,25 @@ test("shard and repeat-plan selection skips the producer when zero diagram-expor
     "REPEAT_PLAN_WITHOUT_EXPORT_SKIPS_PRODUCER",
   ).toBe(false);
 
-  // Fail-closed: broken/empty discovery or unreadable repeat-plan falls back to running the shared producer for all requested diagram engines.
+  // Fail-closed: missing/malformed manifest, empty project, missing costs, or unreadable repeat-plan
+  // falls back to running the shared producer for all requested diagram engines.
   for (const [label, args, opts] of [
-    ["vitest-fail", [...shardArgs, "--shard=1/3"], { vitestList: "fail" as const, shardCosts }],
-    ["vitest-empty", [...shardArgs, "--shard=1/3"], { vitestList: "empty" as const, shardCosts }],
     [
-      "vitest-malformed",
+      "missing-manifest",
       [...shardArgs, "--shard=1/3"],
-      { vitestList: "malformed" as const, shardCosts },
+      { projectManifest: "missing" as const, shardCosts },
     ],
-    ["missing-costs", [...shardArgs, "--shard=1/3"], { vitestList: shardSpecs }],
+    [
+      "malformed-manifest",
+      [...shardArgs, "--shard=1/3"],
+      { projectManifest: "malformed" as const, shardCosts },
+    ],
+    [
+      "empty-project",
+      [...shardArgs, "--shard=1/3"],
+      { projectManifest: "empty-project" as const, specFiles, shardCosts },
+    ],
+    ["missing-costs", [...shardArgs, "--shard=1/3"], { projectManifest, specFiles }],
     [
       "malformed-repeat-plan",
       ["--project=diagrams-chromium", "--project=diagrams-webkit", "--repeat-plan=tmp/plan.json"],
@@ -695,6 +784,17 @@ test("shard and repeat-plan selection skips the producer when zero diagram-expor
     );
     expect(rec.engines, `FAIL_CLOSED_${label}`).toEqual(["chromium", "webkit"]);
   }
+
+  // Static discovery on the real repository finds every browser project cleanly.
+  const repoRoot = resolve(import.meta.dir, "../..");
+  const staticSpecs = discoverBrowserSpecsStatic(repoRoot, projects);
+  expect(staticSpecs).not.toBeNull();
+  expect(
+    staticSpecs!.some((spec) => spec.key === `diagrams-chromium::${DIAGRAM_EXPORT_SPEC}`),
+  ).toBe(true);
+  expect(staticSpecs!.some((spec) => spec.key === `diagrams-webkit::${DIAGRAM_EXPORT_SPEC}`)).toBe(
+    true,
+  );
 });
 
 test("verifySharedDiagramProducerReceipt fails closed on absent session, wrong version/producer/engine, checkout mismatch, or tampered bytes (#5181)", async () => {

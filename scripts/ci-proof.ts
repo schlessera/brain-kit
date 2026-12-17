@@ -492,7 +492,14 @@ if (import.meta.main) {
         process.env.BRAIN_WORKSPACE_BUILD || undefined,
       ).map((command) => ({
         ...command,
-        env: { ...(chrome ? { PUPPETEER_EXECUTABLE_PATH: chrome } : {}), ...command.env },
+        env: {
+          ...(chrome ? { PUPPETEER_EXECUTABLE_PATH: chrome } : {}),
+          ...(category === "endurance" &&
+          (process.env.BRAIN_ENDURANCE_FULL === "1" || process.env.GITHUB_EVENT_NAME === "schedule")
+            ? { BRAIN_ENDURANCE_FULL: "1" }
+            : {}),
+          ...command.env,
+        },
       }));
       if (
         chrome &&

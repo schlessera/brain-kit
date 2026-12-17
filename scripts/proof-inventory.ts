@@ -6,12 +6,13 @@ import { FAST_TESTS } from "./ci-plan";
 import { discoverTests, TEST_ROOTS } from "./test-shards";
 import { browserInventory, type Spec } from "./proof-inputs";
 import { readBrowserCosts } from "./browser-shards";
+import { isLayoutProject } from "./proof-shards";
 
 export type Domain = "fast" | "unit" | "browser" | "layout" | "endurance";
 const fast = new Set(Object.values(FAST_TESTS).flat());
 export function browserDomain(spec: Spec): Domain {
   if (spec.project === "ui-react-endurance") return "endurance";
-  if (spec.project === "ui-react-layout") return "layout";
+  if (isLayoutProject(spec.project)) return "layout";
   return "browser";
 }
 export function assertInventory(specs: readonly Spec[], leaves: readonly string[]): void {

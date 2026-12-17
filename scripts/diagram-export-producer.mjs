@@ -6,11 +6,11 @@ import {
   closeSync,
   constants,
   cpSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -19,8 +19,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, relative, resolve } from "node:path";
-import { materializeDiagramExportSource } from "./diagram-export-source.mjs";
-import { diagramInstallationIdentity } from "./diagram-export-installation.mjs";
+import { diagramSourceDomains, materializeDiagramExportSource } from "./diagram-export-source.mjs";
+import {
+  diagramInstallationIdentity,
+  diagramRuntimePackages,
+} from "./diagram-export-installation.mjs";
 export const DIAGRAM_EXPORT_SPEC = "packages/ui-react/tests/browser/diagrams-export.layout.tsx";
 export const diagramProducerImage = "mcr.microsoft.com/playwright:v1.63.0-noble";
 // Qualified Linux x64 manifest reference: Docker launches this exact content.
@@ -149,13 +152,89 @@ function fillPrivateVolume(directory, volume, image, archive) {
 }
 
 /**
+ * Statically expand browser project specs from `packages/ui-kit/tests/browser-projects.json`,
+ * avoiding a multi-second `vitest list` cold boot on every browser shard.
+ * Returns `null` on any missing/malformed manifest, unknown project, empty
+ * project, or escaping path so callers fail closed.
+ * @param {string} repo
+ * @param {readonly string[]} projects
+ * @returns {{ project: string; file: string; key: string }[] | null}
+ */
+export function discoverBrowserSpecsStatic(repo, projects) {
+  const manifestPath = resolve(repo, "packages/ui-kit/tests/browser-projects.json");
+  const kitRoot = resolve(repo, "packages/ui-kit");
+  /** @type {{ version?: unknown; projects?: Record<string, { include?: unknown; exclude?: unknown }> }} */
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (
+    !manifest ||
+    manifest.version !== 1 ||
+    !manifest.projects ||
+    typeof manifest.projects !== "object"
+  ) {
+    return null;
+  }
+  /** @type {(patterns: readonly string[]) => Set<string>} */
+  const expandFiles = (patterns) => {
+    /** @type {Set<string>} */
+    const out = new Set();
+    for (const pattern of patterns) {
+      for (const match of globSync(pattern, { cwd: kitRoot })) {
+        const absolute = resolve(kitRoot, match);
+        if (!statSync(absolute).isFile()) continue;
+        out.add(absolute);
+      }
+    }
+    return out;
+  };
+  /** @type {{ project: string; file: string; key: string }[]} */
+  const specs = [];
+  for (const project of projects) {
+    const entry = manifest.projects[project];
+    if (
+      !entry ||
+      !Array.isArray(entry.include) ||
+      !entry.include.length ||
+      entry.include.some((item) => typeof item !== "string" || !item)
+    ) {
+      return null;
+    }
+    if (
+      entry.exclude !== undefined &&
+      (!Array.isArray(entry.exclude) ||
+        entry.exclude.some((item) => typeof item !== "string" || !item))
+    ) {
+      return null;
+    }
+    const included = expandFiles(entry.include);
+    const excluded = entry.exclude?.length ? expandFiles(entry.exclude) : new Set();
+    /** @type {string[]} */
+    const files = [];
+    for (const absolute of included) {
+      if (excluded.has(absolute)) continue;
+      const file = relative(repo, absolute).replaceAll("\\", "/");
+      if (!file || file.startsWith("../") || file === "..") return null;
+      files.push(file);
+    }
+    if (!files.length) return null;
+    files.sort();
+    for (const file of files) specs.push({ project, file, key: `${project}::${file}` });
+  }
+  return specs;
+}
+
+/**
  * Determine which requested `diagrams-*` projects actually execute
  * `diagrams-export.layout.tsx` for this invocation (#5181).
  *
- * Fails closed: any unreadable plan, failed or empty Vitest discovery, missing
- * project in un-filtered discovery, missing cost table, or invalid shard falls
- * back to all requested `diagrams-*` projects so the producer is never skipped
- * without positive proof of zero assigned diagram-export specs.
+ * Fails closed: any unreadable plan, missing or malformed project manifest,
+ * unknown or empty project, missing cost table, ambiguous filter, or invalid
+ * shard falls back to all requested `diagrams-*` projects so the producer is
+ * never skipped without positive proof of zero assigned diagram-export specs.
  * @param {string} repo
  * @param {readonly string[]} projects
  * @param {{ shardArg?: string; filters?: readonly string[]; repeatPlan?: string }} [options]
@@ -198,49 +277,20 @@ export async function selectDiagramExportProjects(repo, projects, options = {}) 
       return diagramProjects;
     }
   }
-  const listDir = mkdtempSync(join(tmpdir(), "odysseus-diagram-select-"));
-  const out = join(listDir, "vitest-list.json");
   try {
-    const vitest = resolve(repo, "node_modules/vitest/vitest.mjs");
-    const result = spawnSync(
-      process.execPath,
-      [
-        vitest,
-        "list",
-        "--filesOnly",
-        `--json=${out}`,
-        ...projects.map((project) => `--project=${project}`),
-        ...filters,
-      ],
-      {
-        cwd: resolve(repo, "packages/ui-kit"),
-        env: { ...process.env, CI: "true", STORYBOOK_DISABLE_TELEMETRY: "1" },
-        encoding: "utf8",
-        timeout: 30000,
-      },
-    );
-    if (result.error || result.status !== 0 || result.signal) return diagramProjects;
-    const raw = JSON.parse(readFileSync(out, "utf8"));
-    if (!Array.isArray(raw) || !raw.length) return diagramProjects;
-    /** @type {{project:string,file:string,key:string}[]} */
-    const specs = [];
-    for (const item of raw) {
-      if (
-        !item ||
-        typeof item !== "object" ||
-        typeof item.file !== "string" ||
-        typeof item.projectName !== "string"
-      )
-        return diagramProjects;
-      const project = item.projectName.replace(/ \((?:chromium|webkit)\)$/, "");
-      const file = relative(repo, item.file).replaceAll("\\", "/");
-      if (!file || file.startsWith("../") || file === "..") return diagramProjects;
-      specs.push({ project, file, key: `${project}::${file}` });
+    // Filtered runs without sharding only need to know whether any filter could
+    // match `DIAGRAM_EXPORT_SPEC` (substring or RegExp, matching Vitest).
+    if (filters.length) {
+      if (shardArg) return diagramProjects;
+      for (const filter of filters) {
+        if (!filter || filter.startsWith("-")) return diagramProjects;
+        if (DIAGRAM_EXPORT_SPEC.includes(filter) || new RegExp(filter).test(DIAGRAM_EXPORT_SPEC))
+          return diagramProjects;
+      }
+      return [];
     }
-    if (!filters.length) {
-      const discovered = new Set(specs.map((spec) => spec.project));
-      if (projects.some((project) => !discovered.has(project))) return diagramProjects;
-    }
+    const specs = discoverBrowserSpecsStatic(repo, projects);
+    if (!specs || !specs.length) return diagramProjects;
     let selected = specs;
     if (shardArg) {
       const match = /^--shard=([1-9]\d*)\/([1-9]\d*)$/.exec(shardArg);
@@ -264,8 +314,6 @@ export async function selectDiagramExportProjects(repo, projects, options = {}) 
     ].sort();
   } catch {
     return diagramProjects;
-  } finally {
-    rmSync(listDir, { recursive: true, force: true });
   }
 }
 
@@ -319,24 +367,18 @@ export function prepareDiagramNativeArtifacts(repo, projects) {
       installed = join(state, "installation"),
       modules = join(installed, "node_modules");
     mkdirSync(modules, { recursive: true });
-    // Copy external package directories only. Hidden package-manager state and
+    // Copy only the resolved external runtime dependency closure for the diagram
+    // producer. Hidden package-manager state, unrelated devDependencies, and
     // unrelated workspace aliases never enter the container's filesystem.
-    for (const top of readdirSync(join(repo, "node_modules")).sort()) {
-      if (top.startsWith(".") || top === "@schlessera") continue;
-      const names = top.startsWith("@")
-        ? readdirSync(join(repo, "node_modules", top))
-            .sort()
-            .map((child) => `${top}/${child}`)
-        : [top];
-      for (const name of names) {
-        const destination = join(modules, name);
-        mkdirSync(resolve(destination, ".."), { recursive: true });
-        cpSync(realpathSync(join(repo, "node_modules", name)), destination, {
-          recursive: true,
-          dereference: false,
-          verbatimSymlinks: true,
-        });
-      }
+    const runtimePackages = diagramRuntimePackages(repo, diagramSourceDomains);
+    for (const name of [...runtimePackages].sort()) {
+      const destination = join(modules, name);
+      mkdirSync(resolve(destination, ".."), { recursive: true });
+      cpSync(realpathSync(join(repo, "node_modules", name)), destination, {
+        recursive: true,
+        dereference: false,
+        verbatimSymlinks: true,
+      });
     }
     if (
       JSON.stringify(diagramInstallationIdentity(installed)) !== JSON.stringify(record.installation)

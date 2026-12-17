@@ -152,14 +152,14 @@ test("native discovery receives the supported telemetry opt-out and preserves co
       `
       if(process.env.STORYBOOK_DISABLE_TELEMETRY!=="1")process.exit(8);
       const path=require("node:path"), root=path.dirname(path.dirname(process.argv[1]));
-      const rows=["visual","ui-react-layout","ui-react-endurance"].map(projectName=>({projectName,file:path.join(root,"packages/fixture.tsx")}));
+      const rows=["visual","ui-react-layout-a","ui-react-layout-b","ui-react-endurance"].map(projectName=>({projectName,file:path.join(root,"packages/fixture.tsx")}));
       require("node:fs").writeFileSync(process.argv[1],JSON.stringify(rows));
       console.error("console warnings stay outside the JSON channel");
     `,
       controlDeadlineMs,
     );
     expect(result).toEqual(
-      ["ui-react-endurance", "ui-react-layout", "visual"].map((project) => ({
+      ["ui-react-endurance", "ui-react-layout-a", "ui-react-layout-b", "visual"].map((project) => ({
         project,
         file: "packages/fixture.tsx",
       })),
@@ -225,7 +225,8 @@ test("a successful discovery reads the published JSON file, not the coloured con
       project: "ui-react-endurance",
       file: "packages/ui-react/tests/browser/recordings.endurance.tsx",
     },
-    { project: "ui-react-layout", file: "packages/ui-react/tests/browser/one.layout.tsx" },
+    { project: "ui-react-layout-a", file: "packages/ui-react/tests/browser/alpha.layout.tsx" },
+    { project: "ui-react-layout-b", file: "packages/ui-react/tests/browser/one.layout.tsx" },
     { project: "visual", file: "packages/ui-kit/tests/visual/one.visual.tsx" },
   ];
   const original = Bun.spawn;

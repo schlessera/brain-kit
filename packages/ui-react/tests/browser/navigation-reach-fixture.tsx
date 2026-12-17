@@ -128,6 +128,7 @@ beforeAll(async () => {
   styles = document.createElement("style");
   styles.textContent = await commands.formConsumerStyles();
   document.head.append(styles);
+  await document.fonts.ready;
 });
 afterAll(async () => {
   styles?.remove();
@@ -138,7 +139,7 @@ afterAll(async () => {
   }
 });
 afterEach(async () => {
-  await commands.rankTouch("touchCancel", []);
+  if (inject("railPointer") !== "fine") await commands.rankTouch("touchCancel", []);
   document.documentElement.dataset.theme = "dark";
   localStorage.removeItem("brain-ui:notice-client");
   vi.unstubAllGlobals();
@@ -154,14 +155,28 @@ function pointer(): "fine" | "coarse" | "mixed" {
   return mode;
 }
 
-/** Lets effects and frames run. A scene whose test has ended stops here. */
-const settle = async (s: Scene, n = 3) => {
+/** Lets effects, macrotasks and a paint frame run, then drains finite animations.
+ * A scene whose test has ended stops here. */
+const settle = async (s: Scene, n = 1) => {
   for (let i = 0; i < n; i++) {
     s.signal.throwIfAborted();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   }
   s.signal.throwIfAborted();
+  const pending = document
+    .getAnimations()
+    .filter(
+      (a) =>
+        a.playState === "running" &&
+        a.effect?.getComputedTiming().endTime !== Infinity &&
+        !!(a.effect as KeyframeEffect | null)?.target &&
+        s.host.contains((a.effect as KeyframeEffect).target),
+    );
+  if (pending.length) {
+    await Promise.allSettled(pending.map((a) => a.finished));
+    s.signal.throwIfAborted();
+  }
 };
 const rect = (el: Element) => el.getBoundingClientRect();
 
@@ -229,12 +244,11 @@ async function mount(
       </BrainUiProvider>,
     ),
   );
-  await document.fonts.ready;
-  await settle(s, 6);
-  // ChatPage's socket lease starts the fixture socket, which never opens;
-  // the scene's connection state is set after it.
+  // Flush mount effects (including ChatPage's socket lease) before overriding
+  // wsStatus so the scene starts in its declared connection state.
+  await settle(s, 1);
   ui.stores.connection.setState({ wsStatus } as never);
-  await settle(s);
+  await settle(s, 1);
   return s;
 }
 
@@ -282,11 +296,16 @@ const moving = (el: Element) =>
  * between, so a test that has ended never presses the next test's screen.
  */
 async function press(s: Scene, el: HTMLElement, mode: string) {
-  el.scrollIntoView({ block: "nearest" });
-  await settle(s, 1);
+  let r = rect(el);
+  let point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
+  if (!el.contains(document.elementFromPoint(point.x, point.y))) {
+    el.scrollIntoView({ block: "nearest" });
+    await settle(s, 1);
+    r = rect(el);
+    point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
+  }
   const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim();
   expect(name, `a named control: ${el.outerHTML.slice(0, 80)}`).not.toBe("");
-  const r = rect(el);
   if (mode !== "fine" && el.classList.contains("bk-hit")) {
     // #3252: a reaching control keeps its paint; its 44px target is its own,
     // probed 1px inside each edge.
@@ -296,7 +315,6 @@ async function press(s: Scene, el: HTMLElement, mode: string) {
     expect(r.height, `44px target height: ${name}`).toBeGreaterThanOrEqual(43.5);
     expect(r.width, `44px target width: ${name}`).toBeGreaterThanOrEqual(43.5);
   }
-  const point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
   const hit = document.elementFromPoint(point.x, point.y);
   expect(
     el.contains(hit),
@@ -688,11 +706,10 @@ async function mountHandoff(
       </BrainUiProvider>,
     ),
   );
-  await document.fonts.ready;
-  await settle(s, 6);
+  await settle(s, 1);
   ui.stores.connection.setState({ wsStatus: "connected" } as never);
   flushSync(() => ui.stores.provider.setState(roster));
-  await settle(s);
+  await settle(s, 1);
   return s;
 }
 /** The review the handoff opens, for which session. */

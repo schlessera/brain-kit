@@ -1184,25 +1184,32 @@ test("workflow cannot check out a different tree or impersonate candidate proof 
 test("browser and layout matrices match the shared shard table (#2414)", () => {
   const text = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
   expect(workflowProblems(text, "ci.yml")).toEqual([]);
-  const browserMatrix = text.indexOf("shard: [1, 2, 3]\n", text.indexOf("  browser:\n"));
+  // Browser runs in four shards (docs/decisions/browser-shards-and-endurance-cadence.md).
+  const browserProblem = "ci.yml: browser: matrix and shard divisor must match PROOF_SHARDS";
+  const browserCommand = "browser --shard=${{ matrix.shard }}/4";
+  expect(text.split(browserCommand), "ONE_BROWSER_COMMAND").toHaveLength(2);
+  const browserMatrix = text.indexOf("shard: [1, 2, 3, 4]\n", text.indexOf("  browser:\n"));
   expect(browserMatrix).toBeGreaterThan(0);
-  expect(
-    workflowProblems(
-      text.slice(0, browserMatrix) +
-        "shard: [1, 2]\n" +
-        text.slice(browserMatrix + "shard: [1, 2, 3]\n".length),
-      "ci.yml",
-    ).join("\n"),
-  ).toContain("browser: matrix and shard divisor must match PROOF_SHARDS");
-  expect(
-    workflowProblems(
-      text.replace(
+  const withBrowserMatrix = (matrix: string) =>
+    text.slice(0, browserMatrix) +
+    matrix +
+    text.slice(browserMatrix + "shard: [1, 2, 3, 4]\n".length);
+  for (const [label, mutated] of [
+    [
+      "FORMER_THREE_BROWSER_SHARDS",
+      withBrowserMatrix("shard: [1, 2, 3]\n").replace(
+        browserCommand,
         "browser --shard=${{ matrix.shard }}/3",
-        "browser --shard=${{ matrix.shard }}/2",
       ),
-      "ci.yml",
-    ).join("\n"),
-  ).toContain("browser: matrix and shard divisor must match PROOF_SHARDS");
+    ],
+    ["THREE_BROWSER_MATRIX", withBrowserMatrix("shard: [1, 2, 3]\n")],
+    [
+      "THREE_BROWSER_DIVISOR",
+      text.replace(browserCommand, "browser --shard=${{ matrix.shard }}/3"),
+    ],
+    ["TWO_BROWSER_DIVISOR", text.replace(browserCommand, "browser --shard=${{ matrix.shard }}/2")],
+  ] as const)
+    expect(workflowProblems(mutated, "ci.yml"), label).toContain(browserProblem);
   // Layout runs in four shards (#5808): the former three, in the matrix or the divisor, is refused.
   const layoutProblem = "ci.yml: layout: matrix and shard divisor must match PROOF_SHARDS";
   const layoutCommand = "layout --shard=${{ matrix.shard }}/4";

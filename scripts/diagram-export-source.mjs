@@ -6,13 +6,15 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { diagramInstallationIdentity } from "./diagram-export-installation.mjs";
+import {
+  diagramInstallationIdentity,
+  diagramRuntimePackages,
+} from "./diagram-export-installation.mjs";
 const workspaceNames = Object.freeze({
   apify: "@schlessera/brain-apify",
   common: "@schlessera/brain-common",
@@ -82,7 +84,11 @@ export function materializeDiagramExportSource(repo, state) {
     throw Error("Invalid native diagram source archive");
   if (record.sourceIdentity !== diagramSourceIdentity(record.inputs))
     throw Error("NATIVE_EXPORT_SOURCE_INVENTORY_CHANGED");
-  if (JSON.stringify(record.installation) !== JSON.stringify(diagramInstallationIdentity(repo)))
+  const runtimePackages = diagramRuntimePackages(repo, diagramSourceDomains);
+  if (
+    JSON.stringify(record.installation) !==
+    JSON.stringify(diagramInstallationIdentity(repo, runtimePackages))
+  )
     throw Error("NATIVE_EXPORT_INSTALLED_INPUTS_CHANGED");
   const target = join(state, "source");
   if (existsSync(target)) throw Error("Native diagram source view must be fresh");
@@ -142,17 +148,10 @@ export function materializeDiagramExportSource(repo, state) {
     mkdirSync(dirname(destination), { recursive: true });
     symlinkSync(join(target, "packages", directory), destination, "dir");
   }
-  for (const entry of readdirSync(join(repo, "node_modules"))) {
-    if (entry.startsWith(".")) continue;
-    const names = entry.startsWith("@")
-      ? readdirSync(join(repo, "node_modules", entry)).map((child) => `${entry}/${child}`)
-      : [entry];
-    for (const name of names) {
-      if (name.startsWith("@schlessera/")) continue;
-      const destination = join(modules, name);
-      mkdirSync(dirname(destination), { recursive: true });
-      symlinkSync(join(repo, "node_modules", name), destination, "dir");
-    }
+  for (const name of [...runtimePackages].sort()) {
+    const destination = join(modules, name);
+    mkdirSync(dirname(destination), { recursive: true });
+    symlinkSync(join(repo, "node_modules", name), destination, "dir");
   }
   return target;
 }

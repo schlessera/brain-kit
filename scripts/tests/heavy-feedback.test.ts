@@ -297,45 +297,75 @@ test("feedback runs ci.yml's proof topology: a runtime_host or layout job of the
     "fail-fast": false,
     matrix: { shard: [1, 2, 3] },
   });
+  expect(workflow.jobs.browser.strategy.matrix.shard, "FOUR_BROWSER_SHARDS").toEqual([1, 2, 3, 4]);
   expect(workflow.jobs.layout.strategy.matrix.shard, "FOUR_LAYOUT_SHARDS").toEqual([1, 2, 3, 4]);
   const mirror = (name: string) =>
     `heavy-feedback.yml: ${name}: must be ci.yml's ${name} job, checking out the requested head and planning it against the admitted PR base; edit both files`;
-  for (const [label, from, to, name] of [
+  const replaceInJob = (jobName: string, from: string, to: string) => {
+    const start = text.indexOf(`  ${jobName}:\n`);
+    expect(start, `JOB_PRESENT: ${jobName}`).toBeGreaterThan(0);
+    const hit = text.indexOf(from, start);
+    expect(hit, `SITE_PRESENT: ${jobName}`).toBeGreaterThan(start);
+    return text.slice(0, hit) + to + text.slice(hit + from.length);
+  };
+  for (const [label, mutated, name] of [
     [
       "NO_RUNTIME_HOST_MATRIX",
-      "(#5808).\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n",
-      "(#5808).\n",
+      replaceInJob(
+        "runtime_host",
+        "(#5808).\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n",
+        "(#5808).\n",
+      ),
       "runtime_host",
     ],
     [
       "ALL_NATIVE_PROOFS_IN_ONE_JOB",
-      "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3\n",
-      "run: bun scripts/ci-proof.ts runtime_host\n",
+      replaceInJob(
+        "runtime_host",
+        "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3\n",
+        "run: bun scripts/ci-proof.ts runtime_host\n",
+      ),
       "runtime_host",
     ],
     [
       "SHARED_NATIVE_ARTIFACT",
-      "name: runtime-host-proof-${{ matrix.shard }}\n",
-      "name: runtime-host-proof\n",
+      replaceInJob(
+        "runtime_host",
+        "name: runtime-host-proof-${{ matrix.shard }}\n",
+        "name: runtime-host-proof\n",
+      ),
       "runtime_host",
     ],
     [
+      "THREE_BROWSER_SHARDS",
+      replaceInJob("browser", "        shard: [1, 2, 3, 4]\n", "        shard: [1, 2, 3]\n"),
+      "browser",
+    ],
+    [
+      "THREE_BROWSER_DIVISOR",
+      replaceInJob(
+        "browser",
+        "browser --shard=${{ matrix.shard }}/4",
+        "browser --shard=${{ matrix.shard }}/3",
+      ),
+      "browser",
+    ],
+    [
       "THREE_LAYOUT_SHARDS",
-      "        shard: [1, 2, 3, 4]\n",
-      "        shard: [1, 2, 3]\n",
+      replaceInJob("layout", "        shard: [1, 2, 3, 4]\n", "        shard: [1, 2, 3]\n"),
       "layout",
     ],
     [
       "THREE_LAYOUT_DIVISOR",
-      "layout --shard=${{ matrix.shard }}/4",
-      "layout --shard=${{ matrix.shard }}/3",
+      replaceInJob(
+        "layout",
+        "layout --shard=${{ matrix.shard }}/4",
+        "layout --shard=${{ matrix.shard }}/3",
+      ),
       "layout",
     ],
   ] as const) {
-    expect(text.split(from), `ONE_SITE: ${label}`).toHaveLength(2);
-    expect(heavyFeedbackWorkflowProblems(text.replace(from, to), ci), label).toContain(
-      mirror(name),
-    );
+    expect(heavyFeedbackWorkflowProblems(mutated, ci), label).toContain(mirror(name));
   }
 });
 

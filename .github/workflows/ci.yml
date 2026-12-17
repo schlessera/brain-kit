@@ -371,7 +371,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -387,7 +387,7 @@ jobs:
       - name: Complete browser proof
         env:
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
-        run: bun scripts/ci-proof.ts browser --shard=${{ matrix.shard }}/3
+        run: bun scripts/ci-proof.ts browser --shard=${{ matrix.shard }}/4
       - name: Proof receipts and failure diagnostics
         if: always()
         uses: ./.github/actions/proof-diagnostics
@@ -479,6 +479,7 @@ jobs:
           red-main-oid: ${{ needs.changeset.outputs.red_main_oid }}
       - name: Complete endurance proof
         env:
+          BRAIN_ENDURANCE_FULL: ${{ github.event_name == 'schedule' && '1' || '' }}
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
         run: bun scripts/ci-proof.ts endurance
       - name: Proof receipts and failure diagnostics

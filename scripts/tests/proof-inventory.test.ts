@@ -7,7 +7,7 @@ import {
 } from "../proof-inventory";
 
 const specs = [
-  { project: "ui-react-layout", file: "packages/ui-react/tests/browser/recordings.offline.tsx" },
+  { project: "ui-react-layout-b", file: "packages/ui-react/tests/browser/recordings.offline.tsx" },
   {
     project: "ui-react-endurance",
     file: "packages/ui-react/tests/browser/recordings.endurance.tsx",
@@ -21,7 +21,7 @@ test("default ownership rejects omission, duplication and endurance in an ordina
     "Duplicate proof scenario ownership",
   );
   expect(() =>
-    assertInventory([{ ...specs[1]!, project: "ui-react-layout" }], [leaves[1]!]),
+    assertInventory([{ ...specs[1]!, project: "ui-react-layout-b" }], [leaves[1]!]),
   ).toThrow("Wrong endurance ownership");
   expect(browserDomain(specs[1]!)).toBe("endurance");
   const newSpec = {

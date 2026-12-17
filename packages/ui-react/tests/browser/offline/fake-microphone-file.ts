@@ -6,7 +6,7 @@
  * Chromium reads the file at launch. The file name carries the bytes' hash,
  * so a stale file from another generator version is never reused.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,8 +23,9 @@ export function fakeMicrophoneFile(spec: AudioFixtureSpec = FAKE_MICROPHONE_FIXT
   const file = join(dir, `${spec.name}-${hash}.wav`);
   mkdirSync(dir, { recursive: true });
   // A hash-based name cannot attest existing bytes. Always publish the current
-  // generator's bytes atomically, including when another config wrote first.
-  const partial = `${file}.${process.pid}.partial`;
+  // generator's bytes atomically with a per-call partial suffix so concurrent
+  // same-PID callers (or same-PID containers sharing TMPDIR, #2615) never race.
+  const partial = `${file}.${process.pid}.${randomUUID()}.partial`;
   writeFileSync(partial, bytes);
   renameSync(partial, file);
   return file;

@@ -18,7 +18,10 @@ import {
   isDiagramSource,
   diagramSourceIdentity,
 } from "./diagram-export-source.mjs";
-import { diagramInstallationIdentity } from "./diagram-export-installation.mjs";
+import {
+  diagramInstallationIdentity,
+  diagramRuntimePackages,
+} from "./diagram-export-installation.mjs";
 /** @type {(bytes:string|Uint8Array)=>string} */
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 /** @type {(repo:string)=>string} */
@@ -86,7 +89,10 @@ export function prepareDiagramExportSource(repo, immutable = false) {
       bytes: bytes.toString("base64"),
     };
   });
-  const installation = diagramInstallationIdentity(repo);
+  const installation = diagramInstallationIdentity(
+    repo,
+    diagramRuntimePackages(repo, diagramSourceDomains),
+  );
   const sourceIdentity = diagramSourceIdentity(inputs);
   const head = git("rev-parse", "HEAD").trim(),
     record = {

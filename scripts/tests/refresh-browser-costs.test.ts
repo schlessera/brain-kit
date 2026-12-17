@@ -11,7 +11,7 @@ const sha = "a".repeat(40),
 const image = "mcr.microsoft.com/playwright:v1.63.0-noble";
 const stamp = "2026-07-12T00:00:00Z ";
 function fixture(domain: "browser" | "layout" = "layout") {
-  const project = domain === "layout" ? "ui-react-layout" : "visual";
+  const project = domain === "layout" ? "ui-react-layout-b" : "visual";
   const count = PROOF_SHARDS[domain];
   const logs = shardNumbers(domain).map((shard) =>
     [
@@ -91,7 +91,7 @@ test("attributed layout refresh preserves browser costs and provenance, then bro
     ...f.previous.seconds,
     ...Object.fromEntries(
       shardNumbers("layout").map((shard) => [
-        `ui-react-layout::packages/ui-react/tests/browser/odysseus-${shard}.layout.tsx`,
+        `ui-react-layout-b::packages/ui-react/tests/browser/odysseus-${shard}.layout.tsx`,
         shard,
       ]),
     ),
@@ -109,7 +109,7 @@ test("attributed layout refresh preserves browser costs and provenance, then bro
   const browser = fixture("browser");
   const refreshed = await refreshBrowserCosts("browser", 42, 1, layout, image, browser.api);
   expect(
-    refreshed.seconds["ui-react-layout::packages/ui-react/tests/browser/odysseus-1.layout.tsx"],
+    refreshed.seconds["ui-react-layout-b::packages/ui-react/tests/browser/odysseus-1.layout.tsx"],
   ).toBe(1);
   expect(refreshed.measurements?.layout).toEqual(layout.measurements?.layout);
   expect(
@@ -234,7 +234,7 @@ for (const [name, corrupt] of [
   [
     "wrong domain",
     (f) => {
-      f.logs[1] = f.logs[1]!.replace("✓ ui-react-layout", "✓ visual");
+      f.logs[1] = f.logs[1]!.replace("✓ ui-react-layout-b", "✓ visual");
     },
   ],
   [
@@ -275,7 +275,7 @@ test("PR measurements must bind the immutable merge parent to the run head", asy
   f.commit.parents.push({ sha });
   expect(
     (await f.refresh()).seconds[
-      "ui-react-layout::packages/ui-react/tests/browser/odysseus-1.layout.tsx"
+      "ui-react-layout-b::packages/ui-react/tests/browser/odysseus-1.layout.tsx"
     ],
   ).toBe(1);
 });

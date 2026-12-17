@@ -20,6 +20,7 @@ import ts from "typescript";
 import { cssInputs } from "./css-inputs";
 import { parseSource, resolveRuntime, resolveTypeOnly } from "./lib/plan-sources";
 import { defaultBrowserProjects, normalizeInventory, type Spec } from "./proof-inputs";
+import { isLayoutProject, LAYOUT_PROJECTS } from "./proof-shards";
 import { watchdogMs } from "./test-deadlines";
 
 export interface ContentView {
@@ -475,6 +476,20 @@ export function discoverInputClosure(
         const originalCallee = node.expression.getText(ast),
           callee = aliases.get(originalCallee) ?? originalCallee,
           expression = node.getText(ast);
+        const isWriteOnlyOpen =
+          (callee === "open" ||
+            callee === "openSync" ||
+            /\.(?:open|openSync)$/.test(originalCallee)) &&
+          node.arguments.length >= 2 &&
+          ts.isStringLiteralLike(node.arguments[1]!) &&
+          /^[wa]x?$/.test(node.arguments[1]!.text);
+        const isComputedHostCall =
+          ts.isElementAccessExpression(node.expression) &&
+          (namespaces.size > 0 ||
+            aliases.size > 0 ||
+            /^(?:Bun|globalThis|window|self|process|module|require)(?:\.|$)/.test(
+              node.expression.expression.getText(ast),
+            ));
         if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           if (node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0]!))
             edge(node.arguments[0]!.text);
@@ -489,17 +504,18 @@ export function discoverInputClosure(
             }
           }
         } else if (
-          (aliases.has(originalCallee) && readOperations.has(callee)) ||
-          [...namespaces].some(
-            (name) =>
-              originalCallee.startsWith(name + ".") &&
-              readOperations.has(originalCallee.split(".").at(-1)!),
-          ) ||
-          /^(?:require|Bun\.(?:file|spawn|spawnSync|build|resolveSync)|import\.meta\.glob)$/.test(
-            originalCallee,
-          ) ||
-          ts.isElementAccessExpression(node.expression) ||
-          /\.(?:fulfill|setContent)$/.test(originalCallee)
+          !isWriteOnlyOpen &&
+          ((aliases.has(originalCallee) && readOperations.has(callee)) ||
+            [...namespaces].some(
+              (name) =>
+                originalCallee.startsWith(name + ".") &&
+                readOperations.has(originalCallee.split(".").at(-1)!),
+            ) ||
+            /^(?:require|Bun\.(?:file|spawn|spawnSync|build|resolveSync)|import\.meta\.glob)$/.test(
+              originalCallee,
+            ) ||
+            isComputedHostCall ||
+            /\.(?:fulfill|setContent)$/.test(originalCallee))
         ) {
           const matching = inputDeclarations(node);
           if (
@@ -588,64 +604,76 @@ const LISTING_EXIT_HOOK = pathToFileURL(join(import.meta.dir, "browser-listing-e
  * watchdog runs from the start, as `Bun.spawnSync`'s timeout did.
  */
 export function startBrowserSpecListing(root: string): () => Spec[] {
+  const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"));
+  const configs: Array<{ configFile?: string; suffix: string }> = [
+    { suffix: "" },
+    ...(hasEnduranceConfig
+      ? [{ configFile: "vitest.endurance.config.ts", suffix: "-endurance" }]
+      : []),
+  ];
   const stem = join(root, "tmp", `browser-selection-${process.pid}-${randomUUID()}`);
-  const output = `${stem}.json`,
-    status = `${stem}.status`;
-  // The timeout stops a hung listing; a loaded run (the determinism gate) scales it.
-  // A hang catch-all, not a product timing (#5822). Measured locally the listing takes about 6 s,
-  // and 7 s pinned to four busy cores; on a hosted 4-vCPU runner, beside the planner's import
-  // graph in a unit partition, it passed 15 s on most plans with a changed spec (stopped 16-20 s
-  // into the planning step on 5 of 8 partitions of one run). 90 s stays far above that.
   const deadline = performance.now() + watchdogMs(90_000);
-  let child: ReturnType<typeof Bun.spawn> | undefined, failure: { error: unknown } | undefined;
-  try {
-    mkdirSync(dirname(output), { recursive: true });
-    rmSync(output, { force: true });
-    // File discovery must not retain the child for unawaited Storybook telemetry retries.
-    // Nothing reads its output, so nothing can fill a pipe while the wait runs no event loop.
-    child = Bun.spawn(
-      [
-        "node",
-        `--import=${LISTING_EXIT_HOOK}`,
-        "../../node_modules/vitest/vitest.mjs",
-        "list",
-        "--filesOnly",
-        `--json=${output}`,
-      ],
-      {
-        cwd: join(root, "packages/ui-kit"),
-        env: {
-          ...process.env,
-          CI: "true",
-          STORYBOOK_DISABLE_TELEMETRY: "1",
-          BRAIN_LISTING_STATUS: status,
+  const runs = configs.map(({ configFile, suffix }) => {
+    const output = `${stem}${suffix}.json`,
+      status = `${stem}${suffix}.status`;
+    let child: ReturnType<typeof Bun.spawn> | undefined, failure: { error: unknown } | undefined;
+    try {
+      mkdirSync(dirname(output), { recursive: true });
+      rmSync(output, { force: true });
+      // File discovery must not retain the child for unawaited Storybook telemetry retries.
+      // Nothing reads its output, so nothing can fill a pipe while the wait runs no event loop.
+      child = Bun.spawn(
+        [
+          "node",
+          `--import=${LISTING_EXIT_HOOK}`,
+          "../../node_modules/vitest/vitest.mjs",
+          "list",
+          "--filesOnly",
+          ...(configFile ? [`--config=${configFile}`] : []),
+          `--json=${output}`,
+        ],
+        {
+          cwd: join(root, "packages/ui-kit"),
+          env: {
+            ...process.env,
+            CI: "true",
+            STORYBOOK_DISABLE_TELEMETRY: "1",
+            BRAIN_LISTING_STATUS: status,
+          },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
         },
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      },
-    );
-  } catch (error) {
-    failure = { error };
-  }
+      );
+    } catch (error) {
+      failure = { error };
+    }
+    return { output, status, child, failure };
+  });
   let outcome: { specs: Spec[] } | { error: unknown } | undefined;
   return () => {
     if (!outcome) {
       try {
-        if (failure) throw failure.error;
-        // Bun reports a child's exit only to an event loop, so its exit code arrives as a file.
-        while (!existsSync(status)) {
-          if (performance.now() >= deadline) {
-            child!.kill();
-            throw new Error(LISTING_FAILURES[0]);
+        const raw: unknown[] = [];
+        for (const run of runs) {
+          if (run.failure) throw run.failure.error;
+          // Bun reports a child's exit only to an event loop, so its exit code arrives as a file.
+          while (!existsSync(run.status)) {
+            if (performance.now() >= deadline) {
+              for (const other of runs) other.child?.kill();
+              throw new Error(LISTING_FAILURES[0]);
+            }
+            Bun.sleepSync(10);
           }
-          Bun.sleepSync(10);
+          if (readFileSync(run.status, "utf8") !== "0") throw new Error(LISTING_FAILURES[0]);
+          const parsed = JSON.parse(readFileSync(run.output, "utf8"));
+          if (!Array.isArray(parsed)) throw new Error(LISTING_FAILURES[0]);
+          raw.push(...parsed);
         }
-        if (readFileSync(status, "utf8") !== "0") throw new Error(LISTING_FAILURES[0]);
-        const specs = normalizeInventory(JSON.parse(readFileSync(output, "utf8")), root);
+        const specs = normalizeInventory(raw, root);
         const expected = [
           ...defaultBrowserProjects(root),
-          "ui-react-layout",
+          ...LAYOUT_PROJECTS,
           "ui-react-endurance",
         ].sort();
         const actual = [...new Set(specs.map((spec) => spec.project))].sort();
@@ -658,8 +686,10 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
       } catch (error) {
         outcome = { error };
       } finally {
-        rmSync(output, { force: true });
-        rmSync(status, { force: true });
+        for (const run of runs) {
+          rmSync(run.output, { force: true });
+          rmSync(run.status, { force: true });
+        }
       }
     }
     if ("error" in outcome) throw outcome.error;
@@ -740,22 +770,35 @@ export function discoverBrowserClosures(
       "packages/ui-kit/.storybook/main.ts",
       "packages/ui-kit/.storybook/preview.ts",
     ];
+    const enduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"))
+      ? ["packages/ui-kit/vitest.endurance.config.ts", "packages/ui-kit/vite.config.ts"]
+      : config;
     const entries = (category: BrowserCategory) => [
-      ...config,
+      ...(category === "endurance" ? enduranceConfig : config),
       ...specs
         .filter((spec) =>
           category === "layout"
-            ? spec.project === "ui-react-layout"
+            ? isLayoutProject(spec.project)
             : category === "endurance"
               ? spec.project === "ui-react-endurance"
-              : !["ui-react-layout", "ui-react-endurance"].includes(spec.project),
+              : !isLayoutProject(spec.project) && spec.project !== "ui-react-endurance",
         )
         .map((spec) => spec.file),
     ];
+    const enduranceDeclarations = existsSync(
+      join(root, "packages/ui-kit/vitest.endurance.config.ts"),
+    )
+      ? []
+      : visualDeclarations;
     return {
       browser: discoverInputClosure(root, entries("browser"), visualDeclarations, sharedView),
       layout: discoverInputClosure(root, entries("layout"), visualDeclarations, sharedView),
-      endurance: discoverInputClosure(root, entries("endurance"), visualDeclarations, sharedView),
+      endurance: discoverInputClosure(
+        root,
+        entries("endurance"),
+        enduranceDeclarations,
+        sharedView,
+      ),
       captures,
     };
   } catch (error) {
