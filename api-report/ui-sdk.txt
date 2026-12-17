@@ -5129,6 +5129,7 @@ signatures (every public export and the types it is made of)
         firstFailedAt?: number;
         failures?: number;
         lastError?: string;
+        version?: number;
     }
   ActivityPrincipalKind (packages/ui-sdk/src/protocol.ts)
     export type ActivityPrincipalKind = "owner" | "agent" | "ambient" | "system";

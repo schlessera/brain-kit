@@ -1221,7 +1221,7 @@ signatures (every public export and the types it is made of)
         activityInbox: () => Promise<{
             intents: ActivityIntent[];
         }>;
-        activityInboxAck: (id: number) => Promise<{
+        activityInboxAck: (id: number, version?: number) => Promise<{
             ok: true;
         }>;
         activityInboxAckAll: () => Promise<{
@@ -3382,7 +3382,7 @@ signatures (every public export and the types it is made of)
         activityInbox: () => Promise<{
             intents: import("@schlessera/brain-ui-sdk").ActivityIntent[];
         }>;
-        activityInboxAck: (id: number) => Promise<{
+        activityInboxAck: (id: number, version?: number) => Promise<{
             ok: true;
         }>;
         activityInboxAckAll: () => Promise<{
