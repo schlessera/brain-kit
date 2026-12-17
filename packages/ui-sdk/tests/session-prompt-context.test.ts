@@ -571,3 +571,16 @@ test("a note offered again after its delivery is not delivered twice", () => {
   store().queueNote("previousTurn", "The host stopped the previous turn.", "stop-1");
   expect(store().prepare("Row", {}).text, "DELIVERED_NOTE_NOT_REPEATED").toBe("Row");
 });
+
+// Review round 13 on #6403: notes are delivered in the order they were queued, so an earlier stop's note re-queued
+// before the latest one reads first, even when the latest key was already pending.
+test("notes are delivered in the order they were queued, a re-queued key last", () => {
+  const { store } = fixture();
+  store().queueNote("previousTurn", "NOTE-A", "stop-a");
+  store().prepare("Sail", {});
+  store().queueNote("earlierTurn1", "NOTE-A", "stop-a");
+  store().queueNote("previousTurn", "NOTE-B", "stop-b");
+  expect(store().prepare("Row", {}).text, "OLDEST_NOTE_FIRST").toBe(
+    `Row${block(["earlierTurn1: NOTE-A", "previousTurn: NOTE-B"])}`,
+  );
+});

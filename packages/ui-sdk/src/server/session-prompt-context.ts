@@ -251,7 +251,9 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     queueNote(key: string, text: string, id: string = randomUUID()): void {
       const state = read();
       if (state.notesDelivered?.includes(id)) return;
-      state.notesPending = { ...state.notesPending, [key]: { id, text } };
+      // Queued last, whatever its key held before: notes are delivered in the order they were queued (#5690).
+      const { [key]: _replaced, ...others } = state.notesPending ?? {};
+      state.notesPending = { ...others, [key]: { id, text } };
       write(state);
     },
     /**
