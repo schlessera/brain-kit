@@ -29,6 +29,9 @@ export function sendSessionHistory(
   stateRoom?: StateRoomObservation,
   contextSize?: ContextSizeObservation,
 ): void {
+  // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
+  if (contextSize)
+    contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
   if (messages.length === 0) {
     sendTo(ws, {
       type: "session_history",

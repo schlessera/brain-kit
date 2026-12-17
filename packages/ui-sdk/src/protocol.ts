@@ -118,6 +118,13 @@ export interface ContextSizeObservation {
    * uses {@link CACHE_LIFETIME_FALLBACK_MS}.
    */
   cacheLifetimeMs?: number;
+  /**
+   * How long before the frame was sent the observation was made, on the
+   * host's clock. A client places `observedAt` on its own clock with it
+   * (receipt time − `ageMs`), so a skewed device clock cannot call a warm
+   * cache expired. Absent: compare `observedAt` directly.
+   */
+  ageMs?: number;
 }
 
 export interface SessionScoped {

@@ -160,8 +160,14 @@ export function createStatusSlice(
     longChatDismissals: readLongChatDismissals(),
     setContextSize(sessionId, observation) {
       const current = get().contextSizes[sessionId];
-      if (!observation || (current && current.observedAt >= observation.observedAt)) return;
-      set({ contextSizes: { ...get().contextSizes, [sessionId]: observation } });
+      // Ordered on the host's clock; placed on this device's clock for the idle check.
+      if (!observation || (current && current.observation.observedAt >= observation.observedAt))
+        return;
+      const localObservedAt =
+        observation.ageMs === undefined ? observation.observedAt : Date.now() - observation.ageMs;
+      set({
+        contextSizes: { ...get().contextSizes, [sessionId]: { observation, localObservedAt } },
+      });
     },
     dismissLongChat(sessionId, step) {
       const prior = get().longChatDismissals[sessionId];

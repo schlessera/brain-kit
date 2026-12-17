@@ -9085,6 +9085,7 @@ signatures (every public export and the types it is made of)
         baselineTokens: number;
         observedAt: number;
         cacheLifetimeMs?: number;
+        ageMs?: number;
     }
   ContractMatchers (packages/ui-sdk/src/testing/index.ts)
     interface ContractMatchers {

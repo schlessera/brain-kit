@@ -578,6 +578,7 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
         `INSERT INTO session_context_size (session_id, baseline_tokens, prompt_tokens, observed_at, cache_lifetime_ms)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(session_id) DO UPDATE SET
+           baseline_tokens = COALESCE(session_context_size.baseline_tokens, excluded.baseline_tokens),
            prompt_tokens = excluded.prompt_tokens,
            observed_at = excluded.observed_at,
            cache_lifetime_ms = COALESCE(excluded.cache_lifetime_ms, session_context_size.cache_lifetime_ms)`,
@@ -588,6 +589,13 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
         observation.observedAt,
         observation.cacheLifetimeMs ?? null,
       );
+    },
+    /** A session that started here before any request was observed: its first one is the baseline. */
+    contextBaselinePending(sessionId: string) {
+      live(sessionId);
+      db.query(
+        "INSERT INTO session_context_size (session_id) VALUES (?) ON CONFLICT(session_id) DO NOTHING",
+      ).run(sessionId);
     },
     turnFailure: (sessionId: string, backendId: string, record: RecordedTurnFailure) => {
       live(sessionId);

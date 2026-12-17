@@ -119,6 +119,7 @@ describe("wire", () => {
       { promptTokens: -1, baselineTokens: 82_000, observedAt: T0 },
       { promptTokens: 182_000, baselineTokens: 0, observedAt: T0 },
       { promptTokens: 182_000, baselineTokens: 82_000, observedAt: T0, cacheLifetimeMs: 0 },
+      { promptTokens: 182_000, baselineTokens: 82_000, observedAt: T0, ageMs: -1 },
       "182K",
     ]) {
       const parsed = serverResultSchema.parse({ ...frame, contextSize });

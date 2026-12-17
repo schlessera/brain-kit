@@ -2190,6 +2190,7 @@ export const contextSizeObservationSchema = z.looseObject({
   baselineTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   observedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
   cacheLifetimeMs: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  ageMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 }) satisfies z.ZodType<ContextSizeObservation>;
 
 export const serverResultSchema = z.looseObject({

@@ -545,8 +545,12 @@ export interface ChatState {
   dismissStateRoom(sessionId: string, allowanceBytes: number): void;
   invalidateStateRoom(sessionId: string, observedAt: number): void;
   markStateRoomAnnounced(sessionId: string, allowanceBytes: number): void;
-  /** Context-size observations by session (#5695); kept in memory only. */
-  contextSizes: Record<string, ContextSizeObservation>;
+  /**
+   * Context-size observations by session (#5695), kept in memory only, with
+   * `localObservedAt`: when it was made on this device's clock (receipt time
+   * − `ageMs`), so the idle check never compares two clocks.
+   */
+  contextSizes: Record<string, { observation: ContextSizeObservation; localObservedAt: number }>;
   /**
    * The step at which the long-chat notice was last dismissed, by session
    * (#5695). Persisted, so a dismissal survives a reload until the next step.

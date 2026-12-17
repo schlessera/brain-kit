@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ContextSizeObservation, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendActivityEvent } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "../src/ws/clients";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import {
   addClient,
   closeDb,
+  getDb,
   handleClientMessage,
   removeDbFile,
   resetForTests,
@@ -90,6 +91,12 @@ function harness() {
   return { turn };
 }
 
+/** What the catalog keeps: a frame's `ageMs` is stamped as it is sent. */
+const withoutAge = (observation: ContextSizeObservation | undefined) => {
+  const { ageMs: _sent, ...stored } = observation!;
+  return stored;
+};
+
 const request = (promptTokens: number, cacheLifetimeMs?: number): BackendActivityEvent => ({
   kind: "main_request_context",
   promptTokens,
@@ -104,8 +111,10 @@ test("a multi-request turn records its last main request's tokens, not their sum
     baselineTokens: 82_000,
     observedAt: expect.any(Number),
     cacheLifetimeMs: HOUR,
+    ageMs: 0,
   });
-  expect(testHost().catalog.readContextSize!(SESSION)).toEqual(first.contextSize);
+  const { ageMs: _sent, ...stored } = first.contextSize!;
+  expect(testHost().catalog.readContextSize!(SESSION)).toEqual(stored);
 
   // A later turn moves the observation, never the baseline; an unreported
   // lifetime keeps the one the session last reported.
@@ -116,12 +125,12 @@ test("a multi-request turn records its last main request's tokens, not their sum
     cacheLifetimeMs: HOUR,
   });
   expect(second.contextSize!.observedAt).toBeGreaterThanOrEqual(first.contextSize!.observedAt);
-  expect(testHost().catalog.readContextSize!(SESSION)).toEqual(second.contextSize);
+  expect(testHost().catalog.readContextSize!(SESSION)).toEqual(withoutAge(second.contextSize));
 
   // A turn that made no provider request settles nothing new.
   const third = await turn([]);
   expect(third.contextSize).toBeUndefined();
-  expect(testHost().catalog.readContextSize!(SESSION)).toEqual(second.contextSize);
+  expect(testHost().catalog.readContextSize!(SESSION)).toEqual(withoutAge(second.contextSize));
 
   const history: string[] = [];
   sendSessionHistory(
@@ -131,18 +140,32 @@ test("a multi-request turn records its last main request's tokens, not their sum
     undefined,
     testHost().catalog.readContextSize!(SESSION),
   );
-  expect(JSON.parse(history[0]!).contextSize).toEqual(second.contextSize);
+  const replayed = JSON.parse(history[0]!).contextSize;
+  expect(replayed).toEqual({ ...second.contextSize, ageMs: expect.any(Number) });
+  expect(replayed.ageMs, "its age on the host's clock as it is sent").toBeGreaterThanOrEqual(0);
 
   closeDb();
   useTestDb(TEST_DB);
   expect(testHost().catalog.readContextSize!(SESSION), "kept across a restart").toEqual(
-    second.contextSize,
+    withoutAge(second.contextSize),
   );
 });
 
-test("a session whose first request was never observed stays unknown: no baseline is invented", async () => {
+test("a session whose first turn made no request takes its first later request as the baseline", async () => {
   const { turn } = harness();
-  expect((await turn([])).contextSize).toBeUndefined();
+  expect((await turn([])).contextSize, "nothing to observe yet").toBeUndefined();
+  expect(testHost().catalog.readContextSize!(SESSION)).toBeUndefined();
+  const resumed = await turn([request(84_000), request(90_000)]);
+  expect(resumed.contextSize).toMatchObject({ promptTokens: 90_000, baselineTokens: 84_000 });
+  const later = await turn([request(400_000)]);
+  expect(later.contextSize).toMatchObject({ promptTokens: 400_000, baselineTokens: 84_000 });
+});
+
+test("a session older than this record stays unknown: no baseline is invented", async () => {
+  const { turn } = harness();
+  await turn([]);
+  // As if the session predated the table: no row at all.
+  getDb().query("DELETE FROM session_context_size").run();
   const resumed = await turn([request(400_000)]);
   expect(resumed.contextSize).toBeUndefined();
   expect(testHost().catalog.readContextSize!(SESSION)).toBeUndefined();
@@ -163,5 +186,6 @@ test("malformed request sizes from a backend are not an observation", async () =
     promptTokens: 95_000,
     baselineTokens: 90_000,
     observedAt: expect.any(Number),
+    ageMs: 0,
   });
 });

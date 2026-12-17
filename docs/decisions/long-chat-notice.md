@@ -36,10 +36,11 @@ admission is unchanged.
   conversation. `result` and the first replacing `session_history` frame carry
   it as `contextSize`.
 - **The baseline** is the prompt-side size of the session's first main-thread
-  request, taken from the turn that started the session and never moved after.
-  A session whose first request was never observed (it predates this, or its
-  backend reports nothing) has no baseline and stays unknown: no notice and no
-  number. Every new Claude chat starts at about 82K tokens of fixed overhead
+  request, whichever turn makes it, and never moves after. A turn that starts
+  a session without a request (refused, or stopped at once) marks it pending,
+  and the next request is the baseline. A session that predates this record,
+  or whose backend reports nothing, has no baseline and stays unknown: no
+  notice and no number. Every new Claude chat starts at about 82K tokens of fixed overhead
   ([#5697](https://github.com/schlessera/brain-kit/issues/5697)), so a fixed
   threshold would fire on every reopened chat; the step is relative.
 - **Size trigger, re-arming.** The notice shows when the observation reaches
@@ -53,7 +54,9 @@ admission is unchanged.
   expires first (`mainRequestContext`,
   `packages/ui-backend-claude/src/stream-adapter.ts`). A session that never
   reported one uses 5 minutes (`CACHE_LIFETIME_FALLBACK_MS`). The idle notice
-  shows on open, before the user sends.
+  shows on open, before the user sends. The client judges the age on its own
+  clock: each frame says how old the observation is on the host's (`ageMs`),
+  so a device clock that is off cannot call a warm cache expired.
 - **Dismissal** (`Not now`) of either variant lasts for that session, across
   reloads, until the next step. Dismissals live in browser storage, like the
   saved-state dismissal.

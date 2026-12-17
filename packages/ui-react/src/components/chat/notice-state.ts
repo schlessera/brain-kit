@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { longChatNotice, stateRoomWarning } from "@schlessera/brain-ui-sdk/protocol";
 import { useChatStore } from "../../stores/chat-store.js";
 import { useProviderStore } from "../../stores/provider-store.js";
@@ -72,7 +72,12 @@ export function useStateRoomWarning() {
 /** The long-chat notice for the active session, or null when it does not show. */
 export function useLongChatState(now: number) {
   const sessionId = useChatStore((s) => s.activeSessionId);
-  const observation = useChatStore((s) => (sessionId ? s.contextSizes[sessionId] : undefined));
+  const entry = useChatStore((s) => (sessionId ? s.contextSizes[sessionId] : undefined));
+  // On this device's clock, so a skewed clock cannot call a warm cache expired.
+  const observation = useMemo(
+    () => entry && { ...entry.observation, observedAt: entry.localObservedAt },
+    [entry],
+  );
   const dismissed = useChatStore((s) => (sessionId ? s.longChatDismissals[sessionId] : undefined));
   // A running turn's own requests keep the cache warm: it is never idle.
   const running = useChatStore((s) =>

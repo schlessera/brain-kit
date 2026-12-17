@@ -135,6 +135,17 @@ test("dismissing either variant holds both until the next step", () => {
   ).toBeNull();
 });
 
+test("the idle check reads the host's age of the observation, not the device's clock", () => {
+  // The host's clock is ten minutes behind this device's: by observedAt alone
+  // the cache would look expired, but the host measured it just now.
+  const behind = mount(fresh(720_000, { observedAt: Date.now() - 10 * MINUTE, ageMs: 0 }));
+  expect(behind.notice()?.dataset.longChatNotice).toBe("size");
+  cleanup();
+  // Ahead: by observedAt the cache would look warm, but it was measured ten minutes ago.
+  const ahead = mount(fresh(720_000, { observedAt: Date.now() + 60 * MINUTE, ageMs: 10 * MINUTE }));
+  expect(ahead.notice()?.dataset.longChatNotice).toBe("idle");
+});
+
 test("while a turn runs past the cache lifetime, the notice stays the size variant", () => {
   const { root, notice } = mount(fresh(720_000, { observedAt: Date.now() - 10 * MINUTE }));
   expect(notice()?.dataset.longChatNotice).toBe("idle");

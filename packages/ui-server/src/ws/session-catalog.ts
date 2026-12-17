@@ -204,6 +204,13 @@ export interface SessionCatalog {
    */
   recordContextSize?(sessionId: string, observation: ContextSizeObservation): void;
   readContextSize?(sessionId: string): ContextSizeObservation | undefined;
+  /**
+   * Mark a session that started here before any main-thread request was
+   * observed, so its first later request becomes the baseline; and ask
+   * whether one is so marked. A session never marked stays unknown.
+   */
+  markContextBaselinePending?(sessionId: string): void;
+  contextBaselinePending?(sessionId: string): boolean;
   /** Scratch links in backend-persisted answers, before next-turn pruning. */
   recordScratchPins?(
     sessionId: string,
@@ -963,6 +970,25 @@ export function createSessionCatalog(
         reportWriteFailure(sessionId, error);
       }
     },
+    markContextBaselinePending(sessionId) {
+      submit("contextBaselinePending", sessionId).catch((error) =>
+        reportWriteFailure(sessionId, error),
+      );
+    },
+    contextBaselinePending(sessionId) {
+      try {
+        return Boolean(
+          db()
+            .query(
+              "SELECT 1 FROM session_context_size WHERE session_id = ? AND baseline_tokens IS NULL",
+            )
+            .get(sessionId),
+        );
+      } catch (error) {
+        reportWriteFailure(sessionId, error);
+        return false;
+      }
+    },
     readContextSize(sessionId) {
       try {
         const row = db()
@@ -970,12 +996,13 @@ export function createSessionCatalog(
             "SELECT baseline_tokens, prompt_tokens, observed_at, cache_lifetime_ms FROM session_context_size WHERE session_id = ?",
           )
           .get(sessionId) as {
-          baseline_tokens: number;
-          prompt_tokens: number;
-          observed_at: number;
+          baseline_tokens: number | null;
+          prompt_tokens: number | null;
+          observed_at: number | null;
           cache_lifetime_ms: number | null;
         } | null;
-        if (!row) return undefined;
+        // No row, or one still waiting for its first request: unknown.
+        if (!row || row.baseline_tokens === null) return undefined;
         const parsed = contextSizeObservationSchema.safeParse({
           baselineTokens: row.baseline_tokens,
           promptTokens: row.prompt_tokens,

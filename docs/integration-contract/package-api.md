@@ -6719,7 +6719,8 @@ records them as the session's `ContextSizeObservation`
 ([wire](wire.md#cross-backend-handoff-additive-61)). The first-party Claude
 backend reports it; Pi does not, so its sessions stay unknown. In
 `@schlessera/brain-ui-server`, `SessionCatalog` adds optional
-`recordContextSize` and `readContextSize`. `@schlessera/brain-ui-sdk/schemas`
+`recordContextSize`, `readContextSize`, `markContextBaselinePending` and
+`contextBaselinePending`. `@schlessera/brain-ui-sdk/schemas`
 exports `contextSizeObservationSchema`, and `@schlessera/brain-ui-kit` exports
 `LongChatNotice` ([decision](../decisions/long-chat-notice.md)).
 

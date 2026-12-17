@@ -403,13 +403,20 @@ export function createEmission(
   };
 
   // The session's context size as this turn left it (#5695). Recorded after
-  // the turn's session row, in the same write order. Only a turn that started
-  // its session supplies a baseline; a session without one stays unknown.
+  // the turn's session row, in the same write order. The baseline is the
+  // session's first main-thread request, whichever turn makes it: a turn that
+  // started the session without one marks it pending. A session older than
+  // this record was never marked and stays unknown.
   const settleContextSize = (sessionId: string): ContextSizeObservation | undefined => {
     const context = transcript.context;
-    if (!context) return undefined;
     const stored = catalog.readContextSize?.(sessionId);
-    const baselineTokens = stored?.baselineTokens ?? (resumedSession ? undefined : context.first);
+    if (!context) {
+      if (!stored && !resumedSession) catalog.markContextBaselinePending?.(sessionId);
+      return undefined;
+    }
+    const firstRequest =
+      !stored && (!resumedSession || catalog.contextBaselinePending?.(sessionId) === true);
+    const baselineTokens = stored?.baselineTokens ?? (firstRequest ? context.first : undefined);
     if (!baselineTokens) return undefined;
     const cacheLifetimeMs = context.cacheLifetimeMs ?? stored?.cacheLifetimeMs;
     const observation: ContextSizeObservation = {
@@ -419,7 +426,8 @@ export function createEmission(
       ...(cacheLifetimeMs !== undefined ? { cacheLifetimeMs } : {}),
     };
     catalog.recordContextSize?.(sessionId, observation);
-    return observation;
+    // Measured just now: a client places it on its own clock (`ageMs`).
+    return { ...observation, ageMs: 0 };
   };
 
   const onResult = (result: ResultFrame): ResultFrame => {

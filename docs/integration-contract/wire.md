@@ -1934,7 +1934,7 @@ MessageSource adds "handoff"
 ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
 result.contextSize?: ContextSizeObservation                                // #5695
 session_history.contextSize?: ContextSizeObservation                       // #5695
-ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifetimeMs? }
+ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifetimeMs?, ageMs? }
 ```
 
 - **Creation.** `chat_message.handoff` is honored only on a message without
@@ -2073,12 +2073,16 @@ ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifeti
   the prompt-side tokens (input + cache read + cache creation) of the final
   main-thread provider request of the session's last settled turn, never a
   subagent's; `baselineTokens`, those of the session's first main-thread
-  request; `observedAt`, the host's Unix-millisecond time when that turn
-  settled; and `cacheLifetimeMs`, the provider cache lifetime the session last
-  reported, absent when it never reported one. Tokens are nonnegative safe
-  integers, the baseline and lifetime are positive. A turn that made no
-  provider request carries none and leaves the retained one in place; a session
-  whose first request was never observed carries none at all. Missing or
+  request, whichever turn made it; `observedAt`, the host's Unix-millisecond
+  time when that turn settled; `cacheLifetimeMs`, the provider cache lifetime
+  the session last reported, absent when it never reported one; and `ageMs`,
+  how long before the frame was sent the observation was made, on the host's
+  clock (0 on `result`). A client places `observedAt` on its own clock as
+  receipt time − `ageMs` before comparing it with its own time. Tokens and
+  `ageMs` are nonnegative safe integers, the baseline and lifetime are
+  positive. A turn that made no provider request carries none and leaves the
+  retained one in place; a session that predates the record carries none at
+  all. Missing or
   malformed observations mean unknown: they do not discard the frame or invent
   a number, and an older observation never replaces a newer one. Appended
   history chunks omit it. The observation is host-internal state and never
