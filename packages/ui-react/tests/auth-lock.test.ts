@@ -80,6 +80,19 @@ test("a warm unlock restores the saved long-chat dismissals; a write after a loc
       troy: 2,
       aeaea: 1,
     });
+    // Another tab saved a higher step for ithaca; this tab still holds the older one.
+    storage.setItem(
+      "auth-lock-long-chat:brain-long-chat-dismissals",
+      JSON.stringify({ ithaca: 3, troy: 2, aeaea: 1 }),
+    );
+    root.stores.chat.getState().dismissLongChat("ogygia", 1);
+    root.stores.chat.getState().restoreLongChatDismissals();
+    expect(root.stores.chat.getState().longChatDismissals, "WRITE_KEEPS_HIGHER_SAVED").toEqual({
+      ithaca: 3,
+      troy: 2,
+      aeaea: 1,
+      ogygia: 1,
+    });
   } finally {
     root.dispose();
   }

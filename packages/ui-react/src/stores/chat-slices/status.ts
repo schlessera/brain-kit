@@ -180,10 +180,13 @@ export function createStatusSlice(
       set({ longChatAnnouncements: { ...get().longChatAnnouncements, [sessionId]: key } });
     },
     dismissLongChat(sessionId, step) {
-      const prior = get().longChatDismissals[sessionId];
-      // Merged over what is saved, so a map emptied in memory (a lock) never
-      // erases another session's saved dismissal.
-      const dismissals = { ...readLongChatDismissals(), ...get().longChatDismissals };
+      // Merged with what is saved, keeping each session's higher step: a map
+      // emptied in memory (a lock) or older than another tab's write never
+      // lowers or erases a saved dismissal.
+      const dismissals = readLongChatDismissals();
+      for (const [id, saved] of Object.entries(get().longChatDismissals))
+        dismissals[id] = Math.max(dismissals[id] ?? 0, saved);
+      const prior = dismissals[sessionId];
       // Re-inserted, so the newest dismissal is the last one storage drops.
       delete dismissals[sessionId];
       dismissals[sessionId] = Math.max(prior ?? 0, step);
