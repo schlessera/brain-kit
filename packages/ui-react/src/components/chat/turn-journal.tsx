@@ -1,6 +1,7 @@
 import { Disclosure } from "@schlessera/brain-ui-kit";
 import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
 import { Suspense, memo, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { turnJournalChangeCount } from "./turn-journal-count.js";
 import { useChatStore } from "../../stores/chat-store.js";
 import { receiptApify, usd } from "../../lib/apify-receipt.js";
@@ -38,6 +39,8 @@ export const TurnJournal = memo(function TurnJournal({
   }
   const cardSession = cardScope.turnId === turnId ? cardScope.sessionId : sessionId;
   const [open, setOpen] = useState(false);
+  const [everOpened, setEverOpened] = useState(false);
+  const [bodySlot, setBodySlot] = useState<HTMLDivElement | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const liveRegion = useRef<HTMLSpanElement>(null);
 
@@ -45,6 +48,7 @@ export const TurnJournal = memo(function TurnJournal({
   if (prevTurnKey.sessionId !== sessionId || prevTurnKey.turnId !== turnId) {
     setPrevTurnKey({ sessionId, turnId });
     setOpen(false);
+    setEverOpened(false);
   }
 
   const state = summary?.state ?? "unrecorded";
@@ -125,19 +129,31 @@ export const TurnJournal = memo(function TurnJournal({
             : undefined
         }
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          if (next) setEverOpened(true);
+          setOpen(next);
+        }}
       >
-        {open && (
-          <Suspense fallback={<p className="m-0 text-sm">Loading retained changes…</p>}>
-            <LazyTurnJournalBody
-              sessionId={sessionId}
-              turnId={turnId}
-              summary={summary}
-              wrapper={wrapper}
-            />
-          </Suspense>
-        )}
+        <div ref={setBodySlot} className="contents" />
       </Disclosure>
+      {everOpened && (
+        <Suspense
+          fallback={
+            open && bodySlot
+              ? createPortal(<p className="m-0 text-sm">Loading retained changes…</p>, bodySlot)
+              : null
+          }
+        >
+          <LazyTurnJournalBody
+            sessionId={sessionId}
+            turnId={turnId}
+            summary={summary}
+            wrapper={wrapper}
+            open={open}
+            container={bodySlot}
+          />
+        </Suspense>
+      )}
     </div>
   );
 });

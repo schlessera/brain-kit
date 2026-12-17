@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { renderFastMarkdown } from "../src/components/chat/fast-markdown.js";
 import { needsGfm } from "../src/components/chat/use-markdown-highlight.js";
 
 function renderHtml(md: string): string | null {
   const el = renderFastMarkdown(md, {});
   return el === null ? null : renderToStaticMarkup(el);
+}
+
+function renderReferenceHtml(md: string): string {
+  return renderToStaticMarkup(<Markdown remarkPlugins={[remarkGfm]}>{md}</Markdown>);
 }
 
 describe("renderFastMarkdown", () => {
@@ -257,6 +263,8 @@ describe("renderFastMarkdown", () => {
       "[click](https://example.com/a\u001fb)",
       "![img](foo\u001fbar.png)",
       "null\u0000byte",
+      "```js\na\u0000b\n```",
+      "```js\u0000\na\n```",
       // Unicode punctuation before _, overlapping **/*, unmatched **/* or ~~/~, uppercase/1-char-TLD/underscored GFM autolinks, multi-line code spans
       "“_foo_”",
       "—_foo_—",
@@ -287,6 +295,40 @@ describe("renderFastMarkdown", () => {
       "| a | b |\n| - | - |\n| 1 | 2[^1] |",
     ]) {
       expect(renderFastMarkdown(tricky, {}), `fallback for: ${tricky}`).toBeNull();
+    }
+  });
+
+  test("matches react-markdown exactly on unclosed, empty-line, and blockquote fenced code blocks", () => {
+    for (const sample of [
+      "```js",
+      "```js\n",
+      "```js\n\n",
+      "```js\n\n\n",
+      "```js\na",
+      "```js\na\n",
+      "```js\na\n\n",
+      "```js\na\nb",
+      "```js\na\nb\n",
+      "```js\n```",
+      "```js\n\n```",
+      "```js\n\n\n```",
+      "```js\na\n```",
+      "```js\na\n\n```",
+      "```js\n\na\n",
+      "```js\n \n",
+      "> ```js\n> a",
+      "> ```js\n> a\n",
+      "> ```js\n> a\n>",
+      "> ```js\n> a\n>\n>",
+      "> ```js\n> a\n>\n> ```",
+    ]) {
+      const fast = renderHtml(sample);
+      const ref = renderReferenceHtml(sample);
+      expect(fast, `fast path for ${JSON.stringify(sample)}`).not.toBeNull();
+      // Normalize top-level blockquote newline whitespace around children like react-markdown
+      expect(fast!.replace(/<blockquote>\n?|\n?<\/blockquote>/g, (m) => m.replace(/\n/g, ""))).toBe(
+        ref.replace(/<blockquote>\n?|\n?<\/blockquote>/g, (m) => m.replace(/\n/g, "")),
+      );
     }
   });
 });

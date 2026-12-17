@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Button, StatusIndicator, type StatusIndicatorFact } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
@@ -94,11 +94,7 @@ export const DraftIndicator = memo(function DraftIndicator({
           checkedMatches,
         };
       }
-      let factsKey = "";
-      for (let i = 0; i < view.facts.length; i++) {
-        const f = view.facts[i]!;
-        factsKey += `${f.key}\0${f.value}\n`;
-      }
+      const factsKey = view.facts.length > 0 ? JSON.stringify(view.facts) : "";
       return {
         key: view.key,
         state: view.state,
@@ -185,18 +181,14 @@ export const DraftIndicator = memo(function DraftIndicator({
         if (otherId) void openOtherVersion(root, otherId, draftId);
       });
   }
-  const facts: StatusIndicatorFact[] = [];
-  if (snapshot.key !== "none" && snapshot.factsKey) {
-    const lines = snapshot.factsKey.slice(0, -1).split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const sep = lines[i]!.indexOf("\0");
-      if (sep >= 0) {
-        facts.push({ key: lines[i]!.slice(0, sep), value: lines[i]!.slice(sep + 1) });
-      }
-    }
-  }
-  if (snapshot.key === "unconfirmed" && checked && snapshot.checkedMatches)
-    facts.push({ key: "Checked", value: CHECKED[checked.result] });
+  const baseFacts = useMemo<readonly StatusIndicatorFact[]>(
+    () => (snapshot.key !== "none" && snapshot.factsKey ? JSON.parse(snapshot.factsKey) : []),
+    [snapshot.key, snapshot.factsKey],
+  );
+  const facts: StatusIndicatorFact[] =
+    snapshot.key === "unconfirmed" && checked && snapshot.checkedMatches
+      ? [...baseFacts, { key: "Checked", value: CHECKED[checked.result] }]
+      : [...baseFacts];
 
   return (
     <span

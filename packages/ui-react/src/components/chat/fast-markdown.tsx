@@ -464,18 +464,27 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       const fenceTicks = fence[1]!;
       const lang = fence[2] || undefined;
       const bodyLines: string[] = [];
+      let closed = false;
       i++;
       while (i < count) {
         const cur = lines[i]!;
         const closeM = FENCE_CLOSE_RE.exec(cur);
         if (closeM && closeM[1]!.length >= fenceTicks.length) {
+          closed = true;
           i++;
           break;
         }
         bodyLines.push(cur);
         i++;
       }
-      const codeStr = bodyLines.length > 0 ? `${bodyLines.join("\n")}\n` : "";
+      // An unclosed fence's final empty line (split("\n") artifact after `\n` or a
+      // bare trailing `>` line in a blockquote) terminates the previous line
+      // rather than adding an extra blank line (CommonMark §4.5).
+      if (!closed && bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === "") {
+        bodyLines.pop();
+      }
+      const rawCode = bodyLines.join("\n");
+      const codeStr = rawCode ? `${rawCode}\n` : "";
       const codeEl = createTag(
         components,
         "code",
@@ -799,6 +808,8 @@ export function renderFastMarkdown(
   components: MarkdownComponents,
 ): React.ReactElement | null {
   if (!text) return React.createElement(React.Fragment);
+  // CommonMark §2.3 replaces every U+0000 NUL with U+FFFD anywhere in the document (including code fences).
+  if (text.includes("\u0000")) return null;
   const normalized = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
   const lines = normalized.split("\n");
   const blocks = parseBlocks(lines, components);

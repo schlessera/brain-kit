@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Callout,
@@ -277,8 +277,6 @@ export function GoogleSection({
   const generation = useRef(0),
     owner = useRef(root.authLock.epoch());
   const editRef = useRef<GoogleEdit | null>(null);
-  const focusReview = useRef(false);
-  const container = useRef<HTMLDivElement>(null);
 
   /** Every continuation checks it still belongs to this root, owner and visit. */
   const current = useCallback(
@@ -380,14 +378,6 @@ export function GoogleSection({
     return invalidate;
   }, [active, api, layout, load, loadTraining, onPresence, root]);
 
-  // Move focus into a review when it appears.
-  useLayoutEffect(() => {
-    if (focusReview.current && edit?.phase === "review") {
-      focusReview.current = false;
-      container.current?.querySelector<HTMLElement>("[data-google-review]")?.focus();
-    }
-  }, [edit]);
-
   /* ── Endpoints ────────────────────────────────────────────────────────── */
 
   // A check this screen did not start: read the status again, backing off, until it settles. A read that fails
@@ -457,7 +447,6 @@ export function GoogleSection({
     try {
       const proposal = await api.propose(next, shown.policy.hash);
       if (!current(token)) return;
-      focusReview.current = true;
       setEditBoth({ field: editField(next), phase: "review", proposal });
     } catch (err) {
       if (current(token)) {
@@ -554,6 +543,7 @@ export function GoogleSection({
         marker="google"
         review={pending.proposal.review}
         deciding={pending.phase === "deciding"}
+        autoFocus={pending.phase === "review"}
         onApprove={() => void answer(true)}
         onDecline={() => void answer(false)}
       />
@@ -724,7 +714,7 @@ export function GoogleSection({
     />
   );
   return (
-    <div ref={container} className="min-w-0" data-google-settings-container>
+    <div className="min-w-0" data-google-settings-container>
       <p className="sr-only" role="status">
         {announcement}
       </p>

@@ -7,6 +7,7 @@ import type {
   TurnJournalSummary,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { JournalCoverage } from "./journal-coverage.js";
 import { JournalGoogle } from "./turn-journal-google.js";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -20,10 +21,24 @@ export interface TurnJournalBodyProps {
   turnId?: string;
   summary?: TurnJournalSummary;
   wrapper: RefObject<HTMLDivElement | null>;
+  open: boolean;
+  container: HTMLElement | null;
 }
 
-/** Expanded turn-journal drawer body, diff overlay and revert controls. */
-export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJournalBodyProps) {
+/**
+ * Expanded turn-journal drawer body, diff overlay and revert controls.
+ * Mounted once on first open and kept alive across collapse/reopen so
+ * `useTurnRevert` preserves unconfirmed operation IDs, receipt polling, and
+ * live announcements while only the visible drawer body unmounts on collapse.
+ */
+export function TurnJournalBody({
+  sessionId,
+  turnId,
+  summary,
+  wrapper,
+  open,
+  container,
+}: TurnJournalBodyProps) {
   const apify = useApifyTurn(summary?.budget, sessionId, turnId);
   const root = useBrainUiRoot();
   const [factsOpen, setFactsOpen] = useState(false);
@@ -63,6 +78,7 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
     root,
     sessionId,
     turnId,
+    open,
     readable,
     observedAt: summary?.observedAt,
     changedFiles: summary?.changedFiles,
@@ -73,6 +89,7 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
     prevLoadKey.root !== root ||
     prevLoadKey.sessionId !== sessionId ||
     prevLoadKey.turnId !== turnId ||
+    prevLoadKey.open !== open ||
     prevLoadKey.readable !== readable ||
     prevLoadKey.observedAt !== summary?.observedAt ||
     !Object.is(prevLoadKey.changedFiles, summary?.changedFiles) ||
@@ -83,6 +100,7 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
       root,
       sessionId,
       turnId,
+      open,
       readable,
       observedAt: summary?.observedAt,
       changedFiles: summary?.changedFiles,
@@ -119,7 +137,7 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
     sessionId,
     turnId,
     readable && state !== "recording" && summary?.actor !== "voice",
-    true,
+    open,
     () =>
       trigger.current?.isConnected
         ? trigger.current
@@ -127,7 +145,7 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
   );
 
   useEffect(() => {
-    if (!readable) return;
+    if (!open || !readable) return;
     const controller = new AbortController();
     root.api
       .turnJournal(sessionId!, turnId!, controller.signal)
@@ -143,6 +161,7 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
     root,
     sessionId,
     turnId,
+    open,
     readable,
     summary?.observedAt,
     summary?.changedFiles,
@@ -232,280 +251,282 @@ export function TurnJournalBody({ sessionId, turnId, summary, wrapper }: TurnJou
   const otherObservation =
     otherObservations.find((ref) => ref.sequence === otherSequence) ?? otherObservations[0];
 
-  return (
-    <>
-      <div
-        className="grid gap-3 text-sm min-w-0"
-        style={{ gridTemplateColumns: "minmax(0, 1fr)", overflowWrap: "anywhere" }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <p>
-            {state === "expired"
-              ? "Retained details expired. Raw versions and review actions are unavailable."
-              : state === "unknown" || state === "unrecorded"
-                ? "No retained journal is available for this turn. Change counts and costs are unknown."
-                : "Only versions observed while this turn was running are retained. Writes overwritten between observations cannot be recovered."}
-          </p>
-          <IconButton
-            icon="fyi"
-            size="sm"
-            tone="mute"
-            name="Turn facts"
-            expanded={factsOpen}
-            controls={factsId}
-            style={{ flex: "none" }}
-            onClick={() => setFactsOpen((value) => !value)}
-          />
-        </div>
-        {factsOpen && (
-          <div id={factsId} className="grid gap-3 min-w-0">
-            {summary?.profile && (
-              <p>
-                {summary.actor === "user" ? "Original worker profile" : "Profile"}:{" "}
-                {summary.profile}.{" "}
-                {summary.actor === "voice"
-                  ? "Voice turn."
-                  : summary.actor === "user"
-                    ? "User history operation."
-                    : "Interactive turn."}
-              </p>
-            )}
-            <p>Model: {summary?.model ?? "unknown"}.</p>
-            {budget ? (
-              <div className="grid gap-2" data-inference-budget>
-                <p>
-                  Completed-response list-price usage:{" "}
-                  {budget.listPriceCostUsd === null
-                    ? "unknown"
-                    : `${budget.listPriceIsEstimate ? "estimated " : ""}$${budget.listPriceCostUsd.toFixed(4)}`}
-                  . This is not a subscription invoice or the effective cost above.
-                </p>
-                <p>{budget.coverage}.</p>
-                {budget.scopes.map((item) => (
-                  <p key={item.scope}>
-                    {item.scope === "day"
-                      ? "UTC day"
-                      : item.scope === "session"
-                        ? "Conversation lifetime"
-                        : "Turn"}
-                    :{" "}
-                    {item.costUsd === null
-                      ? "price unknown"
-                      : `$${item.costUsd.toFixed(4)} observed lower bound`}
-                    ;{" "}
-                    {item.tokens === null
-                      ? "tokens unknown"
-                      : `${item.tokens.toLocaleString()} tokens`}
-                    . Warn ${item.warnUsd}; stop ${item.blockUsd}.
-                    {item.warnTokens !== undefined
-                      ? ` Unpriced token warning: ${item.warnTokens.toLocaleString()}.`
-                      : ""}{" "}
-                    Unpriced token stop: {item.blockTokens.toLocaleString()}.
-                    {item.apifyUsd !== undefined
-                      ? ` Includes up to ${usd(item.apifyUsd)} admitted Apify liability.`
-                      : ""}
-                    {item.legacyRuns
-                      ? " Includes legacy Activity totals; their recorded transcript attribution may be cumulative."
-                      : ""}
-                    {item.warning ? " Warning threshold reached." : ""}
-                    {item.blocked ? " Stop threshold reached." : ""}
-                    {item.resetAt ? ` Resets ${new Date(item.resetAt).toISOString()}.` : ""}
-                  </p>
-                ))}
-                <p>
-                  Measured {new Date(budget.observedAt).toISOString()}. Retained measurements are
-                  historical, not the current balance.
-                </p>
-              </div>
-            ) : (
-              <p>Inference limits: unknown.</p>
-            )}
-            <ApifyTurnCost state={apify} />
-            {summary?.scope ? (
-              <section className="grid gap-2">
-                <h3>Scope limits</h3>
-                <p>
-                  {summary.scope.calls} tool calls · {Number(summary.scope.minutes.toFixed(3))} min
-                  · {summary.scope.changedPaths ?? "Unknown"} distinct changed paths ·{" "}
-                  {summary.scope.observedBytes ?? "Unknown"} observed bytes.
-                </p>
-                <p>
-                  Ceilings: {summary.scope.limits.tool_calls} calls · {summary.scope.limits.minutes}{" "}
-                  min · {summary.scope.limits.files_changed} paths ·{" "}
-                  {summary.scope.limits.turn_bytes} bytes. Independent hard timeout:{" "}
-                  {summary.scope.hardTimeoutMs / 60_000} min. Host resource and storage limits also
-                  remain binding.
-                </p>
-                <ul className="grid gap-2">
-                  {summary.scope.receipts.map((receipt) => (
-                    <li key={receipt.eventId} className="break-words">
-                      {scopeReceiptText(receipt)}. Cap:{" "}
-                      {scopeNumber(receipt.dimension, receipt.cap)}; observed overshoot:{" "}
-                      {receipt.measurement === "unknown"
-                        ? "unknown"
-                        : scopeNumber(receipt.dimension, receipt.overshoot)}
-                      .
-                    </li>
-                  ))}
-                </ul>
-                <p>
-                  Coverage:{" "}
-                  {summary.scope.coverage === "partial"
-                    ? "Incomplete observation; missing counts are unknown."
-                    : "Observed versions in brain, scratch and workspaces; writes overwritten between observations are not captured."}{" "}
-                  Distinct paths and bytes may include overlapping writers. Free-space floor:
-                  max(5%, 2 GiB), Stop only.
-                </p>
-              </section>
-            ) : (
-              <p>Scope limits: unknown.</p>
-            )}
-          </div>
-        )}
-        {summary?.sharedAttribution && (
-          <p>
-            Overlapping turns shared this writable window. These observations do not identify an
-            exclusive writer.
-          </p>
-        )}
-        {state === "partial" && (
-          <p>
-            Observation stopped before every detail could be retained. Partial work remains; this
-            journal cannot fully reverse the turn.
-          </p>
-        )}
-        {budget?.scopes.some((item) => item.blocked) ? (
-          <p>Budget stop reached. Details in Turn facts.</p>
-        ) : budget?.scopes.some((item) => item.warning) ? (
-          <p>Budget warning: a warning threshold was reached. Details in Turn facts.</p>
-        ) : null}
-        {readable && !details && !error && <p>Loading retained changes…</p>}
-        {error && <p role="status">{error}</p>}
-        {details && <h3 className="font-medium">What changed</h3>}
-        {revert.controls}
-        {details?.codeChanges?.map((receipt) => (
-          <CodeChanges
-            key={receipt.checkout}
-            canRevert={details.summary.actor === "interactive" || details.summary.actor === "user"}
-            receipt={receipt}
-            sessionId={sessionId!}
-            turnId={turnId!}
-          />
-        ))}
-        {details &&
-          !details.codeChanges?.length &&
-          groups.slice(0, 4).every(([, entries]) => !entries.length) && (
-            <p>No retained content, steering, policy or workspace changes.</p>
+  const body = (
+    <div
+      className="grid gap-3 text-sm min-w-0"
+      style={{ gridTemplateColumns: "minmax(0, 1fr)", overflowWrap: "anywhere" }}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <p>
+          {state === "expired"
+            ? "Retained details expired. Raw versions and review actions are unavailable."
+            : state === "unknown" || state === "unrecorded"
+              ? "No retained journal is available for this turn. Change counts and costs are unknown."
+              : "Only versions observed while this turn was running are retained. Writes overwritten between observations cannot be recovered."}
+        </p>
+        <IconButton
+          icon="fyi"
+          size="sm"
+          tone="mute"
+          name="Turn facts"
+          expanded={factsOpen}
+          controls={factsId}
+          style={{ flex: "none" }}
+          onClick={() => setFactsOpen((value) => !value)}
+        />
+      </div>
+      {factsOpen && (
+        <div id={factsId} className="grid gap-3 min-w-0">
+          {summary?.profile && (
+            <p>
+              {summary.actor === "user" ? "Original worker profile" : "Profile"}: {summary.profile}.{" "}
+              {summary.actor === "voice"
+                ? "Voice turn."
+                : summary.actor === "user"
+                  ? "User history operation."
+                  : "Interactive turn."}
+            </p>
           )}
-        {groups.map(
-          ([name, entries]) =>
-            entries.length > 0 && (
-              <section key={name} className="min-w-0">
-                <h3 className="font-medium">{name}</h3>
-                {name.startsWith("Search index") && (
-                  <p>
-                    The search index is rebuilt from your notes, so only its size and timestamps
-                    were recorded. Its bytes were not kept; it cannot be reviewed or restored, and
-                    history revert leaves it for the next rebuild.
-                  </p>
-                )}
-                {name.startsWith("Ignored paths") && (
-                  <p>
-                    These paths match the brain's ignore rules, so only size and timestamps were
-                    observed and no bytes were kept. Equal sizes do not mean equal content. The
-                    journal does not identify which process wrote them.
-                  </p>
-                )}
-                {name.startsWith("Other entries") && (
-                  <p>Not a regular file or symlink. Its contents were not kept.</p>
-                )}
-                <ul className="grid gap-2 any-pointer-coarse:gap-y-4 mt-2">
-                  {entries.map((change) => (
-                    <li
-                      key={`${change.sequence}-${change.path}`}
-                      data-journal-change={change.path}
-                      className="flex flex-wrap items-center justify-between gap-2 min-w-0"
-                    >
-                      <span className="break-all min-w-0">
-                        {change.path}
-                        {change.conflict && (
-                          <span className="block text-muted-foreground">
-                            Conflict: distinct versions observed in a shared window.
-                          </span>
-                        )}
-                        {change.tainted === true && change.taintSourceEventId && (
-                          <span className="block text-muted-foreground">
-                            Review recommended: recorded untrusted input (source event{" "}
-                            {change.taintSourceEventId}).
-                          </span>
-                        )}{" "}
-                        <span className="text-muted-foreground">
-                          {change.before?.bytes ?? 0} → {change.after?.bytes ?? 0} bytes
-                          {change.before?.ignored || change.after?.ignored ? " · ignored" : ""}
-                          {change.actor === "user" ? " · Approved by you" : ""}
-                        </span>
-                      </span>
-                      {!change.before?.metadataOnly &&
-                        !change.after?.metadataOnly &&
-                        (change.before?.hash ||
-                          change.after?.hash ||
-                          change.before?.kind === "symlink" ||
-                          change.after?.kind === "symlink") && (
-                          <span data-journal-review={change.sequence}>
-                            <Button
-                              label="Review"
-                              ariaLabel={`Review ${change.path}`}
-                              size="sm"
-                              block={false}
-                              reach
-                              onClick={() => {
-                                trigger.current =
-                                  wrapper.current?.querySelector<HTMLElement>(
-                                    `[data-journal-review="${change.sequence}"] [role="button"]`,
-                                  ) ?? null;
-                                setSelected(change);
-                              }}
-                            />
-                          </span>
-                        )}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ),
-        )}
-        {!!details?.missing.some(
-          (item) => item.reason !== "configuration_inputs_not_fully_identified",
-        ) && (
-          <section className="grid gap-2 min-w-0">
-            <h3 className="font-medium">Retained versions unavailable</h3>
-            <p>These observed versions cannot be reviewed or restored.</p>
-            {details.missing
-              .filter((item) => item.reason !== "configuration_inputs_not_fully_identified")
-              .map((item, index) => (
-                <p key={`${item.path}-${index}`} className="break-all">
-                  {item.path} ·{" "}
-                  {(
-                    {
-                      interrupted_observation: "Observation was interrupted",
-                      journal_capacity: "Journal storage was full",
-                      journal_unavailable: "Journal storage was unavailable",
-                      revert_not_observed: "The revert was not observed",
-                    } as Record<string, string>
-                  )[item.reason] ?? item.reason}
+          <p>Model: {summary?.model ?? "unknown"}.</p>
+          {budget ? (
+            <div className="grid gap-2" data-inference-budget>
+              <p>
+                Completed-response list-price usage:{" "}
+                {budget.listPriceCostUsd === null
+                  ? "unknown"
+                  : `${budget.listPriceIsEstimate ? "estimated " : ""}$${budget.listPriceCostUsd.toFixed(4)}`}
+                . This is not a subscription invoice or the effective cost above.
+              </p>
+              <p>{budget.coverage}.</p>
+              {budget.scopes.map((item) => (
+                <p key={item.scope}>
+                  {item.scope === "day"
+                    ? "UTC day"
+                    : item.scope === "session"
+                      ? "Conversation lifetime"
+                      : "Turn"}
+                  :{" "}
+                  {item.costUsd === null
+                    ? "price unknown"
+                    : `$${item.costUsd.toFixed(4)} observed lower bound`}
+                  ;{" "}
+                  {item.tokens === null
+                    ? "tokens unknown"
+                    : `${item.tokens.toLocaleString()} tokens`}
+                  . Warn ${item.warnUsd}; stop ${item.blockUsd}.
+                  {item.warnTokens !== undefined
+                    ? ` Unpriced token warning: ${item.warnTokens.toLocaleString()}.`
+                    : ""}{" "}
+                  Unpriced token stop: {item.blockTokens.toLocaleString()}.
+                  {item.apifyUsd !== undefined
+                    ? ` Includes up to ${usd(item.apifyUsd)} admitted Apify liability.`
+                    : ""}
+                  {item.legacyRuns
+                    ? " Includes legacy Activity totals; their recorded transcript attribution may be cumulative."
+                    : ""}
+                  {item.warning ? " Warning threshold reached." : ""}
+                  {item.blocked ? " Stop threshold reached." : ""}
+                  {item.resetAt ? ` Resets ${new Date(item.resetAt).toISOString()}.` : ""}
                 </p>
               ))}
-          </section>
-        )}
-        <JournalCoverage
-          key={`${sessionId}/${turnId}`}
-          coverage={summary?.configurationCoverage}
-          missing={details?.missing}
+              <p>
+                Measured {new Date(budget.observedAt).toISOString()}. Retained measurements are
+                historical, not the current balance.
+              </p>
+            </div>
+          ) : (
+            <p>Inference limits: unknown.</p>
+          )}
+          <ApifyTurnCost state={apify} />
+          {summary?.scope ? (
+            <section className="grid gap-2">
+              <h3>Scope limits</h3>
+              <p>
+                {summary.scope.calls} tool calls · {Number(summary.scope.minutes.toFixed(3))} min ·{" "}
+                {summary.scope.changedPaths ?? "Unknown"} distinct changed paths ·{" "}
+                {summary.scope.observedBytes ?? "Unknown"} observed bytes.
+              </p>
+              <p>
+                Ceilings: {summary.scope.limits.tool_calls} calls · {summary.scope.limits.minutes}{" "}
+                min · {summary.scope.limits.files_changed} paths · {summary.scope.limits.turn_bytes}{" "}
+                bytes. Independent hard timeout: {summary.scope.hardTimeoutMs / 60_000} min. Host
+                resource and storage limits also remain binding.
+              </p>
+              <ul className="grid gap-2">
+                {summary.scope.receipts.map((receipt) => (
+                  <li key={receipt.eventId} className="break-words">
+                    {scopeReceiptText(receipt)}. Cap: {scopeNumber(receipt.dimension, receipt.cap)};
+                    observed overshoot:{" "}
+                    {receipt.measurement === "unknown"
+                      ? "unknown"
+                      : scopeNumber(receipt.dimension, receipt.overshoot)}
+                    .
+                  </li>
+                ))}
+              </ul>
+              <p>
+                Coverage:{" "}
+                {summary.scope.coverage === "partial"
+                  ? "Incomplete observation; missing counts are unknown."
+                  : "Observed versions in brain, scratch and workspaces; writes overwritten between observations are not captured."}{" "}
+                Distinct paths and bytes may include overlapping writers. Free-space floor: max(5%,
+                2 GiB), Stop only.
+              </p>
+            </section>
+          ) : (
+            <p>Scope limits: unknown.</p>
+          )}
+        </div>
+      )}
+      {summary?.sharedAttribution && (
+        <p>
+          Overlapping turns shared this writable window. These observations do not identify an
+          exclusive writer.
+        </p>
+      )}
+      {state === "partial" && (
+        <p>
+          Observation stopped before every detail could be retained. Partial work remains; this
+          journal cannot fully reverse the turn.
+        </p>
+      )}
+      {budget?.scopes.some((item) => item.blocked) ? (
+        <p>Budget stop reached. Details in Turn facts.</p>
+      ) : budget?.scopes.some((item) => item.warning) ? (
+        <p>Budget warning: a warning threshold was reached. Details in Turn facts.</p>
+      ) : null}
+      {readable && !details && !error && <p>Loading retained changes…</p>}
+      {error && <p role="status">{error}</p>}
+      {details && <h3 className="font-medium">What changed</h3>}
+      {revert.controls}
+      {details?.codeChanges?.map((receipt) => (
+        <CodeChanges
+          key={receipt.checkout}
+          canRevert={details.summary.actor === "interactive" || details.summary.actor === "user"}
+          receipt={receipt}
+          sessionId={sessionId!}
+          turnId={turnId!}
         />
-        {details && (
-          <JournalGoogle key={`google:${details.sessionId}/${details.turnId}`} details={details} />
+      ))}
+      {details &&
+        !details.codeChanges?.length &&
+        groups.slice(0, 4).every(([, entries]) => !entries.length) && (
+          <p>No retained content, steering, policy or workspace changes.</p>
         )}
-      </div>
+      {groups.map(
+        ([name, entries]) =>
+          entries.length > 0 && (
+            <section key={name} className="min-w-0">
+              <h3 className="font-medium">{name}</h3>
+              {name.startsWith("Search index") && (
+                <p>
+                  The search index is rebuilt from your notes, so only its size and timestamps were
+                  recorded. Its bytes were not kept; it cannot be reviewed or restored, and history
+                  revert leaves it for the next rebuild.
+                </p>
+              )}
+              {name.startsWith("Ignored paths") && (
+                <p>
+                  These paths match the brain's ignore rules, so only size and timestamps were
+                  observed and no bytes were kept. Equal sizes do not mean equal content. The
+                  journal does not identify which process wrote them.
+                </p>
+              )}
+              {name.startsWith("Other entries") && (
+                <p>Not a regular file or symlink. Its contents were not kept.</p>
+              )}
+              <ul className="grid gap-2 any-pointer-coarse:gap-y-4 mt-2">
+                {entries.map((change) => (
+                  <li
+                    key={`${change.sequence}-${change.path}`}
+                    data-journal-change={change.path}
+                    className="flex flex-wrap items-center justify-between gap-2 min-w-0"
+                  >
+                    <span className="break-all min-w-0">
+                      {change.path}
+                      {change.conflict && (
+                        <span className="block text-muted-foreground">
+                          Conflict: distinct versions observed in a shared window.
+                        </span>
+                      )}
+                      {change.tainted === true && change.taintSourceEventId && (
+                        <span className="block text-muted-foreground">
+                          Review recommended: recorded untrusted input (source event{" "}
+                          {change.taintSourceEventId}).
+                        </span>
+                      )}{" "}
+                      <span className="text-muted-foreground">
+                        {change.before?.bytes ?? 0} → {change.after?.bytes ?? 0} bytes
+                        {change.before?.ignored || change.after?.ignored ? " · ignored" : ""}
+                        {change.actor === "user" ? " · Approved by you" : ""}
+                      </span>
+                    </span>
+                    {!change.before?.metadataOnly &&
+                      !change.after?.metadataOnly &&
+                      (change.before?.hash ||
+                        change.after?.hash ||
+                        change.before?.kind === "symlink" ||
+                        change.after?.kind === "symlink") && (
+                        <span data-journal-review={change.sequence}>
+                          <Button
+                            label="Review"
+                            ariaLabel={`Review ${change.path}`}
+                            size="sm"
+                            block={false}
+                            reach
+                            onClick={() => {
+                              trigger.current =
+                                wrapper.current?.querySelector<HTMLElement>(
+                                  `[data-journal-review="${change.sequence}"] [role="button"]`,
+                                ) ?? null;
+                              setSelected(change);
+                            }}
+                          />
+                        </span>
+                      )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ),
+      )}
+      {!!details?.missing.some(
+        (item) => item.reason !== "configuration_inputs_not_fully_identified",
+      ) && (
+        <section className="grid gap-2 min-w-0">
+          <h3 className="font-medium">Retained versions unavailable</h3>
+          <p>These observed versions cannot be reviewed or restored.</p>
+          {details.missing
+            .filter((item) => item.reason !== "configuration_inputs_not_fully_identified")
+            .map((item, index) => (
+              <p key={`${item.path}-${index}`} className="break-all">
+                {item.path} ·{" "}
+                {(
+                  {
+                    interrupted_observation: "Observation was interrupted",
+                    journal_capacity: "Journal storage was full",
+                    journal_unavailable: "Journal storage was unavailable",
+                    revert_not_observed: "The revert was not observed",
+                  } as Record<string, string>
+                )[item.reason] ?? item.reason}
+              </p>
+            ))}
+        </section>
+      )}
+      <JournalCoverage
+        key={`${sessionId}/${turnId}`}
+        coverage={summary?.configurationCoverage}
+        missing={details?.missing}
+      />
+      {details && (
+        <JournalGoogle key={`google:${details.sessionId}/${details.turnId}`} details={details} />
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      {open && container ? createPortal(body, container) : null}
       <Overlay
         open={!!selected && readable}
         variant="dialog"

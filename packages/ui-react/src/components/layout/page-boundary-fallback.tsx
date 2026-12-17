@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState } from "@schlessera/brain-ui-kit";
 import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -7,8 +7,8 @@ import type { ActiveView } from "../../stores/ui-state.js";
 import { subscribeUpdateHolds, updateHeld } from "../../lib/update-holds.js";
 import { hasUnsentText } from "../../hooks/use-service-worker-updates.js";
 import {
+  eagerLazyChunk,
   isStaleChunk,
-  lazyChunk,
   markReload,
   readReloadMarker,
   staleChunkReloadDecision,
@@ -19,7 +19,7 @@ import { CLIENT_RELEASE } from "../../lib/stats/software.js";
 import type { ReviewCopy } from "../report/diagnostic-review.js";
 import { ErrorBoundary, type ErrorBoundaryFallback } from "./error-boundary.js";
 
-const LazyDiagnosticReview = lazyChunk(() =>
+const LazyDiagnosticReview = eagerLazyChunk(() =>
   import("../report/diagnostic-review.js").then((m) => ({ default: m.DiagnosticReview })),
 );
 
@@ -363,35 +363,33 @@ function PageErrorFallback({
             </div>
           )}
         >
-          <Suspense fallback={null}>
-            <LazyDiagnosticReview
-              mode="copy"
-              initialBody={body}
-              defaultIssueTitle={`Page failure: ${page}`}
-              copy={PAGE_REVIEW_COPY}
-              inclusions={[
-                {
-                  id: "message",
-                  label: "Add error message for review",
-                  build: () => providerMessageInclusion("Error message", message),
+          <LazyDiagnosticReview
+            mode="copy"
+            initialBody={body}
+            defaultIssueTitle={`Page failure: ${page}`}
+            copy={PAGE_REVIEW_COPY}
+            inclusions={[
+              {
+                id: "message",
+                label: "Add error message for review",
+                build: () => providerMessageInclusion("Error message", message),
+              },
+              {
+                id: "components",
+                label: "Add component names",
+                build: () => {
+                  const names = componentNames(info?.componentStack);
+                  return names.length ? `components: ${names.join(" › ")}` : null;
                 },
-                {
-                  id: "components",
-                  label: "Add component names",
-                  build: () => {
-                    const names = componentNames(info?.componentStack);
-                    return names.length ? `components: ${names.join(" › ")}` : null;
-                  },
-                },
-              ]}
-              onClose={() => setReviewing(false)}
-              returnFocus={() =>
-                box.current
-                  ?.querySelector<HTMLElement>("[data-fallback-action='copy'] [role='button']")
-                  ?.focus()
-              }
-            />
-          </Suspense>
+              },
+            ]}
+            onClose={() => setReviewing(false)}
+            returnFocus={() =>
+              box.current
+                ?.querySelector<HTMLElement>("[data-fallback-action='copy'] [role='button']")
+                ?.focus()
+            }
+          />
         </ErrorBoundary>
       ) : null}
     </FallbackLayout>

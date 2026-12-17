@@ -3,10 +3,10 @@ import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { Brain, WifiOff, ShieldAlert } from "../icons.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { useLocalCaptureSupport } from "../../voice/use-local-capture.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { useVpnStatus } from "../../hooks/use-vpn-status.js";
 import { deriveConnectionIssue, type ConnectionIssue } from "../../lib/connection-issue.js";
 import { rebindPushSubscriptionAfterLogin } from "../../lib/push-registration.js";
@@ -17,7 +17,7 @@ import { LoginScreen } from "./login-screen.js";
 import { LOCAL_CAPTURE_UNSUPPORTED, LocalCaptureScreen } from "./local-capture-screen.js";
 import { ErrorBoundary } from "../layout/error-boundary.js";
 
-const AssociateRecordings = lazyChunk(() =>
+const AssociateRecordings = eagerLazyChunk(() =>
   import("../voice/associate-recordings.js").then((m) => ({ default: m.AssociateRecordings })),
 );
 
@@ -274,9 +274,7 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
               )
             }
           >
-            <Suspense fallback={null}>
-              <AssociateRecordings onClose={() => setAssociationRoot(null)} />
-            </Suspense>
+            <AssociateRecordings onClose={() => setAssociationRoot(null)} />
           </ErrorBoundary>
         )}
       </>

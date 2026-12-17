@@ -16,6 +16,10 @@ import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
 import { LAZY_CHAT_SLOTS } from "../../src/components/chat/chat-slots-lazy.js";
 import { loadHeavyRenderers } from "../../src/components/chat/renderers/heavy-loader.js";
 import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
+import { DraftIndicator } from "../../src/components/chat/draft-indicator.js";
+import { TurnJournal } from "../../src/components/chat/turn-journal.js";
+import { createLazyDesktopPalette } from "../../src/components/layout/desktop-palette-lazy.js";
+import { PolicyProposalReview } from "../../src/components/settings/policy-proposal-review.js";
 import { useNow } from "../../src/hooks/use-now.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
@@ -397,5 +401,332 @@ describe("eagerLazyChunk", () => {
     await act(async () => {
       view.unmount();
     });
+  });
+
+  test("TurnJournal preserves unconfirmed revert operation state across Disclosure collapse and reopen", async () => {
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    let failRevertPost = true;
+    let postedOpId: string | null = null;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(String(url), "http://localhost/").pathname;
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        requests.push({ method, path, body });
+        if (path.endsWith("/journal")) {
+          return Response.json({
+            sessionId: "s-1",
+            turnId: "t-1",
+            summary: {
+              state: "complete",
+              changedFiles: 1,
+              keptFiles: 1,
+              steeringFiles: 0,
+              costUsd: 0.01,
+              costIsEstimate: false,
+              actor: "interactive",
+              observedAt: 1_783_860_000_000,
+            },
+            changes: [
+              {
+                sequence: 1,
+                path: "notes/voyage.md",
+                class: "content",
+                actor: "interactive",
+                before: { bytes: 10, hash: "aaa", kind: "file" },
+                after: { bytes: 20, hash: "bbb", kind: "file" },
+              },
+            ],
+            missing: [],
+          });
+        }
+        if (path.endsWith("/revert/plan")) {
+          const parsedUrl = new URL(String(url), "http://localhost/");
+          const action = parsedUrl.searchParams.get("action") ?? "revert";
+          return Response.json({
+            sessionId: "s-1",
+            turnId: "t-1",
+            action,
+            paths: action === "revert" ? [{ path: "notes/voyage.md", state: "eligible" }] : [],
+          });
+        }
+        if (method === "GET" && path.endsWith("/revert")) {
+          return Response.json({ receipt: null });
+        }
+        if (method === "POST" && path.endsWith("/revert")) {
+          postedOpId = (body as { id: string }).id;
+          if (failRevertPost) {
+            throw new TypeError("network drop during revert POST");
+          }
+        }
+        if (method === "GET" && postedOpId && path.endsWith(`/revert/${postedOpId}`)) {
+          return Response.json({
+            id: postedOpId,
+            sourceTurnId: "t-1",
+            journalTurnId: `revert_${postedOpId}`,
+            action: "revert",
+            state: "complete",
+            undoAvailable: false,
+            paths: [{ path: "notes/voyage.md", state: "reverted" }],
+            error: null,
+          });
+        }
+        return Response.json({}, { status: 404 });
+      },
+    });
+    const flush = () =>
+      act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+      });
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <TurnJournal
+            sessionId="s-1"
+            turnId="t-1"
+            summary={{
+              state: "complete",
+              changedFiles: 1,
+              keptFiles: 1,
+              steeringFiles: 0,
+              costUsd: 0.01,
+              costIsEstimate: false,
+              actor: "interactive",
+              observedAt: 1_783_860_000_000,
+              profile: null,
+              model: null,
+              policyHash: null,
+              sharedAttribution: false,
+            }}
+          />
+        </BrainUiProvider>,
+      );
+
+      const summaryToggle = () =>
+        view.container.querySelector<HTMLElement>(
+          "[data-turn-journal] [role='button'][aria-expanded]",
+        )!;
+      // Open disclosure
+      fireEvent.click(summaryToggle());
+      await flush();
+
+      // Open whole-turn revert review and trigger a lost POST (outcome unknown)
+      const reviewBtn = view.container.querySelector<HTMLElement>(
+        "[data-revert-review] [role='button']",
+      )!;
+      expect(reviewBtn).not.toBeNull();
+      fireEvent.click(reviewBtn);
+      await flush();
+      const confirmBtn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
+        (el) => el.textContent?.trim() === "Revert 1 file",
+      )!;
+      expect(confirmBtn).toBeDefined();
+      fireEvent.click(confirmBtn);
+      await flush();
+
+      expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
+      expect(postedOpId).not.toBeNull();
+
+      // Collapse and reopen Disclosure: unconfirmed operation state must survive.
+      fireEvent.click(summaryToggle());
+      await flush();
+      expect(view.container.querySelector("[data-revert-receipt]")).toBeNull();
+
+      fireEvent.click(summaryToggle());
+      await flush();
+
+      expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
+      const reviewAfter = view.container.querySelector<HTMLElement>(
+        "[data-revert-review] [role='button']",
+      )!;
+      expect(reviewAfter.getAttribute("aria-disabled")).toBe("true");
+      const checkBtn = Array.from(
+        view.container.querySelectorAll<HTMLElement>("[role='button']"),
+      ).find((el) => el.textContent?.trim() === "Check again")!;
+      expect(checkBtn).toBeDefined();
+
+      // Check again polls the original operation ID and settles without a duplicate POST.
+      failRevertPost = false;
+      fireEvent.click(checkBtn);
+      await flush();
+      expect(view.container.querySelector("[data-revert-receipt='complete']")).not.toBeNull();
+      expect(
+        requests.filter((r) => r.method === "POST" && r.path.endsWith("/revert")),
+      ).toHaveLength(1);
+      expect(
+        requests.some((r) => r.method === "GET" && r.path.endsWith(`/revert/${postedOpId}`)),
+      ).toBe(true);
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("PolicyProposalReview autoFocus moves focus after async eagerLazyChunk load", async () => {
+    let resolveLoad!: (mod: { default: typeof PolicyProposalReview }) => void;
+    const LazyReview = eagerLazyChunk<typeof PolicyProposalReview>(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const view = render(
+      <LazyReview
+        marker="google"
+        autoFocus
+        review={{
+          requestId: "google-async-1",
+          turnId: "settings-google-1",
+          path: "context/policies/governance.md",
+          state: "pending",
+          rationale: "Set Gmail reads to Allow.",
+          baseHash: "a".repeat(64),
+          proposedHash: "b".repeat(64),
+          frontmatterDiff: "+ read: allow",
+          bodyChanged: false,
+          bodyDiff: "",
+          sections: ["google.modes.read"],
+          message: "Policy pending.",
+          warnings: [],
+        }}
+        deciding={false}
+        onApprove={() => {}}
+        onDecline={() => {}}
+      />,
+    );
+    expect(view.container.querySelector("[data-google-review]")).toBeNull();
+    await act(async () => {
+      resolveLoad({ default: PolicyProposalReview });
+      await Promise.resolve();
+    });
+    const reviewEl = view.container.querySelector("[data-google-review]");
+    expect(reviewEl).not.toBeNull();
+    expect(document.activeElement).toBe(reviewEl);
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  test("LazyDesktopPalette recovers cleanly on reopen after an offline chunk load failure", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    const prevError = console.error;
+    console.error = () => {};
+    const prevOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let attempts = 0;
+    const TestPalette = createLazyDesktopPalette(async () => {
+      attempts++;
+      if (attempts === 1) {
+        throw new TypeError("Failed to fetch dynamically imported module");
+      }
+      return {
+        default: ({ open }: { open: boolean }) =>
+          open ? <div data-palette-recovered="">Command palette ready</div> : null,
+      };
+    });
+    try {
+      Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+      const view = render(
+        <BrainUiProvider root={root}>
+          <TestPalette />
+        </BrainUiProvider>,
+      );
+
+      // First open while offline fails and shows offline guidance.
+      await act(async () => {
+        root.stores.ui.getState().setPaletteOpen(true);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(1);
+      expect(document.body.textContent).toContain("You're offline");
+      expect(document.body.textContent).not.toContain("A new version is ready");
+
+      // Closing the offline overlay must not re-throw or immediately re-fetch while closed.
+      const closeBtn = Array.from(
+        document.querySelectorAll<HTMLElement>("[role='button'], button"),
+      ).find((el) => el.textContent?.trim() === "Close")!;
+      expect(closeBtn).toBeDefined();
+      await act(async () => {
+        fireEvent.click(closeBtn);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(root.stores.ui.getState().paletteOpen).toBe(false);
+      expect(attempts).toBe(1);
+
+      // Going back online and reopening retries the import and loads cleanly without reload.
+      Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+      await act(async () => {
+        root.stores.ui.getState().setPaletteOpen(true);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(2);
+      expect(view.container.querySelector("[data-palette-recovered]")?.textContent).toBe(
+        "Command palette ready",
+      );
+      expect(document.body.textContent).not.toContain("A new version is ready");
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      if (prevOnLine) {
+        Object.defineProperty(navigator, "onLine", prevOnLine);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).onLine;
+      }
+      console.error = prevError;
+      root.dispose();
+    }
+  });
+
+  test("DraftIndicator preserves multiline and NUL-containing refusal reasons in details facts", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    const multilineReason = "Policy rejected draft.\nSecond line detail.\nFakeKey\0FakeValue";
+    root.stores.drafts.setState({
+      supported: true,
+      drafts: {
+        "d-1": {
+          draftId: "d-1",
+          sessionId: null,
+          text: "Ship log",
+          attachments: [],
+          edit: 1,
+          editedAt: 1_783_860_000_000,
+          host: null,
+          uploads: new Map(),
+          failure: { kind: "refused", edit: 1, reason: multilineReason },
+          savingSince: null,
+          conflict: null,
+          uncertain: false,
+          bind: null,
+        },
+      },
+    });
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <DraftIndicator draftId="d-1" queued={[]} online />
+        </BrainUiProvider>,
+      );
+      const trigger = view.container.querySelector<HTMLButtonElement>("button")!;
+      expect(trigger).not.toBeNull();
+      fireEvent.click(trigger);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const terms = Array.from(document.querySelectorAll("dt")).map((el) => el.textContent);
+      const defs = Array.from(document.querySelectorAll("dd")).map((el) => el.textContent);
+      expect(terms).toContain("Brain said");
+      expect(terms).not.toContain("FakeKey");
+      expect(defs.some((text) => text === multilineReason)).toBe(true);
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      root.dispose();
+    }
   });
 });
