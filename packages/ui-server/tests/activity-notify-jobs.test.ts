@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { createActivityNotifier, errorSignature } from "../src/activity/notify";
+import { redactCredentials } from "../src/activity/runtime-status";
 import { createPushSender } from "../src/activity/push-sender";
 import { createActivityStore, type ActivityStore } from "../src/activity/store";
 import { createUiDb } from "../src/db/client";
@@ -933,7 +934,10 @@ describe("notices from before items (#5699)", () => {
       });
       run(db, store, "loom", T0 + DAY);
       await tick(T0 + DAY + 60_000);
-      expect(pushes.map((p) => p.title).sort()).toEqual(["loom failed", "scrape failed"]);
+      expect(pushes.map((p) => p.title).sort()).toEqual([
+        "loom failed",
+        "scrape is failing differently",
+      ]);
     } finally {
       db.close();
     }
@@ -1045,6 +1049,181 @@ describe("review round 3 on #6381 (#5699)", () => {
       // Neither is a push: the outage escalated at hour 48, and its weekly
       // reminder is due at hour 216.
       expect(pushes).toHaveLength(2);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("review round 4 on #6381 (#5699)", () => {
+  const notice = (
+    db: Db,
+    runId: string,
+    job: string,
+    acknowledged: number,
+    at: number,
+    touchedAt = at,
+  ) =>
+    db
+      .query(
+        `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+         VALUES (?, 'failure', ?, ?, 'Open to see the run.', 'sent', ?, ?, ?) RETURNING id`,
+      )
+      .get(runId, `failure:${job}`, `${job} failed`, acknowledged, at, touchedAt) as { id: number };
+  const acknowledgedOf = (db: Db, id: number) =>
+    (
+      db.query("SELECT acknowledged FROM notification_intents WHERE id = ?").get(id) as {
+        acknowledged: number;
+      }
+    ).acknowledged;
+
+  test("runs whose processes died one after another still raise the outage", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      for (let day = 0; day < 4; day++) {
+        // Each died; its span was swept as interrupted before the next run began.
+        run(db, store, "scrape", T0 + day * DAY, { status: "running", outcome: "interrupted" });
+        await tick(T0 + day * DAY + HOUR);
+      }
+      expect(notifier.inbox().map((i) => i.failures)).toEqual([3]);
+      expect(pushes.map((p) => p.title)).toEqual([
+        "scrape was interrupted",
+        "scrape was interrupted",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a replayed run from before the owner dismissed the notice stays dismissed", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0, {
+        error: "exit code 1; stderr tail: the bow will not bend",
+      });
+      store.rollupRun(first);
+      // Coalesced by the old notifier, with another error, before the dismissal.
+      run(db, store, "scrape", T0 + HOUR, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      notice(db, first, "scrape", 1, T0 + 60_000, T0 + 2 * HOUR);
+      await tick(T0 + 3 * HOUR);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a success settles the job's notices from before items too", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      const first = run(db, store, "scrape", T0);
+      store.rollupRun(first);
+      const { id } = notice(db, first, "scrape", 0, T0 + 60_000);
+      await notifier.tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + DAY, { status: "success" });
+      await notifier.tick(T0 + DAY + 60_000);
+      expect(acknowledgedOf(db, id)).toBe(1);
+      expect(notifier.inbox()).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a dismissed notice over a week old is due its weekly reminder", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0);
+      store.rollupRun(first);
+      notice(db, first, "scrape", 1, T0 + 60_000);
+      await tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + 8 * DAY);
+      await tick(T0 + 8 * DAY + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape failed"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a changed error reopening a dismissed notice says so, once a day", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0, {
+        error: "exit code 1; stderr tail: the bow will not bend",
+      });
+      store.rollupRun(first);
+      notice(db, first, "scrape", 1, T0 + 60_000);
+      await tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + DAY, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      await tick(T0 + DAY + 60_000);
+      run(db, store, "scrape", T0 + DAY + HOUR, {
+        error: "exit code 3; stderr tail: the suitors feast",
+      });
+      await tick(T0 + DAY + HOUR + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape is failing differently"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a success known only from its rollup still ends a span-only outage", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      const sync = (runId: string, at: number, outcome: "error" | "success") => {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, { outcome, endedAt: at + 1000 });
+        store.rollupRun(runId);
+      };
+      sync("s-1", T0, "error");
+      await tick(T0 + 60_000);
+      const first = notifier.inbox()[0]!.id;
+      // The success's detail is pruned before the notifier sees it.
+      sync("s-2", T0 + DAY, "success");
+      db.query("DELETE FROM activity_spans WHERE run_id = 's-2'").run();
+      db.query("DELETE FROM activity_changes WHERE run_id = 's-2'").run();
+      sync("s-3", T0 + 2 * DAY, "error");
+      await tick(T0 + 2 * DAY + 60_000);
+      const inbox = notifier.inbox();
+      expect(inbox.map((i) => i.failures)).toEqual([1]);
+      expect(inbox[0]!.id).not.toBe(first);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a redacted id inside a temp path is part of the path", () => {
+    const uuid = "0b7f6a3e-1c2d-4e5f-8a9b-c0d1e2f3a4b5";
+    expect(errorSignature(redactCredentials(`cannot open /tmp/${uuid}/one`))).toBe(
+      errorSignature(redactCredentials(`cannot open /tmp/${uuid}/two`)),
+    );
+  });
+
+  test("dismissing a card read before a newer push leaves the newer push standing", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0, { error: "exit code 1; stderr tail: the bow will not bend" });
+      await notifier.tick(T0 + 60_000);
+      const read = notifier.inbox()[0]!;
+      run(db, store, "scrape", T0 + HOUR, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      await notifier.tick(T0 + HOUR + 60_000);
+      expect(await notifier.acknowledge(read.id, read.version)).toBe(false);
+      expect(notifier.pending().map((i) => i.title)).toEqual(["scrape is failing differently"]);
+      const current = notifier.inbox()[0]!;
+      expect(await notifier.acknowledge(current.id, current.version)).toBe(true);
+      expect(notifier.inbox()).toHaveLength(0);
     } finally {
       db.close();
     }

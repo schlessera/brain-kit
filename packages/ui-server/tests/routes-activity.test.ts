@@ -643,6 +643,20 @@ describe("activity inbox route", () => {
       // The push payload's text carries none of it.
       expect(`${intents[0]!.title} ${intents[0]!.body}`).not.toContain("exit code");
 
+      // An acknowledgement names the version it read; a newer one is refused.
+      const read = intents[0]!;
+      expect(typeof read.version).toBe("number");
+      const stale = await owner.request(
+        `/activity/inbox/${read.id}/ack?version=${(read.version as number) - 1}`,
+        { method: "POST" },
+      );
+      expect(stale.status).toBe(409);
+      expect(notifier.inbox()).toHaveLength(1);
+      const bad = await owner.request(`/activity/inbox/${read.id}/ack?version=x`, {
+        method: "POST",
+      });
+      expect(bad.status).toBe(400);
+
       const outsider = new Hono<AppEnv>()
         .use("*", async (c, next) => {
           c.set("principal", testPrincipal("suitor"));
