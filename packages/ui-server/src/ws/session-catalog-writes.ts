@@ -47,9 +47,8 @@ import * as retries from "./retry-requests.js";
 import * as work from "./session-work.js";
 import { saveTurnFailure, type RecordedTurnFailure } from "./turn-failure-store.js";
 
-const requireSibling = createRequire(import.meta.url);
 function loadStandalonePricingConfig(): { brainPath: string; enabled: boolean; ttlMs: number } {
-  const { resolveStandalonePricingConfig } = requireSibling("../config/env.js") as {
+  const { resolveStandalonePricingConfig } = createRequire(import.meta.url)("../config/env.js") as {
     resolveStandalonePricingConfig(): { brainPath: string; enabled: boolean; ttlMs: number };
   };
   return resolveStandalonePricingConfig();

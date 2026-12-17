@@ -488,6 +488,9 @@ describe("server-owned application boundary", () => {
       "invalid_request",
     );
   });
+  test("malformed path under context/policies refuses as invalid_target before policy_denied", async () => {
+    await denied(write("context/policies/../notes/a.md", "Odysseus.\n", null), "invalid_target");
+  });
   test("queued cancellation never reaches Markdown", async () => {
     const release = await lock.acquire("brain-docs");
     try {

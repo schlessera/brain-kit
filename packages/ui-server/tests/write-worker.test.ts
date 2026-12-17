@@ -34,11 +34,10 @@ function entry() {
   };
 }
 
-function fixture() {
+function dbOnlyFixture() {
   const root = mkdtempSync(join(tmpdir(), "write-worker-odysseus-")),
     path = join(root, "ui.db"),
-    db = createUiDb(path),
-    writer = openSqliteWriter(db);
+    db = createUiDb(path);
   const log = (table = "odysseus_log") =>
     (db.query(`SELECT label FROM ${table} ORDER BY n`).all() as { label: string }[]).map(
       (row) => row.label,
@@ -47,12 +46,23 @@ function fixture() {
     root,
     path,
     db,
-    writer,
     log,
-    async close() {
-      await writer.close();
+    close() {
       db.close();
       rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+function fixture() {
+  const base = dbOnlyFixture(),
+    writer = openSqliteWriter(base.db);
+  return {
+    ...base,
+    writer,
+    async close() {
+      await writer.close();
+      base.close();
     },
   };
 }
@@ -762,7 +772,7 @@ function observePostedWorkers() {
 test("cleanly closed write workers return to the idle pool with full DB isolation and FULL durability", async () => {
   await withSqliteWriterPoolForTest(async () => {
     const first = fixture();
-    const second = fixture();
+    const second = dbOnlyFixture();
     const observed = observePostedWorkers();
     const terminated = spyOn(Worker.prototype, "terminate");
     try {
@@ -796,7 +806,7 @@ test("cleanly closed write workers return to the idle pool with full DB isolatio
     } finally {
       terminated.mockRestore();
       observed.restore();
-      await second.close();
+      second.close();
       await first.close();
     }
   });
@@ -825,7 +835,10 @@ test("a write worker with an unfinalized statement or close error is terminated 
   await withSqliteWriterPoolForTest(async () => {
     for (const kind of ["leakStatement", "throwOnClose"] as const) {
       const first = fixture();
-      const second = fixture();
+      // Use a writer-free DB so no clean worker enters the pool before the dirty close;
+      // the post-close openSqliteWriter() below must hit an empty pool unless the dirty
+      // worker was erroneously pooled.
+      const second = dbOnlyFixture();
       const observed = observePostedWorkers();
       const terminate = Worker.prototype.terminate,
         termDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "terminate")!;
@@ -836,6 +849,7 @@ test("a write worker with an unfinalized statement or close error is terminated 
         terminatedWorkers.push(this);
         return Reflect.apply(terminate, this, []);
       });
+      let fresh: ReturnType<typeof openSqliteWriter> | undefined;
       try {
         const ch1 = first.writer.channel(probe, {
           table: "odysseus_log",
@@ -850,7 +864,11 @@ test("a write worker with an unfinalized statement or close error is terminated 
         expect(writeLockRefusal(first.path), `DIRTY_WORKER_LOCK_RELEASED_${kind}`).toBeNull();
 
         observed.seen.clear();
-        const ch2 = second.writer.channel(probe, { table: "odysseus_log" });
+        // Open a brand-new writer *after* first.writer.close() so it must go
+        // through acquireWorkerSlot(); if the dirty worker had been pooled, it
+        // would be reused here and fail DIRTY_WORKER_NEVER_REUSED.
+        fresh = openSqliteWriter(second.db);
+        const ch2 = fresh.channel(probe, { table: "odysseus_log" });
         await ch2.ready;
         await ch2.call("log", `fresh-${kind}`);
         expect([...observed.seen], `DIRTY_WORKER_NEVER_REUSED_${kind}`).not.toContain(
@@ -858,10 +876,11 @@ test("a write worker with an unfinalized statement or close error is terminated 
         );
         expect(second.log()).toEqual([`fresh-${kind}`]);
       } finally {
+        await fresh?.close();
         termSpy.mockRestore();
         Object.defineProperty(Worker.prototype, "terminate", termDescriptor);
         observed.restore();
-        await second.close();
+        second.close();
         await first.close();
       }
     }

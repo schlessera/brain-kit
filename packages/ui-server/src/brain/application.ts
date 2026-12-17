@@ -52,12 +52,6 @@ import {
 export { contentHash, readBrainApplicationBase };
 
 function validatePath(path: string): void {
-  const folded = path.split("/").map((p) => p.normalize("NFKC").toLowerCase());
-  if (folded[0] === "context" && (folded.length === 1 || folded[1] === "policies"))
-    refuse(
-      "policy_denied",
-      "Agent applications cannot change context/policies or its ancestors or aliases.",
-    );
   validateApplicationPath(path);
 }
 

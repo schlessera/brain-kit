@@ -37,12 +37,12 @@ This record supersedes one sentence of
 
 ## Why
 
-Measured across all 16 hosted `ubuntu-24.04` unit shards (4 vCPU, 16 GiB RAM)
-in confirmation run
+Measured across all 12 hosted `ubuntu-24.04` unit shards (4 vCPU, 16 GiB RAM)
+in schedule run
 [49966492223](https://github.com/schlessera/brain-kit/actions/runs/49966492223)
 (attempt 1, commit `5aeca06937ce911689855777e1576645dac7fc1f`):
 
-| Metric across 16 hosted unit shards (2 workers) | Observed range | Runner capacity |
+| Metric across 12 hosted unit shards (2 workers) | Observed range | Runner capacity |
 | --- | --- | --- |
 | Average VM CPU utilization during proof | 49–68% | 4 vCPU (100%) |
 | Sampled peak VM memory (`tmp/proof-resources.json`) | 2.3–4.0 GiB | 16 GiB |
