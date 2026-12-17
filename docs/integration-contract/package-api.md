@@ -58,6 +58,28 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   origin grouping and truthful expiry receipts. No existing export is removed
   or narrowed.
 
+## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `NetworkRuleConfirm`,
+  `NetworkRuleReview`, `ClientNetworkRulePrepare` (member of `ClientMessage`)
+  and `ServerNetworkRuleReview` (member of `ServerMessage` and
+  `ConsumerServerMessage`), optional `recipientRule` on `NetworkApprovalOffer`
+  and optional `networkRule` on `ClientToolApproval`.
+  `NetworkApprovalScope` is unchanged.
+- `@schlessera/brain-ui-sdk/schemas` exports `clientNetworkRulePrepareSchema`,
+  `networkRuleConfirmSchema`, `networkRuleReviewSchema` and
+  `serverNetworkRuleReviewSchema`, and validates the additive fields.
+- `@schlessera/brain-ui-sdk/server`: `NetworkCardController.commitScope` takes
+  an optional fourth argument, the confirmed `NetworkRuleConfirm`.
+- `@schlessera/brain-ui-kit` adds `networkRuleConfirmText` and
+  `NetworkRecipientRuleView`, and optional `recipientRule`, `onRequestRule`,
+  `onConfirmRule` and `onCancelRule` props on `NetworkApprovalCard`.
+- `@schlessera/brain-ui-react`: the chat's network stack offers the choice,
+  shows the host's review as the card's confirm, and a settled card's receipt
+  shows the host's reason when one is given. No existing export is removed or
+  narrowed. Wire shape:
+  [wire.md](wire.md#standing-recipient-rule-from-a-network-card-additive-0460-5687).
+
 ## Event-loop-free worker checks (internal #2416)
 
 The SDK's `/internal` entry adds `probeWorkerHostAsync`,

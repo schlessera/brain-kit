@@ -232,6 +232,10 @@ import type {
   ClientMessage,
   ClientSessionResume,
   ClientApprovalResend,
+  ClientNetworkRulePrepare,
+  NetworkRuleConfirm,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   ApprovalChannel,
   ClientToolApproval,
   ClientToolDenial,
@@ -623,8 +627,40 @@ export const networkApprovalOfferSchema = /* @__PURE__ */ lazySchema(() =>
     scopes: z.array(networkApprovalScopeSchema).max(8),
     suspendedGrant: z.boolean().optional(),
     classes: z.array(z.string().min(1).max(64)).max(32).optional(),
+    recipientRule: z.boolean().optional(),
   }),
 ) satisfies z.ZodType<NetworkApprovalOffer>;
+
+/** The reviewed identity a Network card's "Always allow this host" confirm echoes (additive, #5687). */
+export const networkRuleConfirmSchema = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    requestId: id,
+    reviewId: id,
+    reviewedBytesHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  }),
+) satisfies z.ZodType<NetworkRuleConfirm>;
+
+export const networkRuleReviewSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    requestId: id,
+    reviewId: id,
+    reviewedBytesHash: z.string().regex(/^[a-f0-9]{64}$/u),
+    authority: z.string().min(1).max(270),
+    selector: z.enum(["tunnel_authority", "web_origin"]),
+    scheme: z.enum(["http", "https"]).optional(),
+    expiresAt: z.number().int().nonnegative(),
+  }),
+) satisfies z.ZodType<NetworkRuleReview>;
+
+export const serverNetworkRuleReviewSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("network_rule_review"),
+    toolUseId: id,
+    turnId: id.optional(),
+    review: networkRuleReviewSchema.optional(),
+    refused: z.looseObject({ code: z.string().min(1).max(64) }).optional(),
+  }),
+) satisfies z.ZodType<ServerNetworkRuleReview>;
 
 export const networkGrantViewSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -686,6 +722,7 @@ export const clientToolApprovalSchema = /* @__PURE__ */ lazySchema(() =>
     turnId: id.optional(),
     revision: id.optional(),
     networkScope: networkApprovalScopeSchema.optional(),
+    networkRule: networkRuleConfirmSchema.optional(),
   }),
 ) satisfies z.ZodType<ClientToolApproval>;
 
@@ -722,6 +759,16 @@ export const clientApprovalResendSchema = /* @__PURE__ */ lazySchema(() =>
     toolUseId: id,
   }),
 ) satisfies z.ZodType<ClientApprovalResend>;
+
+/** Ask the host to review saving a pending Network card's destination as a rule (additive, #5687). */
+export const clientNetworkRulePrepareSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("network_rule_prepare"),
+    toolUseId: id,
+    turnId: id.optional(),
+    revision: id.optional(),
+  }),
+) satisfies z.ZodType<ClientNetworkRulePrepare>;
 
 const askUserAnnotationSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -1705,6 +1752,7 @@ export const clientMessageSchema = /* @__PURE__ */ lazySchema(() =>
     clientCancelSchema,
     clientSessionResumeSchema,
     clientApprovalResendSchema,
+    clientNetworkRulePrepareSchema,
     clientAskUserResponseSchema,
     clientAskUserCancelSchema,
     clientAskUserListResponseSchema,
@@ -1763,6 +1811,7 @@ const clientFrameSchemas: Record<ClientMessage["type"], z.ZodType<ClientMessage>
   cancel: clientCancelSchema,
   session_resume: clientSessionResumeSchema,
   approval_resend: clientApprovalResendSchema,
+  network_rule_prepare: clientNetworkRulePrepareSchema,
   ask_user_response: clientAskUserResponseSchema,
   ask_user_cancel: clientAskUserCancelSchema,
   ask_user_list_response: clientAskUserListResponseSchema,
@@ -3881,6 +3930,7 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverConversationPermissionSchema,
     serverLiveSettingsSchema,
     serverNetworkGrantsSchema,
+    serverNetworkRuleReviewSchema,
   ]),
 ) satisfies z.ZodType<ServerMessage>;
 
@@ -3939,6 +3989,7 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   conversation_permission: serverConversationPermissionSchema,
   live_settings: serverLiveSettingsSchema,
   network_grants: serverNetworkGrantsSchema,
+  network_rule_review: serverNetworkRuleReviewSchema,
 };
 
 /**

@@ -700,6 +700,17 @@ export async function prepareRelayedEgress(
       });
     },
     trust: host.originTrust,
+    // "Always allow this host" (#5687): interactive turns only, offered while the
+    // turn's principal may publish a recipient rule; voice never.
+    ...(host.networkRecipientRules && origin === "interactive" && turn.principalId
+      ? {
+          recipientRule: {
+            available: () => host.networkRecipientRules!.available(turn.principalId!),
+            commit: (principalId, confirm, binding, check) =>
+              host.networkRecipientRules!.commit(principalId, confirm, binding, check),
+          },
+        }
+      : {}),
     profile: heldProfile(run),
     origin,
     policyHash: governedHold.policy.hash,

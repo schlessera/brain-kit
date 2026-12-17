@@ -420,6 +420,7 @@ export "." (./src/index.ts)
   type NetworkApprovalCardProps
   type NetworkApprovalScopeChoice
   type NetworkApprovalState
+  type NetworkRecipientRuleView
   type NotificationAction
   NotificationCard
   type NotificationCardProps
@@ -683,6 +684,7 @@ export "." (./src/index.ts)
   markupNotes
   markupReceiptRows
   markupSummary
+  networkRuleConfirmText
   overCapMessage
   percentLabel
   policyBandAction
@@ -3814,6 +3816,10 @@ signatures (every public export and the types it is made of)
         };
         hideSessionButton?: boolean;
         compact?: boolean;
+        recipientRule?: NetworkRecipientRuleView;
+        onRequestRule?: () => void;
+        onConfirmRule?: () => void;
+        onCancelRule?: () => void;
         onSelectScope?: (scope: NetworkApprovalScopeChoice) => void;
         onAllow?: () => void;
         onDeny?: () => void;
@@ -3822,6 +3828,18 @@ signatures (every public export and the types it is made of)
     export type NetworkApprovalScopeChoice = "once" | "origin" | "session";
   NetworkApprovalState (packages/ui-kit/src/decisions/NetworkApprovalCard.tsx)
     export type NetworkApprovalState = "pending" | "armed" | "sending" | "updated" | "granted" | "withdrawn" | "expired" | "unknown";
+  NetworkRecipientRuleView (packages/ui-kit/src/decisions/NetworkApprovalCard.tsx)
+    export type NetworkRecipientRuleView = {
+        state: "offered";
+    } | {
+        state: "preparing";
+    } | {
+        state: "confirm";
+        authority: string;
+    } | {
+        state: "refused";
+        message: string;
+    };
   NotificationAction (packages/ui-kit/src/decisions/NotificationCard.tsx)
     export interface NotificationAction {
         label: string;
@@ -5411,6 +5429,8 @@ signatures (every public export and the types it is made of)
     export function markupReceiptRows(p: MarkupResultCardProps): ReceiptRow[];
   markupSummary (packages/ui-kit/src/images/markup.ts)
     export function markupSummary(marks: readonly Mark[]): string;
+  networkRuleConfirmText (packages/ui-kit/src/decisions/NetworkApprovalCard.tsx)
+    export function networkRuleConfirmText(authority: string): string;
   overCapMessage (packages/ui-kit/src/images/markup.ts)
     export function overCapMessage(bytes: number, maxBytes?: number): string;
   percentLabel (packages/ui-kit/src/storage/capacity-geometry.ts)

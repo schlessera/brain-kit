@@ -29,7 +29,12 @@ import { handlePing } from "./ping.js";
 import { handleRetryStatus, handleRetryTurn } from "./retry.js";
 import { handleScopeDecision } from "./scope-decision.js";
 import { handleSessionResume } from "./session-resume.js";
-import { handleApprovalResend, handleToolApproval, handleToolDenial } from "./tool-permission.js";
+import {
+  handleApprovalResend,
+  handleNetworkRulePrepare,
+  handleToolApproval,
+  handleToolDenial,
+} from "./tool-permission.js";
 
 /**
  * The client message dispatch table. Typed as `ClientMessageHandlers`, so a
@@ -64,6 +69,7 @@ export const CLIENT_MESSAGE_HANDLERS: ClientMessageHandlers = {
   tool_approval: handleToolApproval,
   tool_denial: handleToolDenial,
   approval_resend: handleApprovalResend,
+  network_rule_prepare: handleNetworkRulePrepare,
   cancel: handleCancel,
   inbox_resolve: handleInboxDecision,
   inbox_snooze: handleInboxDecision,

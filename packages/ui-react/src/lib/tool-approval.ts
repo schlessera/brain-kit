@@ -1,5 +1,9 @@
 import { visibleToolName } from "@schlessera/brain-ui-sdk/client";
-import type { ClientMessage, NetworkApprovalScope } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  ClientMessage,
+  NetworkApprovalScope,
+  NetworkRuleConfirm,
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   CALENDAR_TOOL_NAMES,
   GOOGLE_CALENDAR_APPROVAL_SCHEMA,
@@ -331,7 +335,7 @@ export function replyToNetworkApproval(
   send: (message: ClientMessage) => boolean,
   drawn: Pick<PendingNetworkApproval, "toolUseId" | "toolName" | "revision" | "input">,
   decision:
-    | { approved: true; scope?: NetworkApprovalScope }
+    | { approved: true; scope?: NetworkApprovalScope; rule?: NetworkRuleConfirm }
     | { approved: false; message?: string },
 ): boolean {
   const chat = root.stores.chat.getState();
@@ -354,6 +358,16 @@ export function replyToNetworkApproval(
     if (!valid) return false;
     scope = decision.scope;
   }
+  // "Always allow this host" (#5687) confirms only the review this card showed, never with a scope.
+  const rule = decision.approved ? decision.rule : undefined;
+  if (
+    rule &&
+    (scope !== undefined ||
+      item.network?.recipientRule !== true ||
+      item.rule?.state !== "confirm" ||
+      item.rule.review.requestId !== rule.requestId)
+  )
+    return false;
   chat.markNetworkApprovalSending(sessionId, item.toolUseId, scope);
   const frame: ClientMessage = decision.approved
     ? {
@@ -362,6 +376,15 @@ export function replyToNetworkApproval(
         ...(item.turnId ? { turnId: item.turnId } : {}),
         ...(item.revision ? { revision: item.revision } : {}),
         ...(scope ? { networkScope: scope } : {}),
+        ...(rule
+          ? {
+              networkRule: {
+                requestId: rule.requestId,
+                reviewId: rule.reviewId,
+                reviewedBytesHash: rule.reviewedBytesHash,
+              },
+            }
+          : {}),
         channel: "card",
       }
     : {
@@ -376,5 +399,40 @@ export function replyToNetworkApproval(
   if (!sent) {
     chat.resetNetworkApprovalSending(sessionId, item.toolUseId);
   }
+  return sent;
+}
+
+/**
+ * Ask the host to review "Always allow this host" for one Network card
+ * (#5687). Saves nothing: the host answers with `network_rule_review`, which
+ * the card shows as its confirm. Nothing is sent for a card that is gone,
+ * read-only, sending, another request, or that offers no rule.
+ */
+export function requestNetworkRule(
+  root: BrainUiRoot,
+  sessionId: string | null,
+  send: (message: ClientMessage) => boolean,
+  drawn: Pick<PendingNetworkApproval, "toolUseId" | "toolName" | "revision" | "input">,
+): boolean {
+  const chat = root.stores.chat.getState();
+  const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
+  const item = buffer?.networkApprovals?.find((pending) => pending.toolUseId === drawn.toolUseId);
+  if (
+    !item ||
+    item.sending ||
+    item.readOnly ||
+    item.network?.recipientRule !== true ||
+    item.rule?.state === "preparing" ||
+    !sameApprovalRequest(networkRequest(item), networkRequest(drawn))
+  )
+    return false;
+  chat.setNetworkRule(sessionId, item.toolUseId, { state: "preparing" });
+  const sent = send({
+    type: "network_rule_prepare",
+    toolUseId: item.toolUseId,
+    ...(item.turnId ? { turnId: item.turnId } : {}),
+    ...(item.revision ? { revision: item.revision } : {}),
+  });
+  if (!sent) chat.setNetworkRule(sessionId, item.toolUseId, null);
   return sent;
 }

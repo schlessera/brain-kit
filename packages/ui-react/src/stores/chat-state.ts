@@ -30,6 +30,8 @@ import type {
   NetworkApprovalOffer,
   NetworkApprovalScope,
   NetworkGrantView,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   ServerToolResolution,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
@@ -388,7 +390,19 @@ export interface PendingNetworkApproval {
   sendingScope?: NetworkApprovalScope;
   restored?: true;
   readOnly?: RestoredApprovalClosure;
+  /**
+   * "Always allow this host" (#5687) on this card: the review being prepared,
+   * the review the confirm shows, or why none could be prepared. Display
+   * state only; the host owns what is saved.
+   */
+  rule?: NetworkRuleFlow;
 }
+
+/** One card's "Always allow this host" step (#5687). */
+export type NetworkRuleFlow =
+  | { state: "preparing" }
+  | { state: "confirm"; review: NetworkRuleReview }
+  | { state: "refused"; code: string };
 
 /** One-line terminal receipt left in the transcript after a Network approval settles (#4967, #3595). */
 export interface NetworkApprovalReceipt {
@@ -741,6 +755,10 @@ export interface ChatState {
     scope?: NetworkApprovalScope,
   ) => void;
   resetNetworkApprovalSending: (key: ChatKey, toolUseId: string) => void;
+  /** Set or clear one Network card's "Always allow this host" step (#5687). */
+  setNetworkRule: (key: ChatKey, toolUseId: string, rule: NetworkRuleFlow | null) => void;
+  /** Apply the host's `network_rule_review` to the card it names, in whichever chat holds it. */
+  applyNetworkRuleReview: (msg: ServerNetworkRuleReview) => void;
   applyToolResolution: (msg: ServerToolResolution) => void;
   requestToolApproval: (
     key: ChatKey,

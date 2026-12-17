@@ -243,6 +243,37 @@ export interface NetworkApprovalOffer {
   suspendedGrant?: boolean;
   /** Untrusted-input classes active when this card revision was built. */
   classes?: string[];
+  /**
+   * True when this card may also save its exact destination as a standing
+   * recipient rule ("Always allow this host", additive, #5687). The choice is
+   * a two-step confirm: `network_rule_prepare` returns the review, and a
+   * `tool_approval` echoing it in `networkRule` publishes the rule.
+   */
+  recipientRule?: boolean;
+}
+
+/**
+ * The reviewed request a `tool_approval` echoes to save a Network card's
+ * destination as a standing recipient rule (additive, #5687): exactly the
+ * identity `network_rule_review` returned for that card.
+ */
+export interface NetworkRuleConfirm {
+  requestId: string;
+  reviewId: string;
+  reviewedBytesHash: string;
+}
+
+/**
+ * The rule a `network_rule_prepare` reviewed (additive, #5687): the confirm's
+ * own identity, the canonical (punycode, lower-case) `host:port` it allows,
+ * the selector kind saved, and when the review expires.
+ */
+export interface NetworkRuleReview extends NetworkRuleConfirm {
+  authority: string;
+  selector: "tunnel_authority" | "web_origin";
+  /** Present for a `web_origin` rule. */
+  scheme?: "http" | "https";
+  expiresAt: number;
 }
 
 /** One active network grant for a chat session (#3595). */
@@ -270,6 +301,20 @@ export interface ServerNetworkGrants {
   type: "network_grants";
   sessionId: string;
   grants: NetworkGrantView[];
+}
+
+/**
+ * Server → Client (additive, #5687): the answer to `network_rule_prepare`,
+ * sent only to the socket that asked. `review` is what the confirm shows and
+ * echoes; `refused` names why nothing can be saved. The card stays pending
+ * either way.
+ */
+export interface ServerNetworkRuleReview {
+  type: "network_rule_review";
+  toolUseId: string;
+  turnId?: string;
+  review?: NetworkRuleReview;
+  refused?: { code: string };
 }
 
 /** `error.code` for an ask answer the host refused because it carried no `submissionId`. */
@@ -302,6 +347,7 @@ export type ClientMessage =
   | ClientCancelRequest
   | ClientSessionResume
   | ClientApprovalResend
+  | ClientNetworkRulePrepare
   | ClientAskUserResponse
   | ClientAskUserCancel
   | ClientAskUserListResponse
@@ -1130,6 +1176,12 @@ export interface ClientToolApproval {
   revision?: string;
   /** Explicit scope chosen on a tainted Network card (additive, #3595). */
   networkScope?: NetworkApprovalScope;
+  /**
+   * The confirm of "Always allow this host" on a Network card that offers
+   * `network.recipientRule` (additive, #5687): echoes the review
+   * `network_rule_review` returned. Never sent with `networkScope`.
+   */
+  networkRule?: NetworkRuleConfirm;
 }
 
 export interface ClientToolDenial {
@@ -1172,6 +1224,21 @@ export interface ClientApprovalResend {
   type: "approval_resend";
   sessionId: string;
   toolUseId: string;
+}
+
+/**
+ * Client → Server (additive, #5687): ask the host to review saving a pending
+ * Network card's destination as a standing recipient rule. The host answers
+ * this socket alone with `network_rule_review`. It saves nothing and leaves
+ * the card pending; only a `tool_approval` echoing the review publishes.
+ */
+export interface ClientNetworkRulePrepare {
+  type: "network_rule_prepare";
+  toolUseId: string;
+  /** Echo of the card's turnId. */
+  turnId?: string;
+  /** Echo of the card's `revision`; a stale one is refused. */
+  revision?: string;
 }
 
 /** Exact retry of a host-retained failed request. A repeated requestId never starts another turn. */
@@ -1265,7 +1332,8 @@ export type ServerMessage =
   | ServerChatRetired
   | ServerAttachmentRead
   | ServerLiveSettings
-  | ServerNetworkGrants;
+  | ServerNetworkGrants
+  | ServerNetworkRuleReview;
 
 /**
  * The frames `BrainUiClient` hands its consumer: every {@link ServerMessage}
