@@ -310,6 +310,14 @@ describe("renderFastMarkdown", () => {
       "  - Indented bullet",
       "  1. Indented ordered",
       "  > Indented quote",
+      // Underscore emphasis immediately adjacent to inline tokens (`code`, links, bold, strikethrough)
+      "_[link](https://example.com)_",
+      "_`code`_",
+      "_**bold**_",
+      "__[link](https://example.com)__",
+      "_~~deleted~~_",
+      "**foo**_[link](https://example.com)_",
+      "(_[link](https://example.com)_)",
       // Unsupported constructs on later lines of a block
       "First line\nSecond line[^1]",
       "First line\nSecond\tline",
@@ -351,6 +359,24 @@ describe("renderFastMarkdown", () => {
       expect(fast!.replace(/<blockquote>\n?|\n?<\/blockquote>/g, (m) => m.replace(/\n/g, ""))).toBe(
         ref.replace(/<blockquote>\n?|\n?<\/blockquote>/g, (m) => m.replace(/\n/g, "")),
       );
+    }
+  });
+
+  test("matches react-markdown on lone pipe lines before table delimiters and inside table bodies (GFM 4.10)", () => {
+    for (const sample of [
+      "|\n|---|",
+      "|\n|---|\n|1|",
+      "hello\n|\n|---|",
+      "||\n|---|",
+      "| |\n|---|",
+      "| a |\n| --- |\n|",
+      "| a | b |\n| --- | --- |\n|",
+    ]) {
+      const fast = renderHtml(sample);
+      const ref = renderReferenceHtml(sample);
+      if (fast !== null) {
+        expect(fast, `fast path parity for ${JSON.stringify(sample)}`).toBe(ref);
+      }
     }
   });
 });

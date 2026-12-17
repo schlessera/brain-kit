@@ -2056,31 +2056,6 @@ const runtimeNoticeSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<import("./protocol.js").RuntimeNotice>;
 
-/**
- * Defer materializing and JIT-compiling heavy optional sub-schemas until the
- * field is actually present on an incoming wire frame. Preserves exact Zod
- * output/input types and fail-closed error reporting.
- */
-function deferredOptional<S extends z.ZodType>(
-  getter: () => S,
-  catchUndefined = false,
-): z.ZodOptional<z.ZodType<z.output<S>, z.input<S>>> {
-  return z
-    .unknown()
-    .transform((val, ctx) => {
-      const res = getter().safeParse(val);
-      if (res.success) return res.data as z.output<S>;
-      if (catchUndefined) return undefined as unknown as z.output<S>;
-      for (const issue of res.error.issues) {
-        ctx.addIssue({
-          ...(issue as unknown as z.core.$ZodRawIssue),
-        });
-      }
-      return z.NEVER;
-    })
-    .optional() as unknown as z.ZodOptional<z.ZodType<z.output<S>, z.input<S>>>;
-}
-
 const historyMessageSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     role: z.enum(["user", "assistant"]),
@@ -2088,7 +2063,7 @@ const historyMessageSchema = /* @__PURE__ */ lazySchema(() =>
     thinking: z.string().optional(),
     toolCalls: z.array(
       z.looseObject({
-        policyChange: deferredOptional(() => POLICY_CHANGE_REVIEW_SCHEMA),
+        policyChange: POLICY_CHANGE_REVIEW_SCHEMA.optional(),
         id: z.string(),
         name: z.string(),
         input: z.record(z.string(), z.unknown()),
@@ -2100,16 +2075,16 @@ const historyMessageSchema = /* @__PURE__ */ lazySchema(() =>
     ),
     parts: z.array(messagePartSchema).optional(),
     attachmentCount: z.number().optional(),
-    files: deferredOptional(() => z.array(sharedFileMetaSchema).max(10)),
-    attachmentFiles: deferredOptional(() => z.array(attachmentFileSchema).max(10), true),
-    blocks: deferredOptional(() => z.array(messageBlockSchema)),
+    files: z.array(sharedFileMetaSchema).max(10).optional(),
+    attachmentFiles: z.array(attachmentFileSchema).max(10).optional().catch(undefined),
+    blocks: z.array(messageBlockSchema).optional(),
     source: optionalMessageSource,
     // A replayed answer this build cannot read is dropped, not the history.
     thinkingLevel: thinkingLevelSchema.optional().catch(undefined),
     effectiveThinkingLevel: thinkingLevelSchema.optional().catch(undefined),
-    localAnswer: deferredOptional(() => localAnswerSchema, true),
-    failure: deferredOptional(() => turnFailureSchema, true),
-    runtimeNotice: deferredOptional(() => runtimeNoticeSchema, true),
+    localAnswer: localAnswerSchema.optional().catch(undefined),
+    failure: turnFailureSchema.optional().catch(undefined),
+    runtimeNotice: runtimeNoticeSchema.optional().catch(undefined),
     retryOfTurnId: id.optional().catch(undefined),
     retrySentAt: z.number().int().nonnegative().optional().catch(undefined),
     retryText: z.string().max(MAX_PROMPT_CHARS).optional().catch(undefined),
@@ -2121,7 +2096,7 @@ const historyMessageSchema = /* @__PURE__ */ lazySchema(() =>
       .optional()
       .catch(undefined),
     turnId: id.optional().catch(undefined),
-    journal: deferredOptional(() => turnJournalSummarySchema, true),
+    journal: turnJournalSummarySchema.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<SessionHistoryMessage>;
 
@@ -2159,22 +2134,22 @@ export const attachmentLimitsSchema = /* @__PURE__ */ lazySchema(() =>
 
 export const serverHelloSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
-    safetyCapabilities: deferredOptional(() => safetyCapabilitiesSchema, true),
+    safetyCapabilities: safetyCapabilitiesSchema.optional().catch(undefined),
     // A malformed per-host review offer is dropped: the client reviews one input at a time.
-    safetyHostReview: deferredOptional(() => safetyHostReviewOfferSchema, true),
+    safetyHostReview: safetyHostReviewOfferSchema.optional().catch(undefined),
     type: z.literal("server_hello"),
-    conversationProfile: deferredOptional(() => conversationProfileSchema, true),
+    conversationProfile: conversationProfileSchema.optional().catch(undefined),
     // A malformed live-service roster is dropped rather than costing the whole hello (#3616).
-    conversationProfiles: deferredOptional(() => conversationProfilesSchema, true),
-    liveDefault: deferredOptional(() => liveDefaultSchema, true),
+    conversationProfiles: conversationProfilesSchema.optional().catch(undefined),
+    liveDefault: liveDefaultSchema.optional().catch(undefined),
     // A malformed persona status is dropped rather than costing the whole hello.
-    livePersona: deferredOptional(() => livePersonaStatusSchema, true),
+    livePersona: livePersonaStatusSchema.optional().catch(undefined),
     protocolRev: z.number(),
     principalKey: z.string().max(MAX_ID_CHARS).optional(),
     capabilities: z.record(z.string(), z.boolean()).optional(),
     // A malformed bound is dropped rather than costing the whole hello.
-    sessionDraftLimits: deferredOptional(() => sessionDraftLimitsSchema, true),
-    attachmentLimits: deferredOptional(() => attachmentLimitsSchema, true),
+    sessionDraftLimits: sessionDraftLimitsSchema.optional().catch(undefined),
+    attachmentLimits: attachmentLimitsSchema.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<ServerHello>;
 
@@ -2579,7 +2554,7 @@ export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("session_history"),
     messages: z.array(historyMessageSchema),
     append: z.boolean().optional(),
-    stateRoom: deferredOptional(() => stateRoomObservationSchema, true),
+    stateRoom: stateRoomObservationSchema.optional().catch(undefined),
     ...sessionScoped,
   }),
 ) satisfies z.ZodType<ServerSessionHistory>;

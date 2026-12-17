@@ -23,6 +23,7 @@ const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|[\u0000\t\f\v]/;
 const HTML_ENTITY_RE = /&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/;
 const UNSUPPORTED_PLAIN_RE =
   /[<\\]|&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});|(?:^|[\s\p{P}\p{S}])_+(?=[^\s_])/u;
+const TRAILING_UNDERSCORE_OPEN_RE = /(?:^|[\s\p{P}\p{S}])_+$/u;
 // Superset of GFM §6.5 autolink literals (http/https, www., and emails including 1-letter TLDs and underscored labels).
 const BARE_AUTOLINK_RE =
   /(?:https?:\/\/|www\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)/i;
@@ -101,6 +102,7 @@ const trimEndAscii = (s: string): string => s.replace(/[ ]+$/, "");
 
 function splitTableRow(line: string): string[] {
   let s = trimAscii(line);
+  if (s === "" || s === "|") return [];
   if (s.startsWith("|")) s = s.slice(1);
   if (s.endsWith("|")) s = s.slice(0, -1);
   const cells = s.split("|");
@@ -170,6 +172,9 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
     if (end <= plainStart) return true;
     const slice = text.slice(plainStart, end);
     if (UNSUPPORTED_PLAIN_RE.test(slice) || BARE_AUTOLINK_RE.test(slice)) return false;
+    if (end < len && !UNICODE_WS_RE.test(text[end]!) && TRAILING_UNDERSCORE_OPEN_RE.test(slice)) {
+      return false;
+    }
     out.push(slice);
     return true;
   };

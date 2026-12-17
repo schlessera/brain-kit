@@ -3,7 +3,12 @@ import { z } from "zod";
 import { lazySchema, unwrapSchema } from "../src/lazy-schema.js";
 import { calendarRespondComment } from "@schlessera/brain-common/internal/google-operations";
 import { BLOCK_KINDS, BLOCK_SCHEMA } from "../src/tool-contracts/block-schemas.js";
-import { serverConversationWorkSchema, serverMessageSchema } from "../src/schemas.js";
+import {
+  serverConversationWorkSchema,
+  serverHelloSchema,
+  serverMessageSchema,
+  serverSessionHistorySchema,
+} from "../src/schemas.js";
 
 describe("lazySchema", () => {
   test("defers factory execution until first property access and builds once", () => {
@@ -110,7 +115,39 @@ describe("lazySchema", () => {
     expect<string[]>([...BLOCK_KINDS]).toEqual(unionKinds);
   });
 
-  test("deferredOptional validates present fields fail-closed and preserves catchUndefined semantics", () => {
+  test("exported wire schemas preserve z.toJSONSchema parity (no Transforms error or empty {} degradation)", () => {
+    const helloSchema = z.toJSONSchema(serverHelloSchema) as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    expect(helloSchema.properties?.safetyCapabilities).toBeDefined();
+    expect(Object.keys(helloSchema.properties?.safetyCapabilities ?? {})).not.toEqual([]);
+    expect(helloSchema.properties?.sessionDraftLimits).toBeDefined();
+    expect(Object.keys(helloSchema.properties?.sessionDraftLimits ?? {})).not.toEqual([]);
+
+    const helloInput = z.toJSONSchema(serverHelloSchema, { io: "input" }) as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    expect(Object.keys(helloInput.properties?.safetyCapabilities ?? {})).not.toEqual([]);
+
+    const historySchema = z.toJSONSchema(serverSessionHistorySchema, {
+      io: "input",
+      unrepresentable: "any",
+    }) as {
+      properties?: {
+        stateRoom?: Record<string, unknown>;
+        messages?: { items?: { properties?: Record<string, Record<string, unknown>> } };
+      };
+    };
+    expect(historySchema.properties?.stateRoom).toBeDefined();
+    expect(Object.keys(historySchema.properties?.stateRoom ?? {})).not.toEqual([]);
+    const msgProps = historySchema.properties?.messages?.items?.properties;
+    expect(Object.keys(msgProps?.files ?? {})).not.toEqual([]);
+    expect(Object.keys(msgProps?.blocks ?? {})).not.toEqual([]);
+    expect(Object.keys(msgProps?.failure ?? {})).not.toEqual([]);
+    expect(Object.keys(msgProps?.journal ?? {})).not.toEqual([]);
+  });
+
+  test("serverMessageSchema validates optional history fields fail-closed and preserves catchUndefined semantics", () => {
     // Valid history frame without optional heavy fields passes cleanly.
     const minimal = serverMessageSchema.safeParse({
       type: "session_history",
