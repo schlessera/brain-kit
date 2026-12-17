@@ -1610,6 +1610,7 @@ describe("a retried first message (#5692)", () => {
           onToolApproval={() => {}}
           onAskUserSubmit={() => {}}
           onAskUserCancel={() => {}}
+          onAskUserListSubmit={() => {}}
         />
       </BrainUiProvider>,
     );
