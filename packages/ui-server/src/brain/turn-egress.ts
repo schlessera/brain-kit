@@ -29,7 +29,13 @@ import {
   type NetworkCardController,
   type PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
-import type { NetworkApprovalOffer, NetworkApprovalScope } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  NetworkApprovalOffer,
+  NetworkApprovalScope,
+  NetworkRuleConfirm,
+} from "@schlessera/brain-ui-sdk/protocol";
+import type { NetworkRuleBinding, Receipt } from "./trust-settings.js";
+import { networkRuleAuthority } from "./network-recipient-rules.js";
 import type { Database } from "bun:sqlite";
 import { occurrence, type Occurrence } from "../governance/occurrence.js";
 import type { GovernanceEventInput } from "../governance/events.js";
@@ -113,6 +119,18 @@ const TAINT_SOURCE_WORDING: Readonly<Record<TaintSource, string>> = {
   google_result: "read Google content",
   compute_output: "collected an external compute job's output",
 };
+
+/**
+ * What a Network card says when its "Always allow this host" confirm admits
+ * nothing (#5687). Each names that nothing was allowed.
+ */
+export const NETWORK_RULE_REFUSALS = {
+  unavailable: "Saving a rule is not available here. Nothing was allowed.",
+  not_saved: "The rule could not be saved. Nothing was allowed.",
+  unknown: "Whether the rule was saved is unknown. Nothing was allowed; check Settings → Security.",
+  not_enforced: "The rule was saved but is not enforced yet. Nothing was allowed.",
+  not_covering: "The saved rule does not cover this connection. Nothing was allowed.",
+} as const;
 
 const networkAuthority = (destination: { host: string; port: number }) =>
   `${destination.host.includes(":") ? `[${destination.host}]` : destination.host}:${destination.port}`;
@@ -292,6 +310,21 @@ export async function prepareTurnEgress(options: {
   inferenceAdmission?: {
     admit(signal: AbortSignal, unsettled?: () => void): Promise<string | null>;
     holds(recorded?: (line: Promise<void>) => void): string | null;
+  };
+  /**
+   * "Always allow this host" (#5687), for an interactive turn on a host whose
+   * Settings can publish a recipient rule. `available` is asked each time a
+   * card is offered (the turn's principal may publish now); `commit`
+   * publishes the exact review a card's confirm echoed for that card.
+   */
+  recipientRule?: {
+    available(): boolean;
+    commit(
+      principalId: string,
+      confirm: NetworkRuleConfirm,
+      binding: NetworkRuleBinding,
+      check: () => void,
+    ): Promise<Pick<Receipt, "stage" | "publication" | "enforcement">>;
   };
 }) {
   const calls = createOutwardCalls();
@@ -755,6 +788,25 @@ export async function prepareTurnEgress(options: {
       origin.managedReference || proj.coverage.state !== "complete" || !canPersistGrant
         ? ["once"]
         : ["once", "origin", "session"];
+    // "Always allow this host" (#5687): never for a managed acquisition, a voice
+    // turn (no `recipientRule` is passed) or incomplete coverage, and only for
+    // a destination a saved rule would match exactly.
+    const ruleAuthority = networkRuleAuthority(origin);
+    const offersRule = (proj: ReturnType<typeof safetyProjection>) => {
+      if (
+        !options.recipientRule ||
+        options.origin !== "interactive" ||
+        origin.managedReference ||
+        ruleAuthority === null ||
+        proj.coverage.state !== "complete"
+      )
+        return false;
+      try {
+        return options.recipientRule.available();
+      } catch {
+        return false;
+      }
+    };
     const buildOffer = (
       classes: readonly string[],
       susp: ReturnType<typeof readSuspended>,
@@ -768,6 +820,7 @@ export async function prepareTurnEgress(options: {
       scopes: offeredScopes(proj),
       ...(susp ? { suspendedGrant: true } : {}),
       classes: [...classes],
+      ...(offersRule(proj) ? { recipientRule: true } : {}),
     });
     const buildDescription = (
       susp: ReturnType<typeof readSuspended>,
@@ -861,7 +914,7 @@ export async function prepareTurnEgress(options: {
         recordedGrantClasses = true;
         rememberGrantedClasses(connectionId, grantedClasses ?? currentClasses);
       },
-      async commitScope(scope, principalId, stillClaimed) {
+      async commitScope(scope, principalId, stillClaimed, rule) {
         if (signal.aborted) {
           return {
             ok: false,
@@ -883,6 +936,7 @@ export async function prepareTurnEgress(options: {
         // Approving a network connection explicitly covers `egress_connection` so
         // the approved connection's own exposure (and concurrent settled siblings)
         // never self-suspend the grant just created (#4966, #3595).
+        if (rule !== undefined) return commitRule(rule, principalId, stillClaimed, approvedRev);
         const grantedClasses = [...new Set([...approvedClasses, "egress_connection"])].sort();
         recordedGrantClasses = true;
         rememberGrantedClasses(connectionId, grantedClasses);
@@ -1080,6 +1134,58 @@ export async function prepareTurnEgress(options: {
           onAborted: compensateRevoke,
         };
       },
+    };
+    /**
+     * The confirmed "Always allow this host" (#5687): publish the reviewed rule
+     * for this card, then admit nothing but what the published rule now
+     * admits. The waiting connection is rechecked and proceeds as a rule
+     * admission; a failed, unproved or unenforced publication admits nothing.
+     */
+    const commitRule = async (
+      confirm: NetworkRuleConfirm,
+      principalId: string,
+      stillClaimed: (() => boolean) | undefined,
+      approvedRev: string,
+    ): Promise<Awaited<ReturnType<NonNullable<NetworkCardController["commitScope"]>>>> => {
+      const failed = (reason: string) => ({
+        ok: false as const,
+        cause: "grant_storage_failed" as const,
+        reason,
+      });
+      if (!offersRule(currentProjection()) || ruleAuthority === null)
+        return failed(NETWORK_RULE_REFUSALS.unavailable);
+      let receipt: Pick<Receipt, "stage" | "publication" | "enforcement">;
+      try {
+        receipt = await options.recipientRule!.commit(
+          principalId,
+          confirm,
+          { toolUseId, turnId: options.turnId, authority: ruleAuthority },
+          // The publication fence: a card that stopped holding publishes nothing.
+          () => {
+            if (signal.aborted) throw new Error("The network request stopped waiting.");
+            if (stillClaimed && !stillClaimed())
+              throw new Error(SAFETY_ADMISSION_REFUSALS.evidence_changed);
+            const refusal = networkCard.revalidate(approvedRev);
+            if (refusal) throw new Error(refusal);
+          },
+        );
+      } catch {
+        return failed(NETWORK_RULE_REFUSALS.not_saved);
+      }
+      if (receipt.publication === "unknown") return failed(NETWORK_RULE_REFUSALS.unknown);
+      if (receipt.publication !== "proved") return failed(NETWORK_RULE_REFUSALS.not_saved);
+      if (receipt.stage !== "committed" || receipt.enforcement !== "enforced")
+        return failed(NETWORK_RULE_REFUSALS.not_enforced);
+      if (signal.aborted)
+        return {
+          ok: false,
+          cause: "operation_cancelled",
+          reason: "The network request stopped waiting.",
+        };
+      // Only what the published rule admits now: recheck the destination itself.
+      if (!taint?.recipient(destination)) return failed(NETWORK_RULE_REFUSALS.not_covering);
+      settledByRuleOrClear = true;
+      return { ok: true };
     };
     const decision = await requestToolPermission(options.bridge, {
       toolUseId,

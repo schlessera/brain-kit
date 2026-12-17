@@ -143,11 +143,17 @@ export interface NetworkCardController {
     | { action: "settle_allowed"; reason: string };
   /** Final synchronous revalidation before settling a reply. */
   revalidate(expectedRevision?: string): string | null;
-  /** Host-side grant persistence and sibling settlement for a chosen network scope (#3595). */
+  /**
+   * Host-side grant persistence and sibling settlement for a chosen network
+   * scope (#3595). With `rule`, the confirmed "Always allow this host" review
+   * (#5687): the host publishes that exact reviewed rule, and only a proved,
+   * enforced publication that now covers this destination admits it.
+   */
   commitScope?(
     scope: import("../protocol.js").NetworkApprovalScope | undefined,
     principalId: string,
     stillClaimed?: () => boolean,
+    rule?: import("../protocol.js").NetworkRuleConfirm,
   ): Promise<
     | {
         ok: true;

@@ -19,7 +19,8 @@ import {
 import type { IndexUpdateReceipt } from "./brain/index-update-receipt.js";
 import { CombinedSafetyReviews } from "./governance/combined-safety-reviews.js";
 import { createReferenceOwnerContinuity } from "./brain/reference-owner-resolution.js";
-import { createTrustSettings } from "./brain/trust-settings.js";
+import { createTrustSettings, trustSettingsAuthority } from "./brain/trust-settings.js";
+import { createNetworkRecipientRules } from "./brain/network-recipient-rules.js";
 import { createTrustSettingsRoutes } from "./routes/trust-settings.js";
 import { createTrustGitHubIdentity } from "./brain/trust-github-identity.js";
 import { SafetyHistory } from "./governance/safety-history.js";
@@ -3252,15 +3253,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       originEnforcement: true,
       ...(referenceTools ? { repositoryEnforcement: true as const } : {}),
       github: createTrustGitHubIdentity({ root: config.brainPath, access: githubReferenceAccess }),
-      authority: (id) => {
-        if (authMode !== "password") return null;
-        const p = resolvePrincipal(db, id);
-        return p?.kind === "owner" &&
-          ["password", "passkey"].includes(p.authMethod) &&
-          isUsablePrincipal(p, Date.now())
-          ? JSON.stringify([p.id, p.authMethod, p.credentialId, p.createdAt, p.expiresAt])
-          : null;
-      },
+      authority: trustSettingsAuthority(db, authMode),
       observe: (id, publish) => journal.observeSettingsPolicy(id, publish),
     });
     disposal.own("trust-settings", () => trustSettings.close());
@@ -3309,6 +3302,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     disposal.own("attachment-sweep", stopAttachmentSweep);
     host.originTrust = trustSettings.live;
     host.safetyTrust = trustSettings.live;
+    // A Network card's "Always allow this host" publishes through the same writer (#5687).
+    host.networkRecipientRules = createNetworkRecipientRules(trustSettings);
     app.route(
       "/api",
       createTrustSettingsRoutes({ settings: trustSettings, trustProxy: auth.trustProxy }),

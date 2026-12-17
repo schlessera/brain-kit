@@ -8,6 +8,7 @@ type ConnectionFrame =
   | "dialogue_history"
   | "scope_decision_receipt"
   | "network_grants"
+  | "network_rule_review"
   | "server_hello"
   | "location_request"
   | "error"
@@ -32,6 +33,7 @@ export const connectionFrameHandlers = {
   safety_unavailable: () => {},
   scope_decision_receipt: (msg, context) => context.state.setScopeDecisionReceipt(msg),
   network_grants: (msg, context) => context.state.setNetworkGrants(msg.sessionId, msg.grants),
+  network_rule_review: (msg, context) => context.state.applyNetworkRuleReview(msg),
   server_hello: (msg, context) => {
     context.stores.connection
       .getState()

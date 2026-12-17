@@ -14,6 +14,7 @@ import {
   NetworkApprovalCard,
   type NetworkApprovalScopeChoice,
   type NetworkApprovalState,
+  type NetworkRecipientRuleView,
 } from "@schlessera/brain-ui-kit";
 import { networkAllowKeyChoice } from "@schlessera/brain-ui-kit/internal";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -22,10 +23,31 @@ import { activeChat, useChatStore, type PendingNetworkApproval } from "../../sto
 import { useUIStore } from "../../stores/ui-store.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { singleKey } from "../../lib/single-key.js";
-import { replyToNetworkApproval } from "../../lib/tool-approval.js";
+import { replyToNetworkApproval, requestNetworkRule } from "../../lib/tool-approval.js";
 
 /** Arming duration after initial delivery or an in-place revision update (#4966, #4967). */
 const NETWORK_APPROVAL_ARMING_MS = 500;
+
+/** What the card says when the host could not prepare "Always allow this host" (#5687). */
+const RULE_REFUSALS: Readonly<Record<string, string>> = {
+  unauthorized: "Only the owner, signed in with a password or passkey, can save a rule.",
+  rule_conflict: "A rule for this host already exists. Change it in Settings → Security.",
+  stale_revision: "This request changed. Choose again.",
+  unknown: "This request had already closed.",
+};
+
+/** The card's "Always allow this host" step, when the host offers it (#5687). */
+function ruleView(item: PendingNetworkApproval): NetworkRecipientRuleView | undefined {
+  if (item.network?.recipientRule !== true || item.network.managedReference) return undefined;
+  const rule = item.rule;
+  if (!rule) return { state: "offered" };
+  if (rule.state === "preparing") return { state: "preparing" };
+  if (rule.state === "confirm") return { state: "confirm", authority: rule.review.authority };
+  return {
+    state: "refused",
+    message: RULE_REFUSALS[rule.code] ?? "A rule could not be prepared here.",
+  };
+}
 
 /** Format elapsed wait time as `"Waiting M:SS"`. */
 function formatWaitingTime(elapsedMs: number): string {
@@ -219,6 +241,27 @@ export function ChatApprovalStack({
     }
   }
 
+  /** "Always allow this host" (#5687): ask for the review, confirm it, or leave it. */
+  function ruleAction(group: OriginGroup, action: "request" | "confirm" | "cancel") {
+    if (action === "cancel") {
+      root.stores.chat.getState().setNetworkRule(sessionId, group.oldest.toolUseId, null);
+      return;
+    }
+    // oxlint-disable-next-line react/purity -- a decision handler, not render: the arming window is judged at the press.
+    if (armingMs > 0 && Date.now() - group.latestUpdatedAt < armingMs) return;
+    if (group.anySending) return;
+    if (action === "request") {
+      requestNetworkRule(root, sessionId, send, group.oldest);
+      return;
+    }
+    const rule = group.oldest.rule;
+    if (rule?.state !== "confirm") return;
+    replyToNetworkApproval(root, sessionId, send, group.oldest, {
+      approved: true,
+      rule: rule.review,
+    });
+  }
+
   function handleAllowAll() {
     if (anyArmed) return;
     const target = nonManagedWithSession[0];
@@ -300,6 +343,10 @@ export function ChatApprovalStack({
                 shortcuts={printKeys ? { allow: "a", deny: "d" } : undefined}
                 hideSessionButton={showAllowAll}
                 compact
+                recipientRule={ruleView(group.oldest)}
+                onRequestRule={() => ruleAction(group, "request")}
+                onConfirmRule={() => ruleAction(group, "confirm")}
+                onCancelRule={() => ruleAction(group, "cancel")}
                 onSelectScope={(scope) => decideGroup(group, { approved: true, scope })}
                 onAllow={() => decideGroup(group, { approved: true })}
                 onDeny={() => decideGroup(group, { approved: false })}

@@ -34,6 +34,8 @@ type ApprovalsSliceSlice = Pick<
   | "markGoogleReadGrant"
   | "markNetworkApprovalSending"
   | "resetNetworkApprovalSending"
+  | "setNetworkRule"
+  | "applyNetworkRuleReview"
   | "applyToolResolution"
   | "requestToolApproval"
   | "applyVoicePermission"
@@ -288,6 +290,42 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           }),
         };
       }),
+
+    setNetworkRule: (key, toolUseId, rule) =>
+      mutateBuffer(key, (chat) => {
+        const list = chat.networkApprovals;
+        if (!list?.some((item) => item.toolUseId === toolUseId)) return {};
+        return {
+          networkApprovals: list.map((item) => {
+            if (item.toolUseId !== toolUseId) return item;
+            const { rule: _rule, ...rest } = item;
+            return rule ? { ...rest, rule } : rest;
+          }),
+        };
+      }),
+
+    applyNetworkRuleReview: (msg) => {
+      const state = get();
+      const keys: ChatKey[] = [
+        ...(state.activeSessionId ? [state.activeSessionId] : []),
+        ...Object.keys(state.buffers).filter((k) => k !== state.activeSessionId),
+        null,
+      ];
+      for (const key of keys) {
+        const buf = key === null ? state.draft : state.buffers[key];
+        const item = buf?.networkApprovals?.find((pending) => pending.toolUseId === msg.toolUseId);
+        // Only a step this screen started is answered; a review nobody asked for here is dropped.
+        if (!item || item.rule?.state !== "preparing") continue;
+        get().setNetworkRule(
+          key,
+          msg.toolUseId,
+          msg.review
+            ? { state: "confirm", review: msg.review }
+            : { state: "refused", code: msg.refused?.code ?? "unavailable" },
+        );
+        return;
+      }
+    },
 
     applyToolResolution: (msg) => {
       const state = get();

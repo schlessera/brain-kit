@@ -119,6 +119,17 @@ export interface Receipt {
   enforcement: "unavailable" | "enforced";
   reason: string | null;
 }
+/**
+ * The Network card an "Always allow this host" review was prepared for
+ * (#5687): its request, its turn and the canonical `host:port` it allows.
+ * Only that card's confirm may commit the review, and an ordinary Settings
+ * commit never may.
+ */
+export interface NetworkRuleBinding {
+  toolUseId: string;
+  turnId: string;
+  authority: string;
+}
 interface Payload {
   input: Prepare;
   reviewId: string;
@@ -142,6 +153,7 @@ interface Payload {
         ruleOccurrenceId: string;
         requestId: string | null;
       };
+  networkRule?: NetworkRuleBinding;
 }
 interface Row {
   principal_id: string;
@@ -204,6 +216,23 @@ function edit(text: string | null, rules: TrustRule[]): string {
   )
     throw new TrustSettingsError("unsupported_layout");
   return after;
+}
+/**
+ * Who may publish a trust rule (Settings and a Network card's "Always allow
+ * this host", #5687): on a password-mode host, a usable owner signed in by
+ * password or passkey. The fingerprint changes with the credential and its
+ * lifetime, so a review prepared under one sign-in never commits under another.
+ */
+export function trustSettingsAuthority(db: Database, authMode: string) {
+  return (id: string): string | null => {
+    if (authMode !== "password") return null;
+    const p = resolvePrincipal(db, id);
+    return p?.kind === "owner" &&
+      ["password", "passkey"].includes(p.authMethod) &&
+      isUsablePrincipal(p, Date.now())
+      ? JSON.stringify([p.id, p.authMethod, p.credentialId, p.createdAt, p.expiresAt])
+      : null;
+  };
 }
 export function createTrustSettings(options: {
   root: string;
@@ -856,6 +885,14 @@ export function createTrustSettings(options: {
         });
       });
     },
+    /** Whether this principal may publish a rule now: the same authority every
+     * prepare and commit asks, never a body or channel claim (#5687). */
+    authorized: (principal: string) => !!options.authority(principal),
+    /** The Network card a review was prepared for (#5687), or undefined for any
+     * other review. Throws as `read` does for an unknown or foreign request. */
+    networkRule(principal: string, request: string) {
+      return (JSON.parse(row(principal, request).payload) as Payload).networkRule;
+    },
     /** Internal binding; ordinary Settings commits cannot publish a combined review. */
     safetyReview(principal: string, request: string) {
       return (JSON.parse(row(principal, request).payload) as Payload).safetyReview;
@@ -931,8 +968,10 @@ export function createTrustSettings(options: {
       safetyReview?: Payload["safetyReview"] | (() => Promise<Payload["safetyReview"]>),
       /** Host-only: the stable owner the reviewed input itself was read from (#3615).
        * A repository whose fresh identity names another owner refuses before any
-       * operation or verdict is prepared. Never a browser field. */
-      expect?: { githubOwnerId: string },
+       * operation or verdict is prepared. With `networkRule`, the Network card
+       * this review is for (#5687): only that card's confirm may commit it.
+       * Never a browser field. */
+      expect?: { githubOwnerId?: string; networkRule?: NetworkRuleBinding },
     ) {
       const auth = authority(principal),
         input = TrustPrepareSchema.parse(raw);
@@ -1017,7 +1056,10 @@ export function createTrustSettings(options: {
           } catch {
             throw new TrustSettingsError("repository_identity_unavailable", 503);
           }
-          if (expect && githubIdentity.ownerId !== expect.githubOwnerId)
+          if (
+            expect?.githubOwnerId !== undefined &&
+            githubIdentity.ownerId !== expect.githubOwnerId
+          )
             throw new TrustSettingsError("repository_identity_changed", 409);
         }
         if (
@@ -1040,6 +1082,7 @@ export function createTrustSettings(options: {
               ? { coverage: domainRuleCoverage(covered.domain) }
               : {}),
           ...(githubIdentity ? { githubIdentity } : {}),
+          ...(expect?.networkRule ? { networkRule: expect.networkRule } : {}),
         };
         let resolvedSafetyReview: Payload["safetyReview"];
         if (typeof safetyReview === "function") {
@@ -1107,6 +1150,9 @@ export function createTrustSettings(options: {
       raw: unknown,
       signal?: AbortSignal,
       safety?: { binding: NonNullable<Payload["safetyReview"]>; check(): void },
+      /** A Network card's confirm (#5687): its binding must be the one the review
+       * was prepared for, and `check` runs at every publication fence. */
+      networkRule?: { binding: NetworkRuleBinding; check(): void },
     ) {
       const input: Commit = TrustCommitSchema.parse(raw);
       row(principal, input.requestId);
@@ -1117,6 +1163,8 @@ export function createTrustSettings(options: {
           const r = row(principal, input.requestId),
             payload = JSON.parse(r.payload) as Payload;
           if (JSON.stringify(payload.safetyReview) !== JSON.stringify(safety?.binding))
+            throw new TrustSettingsError("request_conflict");
+          if (JSON.stringify(payload.networkRule) !== JSON.stringify(networkRule?.binding))
             throw new TrustSettingsError("request_conflict");
           if (
             payload.reviewId !== input.reviewId ||
@@ -1156,6 +1204,7 @@ export function createTrustSettings(options: {
               signal?.throwIfAborted();
               if (!publicationOpen) throw new TrustSettingsError("publication_failed");
               safety?.check();
+              networkRule?.check();
               row(principal, input.requestId);
               identityAuthority?.();
               if (r.expires_at < now()) throw new TrustSettingsError("request_expired");

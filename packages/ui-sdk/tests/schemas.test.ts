@@ -58,6 +58,13 @@ describe("clientMessageSchema", () => {
       { type: "cancel", sessionId: "s1" },
       { type: "session_resume", sessionId: "s1" },
       { type: "approval_resend", sessionId: "s1", toolUseId: "t1" },
+      // "Always allow this host" (#5687): the review request, and the confirm echoing it.
+      { type: "network_rule_prepare", toolUseId: "t1", turnId: "turn-1", revision: "r1" },
+      {
+        type: "tool_approval",
+        toolUseId: "t1",
+        networkRule: { requestId: "q1", reviewId: "v1", reviewedBytesHash: "a".repeat(64) },
+      },
       { type: "ask_user_response", requestId: "r1", answers: { Q: "A" } },
       { type: "ask_user_cancel", requestId: "r1" },
       { type: "ask_user_form_response", requestId: "r1", answers: { n: "Reason" } },
@@ -113,6 +120,24 @@ describe("clientMessageSchema", () => {
       { type: "approval_resend", sessionId: "s1" },
       { type: "approval_resend", toolUseId: "t1" },
       { type: "approval_resend", sessionId: "", toolUseId: "t1" },
+      { type: "network_rule_prepare" }, // no toolUseId
+      // A rule is never a scope, and its confirm carries exactly the reviewed identity.
+      { type: "tool_approval", toolUseId: "t1", networkScope: "rule" },
+      {
+        type: "tool_approval",
+        toolUseId: "t1",
+        networkRule: { requestId: "q1", reviewId: "v1", reviewedBytesHash: "not-a-digest" },
+      },
+      {
+        type: "tool_approval",
+        toolUseId: "t1",
+        networkRule: {
+          requestId: "q1",
+          reviewId: "v1",
+          reviewedBytesHash: "a".repeat(64),
+          rule: { recipientWhileRestricted: true },
+        },
+      },
       { type: "location_error", requestId: "r", code: 9, message: "m" },
       { type: "location_response", requestId: "r", coords: { latitude: "x" }, timestamp: 1 },
       { type: "mask_response", requestId: "r" }, // no mask

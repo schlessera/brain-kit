@@ -5098,6 +5098,54 @@ through the HTTP grant routes (affecting later connections only). Nothing here
 enters provider history.
 
 
+<a id="standing-recipient-rule-from-a-network-card-additive-0460-5687"></a>
+
+## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
+
+A tainted interactive `Network` card may offer "Always allow this host": its
+`network` offer carries `recipientRule: true` (`NetworkApprovalOffer`). The host
+sets it only for a non-managed destination whose host is already canonical, with
+complete safety coverage, on a turn whose principal may publish a trust rule
+(password-mode owner signed in by password or passkey, Linux preparation and
+origin enforcement). `NetworkApprovalScope` is unchanged; older clients ignore
+the field.
+
+The choice takes two server steps:
+
+```
+client → { type: "network_rule_prepare", toolUseId, turnId?, revision? }
+host   → { type: "network_rule_review", toolUseId, turnId?, review?, refused? }
+client → { type: "tool_approval", toolUseId, turnId?, revision?, channel: "card",
+           networkRule: { requestId, reviewId, reviewedBytesHash } }
+```
+
+`network_rule_prepare` saves nothing and leaves the card pending. The host
+reads the destination from its own offer, never the frame, and answers only the
+asking socket. `review` (`NetworkRuleReview`) carries the confirm's identity
+(`requestId`, `reviewId`, `reviewedBytesHash`), the canonical `authority`
+(`host:port`, punycode), the `selector` saved (`tunnel_authority` or
+`web_origin`, with `scheme` for the latter) and `expiresAt`. `refused.code` is
+`unknown` (no such card for this account), `unavailable`, `stale_revision`,
+`unauthorized`, `rule_conflict`, `provenance_unavailable`,
+`enforcement_unavailable` or another Settings error code.
+
+A `tool_approval` carrying `networkRule` (`NetworkRuleConfirm`, a strict object)
+never also carries `networkScope`. The host applies it only when the card
+offers `recipientRule`, the answering principal may publish now, the channel is
+not voice and the review was prepared by that principal for that very card;
+otherwise it settles nothing and redelivers the card, as for an unadvertised
+scope. Applied, it publishes the reviewed rule (`recipientWhileRestricted: true`,
+`incomingContent: false`) through the protected Settings writer. Only a proved,
+enforced publication that now covers the destination admits the waiting
+connection, as a rule admission; the card then settles with `tool_resolution`
+`outcome: "granted"` and `reason: "Always allowed · <authority>"`. Any other
+outcome expires the card with `expiryCause: "grant_storage_failed"` and a
+reason that says nothing was allowed. Publishing bumps the trust revision, so
+other pending cards whose admission depends on it settle or are withdrawn as
+for any trust change. The rule appears in Settings → Security like any other
+and its removal affects later connections only. Nothing here enters provider
+history.
+
 ## Google read approvals (additive, #4207)
 
 `tool_approval_request.kind` accepts `google`. A Google input must match exactly

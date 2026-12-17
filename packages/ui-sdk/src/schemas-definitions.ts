@@ -222,6 +222,10 @@ import type {
   ClientMessage,
   ClientSessionResume,
   ClientApprovalResend,
+  ClientNetworkRulePrepare,
+  NetworkRuleConfirm,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   ApprovalChannel,
   ClientToolApproval,
   ClientToolDenial,
@@ -589,7 +593,33 @@ export const networkApprovalOfferSchema = z.looseObject({
   scopes: z.array(networkApprovalScopeSchema).max(8),
   suspendedGrant: z.boolean().optional(),
   classes: z.array(z.string().min(1).max(64)).max(32).optional(),
+  recipientRule: z.boolean().optional(),
 }) satisfies z.ZodType<NetworkApprovalOffer>;
+
+/** The reviewed identity a Network card's "Always allow this host" confirm echoes (additive, #5687). */
+export const networkRuleConfirmSchema = z.strictObject({
+  requestId: id,
+  reviewId: id,
+  reviewedBytesHash: z.string().regex(/^[a-f0-9]{64}$/u),
+}) satisfies z.ZodType<NetworkRuleConfirm>;
+
+export const networkRuleReviewSchema = z.looseObject({
+  requestId: id,
+  reviewId: id,
+  reviewedBytesHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  authority: z.string().min(1).max(270),
+  selector: z.enum(["tunnel_authority", "web_origin"]),
+  scheme: z.enum(["http", "https"]).optional(),
+  expiresAt: z.number().int().nonnegative(),
+}) satisfies z.ZodType<NetworkRuleReview>;
+
+export const serverNetworkRuleReviewSchema = z.looseObject({
+  type: z.literal("network_rule_review"),
+  toolUseId: id,
+  turnId: id.optional(),
+  review: networkRuleReviewSchema.optional(),
+  refused: z.looseObject({ code: z.string().min(1).max(64) }).optional(),
+}) satisfies z.ZodType<ServerNetworkRuleReview>;
 
 export const networkGrantViewSchema = z.looseObject({
   grantId: id,
@@ -644,6 +674,7 @@ export const clientToolApprovalSchema = z.looseObject({
   turnId: id.optional(),
   revision: id.optional(),
   networkScope: networkApprovalScopeSchema.optional(),
+  networkRule: networkRuleConfirmSchema.optional(),
 }) satisfies z.ZodType<ClientToolApproval>;
 
 export const clientToolDenialSchema = z.looseObject({
@@ -671,6 +702,14 @@ export const clientApprovalResendSchema = z.looseObject({
   sessionId: id,
   toolUseId: id,
 }) satisfies z.ZodType<ClientApprovalResend>;
+
+/** Ask the host to review saving a pending Network card's destination as a rule (additive, #5687). */
+export const clientNetworkRulePrepareSchema = z.looseObject({
+  type: z.literal("network_rule_prepare"),
+  toolUseId: id,
+  turnId: id.optional(),
+  revision: id.optional(),
+}) satisfies z.ZodType<ClientNetworkRulePrepare>;
 
 const askUserAnnotationSchema = z.looseObject({
   preview: z.string().max(MAX_ANSWER_CHARS).optional(),
@@ -1526,6 +1565,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   clientCancelSchema,
   clientSessionResumeSchema,
   clientApprovalResendSchema,
+  clientNetworkRulePrepareSchema,
   clientAskUserResponseSchema,
   clientAskUserCancelSchema,
   clientAskUserListResponseSchema,
@@ -3390,6 +3430,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
   serverConversationPermissionSchema,
   serverLiveSettingsSchema,
   serverNetworkGrantsSchema,
+  serverNetworkRuleReviewSchema,
 ]) satisfies z.ZodType<ServerMessage>;
 
 /**

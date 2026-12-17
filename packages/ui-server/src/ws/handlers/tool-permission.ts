@@ -10,6 +10,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { safetyAdmissionRefusalCause } from "@schlessera/brain-ui-sdk/server";
 import { redeliverApproval } from "../resend.js";
+import { TrustSettingsError } from "../../brain/trust-settings.js";
 
 import {
   inTurnAudience,
@@ -217,6 +218,25 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
       return;
     }
   }
+  // "Always allow this host" (#5687): only the confirm of a review prepared for
+  // this very card, by a principal who may publish a rule now, is applied. Any
+  // other frame carrying a rule publishes nothing and leaves the card pending.
+  let ruleAuthority: string | undefined;
+  if (msg.networkRule !== undefined) {
+    ruleAuthority = networkRuleConfirmAuthority(ctx, pending, msg);
+    if (ruleAuthority === undefined) {
+      host.log.emit({
+        severityText: "WARN",
+        body: "network rule confirm refused",
+        attributes: {
+          "tool.name": pending.request.toolName,
+          "toolUse.id": pending.request.toolUseId,
+        },
+      });
+      redeliverApproval(ctx.host, ctx.ws, pending);
+      return;
+    }
+  }
   const claimed = coordinator.claimApproval(msg.toolUseId, (p) => p === pending);
   if (!claimed) {
     replyResolution(ctx, msg.toolUseId, msg.turnId);
@@ -228,6 +248,7 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
       msg.networkScope,
       connection.authorization.principalId,
       () => coordinator.isApprovalClaimed(msg.toolUseId, claimed),
+      msg.networkRule,
     );
     if (!committed.ok) {
       coordinator.expireApproval(
@@ -246,6 +267,7 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
         principalId: connection.authorization.principalId,
         ...(msg.channel ? { channel: msg.channel } : {}),
         ...(committed.scope ? { networkScope: committed.scope } : {}),
+        ...(ruleAuthority ? { reason: `Always allowed · ${ruleAuthority}` } : {}),
       },
     );
     if (settled) {
@@ -325,6 +347,95 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
       ...(msg.channel ? { channel: msg.channel } : {}),
     },
   );
+};
+
+/**
+ * The `host:port` a confirm of "Always allow this host" saves (#5687), or
+ * undefined when this reply may not apply it: the card offers no rule, the
+ * reply also names a scope, the answering principal may not publish a rule
+ * now, or the echoed review was not prepared by this principal for this card.
+ */
+function networkRuleConfirmAuthority(
+  { host, connection }: HandlerContext,
+  pending: PendingApproval,
+  msg: { toolUseId: string; networkScope?: unknown; networkRule?: { requestId: string } },
+): string | undefined {
+  const rules = host.networkRecipientRules;
+  const principalId = connection.authorization.principalId;
+  if (
+    !rules ||
+    !msg.networkRule ||
+    msg.networkScope !== undefined ||
+    pending.request.network?.recipientRule !== true ||
+    pending.request.network.managedReference === true ||
+    !pending.request.networkCard?.commitScope ||
+    !rules.available(principalId)
+  )
+    return undefined;
+  let binding: ReturnType<typeof rules.binding>;
+  try {
+    binding = rules.binding(principalId, msg.networkRule.requestId);
+  } catch {
+    return undefined;
+  }
+  return binding && binding.toolUseId === msg.toolUseId && binding.turnId === pending.turnId
+    ? binding.authority
+    : undefined;
+}
+
+/**
+ * `network_rule_prepare` (#5687): review saving a pending Network card's
+ * destination as a standing recipient rule, answered to this socket alone. The
+ * destination comes from the host's own offer, never the frame. Nothing is
+ * published and the card stays pending.
+ */
+export const handleNetworkRulePrepare: ClientMessageHandler<"network_rule_prepare"> = async (
+  ctx,
+  msg,
+) => {
+  const { host, connection, requireEcho } = ctx;
+  const refuse = (code: string) =>
+    host.sendMessage(ctx.ws, {
+      type: "network_rule_review",
+      toolUseId: msg.toolUseId,
+      ...(msg.turnId ? { turnId: msg.turnId } : {}),
+      refused: { code },
+    });
+  const pending = host.coordinator.pendingApprovals.get(msg.toolUseId);
+  // Another account's or an unknown card is answered alike, so it learns nothing (#4594).
+  if (
+    !pending ||
+    !turnIdMatches(pending, msg.turnId, requireEcho) ||
+    answerRefusal(ctx, pending) !== null
+  )
+    return refuse("unknown");
+  const offer = pending.request.network;
+  const rules = host.networkRecipientRules;
+  const principalId = connection.authorization.principalId;
+  if (!rules || offer?.recipientRule !== true || offer.managedReference === true)
+    return refuse("unavailable");
+  if (isStaleOrArmingReply(pending, msg.revision)) {
+    redeliverApproval(ctx.host, ctx.ws, pending);
+    return refuse("stale_revision");
+  }
+  if (!rules.available(principalId)) return refuse("unauthorized");
+  try {
+    const review = await rules.prepare(principalId, {
+      toolUseId: msg.toolUseId,
+      turnId: pending.turnId,
+      destination: offer,
+    });
+    // A card that settled meanwhile needs no review; its confirm would apply to nothing.
+    if (host.coordinator.pendingApprovals.get(msg.toolUseId) !== pending) return refuse("unknown");
+    host.sendMessage(ctx.ws, {
+      type: "network_rule_review",
+      toolUseId: msg.toolUseId,
+      turnId: pending.turnId,
+      review,
+    });
+  } catch (error) {
+    refuse(error instanceof TrustSettingsError ? error.code : "unavailable");
+  }
 };
 
 export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) => {
