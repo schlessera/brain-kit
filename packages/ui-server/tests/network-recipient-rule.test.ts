@@ -105,6 +105,8 @@ async function openRuleHarness(
     ttlSeconds: 3600,
   });
   let owner = true;
+  // The Settings clock, moved forward to let a review expire.
+  let skew = 0;
   let checkpoint = options.checkpoint;
   const settings = createTrustSettings({
     root,
@@ -119,6 +121,7 @@ async function openRuleHarness(
       await operation();
     },
     checkpoint: (stage) => checkpoint?.(stage),
+    now: () => Date.now() + skew,
   });
   await settings.snapshot();
   const rules = createNetworkRecipientRules(settings);
@@ -315,6 +318,9 @@ async function openRuleHarness(
     confirm,
     policyRules,
     egressRecords,
+    advanceSettingsClock(ms: number) {
+      skew += ms;
+    },
     setOwner(value: boolean) {
       owner = value;
     },
@@ -658,6 +664,39 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
     } finally {
       island.stop(true);
       other.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a confirm whose review expired keeps its card pending and asks for a fresh review", async () => {
+    const h = await openRuleHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    try {
+      const a = await h.openTurn("turn-a", "chat-a");
+      await h.taint("turn-a", "chat-a");
+      await h.writer.idle();
+      const waiting = connectViaProxy(a.egress.socketPath, `127.0.0.2:${island.port}`);
+      await waitFor(() => h.cards().length === 1, "card");
+      const card = h.cards()[0]!;
+      const expired = (await h.prepare(card)).review!;
+      // The confirm stays open past the review's 15 minutes.
+      h.advanceSettingsClock(16 * 60_000);
+      const before = h.reviews().length;
+      await h.confirm(card, expired);
+      expect(h.policyRules(), "EXPIRED_CONFIRM_PUBLISHES_NOTHING").toEqual([]);
+      expect(
+        h.host.coordinator.pendingApprovals.has(card.toolUseId),
+        "EXPIRED_CONFIRM_LEAVES_THE_CARD_PENDING",
+      ).toBe(true);
+      expect(h.reviews().slice(before), "EXPIRED_CONFIRM_ASKS_FOR_A_FRESH_REVIEW").toEqual([
+        expect.objectContaining({ toolUseId: card.toolUseId, refused: { code: "review_expired" } }),
+      ]);
+      const fresh = (await h.prepare(h.latest(card.toolUseId))).review!;
+      expect(fresh.requestId, "EXPIRED_REVIEW_IS_NOT_REUSED").not.toBe(expired.requestId);
+      await h.confirm(card, fresh);
+      expect(await waiting, "FRESH_REVIEW_ADMITS").toStartWith("HTTP/1.1 200");
+    } finally {
+      island.stop(true);
       await h.close();
     }
   });

@@ -896,10 +896,13 @@ export function createTrustSettings(options: {
     /** The policy base a review was prepared against (#5687): a confirm whose base
      * the policy has moved past would only be refused at publication. */
     reviewBase(principal: string, request: string) {
-      const { input } = JSON.parse(row(principal, request).payload) as Payload;
+      const r = row(principal, request),
+        { input } = JSON.parse(r.payload) as Payload;
       return {
         expectedTrustRevision: input.expectedTrustRevision,
         expectedPolicyHash: input.expectedPolicyHash,
+        prepared: r.stage === "prepared",
+        expired: r.expires_at < now(),
       };
     },
     /** The newest still-prepared, unexpired review this principal made for one

@@ -35,6 +35,7 @@ const RULE_REFUSALS: Readonly<Record<string, string>> = {
   rule_refused: "Settings cannot take another rule. Review your rules in Settings → Security.",
   stale_revision: "This request changed. Choose again.",
   review_stale: "Your rules changed since this was prepared. Choose again to review it.",
+  review_expired: "This review expired. Choose again to review it.",
   unknown: "This request had already closed.",
 };
 

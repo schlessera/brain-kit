@@ -236,19 +236,19 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
       redeliverApproval(ctx.host, ctx.ws, pending);
       return;
     }
-    // A review the policy has moved past (another rule saved since) would publish
-    // nothing: the card stays pending and asks for a fresh review (#5687 review 6).
-    if (
-      !(await host.networkRecipientRules!.current(
-        connection.authorization.principalId,
-        msg.networkRule.requestId,
-      ))
-    ) {
+    // A review that expired, or that the policy has moved past (another rule saved
+    // since), would publish nothing: the card stays pending and asks for a fresh
+    // review (#5687 reviews 6 and 7).
+    const stale = await host.networkRecipientRules!.current(
+      connection.authorization.principalId,
+      msg.networkRule.requestId,
+    );
+    if (stale) {
       host.sendMessage(ctx.ws, {
         type: "network_rule_review",
         toolUseId: msg.toolUseId,
         ...(msg.turnId ? { turnId: msg.turnId } : {}),
-        refused: { code: "review_stale" },
+        refused: { code: stale },
       });
       redeliverApproval(ctx.host, ctx.ws, pending);
       return;

@@ -162,21 +162,28 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
       return review(prepared);
     },
     /**
-     * Whether a prepared review still applies to the current policy (#5687
-     * review 6). Another rule saved since makes it stale: its confirm would
-     * publish nothing, so the card asks for a fresh review instead.
+     * Why a prepared review can no longer be confirmed, or null when it can
+     * (#5687 reviews 6 and 7): its 15 minutes ran out (`review_expired`), or
+     * the policy moved past its base, another rule saved since, or it was
+     * already used (`review_stale`). Either would publish nothing, so the card
+     * stays pending and asks for a fresh review instead.
      */
-    async current(principalId: string, requestId: string): Promise<boolean> {
+    async current(
+      principalId: string,
+      requestId: string,
+    ): Promise<"review_expired" | "review_stale" | null> {
       try {
         const base = settings.reviewBase(principalId, requestId);
+        if (base.expired) return "review_expired";
         const policy = await settings.list(principalId);
-        return (
-          !policy.error &&
+        return !policy.error &&
+          base.prepared &&
           policy.revision === base.expectedTrustRevision &&
           policy.policyHash === base.expectedPolicyHash
-        );
+          ? null
+          : "review_stale";
       } catch {
-        return false;
+        return "review_stale";
       }
     },
     /** The card a prepared review belongs to; throws for an unknown or foreign request. */
