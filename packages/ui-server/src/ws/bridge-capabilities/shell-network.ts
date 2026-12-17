@@ -35,11 +35,6 @@ function shownHost(canonical: string): string {
     : canonical;
 }
 
-/** A hostname as the note shows it: canonicalised, then capped in length. */
-export function shellNoteHost(value: string): string {
-  return shownHost(canonicalNoteHost(value));
-}
-
 /**
  * The fixed note for one shell call's window, or null when it raised no card.
  * Identical card states give byte-identical text: entries are one per host and

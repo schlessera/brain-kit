@@ -8,7 +8,6 @@ import {
   SHELL_NOTE_MAX_HOST_CHARS,
   SHELL_NOTE_MAX_HOSTS,
   shellNetworkNote,
-  shellNoteHost,
   type ShellNetworkCardState,
 } from "../src/ws/bridge-capabilities/shell-network.js";
 
@@ -91,15 +90,19 @@ describe("shell call windows (#5710)", () => {
   });
 });
 
+/** The host as one lone pending card's note shows it. */
+const shown = (host: string) =>
+  /cards: (.*) \(still pending\)\./.exec(
+    shellNetworkNote([{ host, state: "pending" }], false)!,
+  )?.[1];
+
 describe("the note's wording (#5710)", () => {
   test("hosts are canonicalised, cut to length and capped with 'and N more'", () => {
-    expect(shellNoteHost("BÜCHER.Example."), "PUNYCODE_LOWER_CASE").toBe("xn--bcher-kva.example");
-    expect(shellNoteHost("[2001:DB8::1]"), "IPV6_BARE_LOWER").toBe("2001:db8::1");
+    expect(shown("BÜCHER.Example."), "PUNYCODE_LOWER_CASE").toBe("xn--bcher-kva.example");
+    expect(shown("[2001:DB8::1]"), "IPV6_BARE_LOWER").toBe("2001:db8::1");
     const long = `${"a".repeat(80)}.example`;
-    expect(shellNoteHost(long), "LONG_HOST_CUT").toBe(
-      `${"a".repeat(SHELL_NOTE_MAX_HOST_CHARS - 3)}...`,
-    );
-    expect(shellNoteHost("ithaca example\n"), "NO_RAW_CONTROL_OR_SPACE").not.toMatch(/[\s]/);
+    expect(shown(long), "LONG_HOST_CUT").toBe(`${"a".repeat(SHELL_NOTE_MAX_HOST_CHARS - 3)}...`);
+    expect(shown("ithaca example\n"), "NO_RAW_CONTROL_OR_SPACE").not.toMatch(/[\s]/);
     const hosts = Array.from({ length: SHELL_NOTE_MAX_HOSTS + 3 }, (_, i) => `isle-${i}.example`);
     const note = shellNetworkNote(
       [
