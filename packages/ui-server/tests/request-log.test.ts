@@ -109,12 +109,14 @@ describe("request log — every other path", () => {
     await app.fetch(new Request("http://localhost/api/vpn-check", { method: "POST" }));
 
     expect(
-      observability.logs.find({ scope: "http" }).map((r) => [
-        r.attributes.path,
-        r.attributes.status,
-        r.attributes["auth.principal.id"],
-        r.attributes["auth.principal.label"],
-      ]),
+      observability.logs
+        .find({ scope: "http" })
+        .map((r) => [
+          r.attributes.path,
+          r.attributes.status,
+          r.attributes["auth.principal.id"],
+          r.attributes["auth.principal.label"],
+        ]),
     ).toEqual([
       ["/api/status", 200, "penelope-id", "Penelope"],
       ["/api/vpn-check", 404, "penelope-id", "Penelope"],

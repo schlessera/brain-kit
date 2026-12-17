@@ -8,12 +8,12 @@ import type { AppEnv } from "../app-env.js";
  * (every 3 s while offline). Their successful answers made up most of the
  * server log, so only a failing or slow answer on them is logged.
  */
-export const POLL_PATHS: ReadonlySet<string> = new Set(["/api/health", "/api/vpn-check"]);
+const POLL_PATHS: ReadonlySet<string> = new Set(["/api/health", "/api/vpn-check"]);
 
 /** A poll answer at least this slow is logged even when it succeeded, so a stall stays visible. */
 export const POLL_SLOW_MS = 1000;
 
-export interface RequestLogOptions {
+interface RequestLogOptions {
   log: Logger;
   /** Wall clock in ms. Default `Date.now`; injected so tests control a request's duration. */
   now?: () => number;
