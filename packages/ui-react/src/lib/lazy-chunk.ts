@@ -60,9 +60,10 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
     return promise;
   }
 
-  function EagerPending(props: Record<string, unknown>) {
+  const Wrapper = ((props: Record<string, unknown>) => {
     const [, setTick] = useState(0);
     useEffect(() => {
+      if (loaded || loadError) return;
       let live = true;
       void ensure().then(() => {
         if (live) setTick((n) => n + 1);
@@ -74,12 +75,6 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
     if (loadError) throw loadError;
     if (loaded) return createElement(loaded, props);
     return fallback ? fallback() : null;
-  }
-
-  const Wrapper = ((props: Record<string, unknown>) => {
-    if (loadError) throw loadError;
-    if (loaded) return createElement(loaded, props);
-    return createElement(EagerPending, props);
   }) as unknown as T & { preload(): void };
 
   Wrapper.preload = () => {

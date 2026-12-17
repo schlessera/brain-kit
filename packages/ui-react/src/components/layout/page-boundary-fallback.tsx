@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState } from "@schlessera/brain-ui-kit";
 import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -8,6 +8,7 @@ import { subscribeUpdateHolds, updateHeld } from "../../lib/update-holds.js";
 import { hasUnsentText } from "../../hooks/use-service-worker-updates.js";
 import {
   isStaleChunk,
+  lazyChunk,
   markReload,
   readReloadMarker,
   staleChunkReloadDecision,
@@ -15,13 +16,24 @@ import {
 } from "../../lib/lazy-chunk.js";
 import { providerMessageInclusion } from "../../lib/turn-failure.js";
 import { CLIENT_RELEASE } from "../../lib/stats/software.js";
-import { componentNames } from "./page-boundary.js";
-import {
-  CHAT_REVIEW_COPY,
-  DiagnosticReview,
-  type ReviewCopy,
-} from "../report/diagnostic-review.js";
-import type { ErrorBoundaryFallback } from "./error-boundary.js";
+import type { ReviewCopy } from "../report/diagnostic-review.js";
+import { ErrorBoundary, type ErrorBoundaryFallback } from "./error-boundary.js";
+
+const LazyDiagnosticReview = lazyChunk(() =>
+  import("../report/diagnostic-review.js").then((m) => ({ default: m.DiagnosticReview })),
+);
+
+/** Component names from a React component stack: identifiers only, never paths or URLs. */
+export function componentNames(stack: string | null | undefined, limit = 12): string[] {
+  if (!stack) return [];
+  const names: string[] = [];
+  for (const line of stack.split("\n")) {
+    const match = /^\s*(?:at\s+)?([A-Za-z_$][\w$]*)/.exec(line.replace(/^\s*in\s+/, ""));
+    if (match && match[1] !== "at" && !names.includes(match[1]!)) names.push(match[1]!);
+    if (names.length >= limit) break;
+  }
+  return names;
+}
 
 const PAGE_NAMES: Record<ActiveView, string> = {
   chat: "Chat",
@@ -30,9 +42,17 @@ const PAGE_NAMES: Record<ActiveView, string> = {
 };
 
 const PAGE_REVIEW_COPY: ReviewCopy = {
-  ...CHAT_REVIEW_COPY,
+  reportSubtitle:
+    "Opening the issue sends this text to GitHub before you submit the issue. Review and edit it first.",
+  copySubtitle:
+    "Review and edit this text. Copy places it on your clipboard only when you choose Copy.",
   footnote:
     "Left out by default: the error message, component names, file paths, hostnames, and anything from your notes or conversations. Redaction is best effort; read the text before you paste it anywhere.",
+  opened: "If the issue form did not open, copy the reviewed text and paste it into GitHub.",
+  openFailed: "Couldn't open the issue form. Copy the reviewed text and paste it into GitHub.",
+  tooLong: "This report is too long for the issue URL. Copy it and paste it into GitHub.",
+  copied: "Copied reviewed details.",
+  copyFailed: "Couldn't copy. Select the reviewed text and copy it manually.",
 };
 
 function doReload(reload: (() => void) | undefined) {
@@ -325,33 +345,54 @@ function PageErrorFallback({
         </span>
       </Actions>
       {reviewing ? (
-        <DiagnosticReview
-          mode="copy"
-          initialBody={body}
-          defaultIssueTitle={`Page failure: ${page}`}
-          copy={PAGE_REVIEW_COPY}
-          inclusions={[
-            {
-              id: "message",
-              label: "Add error message for review",
-              build: () => providerMessageInclusion("Error message", message),
-            },
-            {
-              id: "components",
-              label: "Add component names",
-              build: () => {
-                const names = componentNames(info?.componentStack);
-                return names.length ? `components: ${names.join(" › ")}` : null;
-              },
-            },
-          ]}
-          onClose={() => setReviewing(false)}
-          returnFocus={() =>
-            box.current
-              ?.querySelector<HTMLElement>("[data-fallback-action='copy'] [role='button']")
-              ?.focus()
-          }
-        />
+        <ErrorBoundary
+          resetKeys={[reviewing]}
+          fallback={() => (
+            <div className="mt-3 rounded-lg border border-border bg-surface p-3 text-left">
+              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground select-text">
+                {body}
+              </pre>
+              <div className="mt-2">
+                <Button
+                  tone="quiet"
+                  size="sm"
+                  label="Close details"
+                  onClick={() => setReviewing(false)}
+                />
+              </div>
+            </div>
+          )}
+        >
+          <Suspense fallback={null}>
+            <LazyDiagnosticReview
+              mode="copy"
+              initialBody={body}
+              defaultIssueTitle={`Page failure: ${page}`}
+              copy={PAGE_REVIEW_COPY}
+              inclusions={[
+                {
+                  id: "message",
+                  label: "Add error message for review",
+                  build: () => providerMessageInclusion("Error message", message),
+                },
+                {
+                  id: "components",
+                  label: "Add component names",
+                  build: () => {
+                    const names = componentNames(info?.componentStack);
+                    return names.length ? `components: ${names.join(" › ")}` : null;
+                  },
+                },
+              ]}
+              onClose={() => setReviewing(false)}
+              returnFocus={() =>
+                box.current
+                  ?.querySelector<HTMLElement>("[data-fallback-action='copy'] [role='button']")
+                  ?.focus()
+              }
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </FallbackLayout>
   );

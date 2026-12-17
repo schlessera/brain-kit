@@ -12,8 +12,13 @@ export function getTouchedFile(tool: ToolCall): string | null {
   if (tool.name === "NotebookEdit") {
     return str(tool.input?.notebook_path);
   }
-  if (tool.name === "edit" || tool.name === "write") {
-    return str(tool.input?.path);
+  if (
+    tool.name === "edit" ||
+    tool.name === "write" ||
+    tool.name === "edit_file" ||
+    tool.name === "write_file"
+  ) {
+    return str(tool.input?.path) ?? str(tool.input?.file_path);
   }
   return null;
 }

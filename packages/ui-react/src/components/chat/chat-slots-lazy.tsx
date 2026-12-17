@@ -11,7 +11,7 @@ const loadToolCallEntry = () =>
   import("./tool-call-entry.js").then((m) => ({ default: m.ToolCallEntry }));
 const LazyToolCallEntryInner = lazyChunk(loadToolCallEntry);
 const preloadToolCallEntry = () => {
-  void loadToolCallEntry();
+  void loadToolCallEntry().catch(() => {});
 };
 const LazyToolCallEntry: ChatSlots["ToolCallEntry"] = (props) => (
   <Suspense fallback={null}>
@@ -58,10 +58,16 @@ let heavyPromise: Promise<HeavyModule> | null = null;
 
 function loadHeavyModule(): Promise<HeavyModule> {
   if (!heavyPromise) {
-    heavyPromise = import("./renderers/heavy.js").then((m) => {
-      heavyModule = m;
-      return m;
-    });
+    heavyPromise = import("./renderers/heavy.js").then(
+      (m) => {
+        heavyModule = m;
+        return m;
+      },
+      (error: unknown) => {
+        heavyPromise = null;
+        throw error;
+      },
+    );
   }
   return heavyPromise;
 }
@@ -81,10 +87,15 @@ function useLazyRenderers(
   useEffect(() => {
     if (!needsHeavy || heavyModule) return;
     let live = true;
-    void loadHeavyModule().then((heavy) => {
-      heavy.registerHeavyRenderers(registry);
-      if (live) setRev((n) => n + 1);
-    });
+    loadHeavyModule().then(
+      (heavy) => {
+        heavy.registerHeavyRenderers(registry);
+        if (live) setRev((n) => n + 1);
+      },
+      (error: unknown) => {
+        console.error("[renderers] Failed to load heavy tool renderers.", error);
+      },
+    );
     return () => {
       live = false;
     };

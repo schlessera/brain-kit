@@ -73,7 +73,39 @@ describe("renderFastMarkdown", () => {
     expect(unclosed!).toContain("const course = &#x27;north&#x27;;");
   });
 
-  test("falls back to null on raw HTML, HTML entities, footnotes, reference links, autolinks, and indented code", () => {
+  test("handles 1-dash GFM tables and closing fences with extra backticks or 1-3 leading spaces", () => {
+    const table = renderHtml(
+      ["| Island | Bearing |", "| - | -: |", "| Ithaca | East |"].join("\n"),
+    );
+    expect(table).not.toBeNull();
+    expect(table!).toContain("<table>");
+    expect(table!).toContain('style="text-align:right"');
+
+    const extraBackticks = renderHtml(
+      ["```ts", "const knots = 8;", "````", "", "After."].join("\n"),
+    );
+    expect(extraBackticks).not.toBeNull();
+    expect(extraBackticks!).toContain(
+      '<pre><code class="language-ts">const knots = 8;\n</code></pre>',
+    );
+    expect(extraBackticks!).toContain("<p>After.</p>");
+
+    const indentedClose = renderHtml(
+      ["```ts", "const knots = 8;", "   ```", "", "After."].join("\n"),
+    );
+    expect(indentedClose).not.toBeNull();
+    expect(indentedClose!).toContain(
+      '<pre><code class="language-ts">const knots = 8;\n</code></pre>',
+    );
+    expect(indentedClose!).toContain("<p>After.</p>");
+
+    // 4-space indented backticks inside a fence are content, not a closing fence (CommonMark §4.5).
+    const fourSpaceContent = renderHtml(["```ts", "    ```", "const knots = 8;", "```"].join("\n"));
+    expect(fourSpaceContent).not.toBeNull();
+    expect(fourSpaceContent!).toContain("    ```\nconst knots = 8;\n");
+  });
+
+  test("falls back to null on raw HTML, HTML entities, footnotes, reference links, autolinks, unsafe URLs, and CommonMark/GFM edge cases", () => {
     for (const tricky of [
       "Inline <span>html</span> tag",
       "Entity &amp; reference",
@@ -85,6 +117,31 @@ describe("renderFastMarkdown", () => {
       "Escaped \\*asterisk\\*",
       "~~~js\ntilde fence\n~~~",
       "Setext heading\n---",
+      // Angle-bracket destinations, entities in href/alt, and unsafe image/link protocols
+      "[Chart](<https://example.test/chart>)",
+      "[Chart](https://example.test/?a=1&amp;b=2)",
+      "![Hull &amp; Mast](https://example.test/mast.png)",
+      "![Chart](data:image/svg+xml,<svg/>)",
+      "![Chart](blob:https://example.test/1234)",
+      "[Click](javascript:alert(1))",
+      "[Nested [inner](https://example.test/a)](https://example.test/b)",
+      // Fence info strings with spaces & indented opening fences
+      "```ts title=voyage\nconst x = 1;\n```",
+      "  ```ts\n  const x = 1;\n  ```",
+      // Emphasis wrapping inline code
+      "Check *`oars`* before launch",
+      "Check **`a**b`** before launch",
+      "Check ~~`a~~b`~~ before launch",
+      // 1-3 space indented headings, lists, and blockquotes
+      "  # Indented heading",
+      "  - Indented bullet",
+      "  1. Indented ordered",
+      "  > Indented quote",
+      // Unsupported constructs on later lines of a block
+      "First line\nSecond line[^1]",
+      "First line\nSecond\tline",
+      "- first\n- second[^1]",
+      "| a | b |\n| - | - |\n| 1 | 2[^1] |",
     ]) {
       expect(renderFastMarkdown(tricky, {}), `fallback for: ${tricky}`).toBeNull();
     }

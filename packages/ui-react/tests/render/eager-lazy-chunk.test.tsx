@@ -2,9 +2,12 @@ import { registerDom, unregisterDom } from "./dom.js";
 registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Component, type ReactNode } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { Component, useState, type ReactNode } from "react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { eagerLazyChunk, isStaleChunk, StaleChunkError } from "../../src/lib/lazy-chunk.js";
+import { PageBoundary } from "../../src/components/layout/page-boundary.js";
+import { BrainUiProvider } from "../../src/root-context.js";
+import { createBrainUiRoot } from "../../src/root.js";
 
 afterEach(cleanup);
 afterAll(unregisterDom);
@@ -77,5 +80,75 @@ describe("eagerLazyChunk", () => {
     expect(caught).toBeInstanceOf(StaleChunkError);
     expect(isStaleChunk(caught)).toBe(true);
     view.unmount();
+  });
+
+  test("preserves loaded component state across parent re-renders without remounting", async () => {
+    let mounts = 0;
+    let resolveLoad!: (mod: { default: (p: { label: string }) => ReactNode }) => void;
+    const Lazy = eagerLazyChunk<(p: { label: string }) => ReactNode>(() => {
+      return new Promise((resolve) => {
+        resolveLoad = resolve;
+      });
+    });
+
+    function StatefulChild({ label }: { label: string }) {
+      const [count, setCount] = useState(() => {
+        mounts++;
+        return 0;
+      });
+      return (
+        <button data-child="" type="button" onClick={() => setCount((c) => c + 1)}>
+          {label}:{count}
+        </button>
+      );
+    }
+
+    const view = render(<Lazy label="first" />);
+    await act(async () => {
+      resolveLoad({ default: StatefulChild });
+      await Promise.resolve();
+    });
+
+    const btn = view.container.querySelector("[data-child]") as HTMLButtonElement;
+    expect(btn.textContent).toBe("first:0");
+    expect(mounts).toBe(1);
+
+    fireEvent.click(btn);
+    expect(btn.textContent).toBe("first:1");
+
+    // Re-rendering the parent after load must update props in place without remounting.
+    view.rerender(<Lazy label="second" />);
+    const after = view.container.querySelector("[data-child]") as HTMLButtonElement;
+    expect(after).toBe(btn);
+    expect(after.textContent).toBe("second:1");
+    expect(mounts).toBe(1);
+    view.unmount();
+  });
+
+  test("PageBoundary renders StaleChunkFallback synchronously without lazy-loading its fallback", () => {
+    const root = createBrainUiRoot();
+    const prevError = console.error;
+    console.error = () => {};
+    let reloaded = false;
+    function BrokenPage(): ReactNode {
+      throw new StaleChunkError(new TypeError("Failed to fetch dynamically imported module"));
+    }
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <PageBoundary reload={() => (reloaded = true)}>
+            <BrokenPage />
+          </PageBoundary>
+        </BrainUiProvider>,
+      );
+      // Fallback must render immediately on the first synchronous commit without Suspense.
+      expect(view.container.querySelector("[data-page-fallback]")).not.toBeNull();
+      expect(view.container.textContent).toContain("A new version is ready");
+      expect(reloaded).toBe(true);
+      view.unmount();
+    } finally {
+      console.error = prevError;
+      root.dispose();
+    }
   });
 });

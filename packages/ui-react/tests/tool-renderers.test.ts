@@ -2,6 +2,9 @@ import { describe, test, expect, beforeAll, afterAll, spyOn } from "bun:test";
 import { type ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import { resetToolRenderers, resolveToolRenderer } from "../../ui-sdk/src/client/renderers.js";
 import { registerBuiltinRenderers, GENERIC_RENDERER } from "../src/components/chat/renderers";
+import { needsHeavyRenderer } from "../src/components/chat/renderers/heavy-names.js";
+import { getTouchedFile } from "../src/components/chat/touched-file.js";
+import type { ToolCall } from "../src/stores/chat-store.js";
 
 function toolCall(name: string, extra: Partial<ToolCallView> = {}): ToolCallView {
   return { id: "t1", name, input: {}, ...extra };
@@ -42,6 +45,34 @@ describe("tool-renderer resolution", () => {
     const tool = toolCall("write_file", { input: { path: "notes/a.md", content: "x" } });
     expect(write?.touchedFile?.(tool)).toBe("notes/a.md");
     expect(write?.semantics?.writePath?.(tool)).toBe("notes/a.md");
+    expect(getTouchedFile(tool as unknown as ToolCall)).toBe("notes/a.md");
+    expect(
+      getTouchedFile(
+        toolCall("edit_file", { input: { path: "notes/b.md" } }) as unknown as ToolCall,
+      ),
+    ).toBe("notes/b.md");
+  });
+
+  test("needsHeavyRenderer covers brain-ui mask and markup tools across backend spellings", () => {
+    for (const name of [
+      "request_image_mask",
+      "mcp__brain-ui__request_image_mask",
+      "mcp__brain_ui__request_image_mask",
+      "request_image_markup",
+      "mcp__brain-ui__request_image_markup",
+      "mcp__brain_ui__request_image_markup",
+      "show_block",
+      "get_current_location",
+      "brain_github_issue_read",
+      "brain_google_gmail_read",
+      "brain_apify_run",
+      "Apify Actor run",
+    ]) {
+      expect(needsHeavyRenderer(name), name).toBe(true);
+    }
+    for (const core of ["Bash", "Read", "Edit", "Write", "edit_file", "write_file", "grep"]) {
+      expect(needsHeavyRenderer(core), core).toBe(false);
+    }
   });
 
   test("an unknown tool name falls back to the generic renderer", () => {

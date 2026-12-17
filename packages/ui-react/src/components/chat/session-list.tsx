@@ -151,6 +151,7 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
     ...groups.flatMap((g) => g.sessions.map((s) => s.id)),
   ];
   const [stop, setStop] = useState<string | null>(null);
+  const [openOverflowId, setOpenOverflowId] = useState<string | null>(null);
   const tabStop =
     stop && ids.includes(stop)
       ? stop
@@ -315,8 +316,12 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
                 {group.sessions.map((session, sessionIdx) => {
                   const isSelected = session.id === p.currentSessionId;
                   const isTabStop = session.id === tabStop;
+                  const isOverflowOpen = openOverflowId === session.id;
                   const deferRow =
-                    baseOffset + sessionIdx >= EAGER_SESSION_ROWS && !isSelected && !isTabStop;
+                    baseOffset + sessionIdx >= EAGER_SESSION_ROWS &&
+                    !isSelected &&
+                    !isTabStop &&
+                    !isOverflowOpen;
                   const tone: Tone | undefined =
                     session.run === "streaming"
                       ? "amber"
@@ -375,6 +380,13 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
                           title={session.title || "Untitled"}
                           why={session.handoff.why}
                           tabStop={session.id === tabStop}
+                          open={isOverflowOpen}
+                          onOpenChange={(next) =>
+                            setOpenOverflowId((cur) =>
+                              next ? session.id : cur === session.id ? null : cur,
+                            )
+                          }
+                          onFocus={() => setStop(session.id)}
                           onHandoff={() => p.onHandoff!(session.id)}
                         />
                       ) : null}
@@ -399,118 +411,110 @@ function SessionOverflow({
   title,
   why,
   tabStop,
+  open,
+  onOpenChange,
+  onFocus,
   onHandoff,
 }: {
   title: string;
   why?: string;
   tabStop: boolean;
-  onHandoff: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  if (!open) {
-    return (
-      <span className="relative flex">
-        <IconButton
-          ref={trigger}
-          size="md"
-          name={`More for ${title}`}
-          icon="more"
-          haspopup="menu"
-          expanded={false}
-          tabIndex={tabStop ? 0 : -1}
-          onClick={() => setOpen(true)}
-        />
-      </span>
-    );
-  }
-  return (
-    <SessionOverflowOpen
-      title={title}
-      why={why}
-      trigger={trigger}
-      onClose={(refocus) => {
-        setOpen(false);
-        if (refocus) trigger.current?.focus();
-      }}
-      onHandoff={() => {
-        setOpen(false);
-        onHandoff();
-      }}
-    />
-  );
-}
-
-function SessionOverflowOpen({
-  title,
-  why,
-  trigger,
-  onClose,
-  onHandoff,
-}: {
-  title: string;
-  why?: string;
-  trigger: RefObject<HTMLButtonElement | null>;
-  onClose: (refocus: boolean) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onFocus: () => void;
   onHandoff: () => void;
 }) {
   const menuId = useId();
-  const item = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    item.current?.focus();
-  }, []);
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <span className="relative flex">
+    <span className="relative flex" onFocus={onFocus}>
       <IconButton
         ref={trigger}
         size="md"
         name={`More for ${title}`}
         icon="more"
         haspopup="menu"
-        expanded
-        controls={menuId}
-        tabIndex={0}
-        onClick={() => onClose(false)}
+        expanded={open}
+        controls={open ? menuId : undefined}
+        tabIndex={tabStop || open ? 0 : -1}
+        onClick={() => onOpenChange(!open)}
       />
-      <div
-        id={menuId}
-        role="menu"
-        aria-label={`Actions for ${title}`}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Escape" || e.key === "Tab") {
-            e.preventDefault();
-            onClose(true);
-          }
-        }}
-        onBlur={(e) => {
-          if (
-            !e.currentTarget.contains(e.relatedTarget as Node | null) &&
-            e.relatedTarget !== trigger.current
-          )
-            onClose(false);
-        }}
-        className="bk-focus-clip absolute right-0 top-full z-popover mt-1 w-64 overflow-hidden rounded-xl border border-border bg-surface-raised shadow-2xl"
-      >
-        <button
-          // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
-          ref={item}
-          type="button"
-          role="menuitem"
-          aria-disabled={why ? true : undefined}
-          onClick={() => {
-            if (why) return;
+      {open ? (
+        <SessionOverflowMenu
+          menuId={menuId}
+          title={title}
+          why={why}
+          trigger={trigger}
+          onClose={(refocus) => {
+            onOpenChange(false);
+            if (refocus) trigger.current?.focus();
+          }}
+          onHandoff={() => {
+            onOpenChange(false);
             onHandoff();
           }}
-          className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
-          style={
-            { "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties
-          }
-        >
-          <span>Continue on another backend…</span>
-          {why ? <span className="font-mono text-[11px] text-muted-foreground">{why}</span> : null}
-        </button>
-      </div>
+        />
+      ) : null}
     </span>
+  );
+}
+
+function SessionOverflowMenu({
+  menuId,
+  title,
+  why,
+  trigger,
+  onClose,
+  onHandoff,
+}: {
+  menuId: string;
+  title: string;
+  why?: string;
+  trigger: RefObject<HTMLButtonElement | null>;
+  onClose: (refocus: boolean) => void;
+  onHandoff: () => void;
+}) {
+  const item = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    item.current?.focus();
+  }, []);
+  return (
+    <div
+      id={menuId}
+      role="menu"
+      aria-label={`Actions for ${title}`}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape" || e.key === "Tab") {
+          e.preventDefault();
+          onClose(true);
+        }
+      }}
+      onBlur={(e) => {
+        if (
+          !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+          e.relatedTarget !== trigger.current
+        )
+          onClose(false);
+      }}
+      className="bk-focus-clip absolute right-0 top-full z-popover mt-1 w-64 overflow-hidden rounded-xl border border-border bg-surface-raised shadow-2xl"
+    >
+      <button
+        // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
+        ref={item}
+        type="button"
+        role="menuitem"
+        aria-disabled={why ? true : undefined}
+        onClick={() => {
+          if (why) return;
+          onHandoff();
+        }}
+        className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
+        style={{ "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties}
+      >
+        <span>Continue on another backend…</span>
+        {why ? <span className="font-mono text-[11px] text-muted-foreground">{why}</span> : null}
+      </button>
+    </div>
   );
 }

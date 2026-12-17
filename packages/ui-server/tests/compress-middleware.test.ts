@@ -10,6 +10,21 @@ function buildApp() {
       id: `voyage-${i}`,
       title: "Odysseus logs the crossing past Ogygia on 2026-07-12",
     }));
+    return c.json({ items });
+  });
+  app.get("/weak-etag.json", (c) => {
+    const items = Array.from({ length: 80 }, (_, i) => ({
+      id: `voyage-${i}`,
+      title: "Odysseus logs the crossing past Ogygia on 2026-07-12",
+    }));
+    c.header("ETag", 'W/"ithaca-v1"');
+    return c.json({ items });
+  });
+  app.get("/strong-etag.json", (c) => {
+    const items = Array.from({ length: 80 }, (_, i) => ({
+      id: `voyage-${i}`,
+      title: "Odysseus logs the crossing past Ogygia on 2026-07-12",
+    }));
     c.header("ETag", '"ithaca-v1"');
     return c.json({ items });
   });
@@ -51,13 +66,31 @@ function buildApp() {
       },
     });
   });
+  app.get("/raw-rangeable", () => {
+    return new Response("raw-rangeable-".repeat(200), {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Accept-Ranges": "bytes",
+      },
+    });
+  });
+  app.get("/oversized-known", () => {
+    const payload = new Uint8Array(4 * 1024 * 1024 + 64);
+    payload.fill(65);
+    return new Response(payload, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Length": String(payload.byteLength),
+      },
+    });
+  });
   return app;
 }
 
 describe("compressMiddleware", () => {
-  test("gzips compressible responses >= 1 KiB, appends Vary, and weakens strong ETag", async () => {
+  test("gzips compressible responses >= 1 KiB, appends Vary, and preserves weak ETag", async () => {
     const app = buildApp();
-    const res = await app.request("/large.json", {
+    const res = await app.request("/weak-etag.json", {
       headers: { "Accept-Encoding": "br, gzip" },
     });
     expect(res.status).toBe(200);
@@ -70,6 +103,64 @@ describe("compressMiddleware", () => {
     const decoded = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(compressed)));
     expect(decoded.items).toHaveLength(80);
     expect(decoded.items[0].id).toBe("voyage-0");
+  });
+
+  test("preserves strong ETag responses uncompressed so If-Match concurrency stays intact", async () => {
+    const app = buildApp();
+    const res = await app.request("/strong-etag.json", {
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Encoding")).toBeNull();
+    expect(res.headers.get("ETag")).toBe('"ithaca-v1"');
+    const decoded = await res.json();
+    expect(decoded.items).toHaveLength(80);
+  });
+
+  test("skips Accept-Ranges: bytes, declared >4 MiB, and streams unknown-length >4 MiB with cancel propagation", async () => {
+    const app = buildApp();
+    const headers = { "Accept-Encoding": "gzip" };
+
+    const raw = await app.request("/raw-rangeable", { headers });
+    expect(raw.headers.get("Content-Encoding")).toBeNull();
+    expect(raw.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(await raw.text()).toStartWith("raw-rangeable-");
+
+    const big = await app.request("/oversized-known", { headers });
+    expect(big.headers.get("Content-Encoding")).toBeNull();
+    expect((await big.arrayBuffer()).byteLength).toBe(4 * 1024 * 1024 + 64);
+
+    // Unknown-length stream exceeding MAX_COMPRESS_BYTES streams through and propagates cancel.
+    let pulled = 0;
+    let cancelled = false;
+    const streamApp = new Hono();
+    streamApp.use("*", compressMiddleware());
+    streamApp.get("/stream-big", () => {
+      const chunk = new Uint8Array(1024 * 1024).fill(97);
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          if (pulled > 8) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, {
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    });
+
+    const streamed = await streamApp.request("/stream-big", { headers });
+    expect(streamed.headers.get("Content-Encoding")).toBeNull();
+    // Stopped buffering right after crossing 4 MiB (5 x 1 MiB chunks), not the full 8 MiB.
+    expect(pulled).toBeLessThanOrEqual(6);
+    await streamed.body!.cancel();
+    expect(cancelled).toBe(true);
   });
 
   test("skips compression when client declines gzip or sends q=0", async () => {

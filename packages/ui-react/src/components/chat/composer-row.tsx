@@ -89,7 +89,6 @@ export const ChatComposerRow = memo(function ChatComposerRow({
     [hidden, wide, tracked, onOpenTracker],
   );
   const now = useNow(working.length > 0 ? AGE_TICK_MS : 0);
-  const showFollowUps = followUps.length > 0 || mine !== null;
   return (
     <div
       className={
@@ -100,23 +99,15 @@ export const ChatComposerRow = memo(function ChatComposerRow({
     >
       <ComposerRow
         left={
-          working.length > 0 ? (
-            <SessionStrip
-              sessions={working}
-              now={now}
-              keyboardOpen={keyboard.open || voiceActive}
-            />
-          ) : null
+          <SessionStrip sessions={working} now={now} keyboardOpen={keyboard.open || voiceActive} />
         }
         right={
-          showFollowUps ? (
-            <PendingFollowUps
-              followUps={followUps}
-              keyboardOpen={keyboard.open || voiceActive}
-              announcement={mine?.text}
-              announcementKey={mine?.seq}
-            />
-          ) : null
+          <PendingFollowUps
+            followUps={followUps}
+            keyboardOpen={keyboard.open || voiceActive}
+            announcement={mine?.text}
+            announcementKey={mine?.seq}
+          />
         }
       />
     </div>

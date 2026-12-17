@@ -20,17 +20,38 @@ type MarkdownComponents = NonNullable<React.ComponentProps<typeof Markdown>["com
 const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|\t/;
 // Only actual HTML character references (`&amp;`, `&#39;`, `&#x27;`) require
 // react-markdown decoding; plain ampersands like `Hull & Rigging` stay fast.
+const HTML_ENTITY_RE = /&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/;
 const UNSUPPORTED_PLAIN_RE =
   /[<\\]|&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});|(?:^|[\s([{"'])_[^_\s]/;
 const BARE_AUTOLINK_RE = /(?:https?:\/\/|www\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/;
+// Matches react-markdown's `defaultUrlTransform` protocol allowlist.
+const SAFE_URL_PROTOCOL_RE = /^(?:https?|ircs?|mailto|xmpp):/i;
 const ATX_HEADING_RE = /^(#{1,6})(?:[ ]+(.*?))?[ ]*#*[ ]*$/;
 const FENCE_OPEN_RE = /^(`{3,})[ ]*([^\s`]*)[ ]*$/;
+const FENCE_ANY_OPEN_RE = /^[ ]{0,3}`{3,}/;
+const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,})[ ]*$/;
 const HR_RE = /^(?:\*[ ]*){3,}$|^(?:-[ ]*){3,}$|^(?:_[ ]*){3,}$/;
 const SETEXT_RE = /^[ ]{0,3}(?:=+|-+)[ ]*$/;
 const UL_ITEM_RE = /^([-*+])[ ]+(.*)$/;
 const OL_ITEM_RE = /^(\d{1,9})([.)])[ ]+(.*)$/;
 const TASK_RE = /^\[([ xX])\][ ]+(.*)$/;
-const TABLE_SEP_RE = /^\|?[ ]*:?-{3,}:?[ ]*(?:\|[ ]*:?-{3,}:?[ ]*)*\|?$/;
+const TABLE_SEP_RE = /^\|?[ ]*:?-+:?[ ]*(?:\|[ ]*:?-+:?[ ]*)*\|?$/;
+
+/** True when `url` carries a scheme outside react-markdown's `defaultUrlTransform` allowlist. */
+function hasUnsafeProtocol(url: string): boolean {
+  const colon = url.indexOf(":");
+  if (colon === -1) return false;
+  const slash = url.indexOf("/");
+  const query = url.indexOf("?");
+  const hash = url.indexOf("#");
+  const firstDelim = Math.min(
+    slash === -1 ? Infinity : slash,
+    query === -1 ? Infinity : query,
+    hash === -1 ? Infinity : hash,
+  );
+  if (colon > firstDelim) return false;
+  return !SAFE_URL_PROTOCOL_RE.test(url);
+}
 
 type Align = "left" | "center" | "right" | undefined;
 
@@ -58,13 +79,13 @@ function splitTableRow(line: string): string[] {
 }
 
 function parseTableAlignments(line: string): Align[] | null {
-  if (!TABLE_SEP_RE.test(line.trim())) return null;
+  if (!line.includes("|") || !TABLE_SEP_RE.test(line.trim())) return null;
   const cols = splitTableRow(line);
   if (cols.length === 0) return null;
   const aligns: Align[] = [];
   for (let i = 0; i < cols.length; i++) {
     const c = cols[i]!;
-    if (!/^:?-{3,}:?$/.test(c)) return null;
+    if (!/^:?-+:?$/.test(c)) return null;
     const left = c.startsWith(":");
     const right = c.endsWith(":");
     aligns.push(left && right ? "center" : right ? "right" : left ? "left" : undefined);
@@ -177,14 +198,23 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         }
         if (pDepth === 0) {
           const destRaw = text.slice(j + 1, k - 1).trim();
-          // Delegate titled links/images or angle-bracket destinations to react-markdown.
-          if (/\s/.test(destRaw) || destRaw.includes('"') || destRaw.includes("'")) return null;
+          // Delegate empty, titled, angle-bracket, escaped, entity-encoded, or
+          // non-allowlisted-protocol destinations to react-markdown.
+          if (
+            destRaw.length === 0 ||
+            /[\s"'<>\\]/.test(destRaw) ||
+            HTML_ENTITY_RE.test(destRaw) ||
+            hasUnsafeProtocol(destRaw)
+          )
+            return null;
           if (!flushPlain(i)) return null;
           if (isImage) {
+            if (UNSUPPORTED_PLAIN_RE.test(labelRaw) || /[\[\]`*~>]/.test(labelRaw)) return null;
             out.push(
               createTag(components, "img", { src: destRaw, alt: labelRaw }, undefined, key++),
             );
           } else {
+            if (labelRaw.includes("[")) return null;
             const inner = parseInline(labelRaw, components);
             if (!inner) return null;
             out.push(
@@ -212,6 +242,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
       const close = text.indexOf("~~", i + 2);
       if (close !== -1 && close > i + 2) {
         const innerText = text.slice(i + 2, close);
+        if (innerText.includes("`")) return null;
         if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
           if (!flushPlain(i)) return null;
           const inner = parseInline(innerText, components);
@@ -237,6 +268,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         if (close !== -1 && close > i + 2) {
           if (close + 2 < len && text.charCodeAt(close + 2) === 42) return null;
           const innerText = text.slice(i + 2, close);
+          if (innerText.includes("`")) return null;
           if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
             if (!flushPlain(i)) return null;
             const inner = parseInline(innerText, components);
@@ -253,14 +285,17 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         continue;
       }
       // Single *...*
-      let close = text.indexOf("*", i + 1);
-      while (close !== -1 && close + 1 < len && text.charCodeAt(close + 1) === 42) {
+      const close = text.indexOf("*", i + 1);
+      if (close !== -1 && close + 1 < len && text.charCodeAt(close + 1) === 42) {
         // Skip over **bold** inside *italic* — delegate complex nesting to react-markdown.
         return null;
       }
       if (close !== -1 && close > i + 1) {
         const innerText = text.slice(i + 1, close);
-        if (!innerText.startsWith(" ") && !innerText.endsWith(" ") && !innerText.includes("`")) {
+        // Delegate code spans or links inside `*...*` so delimiters inside code/URLs
+        // never split early or render as literal `*<code>...</code>*`.
+        if (innerText.includes("`") || innerText.includes("[")) return null;
+        if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
           if (!flushPlain(i)) return null;
           const inner = parseInline(innerText, components);
           if (!inner) return null;
@@ -285,13 +320,14 @@ function isBlockStart(lines: string[], idx: number): boolean {
   const line = lines[idx]!;
   if (!line.trim()) return true;
   if (line.startsWith("    ")) return true;
-  if (ATX_HEADING_RE.test(line)) return true;
-  if (FENCE_OPEN_RE.test(line)) return true;
-  if (line.startsWith(">")) return true;
-  if (HR_RE.test(line.trim())) return true;
-  if (UL_ITEM_RE.test(line) || OL_ITEM_RE.test(line)) return true;
+  if (FENCE_ANY_OPEN_RE.test(line)) return true;
+  const unindented = line.replace(/^[ ]{1,3}/, "");
+  if (ATX_HEADING_RE.test(unindented)) return true;
+  if (unindented.startsWith(">")) return true;
+  if (HR_RE.test(unindented.trim())) return true;
+  if (UL_ITEM_RE.test(unindented) || OL_ITEM_RE.test(unindented)) return true;
   if (
-    line.includes("|") &&
+    unindented.includes("|") &&
     idx + 1 < lines.length &&
     parseTableAlignments(lines[idx + 1]!) !== null
   ) {
@@ -313,21 +349,25 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       continue;
     }
 
-    // Indented code block or deeply indented structure: delegate to react-markdown.
-    if (line.startsWith("    ")) return null;
+    // Any leading-space block (1-3 space indented headings/lists/quotes/fences
+    // or 4+ space indented code blocks) delegates to react-markdown.
+    if (line.startsWith(" ")) return null;
 
     // Fenced code block ```lang — CommonMark §4.5 treats fence contents
     // literally and extends an unclosed fence to the end of the block, so
     // `<`, `&`, `\`, `\t`, `_`, and mid-stream open fences never need fallback.
-    const fence = FENCE_OPEN_RE.exec(line);
-    if (fence) {
+    if (line.startsWith("```")) {
+      const fence = FENCE_OPEN_RE.exec(line);
+      // Info strings with spaces, backticks, escapes, or HTML entities -> react-markdown.
+      if (!fence || fence[2]!.includes("\\") || HTML_ENTITY_RE.test(fence[2]!)) return null;
       const fenceTicks = fence[1]!;
       const lang = fence[2] || undefined;
       const bodyLines: string[] = [];
       i++;
       while (i < count) {
         const cur = lines[i]!;
-        if (cur.trimEnd().startsWith(fenceTicks) && cur.trim() === fenceTicks) {
+        const closeM = FENCE_CLOSE_RE.exec(cur);
+        if (closeM && closeM[1]!.length >= fenceTicks.length) {
           i++;
           break;
         }
@@ -377,6 +417,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       const quoteLines: string[] = [];
       while (i < count && lines[i]!.startsWith(">")) {
         const q = lines[i]!;
+        if (UNSUPPORTED_LINE_RE.test(q)) return null;
         quoteLines.push(q.startsWith("> ") ? q.slice(2) : q.slice(1));
         i++;
       }
@@ -391,8 +432,12 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
 
     // GFM Pipe Table
     if (line.includes("|") && i + 1 < count) {
-      const aligns = parseTableAlignments(lines[i + 1]!);
+      const sepLine = lines[i + 1]!;
+      const aligns = parseTableAlignments(sepLine);
       if (aligns !== null) {
+        if (sepLine.startsWith(" ") || UNSUPPORTED_LINE_RE.test(sepLine) || line.includes("\\")) {
+          return null;
+        }
         const headerCells = splitTableRow(line);
         if (headerCells.length !== aligns.length) return null;
         const thNodes: React.ReactNode[] = [];
@@ -414,7 +459,15 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         const bodyRows: React.ReactNode[] = [];
         let rowKey = 0;
         while (i < count && lines[i]!.trim() !== "" && lines[i]!.includes("|")) {
-          const rowCells = splitTableRow(lines[i]!);
+          const rowLine = lines[i]!;
+          if (
+            rowLine.startsWith(" ") ||
+            UNSUPPORTED_LINE_RE.test(rowLine) ||
+            rowLine.includes("\\")
+          ) {
+            return null;
+          }
+          const rowCells = splitTableRow(rowLine);
           const tdNodes: React.ReactNode[] = [];
           for (let c = 0; c < aligns.length; c++) {
             const rawCell = rowCells[c] ?? "";
@@ -475,6 +528,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         }
         // Nested indented sublists or multi-line continuations: fall back to react-markdown.
         if (cur.startsWith(" ")) return null;
+        if (UNSUPPORTED_LINE_RE.test(cur)) return null;
         const m = isOrdered ? OL_ITEM_RE.exec(cur) : UL_ITEM_RE.exec(cur);
         if (!m) break;
         const curMarker = isOrdered ? m[2]! : m[1]!;
@@ -554,7 +608,10 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       if (!next.trim()) break;
       // Setext heading underline right under paragraph text -> delegate to react-markdown
       if (SETEXT_RE.test(next)) return null;
+      // Indented continuation line inside a paragraph (CommonMark does not start an indented code block here)
+      if (next.startsWith("    ")) return null;
       if (isBlockStart(lines, i)) break;
+      if (UNSUPPORTED_LINE_RE.test(next)) return null;
       // Hard line break via two trailing spaces -> delegate to react-markdown
       if (paraLines[paraLines.length - 1]!.endsWith("  ")) return null;
       paraLines.push(next.trimStart());

@@ -32,6 +32,7 @@ import {
   validateAttachments,
   type PendingAttachment,
 } from "../../lib/image-attachments.js";
+import { getShareStore } from "@schlessera/brain-ui-sdk/share-target";
 import { useShareStore } from "../../stores/share-store.js";
 import { accountPartition } from "../../lib/local-partitions-types.js";
 
@@ -55,9 +56,10 @@ function hasShareLaunchSignal(): boolean {
 
 /**
  * Signal-driven gate for `ShareIntake`: only loads the share review card and
- * intake hook when a share launch parameter, stored claim, queued share, or
- * account-partition review record exists. Avoids importing share-target code
- * on ordinary page loads.
+ * intake hook when a share launch parameter, stored claim, queued share,
+ * service-worker IndexedDB stash item, or account-partition review record
+ * exists. Mirrors `useShareIntake`'s 1 s survivor scan so a focused survivor
+ * tab still picks up shares abandoned by closed tabs or stashed by the SW.
  */
 function ShareIntakeGate() {
   const root = useBrainUiRoot();
@@ -71,30 +73,47 @@ function ShareIntakeGate() {
       const id = setTimeout(() => setNeeded(true), 0);
       return () => clearTimeout(id);
     }
-    if (!account || !root.partitions) return;
+    if (!account) return;
     const partitions = root.partitions;
     let cancelled = false;
+    let checking = false;
     const check = () => {
-      if (cancelled) return;
+      if (cancelled || checking) return;
       if (hasShareLaunchSignal()) {
         setNeeded(true);
         return;
       }
-      void partitions
-        .open(accountPartition(account))
-        .list("share:review:")
-        .then(
-          (rows) => {
-            if (!cancelled && rows.length > 0) setNeeded(true);
-          },
-          () => {},
-        );
+      checking = true;
+      const partitionCheck = partitions
+        ? partitions
+            .open(accountPartition(account))
+            .list("share:review:")
+            .then(
+              (rows) => rows.length > 0,
+              () => false,
+            )
+        : Promise.resolve(false);
+      const stashCheck =
+        typeof indexedDB !== "undefined"
+          ? getShareStore()
+              .list()
+              .then(
+                (items) => items.length > 0,
+                () => false,
+              )
+          : Promise.resolve(false);
+      void Promise.all([partitionCheck, stashCheck]).then(([hasReview, hasStash]) => {
+        checking = false;
+        if (!cancelled && (hasReview || hasStash)) setNeeded(true);
+      });
     };
     check();
+    const timer = window.setInterval(check, 1000);
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
     };

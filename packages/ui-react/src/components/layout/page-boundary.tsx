@@ -1,13 +1,11 @@
-import { Suspense, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import type { ActiveView } from "../../stores/ui-state.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
 import { ErrorBoundary } from "./error-boundary.js";
+import { PageFallback, componentNames } from "./page-boundary-fallback.js";
 
-const LazyPageFallback = lazyChunk(() =>
-  import("./page-boundary-fallback.js").then((m) => ({ default: m.PageFallback })),
-);
+export { componentNames };
 
 /** The visible name of each page (the activity view is labelled Actions, D52). */
 const PAGE_NAMES: Record<ActiveView, string> = {
@@ -15,18 +13,6 @@ const PAGE_NAMES: Record<ActiveView, string> = {
   graph: "Graph",
   activity: "Actions",
 };
-
-/** Component names from a React component stack: identifiers only, never paths or URLs. */
-export function componentNames(stack: string | null | undefined, limit = 12): string[] {
-  if (!stack) return [];
-  const names: string[] = [];
-  for (const line of stack.split("\n")) {
-    const match = /^\s*(?:at\s+)?([A-Za-z_$][\w$]*)/.exec(line.replace(/^\s*in\s+/, ""));
-    if (match && match[1] !== "at" && !names.includes(match[1]!)) names.push(match[1]!);
-    if (names.length >= limit) break;
-  }
-  return names;
-}
 
 interface PageBoundaryProps {
   children: ReactNode;
@@ -49,11 +35,7 @@ export function PageBoundary({ children, reload }: PageBoundaryProps) {
       onError={(error) =>
         console.error(`[boundary:page] The ${PAGE_NAMES[view]} page failed.`, error)
       }
-      fallback={(state) => (
-        <Suspense fallback={null}>
-          <LazyPageFallback {...state} view={view} reload={reload} />
-        </Suspense>
-      )}
+      fallback={(state) => <PageFallback {...state} view={view} reload={reload} />}
     >
       {children}
     </ErrorBoundary>

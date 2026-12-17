@@ -18,6 +18,8 @@ export function needsHeavyRenderer(name: string): boolean {
     bare.startsWith("brain_ui_") ||
     bare === "show_block" ||
     bare === "get_current_location" ||
+    bare === "request_image_mask" ||
+    bare === "request_image_markup" ||
     bare === "ask_user" ||
     bare.startsWith("ask_user_")
   );
