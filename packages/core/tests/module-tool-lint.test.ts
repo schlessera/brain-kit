@@ -151,6 +151,8 @@ describe("module tool lint rules through the real CLI", () => {
     "# Fixture\n\n```md\n## MCP tools\nfixture_echo\n```\n",
     "# Fixture\n\n### MCP tools\nfixture_echo\n",
     "# Fixture\n\n## MCP tools\nfixture_echo_other\n\n## Other\nfixture_echo\n",
+    // Only an exact heading is the section: brain_read's leading-label match (#5706) is not.
+    "# Fixture\n\n## MCP tools (draft)\nfixture_echo\n",
   ]) {
     test(`tool-docs requires the tool name in a real level-two section: ${JSON.stringify(readme)}`, async () => {
       const { root, dir } = fixture();

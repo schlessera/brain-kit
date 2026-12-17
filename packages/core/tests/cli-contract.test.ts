@@ -421,6 +421,27 @@ describe("read", () => {
       );
     }));
 
+  test.concurrent("a unique leading label is its section; an ambiguous one names the candidates (#5706)", () =>
+    withCliSlot(async () => {
+      const brain = makeTempBrain({ empty: true });
+      try {
+        writeFileSync(
+          join(brain, "lettered.md"),
+          "## A. Ithaca\nhome\n## B. Ogygia\nisland\n## J. Raft\ntimber\n## Jobs\nchores\n## J. Journal\nlog\n",
+        );
+        const unique = await runCli(brain, ["read", "lettered.md", "--section", "B"]);
+        expect(unique).toMatchObject({ code: 0, stdout: "## B. Ogygia\nisland\n\n" });
+        const ambiguous = await runCli(brain, ["read", "lettered.md", "--section", "J"]);
+        expect(ambiguous.code).toBe(1);
+        expect(ambiguous.stdout).toBe("");
+        expect(ambiguous.stderr).toContain(
+          'section "J" matches several headings: "J. Raft", "J. Journal"',
+        );
+      } finally {
+        cleanup(brain);
+      }
+    }));
+
   test.concurrent("--max-tokens must be a positive safe integer", async () => {
     const badChecks = await Promise.all(
       ["0", "-3", "1.5", "many", "9007199254740992"].map((bad) =>
