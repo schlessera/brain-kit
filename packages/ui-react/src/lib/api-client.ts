@@ -523,6 +523,12 @@ export function createBrainApi(
     moduleSettingsInFlight.delete(name);
   }
 
+  function clearAllReadInFlight() {
+    voiceSettingsInFlight = null;
+    modulesListInFlight = null;
+    moduleSettingsInFlight.clear();
+  }
+
   async function safetyReview(
     body: SafetyReviewBody,
     requestId: string | null,
@@ -996,6 +1002,7 @@ export function createBrainApi(
 
     /** Complete SSE terminal result; a lost stream rejects without retrying the POST. */
     brainSync: async (): Promise<{ success: boolean; message: string }> => {
+      clearAllReadInFlight();
       let response: Response;
       try {
         response = await fetchResponse("/brain/sync", {
@@ -1003,10 +1010,15 @@ export function createBrainApi(
           headers: { Accept: "text/event-stream" },
         });
       } catch (cause) {
+        clearAllReadInFlight();
         if (cause instanceof ApiRequestError) throw cause;
         throw new Error("Sync result incomplete: request failed", { cause });
       }
-      return readSyncResult(response);
+      try {
+        return await readSyncResult(response);
+      } finally {
+        clearAllReadInFlight();
+      }
     },
 
     brainAdd: (content: string, opts?: { type?: string; title?: string; tags?: string[] }) =>

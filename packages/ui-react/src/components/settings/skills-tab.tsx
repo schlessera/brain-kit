@@ -109,6 +109,7 @@ export function SkillsTab({ active }: { active: boolean }) {
 
   async function run(name: string, fn: () => Promise<{ warning?: string } | void>) {
     const generation = lifetime.current;
+    listRequest.current++;
     setBusy(name);
     setError(null);
     setWarning(null);

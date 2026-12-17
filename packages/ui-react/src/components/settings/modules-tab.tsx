@@ -275,6 +275,7 @@ export function ModulesTab({
     current.leave?.();
   }
   function accept(snapshot: ModuleSettingsSnapshot) {
+    listRequestRef.current++;
     const current = store.getState();
     const leave = current.leave;
     store.setState({
@@ -394,6 +395,7 @@ export function ModulesTab({
       return;
     const moduleName = current.name;
     const operation = current.confirm;
+    listRequestRef.current++;
     store.setState({
       busy: operation === "state" ? "Changing module state" : "Running action",
       message: null,
@@ -406,6 +408,7 @@ export function ModulesTab({
           current.snapshot.state === "active" ? "dormant" : "active",
         );
         const refreshed = await api.moduleSettings(moduleName);
+        listRequestRef.current++;
         store.setState((state) => ({
           modules: state.modules.map((m) =>
             m.name === moduleName ? { ...m, state: result.state } : m,

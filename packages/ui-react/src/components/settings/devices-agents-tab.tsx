@@ -123,6 +123,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
     if (!window.confirm(`${consequence} You can't undo this.`)) return;
 
     const generation = lifetime.current;
+    request.current++;
     const epoch = root.authLock.epoch();
     setError(null);
     try {

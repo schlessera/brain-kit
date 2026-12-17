@@ -20,6 +20,7 @@ import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-gro
 import { PersonaSettings } from "../../src/components/settings/persona-settings.js";
 import { PasskeyTab } from "../../src/components/settings/passkey-tab.js";
 import { PiAccountsSection } from "../../src/components/settings/pi-accounts.js";
+import { ToolPermissionsSection } from "../../src/components/settings/tool-permissions.js";
 import {
   settingsTabCache,
   writeSettingsTabCache,
@@ -957,6 +958,156 @@ describe("settings loading and modules optimization", () => {
       expect((await preDeleteRead).livePersona.selectedMissing).toBe(false);
     } finally {
       staleVoice.resolve(Response.json(voicePayload(false)));
+      root.dispose();
+    }
+  });
+
+  test("stale pre-mutation background revalidation cannot resurrect revoked tool grants in UI or SWR cache", async () => {
+    let toolReads = 0;
+    const staleRevalidation = deferred<Response>();
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/tool-permissions" && (!init?.method || init.method === "GET")) {
+          toolReads++;
+          if (toolReads === 1) return Response.json({ tools: ["Bash", "WebFetch"] });
+          return staleRevalidation.promise;
+        }
+        if (path === "/api/tool-permissions/Bash" && init?.method === "DELETE") {
+          return Response.json({ tools: ["WebFetch"] });
+        }
+        return Response.json({});
+      },
+    });
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <ToolPermissionsSection active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(view.getByText("Bash")).toBeTruthy();
+      expect(view.getByText("WebFetch")).toBeTruthy();
+
+      // Reopen so SWR renders cached grants while a slower revalidation is in flight.
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <ToolPermissionsSection active={false} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <ToolPermissionsSection active />
+        </BrainUiProvider>,
+      );
+      expect(toolReads).toBe(2);
+
+      // Revoke Bash before the pre-revoke revalidation resolves.
+      fireEvent.click(view.getByText("Bash"));
+      await act(flushPromises);
+      expect(view.queryByText("Bash")).toBeNull();
+      expect(settingsTabCache(root).toolPermissions).toEqual(["WebFetch"]);
+
+      // Slower pre-revoke revalidation resolves with ["Bash", "WebFetch"]: must NOT resurrect Bash.
+      staleRevalidation.resolve(Response.json({ tools: ["Bash", "WebFetch"] }));
+      await act(flushPromises);
+      expect(view.queryByText("Bash")).toBeNull();
+      expect(settingsTabCache(root).toolPermissions).toEqual(["WebFetch"]);
+    } finally {
+      staleRevalidation.resolve(Response.json({ tools: ["WebFetch"] }));
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("brainSync clears all in-flight settings/module coalescers so post-sync reads fetch fresh data", async () => {
+    const staleModules = deferred<Response>();
+    const staleSettings = deferred<Response>();
+    const staleVoice = deferred<Response>();
+    let moduleReads = 0;
+    let settingsReads = 0;
+    let voiceReads = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/modules") {
+          moduleReads++;
+          if (moduleReads === 1) return staleModules.promise;
+          return Response.json({ enabled: odysseusModules, available: [] });
+        }
+        if (path === "/api/modules/voyages/settings") {
+          settingsReads++;
+          if (settingsReads === 1) return staleSettings.promise;
+          return Response.json(voyagesSnapshot(9));
+        }
+        if (path === "/api/settings/voice") {
+          voiceReads++;
+          if (voiceReads === 1) return staleVoice.promise;
+          return Response.json({
+            defaultProvider: null,
+            revision: 2,
+            persona: { value: "standard", revision: 2 },
+            livePersona: {
+              selected: "standard",
+              selectedMissing: false,
+              selectedInvalid: false,
+              persona: {
+                id: "standard",
+                name: "Standard",
+                voices: {},
+                instructionBytes: 0,
+                revision: "2",
+                builtIn: true,
+              },
+              personaRef: { id: "standard", revision: "2" },
+              providers: {},
+            },
+          });
+        }
+        if (path === "/api/brain/sync" && init?.method === "POST") {
+          return new Response('data: {"type":"done","success":true,"text":"Sync completed"}\n\n', {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return Response.json({});
+      },
+    });
+    try {
+      const preModules = root.api.modulesList();
+      const preSettings = root.api.moduleSettings("voyages");
+      const preVoice = root.api.voiceSettings();
+      expect(moduleReads).toBe(1);
+      expect(settingsReads).toBe(1);
+      expect(voiceReads).toBe(1);
+
+      const sync = await root.api.brainSync();
+      expect(sync.success).toBe(true);
+
+      // Post-sync reads must NOT coalesce onto stale pre-sync flights.
+      const [postModules, postSettings, postVoice] = await Promise.all([
+        root.api.modulesList(),
+        root.api.moduleSettings("voyages"),
+        root.api.voiceSettings(),
+      ]);
+      expect(moduleReads).toBe(2);
+      expect(settingsReads).toBe(2);
+      expect(voiceReads).toBe(2);
+      expect(postModules.enabled).toEqual(odysseusModules);
+      expect((postSettings.values as { limit: number }).limit).toBe(9);
+      expect(postVoice.revision).toBe(2);
+
+      staleModules.resolve(Response.json({ enabled: [], available: [] }));
+      staleSettings.resolve(Response.json(voyagesSnapshot(3)));
+      staleVoice.resolve(Response.json({ defaultProvider: null, revision: 1 }));
+      await Promise.all([preModules, preSettings, preVoice]);
+    } finally {
+      staleModules.resolve(Response.json({ enabled: [], available: [] }));
+      staleSettings.resolve(Response.json(voyagesSnapshot(3)));
+      staleVoice.resolve(Response.json({ defaultProvider: null, revision: 1 }));
       root.dispose();
     }
   });

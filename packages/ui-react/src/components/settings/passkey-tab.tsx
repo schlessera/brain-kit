@@ -128,6 +128,7 @@ export function PasskeyTab({ active }: { active: boolean }) {
   async function onAdd() {
     if (busy) return;
     const signal = lifetime.current.signal;
+    listRequest.current++;
     setBusy(true);
     setError(null);
     try {
@@ -146,6 +147,7 @@ export function PasskeyTab({ active }: { active: boolean }) {
   async function onDelete(id: string) {
     if (!window.confirm("Remove this passkey? You can't undo this.")) return;
     const signal = lifetime.current.signal;
+    listRequest.current++;
     const epoch = root.authLock.epoch();
     setError(null);
     try {
@@ -163,6 +165,7 @@ export function PasskeyTab({ active }: { active: boolean }) {
 
   async function onRename(id: string, label: string) {
     const signal = lifetime.current.signal;
+    listRequest.current++;
     const epoch = root.authLock.epoch();
     setError(null);
     try {

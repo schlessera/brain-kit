@@ -201,6 +201,7 @@ export function PiAccountsSection({
 
   async function disconnect(providerId: string) {
     const generation = lifetime.current;
+    listRequest.current++;
     const current = () => generation === lifetime.current;
     setBusy(providerId);
     setError(null);

@@ -14,6 +14,7 @@ export function ToolPermissionsSection({ active }: { active: boolean }) {
   const root = useBrainUiRoot();
   const api = root.api;
   const lifetime = useRef(0);
+  const listRequest = useRef(0);
   const cachedTools = active ? settingsTabCache(root).toolPermissions : null;
   const [tools, setTools] = useState<string[]>(() => cachedTools ?? []);
   const [error, setError] = useState<string | null>(null);
@@ -28,8 +29,9 @@ export function ToolPermissionsSection({ active }: { active: boolean }) {
 
   useEffect(() => {
     const generation = ++lifetime.current;
-    const current = () => generation === lifetime.current;
     if (active) {
+      const request = ++listRequest.current;
+      const current = () => generation === lifetime.current && request === listRequest.current;
       const epoch = root.authLock.epoch();
       api
         .toolPermissions()
@@ -52,12 +54,13 @@ export function ToolPermissionsSection({ active }: { active: boolean }) {
 
   async function revoke(tool: string) {
     const generation = lifetime.current;
+    const request = ++listRequest.current;
     const epoch = root.authLock.epoch();
     setBusy(tool);
     setError(null);
     try {
       const { tools } = await api.toolPermissionRevoke(tool);
-      if (generation === lifetime.current) {
+      if (generation === lifetime.current && request === listRequest.current) {
         writeSettingsTabCache(root, epoch, "toolPermissions", tools);
         setTools(tools);
       }

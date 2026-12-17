@@ -30,6 +30,7 @@ export function WebSearchSection({
   const root = useBrainUiRoot();
   const api = root.api;
   const lifetime = useRef(0);
+  const listRequest = useRef(0);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cachedConfig = active ? settingsTabCache(root).webSearch : null;
   const [config, setConfig] = useState<WebSearchConfig | null>(() => cachedConfig);
@@ -60,18 +61,19 @@ export function WebSearchSection({
     const cached = active ? settingsTabCache(root).webSearch : null;
     onPresence?.(cached ? cached.configured : null);
     if (active) {
+      const request = ++listRequest.current;
       const epoch = root.authLock.epoch();
       void api
         .webSearchConfig()
         .then((next) => {
-          if (generation !== lifetime.current) return;
+          if (generation !== lifetime.current || request !== listRequest.current) return;
           writeSettingsTabCache(root, epoch, "webSearch", next);
           setConfig(next);
           onPresence?.(next.configured);
           setError(null);
         })
         .catch((err: unknown) => {
-          if (generation === lifetime.current) {
+          if (generation === lifetime.current && request === listRequest.current) {
             setError(err instanceof Error ? err.message : "Could not load web-search settings");
             onPresence?.(true);
           }
@@ -90,12 +92,13 @@ export function WebSearchSection({
     clearOverride?: boolean;
   }) {
     const generation = lifetime.current;
+    const request = ++listRequest.current;
     const epoch = root.authLock.epoch();
     setBusy(true);
     setError(null);
     try {
       const next = await api.webSearchUpdate(change);
-      if (generation !== lifetime.current) return;
+      if (generation !== lifetime.current || request !== listRequest.current) return;
       writeSettingsTabCache(root, epoch, "webSearch", next);
       setConfig(next);
       if (change.apiKeys) {

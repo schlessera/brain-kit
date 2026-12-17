@@ -234,6 +234,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const select = async (value: string) => {
     if (!selection) return;
     const before = selection;
+    const mine = ++generation.current;
     const epoch = root.authLock.epoch();
     // Shown at once, as the Dictation radios do; a refused save puts it back.
     setSelection({ value, revision: before.revision });
@@ -242,6 +243,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
     setFailure("");
     try {
       const saved = await api.saveLivePersonaSelection(value, before.revision);
+      if (mine !== generation.current) return;
       if (personas) {
         writeSettingsTabCache(root, epoch, "personas", {
           personas,
@@ -253,6 +255,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
       setStatus(saved.livePersona);
       setNotice("");
     } catch (error) {
+      if (mine !== generation.current) return;
       if (error instanceof ApiRequestError && error.message === "LIVE_PERSONA_CHANGED") {
         setNotice("Changed on another device. Showing the latest.");
         await refresh();
@@ -311,6 +314,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
   };
 
   const duplicate = async (summary: LivePersonaSummary) => {
+    generation.current++;
     setFailure("");
     try {
       const source = await api.livePersona(summary.id);
@@ -341,6 +345,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
   };
 
   const remove = async (summary: LivePersonaSummary) => {
+    generation.current++;
     setConfirm(null);
     setFailure("");
     try {
@@ -363,6 +368,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
       setView({ ...current, errors });
       return;
     }
+    generation.current++;
     setView({ ...current, errors: [], saving: true });
     try {
       // After a conflict, saving again is the deliberate choice to replace the newer version.
