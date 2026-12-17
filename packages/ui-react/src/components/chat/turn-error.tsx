@@ -8,6 +8,10 @@ import {
 import { useBrainUiRoot } from "../../root-context.js";
 import type { ChatMessage } from "../../stores/chat-store.js";
 import { useChatStore } from "../../stores/chat-store.js";
+import { useConnectionStore } from "../../stores/connection-store.js";
+import { useHandoffStore } from "../../stores/handoff-store.js";
+import { useProviderStore } from "../../stores/provider-store.js";
+import { failedAsk, mintHandoffId, retryOnProfiles } from "../../lib/handoff.js";
 import {
   failurePresentation,
   redactProviderMessage,
@@ -18,6 +22,8 @@ import { DiagnosticReview } from "../report/diagnostic-review.js";
 type Review = { mode: "copy" | "report"; initial: string };
 
 const REPORT_CLASSES: ReadonlySet<string> = new Set(Object.values(FIRST_PARTY_FAILURE_CLASSES));
+/** Failures another profile may well answer at once (#5692): a limit or an overload of this one. */
+const RETRY_ON_CLASSES: ReadonlySet<string> = new Set(["rate_limit", "overloaded"]);
 
 /** Count down to the reported absolute reset; replay never starts a new delay. */
 function useResetCountdown(resetsAt: number | undefined) {
@@ -66,6 +72,57 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
   const [announce] = useState(message.failureLive);
   const [review, setReview] = useState<Review | null>(null);
   const [notice, setNotice] = useState("");
+  // Retry on another runnable profile (#5692), when the host keeps this request and says it can.
+  const retryOnSupported = useHandoffStore((s) => s.retrySupported === true);
+  const available = useProviderStore((s) => s.available);
+  const pinnedId = useProviderStore((s) => s.pinnedId);
+  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const messages = useChatStore((s) => (sessionId ? s.buffers[sessionId]?.messages : undefined));
+  const retryOnSheet = useHandoffStore((s) =>
+    s.sheet?.retry && s.sheet.retry.failedTurnId === message.retryOfTurnId ? s.sheet.retry : null,
+  );
+  const retryOutcome = useHandoffStore((s) =>
+    s.retryOutcome && s.retryOutcome.failedTurnId === message.retryOfTurnId
+      ? s.retryOutcome
+      : null,
+  );
+  const asked = failedAsk(messages, message.id);
+  const retryOn =
+    latest &&
+    retryOnSupported &&
+    Boolean(sessionId) &&
+    Boolean(message.retryOfTurnId) &&
+    RETRY_ON_CLASSES.has(failure.errorClass) &&
+    asked !== null
+      ? retryOnProfiles(available, pinnedId, backend)
+      : [];
+  const retryingOn = retryOnSheet?.verbatim ? retryOnSheet.providerId : null;
+  function retryOnProfile(providerId: string) {
+    if (!sessionId || !message.retryOfTurnId || !asked) return;
+    const store = root.stores.handoff.getState();
+    const failedTurnId = message.retryOfTurnId;
+    store.setRetryOutcome(null);
+    // A chat's first message goes over as it was, in one click; any later one is reviewed first.
+    store.open(
+      sessionId,
+      asked.first ? store.retryKey(failedTurnId, providerId) : mintHandoffId(),
+      {
+        retry: {
+          failedTurnId,
+          providerId,
+          verbatim: asked.first,
+          text: asked.ask.content,
+          ...(asked.ask.attachmentFiles?.length
+            ? { attachmentFiles: asked.ask.attachmentFiles }
+            : {}),
+          ...(asked.ask.attachmentCount || asked.ask.attachments?.length
+            ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
+            : {}),
+          ...(message.retrySentAt !== undefined ? { sentAt: message.retrySentAt } : {}),
+        },
+      },
+    );
+  }
   useEffect(() => {
     if (!message.failureLive) return;
     root.stores.chat.getState().settleAnnouncement(sessionId, message.id, "failureLive");
@@ -133,6 +190,13 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
           },
         ]
       : []),
+    ...retryOn.map((profile, index) => ({
+      label: retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
+      // The first is the way forward while Retry waits on a reset.
+      primary: index === 0 && resetSeconds > 0,
+      disabled: busy || !connected || retryingOn !== null,
+      onClick: () => retryOnProfile(profile.id),
+    })),
     {
       label: failure.authAction ? "Copy instructions" : "Copy details",
       primary: !canContinue && (!presentation.retry || !latest || !message.retryOfTurnId),
@@ -164,7 +228,11 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
             ? "Delivery is unconfirmed. Check delivery before sending another turn."
             : pending?.state === "refused"
               ? pending.message
-              : notice
+              : retryOutcome?.kind === "refused"
+                ? `Couldn't retry on another profile: ${retryOutcome.message ?? "the new chat wasn't created."}`
+                : retryOutcome?.kind === "uncertain"
+                  ? "Didn't hear back about the new chat. Retrying on the same profile again checks; it won't start a second one."
+                  : notice
         }
         retryWarning={latest && presentation.retry && Boolean(message.retryOfTurnId)}
       />

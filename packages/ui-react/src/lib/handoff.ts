@@ -179,3 +179,55 @@ export function markerPosition(
 export function mintHandoffId(): string {
   return `h-${crypto.randomUUID()}`;
 }
+
+/**
+ * The profiles a failure card offers "Retry on <profile>" for (#5692): every
+ * runnable one but the profile that failed, another backend's first, each in
+ * roster order. A same-backend profile counts: another account can have a
+ * limit of its own. With the failed profile unknown, none on its backend is
+ * offered, so the one that refused is never among them.
+ */
+export function retryOnProfiles<P extends { id: string; backendId?: string }>(
+  available: readonly P[],
+  failedProfileId: string | null | undefined,
+  failedBackendId: string | undefined,
+): P[] {
+  const candidates = available.filter(
+    (profile) =>
+      profile.backendId &&
+      (failedProfileId ? profile.id !== failedProfileId : profile.backendId !== failedBackendId),
+  );
+  return [
+    ...candidates.filter((profile) => profile.backendId !== failedBackendId),
+    ...candidates.filter((profile) => profile.backendId === failedBackendId),
+  ];
+}
+
+/**
+ * The user message whose turn ended in the failure `failureId` (#5692), and
+ * whether it was the chat's first: the last user message before it.
+ */
+export function failedAsk(
+  messages: readonly ChatMessage[] | undefined,
+  failureId: string,
+): { ask: ChatMessage; first: boolean } | null {
+  if (!messages) return null;
+  const at = messages.findIndex((message) => message.id === failureId);
+  if (at < 0) return null;
+  for (let index = at - 1; index >= 0; index--) {
+    if (messages[index]!.role !== "user") continue;
+    const first = !messages.slice(0, index).some((message) => message.role === "user");
+    return { ask: messages[index]!, first };
+  }
+  return null;
+}
+
+/**
+ * The source a reviewed Retry-on summarizes (#5692): its settled messages up
+ * to, not including, the failed message, which rides below the draft instead
+ * and so never appears twice.
+ */
+export function withoutFailedAsk(messages: readonly ChatMessage[]): ChatMessage[] {
+  const last = messages.map((message) => message.role).lastIndexOf("user");
+  return last >= 0 ? messages.slice(0, last) : [...messages];
+}

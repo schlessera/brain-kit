@@ -1,6 +1,6 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { Label, TextButton } from "@schlessera/brain-ui-kit";
-import { parseHandoffText } from "@schlessera/brain-ui-sdk/protocol";
+import { HANDOFF_RETRIED_HEADING, parseHandoffText } from "@schlessera/brain-ui-sdk/protocol";
 import { useChatStore } from "../../stores/chat-store.js";
 import { useHandoffStore } from "../../stores/handoff-store.js";
 import { useProviderStore } from "../../stores/provider-store.js";
@@ -109,6 +109,66 @@ export function HandoffCard({ content, files }: { content: string; files?: React
           : "This chat only knows what is in this card."}
       </p>
     </section>
+  );
+}
+
+/**
+ * A Retry-on destination's first message (#5692): the handoff part of its
+ * text, when it was reviewed, and the retried request's own text. `offset` 0
+ * means the request was sent alone, verbatim.
+ */
+export function splitRetried(
+  content: string,
+  offset: number,
+): { handoff: string | null; request: string } {
+  if (offset <= 0 || offset > content.length) return { handoff: null, request: content };
+  const head = content.slice(0, offset);
+  const tail = `\n\n${HANDOFF_RETRIED_HEADING}\n\n`;
+  return {
+    handoff: head.endsWith(tail) ? head.slice(0, -tail.length) : head,
+    request: content.slice(offset),
+  };
+}
+
+/** When a retried message was first sent, as it reads under it (#5692). */
+export function sentAtLabel(sentAt: number): string {
+  return new Date(sentAt).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * The line under a message retried from another chat (#5692): where it came
+ * from, with a way back, and when it was first sent. Never a handoff card's
+ * "this chat knows only" wording: the message is the user's own.
+ */
+export function RetriedFrom({ sentAt }: { sentAt?: number }) {
+  const sessionId = useChatStore((s) => s.activeSessionId);
+  const source = useHandoffStore((s) => (sessionId ? s.from[sessionId] : undefined));
+  const backendName = useBackendName();
+  const openSession = useOpenSession();
+  const title = source?.title || "the earlier chat";
+  return (
+    <div
+      data-retried-from=""
+      className="mt-1 flex flex-wrap items-center justify-end gap-x-2 text-[11px] text-muted-foreground"
+    >
+      {source ? (
+        <TextButton
+          tone="link"
+          label={`Retried from ${title}`}
+          iconEnd="next"
+          ariaLabel={`Retried from ${title}${source.backendId ? ` on ${backendName(source.backendId)}` : ""}: open`}
+          onClick={() => openSession(source.sessionId)}
+        />
+      ) : (
+        <span>Retried from {title}</span>
+      )}
+      {sentAt !== undefined ? <span>sent {sentAtLabel(sentAt)}</span> : null}
+    </div>
   );
 }
 

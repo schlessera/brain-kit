@@ -10,6 +10,7 @@ import {
 import {
   ATTACHMENT_MAX_FILES,
   composeHandoffText,
+  composeRetriedHandoffText,
   HANDOFF_DRAFT_MESSAGES,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
@@ -30,12 +31,15 @@ import {
   snapshotSource,
   sourceAttachments,
   suggestedReferences,
+  withoutFailedAsk,
   type HandoffSnapshot,
 } from "../../lib/handoff.js";
+import type { HandoffRetry } from "../../stores/handoff-state.js";
 import { fileKindLabel } from "../../lib/attachment-queue.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
 import { cn } from "../../lib/utils.js";
+import { sentAtLabel } from "./handoff-links.js";
 
 /** How long the sheet waits for an unloaded source's history. */
 const HISTORY_WAIT_MS = 5000;
@@ -86,6 +90,17 @@ export function HandoffSheet() {
   // summary) must run when the review leaves, not on every parent render.
   const send = useCallback((message: ClientMessage) => root.connection.send(message), [root]);
   if (!sheet) return null;
+  // A chat's first message retried on another profile goes in one click, with nothing to review (#5692).
+  if (sheet.retry?.verbatim)
+    return (
+      <RetryOnSend
+        key={sheet.handoffId}
+        sourceSessionId={sheet.sourceSessionId}
+        handoffId={sheet.handoffId}
+        retry={sheet.retry}
+        send={send}
+      />
+    );
   // Keyed by the review: a new open is a new review with its own key.
   return (
     <HandoffReview
@@ -94,9 +109,132 @@ export function HandoffSheet() {
       handoffId={sheet.handoffId}
       awaitHistory={sheet.awaitHistory === true}
       preferSourceProfile={sheet.preferSourceProfile === true}
+      {...(sheet.retry ? { retry: sheet.retry } : {})}
       send={send}
     />
   );
+}
+
+
+/**
+ * One click on "Retry on <profile>" for a chat's first message (#5692): the
+ * host's retained request is sent as it was, by reference, to a new linked
+ * chat on that profile. Nothing to review, so nothing is drawn; the failure
+ * card shows where it stands. A refusal or a lost answer closes it and says so
+ * on the card; the same click again reuses the key, so the host returns the
+ * chat it made rather than starting another.
+ */
+function RetryOnSend({
+  sourceSessionId,
+  handoffId,
+  retry,
+  send,
+}: {
+  sourceSessionId: string;
+  handoffId: string;
+  retry: HandoffRetry;
+  send: (message: ClientMessage) => boolean | void;
+}) {
+  const root = useBrainUiRoot();
+  const handoff = useHandoffStore((s) => s);
+  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const providers = useProviderStore((s) => s.available);
+  const sourceBackendId = useChatStore((s) => s.backendIds[sourceSessionId]);
+  const source = useChatStore((s) => s.buffers[sourceSessionId]);
+  const openSession = useOpenSession();
+  const sent = useRef(false);
+
+  useEffect(() => {
+    if (sent.current) return;
+    sent.current = true;
+    const store = root.stores.handoff.getState();
+    const requestId = crypto.randomUUID();
+    store.beginSend({
+      handoffId,
+      requestId,
+      draftId: handoffId,
+      text: retry.text,
+      providerId: retry.providerId,
+      ...(retry.attachmentFiles?.length ? { attachmentFiles: retry.attachmentFiles } : {}),
+      retried: { offset: 0, ...(retry.sentAt !== undefined ? { sentAt: retry.sentAt } : {}) },
+    });
+    const ok = send({
+      type: "chat_message",
+      // Empty: the host sends its retained request, never text from here.
+      text: "",
+      providerId: retry.providerId,
+      requestId,
+      draftId: handoffId,
+      client: detectClientEnvironment(),
+      source: "handoff",
+      handoff: {
+        handoffId,
+        sourceSessionId,
+        references: [],
+        retryOfTurnId: retry.failedTurnId,
+      },
+    });
+    if (ok === false) store.setPhase({ kind: "uncertain" });
+  }, [root, handoffId, retry, send, sourceSessionId]);
+
+  // An unacknowledged send turns uncertain when the socket drops or the ack never comes.
+  const phase = handoff.phase;
+  useEffect(() => {
+    if (phase.kind !== "creating") return;
+    if (!connected) {
+      root.stores.handoff.getState().setPhase({ kind: "uncertain" });
+      return;
+    }
+    const timer = setTimeout(
+      () => root.stores.handoff.getState().setPhase({ kind: "uncertain" }),
+      ACK_WAIT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [phase.kind, connected, root]);
+
+  // Refused or unanswered: the card says so, and the next click decides.
+  useEffect(() => {
+    if (phase.kind !== "refused" && phase.kind !== "uncertain") return;
+    const store = root.stores.handoff.getState();
+    store.setRetryOutcome({
+      failedTurnId: retry.failedTurnId,
+      providerId: retry.providerId,
+      kind: phase.kind,
+      ...(phase.kind === "refused" ? { message: phase.message } : {}),
+    });
+    store.close();
+  }, [phase, retry, root]);
+
+  // Created: link it both ways and open it; the source keeps its failure card.
+  const created = handoff.created;
+  useEffect(() => {
+    if (!created) return;
+    const store = root.stores.handoff.getState();
+    const backendId = providers.find((p) => p.id === retry.providerId)?.backendId;
+    store.addLink(
+      sourceSessionId,
+      {
+        sessionId: created.sessionId,
+        title: null,
+        ...(backendId ? { backendId } : {}),
+        afterTurns: countTurns(source?.messages ?? []),
+      },
+      {
+        sessionId: sourceSessionId,
+        title: retry.text.trim().slice(0, 60) || null,
+        ...(sourceBackendId ? { backendId: sourceBackendId } : {}),
+      },
+    );
+    if (created.live) {
+      root.stores.chat.getState().setActiveSession(created.sessionId);
+      root.stores.provider.getState().setPinned(retry.providerId);
+    } else {
+      openSession(created.sessionId);
+    }
+    store.close();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- handle the one-shot `created` transition once.
+  }, [created]);
+  return null;
 }
 
 function HandoffReview({
@@ -104,6 +242,7 @@ function HandoffReview({
   handoffId,
   awaitHistory,
   preferSourceProfile,
+  retry,
   send,
 }: {
   sourceSessionId: string;
@@ -111,6 +250,11 @@ function HandoffReview({
   /** The source was just opened: snapshot its fresh history, not a cached buffer. */
   awaitHistory: boolean;
   preferSourceProfile: boolean;
+  /**
+   * Retry on another profile (#5692): the failed message rides below the draft, which leaves it out, and no summary
+   * runs on the profile that refused it.
+   */
+  retry?: HandoffRetry;
   send: (message: ClientMessage) => boolean | void;
 }) {
   const root = useBrainUiRoot();
@@ -148,6 +292,7 @@ function HandoffReview({
 
   const [destinationId, setDestinationId] = useState<string>(
     () =>
+      retry?.providerId ??
       (preferSourceProfile ? sourceProfile?.id : undefined) ??
       destinations.find((p) => p.backendId !== sourceBackendId)?.id ??
       destinations[0]?.id ??
@@ -162,6 +307,11 @@ function HandoffReview({
     if (destinations.some((p) => p.id === id)) setDestinationId(id);
   }
   const [snapshot, setSnapshot] = useState<HandoffSnapshot | null>(null);
+  /** The source as this review summarizes it: a Retry-on's failed message is attached below, never drafted twice. */
+  const take = (chat: Parameters<typeof snapshotSource>[0]): HandoffSnapshot => {
+    const taken = snapshotSource(chat, runState);
+    return retry ? { ...taken, messages: withoutFailedAsk(taken.messages) } : taken;
+  };
   const [historyError, setHistoryError] = useState(false);
   const [text, setText] = useState("");
   const [origin, setOrigin] = useState<Origin>("none");
@@ -198,7 +348,7 @@ function HandoffReview({
       // has started writing it starts no summary: typing stops preparation (R1).
       lateAfterTyping.current = typed.current;
       setHistoryError(false);
-      setSnapshot(snapshotSource(source, runState));
+      setSnapshot(take(source));
       return;
     }
     if (historyError) return;
@@ -249,7 +399,8 @@ function HandoffReview({
   const runs = useRef(0);
   const running = useRef<string | null>(null);
   function prepare(turns: number) {
-    if (!canSummarize) return;
+    // A Retry-on never summarizes on the backend that just refused (#5692; R1 suppressed).
+    if (!canSummarize || retry) return;
     const prepareId = `${handoffId}-p${++runs.current}`;
     running.current = prepareId;
     root.stores.handoff.getState().startPrepare(prepareId);
@@ -375,12 +526,12 @@ function HandoffReview({
   }
 
   // --- New content during review (§3).
-  const settledNow = source ? snapshotSource(source, runState).messages.length : 0;
+  const settledNow = source ? take(source).messages.length : 0;
   const newSince = snapshot ? Math.max(0, settledNow - snapshot.messages.length) : 0;
   function refreshDraft() {
     if (!source) return;
     stopSummary();
-    setSnapshot(snapshotSource(source, runState));
+    setSnapshot(take(source));
   }
 
   function onType(value: string) {
@@ -400,7 +551,10 @@ function HandoffReview({
     () => (snapshot && !replaying && source ? sourceAttachments(source.messages) : []),
     [snapshot, replaying, source],
   );
-  const attachable = attachmentsSupported === true ? sourceFiles : [];
+  // A Retry-on's own originals always go with the message they belong to (#5692); they are not offered to uncheck.
+  const attachable = (attachmentsSupported === true ? sourceFiles : []).filter(
+    (file) => !retry?.attachmentFiles?.some((own) => own.fileId === file.fileId),
+  );
   // Until the host's hello says whether it carries them, starting would drop them unseen.
   const awaitingHost = attachmentsSupported === null && sourceFiles.length > 0;
   // Nor before the snapshot lists them: a source still replaying would send none the owner reviewed. A history that
@@ -437,13 +591,26 @@ function HandoffReview({
     stopSummary();
     const requestId = crypto.randomUUID();
     const paths = readable.map((r) => r.path);
+    // A Retry-on's message follows the reviewed handoff; the host adds it from what it retained (#5692).
+    const composed = retry
+      ? composeRetriedHandoffText(composeHandoffText(text, paths), retry.text)
+      : { text: composeHandoffText(text, paths), offset: 0 };
+    const firstFiles = [...carried, ...(retry?.attachmentFiles ?? [])];
     store.beginSend({
       handoffId,
       requestId,
       draftId: handoffId,
-      text: composeHandoffText(text, paths),
+      text: composed.text,
       providerId: destination.id,
-      ...(carried.length ? { attachmentFiles: carried } : {}),
+      ...(firstFiles.length ? { attachmentFiles: firstFiles } : {}),
+      ...(retry
+        ? {
+            retried: {
+              offset: composed.offset,
+              ...(retry.sentAt !== undefined ? { sentAt: retry.sentAt } : {}),
+            },
+          }
+        : {}),
     });
     const sent = send({
       type: "chat_message",
@@ -466,6 +633,7 @@ function HandoffReview({
               })),
             }
           : {}),
+        ...(retry ? { retryOfTurnId: retry.failedTurnId } : {}),
       },
     });
     if (sent === false) store.setPhase({ kind: "uncertain" });
@@ -739,6 +907,30 @@ function HandoffReview({
           </div>
         ) : null}
 
+        {/* The message that failed, carried as it was below the handoff (#5692) */}
+        {retry ? (
+          <div className="flex flex-col gap-1.5" data-retried-message="">
+            <Label text="Then the message that failed" />
+            <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-surface p-3 text-sm leading-relaxed text-foreground">
+              {retry.text}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {[
+                retry.sentAt !== undefined ? `sent ${sentAtLabel(retry.sentAt)}` : null,
+                `${retry.text.length.toLocaleString()} characters`,
+                retry.attachmentFiles?.length
+                  ? `${retry.attachmentFiles.length} attached ${retry.attachmentFiles.length === 1 ? "file" : "files"}`
+                  : retry.attachmentCount
+                    ? `${retry.attachmentCount} ${retry.attachmentCount === 1 ? "image" : "images"}`
+                    : null,
+                "sent as it was",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          </div>
+        ) : null}
+
         {/* Not carried over, always visible */}
         <div className="flex flex-col gap-1">
           <Label text="Not carried over" />
@@ -875,8 +1067,12 @@ function HandoffReview({
       open
       variant="dialog"
       size="md"
-      title="Continue in a new conversation"
-      subtitle="Starts a new linked chat. This one stays as it is."
+      title={retry ? "Retry on another profile" : "Continue in a new conversation"}
+      subtitle={
+        retry
+          ? "Starts a new linked chat with this handoff and the message that failed. This one stays as it is."
+          : "Starts a new linked chat. This one stays as it is."
+      }
       closeLabel="Cancel handoff"
       closedBy={busy ? "none" : "any"}
       initialFocus={toRef}

@@ -131,6 +131,14 @@ export interface ChatMessage {
   failure?: TurnFailure;
   /** Host-retained original request available for an exact retry. */
   retryOfTurnId?: string;
+  /** When that retained original was first sent (#5692); absent when unknown. */
+  retrySentAt?: number;
+  /**
+   * On a Retry-on destination's first user message (#5692): where the retried
+   * request starts in `content` (0 when it was sent verbatim), and when it was
+   * first sent.
+   */
+  retried?: { offset: number; sentAt?: number };
   /** Received live in this client; absent on history replay. */
   failureLive?: boolean;
   /**
@@ -553,7 +561,9 @@ export interface ChatState {
   ): void;
   turnRetries: Record<string, PendingTurnRetry>;
   setTurnRetry(sessionId: string, retry: PendingTurnRetry | null): void;
-  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined): void;
+  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined, retrySentAt?: number): void;
+  /** Mark the user message `requestId` sent as a Retry-on's first message (#5692). */
+  markRetried(key: ChatKey, requestId: string, retried: { offset: number; sentAt?: number }): void;
   /** Per-session transcript buffers, keyed by server sessionId. */
   buffers: Record<string, SessionChat>;
   /**

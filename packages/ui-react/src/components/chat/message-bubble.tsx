@@ -4,7 +4,7 @@ import { ConversationTaskContext } from "../voice/conversation-outputs.js";
 import type { TranscriptRange } from "../../lib/transcript-timeline.js";
 import { AttachmentRow } from "@schlessera/brain-ui-kit";
 import { attachmentRowProps, trackRowProps } from "../../lib/track-attachment.js";
-import { HandoffCard } from "./handoff-links.js";
+import { HandoffCard, RetriedFrom, splitRetried } from "./handoff-links.js";
 import { AskUserFormExchangeCard } from "./ask-user-form-card.js";
 import type {
   AskUserFormAnswers,
@@ -200,7 +200,9 @@ export const MessageBubble = memo(function MessageBubble({
       />
 
       {/* Content */}
-      {isUser && message.source === "handoff" ? (
+      {isUser && message.retried ? (
+        <RetriedTurn message={message} />
+      ) : isUser && message.source === "handoff" ? (
         <HandoffCard
           content={message.content}
           files={
@@ -272,6 +274,32 @@ export const MessageBubble = memo(function MessageBubble({
  * their local object URLs; resumed-from-history messages carry only a count,
  * so they get a neutral "N image(s)" chip instead.
  */
+/**
+ * A Retry-on destination's first message (#5692): the user's own message,
+ * retried from another chat, never a handoff card. A reviewed one has the
+ * handoff card above it for the summary it was sent with.
+ */
+function RetriedTurn({ message }: { message: ChatMessage }) {
+  const { handoff, request } = splitRetried(message.content, message.retried!.offset);
+  return (
+    <div className="flex w-full flex-col gap-3">
+      {handoff !== null ? <HandoffCard content={handoff} /> : null}
+      <div className="flex flex-col">
+        <UserTurn spoken={false}>
+          <UserAttachments message={message} />
+          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
+          {request ? (
+            <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">
+              {linkifyPaths(request)}
+            </div>
+          ) : null}
+        </UserTurn>
+        <RetriedFrom {...(message.retried!.sentAt !== undefined ? { sentAt: message.retried!.sentAt } : {})} />
+      </div>
+    </div>
+  );
+}
+
 function UserAttachments({ message }: { message: ChatMessage }) {
   if (message.attachments && message.attachments.length > 0) {
     return (

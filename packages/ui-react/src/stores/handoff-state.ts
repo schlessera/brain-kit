@@ -19,6 +19,35 @@ interface HandoffSheetTarget {
   awaitHistory?: boolean;
   /** Recovery from a full session prefers a fresh chat on the same profile. */
   preferSourceProfile?: boolean;
+  /** Retry on another profile (#5692): the source's retained failed request rides along. */
+  retry?: HandoffRetry;
+}
+
+/**
+ * The source's retained failed request a Retry-on carries (#5692). The host
+ * holds the request itself; what is here is what the owner sees of it.
+ */
+export interface HandoffRetry {
+  /** The failure's `retryOfTurnId`: the host's key for the retained request. */
+  failedTurnId: string;
+  /** The profile the owner chose on the failure card. */
+  providerId: string;
+  /** The chat's first message: one click sends it alone, with no review. */
+  verbatim: boolean;
+  /** The failed message as the source shows it. */
+  text: string;
+  attachmentFiles?: AttachmentFile[];
+  attachmentCount?: number;
+  /** When it was first sent; absent when unknown. */
+  sentAt?: number;
+}
+
+/** What became of the last one-click Retry-on that got no destination (#5692), for its failure card. */
+export interface RetryOnOutcome {
+  failedTurnId: string;
+  providerId: string;
+  kind: "refused" | "uncertain";
+  message?: string;
 }
 
 /** The model summary for the open sheet (R1: it runs when the sheet opens). */
@@ -48,6 +77,8 @@ interface HandoffSend {
   providerId: string;
   /** The source's originals the destination's first message carries (#5708). */
   attachmentFiles?: AttachmentFile[];
+  /** A Retry-on's first message (#5692): where the retried request starts in `text`, and when it was sent. */
+  retried?: { offset: number; sentAt?: number };
 }
 
 export interface HandoffLink {
@@ -81,11 +112,26 @@ export interface HandoffState {
    */
   attachmentsSupported: boolean | null;
   setAttachmentsSupported(supported: boolean | null): void;
+  /**
+   * `server_hello.capabilities.handoffRetry` (#5692): the host retries a retained request on another profile. Null
+   * until the current socket's hello (or its absence) says.
+   */
+  retrySupported: boolean | null;
+  setRetrySupported(supported: boolean | null): void;
+  /**
+   * Each one-click Retry-on's key, by failed turn and profile (#5692): a second click after a lost answer reuses it,
+   * so the host returns the destination it made rather than starting another. Dropped once refused.
+   */
+  retryKeys: Record<string, string>;
+  /** Mint or reuse the key for a Retry-on of `failedTurnId` on `providerId`. */
+  retryKey(failedTurnId: string, providerId: string): string;
+  retryOutcome: RetryOnOutcome | null;
+  setRetryOutcome(outcome: RetryOnOutcome | null): void;
 
   open(
     sourceSessionId: string,
     handoffId: string,
-    options?: { awaitHistory?: boolean; preferSourceProfile?: boolean },
+    options?: { awaitHistory?: boolean; preferSourceProfile?: boolean; retry?: HandoffRetry },
   ): void;
   close(): void;
   /** Begin waiting on a summary run under its own id. */
@@ -115,6 +161,26 @@ export function createHandoffStore(_env?: StoreEnvironment) {
     from: {},
     attachmentsSupported: null,
     setAttachmentsSupported: (attachmentsSupported) => set({ attachmentsSupported }),
+    retrySupported: null,
+    setRetrySupported: (retrySupported) => set({ retrySupported }),
+    retryKeys: {},
+    retryKey: (failedTurnId, providerId) => {
+      const slot = `${failedTurnId}:${providerId}`;
+      const existing = get().retryKeys[slot];
+      if (existing) return existing;
+      const key = `h-${crypto.randomUUID()}`;
+      set((state) => ({ retryKeys: { ...state.retryKeys, [slot]: key } }));
+      return key;
+    },
+    retryOutcome: null,
+    setRetryOutcome: (retryOutcome) =>
+      set((state) => {
+        // A refusal is final for its key: the next click is a new request.
+        if (retryOutcome?.kind !== "refused") return { retryOutcome };
+        const { [`${retryOutcome.failedTurnId}:${retryOutcome.providerId}`]: _, ...retryKeys } =
+          state.retryKeys;
+        return { retryOutcome, retryKeys };
+      }),
 
     open: (sourceSessionId, handoffId, options) =>
       set({

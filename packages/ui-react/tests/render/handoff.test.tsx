@@ -14,12 +14,19 @@ const screen = {
   },
 };
 
-import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  composeHandoffText,
+  composeRetriedHandoffText,
+  HANDOFF_RETRIED_HEADING,
+  HANDOFF_RETRY_CAPABILITY,
+  PROTOCOL_REV,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnError } from "../../src/components/chat/turn-error.js";
 import { HandoffSheet } from "../../src/components/chat/handoff-sheet.js";
-import { HandoffCard } from "../../src/components/chat/handoff-links.js";
+import { HandoffCard, sentAtLabel } from "../../src/components/chat/handoff-links.js";
+import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import { useChatStore } from "../../src/stores/chat-store.js";
 
@@ -1321,5 +1328,251 @@ describe("carrying the source's attachments (#5708)", () => {
       { kind: "attachment", fileId: permit.fileId },
       { kind: "attachment", fileId: chart.fileId },
     ]);
+  });
+});
+
+describe("retry on another profile (#5692)", () => {
+  const LIMIT = {
+    errorClass: "rate_limit",
+    status: 429,
+    message: "You've hit your weekly limit",
+    // A weekly reset days away.
+    resetsAt: Date.now() + 6 * 24 * 3600_000,
+  } as const;
+
+  /**
+   * A chat whose last message failed on the weekly limit on `claude`, with the host retaining it. With `earlier`,
+   * an answered exchange comes first, so the failed message is not the chat's first.
+   */
+  function failedChat(opts: { earlier?: boolean; others?: boolean; supported?: boolean } = {}) {
+    const { root, socket } = setup();
+    act(() => {
+      root.stores.provider.setState({
+        available: [
+          { id: "claude", label: "Claude Opus", backendId: "claude" },
+          ...(opts.others === false
+            ? []
+            : [
+                { id: "sonnet-team", label: "Claude Sonnet (team)", backendId: "claude" },
+                { id: "codex", label: "Codex", backendId: "pi", billingMode: "api" as const },
+              ]),
+        ],
+        unavailable:
+          opts.others === false
+            ? []
+            : [{ id: "gemma", label: "Gemma", backendId: "pi", reason: "needs-credentials" }],
+      });
+    });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: opts.supported === false ? {} : { [HANDOFF_RETRY_CAPABILITY]: true },
+      }),
+    );
+    const ask: ChatMessage = {
+      ...message("user", "Draft a pre-call brief from this council transcript."),
+    };
+    const failed: ChatMessage = {
+      ...message("assistant", ""),
+      failure: LIMIT,
+      retryOfTurnId: "turn-failed",
+      retrySentAt: Date.parse("2026-07-12T09:14:00Z"),
+    };
+    act(() =>
+      root.stores.chat
+        .getState()
+        .setMessages("src", [
+          ...(opts.earlier
+            ? [
+                message("user", "Who called the council? See plans/council.md."),
+                message("assistant", "Telemachus called it."),
+              ]
+            : []),
+          ask,
+          failed,
+        ]),
+    );
+    render(
+      <BrainUiProvider root={root}>
+        <TurnError message={failed} latest />
+      </BrainUiProvider>,
+    );
+    return { root, socket, failed };
+  }
+  const actionLabels = () =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-turn-failure] [data-kit-turn-error-actions] [role="button"]',
+      ),
+    ].map((button) => button.textContent?.trim());
+
+  test("offers every other runnable profile, another backend's first, and never an unavailable one", () => {
+    failedChat();
+    const labels = actionLabels();
+    expect(labels.filter((label) => label?.startsWith("Retry on"))).toEqual([
+      "Retry on Codex",
+      "Retry on Claude Sonnet (team)",
+    ]);
+    expect(labels.some((label) => label?.includes("Gemma"))).toBe(false);
+    expect(labels.some((label) => label?.includes("Claude Opus"))).toBe(false);
+  });
+
+  test("with no other runnable profile, or a host that can't, the card is as it was", () => {
+    failedChat({ others: false });
+    const without = actionLabels();
+    cleanup();
+    failedChat({ supported: false });
+    expect(actionLabels()).toEqual(without);
+    expect(without.some((label) => label?.startsWith("Retry on"))).toBe(false);
+    expect(without).toHaveLength(2);
+    expect(without[0]).toMatch(/^Retry · in \d+s$/);
+    expect(without[1]).toBe("Copy details");
+  });
+
+  test("a chat's first message goes in one click, by reference, with no review and no summary", async () => {
+    const { root, socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      text: "",
+      providerId: "codex",
+      source: "handoff",
+      handoff: { sourceSessionId: "src", references: [], retryOfTurnId: "turn-failed" },
+    });
+    expect(sent[0]!.handoff.attachmentRefs).toBeUndefined();
+    expect(socket.frames().some((f) => f.type === "handoff_prepare")).toBe(false);
+    expect(screen.q.queryByRole("dialog")).toBeNull();
+    // The answer is lost: the card says so, and the same click asks again under the same key.
+    act(() => root.stores.handoff.getState().setPhase({ kind: "uncertain" }));
+    await flush();
+    expect(screen.q.getByText(/Didn't hear back about the new chat/)).toBeTruthy();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const again = socket.frames().filter((f) => f.type === "chat_message");
+    expect(again).toHaveLength(2);
+    expect(again[1]!.handoff.handoffId).toBe(sent[0]!.handoff.handoffId);
+    // The host answers with the chat it already made: it opens, linked back to the source.
+    act(() =>
+      socket.deliver({
+        type: "handoff_receipt",
+        handoffId: sent[0]!.handoff.handoffId,
+        state: "created",
+        sessionId: "dst",
+      }),
+    );
+    await flush();
+    expect(root.stores.chat.getState().activeSessionId).toBe("dst");
+    expect(root.stores.handoff.getState().from.dst?.sessionId).toBe("src");
+    expect(root.stores.handoff.getState().sheet).toBeNull();
+  });
+
+  test("a refused one-click retry says why, and the next click is a new request", async () => {
+    const { root, socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const first = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        requestId: first.requestId,
+        message: "The original request is unavailable or is no longer the latest turn.",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.getByText(
+        "Couldn't retry on another profile: The original request is unavailable or is no longer the latest turn.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const second = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(second.handoff.handoffId).not.toBe(first.handoff.handoffId);
+  });
+
+  test("a later message opens the review with the failed message below a draft that leaves it out", async () => {
+    const { socket } = failedChat({ earlier: true });
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    expect(screen.q.getByRole("dialog", { name: "Retry on another profile" })).toBeTruthy();
+    expect((screen.q.getByRole("combobox") as HTMLSelectElement).value).toBe("codex");
+    const draft = textarea().value;
+    expect(draft).toContain("Who called the council?");
+    expect(draft).not.toContain("pre-call brief");
+    const below = document.querySelector("[data-retried-message]")!;
+    expect(below.textContent).toContain("Draft a pre-call brief from this council transcript.");
+    // The source backend could summarize, and still nothing runs on it; nothing is sent before the confirm.
+    expect(socket.frames().some((f) => f.type === "handoff_prepare")).toBe(false);
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+    await flush();
+    fireEvent.click(start());
+    const sent = socket.frames().filter((f) => f.type === "chat_message");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      text: draft,
+      providerId: "codex",
+      handoff: { retryOfTurnId: "turn-failed", references: ["plans/council.md"] },
+    });
+  });
+});
+
+describe("a retried first message (#5692)", () => {
+  function renderMessage(content: string, retried: { offset: number; sentAt?: number }) {
+    const root = createBrainUiRoot({ storage: null, storagePrefix: "retried-message" });
+    roots.push(root);
+    root.stores.chat.getState().setActiveSession("dst");
+    root.stores.handoff
+      .getState()
+      .addLink(
+        "src",
+        { sessionId: "dst", title: null },
+        { sessionId: "src", title: "Council of Ithaca", backendId: "claude" },
+      );
+    render(
+      <BrainUiProvider root={root}>
+        <MessageBubble
+          message={{ ...message("user", content), source: "handoff", retried }}
+          onToolApproval={() => {}}
+          onAskUserSubmit={() => {}}
+          onAskUserCancel={() => {}}
+        />
+      </BrainUiProvider>,
+    );
+  }
+
+  test("sent verbatim, it is the user's own message with a link back and its send time, not a handoff card", () => {
+    const sentAt = Date.parse("2026-07-12T09:14:00Z");
+    renderMessage("Draft a pre-call brief from this council transcript.", { offset: 0, sentAt });
+    expect(document.querySelector("[data-handoff-card]")).toBeNull();
+    expect(screen.q.queryByText(/This chat only knows/)).toBeNull();
+    expect(screen.q.getByText("Draft a pre-call brief from this council transcript.")).toBeTruthy();
+    expect(
+      screen.q.getByRole("button", { name: "Retried from Council of Ithaca on claude: open" }),
+    ).toBeTruthy();
+    expect(document.querySelector("[data-retried-from]")!.textContent).toContain(
+      `sent ${sentAtLabel(sentAt)}`,
+    );
+  });
+
+  test("with no recorded send time it shows none", () => {
+    renderMessage("Who sits on the council?", { offset: 0 });
+    expect(document.querySelector("[data-retried-from]")!.textContent).not.toContain("sent");
+  });
+
+  test("reviewed, the handoff card holds the summary and the retried message follows as the user's", () => {
+    const { text, offset } = composeRetriedHandoffText(
+      composeHandoffText("Asked: Who called the council?", ["plans/council.md"]),
+      "Draft a pre-call brief.",
+    );
+    renderMessage(text, { offset });
+    const card = document.querySelector("[data-handoff-card]")!;
+    expect(card.textContent).toContain("Asked: Who called the council?");
+    expect(card.textContent).not.toContain("Draft a pre-call brief.");
+    expect(card.textContent).not.toContain(HANDOFF_RETRIED_HEADING);
+    expect(screen.q.getByText("Draft a pre-call brief.")).toBeTruthy();
   });
 });
