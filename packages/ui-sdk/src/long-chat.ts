@@ -59,7 +59,7 @@ export function longChatNotice(
   observation: ContextSizeObservation | undefined,
   dismissedStep: number | undefined,
   now: number,
-  running = false,
+  running: boolean = false,
 ): { step: number; variant: "size" | "idle" } | null {
   if (!observation) return null;
   const step = longChatStep(observation);

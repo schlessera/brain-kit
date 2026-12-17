@@ -313,7 +313,6 @@ export "." (./src/index.ts)
   type LiveProviderSource
   type LocalAnswer
   type LocalExchange
-  type LongChatDismissal
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -1261,7 +1260,6 @@ export "./client" (./src/client/index.ts)
   type LocalAnswer
   type LocalExchange
   type LocationPayload
-  type LongChatDismissal
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -2305,7 +2303,6 @@ export "./protocol" (./src/protocol.ts)
   type LiveProviderSource
   type LocalAnswer
   type LocalExchange
-  type LongChatDismissal
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -3575,7 +3572,6 @@ export "./server" (./src/server/index.ts)
   type LocationHandlerOptions
   type LocationPayload
   LockBusyError
-  type LongChatDismissal
   MAX_IMAGES_PER_MESSAGE
   MAX_IMAGE_BYTES
   MAX_LOCAL_ANSWER_CHARS
@@ -17001,11 +16997,6 @@ signatures (every public export and the types it is made of)
     export class LockBusyError extends Error {
         constructor(readonly key: string, readonly waitedMs: number);
     }
-  LongChatDismissal (packages/ui-sdk/src/long-chat.ts)
-    export interface LongChatDismissal {
-        size?: number;
-        idle?: number;
-    }
   MAP_PLACE_SCHEMA (packages/ui-sdk/src/tool-contracts/blocks.ts)
     const MAP_PLACE_SCHEMA: z.ZodObject<{
         accuracyM: z.ZodOptional<z.ZodNumber>;
@@ -22315,7 +22306,7 @@ signatures (every public export and the types it is made of)
   longChatIdle (packages/ui-sdk/src/long-chat.ts)
     export function longChatIdle(observation: ContextSizeObservation, now: number): boolean;
   longChatNotice (packages/ui-sdk/src/long-chat.ts)
-    export function longChatNotice(observation: ContextSizeObservation | undefined, dismissed: LongChatDismissal | undefined, now: number): {
+    export function longChatNotice(observation: ContextSizeObservation | undefined, dismissedStep: number | undefined, now: number, running?: boolean): {
         step: number;
         variant: "size" | "idle";
     } | null;
