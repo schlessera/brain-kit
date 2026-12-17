@@ -1,5 +1,9 @@
 /** One host-owned causal view. Its revision is not a history/review cursor. */
-import { retainSettledAdmission } from "@schlessera/brain-ui-sdk/internal";
+import {
+  retainSettledAdmission,
+  SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusalCause,
+} from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafety } from "@schlessera/brain-ui-sdk/server";
 import type { Database } from "bun:sqlite";
 import { inReadOnlySnapshot, readSnapshot } from "../db/write-worker.js";
@@ -205,6 +209,9 @@ export function createCausalAdmissionSafety(
       restricted,
       evidenceRevision: revision.toString(),
       recordingAvailable: state.recordingAvailable && own.valid,
+      // Names this call's own state as the cause only when it is the sole
+      // recording block, so a recorder's own loss keeps its cause (#5711).
+      callAdmissionValid: own.valid || !state.recordingAvailable,
     };
     if (key !== undefined)
       cached = {
@@ -244,6 +251,9 @@ export function createCausalAdmissionSafety(
           )
           .map((item) => item.id);
       };
+      // A wait that fails refuses the waiting call with the fixed text, never the
+      // host's own error (#5711); which calls are refused is unchanged.
+      const unavailable = () => new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
       const sample = () => {
         const session = options.sessionId(),
           turns = safetyScopeTurns(db, options.turnId, session),
@@ -259,19 +269,34 @@ export function createCausalAdmissionSafety(
             settled.add(item.occurrenceId);
         }
       };
+      // A notification's sample that fails only leaves its occurrences out of the
+      // settlement, which then retains nothing; it never refuses the call itself.
+      const notified = () => {
+        try {
+          sample();
+        } catch {
+          /* The wait goes on; the final read decides. */
+        }
+      };
       const listeners = safetyQueue(db).listeners;
       let subscribed = false;
       try {
+        // `for…of` closes the root's iterator on every exit, so its own cleanup runs.
         for (const pending of root.pendingRecording?.(before, signal, ownPending) ?? []) {
           if (!subscribed) {
-            listeners.add(sample);
+            listeners.add(notified);
             subscribed = true;
           }
           sample();
-          yield pending;
+          yield Promise.resolve(pending).then(undefined, () => {
+            throw unavailable();
+          });
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : undefined;
+        throw safetyAdmissionRefusalCause(message) !== null ? new Error(message) : unavailable();
       } finally {
-        if (subscribed) listeners.delete(sample);
+        if (subscribed) listeners.delete(notified);
       }
       if (
         !signal?.aborted &&
@@ -280,40 +305,48 @@ export function createCausalAdmissionSafety(
         baseline.externalRevision === null &&
         settled.size
       ) {
-        readSnapshot(db, () => {
-          const own = options.own(),
-            turns = [...safetyScopeTurns(db, options.turnId, options.sessionId())].sort(),
-            after = view.read();
-          const allSettled = new Set([
-            ...(settledByBaseline.get(before.evidenceRevision)?.ids ?? []),
-            ...settled,
-          ]);
-          const committed = [...allSettled].every(
-            (id) =>
-              !!db.query("SELECT 1 FROM safety_records WHERE id=? AND kind='occurrence'").get(id),
-          );
-          const projection = options.writes.safety(options.turnId, options.sessionId());
-          if (
-            own.valid &&
-            committed &&
-            after.recordingAvailable &&
-            JSON.stringify(turns) === baseline.turns &&
-            JSON.stringify(projection.coverage) === baseline.coverage &&
-            sequenceWithout(turns, [...own.ids, ...allSettled]) === baseline.sequence
-          ) {
-            retainSettledAdmission(view, before, after);
-            for (const entry of settledByBaseline.values()) {
-              if (entry.revision === before.evidenceRevision) {
-                for (const id of allSettled) entry.ids.add(id);
-                entry.revision = after.evidenceRevision;
+        // A view that cannot be read while settling refuses the waiting call, as
+        // it always did, but with the fixed text rather than the host's error
+        // (#5711). Settling nothing and carrying on would let a one-off failure
+        // admit a call the evidence change should have refused.
+        try {
+          readSnapshot(db, () => {
+            const own = options.own(),
+              turns = [...safetyScopeTurns(db, options.turnId, options.sessionId())].sort(),
+              after = view.read();
+            const allSettled = new Set([
+              ...(settledByBaseline.get(before.evidenceRevision)?.ids ?? []),
+              ...settled,
+            ]);
+            const committed = [...allSettled].every(
+              (id) =>
+                !!db.query("SELECT 1 FROM safety_records WHERE id=? AND kind='occurrence'").get(id),
+            );
+            const projection = options.writes.safety(options.turnId, options.sessionId());
+            if (
+              own.valid &&
+              committed &&
+              after.recordingAvailable &&
+              JSON.stringify(turns) === baseline.turns &&
+              JSON.stringify(projection.coverage) === baseline.coverage &&
+              sequenceWithout(turns, [...own.ids, ...allSettled]) === baseline.sequence
+            ) {
+              retainSettledAdmission(view, before, after);
+              for (const entry of settledByBaseline.values()) {
+                if (entry.revision === before.evidenceRevision) {
+                  for (const id of allSettled) entry.ids.add(id);
+                  entry.revision = after.evidenceRevision;
+                }
               }
+              settledByBaseline.set(before.evidenceRevision, {
+                revision: after.evidenceRevision,
+                ids: allSettled,
+              });
             }
-            settledByBaseline.set(before.evidenceRevision, {
-              revision: after.evidenceRevision,
-              ids: allSettled,
-            });
-          }
-        });
+          });
+        } catch {
+          throw new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
+        }
       }
     },
     subscribe: (changed) => root.subscribe(changed),

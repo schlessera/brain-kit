@@ -14,6 +14,7 @@ import {
   admitToolDispatch,
   bashLockKey,
   killWrapped,
+  reportSafetyRefusal,
   rtkRewriteCommand,
   wrapCommand,
 } from "@schlessera/brain-ui-sdk/server";
@@ -388,6 +389,7 @@ export function bashTool(kit: BrainToolKit): ToolDefinition {
           const admission = await loadToolAdmission();
           admission.forgetPiAdmission(turn, "bash", _id);
         }
+        reportSafetyRefusal(turn.bridge, _id, error instanceof Error ? error.message : null);
         await turn.bridge?.inputSafety?.refused?.(_id, true);
         throw error;
       }

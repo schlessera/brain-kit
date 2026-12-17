@@ -1322,6 +1322,13 @@ signatures (every public export and the types it is made of)
                     safety_changed: "safety_changed";
                     turn_ended: "turn_ended";
                 }>;
+                safetyCause: z.ZodOptional<z.ZodEnum<{
+                    authority_changed: "authority_changed";
+                    call_invalid: "call_invalid";
+                    evidence_changed: "evidence_changed";
+                    recording_pending: "recording_pending";
+                    recording_unavailable: "recording_unavailable";
+                }>>;
                 toolUseId: z.ZodString;
                 trustRevision: z.ZodString;
             }, z.core.$strict>;

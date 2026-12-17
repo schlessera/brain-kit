@@ -8,7 +8,9 @@ import {
   GOOGLE_TRAINING_ANSWER_SCHEMA,
   GOOGLE_TRAINING_WARNING_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { safetyAdmissionRefusalCause } from "@schlessera/brain-ui-sdk/server";
 import { redeliverApproval } from "../resend.js";
+
 import {
   inTurnAudience,
   turnIdMatches,
@@ -16,6 +18,9 @@ import {
   type HandlerContext,
 } from "./context.js";
 import type { PendingApproval } from "../turns.js";
+
+/** What an owner's denial says when its own text would impersonate a host refusal (#5711). */
+const OWNER_DENIAL_MESSAGE = "The owner denied this request.";
 
 /** Arming window for revisionless replies after an in-place revision update (#4966). */
 const REVISIONLESS_ARMING_WINDOW_MS = 500;
@@ -361,7 +366,14 @@ export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) 
     host.coordinator.settleApproval(
       msg.toolUseId,
       pending,
-      { behavior: "deny", message: msg.message, ...(ownDenial ? { userDenied: true } : {}) },
+      {
+        behavior: "deny",
+        // An owner's text that is exactly a host safety refusal would read as the
+        // host withdrawing the card (#5711), so it is not passed through as one.
+        message:
+          safetyAdmissionRefusalCause(msg.message) === null ? msg.message : OWNER_DENIAL_MESSAGE,
+        ...(ownDenial ? { userDenied: true } : {}),
+      },
       {
         principalId: connection.authorization.principalId,
         ...(msg.channel ? { channel: msg.channel } : {}),

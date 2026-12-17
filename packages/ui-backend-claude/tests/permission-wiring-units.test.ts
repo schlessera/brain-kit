@@ -354,7 +354,7 @@ describe("admissions, refusals and the collector's last check", () => {
     } as never);
     expect(answer, "CLAUDE_STALE_AFTER_WAIT_IS_DENIED").toMatchObject({
       behavior: "deny",
-      message: expect.stringContaining("Safety or authority changed"),
+      message: expect.stringContaining("authority, scope or policy changed"),
     });
     expect(log, "CLAUDE_STALE_AFTER_WAIT_IS_REFUSED").toEqual([
       "prepare oar-1",

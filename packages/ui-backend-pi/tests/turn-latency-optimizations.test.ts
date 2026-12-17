@@ -28,7 +28,7 @@ import * as hostRuntimeInternal from "@schlessera/brain-host-runtime/internal";
 import type { LaunchedWorker, NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
 import {
   createKeyedLock,
-  STALE_SAFETY_ADMISSION,
+  SAFETY_ADMISSION_REFUSALS,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
@@ -624,7 +624,7 @@ test("permission-gate caches compiled command policy and git remote lookups per 
   expect(
     revalidatePiAdmission(turn, "bash", "c3", { command: "git push origin main" }),
     "LIVE_TAINT_STILL_REFUSES_CACHED_REMOTE",
-  ).toBe(STALE_SAFETY_ADMISSION);
+  ).toBe(SAFETY_ADMISSION_REFUSALS.evidence_changed);
   expect(maintenanceSpy.mock.calls.length).toBe(1);
 });
 
