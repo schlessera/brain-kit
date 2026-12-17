@@ -1209,3 +1209,55 @@ test("a chained Retry-on keeps a handoff's first message in its shape: retried s
   await until(() => recorded(resent).length === 1);
   expect(recorded(resent)).toEqual([{ source: "handoff", retried_offset: null }]);
 });
+
+test("a resent reviewed handoff, which carries no retried marker, never falls back to another profile either", async () => {
+  const h = await harness();
+  // A chat on pi, handed off to claude, where the handoff's first turn fails on the limit.
+  const plain = await h.failedChat({ profile: "pi", text: "Chart the harbour." });
+  const seen = h.frames.length;
+  h.script.failNext.add("claude");
+  h.send({
+    type: "chat_message",
+    text: "Asked: Chart the harbour.",
+    providerId: "claude",
+    requestId: "plain-handoff-2",
+    draftId: "h-harbour-0001",
+    source: "handoff",
+    handoff: { handoffId: "h-harbour-0001", sourceSessionId: plain.sessionId, references: [] },
+  });
+  let failed: { sessionId: string; retryOfTurnId?: string } | undefined;
+  await until(() => {
+    const later = h.frames.slice(seen);
+    const info = later.find(
+      (f) => f.type === "session_info" && f.requestId === "plain-handoff-2",
+    ) as { sessionId: string } | undefined;
+    failed = (info && later.find((f) => f.type === "result" && f.sessionId === info.sessionId)) as
+      | typeof failed
+      | undefined;
+    return failed !== undefined;
+  });
+  expect(failed!.retryOfTurnId).toBeDefined();
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+        .get(failed!.sessionId) !== null,
+  );
+  await until(() =>
+    h.frames.some(
+      (f) => f.type === "status" && f.status === "idle" && f.sessionId === failed!.sessionId,
+    ),
+  );
+  // Retried in one click on pi, which is gone by routing: the fallback is the default, the claude that refused it.
+  const claudeTurns = h.starts.claude.length;
+  h.vanishPi();
+  const answer = await h.retryOn({
+    handoffId: "h-harbour-0002",
+    sourceSessionId: failed!.sessionId,
+    failedTurnId: failed!.retryOfTurnId!,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("error");
+  expect(h.starts.claude).toHaveLength(claudeTurns);
+  expect(h.starts.pi).toHaveLength(1);
+});

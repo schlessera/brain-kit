@@ -167,7 +167,12 @@ async function runRetainedSession(
     }
     // A Retry-on goes to the profile the owner chose or nowhere (#5692): routing's fallback could be the profile that
     // refused it. Refused here, before any session exists, its reservation is given back.
-    if (initial.retried && !initial.sessionId && target.profileId !== initial.providerId)
+    // Keyed on the retry itself: a resent reviewed handoff carries no `retried` marker, and is a Retry-on all the same.
+    if (
+      (initial.retried || (initial.isRetry && initial.handoffHooks)) &&
+      !initial.sessionId &&
+      target.profileId !== initial.providerId
+    )
       throw new Error("The chosen profile is no longer available. Choose another one.");
     // A resume's stored speed is read here, where a failed read is a routing
     // failure that settles every queued follow-up (#4310, round 3 F9).
