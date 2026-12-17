@@ -282,13 +282,17 @@ describe("activity notifier", () => {
 
   test("pruneAcknowledged deletes only old acknowledged intents", () => {
     const { db, store, notifier } = setup();
-    failCron(store, "run-1");
-    failCron(store, "run-2", "other");
-    failCron(store, "young-acknowledged", "young");
+    const at = Date.now() - 2 * HOUR;
+    failCron(store, "run-1", "sync", at);
+    failCron(store, "run-2", "other", at);
+    failCron(store, "young-acknowledged", "young", at);
     notifier.tick();
-    notifier.acknowledge(notifier.inbox().find((i) => i.title.includes("sync"))!.id);
-    notifier.acknowledge(notifier.inbox().find((i) => i.runId === "young-acknowledged")!.id);
-    // Age both old rows past the cutoff; only the acknowledged row may be pruned.
+    // A job's item is settled history once its job succeeds (#5699); an
+    // acknowledged item whose outage is still open is never pruned.
+    failCron(store, "sync-ok", "sync", at + HOUR, "success");
+    failCron(store, "young-ok", "young", at + HOUR, "success");
+    notifier.tick();
+    // Age both old rows past the cutoff; only the settled row may be pruned.
     db.query(
       "UPDATE notification_intents SET updated_at = ? WHERE run_id != 'young-acknowledged'",
     ).run(Date.now() - 31 * 24 * 60 * 60 * 1000);

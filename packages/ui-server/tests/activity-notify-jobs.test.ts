@@ -153,8 +153,9 @@ describe("scheduled job failure items (#5699)", () => {
         outcome: "interrupted",
       });
       await tick(T0 + 3 * DAY + 60_000);
+      // Not a failure yet: the item still opens the run it counted last.
       expect(notifier.inbox()[0]!.failures).toBe(3);
-      expect(notifier.inbox()[0]!.runId).toBe(`cron-scrape-${T0 + 3 * DAY}`);
+      expect(notifier.inbox()[0]!.runId).toBe(`cron-scrape-${T0 + 2 * DAY}`);
     } finally {
       db.close();
     }
@@ -918,6 +919,25 @@ describe("review round 2 on #6381 (#5699)", () => {
           .query("SELECT last_pushed_at FROM notification_intents WHERE run_id = ?")
           .get(`cron-scrape-${T0 + HOUR}`),
       ).toEqual({ last_pushed_at: T0 + HOUR });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an upgraded item of a long outage reminds a week after its last notice, not its first failure", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      // A month of daily failures; the previous notifier's latest notice is from the last one.
+      for (let day = 0; day < 29; day++) run(db, store, "scrape", T0 + day * DAY, { span: false });
+      const old = run(db, store, "scrape", T0 + 29 * DAY);
+      store.rollupRun(old);
+      legacyRow(db, old, "scrape", 0, T0 + 29 * DAY + 60_000);
+      upgrade(db);
+      for (let day = 30; day <= 32; day++) {
+        run(db, store, "scrape", T0 + day * DAY);
+        await tick(T0 + day * DAY + 60_000);
+      }
+      expect(pushes).toHaveLength(0);
     } finally {
       db.close();
     }
