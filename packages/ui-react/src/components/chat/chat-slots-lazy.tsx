@@ -1,7 +1,8 @@
-import { Suspense, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
 import { activeChat, useChatStore, type ToolCall } from "../../stores/chat-store.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import type { ChatSlots } from "./chat-slots.js";
 import { needsHeavyRenderer } from "./renderers/heavy-names.js";
 import {
@@ -15,46 +16,60 @@ import { TurnErrorView } from "./turn-error-view.js";
 
 const loadToolCallEntry = () =>
   import("./tool-call-entry.js").then((m) => ({ default: m.ToolCallEntry }));
-const LazyToolCallEntryInner = lazyChunk(loadToolCallEntry);
+const LazyToolCallEntryInner = eagerLazyChunk(loadToolCallEntry);
 const preloadToolCallEntry = () => {
-  void loadToolCallEntry().catch(() => {});
+  LazyToolCallEntryInner.preload();
 };
 const LazyToolCallEntry: ChatSlots["ToolCallEntry"] = (props) => (
-  <Suspense fallback={null}>
+  <LazyChunkBoundary
+    label="tool-call-entry"
+    message="Couldn’t load tool call details. Retry when back online."
+  >
     <LazyToolCallEntryInner {...props} />
-  </Suspense>
+  </LazyChunkBoundary>
 );
 
-const LazyDiagnosticReviewInner = lazyChunk(() =>
+const LazyDiagnosticReviewInner = eagerLazyChunk(() =>
   import("../report/diagnostic-review.js").then((m) => ({ default: m.DiagnosticReview })),
 );
 
 const LazyDiagnosticReview: Parameters<typeof TurnErrorView>[0]["DiagnosticReview"] = (props) => (
-  <Suspense fallback={null}>
+  <LazyChunkBoundary
+    label="diagnostic-review"
+    variant="dialog"
+    title="Error details"
+    message="Couldn’t load the diagnostic review dialog. Retry when back online."
+    onDismiss={props.onClose}
+  >
     <LazyDiagnosticReviewInner {...props} />
-  </Suspense>
+  </LazyChunkBoundary>
 );
 
 const LazyTurnError: ChatSlots["TurnError"] = (props) => (
   <TurnErrorView {...props} DiagnosticReview={LazyDiagnosticReview} />
 );
 
-const LazyBlockCardInner = lazyChunk(() =>
+const LazyBlockCardInner = eagerLazyChunk(() =>
   import("./tool-cards/block-card.js").then((m) => ({ default: m.BlockCard })),
 );
-const LazyStatsAnswerInner = lazyChunk(() =>
+const LazyBlockCard: ChatSlots["BlockCard"] = (props) => (
+  <LazyChunkBoundary label="block-card" message="Couldn’t load this card. Retry when back online.">
+    <LazyBlockCardInner {...props} />
+  </LazyChunkBoundary>
+);
+const LazyStatsAnswerInner = eagerLazyChunk(() =>
   import("./stats/stats-answer.js").then((m) => ({ default: m.StatsAnswer })),
 );
-const LazyGoogleReadAnsweredTurnInner = lazyChunk(() =>
+const LazyGoogleReadAnsweredTurnInner = eagerLazyChunk(() =>
   import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredTurn })),
 );
-const LazyToolPermissionCardInner = lazyChunk(() =>
+const LazyToolPermissionCardInner = eagerLazyChunk(() =>
   import("./tool-permission-card.js").then((m) => ({ default: m.ToolPermissionCard })),
 );
-const LazyGoogleReadApprovalInner = lazyChunk(() =>
+const LazyGoogleReadApprovalInner = eagerLazyChunk(() =>
   import("./google-read-approval.js").then((m) => ({ default: m.GoogleReadApproval })),
 );
-const LazyPolicyChangeCardInner = lazyChunk(() =>
+const LazyPolicyChangeCardInner = eagerLazyChunk(() =>
   import("./policy-change-card.js").then((m) => ({ default: m.PolicyChangeCard })),
 );
 
@@ -85,9 +100,12 @@ function useLazyRenderers(
 }
 
 const LazyStatsAnswer: ChatSlots["StatsAnswer"] = (props) => (
-  <Suspense fallback={null}>
+  <LazyChunkBoundary
+    label="stats-answer"
+    message="Couldn’t load statistics answer. Retry when back online."
+  >
     <LazyStatsAnswerInner {...props} />
-  </Suspense>
+  </LazyChunkBoundary>
 );
 
 const LazyGoogleReadAnsweredTurn: ChatSlots["GoogleReadAnsweredTurn"] = (props) => {
@@ -98,33 +116,45 @@ const LazyGoogleReadAnsweredTurn: ChatSlots["GoogleReadAnsweredTurn"] = (props) 
   );
   if (!hasAnswers) return null;
   return (
-    <Suspense fallback={null}>
+    <LazyChunkBoundary
+      label="google-read-answered-turn"
+      message="Couldn’t load Google and Calendar approval receipts. Retry when back online."
+    >
       <LazyGoogleReadAnsweredTurnInner {...props} />
-    </Suspense>
+    </LazyChunkBoundary>
   );
 };
 
 const LazyToolPermissionCard: ChatSlots["ToolPermissionCard"] = (props) => (
-  <Suspense fallback={null}>
+  <LazyChunkBoundary
+    label="tool-permission-card"
+    message="Couldn’t load approval controls. Nothing was approved — retry when back online."
+  >
     <LazyToolPermissionCardInner {...props} />
-  </Suspense>
+  </LazyChunkBoundary>
 );
 
 const LazyGoogleReadApproval: ChatSlots["GoogleReadApproval"] = (props) => (
-  <Suspense fallback={null}>
+  <LazyChunkBoundary
+    label="google-read-approval"
+    message="Couldn’t load Google read approval. Nothing was approved — retry when back online."
+  >
     <LazyGoogleReadApprovalInner {...props} />
-  </Suspense>
+  </LazyChunkBoundary>
 );
 
 const LazyPolicyChangeCard: ChatSlots["PolicyChangeCard"] = (props) => (
-  <Suspense fallback={null}>
+  <LazyChunkBoundary
+    label="policy-change-card"
+    message="Couldn’t load policy change review. Nothing was changed — retry when back online."
+  >
     <LazyPolicyChangeCardInner {...props} />
-  </Suspense>
+  </LazyChunkBoundary>
 );
 
 /** Lazy chat slots used by `ChatPage` to defer heavy cards, packs, and `tldts`. */
 export const LAZY_CHAT_SLOTS: ChatSlots = {
-  BlockCard: LazyBlockCardInner,
+  BlockCard: LazyBlockCard,
   DeliveredExchange: LazyDeliveredExchangeInner,
   StatsAnswer: LazyStatsAnswer,
   GoogleReadAnsweredTurn: LazyGoogleReadAnsweredTurn,

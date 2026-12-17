@@ -1,5 +1,4 @@
 import {
-  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -9,7 +8,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { PolicyDisc, chatPolicyTitle } from "@schlessera/brain-ui-kit";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import {
   useChatPolicyFacts,
   useChatProfileSlot,
@@ -26,7 +26,7 @@ export interface ChatPolicySheetProps extends ChatPolicyControlProps {
   say: (text: string) => void;
 }
 
-const LazyChatPolicySheet = lazyChunk(() =>
+const LazyChatPolicySheet = eagerLazyChunk(() =>
   import("./chat-policy.js").then((m) => ({ default: m.ChatPolicySheet })),
 );
 
@@ -46,7 +46,14 @@ export function ChatPolicyDisc({
   const disc = useRef<HTMLButtonElement>(null);
   const { open } = p.controller;
   const [everOpened, setEverOpened] = useState(open);
-  if (open && !everOpened) setEverOpened(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  if (open && !everOpened) {
+    setEverOpened(true);
+    if (loadFailed) setLoadFailed(false);
+  } else if (!open && loadFailed) {
+    setLoadFailed(false);
+    setEverOpened(false);
+  }
 
   const [announced, setAnnounced] = useState("");
   // An event's words: the region empties first, so the same words said again
@@ -97,16 +104,31 @@ export function ChatPolicyDisc({
         style={p.style}
       />
       {everOpened ? (
-        <Suspense fallback={fallbackLive}>
-          <Sheet
-            {...p}
-            factsResult={factsResult}
-            profile={profile}
-            disc={disc}
-            announced={announced}
-            say={say}
-          />
-        </Suspense>
+        <>
+          {loadFailed ? fallbackLive : null}
+          <LazyChunkBoundary
+            label="chat-policy"
+            variant="dialog"
+            title="Chat policy"
+            message="Couldn’t load chat policy controls. Retry when back online."
+            resetKeys={[open]}
+            onError={() => setLoadFailed(true)}
+            onDismiss={() => {
+              setLoadFailed(false);
+              setEverOpened(false);
+              p.controller.close();
+            }}
+          >
+            <Sheet
+              {...p}
+              factsResult={factsResult}
+              profile={profile}
+              disc={disc}
+              announced={announced}
+              say={say}
+            />
+          </LazyChunkBoundary>
+        </>
       ) : (
         fallbackLive
       )}

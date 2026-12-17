@@ -1,18 +1,18 @@
 import { Disclosure } from "@schlessera/brain-ui-kit";
 import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
-import { Suspense, memo, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { memo, useEffect, useRef, useState } from "react";
 import { turnJournalChangeCount } from "./turn-journal-count.js";
 import { useChatStore } from "../../stores/chat-store.js";
 import { receiptApify, usd } from "../../lib/apify-receipt.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
 import { ScopeCapCard } from "./scope-cap-card.js";
 
-const LazyTurnJournalBody = lazyChunk(() =>
+const LazyTurnJournalBody = eagerLazyChunk(() =>
   import("./turn-journal-body.js").then((m) => ({ default: m.TurnJournalBody })),
 );
-const LazyApifyTurnNoticeRow = lazyChunk(() =>
+const LazyApifyTurnNoticeRow = eagerLazyChunk(() =>
   import("./apify-turn-notice-row.js").then((m) => ({ default: m.ApifyTurnNoticeRow })),
 );
 
@@ -40,6 +40,7 @@ export const TurnJournal = memo(function TurnJournal({
   const cardSession = cardScope.turnId === turnId ? cardScope.sessionId : sessionId;
   const [open, setOpen] = useState(false);
   const [everOpened, setEverOpened] = useState(false);
+  const [bodyFailed, setBodyFailed] = useState(false);
   const [bodySlot, setBodySlot] = useState<HTMLDivElement | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const liveRegion = useRef<HTMLSpanElement>(null);
@@ -48,6 +49,11 @@ export const TurnJournal = memo(function TurnJournal({
   if (prevTurnKey.sessionId !== sessionId || prevTurnKey.turnId !== turnId) {
     setPrevTurnKey({ sessionId, turnId });
     setOpen(false);
+    setEverOpened(false);
+    setBodyFailed(false);
+  }
+  if (!open && bodyFailed) {
+    setBodyFailed(false);
     setEverOpened(false);
   }
 
@@ -117,9 +123,12 @@ export const TurnJournal = memo(function TurnJournal({
           ),
         )}
       {apifyRelevant && (
-        <Suspense fallback={null}>
+        <LazyChunkBoundary
+          label="apify-turn-notice"
+          message="Couldn’t check unresolved Apify runs. Retry when back online."
+        >
           <LazyApifyTurnNoticeRow budget={budget} sessionId={sessionId} turnId={turnId} />
-        </Suspense>
+        </LazyChunkBoundary>
       )}
       <Disclosure
         label={label}
@@ -130,19 +139,21 @@ export const TurnJournal = memo(function TurnJournal({
         }
         open={open}
         onOpenChange={(next) => {
-          if (next) setEverOpened(true);
+          if (next) {
+            setEverOpened(true);
+            if (bodyFailed) setBodyFailed(false);
+          }
           setOpen(next);
         }}
       >
         <div ref={setBodySlot} className="contents" />
       </Disclosure>
       {everOpened && (
-        <Suspense
-          fallback={
-            open && bodySlot
-              ? createPortal(<p className="m-0 text-sm">Loading retained changes…</p>, bodySlot)
-              : null
-          }
+        <LazyChunkBoundary
+          label="turn-journal"
+          message="Couldn’t load retained turn details. Retry when back online."
+          resetKeys={[sessionId, turnId]}
+          onError={() => setBodyFailed(true)}
         >
           <LazyTurnJournalBody
             sessionId={sessionId}
@@ -152,7 +163,7 @@ export const TurnJournal = memo(function TurnJournal({
             open={open}
             container={bodySlot}
           />
-        </Suspense>
+        </LazyChunkBoundary>
       )}
     </div>
   );

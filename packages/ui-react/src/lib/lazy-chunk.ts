@@ -1,36 +1,22 @@
 import {
   createElement,
-  lazy,
   useEffect,
   useState,
   useSyncExternalStore,
   type ComponentType,
-  type LazyExoticComponent,
   type ReactNode,
 } from "react";
 
 /**
  * A lazy chunk that could not be downloaded. After a deploy, the chunk names
  * the running page knows about no longer exist on the server, so the import
- * rejects and React rethrows the rejection on every render (#1377). Only a
- * reload helps: React caches the rejected promise.
+ * rejects (#1377).
  */
 export class StaleChunkError extends Error {
   override name = "StaleChunkError";
   constructor(cause: unknown) {
     super("A part of the app could not be downloaded.", { cause });
   }
-}
-
-/** `lazy()`, with every load failure marked as a stale chunk. */
-export function lazyChunk<T extends ComponentType<any>>(
-  load: () => Promise<{ default: T }>,
-): LazyExoticComponent<T> {
-  return lazy(() =>
-    load().catch((error: unknown) => {
-      throw new StaleChunkError(error);
-    }),
-  );
 }
 
 /**
@@ -109,7 +95,7 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
 }
 
 // What browsers and bundlers say when a dynamic import fails, for failures
-// that did not go through `lazyChunk` (Chrome, Firefox, Safari, Vite's CSS
+// that did not go through `eagerLazyChunk` (Chrome, Firefox, Safari, Vite's CSS
 // preload and webpack-style chunk names).
 const CHUNK_MESSAGE =
   /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|Loading (CSS )?chunk [\w-]+ failed/i;

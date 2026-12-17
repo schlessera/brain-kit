@@ -3,7 +3,6 @@ import { HygieneFinding, HygieneReviewStrip, useHygieneReview } from "./hygiene-
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import {
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -66,11 +65,12 @@ import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { PushToggle } from "./push-toggle.js";
 import type { ActivityReportRequest } from "./activity-report.js";
 import { LazySettingsPanel } from "../layout/lazy-panels.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
 
-const ActivityReportSheet = lazyChunk(() =>
+const ActivityReportSheet = eagerLazyChunk(() =>
   import("./activity-report.js").then((m) => ({ default: m.ActivityReportSheet })),
 );
 const OFFSCREEN_HISTORY_STYLE: CSSProperties = {
@@ -1437,9 +1437,15 @@ export function ActivityPage() {
       </div>
 
       {report && (
-        <Suspense fallback={null}>
+        <LazyChunkBoundary
+          label="activity-report"
+          variant="dialog"
+          title="Activity report"
+          message="Couldn’t load the report dialog. Retry when back online."
+          onDismiss={() => setReport(null)}
+        >
           <ActivityReportSheet request={report} server={software} onClose={() => setReport(null)} />
-        </Suspense>
+        </LazyChunkBoundary>
       )}
 
       {/* The evidence rail, `wide:` only: the run's trace as a record, and

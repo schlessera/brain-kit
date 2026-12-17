@@ -1,10 +1,11 @@
-import { Suspense, useState } from "react";
+import { useState } from "react";
 import { IconButton } from "@schlessera/brain-ui-kit";
 import { Expand } from "../icons.js";
 import { imageFilenameFromSrc } from "../../lib/image-source.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
-const LazyImageViewer = lazyChunk(() =>
+const LazyImageViewer = eagerLazyChunk(() =>
   import("./image-viewer.js").then((m) => ({ default: m.ImageViewer })),
 );
 
@@ -85,7 +86,13 @@ export function ZoomableImage({
         </span>
       )}
       {zoomed && (
-        <Suspense fallback={null}>
+        <LazyChunkBoundary
+          label="image-viewer"
+          variant="dialog"
+          title="Image viewer"
+          message="Couldn’t load the image viewer. Retry when back online."
+          onDismiss={() => setZoomed(false)}
+        >
           <LazyImageViewer
             src={src}
             alt={alt}
@@ -94,7 +101,7 @@ export function ZoomableImage({
             bytes={bytes}
             onClose={() => setZoomed(false)}
           />
-        </Suspense>
+        </LazyChunkBoundary>
       )}
     </span>
   );

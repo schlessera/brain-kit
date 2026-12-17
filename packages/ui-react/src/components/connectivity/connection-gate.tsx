@@ -267,6 +267,8 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
         {associationRoot === root && (
           <LazyChunkBoundary
             label="associate-recordings"
+            variant="dialog"
+            title="Saved recordings"
             message="Couldn’t load recording association dialog. Retry when back online."
             onDismiss={() => setAssociationRoot(null)}
           >

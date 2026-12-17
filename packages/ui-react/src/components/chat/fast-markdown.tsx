@@ -59,6 +59,7 @@ const OL_ITEM_RE = /^(\d{1,9})([.)]) (.*)$/;
 const TASK_EMPTY_RE = /^\[[ xX]\][ ]*$/;
 const TASK_RE = /^\[([ xX])\] (.*\S.*)$/;
 const TABLE_SEP_RE = /^\|?[ ]*:?-+:?[ ]*(?:\|[ ]*:?-+:?[ ]*)*\|?$/;
+const PIPELESS_ALIGN_SEP_RE = /^[ ]{0,3}(?::-+|:-+:|-+:)[ ]*$/;
 
 /** True when `url` carries a scheme outside react-markdown's `defaultUrlTransform` allowlist. */
 function hasUnsafeProtocol(url: string): boolean {
@@ -111,6 +112,14 @@ function parseTableAlignments(line: string): Align[] | null {
   // A leading `- ` (without `|` or `:`) starts an unordered list in remark-gfm,
   // never a table delimiter row (e.g. `a | b\n- | -\n1 | 2`).
   if (/^[ ]{0,3}-[ ]/.test(line)) return null;
+  // Valid 1-column colon-aligned GFM delimiter without pipes (`:---:`, `:---`, `---:`):
+  // recognized here so both table detection and paragraph interruption delegate to react-markdown.
+  if (PIPELESS_ALIGN_SEP_RE.test(line)) {
+    const c = trimAscii(line);
+    const left = c.startsWith(":");
+    const right = c.endsWith(":");
+    return [left && right ? "center" : right ? "right" : "left"];
+  }
   if (!line.includes("|") || !TABLE_SEP_RE.test(trimAscii(line))) return null;
   const cols = splitTableRow(line);
   if (cols.length === 0) return null;
@@ -672,6 +681,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         if (headerCells.length === aligns.length) {
           if (
             !line.includes("|") ||
+            !sepLine.includes("|") ||
             sepLine.startsWith(" ") ||
             UNSUPPORTED_LINE_RE.test(sepLine) ||
             line.includes("\\")

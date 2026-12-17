@@ -2,14 +2,9 @@ import { registerDom, unregisterDom } from "./dom.js";
 registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Component, Suspense, useRef, useState, type ReactNode } from "react";
+import { Component, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import {
-  eagerLazyChunk,
-  isStaleChunk,
-  lazyChunk,
-  StaleChunkError,
-} from "../../src/lib/lazy-chunk.js";
+import { eagerLazyChunk, isStaleChunk, StaleChunkError } from "../../src/lib/lazy-chunk.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
@@ -24,6 +19,7 @@ import { TurnJournal } from "../../src/components/chat/turn-journal.js";
 import { createLazyDesktopPalette } from "../../src/components/layout/desktop-palette-lazy.js";
 import { LazyChunkBoundary } from "../../src/components/layout/lazy-chunk-boundary.js";
 import { PolicyProposalReview } from "../../src/components/settings/policy-proposal-review.js";
+import { createMarkdownFallbackLoader } from "../../src/components/chat/use-markdown-highlight.js";
 import { useNow } from "../../src/hooks/use-now.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
@@ -172,10 +168,10 @@ describe("eagerLazyChunk", () => {
     }
   });
 
-  test("SubagentView focuses BackButton once lazy Suspense resolves without needing spanId to change", async () => {
+  test("SubagentView focuses BackButton once lazy chunk resolves without needing spanId to change", async () => {
     const root = createBrainUiRoot();
     let resolveView!: (mod: { default: typeof SubagentView }) => void;
-    const LazySub = lazyChunk<typeof SubagentView>(
+    const LazySub = eagerLazyChunk<typeof SubagentView>(
       () =>
         new Promise((resolve) => {
           resolveView = resolve;
@@ -186,15 +182,13 @@ describe("eagerLazyChunk", () => {
       const backRef = useRef<HTMLButtonElement>(null);
       return (
         <BrainUiProvider root={root}>
-          <Suspense fallback={null}>
-            <LazySub
-              spanId="span-1"
-              backRef={(el) => {
-                backRef.current = el;
-                capturedBack = el;
-              }}
-            />
-          </Suspense>
+          <LazySub
+            spanId="span-1"
+            backRef={(el) => {
+              backRef.current = el;
+              capturedBack = el;
+            }}
+          />
         </BrainUiProvider>
       );
     }
@@ -924,5 +918,135 @@ describe("eagerLazyChunk", () => {
       expect(copy.querySelectorAll(".bk-ghost-copy-glyph")).toHaveLength(5);
     }
     view.unmount();
+  });
+
+  test("BrainMarkdownView with entityTags skips CodePre syntax highlighting so entity spans never leak ZWSP markers", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    try {
+      // First load rehype-highlight via a plain (entityTags=false) code fence so the singleton transformer is warm.
+      const warmup = render(
+        <BrainUiProvider root={root}>
+          <BrainMarkdownView content={"```ts\nconst knots = 8;\n```"} streaming={false} />
+        </BrainUiProvider>,
+      );
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 20));
+      });
+      warmup.unmount();
+
+      // Now render a briefing-style block with entityTags=true containing a fenced code block with an entity tag.
+      const view = render(
+        <BrainUiProvider root={root}>
+          <BrainMarkdownView
+            content={"```ts\nconst captain = '<p>Odysseus</p>';\n```"}
+            entityTags
+            streaming={false}
+          />
+        </BrainUiProvider>,
+      );
+      await act(async () => {
+        for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 15));
+      });
+      const entitySpan = view.container.querySelector("code .entity-p");
+      expect(entitySpan?.textContent).toBe("Odysseus");
+      expect(view.container.querySelector("code .hljs-string")).toBeNull();
+      expect(view.container.textContent).not.toContain("\u200b");
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("useMarkdownFallback retries cleanly on browser online event after an offline chunk rejection", async () => {
+    let attempts = 0;
+    const loader = createMarkdownFallbackLoader(async () => {
+      attempts++;
+      if (attempts === 1) throw new TypeError("Failed to fetch markdown fallback offline");
+      return {
+        renderMarkdownFallback: (text: string) => <div data-parsed-fallback="">parsed:{text}</div>,
+      };
+    });
+    function Host() {
+      const renderFallback = loader.useFallback(true);
+      if (!renderFallback) return <p data-raw-fallback="">raw</p>;
+      return <>{renderFallback("A &amp; B", false, [], {})}</>;
+    }
+    const view = render(<Host />);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(attempts).toBe(1);
+    expect(view.container.querySelector("[data-raw-fallback]")).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(attempts).toBe(2);
+    expect(view.container.querySelector("[data-parsed-fallback]")?.textContent).toBe(
+      "parsed:A &amp; B",
+    );
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  test("LazyChunkBoundary dialog variant renders inside an Overlay dialog above viewport with Retry and Close", async () => {
+    const prevError = console.error;
+    console.error = () => {};
+    let attempts = 0;
+    let dismissed = 0;
+    const LazyModal = eagerLazyChunk(async () => {
+      attempts++;
+      if (attempts === 1) throw new TypeError("Failed to fetch modal chunk offline");
+      return { default: () => <div data-modal-recovered="">Modal loaded</div> };
+    });
+    try {
+      const view = render(
+        <LazyChunkBoundary
+          label="associate-recordings"
+          variant="dialog"
+          title="Saved recordings"
+          message="Couldn’t load recording association dialog. Retry when back online."
+          onDismiss={() => {
+            dismissed++;
+          }}
+        >
+          <LazyModal />
+        </LazyChunkBoundary>,
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(1);
+      // Must render inside a real modal dialog overlay, not an inline block pushed below the fold.
+      const dialog = document.querySelector("[role='dialog']");
+      expect(dialog).not.toBeNull();
+      expect(
+        dialog?.querySelector('[data-lazy-chunk-error="associate-recordings"]'),
+      ).not.toBeNull();
+      expect(dialog?.textContent).toContain("Couldn’t load recording association dialog.");
+
+      const retryBtn = Array.from(dialog!.querySelectorAll<HTMLElement>("[role='button']")).find(
+        (el) => el.textContent?.trim() === "Retry",
+      )!;
+      expect(retryBtn).toBeDefined();
+      await act(async () => {
+        fireEvent.click(retryBtn);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(2);
+      expect(dismissed).toBe(0);
+      expect(view.container.querySelector("[data-modal-recovered]")?.textContent).toBe(
+        "Modal loaded",
+      );
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      console.error = prevError;
+    }
   });
 });

@@ -63,13 +63,14 @@ function inspectCodeChild(children: React.ReactNode): {
   };
 }
 
-export function MarkdownPre({ children }: React.ComponentPropsWithoutRef<"pre">) {
+function renderMarkdownPre(children: React.ReactNode, highlight: boolean) {
   const { language, source, alreadyHighlighted, codeElement } = inspectCodeChild(children);
   const fallback = (
     <CodePre
       source={source}
       language={language}
       alreadyHighlighted={alreadyHighlighted}
+      highlight={highlight}
       codeElement={codeElement}
     >
       {children}
@@ -81,23 +82,34 @@ export function MarkdownPre({ children }: React.ComponentPropsWithoutRef<"pre">)
   return fallback;
 }
 
+export function MarkdownPre({ children }: React.ComponentPropsWithoutRef<"pre">) {
+  return renderMarkdownPre(children, true);
+}
+
+/** `MarkdownPre` without syntax highlighting so entity-tag text passes stay intact. */
+export function MarkdownPrePlain({ children }: React.ComponentPropsWithoutRef<"pre">) {
+  return renderMarkdownPre(children, false);
+}
+
 function CodePre({
   children,
   source,
   language,
   alreadyHighlighted,
+  highlight,
   codeElement,
 }: {
   children?: React.ReactNode;
   source: string;
   language?: string;
   alreadyHighlighted: boolean;
+  highlight: boolean;
   codeElement: React.ReactElement<{ className?: string; children?: React.ReactNode }> | null;
 }) {
   const highlighted = useHighlightedCode(
     language,
     source,
-    !alreadyHighlighted && codeElement !== null,
+    highlight && !alreadyHighlighted && codeElement !== null,
   );
   const renderedChildren =
     highlighted && codeElement

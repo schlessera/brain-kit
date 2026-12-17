@@ -2,7 +2,6 @@ import { MarkdownRangeContext, rehypeMarkdownRange } from "./markdown-range.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import type { BrainUiRoot } from "../../root.js";
 import React, {
-  Suspense,
   memo,
   useContext,
   useDeferredValue,
@@ -13,15 +12,16 @@ import React, {
   type ComponentType,
 } from "react";
 import { MAX_TAIL_LAG_MS, splitMarkdownBlocks, tailText } from "./markdown-blocks.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
 import { classifyRepoPath, useFileStore } from "../../stores/file-store.js";
 import type { ShareBlock } from "./share-block.js";
 
-const LazyShareBlock = lazyChunk(() =>
+const LazyShareBlock = eagerLazyChunk(() =>
   import("./share-block.js").then((m) => ({ default: m.ShareBlock })),
 );
-import { MarkdownPre, MarkdownTable } from "./brain-markdown-code.js";
+import { MarkdownPre, MarkdownPrePlain, MarkdownTable } from "./brain-markdown-code.js";
 import { ENTITY_START, processChildText, renderEntityTags } from "./brain-markdown-entities.js";
 import { DirLink, FileLink, MarkdownImage } from "./brain-markdown-links.js";
 import { shareBlockRanges } from "./brain-markdown-share.js";
@@ -171,7 +171,7 @@ function getMarkdownComponents(
 
   cached = {
     ...TEXT_COMPONENTS[textIndex],
-    pre: MarkdownPre,
+    pre: entityTags ? MarkdownPrePlain : MarkdownPre,
     table: MarkdownTable,
     img,
     a: fileLinks ? ANCHOR_FILE_LINKS : ANCHOR_PLAIN,
@@ -240,14 +240,17 @@ export const BrainMarkdownView = memo(function BrainMarkdownView({
                     syncFallback={effectiveSyncFallback}
                   />
                 ) : (
-                  <Suspense fallback={null}>
+                  <LazyChunkBoundary
+                    label="share-block"
+                    message="Couldn’t load shared block. Retry when back online."
+                  >
                     <LazyShareBlock
                       body={seg.body}
                       format={seg.format}
                       title={seg.title}
                       syncFallback={effectiveSyncFallback}
                     />
-                  </Suspense>
+                  </LazyChunkBoundary>
                 )}
               </MarkdownRangeContext.Provider>
             ) : null

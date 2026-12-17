@@ -21,6 +21,8 @@ export function hasCodeFence(text: string): boolean {
 export function needsGfm(text: string): boolean {
   return (
     text.includes("|") ||
+    text.includes(":-") ||
+    text.includes("-:") ||
     text.includes("~") ||
     text.includes("[") ||
     text.includes("://") ||
@@ -35,63 +37,83 @@ export function needsGfm(text: string): boolean {
 
 type FallbackRenderer = typeof renderMarkdownFallback;
 
-let fallbackRenderer: FallbackRenderer | null = null;
-let fallbackPromise: Promise<FallbackRenderer> | null = null;
-const fallbackListeners = new Set<() => void>();
-
-function subscribeFallback(onChange: () => void): () => void {
-  fallbackListeners.add(onChange);
-  return () => {
-    fallbackListeners.delete(onChange);
-  };
-}
-
 function noopSubscribe(): () => void {
   return () => {};
-}
-
-function readFallbackRenderer(): FallbackRenderer | null {
-  return fallbackRenderer;
 }
 
 function readNullFallback(): FallbackRenderer | null {
   return null;
 }
 
-/** Load the full react-markdown + remark-gfm fallback chunk on demand. */
-export function preloadMarkdownFallback(): Promise<FallbackRenderer> {
-  if (fallbackRenderer) return Promise.resolve(fallbackRenderer);
-  if (!fallbackPromise) {
-    fallbackPromise = import("./markdown-fallback.js")
-      .then((mod) => {
-        fallbackRenderer = mod.renderMarkdownFallback;
-        for (const listener of fallbackListeners) listener();
-        return fallbackRenderer;
-      })
-      .catch((err) => {
-        fallbackPromise = null;
-        throw err;
-      });
+export function createMarkdownFallbackLoader(
+  load: () => Promise<{ renderMarkdownFallback: FallbackRenderer }> = () =>
+    import("./markdown-fallback.js"),
+) {
+  let renderer: FallbackRenderer | null = null;
+  let promise: Promise<FallbackRenderer> | null = null;
+  const listeners = new Set<() => void>();
+
+  function subscribe(onChange: () => void): () => void {
+    listeners.add(onChange);
+    return () => {
+      listeners.delete(onChange);
+    };
   }
-  return fallbackPromise;
+
+  function read(): FallbackRenderer | null {
+    return renderer;
+  }
+
+  function preload(): Promise<FallbackRenderer> {
+    if (renderer) return Promise.resolve(renderer);
+    if (!promise) {
+      promise = load()
+        .then((mod) => {
+          renderer = mod.renderMarkdownFallback;
+          for (const listener of listeners) listener();
+          return renderer;
+        })
+        .catch((err) => {
+          promise = null;
+          throw err;
+        });
+    }
+    return promise;
+  }
+
+  function trigger(): void {
+    if (renderer || promise) return;
+    void preload().catch(() => {});
+  }
+
+  function useFallback(enabled: boolean): FallbackRenderer | null {
+    const loaded = useSyncExternalStore(
+      enabled ? subscribe : noopSubscribe,
+      enabled ? read : readNullFallback,
+      enabled ? read : readNullFallback,
+    );
+    useEffect(() => {
+      if (!enabled || loaded) return;
+      trigger();
+      if (typeof window === "undefined") return;
+      const retry = () => {
+        if (!renderer) trigger();
+      };
+      window.addEventListener("online", retry);
+      return () => window.removeEventListener("online", retry);
+    }, [enabled, loaded]);
+    return enabled ? loaded : null;
+  }
+
+  return { preload, useFallback };
 }
 
-function triggerFallbackLoad(): void {
-  if (fallbackRenderer || fallbackPromise) return;
-  void preloadMarkdownFallback().catch(() => {});
-}
+const defaultMarkdownFallback = createMarkdownFallbackLoader();
 
-export function useMarkdownFallback(enabled: boolean): FallbackRenderer | null {
-  const renderer = useSyncExternalStore(
-    enabled ? subscribeFallback : noopSubscribe,
-    enabled ? readFallbackRenderer : readNullFallback,
-    enabled ? readFallbackRenderer : readNullFallback,
-  );
-  useEffect(() => {
-    if (enabled && !fallbackRenderer) triggerFallbackLoad();
-  }, [enabled]);
-  return enabled ? renderer : null;
-}
+/** Load the full react-markdown + remark-gfm fallback chunk on demand. */
+export const preloadMarkdownFallback = defaultMarkdownFallback.preload;
+
+export const useMarkdownFallback = defaultMarkdownFallback.useFallback;
 
 export type { MarkdownComponents, RehypePlugins };
 
@@ -150,7 +172,7 @@ function readNullTransformer(): HighlightTransformer | null {
 }
 
 function startHighlightLoad(): void {
-  if (highlightRequested) return;
+  if (highlightTransformer || highlightRequested) return;
   highlightRequested = true;
   import("rehype-highlight")
     .then((mod) => {
@@ -163,7 +185,8 @@ function startHighlightLoad(): void {
       for (const listener of highlightListeners) listener();
     })
     .catch(() => {
-      // Soft-fail: code blocks stay readable, just uncoloured.
+      // Soft-fail: code blocks stay readable, just uncoloured, and retry when back online.
+      highlightRequested = false;
     });
 }
 
@@ -174,9 +197,15 @@ export function useRehypePlugins(enabled: boolean) {
     readEmptyPlugins,
   );
   useEffect(() => {
-    if (!enabled || highlightRequested) return;
+    if (!enabled || highlightTransformer) return;
     startHighlightLoad();
-  }, [enabled]);
+    if (typeof window === "undefined") return;
+    const retry = () => {
+      if (!highlightTransformer) startHighlightLoad();
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [enabled, plugins]);
   return enabled ? plugins : NO_REHYPE_PLUGINS;
 }
 
@@ -227,7 +256,7 @@ export function useHighlightedCode(
     readNullTransformer,
   );
   useEffect(() => {
-    if (!active || highlightRequested) return;
+    if (!active || transformer) return;
     // Wait until after the first paint commits before downloading highlight grammars.
     let cancelled = false;
     let raf1 = 0;
@@ -235,7 +264,7 @@ export function useHighlightedCode(
     let idleId = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
-      if (cancelled || highlightRequested) return;
+      if (cancelled || highlightTransformer || highlightRequested) return;
       if (typeof requestIdleCallback === "function") {
         idleId = requestIdleCallback(() => startHighlightLoad(), { timeout: 500 });
       } else {
@@ -250,14 +279,19 @@ export function useHighlightedCode(
     } else {
       schedule();
     }
+    const retry = () => {
+      if (!highlightTransformer) startHighlightLoad();
+    };
+    if (typeof window !== "undefined") window.addEventListener("online", retry);
     return () => {
       cancelled = true;
       if (raf1) cancelAnimationFrame(raf1);
       if (raf2) cancelAnimationFrame(raf2);
       if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
       if (timerId !== undefined) clearTimeout(timerId);
+      if (typeof window !== "undefined") window.removeEventListener("online", retry);
     };
-  }, [active]);
+  }, [active, transformer]);
 
   if (!active || !transformer || !language) return null;
 

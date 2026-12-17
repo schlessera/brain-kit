@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { renderFastMarkdown } from "../src/components/chat/fast-markdown.js";
-import { needsGfm } from "../src/components/chat/use-markdown-highlight.js";
+import { renderMarkdownFallback } from "../src/components/chat/markdown-fallback.js";
+import { needsGfm, NO_REHYPE_PLUGINS } from "../src/components/chat/use-markdown-highlight.js";
 
 function renderHtml(md: string): string | null {
   const el = renderFastMarkdown(md, {});
@@ -182,9 +183,22 @@ describe("renderFastMarkdown", () => {
     expect(renderHtml("\u00a0leading nbsp\u00a0")).toBe("<p>\u00a0leading nbsp\u00a0</p>");
     expect(renderHtml("` \u00a0 `")).toBe("<p><code>\u00a0</code></p>");
 
-    // Case-insensitive GFM autolink trigger in needsGfm.
+    // Case-insensitive GFM autolink trigger and pipeless colon-aligned 1-column tables in needsGfm.
     expect(needsGfm("WWW.EXAMPLE.COM")).toBe(true);
     expect(needsGfm("HTTP://EXAMPLE.COM")).toBe(true);
+    for (const pipelessTable of [
+      "Col\n:---:\nval",
+      "Col\n:---\nval",
+      "Col\n---:\nval",
+      "| Col |\n:---:\nval",
+      "> Col\n> :---:\n> val",
+    ]) {
+      expect(needsGfm(pipelessTable), `needsGfm for ${JSON.stringify(pipelessTable)}`).toBe(true);
+      const fallbackHtml = renderToStaticMarkup(
+        renderMarkdownFallback(pipelessTable, needsGfm(pipelessTable), NO_REHYPE_PLUGINS, {}),
+      );
+      expect(fallbackHtml).toContain("<table>");
+    }
   });
 
   test("falls back to null on raw HTML, HTML entities, footnotes, reference links, autolinks, unsafe URLs, and CommonMark/GFM edge cases", () => {
@@ -254,11 +268,19 @@ describe("renderFastMarkdown", () => {
       "- a | b\n--- | ---",
       "1. a | b\n--- | ---",
       "> - a | b\n> --- | ---",
-      // 1-column GFM tables omitting `|` on header line
+      // 1-column GFM tables omitting `|` on header line or colon-aligned delimiter line
       "a\n|---|\nb",
       "a\n|---",
       "intro\na\n|---|\nb",
       "> a\n> |---|\n> b",
+      "Col\n:---:\nval",
+      "Col\n:---\nval",
+      "Col\n---:\nval",
+      "| Col |\n:---:\nval",
+      "| Col |\n:---\nval",
+      "| Col |\n---:\nval",
+      "intro\nCol\n:---:\nval",
+      "> Col\n> :---:\n> val",
       // ASCII control characters in unbracketed destinations (CommonMark §6.3) and NUL (§2.3)
       "[click](https://example.com/a\u001fb)",
       "![img](foo\u001fbar.png)",

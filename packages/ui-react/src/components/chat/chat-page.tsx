@@ -23,7 +23,6 @@ import { replyToToolApproval, type GoogleReadChoice } from "../../lib/tool-appro
 import type { AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
 import {
-  Suspense,
   memo,
   useState,
   useRef,
@@ -44,7 +43,7 @@ import { useWebSocket } from "../../hooks/use-websocket.js";
 import { useTrackerSeen } from "../../hooks/use-tracker-seen.js";
 import { useMaskStore, type MaskRequest } from "../../stores/mask-store.js";
 import { useMarkupStore, type MarkupRequest } from "../../stores/markup-store.js";
-import { eagerLazyChunk, lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
@@ -70,7 +69,7 @@ const SCROLL_BTN_STYLE = {
 
 import { GoogleReadGrantsPanel } from "./google-read-grants-panel.js";
 
-const LazyMaskEditor = lazyChunk(() =>
+const LazyMaskEditor = eagerLazyChunk(() =>
   import("../images/mask-editor.js").then((m) => ({ default: m.MaskEditor })),
 );
 
@@ -123,10 +122,10 @@ import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { FIRST_CONTROL, focusFirst, openModal } from "../../lib/destination-start.js";
 import { primeClientEnvironment, READING_COLUMN_ATTR } from "../../lib/client-environment.js";
 import { OutgoingSnapshots } from "./outgoing-snapshots.js";
-const LazyMarkupEditorHost = lazyChunk(() =>
+const LazyMarkupEditorHost = eagerLazyChunk(() =>
   import("../images/markup-editor.js").then((m) => ({ default: m.MarkupEditorHost })),
 );
-const LazySubagentView = lazyChunk(() =>
+const LazySubagentView = eagerLazyChunk(() =>
   import("./subagent-view.js").then((m) => ({ default: m.SubagentView })),
 );
 function UnconfirmedSendsGate() {
@@ -140,22 +139,22 @@ function UnconfirmedSendsGate() {
   if (!hasAny) return null;
   return <UnconfirmedSends />;
 }
-const LazyStreamingPanel = lazyChunk(() =>
+const LazyStreamingPanel = eagerLazyChunk(() =>
   import("../quick-actions/streaming-modal.js").then((m) => ({ default: m.StreamingPanel })),
 );
-const LazyWhatsupPanel = lazyChunk(() =>
+const LazyWhatsupPanel = eagerLazyChunk(() =>
   import("../quick-actions/whatsup-modal.js").then((m) => ({ default: m.WhatsupPanel })),
 );
-const LazySearchPanel = lazyChunk(() =>
+const LazySearchPanel = eagerLazyChunk(() =>
   import("../quick-actions/search-modal.js").then((m) => ({ default: m.SearchPanel })),
 );
-const LazyAddPanel = lazyChunk(() =>
+const LazyAddPanel = eagerLazyChunk(() =>
   import("../quick-actions/add-modal.js").then((m) => ({ default: m.AddPanel })),
 );
-const LazyHandoffSheet = lazyChunk(() =>
+const LazyHandoffSheet = eagerLazyChunk(() =>
   import("./handoff-sheet.js").then((m) => ({ default: m.HandoffSheet })),
 );
-const LazyChatApprovalStack = lazyChunk(() =>
+const LazyChatApprovalStack = eagerLazyChunk(() =>
   import("./approval-stack.js").then((m) => ({ default: m.ChatApprovalStack })),
 );
 const LazyGoogleReadAnsweredOrphans = eagerLazyChunk(() =>
@@ -190,11 +189,16 @@ function ChatApprovalStackGate({
   const hasPending = useChatStore((s) =>
     (activeChat(s).networkApprovals ?? []).some((item) => !item.readOnly),
   );
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!hasPending) return null;
   return (
-    <Suspense fallback={null}>
+    <LazyChunkBoundary
+      label="chat-approval-stack"
+      message="Couldn’t load pending network approvals. Nothing was approved — retry when back online."
+      resetKeys={[wsOnline]}
+    >
       <LazyChatApprovalStack send={send} />
-    </Suspense>
+    </LazyChunkBoundary>
   );
 }
 
@@ -217,11 +221,47 @@ function GoogleReadAnsweredOrphansGate() {
   );
 }
 
-function MountOnOpen({ open, children }: { open: boolean; children: ReactNode }) {
+function MountOnOpen({
+  open,
+  label,
+  title,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  label?: string;
+  title?: string;
+  onClose?: () => void;
+  children: ReactNode;
+}) {
   const [mounted, setMounted] = useState(open);
-  if (open && !mounted) setMounted(true);
+  const [failed, setFailed] = useState(false);
+  if (open && !mounted) {
+    setMounted(true);
+    if (failed) setFailed(false);
+  } else if (!open && failed) {
+    setFailed(false);
+    setMounted(false);
+  }
   if (!mounted) return null;
-  return <Suspense fallback={null}>{children}</Suspense>;
+  if (!label) return <>{children}</>;
+  return (
+    <LazyChunkBoundary
+      label={label}
+      variant="dialog"
+      title={title}
+      message={`Couldn’t load ${title ?? "this panel"}. Retry when back online.`}
+      resetKeys={[open]}
+      onError={() => setFailed(true)}
+      onDismiss={() => {
+        setFailed(false);
+        setMounted(false);
+        onClose?.();
+      }}
+    >
+      {children}
+    </LazyChunkBoundary>
+  );
 }
 
 const ChatSettingsPanelHost = memo(function ChatSettingsPanelHost() {
@@ -253,7 +293,12 @@ const ChatQuickActionPanels = memo(function ChatQuickActionPanels() {
   const closeAddPanel = useCallback(() => setAddPanelOpen(false), [setAddPanelOpen]);
   return (
     <>
-      <MountOnOpen open={syncPanelOpen}>
+      <MountOnOpen
+        open={syncPanelOpen}
+        label="brain-sync"
+        title="Brain Sync"
+        onClose={closeSyncPanel}
+      >
         <LazyStreamingPanel
           open={syncPanelOpen}
           onClose={closeSyncPanel}
@@ -261,13 +306,23 @@ const ChatQuickActionPanels = memo(function ChatQuickActionPanels() {
           endpoint="/api/brain/sync"
         />
       </MountOnOpen>
-      <MountOnOpen open={whatsupPanelOpen}>
+      <MountOnOpen
+        open={whatsupPanelOpen}
+        label="daily-briefing"
+        title="Daily briefing"
+        onClose={closeWhatsupPanel}
+      >
         <LazyWhatsupPanel open={whatsupPanelOpen} onClose={closeWhatsupPanel} />
       </MountOnOpen>
-      <MountOnOpen open={searchPanelOpen}>
+      <MountOnOpen
+        open={searchPanelOpen}
+        label="search-panel"
+        title="Search"
+        onClose={closeSearchPanel}
+      >
         <LazySearchPanel open={searchPanelOpen} onClose={closeSearchPanel} />
       </MountOnOpen>
-      <MountOnOpen open={addPanelOpen}>
+      <MountOnOpen open={addPanelOpen} label="add-note" title="Add a note" onClose={closeAddPanel}>
         <LazyAddPanel open={addPanelOpen} onClose={closeAddPanel} />
       </MountOnOpen>
     </>
@@ -288,24 +343,38 @@ function MaskEditorGate(props: {
   onSubmit: (request: MaskRequest, maskPngBase64: string) => boolean;
   onCancel: (request: MaskRequest, message: string) => boolean;
 }) {
+  const root = useBrainUiRoot();
   const active = useMaskStore((s) => s.request !== null);
   if (!active) return null;
   return (
-    <Suspense fallback={null}>
+    <LazyChunkBoundary
+      label="mask-editor"
+      variant="dialog"
+      title="Image mask editor"
+      message="Couldn’t load the mask editor. Retry when back online."
+      onDismiss={() => root.stores.mask.getState().close()}
+    >
       <LazyMaskEditor {...props} />
-    </Suspense>
+    </LazyChunkBoundary>
   );
 }
 
 function MarkupEditorGate(props: {
   onDecline: (request: MarkupRequest, message: string) => boolean;
 }) {
+  const root = useBrainUiRoot();
   const active = useMarkupStore((s) => s.request !== null);
   if (!active) return null;
   return (
-    <Suspense fallback={null}>
+    <LazyChunkBoundary
+      label="markup-editor"
+      variant="dialog"
+      title="Image markup editor"
+      message="Couldn’t load the markup editor. Retry when back online."
+      onDismiss={() => root.stores.markup.getState().close()}
+    >
       <LazyMarkupEditorHost {...props} />
-    </Suspense>
+    </LazyChunkBoundary>
   );
 }
 
@@ -318,9 +387,15 @@ function HandoffSheetOpened({ sourceSessionId }: { sourceSessionId: string }) {
     () => root.stores.chat.getState().historySettles[sourceSessionId] ?? 0,
   );
   return (
-    <Suspense fallback={null}>
+    <LazyChunkBoundary
+      label="handoff-sheet"
+      variant="dialog"
+      title="Continue on another backend"
+      message="Couldn’t load the handoff review sheet. Retry when back online."
+      onDismiss={() => root.stores.handoff.getState().close()}
+    >
       <LazyHandoffSheet settlesAtOpen={settlesAtOpen} />
-    </Suspense>
+    </LazyChunkBoundary>
   );
 }
 
@@ -1566,13 +1641,17 @@ export function ChatPage() {
                 initialFocus={subagentBack}
               >
                 {subagentId && (
-                  <Suspense fallback={null}>
+                  <LazyChunkBoundary
+                    label="subagent-view"
+                    message="Couldn’t load subagent details. Retry when back online."
+                    onDismiss={popSubagentView}
+                  >
                     <LazySubagentView
                       spanId={subagentId}
                       backRef={subagentBack}
                       onApproval={handleToolApproval}
                     />
-                  </Suspense>
+                  </LazyChunkBoundary>
                 )}
               </Overlay>
             )}

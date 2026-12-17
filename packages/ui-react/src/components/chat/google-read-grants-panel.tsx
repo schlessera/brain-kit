@@ -1,10 +1,12 @@
-import { Suspense, memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { z } from "zod";
 import type { GoogleReadGrant } from "@schlessera/brain-ui-kit";
 import { GOOGLE_READ_OPERATIONS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import { watchSignIn } from "../../lib/auth-lock.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
+import { useConnectionStore } from "../../stores/connection-store.js";
 import type { BrainUiRoot } from "../../root.js";
 import type { ActivityState } from "../../stores/activity-store-types.js";
 import {
@@ -15,7 +17,7 @@ import {
 } from "../../stores/chat-store.js";
 import { gmailDate } from "../../lib/gmail-date.js";
 
-const LazyGoogleReadGrantsView = lazyChunk(() =>
+const LazyGoogleReadGrantsView = eagerLazyChunk(() =>
   import("./google-read-grants-view.js").then((m) => ({ default: m.GoogleReadGrantsView })),
 );
 
@@ -380,6 +382,7 @@ export const GoogleReadGrantsPanel = memo(function GoogleReadGrantsPanel() {
     return [...listed, ...ended];
   }, [view]);
 
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!sessionId || rows.length === 0) return null;
   return (
     <div
@@ -387,12 +390,16 @@ export const GoogleReadGrantsPanel = memo(function GoogleReadGrantsPanel() {
       data-google-read-grants-panel=""
       data-verified={view?.verified ? "" : undefined}
     >
-      <Suspense fallback={null}>
+      <LazyChunkBoundary
+        label="google-read-grants"
+        message="Couldn’t load active Google read grants. Retry when back online."
+        resetKeys={[sessionId, wsOnline]}
+      >
         <LazyGoogleReadGrantsView
           grants={rows}
           onEnd={(id) => endGoogleReadGrant(root, sessionId, id)}
         />
-      </Suspense>
+      </LazyChunkBoundary>
     </div>
   );
 });
