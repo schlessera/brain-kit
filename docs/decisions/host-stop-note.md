@@ -37,8 +37,8 @@ correction was a standing line in the system append that says a tool error is "u
    never spent, so the turn's own failure keeps its evidence. The text the runtime received is never rewritten.
 3. **The next turn carries one host note.** After a turn ends that way, the chat's next turn's new user content carries
    one `previousTurn` line (`previousTurnNote`, `packages/ui-server/src/ws/stop-note.ts`):
-   - **Host stop**, or an abort that was not the owner's nor the time limit: names the cause (a `HostStopCause`, or a
-     scope or budget stop in the host's own words, never an error's text) and the interrupted tool calls, and says the
+   - **Host stop**, the turn's time limit included, or an abort that was not the owner's: names the cause (a
+     `HostStopCause`, the time limit, or a scope or budget stop in the host's own words, never an error's text) and the interrupted tool calls, and says the
      owner did not refuse those calls and that no credential failed, the latter even when no call was interrupted.
    - **Host refusal**: says the host relay refused the previous turn's model request, quotes the host's own refusal
      sentence when the failure carried exactly one `hostRefusalMessage` gives (`isHostRefusalMessage`), and says the
@@ -52,10 +52,12 @@ correction was a standing line in the system append that says a tool error is "u
      them.
 
    A host stop outranks a cancel that landed while it unwound, as the turn's outcome does. Between the owner's cancel
-   and a scope or budget stop, the one whose error aborted the turn first keeps its cause (`stopCause`). A turn that ends any other
-   way, a deferred ask's included (#5691), a turn the time limit ended, and a turn stopped before it reached the
-   backend, leave no note; a pending earlier note stays. So does a stopped turn that carried a pending earlier note and
-   in which the model never answered: it may have stopped before its backend released the prompt.
+   and a scope or budget stop, the one whose error aborted the turn first keeps its cause (`stopCause`); the time
+   limit fires only while nothing ended the turn, so it outranks a later cancel. A turn that ends any other way, a
+   deferred ask's included (#5691), and a turn stopped before it reached the backend, leave no note; a pending
+   earlier note stays. A stopped turn that carried a pending earlier note and in which the model never answered may
+   have stopped before or after its backend released that note, which the host cannot tell: the next turn carries
+   both accounts (`combinedNote`), under the later turn's identity.
 
 ## How the note is carried
 
@@ -85,5 +87,3 @@ correction was a standing line in the system append that says a tool error is "u
   [#6405](https://github.com/schlessera/brain-kit/issues/6405) tracks keeping it durable.
 - Pi ignores `hostNote`, and Pi's provider relay admission still records an ended turn's lost authority as
   `safety_changed`. Both are tracked in [#6401](https://github.com/schlessera/brain-kit/issues/6401).
-- A turn the time limit ended leaves no note: the #4565 vocabulary this ruling uses keeps the time limit apart from a
-  host stop. [#6426](https://github.com/schlessera/brain-kit/issues/6426) tracks a note for it.

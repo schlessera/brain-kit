@@ -21,7 +21,7 @@ import {
   UNCLASSIFIED_OUTCOME,
   type TurnOutcome,
 } from "./outcome.js";
-import { previousTurnNote, stopCause } from "../stop-note.js";
+import { combinedNote, previousTurnNote, stopCause } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
@@ -400,9 +400,6 @@ function keepStopNote(run: TurnRun): void {
     const sessionId = turn.sessionId;
     // A turn stopped before it reached the backend is not the model's previous turn: an earlier note stays.
     if (!sessionId || turn.turnId !== turnId || !held.enteredBackend) return;
-    // Nor is one that carried a still-pending earlier note and showed no answer: it may have stopped before its
-    // backend released the prompt, so that note, not this turn's, stays the account of the model's previous turn.
-    if (offered && !ledger?.responded) return;
     const recorded = stopCause(
       stops,
       turn.ownerCancelledTurnId === turnId,
@@ -414,7 +411,15 @@ function keepStopNote(run: TurnRun): void {
       ...(recorded.stop ? { stop: recorded.stop } : {}),
       ledger,
     });
-    if (text) host.coordinator.setStopNote(sessionId, { id: turnId, text });
+    if (!text) return;
+    // A turn that carried a still-pending earlier note and showed no answer may have stopped before or after its
+    // backend released that note: the next turn carries both accounts, so neither stop is lost or misattributed.
+    const earlier =
+      offered && !ledger?.responded ? host.coordinator.peekStopNote(offered.sessionId) : undefined;
+    host.coordinator.setStopNote(sessionId, {
+      id: turnId,
+      text: earlier?.id === offered?.id && earlier ? combinedNote(earlier.text, text) : text,
+    });
   } catch {
     /* A note is advice to the model: losing it never fails the turn's teardown. */
   }

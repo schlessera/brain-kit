@@ -140,11 +140,18 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
   const noCredential =
     "No credential failed: an authentication error in that turn's last request came from the host's stop.";
   const join = (...parts: Array<string | undefined>) => parts.filter(Boolean).join(" ");
-  if (facts.ownerCancelled && !facts.hostStop) return OWNER_CANCEL_NOTE;
+  // The time limit fires only while nothing ended the turn (a cancel clears it), so it outranks a later cancel.
+  if (facts.ownerCancelled && !facts.hostStop && !facts.timedOut) return OWNER_CANCEL_NOTE;
   if (facts.hostStop) {
     const why = HOST_STOP_REASONS[facts.hostStop].replace(/^Stopped by the host: /, "");
     return join(`The host stopped the previous turn because ${why}.`, interrupted, noCredential);
   }
+  if (facts.timedOut)
+    return join(
+      "The host stopped the previous turn because it reached its time limit.",
+      interrupted,
+      noCredential,
+    );
   if ((facts.cancelled || facts.aborted) && !facts.timedOut)
     return join(
       facts.stop
@@ -154,8 +161,7 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
       noCredential,
     );
   const refusal = facts.ledger?.refusal;
-  // A turn the time limit ended leaves no note, whatever its in-flight request was refused with as it ended.
-  if (refusal !== undefined && !facts.timedOut)
+  if (refusal !== undefined)
     return join(
       "The previous turn ended because the host's inference relay refused its model request.",
       refusal && isHostRefusalMessage(refusal) ? refusal : undefined,
@@ -166,4 +172,19 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
       interrupted,
     );
   return undefined;
+}
+
+const EARLIER = "Two turns ended early. The earlier one: ";
+const LATEST = " The latest one: ";
+
+/**
+ * The note for a turn that ended early while an earlier stop's note still waited (#5690 review): the turn may or may
+ * not have delivered that note before it ended, and the host cannot tell, so the next turn carries both accounts,
+ * under the later turn's identity. Only the two latest stops are kept, so the note stays short.
+ */
+export function combinedNote(earlier: string, latest: string): string {
+  const prior = earlier.startsWith(EARLIER)
+    ? earlier.slice(earlier.lastIndexOf(LATEST) + LATEST.length)
+    : earlier;
+  return `${EARLIER}${prior}${LATEST}${latest}`;
 }

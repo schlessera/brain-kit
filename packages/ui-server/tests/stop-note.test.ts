@@ -49,13 +49,15 @@ type Ending =
   | "denied_no_result"
   /** The backend marks two tool results as relay refusals: one in the host's words, one in its own. */
   | "backend_claims_refusal"
+  /** The host's time limit ends the turn while its tools run. */
+  | "timed_out"
   /** The owner cancels as the backend starts, before the model answered anything. */
   | "owner_cancel_silent"
   /** Not a backend ending: the owner cancels this turn while it is still being admitted. */
   | "cancel_admitting";
 
 /** A chat whose turns end, one by one, as `endings` says, recording what each turn request carried. */
-async function chat(endings: Ending[]) {
+async function chat(endings: Ending[], turnTimeoutMs = 30_000) {
   const backendEndings = endings.filter((ending) => ending !== "cancel_admitting");
   const seenTurnIds = new Set<string>();
   const root = mkdtempSync(join(tmpdir(), "odysseus-stop-note-")),
@@ -212,7 +214,13 @@ async function chat(endings: Ending[]) {
           turnId: turn.turnId,
           sessionId: SESSION,
         });
-      if (ending === "host_stop" || ending === "denied_then_stop" || ending === "denied_no_result")
+      if (ending === "timed_out") {
+        // The time limit aborts the turn itself.
+      } else if (
+        ending === "host_stop" ||
+        ending === "denied_then_stop" ||
+        ending === "denied_no_result"
+      )
         stopTurnForHost(
           host,
           turn,
@@ -243,7 +251,7 @@ async function chat(endings: Ending[]) {
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: (id) => id === principal.id,
-    turnTimeoutMs: 30_000,
+    turnTimeoutMs,
     activity: { store, stream: createActivityStream(store) },
   });
   cleanups.push(
@@ -501,13 +509,15 @@ test("a turn cancelled while being admitted leaves the earlier stop's note in pl
 
 // Review round 6 on #6403: a turn stopped before the model answered may never have released its prompt, so an earlier
 // note it carried stays, under the same identity, rather than being replaced by this turn's.
-test("a turn stopped before the model answered keeps the earlier note it carried", async () => {
+// Review rounds 6 and 9 on #6403: the host cannot tell whether such a turn delivered the earlier note before it ended,
+// so the next turn carries both accounts, under the later turn's identity, and neither stop is lost or misattributed.
+test("a turn stopped before the model answered carries the earlier note and its own", async () => {
   const requests = await chat(["host_stop", "owner_cancel_silent", "completed", "completed"]);
   expect(requests[1]!.hostNote).toBe(HOST_STOP_NOTE);
-  expect(requests[2], "EARLIER_NOTE_SURVIVES_SILENT_STOP").toMatchObject({
-    hostNote: HOST_STOP_NOTE,
-    noteId: requests[1]!.noteId,
-  });
+  expect(requests[2]!.hostNote, "BOTH_STOPS_NOTED").toBe(
+    `Two turns ended early. The earlier one: ${HOST_STOP_NOTE} The latest one: ${OWNER_CANCEL_NOTE}`,
+  );
+  expect(requests[2]!.noteId, "COMBINED_NOTE_HAS_ITS_OWN_IDENTITY").not.toBe(requests[1]!.noteId);
   expect(requests[3]!.hostNote).toBeUndefined();
 });
 
@@ -529,17 +539,28 @@ test("a backend's relay-refusal marker passes only in the host's own words", asy
   expect(marker("chart"), "BACKEND_WORDS_DROPPED").toBeUndefined();
 });
 
-// Review round 8 on #6403: a turn the time limit ended leaves no note, even when its in-flight request was refused.
-test("a timed-out turn whose request was refused as it ended leaves no note", () => {
+// Review rounds 5, 8 and 9 on #6403: the time limit is the host stopping the turn, so it leaves the host's note.
+test("after the time limit ended a turn the next turn carries the host's note once", async () => {
+  const requests = await chat(["timed_out", "completed", "completed"], 300);
+  expect(requests[1]!.hostNote, "TIME_LIMIT_NOTED").toBe(
+    `The host stopped the previous turn because it reached its time limit. ${INTERRUPTED} ${NO_CREDENTIAL}`,
+  );
+  expect(requests[2]!.hostNote).toBeUndefined();
+});
+
+test("a time limit outranks a later owner cancel, and a refused request as it ended", () => {
+  const base = {
+    cancelled: true,
+    aborted: true,
+    timedOut: true,
+    hostStop: undefined,
+  };
   expect(
     previousTurnNote({
-      ownerCancelled: false,
-      cancelled: false,
-      aborted: true,
-      timedOut: true,
-      hostStop: undefined,
+      ...base,
+      ownerCancelled: true,
       ledger: { turnId: "t", calls: new Map(), refusal: null, refusalStatus: 499 },
     }),
-    "TIMED_OUT_REFUSAL_LEAVES_NO_NOTE",
-  ).toBeUndefined();
+    "TIME_LIMIT_OUTRANKS_LATE_CANCEL",
+  ).toBe(`The host stopped the previous turn because it reached its time limit. ${NO_CREDENTIAL}`);
 });
