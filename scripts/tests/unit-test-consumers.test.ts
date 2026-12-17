@@ -20,7 +20,10 @@ import {
   type UnitInputDeclaration,
 } from "../unit-test-consumers";
 import { browserInventory } from "../proof-inputs";
-import { auditUnitConsumers } from "../../tests/helpers/unit-consumer-audit";
+import {
+  auditUnitConsumers,
+  auditUnitConsumersAsync,
+} from "../../tests/helpers/unit-consumer-audit";
 import { observePlanning } from "../../tests/helpers/planning-observer";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -578,15 +581,11 @@ test("the census avoids impossible native resolutions while retaining directory,
 });
 
 test("the whole cross-workspace source class retains every independently discovered unit owner", async () => {
-  // Overlap Vitest browser-inventory discovery in its child process with the
-  // in-process repository graph discovery, both read-only on ROOT.
-  const browserPromise = browserInventory(ROOT);
+  // Overlap Vitest browser-inventory discovery in its child process with both
+  // in-process repository graph discovery and the independent census scan.
+  const browserPromise = browserInventory(ROOT).then((specs) => specs.map((spec) => spec.file));
   const { graph, view } = rootDiscovery();
-  const browser = await browserPromise;
-  const records = auditUnitConsumers(
-    ROOT,
-    browser.map((spec) => spec.file),
-  );
+  const records = await auditUnitConsumersAsync(ROOT, browserPromise);
   const pairs = new Set(
     records
       .filter((record) => !record.declared)
@@ -615,7 +614,8 @@ test("the whole cross-workspace source class retains every independently discove
   ])
     expect(pairs, `CURRENT_SOURCE_PAIR: ${pair}`).toContain(pair);
   const packages = workspaces(ROOT),
-    inventories = new Map<string, Set<string>>();
+    inventories = new Map<string, Set<string>>(),
+    discoveredCache = new Map<string, string[]>();
   for (const record of records) {
     // A missing runnable owner is a census failure, never a passing unit case.
     expect(
@@ -636,6 +636,8 @@ test("the whole cross-workspace source class retains every independently discove
             view,
           ),
           ROOT,
+          "1/1",
+          discoveredCache,
         ),
       );
       inventories.set(record.target, files);
@@ -897,4 +899,99 @@ test("package PRs scope root tests via reverse reference closure and fail closed
   } finally {
     chmodSync(join(f.root, "tests/unrelated-root.test.ts"), 0o644);
   }
+});
+
+function normalizeGraph(graph: ReturnType<typeof discoverUnitImports>) {
+  return {
+    tests: [...graph.tests].sort(),
+    declarationErrors: [...graph.declarationErrors].sort(),
+    reverse: [...graph.reverse.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, [...v].sort()] as const),
+    directoryReverse: [...graph.directoryReverse.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, [...v].sort()] as const),
+    unresolved: [...graph.unresolved.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, [...v].sort()] as const),
+  };
+}
+
+test("fast-path discoverUnitImports matches full TS AST on tricky syntax edge cases (#5200)", () => {
+  const f = fixture();
+  f.write("packages/source/src/types.ts", "export interface Ship { name: string }\n");
+  f.write(
+    "packages/source/src/reexport.ts",
+    'export * from "./index";\nexport type { Ship } from "./types";\n',
+  );
+  f.write("packages/source/src/named-type.ts", 'export { type Ship } from "./types";\n');
+  f.write("packages/source/src/dyn-target.ts", "export const dyn = 1;\n");
+  f.write(
+    "packages/source/src/jsx-comp.tsx",
+    'import type { Ship } from "./types";\nexport const C = ({ s }: { s: Ship }) => <div>{s.name}</div>;\n',
+  );
+  f.write("packages/consumer/tests/helpers/probe.ts", "export const probe = true;\n");
+  f.write(
+    "packages/consumer/tests/tricky-syntax.test.ts",
+    [
+      'import type { Ship } from "../../source/src/types";',
+      'import { type Ship as Ship2 } from "../../source/src/named-type";',
+      'import { value } from "../../source/src/reexport";',
+      'import { builtinModules } from "node:module";',
+      "// comment with fake import('./nonexistent') and require('fs') and Bun.resolveSync('x')",
+      "/* block comment import(dynamic) module.require */",
+      'type Lazy = typeof import("../../source/src/dyn-target");',
+      'export async function load() { return await import("../../source/src/dyn-target"); }',
+      "const divAfterNonNull = (x: number | undefined) => x! / 2;",
+      'const safeBun = typeof Bun !== "undefined" ? Bun.env.HOME : "";',
+      'const probeRef = "probe";',
+      "void [value, builtinModules, divAfterNonNull, safeBun, probeRef] as unknown as [Ship, Ship2, Lazy];",
+    ].join("\n") + "\n",
+  );
+  f.write(
+    "packages/consumer/tests/tricky-loaders.test.ts",
+    [
+      'import { createRequire } from "node:module";',
+      "const req = createRequire(import.meta.url);",
+      'export const resolved = Bun.resolveSync("../../source/src/index", import.meta.dir);',
+      'export const fromReq = req("../../source/src/dyn-target");',
+    ].join("\n") + "\n",
+  );
+  f.write(
+    "packages/consumer/tests/tricky-require-cache.test.ts",
+    "export const hasCache = typeof require.cache === 'object';\n",
+  );
+  f.write(
+    "packages/consumer/tests/tricky-jsx.test.tsx",
+    [
+      'import { C } from "../../source/src/jsx-comp";',
+      'type Mode = "probe" | "other";',
+      "export const view = (mode: Mode) => <C s={{ name: mode }} />;",
+    ].join("\n") + "\n",
+  );
+  f.write(
+    "packages/consumer/tests/tricky-jsx-plain.test.tsx",
+    [
+      "// comment mentioning Bun and module import",
+      'import { C } from "../../source/src/jsx-comp";',
+      'export const view = () => <div title="safe">Don\'t click</div>;',
+      "void C;",
+    ].join("\n") + "\n",
+  );
+  f.write("packages/consumer/tests/tricky-invalid.test.ts", "export const broken = (;\n");
+
+  const fast = discoverUnitImports(f.root, undefined, undefined, { fastPath: true });
+  const slow = discoverUnitImports(f.root, undefined, undefined, { fastPath: false });
+  expect(normalizeGraph(fast), "FAST_VS_SLOW_TRICKY_SYNTAX_PARITY").toEqual(normalizeGraph(slow));
+  expect(fast.unresolved.has("packages/consumer/tests/tricky-require-cache.test.ts")).toBe(true);
+  expect(fast.unresolved.has("packages/consumer/tests/tricky-invalid.test.ts")).toBe(true);
+  expect(fast.reverse.get("packages/consumer/tests/helpers/probe.ts")).toContain(
+    "packages/consumer/tests/tricky-jsx.test.tsx",
+  );
+});
+
+test("fast-path discoverUnitImports matches full TS AST exactly on the live repository (#5200)", () => {
+  const { graph: fast, view } = rootDiscovery();
+  const slow = discoverUnitImports(ROOT, undefined, view, { fastPath: false });
+  expect(normalizeGraph(fast), "FAST_VS_SLOW_LIVE_REPO_PARITY").toEqual(normalizeGraph(slow));
 });

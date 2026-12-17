@@ -6,6 +6,7 @@
     "browser-determinism-inside.mjs",
     "browser-listing-exit.mjs",
     "browser-shards.mjs",
+    "ci-browser-image-core.mjs",
     "diagram-export-installation.mjs",
     "diagram-export-producer.mjs",
     "diagram-export-source.mjs",

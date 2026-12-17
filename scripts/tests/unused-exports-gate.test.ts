@@ -420,3 +420,92 @@ describe("unused exports gate: report-only roots (#4706)", () => {
     expect(report.reportOnly).toEqual({ roots: ["scripts/"], scannedFiles: 0, findings: [] });
   });
 });
+
+describe("unused exports fast-path parity", () => {
+  test("fastPath: true matches full AST fastPath: false across tricky syntax and fallback constructs", () => {
+    const fixtures: Record<string, string> = {
+      "packages/ui-server/src/exports.ts":
+        [
+          "export const usedConst = 1;",
+          "export const unusedConst = 2;",
+          "export const a = 1, b = 2;",
+          "export const { destructuredUsed, destructuredUnused } = { destructuredUsed: 1, destructuredUnused: 2 };",
+          "export function usedFn() { return 1; }",
+          "export async function* unusedGen() { yield 1; }",
+          "export abstract class UnusedBase {}",
+          "export const enum UsedEnum { A = 1 }",
+          "export type UsedType = { id: string };",
+          "export interface UnusedInterface { ok: boolean }",
+          "export namespace UnusedNs { export const inner = 1; }",
+          "export default function defaultExport() { return (10 + 2) / 3; }",
+          "function localHelper() { return 1; }",
+          "export { localHelper };",
+          "export function testOnlyWithSpread(obj: { testOnlyWithSpread: number }) {",
+          "  const { ...testOnlyWithSpread } = obj;",
+          "  return obj;",
+          "}",
+          "export function selfReferenced() { return 1; }",
+          "const refCall = selfReferenced();",
+          'export function regexAfterIf(x: boolean) { if (x) return /export const fake = 1;/.test("a"); return refCall; }',
+        ].join("\n") + "\n",
+      "packages/ui-server/src/reexports.ts":
+        [
+          'export * as nsForward from "./star-target.ts";',
+          'export { type UsedType as AliasType, usedConst } from "./exports.ts";',
+          'export * from "./star-target.ts";',
+        ].join("\n") + "\n",
+      "packages/ui-server/src/star-target.ts":
+        ["export const starUsed = 1;", "export const starUnused = 2;"].join("\n") + "\n",
+      "packages/ui-server/src/self-url.ts":
+        ["export const url = import.meta.url;", "export const setup = () => true;"].join("\n") +
+        "\n",
+      "packages/ui-server/src/dyn-target.ts": "export const dynExport = 1;\n",
+      "packages/ui-server/src/req-target.ts": "export const reqExport = 1;\n",
+      "packages/ui-server/src/type-target.ts":
+        "export type TypeOnlyTarget = number;\nexport const otherExport = 1;\n",
+      "packages/ui-server/src/url-target.ts": "export const urlLoaded = 1;\n",
+      "packages/ui-server/src/resolve-target.ts": "export const resolvedByBun = 1;\n",
+      "packages/ui-server/src/consumer.ts":
+        [
+          'import def, { usedFn, UsedEnum, a, destructuredUsed, regexAfterIf, localHelper } from "./exports.ts";',
+          'import { AliasType, starUsed } from "./reexports.ts";',
+          'export type ConsumerT = import("./type-target.ts").TypeOnlyTarget;',
+          "export async function run() {",
+          '  const m = await import("./dyn-target.ts");',
+          '  const r = require("./req-target.ts");',
+          '  const u = new URL("./url-target.ts", import.meta.url);',
+          '  const p = Bun.resolveSync("./resolve-target.ts", import.meta.dir);',
+          "  return [def, usedFn, UsedEnum, a, destructuredUsed, regexAfterIf, localHelper, starUsed, m, r, u, p];",
+          "}",
+          "export type { AliasType };",
+        ].join("\n") + "\n",
+      "packages/ui-server/src/index.ts": 'export { run, type ConsumerT } from "./consumer.ts";\n',
+      "tests/probe.test.ts":
+        [
+          'import { testOnlyWithSpread, selfReferenced } from "../packages/ui-server/src/exports.ts";',
+          "void testOnlyWithSpread;",
+          "void selfReferenced;",
+        ].join("\n") + "\n",
+    };
+    const fast = tree(fixtures, { fastPath: true });
+    const slow = tree(fixtures, { fastPath: false });
+    expect(fast, "FAST_VS_SLOW_TRICKY_FIXTURES").toEqual(slow);
+    // Verify the destructuring spread `{ ...testOnlyWithSpread }` was NOT falsely counted as a self-reference!
+    expect(
+      fast.findings.some((f) => f.name === "testOnlyWithSpread" && f.kind === "test-only"),
+      "SPREAD_BINDING_NOT_SELF_REF",
+    ).toBe(true);
+    // Verify `selfReferenced` IS counted as self-referenced (not reported as test-only).
+    expect(
+      fast.findings.some((f) => f.name === "selfReferenced"),
+      "SELF_REFERENCED_NOT_REPORTED",
+    ).toBe(false);
+  });
+
+  test("fastPath: true matches full AST fastPath: false on the live repository", () => {
+    const repoRoot = join(import.meta.dir, "../..");
+    const fast = check(repoRoot, { fastPath: true });
+    const slow = check(repoRoot, { fastPath: false });
+    expect(fast, "FAST_VS_SLOW_LIVE_REPO").toEqual(slow);
+  });
+});

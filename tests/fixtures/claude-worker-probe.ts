@@ -1,3 +1,4 @@
+import { isSessionTitleRequest, nativeModelReply } from "../../packages/ui-backend-claude/tests/helpers/native-model-reply.js";
 import { createFixtureTurnHost } from "./turn-host-fixture.js";
 /** Actual ordinary adapter and server bridge behind kernel loopback isolation. */
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -87,7 +88,10 @@ let sawDetachedChild = false;
 let abortTimer: ReturnType<typeof setTimeout> | undefined;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (new URL(request.url).pathname !== "/v1/messages") return Response.json({});
-  const body = await request.json(); requests.push({ tools: body.tools?.map((t: any) => t.name), results: body.messages?.flatMap((m: any) => Array.isArray(m.content) ? m.content.filter((c: any) => c.type === "tool_result") : []) }); calls++;
+  const body = await request.json();
+  // A new relayed session's title request (#5694) is not a step of the scripted turn.
+  if (isSessionTitleRequest(body)) return nativeModelReply();
+  requests.push({ tools: body.tools?.map((t: any) => t.name), results: body.messages?.flatMap((m: any) => Array.isArray(m.content) ? m.content.filter((c: any) => c.type === "tool_result") : []) }); calls++;
   const action = actions[step++];
   if (scenario === "abort" && action) {
     const deadline = Date.now() + 5000;
