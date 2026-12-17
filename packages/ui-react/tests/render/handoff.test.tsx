@@ -1345,7 +1345,13 @@ describe("retry on another profile (#5692)", () => {
    * an answered exchange comes first, so the failed message is not the chat's first.
    */
   function failedChat(
-    opts: { earlier?: boolean; others?: boolean; supported?: boolean; askImages?: number } = {},
+    opts: {
+      earlier?: boolean;
+      others?: boolean;
+      supported?: boolean;
+      askImages?: number;
+      askTracks?: boolean;
+    } = {},
   ) {
     const { root, socket } = setup();
     act(() => {
@@ -1375,6 +1381,19 @@ describe("retry on another profile (#5692)", () => {
     const ask: ChatMessage = {
       ...message("user", "Draft a pre-call brief from this council transcript."),
       ...(opts.askImages ? { attachmentCount: opts.askImages } : {}),
+      ...(opts.askTracks
+        ? {
+            files: [
+              {
+                path: "tracks/ithaca-approach.gpx",
+                name: "ithaca-approach.gpx",
+                bytes: 2048,
+                detected: "gpx",
+                summary: { points: 120 },
+              } as unknown as NonNullable<ChatMessage["files"]>[number],
+            ],
+          }
+        : {}),
     };
     const failed: ChatMessage = {
       ...message("assistant", ""),
@@ -1492,9 +1511,11 @@ describe("retry on another profile (#5692)", () => {
     expect(screen.q.getByText(/Didn't hear back about the new chat/)).toBeTruthy();
     fireEvent.click(screen.q.getByRole("button", { name: "Check the new chat on Codex" }));
     await flush();
-    const again = socket.frames().filter((f) => f.type === "chat_message");
-    expect(again).toHaveLength(2);
-    expect(again[1]!.handoff).toEqual(sent.handoff);
+    // Checking only asks about the key: nothing is sent again, so nothing can start a second turn.
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
+    expect(socket.frames().filter((f) => f.type === "handoff_status")).toEqual([
+      { type: "handoff_status", handoffId: sent.handoff.handoffId },
+    ]);
     act(() =>
       socket.deliver({
         type: "handoff_receipt",
@@ -1531,6 +1552,27 @@ describe("retry on another profile (#5692)", () => {
     });
   });
 
+  test("a refusal of the new chat before it exists never lands in the source chat as a turn", async () => {
+    const { root, socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    const before = root.stores.chat.getState().buffers.src!.messages.length;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "BUDGET_EXCEEDED",
+        requestId: sent.requestId,
+        turnId: "turn-destination",
+        message: "The daily budget is spent.",
+        failure: { errorClass: "budget_exceeded", budgetScope: "day", message: "spent" },
+      }),
+    );
+    await flush();
+    expect(root.stores.chat.getState().buffers.src!.messages).toHaveLength(before);
+    expect(screen.q.getByRole("button", { name: "Retry on Codex" })).toBeTruthy();
+  });
+
   test("a refused one-click retry says why, and the next click is a new request", async () => {
     const { socket } = failedChat();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
@@ -1557,11 +1599,18 @@ describe("retry on another profile (#5692)", () => {
   });
 
   test("a later message opens the review with the failed message below a draft that leaves it out", async () => {
-    const { root, socket } = failedChat({ earlier: true });
+    const { root, socket } = failedChat({ earlier: true, askTracks: true });
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
     expect(screen.q.getByRole("dialog", { name: "Retry on another profile" })).toBeTruthy();
-    expect((screen.q.getByRole("combobox") as HTMLSelectElement).value).toBe("codex");
+    const select = screen.q.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("codex");
+    // Never the profile that refused it: that is Retry.
+    expect([...select.options].map((option) => option.value)).not.toContain("claude");
+    // What goes with the message is listed, its track included.
+    expect(screen.q.getByRole("list", { name: "Sent with it" }).textContent).toContain(
+      "tracks/ithaca-approach.gpx",
+    );
     const draft = textarea().value;
     expect(draft).toContain("Who called the council?");
     expect(draft).not.toContain("pre-call brief");

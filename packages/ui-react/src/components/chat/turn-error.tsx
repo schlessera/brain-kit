@@ -209,7 +209,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
               const store = root.stores.handoff.getState();
               store.setRetryOutcome(null);
               store.open(retryOutcome.sourceSessionId, retryOutcome.handoffId, {
-                retry: retryOutcome.retry,
+                retry: { ...retryOutcome.retry, checkOnly: true },
               });
             },
           },

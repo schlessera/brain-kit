@@ -47,6 +47,8 @@ export interface HandoffRetry {
   attachmentCount?: number;
   /** When it was first sent; absent when unknown. */
   sentAt?: number;
+  /** Only ask what became of an unanswered one under its key, never send it again. */
+  checkOnly?: boolean;
 }
 
 /** What became of the last one-click Retry-on that got no destination (#5692), for its failure card. */

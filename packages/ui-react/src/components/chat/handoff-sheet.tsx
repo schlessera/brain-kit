@@ -28,6 +28,7 @@ import { useOpenSession } from "../../hooks/use-open-session.js";
 import {
   countTurns,
   deterministicDraft,
+  retryOnProfiles,
   snapshotSource,
   sourceAttachments,
   suggestedReferences,
@@ -147,6 +148,13 @@ function RetryOnSend({
     if (sent.current) return;
     sent.current = true;
     const store = root.stores.handoff.getState();
+    // Checking an unanswered one only asks what became of its key: it never sends the request again.
+    if (retry.checkOnly) {
+      store.setPhase({ kind: "checking" });
+      if (send({ type: "handoff_status", handoffId }) === false)
+        store.setPhase({ kind: "uncertain" });
+      return;
+    }
     const requestId = crypto.randomUUID();
     store.beginSend({
       handoffId,
@@ -181,7 +189,7 @@ function RetryOnSend({
   // An unacknowledged send turns uncertain when the socket drops or the ack never comes.
   const phase = handoff.phase;
   useEffect(() => {
-    if (phase.kind !== "creating") return;
+    if (phase.kind !== "creating" && phase.kind !== "checking") return;
     if (!connected) {
       root.stores.handoff.getState().setPhase({ kind: "uncertain" });
       return;
@@ -281,7 +289,18 @@ function HandoffReview({
     providers.find((p) => p.id === pinnedId && activeSessionId === sourceSessionId) ??
     providers.find((p) => p.backendId === sourceBackendId);
   const sourceName = sourceProfile?.label ?? sourceBackendId ?? "this chat's model";
-  const destinations = useMemo(() => providers.filter((p) => p.backendId), [providers]);
+  // A Retry-on never goes back to the profile that refused it (#5692): that is Retry.
+  const destinations = useMemo(
+    () =>
+      retry
+        ? retryOnProfiles(
+            providers,
+            activeSessionId === sourceSessionId ? pinnedId : null,
+            sourceBackendId,
+          )
+        : providers.filter((p) => p.backendId),
+    [providers, retry, activeSessionId, sourceSessionId, pinnedId, sourceBackendId],
+  );
   const canSummarize = Boolean(
     sourceBackendId && backends[sourceBackendId]?.capabilities.autonomous,
   );
@@ -927,15 +946,35 @@ function HandoffReview({
             <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-surface p-3 text-sm leading-relaxed text-foreground">
               {retry.text}
             </div>
+            {/* Everything it carries, so nothing reaches the other profile unseen. */}
+            {retry.attachmentFiles?.length || retry.files?.length ? (
+              <ul aria-label="Sent with it" className="flex flex-wrap gap-1.5">
+                {[
+                  ...(retry.attachmentFiles ?? []).map((file) => file.incomingName || file.name),
+                  ...(retry.files ?? []).map((file) => file.path),
+                ].map((name) => (
+                  <li
+                    key={name}
+                    className="rounded-md border border-border px-2 py-1 font-mono text-[11px] text-foreground"
+                  >
+                    {name}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <p className="text-[11px] text-muted-foreground">
               {[
                 retry.sentAt !== undefined ? `sent ${sentAtLabel(retry.sentAt)}` : null,
                 `${retry.text.length.toLocaleString()} characters`,
                 retry.attachmentFiles?.length
                   ? `${retry.attachmentFiles.length} attached ${retry.attachmentFiles.length === 1 ? "file" : "files"}`
-                  : retry.attachmentCount
-                    ? `${retry.attachmentCount} ${retry.attachmentCount === 1 ? "image" : "images"}`
-                    : null,
+                  : null,
+                retry.files?.length
+                  ? `${retry.files.length} ${retry.files.length === 1 ? "track" : "tracks"}`
+                  : null,
+                retry.attachmentCount
+                  ? `${retry.attachmentCount} ${retry.attachmentCount === 1 ? "image" : "images"}`
+                  : null,
                 "sent as it was",
               ]
                 .filter(Boolean)

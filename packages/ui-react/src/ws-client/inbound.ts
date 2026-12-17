@@ -436,7 +436,14 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     state: ChatState,
     frameSessionId: string | undefined,
   ): ChatKey | undefined {
-    if (!frameSessionId) return state.activeSessionId; // null = the draft view
+    if (!frameSessionId) {
+      // A handoff's own request that never named its new chat (#5692): refused before it existed. Its answer is the
+      // sheet's or the failure card's, never a turn of the source chat in view.
+      const requestId = (msg as { requestId?: string }).requestId;
+      if (requestId && root.stores.handoff.getState().pendingSend?.requestId === requestId)
+        return undefined;
+      return state.activeSessionId; // null = the draft view
+    }
     if (state.buffers[frameSessionId]) return frameSessionId;
     if (
       msg.type === "session_info" &&
