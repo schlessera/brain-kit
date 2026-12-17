@@ -67,6 +67,10 @@ The 4000-character limit applies to the reviewed text only.
   key then works.
 - **Only the chosen profile.** Routing never falls back to another profile
   for a Retry-on: that could be the one that refused it.
+- **One message's limits.** The destination's first message is held to a
+  composer message's envelope (its originals, track files and frames
+  together) and to its text limit, so it could itself be retained and
+  retried; a Retry-on past either is refused before it is reserved.
 - **The profile that failed is refused.** That is Retry.
 - **One destination per click.** `handoffId` stays the idempotency key: a
   second click after a lost answer reuses it and gets the same destination.

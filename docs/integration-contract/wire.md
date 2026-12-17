@@ -1982,7 +1982,11 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   `references` and `handoff.attachmentRefs`. With a reviewed `text`, the
   message is `composeRetriedHandoffText(composeHandoffText(text, references),
   request)`: the handoff, a blank line, `HANDOFF_RETRIED_HEADING`, a blank line
-  and the request's text. The host refuses the profile the source runs on,
+  and the request's text. The first message is held to one composer
+  message's limits: its originals, the request's track files and its frames
+  that no original charges together at most `SHARE_MAX_FILES` items and
+  `SHARE_MAX_TOTAL_BYTES`, and its text at most `MAX_PROMPT_CHARS`, each refused
+  before anything is reserved. The host refuses the profile the source runs on,
   which is Retry, and a request that is not the source's latest retained one
   or not the caller's. Every check runs before the request is reserved;
   reserving it uses `handoffId` as its retry request id and consumes it exactly
