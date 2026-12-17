@@ -48,3 +48,14 @@ export function nativeModelReply(call?: {
     { headers: { "content-type": "text/event-stream" } },
   );
 }
+
+/**
+ * Whether a Messages request body is the runtime's session-title helper: a new
+ * relayed session asks for its title beside its first turn (#5694), as a
+ * tool-free request for a JSON object with one `title`. A fake provider that
+ * counts or scripts the turn's own requests sets it apart.
+ */
+export function isSessionTitleRequest(body: unknown): boolean {
+  const format = (body as { output_config?: { format?: unknown } } | null)?.output_config?.format;
+  return JSON.stringify(format ?? "").includes('"title"');
+}

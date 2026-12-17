@@ -47,6 +47,11 @@ an unmatched opening delimiter intact and never changes provider transcripts
 or ownership-based history replay. Pi already derives its fallback title from
 the first line, before the appended block.
 
+A new hosted Claude session asks the runtime for its generated title on its
+first turn, from the user's own prompt without the block, so its list title is
+that title once the turn completes
+([relayed session titles](../decisions/relayed-session-titles.md)).
+
 Camera and microphone values remain unknown until enumeration settles.
 Unknown is withheld from absence claims; a settled probe can explicitly report
 absence. The welcome and message states both expose the same capped reading
