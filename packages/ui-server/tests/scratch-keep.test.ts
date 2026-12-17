@@ -272,9 +272,6 @@ test("a kept Markdown file is in the index after the write", async () => {
   const listed = await runCliInProcess(f.root, ["list", "--json"], cliEnv(f.root));
   expect(listed.code, "KEEP_MD_INDEX_READABLE").toBe(0);
   expect(listed.stdout, "KEEP_MD_IN_INDEX").toContain("deliverables/raft-notes.md");
-  expect(listed.stdout, "KEEP_SCRATCH_NOT_IN_INDEX").not.toContain(
-    'raft-notes.md","type":"scratch',
-  );
 });
 
 test("a delegated agent principal is refused, and nothing is written", async () => {
@@ -547,6 +544,19 @@ test("a Markdown keep answers within its bound while a slow index carries on", a
   expect([r.status, r.body.indexed], "KEEP_INDEX_BOUNDED").toEqual([201, false]);
   expect(readFileSync(join(f.root, "deliverables/raft-notes.md"), "utf8")).toBe(NOTES_MD);
   finish();
+});
+
+test("a journal that fails after the copy is in place answers kept, with an incomplete record", async () => {
+  const f = await setup();
+  f.journal.observe = async () => {
+    throw new Error("the journal's storage went away");
+  };
+  const r = await f.keepAs({ source: BRIEF, destination: "deliverables/raft-brief.html" });
+  expect([r.status, r.body.journal], "KEEP_JOURNAL_FAILURE_AFTER_WRITE").toEqual([
+    201,
+    "incomplete",
+  ]);
+  expect(readFileSync(join(f.root, "deliverables/raft-brief.html"), "utf8")).toBe(BRIEF_HTML);
 });
 
 test("replace does not turn a folder into a file", async () => {

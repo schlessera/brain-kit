@@ -433,7 +433,11 @@ export function createScratchKeep(options: ScratchKeepOptions) {
         unlinkSync(at(dir, temporary));
       }
       temporary = null;
-      fsyncSync(dir);
+      try {
+        fsyncSync(dir);
+      } catch {
+        // The file is in place: a folder flush that fails does not make it a failed keep.
+      }
       return { bytes, replaced: destination.existing !== null };
     } catch (error) {
       const dir = destination.open[destination.open.length - 1]!;
@@ -489,7 +493,13 @@ export function createScratchKeep(options: ScratchKeepOptions) {
         }
         try {
           const written = await write(turnId, request);
-          await options.journal.observe({ turnId });
+          // The copy is in place from here: a journal that fails to record it is an
+          // incomplete record of a kept file, never a failed keep.
+          try {
+            await options.journal.observe({ turnId });
+          } catch {
+            incomplete = true;
+          }
           return written;
         } finally {
           try {
