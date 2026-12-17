@@ -1,3 +1,4 @@
+import { withoutShellNetworkNote } from "../ws/bridge-capabilities/shell-network.js";
 import { changedPrefix, validFirstRequest, validPrefix } from "./cache-diagnostics.js";
 /**
  * Per-turn span derivation: the host-side half of activity recording.
@@ -763,7 +764,10 @@ export function createTurnRecorder(
                 ? msg.isError
                   ? GOOGLE_CHAT_SUBAGENT_ERROR_REASON
                   : ""
-                : headAndTail(msg.output);
+                : // A shell result's host Network note is not its command's output (#5710).
+                  headAndTail(
+                    SHELL_TOOLS.has(traced.tool) ? withoutShellNetworkNote(msg.output) : msg.output,
+                  );
               traced.isError = msg.isError;
               traced.endedAt = Date.now();
             }
@@ -1436,6 +1440,9 @@ function boundedInput(input: Record<string, unknown>): Record<string, unknown> {
   }
   return out;
 }
+
+/** The shell tools whose results can carry a host Network note (#5710). */
+const SHELL_TOOLS = new Set(["Bash", "bash"]);
 
 /** Enough of a result to classify it: errors print early, exit lines print last. */
 function headAndTail(text: string): string {

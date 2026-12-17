@@ -5,10 +5,22 @@ import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 /** Where one Network card stands when a shell call's note is written (#5710). */
 export type ShellNetworkCardState = "pending" | "withdrawn" | "answered";
 
-/** How every Network note starts; a reader of the tool's own output leaves its paragraph out. */
+/** How every Network note starts. */
 const SHELL_NOTE_PREFIX = "Host note: ";
-/** A Network note paragraph appended after a tool's own output. */
-export const SHELL_NOTE_PARAGRAPH = /\n\nHost note: [^\n]*Network approval card[^\n]*/g;
+/** The note in either of its fixed forms, as the last paragraph of a shell result. */
+const TRAILING_NOTE =
+  /\n\nHost note: (?:this command's network connections raised Network approval cards: [^\n]* A pending card stays on the owner's screen until it is answered or withdrawn\.|\d+ Network approval cards? (?:was|were) raised while this and other commands ran\.)$/;
+
+/**
+ * A shell result as its command wrote it: without the host's Network note,
+ * which a backend that has no separate channel for host notes (Pi) appends as
+ * the result's last paragraph. Roadblock classification reads this, so a
+ * hostname never reads as the command's error code and the note never pushes
+ * the command's own lines out of the classifier's window.
+ */
+export function withoutShellNetworkNote(output: string): string {
+  return output.replace(TRAILING_NOTE, "");
+}
 
 /** At most this many hosts are named in one note; the rest are counted. */
 export const SHELL_NOTE_MAX_HOSTS = 5;

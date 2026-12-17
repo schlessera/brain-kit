@@ -241,29 +241,6 @@ describe("roadblock episodes", () => {
     });
   });
 
-  test("a host Network note after pi's bash output is not the command's output (#5710)", () => {
-    const note = (host: string) =>
-      `\n\nHost note: this command's network connections raised Network approval cards: ${host} (still pending). A pending card stays on the owner's screen until it is answered or withdrawn.`;
-    const episodes = classifyRoadblocks(
-      trace([
-        call("n1", "bash", { command: "chromium --headless --screenshot island.html" }, 0, {
-          output: `render failed\n[exit 7]${note("eperm.example")}`,
-        }),
-        call("n2", "bash", { command: "node render.mjs" }, 100, {
-          output: `render failed\n[exit 7]${note("enotfound.example")}`,
-        }),
-      ]),
-      [],
-    );
-    expect(
-      episodes.flatMap((e) => e.failures.map((f) => [f.toolCallId, f.category])),
-      "HOST_NOTE_HOSTNAMES_ARE_NOT_ERROR_CODES",
-    ).toEqual([
-      ["n1", "shell_nonzero"],
-      ["n2", "shell_nonzero"],
-    ]);
-  });
-
   test("network refusals and tool errors get their own categories", () => {
     const episodes = classifyRoadblocks(
       trace([
@@ -881,6 +858,58 @@ function recorded(turnId: string) {
 }
 
 describe("both backends, through the turn recorder", () => {
+  test("pi's host Network note is not its command's output (#5710)", () => {
+    const note = (host: string) =>
+      `Host note: this command's network connections raised Network approval cards: ${host} (still pending). A pending card stays on the owner's screen until it is answered or withdrawn.`;
+    // Long enough that the note would push the EPERM line out of the classifier's window.
+    const long = `${"a".repeat(4100)}\nEPERM: operation not permitted, open 'island.png'\n${"b".repeat(1900)}\n[exit 7]`;
+    const cases = [
+      ["hostname", "render failed\n[exit 7]", note("eperm.example"), "shell_nonzero"],
+      ["hostname-dns", "render failed\n[exit 7]", note("enotfound.example"), "shell_nonzero"],
+      ["window", long, note("ithaca.example"), "fs_denied"],
+      [
+        "own-output",
+        "Host note: cannot write Network approval card file: EPERM\n[exit 7]",
+        "Host note: 1 Network approval card was raised while this and other commands ran.",
+        "fs_denied",
+      ],
+    ] as const;
+    for (const [label, output, hostNote, category] of cases) {
+      const { db, recorder, roadblocks } = recorded(`note-${label}`);
+      try {
+        for (const frame of [
+          ...mapPiEvent({
+            type: "tool_execution_start",
+            toolCallId: "render",
+            toolName: "bash",
+            args: { command: "chromium --headless --screenshot island.html" },
+          } as never),
+          // The two text blocks Pi's installed hook delivers: the command's result, then the note.
+          ...mapPiEvent({
+            type: "tool_execution_end",
+            toolCallId: "render",
+            toolName: "bash",
+            result: {
+              content: [
+                { type: "text", text: output },
+                { type: "text", text: `\n\n${hostNote}` },
+              ],
+            },
+            isError: false,
+          } as never),
+        ])
+          recorder.observeFrame(frame);
+        recorder.finish("success");
+        expect(
+          roadblocks().map((e) => (e.payload as { category: string }).category),
+          `HOST_NOTE_IS_NOT_COMMAND_OUTPUT_${label}`,
+        ).toEqual([category]);
+      } finally {
+        db.close();
+      }
+    }
+  });
+
   test("cancelled in-flight shell results are excluded on both adapters, preserving earlier failures", () => {
     let now = T0;
     const clock = spyOn(Date, "now").mockImplementation(() => now);
