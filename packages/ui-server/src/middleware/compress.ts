@@ -157,12 +157,17 @@ export function compressMiddleware(): MiddlewareHandler {
             controller.enqueue(chunks[prefixIndex++]!);
             return;
           }
-          const { done, value } = await reader.read();
-          if (done) {
-            controller.close();
-            return;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+              return;
+            }
+            if (value && value.byteLength > 0) {
+              controller.enqueue(value);
+              return;
+            }
           }
-          if (value && value.byteLength > 0) controller.enqueue(value);
         },
         cancel(reason) {
           return reader.cancel(reason);

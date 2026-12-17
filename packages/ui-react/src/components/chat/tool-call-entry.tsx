@@ -1,5 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ToolResultCut } from "@schlessera/brain-ui-kit";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
+import { Button, ToolResultCut } from "@schlessera/brain-ui-kit";
 import { GITHUB_TOOL_NAMES, GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { ToolRenderer, ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
 import { useShallow } from "zustand/react/shallow";
@@ -12,6 +20,11 @@ import { ClampedPre, formatTokenCount, getToolLabel, PlainInputView } from "./to
 import { formatDuration } from "../../lib/duration.js";
 import { fallbackRenderer, GENERIC_RENDERER, registerCoreRenderers } from "./renderers/core.js";
 import { needsHeavyRenderer } from "./renderers/heavy-names.js";
+import {
+  getHeavyRenderersSnapshot,
+  loadHeavyRenderers,
+  subscribeHeavyRenderers,
+} from "./renderers/heavy-loader.js";
 import { linkToolView } from "./renderers/payload-cache.js";
 import { ToolRendererBoundary } from "./tool-renderer-boundary.js";
 import { RefusedPressFocus } from "../../lib/refused-press-focus.js";
@@ -162,6 +175,11 @@ function ToolCallEntryView({
     [toolCall, span],
   );
   const ownCall = useMemo(() => [toolCall], [toolCall]);
+  const heavySnap = useSyncExternalStore(
+    subscribeHeavyRenderers,
+    getHeavyRenderersSnapshot,
+    getHeavyRenderersSnapshot,
+  );
   // Resolve the renderer for this tool (backend-scoped exact -> global exact ->
   // shape-sniffing predicate). Falls back to the generic renderer. After a
   // renderer failed, a renderer with `copyText` keeps its shown text instead.
@@ -173,6 +191,11 @@ function ToolCallEntryView({
     !fallback &&
     needsHeavyRenderer(toolCall.name) &&
     (resolved === null || resolved === GENERIC_RENDERER);
+  useEffect(() => {
+    if (pendingHeavy && heavySnap.status === "loaded") {
+      void loadHeavyRenderers(root.renderers);
+    }
+  }, [pendingHeavy, heavySnap.status, root.renderers]);
   const renderer: ToolRenderer = fallback
     ? fallbackRenderer(resolveQuietly(root.renderers, toolCall, backendId))
     : (resolved ?? GENERIC_RENDERER);
@@ -343,9 +366,25 @@ function ToolCallEntryView({
             {toolCall.output &&
               Output &&
               (pendingHeavy ? (
-                <p className="text-xs text-muted-foreground" role="status">
-                  Loading tool view…
-                </p>
+                heavySnap.status === "error" ? (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center gap-2 text-xs text-destructive"
+                  >
+                    <span>Couldn’t load this tool view.</span>
+                    <Button
+                      label="Retry"
+                      tone="ghost"
+                      size="sm"
+                      block={false}
+                      onClick={() => void loadHeavyRenderers(root.renderers)}
+                    />
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground" role="status">
+                    Loading tool view…
+                  </p>
+                )
               ) : (
                 <div className="relative">
                   <span className="absolute right-1 top-1 z-10 flex">

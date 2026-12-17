@@ -14,6 +14,8 @@ import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
 import { LAZY_CHAT_SLOTS } from "../../src/components/chat/chat-slots-lazy.js";
+import { loadHeavyRenderers } from "../../src/components/chat/renderers/heavy-loader.js";
+import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
@@ -202,8 +204,10 @@ describe("eagerLazyChunk", () => {
     }
   });
 
-  test("ToolCallEntry fails closed on Gmail/Calendar rows when heavy renderers are not yet registered", () => {
+  test("ToolCallEntry fails closed on Gmail/Calendar rows, surfaces an error + Retry on chunk failure, and recovers on retry", async () => {
     const root = createBrainUiRoot();
+    const prevError = console.error;
+    console.error = () => {};
     // Fresh root has only core renderers; heavy Gmail/Calendar packs are absent.
     const gmailCall: ToolCall = {
       id: "t-gmail-1",
@@ -232,7 +236,67 @@ describe("eagerLazyChunk", () => {
       expect(view.container.textContent).not.toContain("notes/private.md");
       expect(view.container.querySelector('button[aria-label="Copy output"]')).toBeNull();
       expect(view.container.textContent).toContain("Loading tool view");
-      view.unmount();
+
+      // Simulate a chunk load rejection: still fails closed, surfaces alert + Retry button.
+      await act(async () => {
+        await loadHeavyRenderers(root.renderers, () =>
+          Promise.reject(new TypeError("Failed to fetch heavy chunk")),
+        );
+      });
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "Couldn’t load this tool view.",
+      );
+      expect(view.container.textContent).not.toContain("raw-sender-secret");
+      expect(view.container.querySelector('button[aria-label="Copy output"]')).toBeNull();
+
+      // Clicking Retry loads the heavy pack, registers Gmail, and renders safe visible-invisibles fallback.
+      const retryBtn = Array.from(view.container.querySelectorAll('[role="button"], button')).find(
+        (b) => b.textContent?.trim() === "Retry",
+      );
+      expect(retryBtn).toBeDefined();
+      await act(async () => {
+        fireEvent.click(retryBtn!);
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(view.container.querySelector('[role="alert"]')).toBeNull();
+      expect(view.container.textContent).toContain("U+202E");
+      expect(view.container.querySelector('button[aria-label="Copy output"]')).not.toBeNull();
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      console.error = prevError;
+      root.dispose();
+    }
+  });
+
+  test("BrainMarkdownView keeps split blocks mounted without remounting when streaming finishes", async () => {
+    const root = createBrainUiRoot();
+    const content = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.";
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <BrainMarkdownView content={content} streaming />
+        </BrainUiProvider>,
+      );
+      const before = Array.from(view.container.querySelectorAll("p"));
+      expect(before.length).toBe(3);
+
+      await act(async () => {
+        view.rerender(
+          <BrainUiProvider root={root}>
+            <BrainMarkdownView content={content} streaming={false} />
+          </BrainUiProvider>,
+        );
+      });
+      const after = Array.from(view.container.querySelectorAll("p"));
+      expect(after.length).toBe(3);
+      expect(after[0]).toBe(before[0]);
+      expect(after[1]).toBe(before[1]);
+      expect(after[2]).toBe(before[2]);
+      await act(async () => {
+        view.unmount();
+      });
     } finally {
       root.dispose();
     }

@@ -1,9 +1,15 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useSyncExternalStore } from "react";
 import type { ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
 import { activeChat, useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import { lazyChunk } from "../../lib/lazy-chunk.js";
 import type { ChatSlots } from "./chat-slots.js";
 import { needsHeavyRenderer } from "./renderers/heavy-names.js";
+import {
+  getHeavyRenderersSnapshot,
+  getLoadedHeavyModule,
+  loadHeavyRenderers,
+  subscribeHeavyRenderers,
+} from "./renderers/heavy-loader.js";
 import { LazyDeliveredExchangeInner } from "./delivered-exchange-lazy.js";
 import { TurnErrorView } from "./turn-error-view.js";
 
@@ -52,58 +58,30 @@ const LazyPolicyChangeCardInner = lazyChunk(() =>
   import("./policy-change-card.js").then((m) => ({ default: m.PolicyChangeCard })),
 );
 
-type HeavyModule = typeof import("./renderers/heavy.js");
-let heavyModule: HeavyModule | null = null;
-let heavyPromise: Promise<HeavyModule> | null = null;
-
-function loadHeavyModule(): Promise<HeavyModule> {
-  if (!heavyPromise) {
-    heavyPromise = import("./renderers/heavy.js").then(
-      (m) => {
-        heavyModule = m;
-        return m;
-      },
-      (error: unknown) => {
-        heavyPromise = null;
-        throw error;
-      },
-    );
-  }
-  return heavyPromise;
-}
-
 function useLazyRenderers(
   registry: ToolRendererRegistry,
   toolCalls: readonly ToolCall[],
   active = true,
 ): number {
-  const [rev, setRev] = useState(0);
+  const heavySnap = useSyncExternalStore(
+    subscribeHeavyRenderers,
+    getHeavyRenderersSnapshot,
+    getHeavyRenderersSnapshot,
+  );
   const needsHeavy = active && toolCalls.some((t) => needsHeavyRenderer(t.name));
-  const hasHeavy = active && heavyModule !== null;
+  const heavyModule = getLoadedHeavyModule();
   if (active && heavyModule) {
     // Register heavy packs before core packs to preserve precedence order.
     heavyModule.registerHeavyRenderers(registry);
   }
   useEffect(() => {
-    if (!needsHeavy || heavyModule) return;
-    let live = true;
-    loadHeavyModule().then(
-      (heavy) => {
-        heavy.registerHeavyRenderers(registry);
-        if (live) setRev((n) => n + 1);
-      },
-      (error: unknown) => {
-        console.error("[renderers] Failed to load heavy tool renderers.", error);
-      },
-    );
-    return () => {
-      live = false;
-    };
+    if (!needsHeavy || getLoadedHeavyModule()) return;
+    void loadHeavyRenderers(registry);
   }, [needsHeavy, registry]);
   // Bump the returned revision once heavy packs are registered on this active
   // view so memoized `ToolCallEntry` rows that first mounted while collapsed
   // re-resolve their renderer even when `heavyModule` was already cached.
-  return hasHeavy ? rev + 1 : rev;
+  return active && heavyModule ? heavySnap.version + 1 : heavySnap.version;
 }
 
 const LazyStatsAnswer: ChatSlots["StatsAnswer"] = (props) => (

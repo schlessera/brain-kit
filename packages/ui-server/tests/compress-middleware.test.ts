@@ -161,6 +161,39 @@ describe("compressMiddleware", () => {
     expect(pulled).toBeLessThanOrEqual(6);
     await streamed.body!.cancel();
     expect(cancelled).toBe(true);
+
+    // Zero-length chunks after overflowing 4 MiB must loop cleanly instead of stalling pull().
+    const emptyChunkApp = new Hono();
+    emptyChunkApp.use("*", compressMiddleware());
+    emptyChunkApp.get("/stream-empty-chunks", () => {
+      let step = 0;
+      const meg = new Uint8Array(1024 * 1024).fill(66);
+      const tail = new TextEncoder().encode("tail-after-empty");
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          step++;
+          if (step <= 5) {
+            controller.enqueue(meg);
+          } else if (step <= 7) {
+            controller.enqueue(new Uint8Array(0));
+          } else if (step === 8) {
+            controller.enqueue(tail);
+          } else {
+            controller.close();
+          }
+        },
+      });
+      return new Response(body, {
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    });
+    const zeroChunkRes = await emptyChunkApp.request("/stream-empty-chunks", { headers });
+    expect(zeroChunkRes.headers.get("Content-Encoding")).toBeNull();
+    const zeroChunkBuf = new Uint8Array(await zeroChunkRes.arrayBuffer());
+    expect(zeroChunkBuf.byteLength).toBe(5 * 1024 * 1024 + "tail-after-empty".length);
+    expect(new TextDecoder().decode(zeroChunkBuf.subarray(zeroChunkBuf.byteLength - 16))).toBe(
+      "tail-after-empty",
+    );
   });
 
   test("skips compression when client declines gzip or sends q=0", async () => {

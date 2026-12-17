@@ -24,7 +24,7 @@ export function needsGfm(text: string): boolean {
     text.includes("~") ||
     text.includes("[") ||
     text.includes("://") ||
-    text.includes("www.") ||
+    /www\./i.test(text) ||
     text.includes("@")
   );
 }

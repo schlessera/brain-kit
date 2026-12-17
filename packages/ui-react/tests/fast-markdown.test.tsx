@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { renderFastMarkdown } from "../src/components/chat/fast-markdown.js";
+import { needsGfm } from "../src/components/chat/use-markdown-highlight.js";
 
 function renderHtml(md: string): string | null {
   const el = renderFastMarkdown(md, {});
@@ -108,26 +109,39 @@ describe("renderFastMarkdown", () => {
     expect(renderHtml("## C#")).toBe("<h2>C#</h2>");
     expect(renderHtml("## C# ##")).toBe("<h2>C#</h2>");
 
-    // Block starts containing `|` immediately after a GFM table terminate the table instead of becoming rows.
-    const tableThenBlocks = renderHtml(
+    // Tight non-blank lines after a GFM table or list (block starts or thematic breaks) fall back to react-markdown.
+    expect(
+      renderHtml(
+        [
+          "| Island | Bearing |",
+          "| - | - |",
+          "| Ithaca | East |",
+          "# H | S",
+          "> q | r",
+          "- a | b",
+        ].join("\n"),
+      ),
+    ).toBeNull();
+    expect(renderHtml(["- Check sails", "- - -"].join("\n"))).toBeNull();
+
+    // Blank-line-separated table, heading, quote, and list stay on the fast path.
+    const spacedBlocks = renderHtml(
       [
         "| Island | Bearing |",
         "| - | - |",
         "| Ithaca | East |",
+        "",
         "# H | S",
+        "",
         "> q | r",
+        "",
         "- a | b",
       ].join("\n"),
     );
-    expect(tableThenBlocks).not.toBeNull();
-    expect(tableThenBlocks!).toContain("</table>\n<h1>H | S</h1>");
-    expect(tableThenBlocks!).toContain("<blockquote><p>q | r</p></blockquote>");
-    expect(tableThenBlocks!).toContain("<ul><li>a | b</li></ul>");
-
-    // Thematic break `- - -` inside a list ends the list and renders <hr/> rather than <li>- -</li>.
-    const listThenHr = renderHtml(["- Check sails", "- - -"].join("\n"));
-    expect(listThenHr).not.toBeNull();
-    expect(listThenHr!).toBe("<ul><li>Check sails</li></ul>\n<hr/>");
+    expect(spacedBlocks).not.toBeNull();
+    expect(spacedBlocks!).toContain("</table>\n<h1>H | S</h1>");
+    expect(spacedBlocks!).toContain("<blockquote><p>q | r</p></blockquote>");
+    expect(spacedBlocks!).toContain("<ul><li>a | b</li></ul>");
 
     // Link label with inline code containing `]` parses cleanly without truncating the label.
     const codeInLink = renderHtml("[`a]b`](notes/file.md)");
@@ -152,6 +166,16 @@ describe("renderFastMarkdown", () => {
     expect(renderHtml("About ~50% of 2 * 3 * 4 snake_case_items")).toBe(
       "<p>About ~50% of 2 * 3 * 4 snake_case_items</p>",
     );
+
+    // CommonMark §4.2: `#`-only ATX bodies render as empty headings; trailing single spaces in paragraphs trim.
+    expect(renderHtml("# #")).toBe("<h1></h1>");
+    expect(renderHtml("# ##")).toBe("<h1></h1>");
+    expect(renderHtml("## ###")).toBe("<h2></h2>");
+    expect(renderHtml("hello \nworld")).toBe("<p>hello\nworld</p>");
+
+    // Case-insensitive GFM autolink trigger in needsGfm.
+    expect(needsGfm("WWW.EXAMPLE.COM")).toBe(true);
+    expect(needsGfm("HTTP://EXAMPLE.COM")).toBe(true);
   });
 
   test("falls back to null on raw HTML, HTML entities, footnotes, reference links, autolinks, unsafe URLs, and CommonMark/GFM edge cases", () => {
@@ -194,8 +218,36 @@ describe("renderFastMarkdown", () => {
       "a ~~\nb~~",
       // GFM §4.10 pipe table continued by non-pipe line
       "| A | B |\n| - | - |\n| 1 | 2 |\nTotal",
-      // Lazy list continuation
+      // Lazy list continuation, nested block constructs in list items, empty markers, empty task item
       "- first item\nlazy continuation line",
+      "- # Heading",
+      "1. # H1",
+      "- > Quote",
+      "- - Nested",
+      "1. 1. Nested",
+      "-     code",
+      "> - # Heading",
+      "-",
+      "*",
+      "+",
+      "1.",
+      "1)",
+      "- [x] ",
+      // CommonMark §5.2 paragraph interruption and tight blockquote/list + pipe table
+      "hello\n2. world",
+      "hello\n0. world",
+      "hello\n* ",
+      "hello\n1. ",
+      "> quote\n| a | b |\n| - | - |\n| 1 | 2 |",
+      "- item\n| a | b |\n| - | - |\n| 1 | 2 |",
+      "a | b\n- | -\n1 | 2",
+      // Unicode punctuation before _, overlapping **/*, uppercase GFM autolinks
+      "“_foo_”",
+      "—_foo_—",
+      "**foo *bar** baz*",
+      "HTTP://EXAMPLE.COM",
+      "HTTPS://EXAMPLE.COM",
+      "WWW.EXAMPLE.COM",
       // 1-3 space indented headings, lists, and blockquotes
       "  # Indented heading",
       "  - Indented bullet",

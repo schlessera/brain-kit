@@ -331,17 +331,17 @@ const BrainMarkdownInner = memo(function BrainMarkdownInner({
       ? getMarkdownComponents(root, entityTags, fileLinks, true)
       : plainComponents;
 
-  const parseWhole = Boolean(range) || !streaming;
   const blocks = useMemo(
-    () => (parseWhole ? [processed] : splitMarkdownBlocks(processed)),
-    [processed, parseWhole],
+    () => (range ? [processed] : splitMarkdownBlocks(processed)),
+    [processed, range],
   );
-  const skipCache = Boolean(range);
+  const skipCacheBase = Boolean(range);
 
   return (
     <div className={className ?? "brain-prose"}>
       <MarkdownRangeContext.Provider value={null}>
         {blocks.map((text, i) => {
+          const isLast = i === blocks.length - 1;
           const needsTextPass =
             (entityTags && text.includes(ENTITY_START)) ||
             (fileLinks && (text.includes("/") || text.includes("[[")));
@@ -351,32 +351,17 @@ const BrainMarkdownInner = memo(function BrainMarkdownInner({
               ? rehypePlugins
               : NO_REHYPE_PLUGINS;
           const blockComponents = needsTextPass ? textPassComponents : plainComponents;
-          const useFastStreaming = !syncFallback && !entityTags && blockRehype.length === 0;
-          if (!streaming || useFastStreaming) {
-            return (
-              <React.Fragment key={i}>
-                <MarkdownBlock
-                  text={text}
-                  rehypePlugins={blockRehype}
-                  components={blockComponents}
-                  skipCache={skipCache}
-                  fast={!entityTags && blockRehype.length === 0}
-                  range={range}
-                  syncFallback={syncFallback}
-                />
-                {i === blocks.length - 1 ? null : "\n"}
-              </React.Fragment>
-            );
-          }
+          const fast = !range && !syncFallback && !entityTags && blockRehype.length === 0;
           return (
             <StreamedBlock
               key={i}
               text={text}
-              last={i === blocks.length - 1}
+              last={isLast}
+              streaming={streaming}
               rehypePlugins={blockRehype}
               components={blockComponents}
-              skipCache={skipCache}
-              fast={false}
+              skipCache={skipCacheBase || (streaming && isLast)}
+              fast={fast}
               range={range}
               syncFallback={syncFallback}
             />
@@ -416,7 +401,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   }
 
   let fastRendered: React.ReactNode = null;
-  if (cachedHit === undefined && !skipCache && fast) {
+  if (cachedHit === undefined && fast) {
     fastRendered = renderFastMarkdown(text, components);
   }
   const needsAsyncFallback = !syncFallback && cachedHit === undefined && fastRendered === null;
@@ -443,10 +428,6 @@ const MarkdownBlock = memo(function MarkdownBlock({
   }
 
   if (!fallbackRenderer) {
-    if (!skipCache && rehypePlugins.length === 0) {
-      const immediate = renderFastMarkdown(text, components);
-      if (immediate !== null) return immediate;
-    }
     const visible = range ? text.slice(Math.max(0, range.start), Math.max(0, range.end)) : text;
     if (!visible) return null;
     const P = (components as Record<string, React.ElementType | undefined>).p ?? "p";
@@ -467,16 +448,18 @@ const MarkdownBlock = memo(function MarkdownBlock({
 const StreamedBlock = memo(function StreamedBlock({
   text,
   last,
+  streaming,
   ...rest
-}: BlockProps & { last: boolean }) {
-  const deferred = useDeferredValue(last ? text : null);
+}: BlockProps & { last: boolean; streaming: boolean }) {
+  const deferring = streaming && last;
+  const deferred = useDeferredValue(deferring ? text : null);
   const [forced, setForced] = useState<string | null>(null);
   const latestText = useRef(text);
   useEffect(() => {
-    if (last) latestText.current = text;
-  }, [last, text]);
-  const shown = last ? tailText(text, deferred, forced, null, 0) : text;
-  const behind = last && shown !== text;
+    if (deferring) latestText.current = text;
+  }, [deferring, text]);
+  const shown = deferring ? tailText(text, deferred, forced, null, 0) : text;
+  const behind = deferring && shown !== text;
   useEffect(() => {
     if (!behind) return;
     const timer = setTimeout(() => {
