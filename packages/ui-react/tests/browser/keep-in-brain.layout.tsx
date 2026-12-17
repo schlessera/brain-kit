@@ -17,6 +17,22 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { FileViewer } from "../../src/components/files/file-viewer.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
+
+/**
+ * Every wait here is a watchdog: a hang catch-all sized well above a normal
+ * run, which the determinism repeat under CPU load needs (the default bound
+ * is one second). Nothing in this file is a product timing.
+ */
+const SETTLE = { timeout: watchdogMs(10_000) };
+
+/**
+ * Every request goes through the stub transport; only what the browser loads
+ * by itself (the HTML preview frame, an image) uses this origin, which
+ * refuses at once. The page's own server would answer the preview frame with
+ * a second test page, which then competes for the CPU.
+ */
+const UNREACHABLE = "http://127.0.0.1:9";
 
 let renderer: Root | undefined, root: BrainUiRoot | undefined;
 let host: HTMLDivElement | undefined, style: HTMLStyleElement | undefined;
@@ -131,6 +147,14 @@ function stubHost(initial: Record<string, Stored>) {
         ...(file.kind === "binary" ? {} : { content: new TextDecoder().decode(file.bytes) }),
       });
     }
+    // The preview frame's own check after it fails to load: the file is there.
+    if (u.pathname.endsWith("/files/html")) {
+      const file = brain.get(path);
+      if (!file || file.kind !== "html") return new Response(null, { status: 404 });
+      return new Response(method === "HEAD" ? null : (file.bytes as BlobPart), {
+        headers: { "content-type": "text/html" },
+      });
+    }
     if (u.pathname.endsWith("/files/untrusted"))
       return Response.json({ path, marked: false, canClear: false });
     if (u.pathname.endsWith("/files/links")) return Response.json({ enabled: false });
@@ -151,7 +175,11 @@ async function mount(width: number, files: Record<string, Stored>, theme: "dark"
   style.textContent = await commands.formConsumerStyles();
   document.head.append(style);
   const stub = stubHost(files);
-  root = createBrainUiRoot({ storage: null, request: stub.request });
+  root = createBrainUiRoot({
+    storage: null,
+    config: { backendUrl: UNREACHABLE },
+    request: stub.request,
+  });
   root.stores.ui.setState({ theme });
   host = document.createElement("div");
   host.style.cssText = `width:${width}px;height:900px;box-sizing:border-box;background:var(--bk-color-canvas);color:var(--bk-color-ink)`;
@@ -168,15 +196,16 @@ async function mount(width: number, files: Record<string, Stored>, theme: "dark"
 }
 
 /**
- * Open a file in the viewer, in its raw view. The HTML preview's iframe would
- * load `/api/files/html` from the test page's own server, which this stub
- * cannot answer and which serves a second test frame; the raw view shows the
- * same file under the same toolbar.
+ * Open a file in the viewer, in its raw view: the flow under test is the
+ * header and the dialog, not the sandboxed HTML preview, whose frame would
+ * only fail against the unreachable origin.
  */
 async function open(path: string) {
   await root!.stores.file.getState().openFile(path);
   root!.stores.file.getState().setViewMode("raw");
-  await expect.poll(() => document.querySelectorAll("iframe[data-html-preview]").length).toBe(0);
+  await expect
+    .poll(() => document.querySelectorAll("iframe[data-html-preview]").length, SETTLE)
+    .toBe(0);
 }
 
 /** Nothing is wider than the viewport: the header, the dialog and its buttons all fit. */
@@ -213,15 +242,15 @@ for (const width of [320, 1280])
       const stub = await mount(width, FILES, theme);
       await open(source);
 
-      await expect.element(page.getByText("Temporary — kept for 7 days")).toBeVisible();
+      await expect.element(page.getByText("Temporary — kept for 7 days"), SETTLE).toBeVisible();
       assertFits(width, "header");
       await userEvent.click(page.getByRole("button", { name: "Keep in brain…" }));
 
       const dialog = page.getByRole("dialog", { name: "Keep in brain" });
-      await expect.element(dialog).toBeVisible();
-      await expect.element(dialog.getByLabelText("Name")).toHaveValue(name);
+      await expect.element(dialog, SETTLE).toBeVisible();
+      await expect.element(dialog.getByLabelText("Name"), SETTLE).toHaveValue(name);
       await userEvent.fill(dialog.getByLabelText("Folder"), "deliverables/calypso");
-      await expect.element(dialog.getByText(`deliverables/calypso/${name}`)).toBeVisible();
+      await expect.element(dialog.getByText(`deliverables/calypso/${name}`), SETTLE).toBeVisible();
       assertFits(width, "dialog");
       await page.screenshot({
         path: `../../.vitest-attachments/keep-in-brain/${kind.toLowerCase()}-${width}-dialog.png`,
@@ -244,11 +273,11 @@ for (const width of [320, 1280])
       // Scratch is pruned; the kept copy is what Open shows, and it is no longer temporary.
       stub.brain.delete(source);
       await userEvent.click(dialog.getByRole("button", { name: "Open" }));
-      await expect.element(dialog).not.toBeInTheDocument();
+      await expect.element(dialog, SETTLE).not.toBeInTheDocument();
       await expect
-        .poll(() => root!.stores.file.getState().currentContent?.path)
+        .poll(() => root!.stores.file.getState().currentContent?.path, SETTLE)
         .toBe(`deliverables/calypso/${name}`);
-      await expect.element(page.getByRole("heading", { name, exact: true })).toBeVisible();
+      await expect.element(page.getByRole("heading", { name, exact: true }), SETTLE).toBeVisible();
       expect(host!.textContent, "KEEP_UI_KEPT_NOT_TEMPORARY").not.toContain("Temporary —");
       await page.screenshot({
         path: `../../.vitest-attachments/keep-in-brain/${kind.toLowerCase()}-${width}-kept.png`,
@@ -277,7 +306,7 @@ for (const width of [320, 1280])
     const dialog = page.getByRole("dialog", { name: "Keep in brain" });
     await userEvent.fill(dialog.getByLabelText("Folder"), "deliverables");
     await userEvent.click(dialog.getByRole("button", { name: "Keep", exact: true }));
-    await expect.element(dialog.getByText(/A file already has that name/)).toBeVisible();
+    await expect.element(dialog.getByText(/A file already has that name/), SETTLE).toBeVisible();
     expect(new TextDecoder().decode(stub.brain.get("deliverables/raft-brief.html")!.bytes)).toBe(
       "<p>the first raft</p>",
     );
@@ -311,7 +340,11 @@ test("320: a refusal is shown in the host's words and the owner can change the p
         )
       : stub.request(url, init);
   root!.dispose();
-  root = createBrainUiRoot({ storage: null, request: refusing });
+  root = createBrainUiRoot({
+    storage: null,
+    config: { backendUrl: UNREACHABLE },
+    request: refusing,
+  });
   flushSync(() =>
     renderer!.render(
       <BrainUiProvider root={root!}>
@@ -324,10 +357,12 @@ test("320: a refusal is shown in the host's words and the owner can change the p
   const dialog = page.getByRole("dialog", { name: "Keep in brain" });
   await userEvent.fill(dialog.getByLabelText("Folder"), "context/policies");
   await userEvent.click(dialog.getByRole("button", { name: "Keep", exact: true }));
-  await expect.element(dialog.getByRole("alert")).toHaveTextContent(/That path is protected/);
+  await expect
+    .element(dialog.getByRole("alert"), SETTLE)
+    .toHaveTextContent(/That path is protected/);
   // Changing the path is a new question: the refusal goes and Keep is offered again.
   await userEvent.fill(dialog.getByLabelText("Folder"), "deliverables");
-  await expect.element(dialog.getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(dialog.getByRole("alert"), SETTLE).not.toBeInTheDocument();
   await expect
     .element(dialog.getByRole("button", { name: "Keep", exact: true }))
     .not.toHaveAttribute("aria-disabled");
@@ -337,7 +372,9 @@ test("320: a refusal is shown in the host's words and the owner can change the p
 test("320: a scratch file that is not kept still expires, with no Keep offered", async () => {
   await mount(320, {}, "dark");
   await root!.stores.file.getState().openFile(".brain/scratch/2026-07-12/raft-brief.html");
-  await expect.element(page.getByRole("heading", { name: "This file has expired" })).toBeVisible();
+  await expect
+    .element(page.getByRole("heading", { name: "This file has expired" }), SETTLE)
+    .toBeVisible();
   expect(host!.textContent).not.toContain("Keep in brain");
   expect(host!.textContent).not.toContain("Temporary —");
 });
