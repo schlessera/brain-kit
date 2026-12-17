@@ -73,7 +73,11 @@ export {
 export { DIRECTORY, at as noFollowAt, noFollowParent } from "./server/no-follow-walk.js";
 export { rewriteInstalledRtk } from "./server/rtk.js";
 export { rewriteLinkDestinations } from "./markdown-links.js";
-export { safetySnapshotRefusal } from "./server/admission-safety.js";
+export {
+  safetyChangeCause,
+  safetySnapshotCause,
+  safetySnapshotRefusal,
+} from "./server/admission-safety.js";
 export { googleHistoryRefusal } from "./server/google-history-refusal.js";
 export { isHostRefusalMessage } from "./server/host-refusal.js";
 export { decodeCharacterReferences } from "./server/character-references.js";
@@ -112,7 +116,10 @@ export {
   sameAuthority,
   sameSafetyAdmission,
   outwardAdmissionRefusal,
+  SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusalCause,
   STALE_SAFETY_ADMISSION,
+  type SafetyAdmissionCause,
 } from "./server/admission-safety.js";
 
 export { ProtectedMaintenanceOutputError } from "./server/protected-output-error.js";

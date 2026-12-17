@@ -377,19 +377,29 @@ test("Claude tells a chat once that turn temp from its previous answer is gone (
         `NO_FACT_WITHOUT_TURN_TEMP_${name}_${turn}`,
       ).not.toContain(TURN_TEMP_FACT);
 });
-test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052)", () => {
+/**
+ * #5694: hosted turns run on the inference relay, which pins the traffic
+ * opt-out, so a new hosted session asks the runtime for its title explicitly.
+ */
+const RELAYED_TITLE_SCENARIOS = ["budget", ...GMAIL_SCENARIOS, RETAINED_GMAIL_SCENARIO];
+test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052), and a relayed new session asks for it once (#5694)", () => {
   for (const [name, capture] of Object.entries(captures))
-    if (name !== "title" && name !== "subagent")
+    if (name !== "title" && name !== "subagent" && !RELAYED_TITLE_SCENARIOS.includes(name))
       identical(
         [],
         capture.exchanges.filter((e) => !e.main).map(body),
         "auxiliary title requests with explicit suppression",
       );
-  const helpers = captures.title!.exchanges.filter((e) => !e.main);
-  expect(helpers).toHaveLength(1);
-  expect(helpers[0]!.turn).toBe(0);
-  expect(body(helpers[0]!).tools ?? []).toHaveLength(0);
-  expect(body(helpers[0]!).model).toBe(body(main(captures.title!)[0]!).model);
+  for (const name of ["title", ...RELAYED_TITLE_SCENARIOS]) {
+    const capture = captures[name]!;
+    const helpers = capture.exchanges.filter((e) => !e.main);
+    expect(helpers, `ONE_TITLE_HELPER_${name}`).toHaveLength(1);
+    expect(helpers[0]!.turn).toBe(0);
+    expect(helpers[0]!.raw, `TITLE_HELPER_${name}`).toContain("<session>");
+    expect(body(helpers[0]!).tools ?? []).toHaveLength(0);
+    expect(body(helpers[0]!).model).toBe(body(main(capture)[0]!).model);
+  }
+  // The relayed scenarios' main history is held by the tests above.
   for (const [a, b] of pairs(captures.title!)) {
     identical(system(a), system(b), "system with title helper");
     identical(body(a).tools, body(b).tools, "tools with title helper");

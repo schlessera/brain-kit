@@ -6,6 +6,7 @@
  * backend contract and characterization suites.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { until } from "../../../tests/helpers/until.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1114,6 +1115,9 @@ describe("runTurnStream", () => {
       sessionId?: string;
       frames?: ServerMessage[];
       outputSpeed?: "fast" | "standard";
+      /** A new relayed session's first prompt, and the stubbed SDK's untyped title request (#5694). */
+      title?: { prompt: string; generate?: unknown; logged?: string[] };
+      input?: ReturnType<typeof createTurnInput>;
     } = {},
   ) {
     const sink = bridge();
@@ -1128,8 +1132,13 @@ describe("runTurnStream", () => {
     });
     const adopted: string[] = [];
     const inputs: TurnStreamInputs = {
-      stream: streamOf(messages, options.thrown),
-      input: createTurnInput("hello"),
+      stream: Object.assign(
+        streamOf(messages, options.thrown),
+        options.title?.generate !== undefined
+          ? { generateSessionTitle: options.title.generate }
+          : {},
+      ),
+      input: options.input ?? createTurnInput("hello"),
       adapter: new StreamAdapter(undefined, { subscriptionAuth: true }),
       frames,
       terminal,
@@ -1152,6 +1161,14 @@ describe("runTurnStream", () => {
       ackGrace: {},
       adoptSessionId: (id) => adopted.push(id),
       ...(options.outputSpeed ? { outputSpeed: options.outputSpeed } : {}),
+      ...(options.title
+        ? {
+            sessionTitle: {
+              prompt: options.title.prompt,
+              log: (_level: string, message: string) => options.title!.logged?.push(message),
+            },
+          }
+        : {}),
     };
     return { done: runTurnStream(inputs), frames: sink.frames, adopted, terminal };
   }
@@ -1167,6 +1184,56 @@ describe("runTurnStream", () => {
     usage: { input_tokens: 1, output_tokens: 1 },
     modelUsage: {},
   };
+
+  test("a new relayed session asks for its title at init and keeps its input open until the title settles (#5694)", async () => {
+    const calls: Array<[string, unknown]> = [];
+    let answer!: () => void;
+    const input = createTurnInput("Odysseus checks the harbour notice.");
+    const turn = run([{ type: "system", subtype: "init", session_id: "s1" }, sdkResult], {
+      input,
+      title: {
+        prompt: "Odysseus checks the harbour notice.",
+        generate: (description: string, options: unknown) => {
+          calls.push([description, options]);
+          return new Promise<string>((resolve) => {
+            answer = () => resolve("Harbour notice check");
+          });
+        },
+      },
+    });
+    await until(() => calls.length === 1, "title requested");
+    expect(calls, "PERSISTED_AS_AI_TITLE").toEqual([
+      ["Odysseus checks the harbour notice.", { persist: true }],
+    ]);
+    await Bun.sleep(20);
+    expect(input.closed, "INPUT_OPEN_WHILE_TITLE_PENDING").toBe(false);
+    answer();
+    await turn.done;
+    expect(input.closed).toBe(true);
+    expect(turn.frames.filter((frame) => frame.type === "result")).toHaveLength(1);
+  });
+
+  for (const [label, generate] of [
+    ["is absent", undefined],
+    [
+      "throws",
+      () => {
+        throw new Error("Harbour closed");
+      },
+    ],
+    ["rejects", () => Promise.reject(new Error("Harbour closed"))],
+  ] as const) {
+    test(`a turn whose title request ${label} completes normally and logs it (#5694)`, async () => {
+      const logged: string[] = [];
+      const turn = run([{ type: "system", subtype: "init", session_id: "s1" }, sdkResult], {
+        title: { prompt: "Odysseus checks the harbour notice.", generate, logged },
+      });
+      await turn.done;
+      expect(turn.frames.at(-1), "TURN_COMPLETES").toMatchObject({ type: "result" });
+      expect(turn.terminal.sawResult).toBe(true);
+      expect(logged, "FAILURE_LOGGED_ONCE").toHaveLength(1);
+    });
+  }
 
   test("announces a new session, adopts its id and ends on exactly one result", async () => {
     const turn = run([

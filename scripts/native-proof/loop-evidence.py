@@ -18,8 +18,20 @@ def read(path):
         return {"text": raw[:MAX_READ].decode(errors="replace"), "truncated": len(raw) > MAX_READ}
     except OSError as error: return unknown(error)
 
-def sysfs(root):
-    base = root / "block/loop1790"
+def active_minor(minor=None):
+    if minor is not None:
+        return minor
+    raw = os.environ.get("BRAIN_NATIVE_PROOF_LOOP_MINOR")
+    if not raw:
+        return 1790
+    value = int(raw)
+    if value < 1790 or value > 1899:
+        raise RuntimeError(f"Loop evidence minor out of allowed range: {raw}")
+    return value
+
+def sysfs(root, minor=None):
+    target = active_minor(minor)
+    base = root / f"block/loop{target}"
     result = {"monoNs": time.monotonic_ns(), "device": read(base / "dev"), "size": read(base / "size")}
     # Only presence, never the backing filename.
     try:
@@ -34,9 +46,12 @@ def sysfs(root):
     except OSError as error: result["holders"] = unknown(error)
     return result
 
-def collect(proc=pathlib.Path("/proc"), sys=pathlib.Path("/sys"), budget=0.5):
+def collect(proc=pathlib.Path("/proc"), sys=pathlib.Path("/sys"), budget=0.5, minor=None):
+    target = active_minor(minor)
+    device_number = f"7:{target}"
+    loop_path = f"/dev/loop{target}"
     deadline = time.monotonic() + budget
-    result = {"device": "7:1790", "before": sysfs(sys), "processes": [], "truncated": False}
+    result = {"device": device_number, "before": sysfs(sys, target), "processes": [], "truncated": False}
     try:
         with os.scandir(proc) as entries:
             for entry in entries:
@@ -70,14 +85,14 @@ def collect(proc=pathlib.Path("/proc"), sys=pathlib.Path("/sys"), budget=0.5):
                             # mountinfo escapes space, tab, newline and backslash as octal.
                             for encoded, plain in ((r"\040", " "), (r"\011", "\t"), (r"\012", "\n"), (r"\134", "\\")):
                                 source = source.replace(encoded, plain)
-                            owned = device == "7:1790" or source in ("/dev/brain-native-proof-loop", "/dev/loop1790")
-                            if device == "7:1790" or fs in ("btrfs", "overlay"):
+                            owned = device == device_number or source in ("/dev/brain-native-proof-loop", loop_path)
+                            if device == device_number or fs in ("btrfs", "overlay"):
                                 facts.append({"ownedDevice": owned, "filesystem": fs if fs in ("btrfs", "overlay") else "other", "paths": "redacted"})
                         except (ValueError, IndexError): malformed = True
                     row["mounts"] = {"facts": facts[:MAX_MOUNTS], "truncated": mounts["truncated"] or len(facts) > MAX_MOUNTS, "malformed": malformed}
                 result["processes"].append(row)
     except OSError as error: result["procUnknown"] = unknown(error)
-    result["after"] = sysfs(sys)
+    result["after"] = sysfs(sys, target)
     return result
 
 if __name__ == "__main__":

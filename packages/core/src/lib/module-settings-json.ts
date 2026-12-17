@@ -1,5 +1,13 @@
-import ts from "typescript";
+import { createRequire } from "node:module";
+import type * as TypeScript from "typescript";
 import { isRecord } from "./module-settings-source.js";
+
+// The TypeScript parser is only needed when rewriting an existing JSON file
+// with changed values; lazy-loading it keeps read-only `module settings`
+// invocations free of the compiler's startup cost.
+let tsModule: typeof TypeScript | undefined;
+const loadTs = (): typeof TypeScript =>
+  (tsModule ??= createRequire(import.meta.url)("typescript") as typeof TypeScript);
 
 export function equalSettings(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -18,15 +26,17 @@ export function rewriteSettingsJson(source: string | null, next: Record<string, 
   if (source === null) return JSON.stringify(next, null, 2) + "\n";
   const previous: unknown = JSON.parse(source);
   if (equalSettings(previous, next)) return source;
+  const ts = loadTs();
   const prefix = "export default ";
   const file = ts.createSourceFile("settings.ts", prefix + source, ts.ScriptTarget.Latest, true);
   const statement = file.statements[0];
   if (!statement || !ts.isExportAssignment(statement)) throw new Error("Invalid settings object");
-  const raw = (node: ts.Node): string => (prefix + source).slice(node.getStart(file), node.end);
-  function rewrite(node: ts.Expression, before: unknown, after: unknown): string {
+  const raw = (node: TypeScript.Node): string =>
+    (prefix + source).slice(node.getStart(file), node.end);
+  function rewrite(node: TypeScript.Expression, before: unknown, after: unknown): string {
     if (equalSettings(before, after)) return raw(node);
     if (ts.isObjectLiteralExpression(node) && isRecord(before) && isRecord(after)) {
-      const nodes = new Map<string, ts.Expression>();
+      const nodes = new Map<string, TypeScript.Expression>();
       for (const prop of node.properties) {
         if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name))
           throw new Error("Settings must use JSON property names");

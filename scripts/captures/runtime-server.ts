@@ -46,14 +46,22 @@ if (kind === "capture-search-keyless") {
   );
 } else {
   await createFixtureBrain(root, brain);
-  const built = await Bun.build({
-    entrypoints: [resolve(root, "scripts/captures/runtime-client.ts")],
-    target: "browser",
-    outdir: assets,
-    naming: "client.js",
-  });
-  if (!built.success)
-    throw new Error(`approval-roundtrip: actual client build failed: ${built.logs.join("; ")}`);
+  const prebuiltBundle = process.env.BRAIN_CAPTURE_CLIENT_BUNDLE;
+  if (prebuiltBundle) {
+    const bytes = await readFile(prebuiltBundle);
+    if (!bytes.length)
+      throw new Error(`approval-roundtrip: prebuilt client bundle is empty: ${prebuiltBundle}`);
+    await writeFile(resolve(assets, "client.js"), bytes);
+  } else {
+    const built = await Bun.build({
+      entrypoints: [resolve(root, "scripts/captures/runtime-client.ts")],
+      target: "browser",
+      outdir: assets,
+      naming: "client.js",
+    });
+    if (!built.success)
+      throw new Error(`approval-roundtrip: actual client build failed: ${built.logs.join("; ")}`);
+  }
   await writeFile(
     resolve(assets, "index.html"),
     `<!doctype html><html data-theme="dark" class="dark"><head>${head}<style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>`,

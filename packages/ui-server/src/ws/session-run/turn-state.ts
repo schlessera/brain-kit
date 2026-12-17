@@ -46,6 +46,7 @@ export function takeNextRequest(turn: RunningTurn, entry: QueuedFollowUp | null)
     // The previous turn's request and prompt are not this one's (#4982).
     retryRequest: undefined,
     retryPrompt: undefined,
+    retrySentAt: undefined,
     isManualRetry: turn.isManualRetry,
     // Keyed by turn id: a reader compares the id, so a stale value never applies to this turn.
     timedOutTurnId: turn.timedOutTurnId,

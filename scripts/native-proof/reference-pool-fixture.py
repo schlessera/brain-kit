@@ -9,9 +9,13 @@ if PROOF not in PROOFS: raise RuntimeError("Unknown reference pool proof selecti
 ROOT = pathlib.Path("/proof")
 BACKING = pathlib.Path("/native-backing")
 STORE, POOL = pathlib.Path("/brain-fixture"), pathlib.Path("/reference-pool")
+STORE_MINOR = int(os.environ.get("BRAIN_REFERENCE_POOL_STORE_MINOR") or "2428")
+POOL_MINOR = int(os.environ.get("BRAIN_REFERENCE_POOL_POOL_MINOR") or "2429")
+if STORE_MINOR == POOL_MINOR or not (2428 <= STORE_MINOR <= 2499 and 2428 <= POOL_MINOR <= 2499):
+    raise RuntimeError(f"Invalid reference pool loop minors: {STORE_MINOR}, {POOL_MINOR}")
 # The integrated app proof keeps the hosted store size, above the app's 2 GiB free-space floor.
-LOOPS = {"store": (2428, BACKING / "store.img", (4 if PROOF == "reference-integration.native.ts" else 1) * 1024 ** 3, True),
-         "pool": (2429, BACKING / "pool.img", 2 * 1024 ** 3, False)}
+LOOPS = {"store": (STORE_MINOR, BACKING / "store.img", (4 if PROOF == "reference-integration.native.ts" else 1) * 1024 ** 3, True),
+         "pool": (POOL_MINOR, BACKING / "pool.img", 2 * 1024 ** 3, False)}
 receipts = []
 
 def interrupted(signum, _frame):
@@ -41,7 +45,7 @@ state = {name: {"created": False, "attached": False, "fd": None, "identity": Non
 mounted, control, failure = [], None, None
 try:
     if os.getuid() != 0 or any(pathlib.Path("/sys/block/loop%d" % minor).exists() for minor, *_ in LOOPS.values()):
-        raise RuntimeError("Reference pool proof requires unused exact loop2428/loop2429 and its root fixture owner")
+        raise RuntimeError(f"Reference pool proof requires unused exact loop{STORE_MINOR}/loop{POOL_MINOR} and its root fixture owner")
     record("environment", kernel=os.uname().release, btrfs=subprocess.check_output(["btrfs", "--version"]).decode().strip(),
            capabilities=next(x.strip() for x in pathlib.Path("/proc/self/status").read_text().splitlines() if x.startswith("CapEff:")))
     BACKING.mkdir(mode=0o755)

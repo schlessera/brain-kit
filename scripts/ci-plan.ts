@@ -33,7 +33,7 @@ import {
   planBrowserPartitions,
   type SpecPair,
 } from "./browser-determinism-plan";
-import { git } from "./lib/git";
+import { git, gitResult } from "./lib/git";
 import { TOOLING_ROOT } from "./test-shards";
 
 /** The planner's git reads; a failure names what could not be determined. */
@@ -879,6 +879,25 @@ export function changedFiles(
   return [...new Set(paths)].sort();
 }
 
+/**
+ * When a shallow proof checkout (`fetch-depth: 1`) must fall back to full plan
+ * recomputation (no verified shared `ci-plan` artifact), unshallow from `origin`
+ * so `changedFiles` can resolve `base`, `head`, and their merge-base. If the
+ * fetch fails or commits remain unreachable, `changedFiles` still fails closed.
+ */
+export function ensureHistoryForRecompute(root: string, base: string, head: string): void {
+  if (!base || /^0+$/.test(base) || !head) return;
+  const hasCommit = (ref: string) =>
+    gitResult(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).code === 0;
+  if (hasCommit(base) && hasCommit(head)) return;
+  const shallow = gitResult(root, ["rev-parse", "--is-shallow-repository"]);
+  if (shallow.code !== 0 || shallow.stdout.trim() !== "true") return;
+  const unshallow = gitResult(root, ["fetch", "--no-tags", "--unshallow", "origin"]);
+  if (unshallow.code !== 0 || !hasCommit(base) || !hasCommit(head)) {
+    gitResult(root, ["fetch", "--no-tags", "origin", base, head]);
+  }
+}
+
 export function planFromEnvironment(
   root: string,
   env: NodeJS.ProcessEnv,
@@ -891,6 +910,7 @@ export function planFromEnvironment(
   const pr = feedback || env.GITHUB_EVENT_NAME === "pull_request";
   const base = pr ? env.BASE_SHA : env.BEFORE_SHA;
   if (!base || !env.HEAD_SHA) throw new Error("CI requires BASE_SHA/BEFORE_SHA and HEAD_SHA");
+  ensureHistoryForRecompute(root, base, env.HEAD_SHA);
   const packages = workspaces(root),
     plan = planChecks(changedFiles(root, base, env.HEAD_SHA, pr), packages, root, pr);
   return env.GITHUB_EVENT_NAME === "push"
@@ -930,14 +950,241 @@ export function redMainSnapshot(
   };
 }
 
+export const CI_PLAN_SHARED_SCHEMA_VERSION = 1;
+export const CI_PLAN_SHARED_ARTIFACT = "ci-plan";
+export const CI_PLAN_SHARED_FILENAME = "ci-plan-shared.json";
+
+export interface CiPlanBinding {
+  /** Exact `git rev-parse HEAD` of the checkout whose tree was scanned. */
+  checkoutHead: string;
+  /** `HEAD_SHA` input from the workflow environment. */
+  head: string;
+  /** `BASE_SHA` input from the workflow environment. */
+  base: string;
+  /** `BEFORE_SHA` input from the workflow environment. */
+  before: string;
+  /** `GITHUB_EVENT_NAME`. */
+  event: string;
+  /** `event?.action ?? ""`. */
+  action: string;
+  /** Effective draft state (`PR_DRAFT` env or `event.pull_request.draft`). */
+  draft: boolean;
+  /** Resolved `red_main_oid` snapshot (`"none"`, 40-hex OID, or `""` for non-push events). */
+  redMainOid: string;
+  /** `FEEDBACK_PR` input for draft heavy feedback (`""` otherwise). */
+  feedbackPr: string;
+}
+
+export interface SharedCiPlanEnvelope {
+  schemaVersion: 1;
+  binding: CiPlanBinding;
+  plan: CheckPlan;
+}
+
+const VALID_CADENCES = new Set<ProofCadence>([
+  "draft",
+  "feedback",
+  "feedback-heavy",
+  "confirmation",
+  "integrated",
+  "exhaustive",
+]);
+
+function effectiveDraft(env: NodeJS.ProcessEnv, event: any): boolean {
+  if (env.PR_DRAFT !== undefined && env.PR_DRAFT !== "") return env.PR_DRAFT === "true";
+  return event?.pull_request?.draft === true;
+}
+
+/** Exact environment and checkout binding that a shared `ci-plan` artifact must match to be reused. */
+export function buildPlanBinding(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  event: any,
+  redMainOid: string,
+): CiPlanBinding {
+  const checkoutHead = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], PLAN_GIT).trim();
+  return {
+    checkoutHead,
+    head: env.HEAD_SHA ?? "",
+    base: env.BASE_SHA ?? "",
+    before: env.BEFORE_SHA ?? "",
+    event: env.GITHUB_EVENT_NAME ?? "",
+    action: typeof event?.action === "string" ? event.action : "",
+    draft: effectiveDraft(env, event),
+    redMainOid,
+    feedbackPr: env.FEEDBACK_PR ?? "",
+  };
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isValidCheckPlan(value: unknown): value is CheckPlan {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const plan = value as Record<string, unknown>;
+  if (
+    !isStringArray(plan.changed) ||
+    !isStringArray(plan.affected) ||
+    typeof plan.global !== "boolean" ||
+    typeof plan.typecheck !== "boolean" ||
+    typeof plan.pack !== "boolean" ||
+    !isStringArray(plan.tests)
+  )
+    return false;
+  if (!plan.local || typeof plan.local !== "object" || Array.isArray(plan.local)) return false;
+  const local = plan.local as Record<string, unknown>;
+  for (const key of ["fullTests", "browser", "layout", "captures", "runtime", "endurance"]) {
+    if (typeof local[key] !== "boolean") return false;
+  }
+  if (plan.unitTests !== undefined && !isStringArray(plan.unitTests)) return false;
+  if (plan.determinism !== undefined && !isStringArray(plan.determinism)) return false;
+  if (plan.browserDeterminism !== undefined && !isStringArray(plan.browserDeterminism))
+    return false;
+  if (plan.reason !== undefined && typeof plan.reason !== "string") return false;
+  if (plan.cadence !== undefined && !VALID_CADENCES.has(plan.cadence as ProofCadence)) return false;
+  return true;
+}
+
+const BINDING_FIELDS: readonly (keyof CiPlanBinding)[] = [
+  "checkoutHead",
+  "head",
+  "base",
+  "before",
+  "event",
+  "action",
+  "draft",
+  "redMainOid",
+  "feedbackPr",
+];
+
+/**
+ * Strictly validates a parsed shared `ci-plan` envelope against every binding field and
+ * structural invariant. Any mismatch or malformed payload returns `{ plan: null, reason }`
+ * so callers fail closed to full recomputation.
+ */
+export function verifySharedPlan(
+  raw: unknown,
+  expected: CiPlanBinding,
+  expectedCadence?: ProofCadence,
+): { plan: CheckPlan; reason: null } | { plan: null; reason: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return { plan: null, reason: "envelope is not an object" };
+  const envelope = raw as Record<string, unknown>;
+  if (envelope.schemaVersion !== CI_PLAN_SHARED_SCHEMA_VERSION)
+    return { plan: null, reason: `schemaVersion mismatch (${String(envelope.schemaVersion)})` };
+  if (!envelope.binding || typeof envelope.binding !== "object" || Array.isArray(envelope.binding))
+    return { plan: null, reason: "binding is missing or malformed" };
+  const binding = envelope.binding as Record<string, unknown>;
+  if (expected.event === "push" && !expected.redMainOid)
+    return { plan: null, reason: "missing redMainOid for push event" };
+  if (!/^[a-f0-9]{40}$/.test(expected.checkoutHead))
+    return { plan: null, reason: "invalid checkoutHead" };
+  for (const field of BINDING_FIELDS) {
+    if (binding[field] !== expected[field]) {
+      return {
+        plan: null,
+        reason: `binding.${field} mismatch (shared=${JSON.stringify(binding[field])}, expected=${JSON.stringify(expected[field])})`,
+      };
+    }
+  }
+  if (!isValidCheckPlan(envelope.plan))
+    return { plan: null, reason: "plan payload failed structural validation" };
+  if (expectedCadence !== undefined && envelope.plan.cadence !== expectedCadence) {
+    return {
+      plan: null,
+      reason: `cadence mismatch (shared=${JSON.stringify(envelope.plan.cadence)}, expected=${JSON.stringify(expectedCadence)})`,
+    };
+  }
+  return { plan: envelope.plan, reason: null };
+}
+
+/** Reads and verifies a shared `ci-plan` artifact on disk; returns null on any error or mismatch. */
+export function loadVerifiedSharedPlan(
+  sharedPath: string,
+  expected: CiPlanBinding,
+  expectedCadence?: ProofCadence,
+): { plan: CheckPlan; reason: null } | { plan: null; reason: string } {
+  if (!existsSync(sharedPath)) return { plan: null, reason: `file not found: ${sharedPath}` };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(sharedPath, "utf8"));
+  } catch (error) {
+    return {
+      plan: null,
+      reason: `corrupt JSON: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  return verifySharedPlan(parsed, expected, expectedCadence);
+}
+
+export interface ResolveRunPlanOptions {
+  recompute?: (root: string, env: NodeJS.ProcessEnv, redMain: RedMainRecord | null) => CheckPlan;
+  resolveRedMain?: (
+    root: string,
+    requested: string | undefined,
+  ) => { oid: string; record: RedMainRecord | null };
+}
+
+/**
+ * Resolves the run's `CheckPlan`, reusing a verified shared `ci-plan` artifact when
+ * `CI_PLAN_SHARED_PATH` is set and every binding field matches strictly, and failing closed
+ * to full recomputation on any absence, corruption, or mismatch.
+ */
+export function resolvePlanForRun(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  event: any,
+  options: ResolveRunPlanOptions = {},
+): {
+  plan: CheckPlan;
+  binding: CiPlanBinding;
+  redMainOid: string;
+  reused: boolean;
+  rejectReason: string | null;
+} {
+  const expectedCadence = event ? proofCadence(env, event) : undefined;
+  const sharedPath = env.CI_PLAN_SHARED_PATH;
+  let rejectReason: string | null = null;
+  if (sharedPath) {
+    const expectedRedMainOid = env.GITHUB_EVENT_NAME === "push" ? (env.RED_MAIN_OID ?? "") : "";
+    let expectedBinding: CiPlanBinding | undefined;
+    try {
+      expectedBinding = buildPlanBinding(root, env, event, expectedRedMainOid);
+    } catch (error) {
+      rejectReason = `cannot resolve checkout HEAD: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (expectedBinding) {
+      const verified = loadVerifiedSharedPlan(
+        resolve(root, sharedPath),
+        expectedBinding,
+        expectedCadence,
+      );
+      if (verified.plan) {
+        return {
+          plan: verified.plan,
+          binding: expectedBinding,
+          redMainOid: expectedBinding.redMainOid,
+          reused: true,
+          rejectReason: null,
+        };
+      }
+      rejectReason = verified.reason;
+    }
+  }
+  const resolveRed = options.resolveRedMain ?? redMainSnapshot;
+  const red = env.GITHUB_EVENT_NAME === "push" ? resolveRed(root, env.RED_MAIN_OID) : null;
+  const recompute = options.recompute ?? planFromEnvironment;
+  const plan = recompute(root, env, red?.record ?? null);
+  if (expectedCadence) plan.cadence = expectedCadence;
+  const redMainOid = red?.oid ?? "";
+  const binding = buildPlanBinding(root, env, event, redMainOid);
+  return { plan, binding, redMainOid, reused: false, rejectReason };
+}
+
 if (import.meta.main) {
   try {
     const root = resolve(import.meta.dir, "..");
-    const red =
-      process.env.GITHUB_EVENT_NAME === "push"
-        ? redMainSnapshot(root, process.env.RED_MAIN_OID)
-        : null;
-    const plan = planFromEnvironment(root, process.env, red?.record ?? null);
     if (process.env.GITHUB_ACTIONS === "true" && !process.env.GITHUB_EVENT_PATH)
       throw new Error("Hosted proof requires GITHUB_EVENT_PATH");
     // Standalone planner diagnostics preserve complete selection; only an actual
@@ -945,10 +1192,33 @@ if (import.meta.main) {
     const event = process.env.GITHUB_EVENT_PATH
       ? await Bun.file(process.env.GITHUB_EVENT_PATH).json()
       : undefined;
-    if (event) plan.cadence = proofCadence(process.env, event);
+    const { plan, binding, redMainOid, reused, rejectReason } = resolvePlanForRun(
+      root,
+      process.env,
+      event,
+    );
+    if (reused) {
+      console.error(
+        `[ci-plan] Reused verified shared ci-plan (${binding.checkoutHead.slice(0, 12)}, cadence=${plan.cadence ?? "diagnostic"}).`,
+      );
+    } else if (rejectReason) {
+      console.error(
+        `[ci-plan] Shared ci-plan rejected (${rejectReason}); recomputed from checkout.`,
+      );
+    }
     const path = process.env.CI_PLAN_PATH ?? join(root, "tmp/ci-plan.json");
     await Bun.write(path, JSON.stringify(plan, null, 2) + "\n");
-    const draft = process.env.PR_DRAFT === "true";
+    if (!reused) {
+      const sharedOut =
+        process.env.CI_PLAN_SHARED_OUT ?? join(dirname(path), CI_PLAN_SHARED_FILENAME);
+      const envelope: SharedCiPlanEnvelope = {
+        schemaVersion: CI_PLAN_SHARED_SCHEMA_VERSION,
+        binding,
+        plan,
+      };
+      await Bun.write(sharedOut, JSON.stringify(envelope, null, 2) + "\n");
+    }
+    const draft = effectiveDraft(process.env, event);
     const selections = proofSelections(plan, draft);
     if (process.env.GITHUB_OUTPUT)
       appendFileSync(
@@ -957,7 +1227,7 @@ if (import.meta.main) {
           `determinism_shards=${JSON.stringify(determinismShards(plan))}\n` +
           `browser_determinism_shards=${JSON.stringify(browserDeterminismShards(plan))}\n` +
           `cadence=${plan.cadence ?? "diagnostic"}\n` +
-          `red_main_oid=${red?.oid ?? ""}\n` +
+          `red_main_oid=${redMainOid}\n` +
           Object.entries(selections)
             .map(([name, selected]) => `${name}=${selected}\n`)
             .join(""),

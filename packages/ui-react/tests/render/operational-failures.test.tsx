@@ -235,3 +235,43 @@ test("an inbox that cannot be read is reported once per outage, not on every pol
     store.dispose();
   }
 });
+
+test("an inbox acknowledgement names the version of the item it read (#5699)", async () => {
+  const intent: ActivityIntent = {
+    id: 9,
+    runId: "cron-loom-2",
+    spanId: null,
+    kind: "failure",
+    tag: "failure:loom",
+    title: "loom failed",
+    body: "Open to see the run.",
+    status: "sent",
+    acknowledged: false,
+    createdAt: Date.UTC(2026, 6, 12),
+    failures: 1,
+    version: 3,
+  };
+  const acks: unknown[][] = [];
+  const api = {
+    activityInbox: async () => ({ intents: [intent] }),
+    activityInboxAck: async (...args: unknown[]) => {
+      acks.push(args);
+      return { ok: true };
+    },
+  } as unknown as BrainApi;
+  const store = createActivityStore({
+    api,
+    apiBase: () => "",
+    request: async () => new Response(null, { status: 404 }),
+    storage: () => null,
+    storageKey: (key) => key,
+    watchSignIn: () => () => false,
+  });
+  try {
+    await store.getState().loadInbox();
+    await store.getState().acknowledgeIntent(intent.id);
+    expect(acks).toEqual([[9, 3]]);
+  } finally {
+    store.dispose();
+  }
+});

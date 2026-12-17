@@ -96,6 +96,8 @@ export function createAccountServices(
         root.stores.drafts.getState().setSupport(false);
         // Nor carried handoff attachments (#5708).
         root.stores.handoff.getState().setAttachmentsSupported(false);
+        // Nor a retry on another profile (#5692).
+        root.stores.handoff.getState().setRetrySupported(false);
       }
       answersReady = true;
       services.answers.connected();
@@ -105,6 +107,7 @@ export function createAccountServices(
       services.safety.disconnected();
       // A replacement socket may reach an older host: unknown until its hello says (#5708).
       root.stores.handoff.getState().setAttachmentsSupported(null);
+      root.stores.handoff.getState().setRetrySupported(null);
       if (!answersReady) return;
       answersReady = false;
       services.answers.disconnected();

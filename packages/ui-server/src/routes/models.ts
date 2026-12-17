@@ -42,8 +42,10 @@ export function createModelRoutes(deps: {
   const { registry, db, pricing } = deps;
   const writes = deps.settingsWrites ?? createSettingsWrites(db);
 
-  async function buildCatalog(): Promise<ModelCatalogResponse> {
-    const source = await registry.getModelSource();
+  async function buildCatalog(
+    knownSource?: Awaited<ReturnType<BackendRegistry["getModelSource"]>>,
+  ): Promise<ModelCatalogResponse> {
+    const source = knownSource !== undefined ? knownSource : await registry.getModelSource();
     const hidden = new Set(getHiddenModelIds(db));
     const overrides = getBillingOverrides(db);
     const thinking = getThinkingOverrides(db);
@@ -84,7 +86,7 @@ export function createModelRoutes(deps: {
       // when stale; only a cold start (nothing cached) waits on the network.
       const source = await registry.getModelSource();
       await source?.ensureFresh();
-      return c.json(await buildCatalog());
+      return c.json(await buildCatalog(source));
     })
 
     .get("/models/pricing", async (c) => {
@@ -248,6 +250,6 @@ export function createModelRoutes(deps: {
         });
       }
       registry.invalidateProfiles();
-      return c.json(await buildCatalog());
+      return c.json(await buildCatalog(source));
     });
 }

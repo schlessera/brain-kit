@@ -494,6 +494,7 @@ export const handoffRequestSchema = z.looseObject({
     .array(z.object({ kind: z.literal("attachment"), fileId: z.string().regex(/^[a-f0-9-]{36}$/) }))
     .max(10)
     .optional(),
+  retryOfTurnId: id.optional(),
 }) satisfies z.ZodType<HandoffRequest>;
 
 export const clientHandoffPrepareSchema = z.looseObject({
@@ -1829,6 +1830,15 @@ const historyMessageSchema = z.looseObject({
   failure: turnFailureSchema.optional().catch(undefined),
   runtimeNotice: runtimeNoticeSchema.optional().catch(undefined),
   retryOfTurnId: id.optional().catch(undefined),
+  retrySentAt: z.number().int().nonnegative().optional().catch(undefined),
+  retryText: z.string().max(MAX_PROMPT_CHARS).optional().catch(undefined),
+  retried: z
+    .looseObject({
+      offset: z.number().int().nonnegative(),
+      sentAt: z.number().int().nonnegative().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
   turnId: id.optional().catch(undefined),
   journal: turnJournalSummarySchema.optional().catch(undefined),
 }) satisfies z.ZodType<SessionHistoryMessage>;
@@ -2184,6 +2194,7 @@ export const serverResultSchema = z.looseObject({
   outcomeDetail: z.string().max(200).optional(),
   failure: turnFailureSchema.optional().catch(undefined),
   retryOfTurnId: id.optional().catch(undefined),
+  retrySentAt: z.number().int().nonnegative().optional().catch(undefined),
   stateRoom: stateRoomObservationSchema.optional().catch(undefined),
 }) satisfies z.ZodType<ServerResultMessage>;
 
@@ -2577,6 +2588,13 @@ export const serverRetryReceiptSchema = z.looseObject({
   attachmentCount: z.number().int().min(0).optional(),
   source: optionalMessageSource,
   thinkingLevel: thinkingLevelSchema.optional().catch(undefined),
+  retried: z
+    .looseObject({
+      offset: z.number().int().nonnegative(),
+      sentAt: z.number().int().nonnegative().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 }) satisfies z.ZodType<ServerRetryReceipt>;
 
 export const serverHandoffDraftSchema = z.looseObject({

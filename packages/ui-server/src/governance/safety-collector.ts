@@ -1,6 +1,6 @@
 /** Concrete turn-bound pre-delivery collector. All decisions remain restrictive. */
 import { realpathSync } from "node:fs";
-import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { SAFETY_ADMISSION_REFUSALS, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import type { Database } from "bun:sqlite";
 import {
   ingestionSignalIdentity,
@@ -576,7 +576,8 @@ export function createSafetyCollector(
       const cached = views.get(toolUseId);
       if (cached) {
         if (cached.tool !== tool || cached.root !== root)
-          throw new Error("Causal admission identity changed");
+          // The id under another tool name: this call's own state is invalid (#5711).
+          throw new Error(SAFETY_ADMISSION_REFUSALS.call_invalid);
         return cached.view;
       }
       if (views.size >= 2000) throw new Error("Causal admission capacity exceeded");

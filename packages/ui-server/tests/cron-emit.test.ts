@@ -59,7 +59,7 @@ function render(
   modules: BrainModuleListPayload | null,
   overrides: Partial<Omit<EmitCrontabOptions, "modules">> = {},
 ): string {
-  return emitCrontab({ modules, ...HISTORICAL_OPTIONS, ...overrides });
+  return emitCrontab({ modules, ...HISTORICAL_OPTIONS, ...overrides }).crontab;
 }
 
 describe("emitCrontab", () => {
@@ -175,6 +175,49 @@ describe("emitCrontab", () => {
     expect(legacyOutput).toContain(
       "brain-ui/server/scripts/cron-run.ts --subprocess-env-extra CUSTOM_CRON_TOKEN jobs --",
     );
+  });
+});
+
+// The record of expected jobs (#5714) is the crontab's own job lines: every
+// line that runs a job, with its schedule and name, and nothing else.
+describe("the emitted job set", () => {
+  const options = { ...HISTORICAL_OPTIONS, wrapperCommand: "/absolute/brain-ui-cron run" };
+  /** Each job line's schedule and the job name the wrapper is given. */
+  function jobLines(crontab: string) {
+    return crontab
+      .split("\n")
+      .filter((line) => line.includes(" cd / && /absolute/brain-ui-cron run "))
+      .map((line) => ({
+        name: line.split(" cd / && /absolute/brain-ui-cron run ")[1]!.split(" ")[0]!,
+        schedule: line.split(" ").slice(0, 5).join(" "),
+      }));
+  }
+
+  test.each([
+    ["every module job and the base jobs", "valid-multi-module.json", {}],
+    [
+      "the legacy scraper and the propagation prepass",
+      "no-jobs.json",
+      { legacyScraperPresent: true, propagation: true },
+    ],
+    ["the core jobs alone when the CLI is unavailable", "unavailable.json", { hygiene: false }],
+  ] as const)("records %s, exactly as the crontab schedules them", (_label, fixture, overrides) => {
+    const { crontab, jobs } = emitCrontab({
+      modules: jsonFixture(fixture),
+      ...options,
+      ...overrides,
+    });
+    expect(jobs.length).toBeGreaterThanOrEqual(4);
+    expect(jobs).toEqual(jobLines(crontab));
+  });
+
+  test("leaves out a module entry the crontab drops", () => {
+    const { jobs } = emitCrontab({
+      modules: jsonFixture("command-smuggled-newline.json"),
+      ...options,
+    });
+    expect(jobs.map((job) => job.name)).toContain("jobs-score");
+    expect(jobs.map((job) => job.name)).not.toContain("jobs-scrape");
   });
 });
 

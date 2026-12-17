@@ -9,7 +9,11 @@ import type {
   EffectiveGovernancePolicy,
   TrustMatch,
 } from "@schlessera/brain-common/internal/governance-policy";
-import { sameAuthority, STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import {
+  SAFETY_ADMISSION_REFUSALS,
+  sameAuthority,
+  STALE_SAFETY_ADMISSION,
+} from "@schlessera/brain-ui-sdk/internal";
 import {
   startEgressProxy,
   canonicalEgressHost,
@@ -19,6 +23,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import {
   requestToolPermission,
+  type AdmissionSafetySnapshot,
   type BackendActivityEvent,
   type BackendBridge,
   type NetworkCardController,
@@ -776,17 +781,25 @@ export async function prepareTurnEgress(options: {
         ...(susp ? { suspendedGrant: { newClasses: susp.newClasses } } : {}),
       });
     const checkRecordingAndAuthority = () => {
-      if (cardsAllowed() !== "allowed") return STALE_SAFETY_ADMISSION;
-      const now = options.bridge.admissionSafety?.read();
+      let now: AdmissionSafetySnapshot | undefined;
+      try {
+        now = options.bridge.admissionSafety?.read();
+      } catch {
+        // A safety state that cannot be read refuses; it never throws out of a card's fence (#5711).
+        return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
+      }
+      // Authority first, as every other fence names it (#5711).
+      if (now && initialSafety && !sameAuthority(now, initialSafety)) return STALE_SAFETY_ADMISSION;
+      if (now && !now.authorityCurrent) return STALE_SAFETY_ADMISSION;
+      // A recording gap, or one that cannot be read, is a recording failure (#5711).
+      if (cardsAllowed() !== "allowed") return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       if (!now) return null;
       if (
         !now.recordingAvailable &&
         (!now.recordingPending || now.operationRecordingAvailable === false)
       ) {
-        return STALE_SAFETY_ADMISSION;
+        return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       }
-      if (initialSafety && !sameAuthority(now, initialSafety)) return STALE_SAFETY_ADMISSION;
-      if (!now.authorityCurrent) return STALE_SAFETY_ADMISSION;
       return null;
     };
     let settledByRuleOrClear = false;
@@ -836,12 +849,14 @@ export async function prepareTurnEgress(options: {
         if (signal.aborted) return "The network request stopped waiting.";
         const refusal = checkRecordingAndAuthority();
         if (refusal) return refusal;
+        // A card whose evidence moved on is withdrawn as `evidence_changed` (#5711).
         if (expectedRevision !== undefined && expectedRevision !== currentRev)
-          return STALE_SAFETY_ADMISSION;
+          return SAFETY_ADMISSION_REFUSALS.evidence_changed;
         const liveClasses = readClasses();
-        if (liveClasses.some((cls) => !currentClasses.includes(cls))) return STALE_SAFETY_ADMISSION;
+        if (liveClasses.some((cls) => !currentClasses.includes(cls)))
+          return SAFETY_ADMISSION_REFUSALS.evidence_changed;
         const liveRev = computeCardRevision(destination, currentProjection(), liveClasses);
-        if (liveRev !== currentRev) return STALE_SAFETY_ADMISSION;
+        if (liveRev !== currentRev) return SAFETY_ADMISSION_REFUSALS.evidence_changed;
         return null;
       },
       onGrantedByGrant(_scope, grantedClasses) {
@@ -857,7 +872,11 @@ export async function prepareTurnEgress(options: {
           };
         }
         if (stillClaimed && !stillClaimed()) {
-          return { ok: false, cause: "safety_changed", reason: STALE_SAFETY_ADMISSION };
+          return {
+            ok: false,
+            cause: "safety_changed",
+            reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+          };
         }
         const approvedRev = currentRev;
         const approvedClasses = [...currentClasses];
@@ -893,7 +912,11 @@ export async function prepareTurnEgress(options: {
         // Origin or session grant: persist as host-owned `network_grant` off the event loop (#3595).
         // Standing grants require complete coverage; refuse if coverage is degraded or legacy.
         if (currentProjection().coverage.state !== "complete") {
-          return { ok: false, cause: "safety_changed", reason: STALE_SAFETY_ADMISSION };
+          return {
+            ok: false,
+            cause: "safety_changed",
+            reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+          };
         }
         const sid = options.sessionId();
         if (!sid || !db.query("SELECT 1 FROM sessions WHERE id=?").get(sid)) {
@@ -997,7 +1020,11 @@ export async function prepareTurnEgress(options: {
         }
         if (stillClaimed && !stillClaimed()) {
           await compensateRevoke();
-          return { ok: false, cause: "safety_changed", reason: STALE_SAFETY_ADMISSION };
+          return {
+            ok: false,
+            cause: "safety_changed",
+            reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+          };
         }
         const postRefusal = networkCard.revalidate(approvedRev);
         const liveClasses = readClasses();
@@ -1006,7 +1033,7 @@ export async function prepareTurnEgress(options: {
           return {
             ok: false,
             cause: "safety_changed",
-            reason: postRefusal ?? STALE_SAFETY_ADMISSION,
+            reason: postRefusal ?? SAFETY_ADMISSION_REFUSALS.evidence_changed,
           };
         }
         const liveGeneration = sessionHistoryGeneration(db, options.turnId, sid);

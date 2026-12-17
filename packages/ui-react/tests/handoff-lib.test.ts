@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { HANDOFF_MAX_CHARS } from "@schlessera/brain-ui-sdk/protocol";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 import {
   countTurns,
@@ -117,6 +118,202 @@ describe("the deterministic fallback draft (R1/R2)", () => {
 
   test("is held to the 4000-character limit", () => {
     expect(deterministicDraft([msg("user", "x".repeat(5000))]).length).toBe(4000);
+  });
+
+  // #5693: the reply text arrives as segments around tool calls. `content`
+  // glues them live ("Step one.Analysis."); only `parts` keeps them apart.
+  const tool = {
+    id: "t1",
+    name: "Read",
+    input: { path: "plans/ithaca.md" },
+    inputJson: "",
+    status: "complete" as const,
+  };
+  const segmented = (first: string, second: string) =>
+    msg("assistant", first + second, {
+      toolCalls: [tool],
+      parts: [
+        { kind: "text", text: first },
+        { kind: "tool", toolIndex: 0 },
+        { kind: "text", text: second },
+      ],
+    });
+
+  test("the newest reply keeps every text segment, each its own paragraph", () => {
+    const draft = deterministicDraft([
+      msg("user", "Chart the strait."),
+      segmented("Step one.", "Analysis.\n\nConclusion."),
+    ]);
+    expect(draft).toBe(
+      ["Asked: Chart the strait.", "Answer: Step one.\n\nAnalysis.\n\nConclusion."].join("\n\n"),
+    );
+    expect(draft).not.toContain("Step one.Analysis");
+  });
+
+  test("a replayed history gives the live store's draft", () => {
+    const live = [
+      msg("user", "Chart the strait."),
+      segmented("Step one.", "Analysis.\n\nConclusion."),
+    ];
+    // Replay: one assistant entry per transcript entry, the tool call between them.
+    const replayed = [
+      msg("user", "Chart the strait."),
+      msg("assistant", "Step one.", {
+        toolCalls: [tool],
+        parts: [
+          { kind: "text", text: "Step one." },
+          { kind: "tool", toolIndex: 0 },
+        ],
+      }),
+      msg("assistant", "Analysis.\n\nConclusion.", {
+        parts: [{ kind: "text", text: "Analysis.\n\nConclusion." }],
+      }),
+    ];
+    // The merged replay `buildSessionHistory` sends: entries joined by a blank line.
+    const merged = [
+      msg("user", "Chart the strait."),
+      msg("assistant", "Step one.\n\nAnalysis.\n\nConclusion.", {
+        toolCalls: [tool],
+        parts: [
+          { kind: "text", text: "Step one." },
+          { kind: "tool", toolIndex: 0 },
+          { kind: "text", text: "Analysis.\n\nConclusion." },
+        ],
+      }),
+    ];
+    const draft = deterministicDraft(live);
+    expect(draft).toContain("Conclusion.");
+    expect(deterministicDraft(replayed)).toBe(draft);
+    expect(deterministicDraft(merged)).toBe(draft);
+  });
+
+  test("an earlier reply keeps its first paragraph, read from its segments", () => {
+    const draft = deterministicDraft([
+      msg("user", "Chart the strait."),
+      segmented("Step one.", "Analysis."),
+      msg("user", "And then?"),
+      msg("assistant", "Home."),
+    ]);
+    expect(draft).toContain("Answer: Step one.\n\nAsked: And then?");
+    expect(draft).not.toContain("Step one.Analysis");
+  });
+
+  test("a newest reply over the limit keeps its end and marks the cut", () => {
+    const body = "The wine-dark sea stretches on. ".repeat(200);
+    const draft = deterministicDraft([
+      msg("user", "Tell the whole voyage."),
+      msg("assistant", `${body}Ithaca at last.`),
+    ]);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft.endsWith("Ithaca at last.")).toBe(true);
+    expect(draft.startsWith("Answer: [cut] …")).toBe(true);
+    expect(draft).not.toContain("Asked:");
+  });
+
+  test("one oversized ask is cut instead of pushing newer messages out", () => {
+    const paste = "Polyphemus counts his sheep. ".repeat(345).slice(0, 10_000);
+    const reply = " The suitors wait.".padStart(500, "Penelope weaves and unweaves. ");
+    const draft = deterministicDraft([
+      msg("user", paste),
+      msg("assistant", "Read the log."),
+      msg("user", "Who keeps the house?"),
+      msg("assistant", "Penelope."),
+      msg("user", "And the suitors?"),
+      msg("assistant", reply),
+    ]);
+    expect(reply).toHaveLength(500);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft.endsWith(`Answer: ${reply}`)).toBe(true);
+    expect(draft).toContain("Asked: And the suitors?");
+    expect(draft).toContain("Answer: Penelope.");
+    expect(draft.startsWith("Asked: Polyphemus counts his sheep.")).toBe(true);
+    expect(draft).toContain("… [cut]\n\nAnswer: Read the log.");
+  });
+
+  test("an ask after the newest reply is never pushed out by it", () => {
+    // The last turn failed: its reply has no text, so the ask before it is newer than any reply.
+    const failed = msg("assistant", "");
+    const long = `${"The wine-dark sea stretches on. ".repeat(160)}Ithaca at last.`;
+    const draft = deterministicDraft([
+      msg("user", "Plan the return."),
+      msg("assistant", long),
+      msg("user", "Now chart the strait."),
+      failed,
+    ]);
+    expect(long.length).toBeGreaterThan(HANDOFF_MAX_CHARS);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft.endsWith("Ithaca at last.\n\nAsked: Now chart the strait.")).toBe(true);
+    expect(draft.startsWith("Answer: [cut] …")).toBe(true);
+
+    // An oversized ask there is cut, and the reply before it still keeps its end.
+    const paste = "Polyphemus counts his sheep. ".repeat(345);
+    const pasted = deterministicDraft([msg("assistant", long), msg("user", paste), failed]);
+    expect(pasted.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(pasted).toContain("Ithaca at last.\n\nAsked: Polyphemus counts his sheep.");
+    expect(pasted.endsWith("… [cut]")).toBe(true);
+  });
+
+  test("an ask after the newest reply is cut only when the draft cannot hold it", () => {
+    const failed = msg("assistant", "");
+    const ask = "Polyphemus counts his sheep. ".repeat(87).slice(0, 2500);
+    const draft = deterministicDraft([
+      msg("user", "Plan."),
+      msg("assistant", "Short."),
+      msg("user", ask),
+      failed,
+    ]);
+    expect(draft).toBe(["Asked: Plan.", "Answer: Short.", `Asked: ${ask}`].join("\n\n"));
+  });
+
+  test("cutting a newer ask after the newest reply leaves no gap before it", () => {
+    const failed = msg("assistant", "");
+    const paste = "Polyphemus counts his sheep. ".repeat(345);
+    const draft = deterministicDraft([
+      msg("user", "Plan."),
+      msg("assistant", "Reply."),
+      msg("user", "Ask one"),
+      failed,
+      msg("user", paste),
+      failed,
+    ]);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft).toContain(
+      "Answer: Reply.\n\nAsked: Ask one\n\nAsked: Polyphemus counts his sheep.",
+    );
+    expect(draft.endsWith("… [cut]")).toBe(true);
+
+    // Two long asks there: each keeps its front, marked.
+    const second = "Scylla waits on the left. ".repeat(200);
+    const both = deterministicDraft([
+      msg("assistant", "Reply."),
+      msg("user", paste),
+      failed,
+      msg("user", second),
+      failed,
+    ]);
+    expect(both.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(both).toContain("Answer: Reply.\n\nAsked: Polyphemus counts his sheep.");
+    expect(both).toContain("… [cut]\n\nAsked: Scylla waits on the left.");
+    expect(both.endsWith("… [cut]")).toBe(true);
+  });
+
+  test("a cut never splits a character outside the BMP", () => {
+    const wave = "\u{1F30A}";
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    // Either parity of the text before the cut puts one boundary inside a pair.
+    for (const pad of ["", "a"]) {
+      const front = deterministicDraft([
+        msg("user", pad + wave.repeat(3000)),
+        msg("assistant", "Ithaca."),
+      ]);
+      const end = deterministicDraft([msg("assistant", wave.repeat(3000) + pad)]);
+      for (const draft of [front, end]) {
+        expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+        expect(draft).not.toMatch(loneSurrogate);
+      }
+      expect(front).toContain(`${wave} … [cut]`);
+      expect(end.startsWith(`Answer: [cut] … ${wave}`)).toBe(true);
+    }
   });
 });
 

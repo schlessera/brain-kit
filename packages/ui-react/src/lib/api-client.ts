@@ -62,6 +62,17 @@ export class ApiRequestError extends Error {
 
 type Request = (url: string, init?: RequestInit) => Promise<Response>;
 
+const coalescingScopeByRequest = new WeakMap<Request, () => string | null>();
+
+/**
+ * @internal Bind an auth-context scope key to a transport so in-flight read
+ * coalescing never crosses auth locks or account epochs. Returning `null`
+ * disables coalescing so locked-state calls reach the transport guard directly.
+ */
+export function bindApiCoalescingScope(request: Request, getScope: () => string | null): void {
+  coalescingScopeByRequest.set(request, getScope);
+}
+
 /**
  * The errors last thrown while reading the body of a 2xx answer (#5464).
  * Each is thrown on as it is; only its stage is remembered here, so a caller
@@ -469,6 +480,53 @@ export function createBrainApi(
 
   async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     return readJson(await fetchResponse(path, init));
+  }
+
+  // Coalesce overlapping identical reads on this client instance (for example
+  // Voice live-service + persona on the same render, or hover prefetch + click)
+  // without holding stale results past settlement or crossing auth epochs.
+  const getCoalescingScope = coalescingScopeByRequest.get(request);
+  const currentCoalescingScope = () => (getCoalescingScope ? getCoalescingScope() : "default");
+  let voiceSettingsInFlight: { scope: string; promise: Promise<VoiceSettingsResponse> } | null =
+    null;
+  let modulesListInFlight: {
+    scope: string;
+    promise: Promise<{ enabled: ConfiguredModule[]; available: unknown[] }>;
+  } | null = null;
+  const moduleSettingsInFlight = new Map<
+    string,
+    { scope: string; promise: Promise<ModuleSettingsSnapshot> }
+  >();
+
+  function sharedVoiceSettings(): Promise<VoiceSettingsResponse> {
+    const scope = currentCoalescingScope();
+    if (scope === null) {
+      voiceSettingsInFlight = null;
+      return fetchJson<VoiceSettingsResponse>("/settings/voice", { cache: "no-store" });
+    }
+    if (!voiceSettingsInFlight || voiceSettingsInFlight.scope !== scope) {
+      const entry = {
+        scope,
+        promise: fetchJson<VoiceSettingsResponse>("/settings/voice", {
+          cache: "no-store",
+        }).finally(() => {
+          if (voiceSettingsInFlight === entry) voiceSettingsInFlight = null;
+        }),
+      };
+      voiceSettingsInFlight = entry;
+    }
+    return voiceSettingsInFlight.promise;
+  }
+
+  function clearModuleInFlight(name: string) {
+    modulesListInFlight = null;
+    moduleSettingsInFlight.delete(name);
+  }
+
+  function clearAllReadInFlight() {
+    voiceSettingsInFlight = null;
+    modulesListInFlight = null;
+    moduleSettingsInFlight.clear();
   }
 
   async function safetyReview(
@@ -944,6 +1002,7 @@ export function createBrainApi(
 
     /** Complete SSE terminal result; a lost stream rejects without retrying the POST. */
     brainSync: async (): Promise<{ success: boolean; message: string }> => {
+      clearAllReadInFlight();
       let response: Response;
       try {
         response = await fetchResponse("/brain/sync", {
@@ -951,10 +1010,15 @@ export function createBrainApi(
           headers: { Accept: "text/event-stream" },
         });
       } catch (cause) {
+        clearAllReadInFlight();
         if (cause instanceof ApiRequestError) throw cause;
         throw new Error("Sync result incomplete: request failed", { cause });
       }
-      return readSyncResult(response);
+      try {
+        return await readSyncResult(response);
+      } finally {
+        clearAllReadInFlight();
+      }
     },
 
     brainAdd: (content: string, opts?: { type?: string; title?: string; tags?: string[] }) =>
@@ -1023,42 +1087,66 @@ export function createBrainApi(
       }),
 
     /** The saved default live-conversation service and its revision (#3616). Never opens a provider. */
-    liveSettings: () => fetchJson<VoiceLiveSettings>("/settings/voice", { cache: "no-store" }),
-    saveLiveSettings: (update: VoiceLiveSettingsUpdate) =>
-      fetchJson<VoiceLiveSettings>("/settings/voice", {
+    liveSettings: (): Promise<VoiceLiveSettings> => sharedVoiceSettings(),
+    saveLiveSettings: (update: VoiceLiveSettingsUpdate) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<VoiceLiveSettings>("/settings/voice", {
         method: "PUT",
         body: JSON.stringify({
           defaultProvider: update.defaultProvider,
           revision: update.revision,
         }),
-      }),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
+    },
     /** Live-conversation personas (#3617): Standard first, then by name. Never instruction text. */
     livePersonas: () =>
       fetchJson<LivePersonaListResponse>("/voice/personas", { cache: "no-store" }),
     /** One persona with its plain-text instructions. */
     livePersona: (id: string) =>
       fetchJson<LivePersona>(`/voice/personas/${encodeURIComponent(id)}`, { cache: "no-store" }),
-    createLivePersona: (request: LivePersonaCreateRequest) =>
-      fetchJson<LivePersona>("/voice/personas", { method: "POST", body: JSON.stringify(request) }),
+    createLivePersona: (request: LivePersonaCreateRequest) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<LivePersona>("/voice/personas", {
+        method: "POST",
+        body: JSON.stringify(request),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
+    },
     /** 409 `PERSONA_CHANGED` when `baseRevision` is no longer the file's revision. */
-    updateLivePersona: (id: string, request: LivePersonaUpdateRequest) =>
-      fetchJson<LivePersona>(`/voice/personas/${encodeURIComponent(id)}`, {
+    updateLivePersona: (id: string, request: LivePersonaUpdateRequest) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<LivePersona>(`/voice/personas/${encodeURIComponent(id)}`, {
         method: "PUT",
         body: JSON.stringify(request),
-      }),
-    deleteLivePersona: async (id: string, baseRevision: string) => {
-      await fetchResponse(
-        `/voice/personas/${encodeURIComponent(id)}?baseRevision=${encodeURIComponent(baseRevision)}`,
-        { method: "DELETE" },
-      );
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
     },
-    voiceSettings: () => fetchJson<VoiceSettingsResponse>("/settings/voice", { cache: "no-store" }),
+    deleteLivePersona: async (id: string, baseRevision: string) => {
+      voiceSettingsInFlight = null;
+      try {
+        await fetchResponse(
+          `/voice/personas/${encodeURIComponent(id)}?baseRevision=${encodeURIComponent(baseRevision)}`,
+          { method: "DELETE" },
+        );
+      } finally {
+        voiceSettingsInFlight = null;
+      }
+    },
+    voiceSettings: () => sharedVoiceSettings(),
     /** 409 `LIVE_PERSONA_CHANGED` when the selection's revision moved on. */
-    saveLivePersonaSelection: (value: string, revision: number) =>
-      fetchJson<VoiceSettingsResponse>("/settings/voice", {
+    saveLivePersonaSelection: (value: string, revision: number) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<VoiceSettingsResponse>("/settings/voice", {
         method: "PUT",
         body: JSON.stringify({ persona: { value, revision } }),
-      }),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
+    },
 
     /** @deprecated use voiceSession(); kept during client transition. */
     voiceToken: () => fetchJson<VoiceTokenResponse>("/voice/token", { method: "POST" }),
@@ -1128,33 +1216,79 @@ export function createBrainApi(
     /** Custom + built-in skills, as managed from Settings → Skills. */
     skillsList: () => fetchJson<{ skills: SkillEntry[] }>("/skills"),
 
-    modulesList: () => fetchJson<{ enabled: ConfiguredModule[]; available: unknown[] }>("/modules"),
-    moduleSettings: (name: string) =>
-      fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings`),
+    modulesList: () => {
+      const scope = currentCoalescingScope();
+      if (scope === null) {
+        modulesListInFlight = null;
+        return fetchJson<{ enabled: ConfiguredModule[]; available: unknown[] }>("/modules");
+      }
+      if (!modulesListInFlight || modulesListInFlight.scope !== scope) {
+        const entry = {
+          scope,
+          promise: fetchJson<{ enabled: ConfiguredModule[]; available: unknown[] }>(
+            "/modules",
+          ).finally(() => {
+            if (modulesListInFlight === entry) modulesListInFlight = null;
+          }),
+        };
+        modulesListInFlight = entry;
+      }
+      return modulesListInFlight.promise;
+    },
+    moduleSettings: (name: string) => {
+      const scope = currentCoalescingScope();
+      if (scope === null) {
+        moduleSettingsInFlight.delete(name);
+        return fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings`);
+      }
+      let entry = moduleSettingsInFlight.get(name);
+      if (!entry || entry.scope !== scope) {
+        const next = {
+          scope,
+          promise: fetchJson<ModuleSettingsSnapshot>(
+            `/modules/${encodeURIComponent(name)}/settings`,
+          ).finally(() => {
+            if (moduleSettingsInFlight.get(name) === next) moduleSettingsInFlight.delete(name);
+          }),
+        };
+        moduleSettingsInFlight.set(name, next);
+        entry = next;
+      }
+      return entry.promise;
+    },
     moduleSettingsPreview: (name: string, values: Record<string, unknown>) =>
       fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings/preview`, {
         method: "POST",
         body: JSON.stringify({ values }),
       }),
-    moduleSettingsSave: (name: string, values: Record<string, unknown>, revision: string) =>
-      fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings`, {
+    moduleSettingsSave: (name: string, values: Record<string, unknown>, revision: string) => {
+      clearModuleInFlight(name);
+      return fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings`, {
         method: "PUT",
         headers: { "If-Match": revision },
         body: JSON.stringify({ values }),
-      }),
+      }).finally(() => {
+        clearModuleInFlight(name);
+      });
+    },
     moduleMigrationPreview: (name: string) =>
       fetchJson<ModuleSettingsMigrationPreview>(
         `/modules/${encodeURIComponent(name)}/migration/preview`,
         { method: "POST", body: "{}" },
       ),
-    moduleMigrationApply: (name: string, revision: string) =>
-      fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/migration`, {
+    moduleMigrationApply: (name: string, revision: string) => {
+      clearModuleInFlight(name);
+      return fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/migration`, {
         method: "POST",
         headers: { "If-Match": revision },
         body: "{}",
-      }),
-    moduleState: (name: string, state: "active" | "dormant") =>
-      fetchJson<{
+      }).finally(() => {
+        clearModuleInFlight(name);
+      });
+    },
+    moduleState: (name: string, state: "active" | "dormant") => {
+      clearModuleInFlight(name);
+      return fetchJson<{
         module: string;
         state: "active" | "dormant";
         changed: boolean;
@@ -1162,68 +1296,109 @@ export function createBrainApi(
       }>(`/modules/${encodeURIComponent(name)}/state`, {
         method: "POST",
         body: JSON.stringify({ state }),
-      }),
-    moduleAction: (name: string, id: string) =>
-      fetchJson<unknown>(`/modules/${encodeURIComponent(name)}/actions/${encodeURIComponent(id)}`, {
-        method: "POST",
-        body: "{}",
-      }),
+      }).finally(() => {
+        clearModuleInFlight(name);
+      });
+    },
+    moduleAction: (name: string, id: string) => {
+      clearModuleInFlight(name);
+      return fetchJson<unknown>(
+        `/modules/${encodeURIComponent(name)}/actions/${encodeURIComponent(id)}`,
+        {
+          method: "POST",
+          body: "{}",
+        },
+      ).finally(() => {
+        clearModuleInFlight(name);
+      });
+    },
 
     /** One skill's SKILL.md and file list (builtins read-only). */
     skillGet: (name: string) => fetchJson<SkillDetail>(`/skills/${encodeURIComponent(name)}`),
 
     /** Create a custom skill; runs `brain skills sync` server-side. */
-    skillCreate: (name: string, content: string) =>
-      fetchJson<{ skill: SkillEntry; warning?: string }>("/skills", {
+    skillCreate: (name: string, content: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ skill: SkillEntry; warning?: string }>("/skills", {
         method: "POST",
         body: JSON.stringify({ name, content }),
-      }),
+      }).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Replace a custom skill's SKILL.md. */
-    skillUpdate: (name: string, content: string) =>
-      fetchJson<{ skill: SkillEntry; warning?: string }>(`/skills/${encodeURIComponent(name)}`, {
-        method: "PUT",
-        body: JSON.stringify({ content }),
-      }),
+    skillUpdate: (name: string, content: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ skill: SkillEntry; warning?: string }>(
+        `/skills/${encodeURIComponent(name)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ content }),
+        },
+      ).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Enable/disable a custom skill (applies to every backend at once). */
-    skillSetEnabled: (name: string, enabled: boolean) =>
-      fetchJson<{ skill: SkillEntry; warning?: string }>(
+    skillSetEnabled: (name: string, enabled: boolean) => {
+      modulesListInFlight = null;
+      return fetchJson<{ skill: SkillEntry; warning?: string }>(
         `/skills/${encodeURIComponent(name)}/enabled`,
         { method: "POST", body: JSON.stringify({ enabled }) },
-      ),
+      ).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Delete a custom skill permanently. */
-    skillRemove: (name: string) =>
-      fetchJson<{ ok: boolean; warning?: string }>(`/skills/${encodeURIComponent(name)}`, {
+    skillRemove: (name: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ ok: boolean; warning?: string }>(`/skills/${encodeURIComponent(name)}`, {
         method: "DELETE",
-      }),
+      }).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Install skill(s) from an uploaded ZIP archive. */
     skillInstallZip: async (file: File, overwrite: boolean) => {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("overwrite", overwrite ? "true" : "false");
-      // Raw fetch: the browser must set the multipart boundary itself.
-      const res = await request(`${getBase()}/skills/install/zip`, {
-        method: "POST",
-        body: form,
-      });
-      const body = (await res.json().catch(() => null)) as {
-        outcomes?: SkillInstallOutcome[];
-        warning?: string;
-        error?: string;
-      } | null;
-      if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
-      return body as { outcomes: SkillInstallOutcome[]; warning?: string };
+      modulesListInFlight = null;
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("overwrite", overwrite ? "true" : "false");
+        // Raw fetch: the browser must set the multipart boundary itself.
+        const res = await request(`${getBase()}/skills/install/zip`, {
+          method: "POST",
+          body: form,
+        });
+        const body = (await res.json().catch(() => null)) as {
+          outcomes?: SkillInstallOutcome[];
+          warning?: string;
+          error?: string;
+        } | null;
+        if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
+        return body as { outcomes: SkillInstallOutcome[]; warning?: string };
+      } finally {
+        modulesListInFlight = null;
+      }
     },
 
     /** Install skill(s) from a GitHub repository (owner/repo or URL). */
-    skillInstallGitHub: (source: string, overwrite: boolean, ref?: string) =>
-      fetchJson<{ outcomes: SkillInstallOutcome[]; warning?: string }>("/skills/install/github", {
-        method: "POST",
-        body: JSON.stringify({ source, overwrite, ...(ref ? { ref } : {}) }),
-      }),
+    skillInstallGitHub: (source: string, overwrite: boolean, ref?: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ outcomes: SkillInstallOutcome[]; warning?: string }>(
+        "/skills/install/github",
+        {
+          method: "POST",
+          body: JSON.stringify({ source, overwrite, ...(ref ? { ref } : {}) }),
+        },
+      ).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Tools remembered as "always allow" (auto-approved without a card). */
     toolPermissions: () => fetchJson<{ tools: string[] }>("/tool-permissions"),
@@ -1447,8 +1622,11 @@ export function createBrainApi(
 
     activityInbox: () => fetchJson<{ intents: ActivityIntent[] }>("/activity/inbox"),
 
-    activityInboxAck: (id: number) =>
-      fetchJson<{ ok: true }>(`/activity/inbox/${id}/ack`, { method: "POST" }),
+    activityInboxAck: (id: number, version?: number) =>
+      fetchJson<{ ok: true }>(
+        `/activity/inbox/${id}/ack${version === undefined ? "" : `?version=${version}`}`,
+        { method: "POST" },
+      ),
 
     activityInboxAckAll: () =>
       fetchJson<{ acknowledged: number }>("/activity/inbox/ack-all", { method: "POST" }),

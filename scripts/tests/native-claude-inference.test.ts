@@ -162,8 +162,29 @@ test("startClaudeNativeInference enforces host key, preserves offline fetch guar
     const r3 = parseSseToolUse(await postMessages(toolsAfterDiscovery));
     expect(r3).toBeNull();
 
+    // A title-schema request is the session's title (#5694); any other tool-free request is a helper.
+    for (const outputConfig of [
+      { format: { type: "json_schema", schema: { properties: { title: { type: "string" } } } } },
+      undefined,
+    ]) {
+      const helper = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": CLAUDE_HOST_KEY },
+        body: JSON.stringify({
+          model: inference.model,
+          messages: [
+            { role: "user", content: "<session>\nOdysseus requests the record.\n</session>" },
+          ],
+          ...(outputConfig ? { output_config: outputConfig } : {}),
+        }),
+      });
+      expect(helper.status).toBe(200);
+    }
+
     const captured = inference.capture();
-    const summary = verifyClaudeProviderHistory(captured.exchanges, captured.auxiliaryExchanges);
+    expect(captured.titleRequests, "TITLE_REQUEST_COUNTED_APART").toBe(1);
+    expect(captured.auxiliaryExchanges, "OTHER_HELPER_STILL_AUXILIARY").toBe(1);
+    const summary = verifyClaudeProviderHistory(captured.exchanges, 0);
     expect(summary).toEqual({
       conversations: 1,
       mainExchanges: 4,

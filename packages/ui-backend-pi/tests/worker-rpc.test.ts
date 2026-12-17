@@ -12,6 +12,7 @@ import {
   bashLockKey,
   compileConfirmPatterns,
   DEFAULT_CONFIRM_BASH_PATTERNS,
+  SAFETY_ADMISSION_REFUSALS,
   type BackendBridge,
   type KeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
@@ -30,6 +31,7 @@ import type { PiApplicationReceipt } from "../src/worker-receipts";
 import { makeMockBridge } from "./mock-bridge";
 import { staleAfterTicket } from "./stale-admission";
 import { rememberPiAdmission } from "../src/tool-admission";
+import { SAFETY_UNSETTLED_AFTER_EFFECT } from "../src/worker-rpc";
 
 let root: string;
 beforeEach(() => {
@@ -558,13 +560,32 @@ test("an allow the collector's last check refuses is denied, and its grant never
 test("a permission whose safety goes stale during the wait after its dispatch ticket is denied and leaves no grant", async () => {
   // The final admission validates again after the last pending wait (#4767).
   const { admissionSafety, inputSafety, log } = staleAfterTicket();
-  const { context, dispatch } = harness({}, { admissionSafety, inputSafety });
+  const reported: unknown[] = [];
+  const { context, dispatch } = harness(
+    {},
+    {
+      admissionSafety,
+      inputSafety,
+      activity: (event) => {
+        if (event.kind === "permission_denied") reported.push(event);
+      },
+    },
+  );
   const answer = await dispatch(
     rpc("permission", "read_file", { path: "notes/ithaca.md" }, "call-stale"),
   );
+  // The refusal is reported with its cause's text (#5711).
+  expect(reported, "PI_PERMIT_STALE_REFUSAL_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-stale",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.authority_changed,
+    },
+  ]);
   expect(answer, "PI_PERMIT_STALE_AFTER_WAIT_IS_DENIED").toMatchObject({
     behavior: "deny",
-    message: expect.stringContaining("Safety or authority changed"),
+    message: expect.stringContaining("authority, scope or policy changed"),
   });
   expect(context.grants.has("call-stale"), "PI_PERMIT_STALE_AFTER_WAIT_LEAVES_NO_GRANT").toBe(
     false,
@@ -594,7 +615,7 @@ test("a final bash admission whose safety goes stale during the wait after its d
   await expect(
     dispatch(rpc("admission", "bash", input, "call-stale")),
     "PI_ADMISSION_STALE_AFTER_WAIT_REJECTS",
-  ).rejects.toThrow("Safety or authority changed");
+  ).rejects.toThrow("authority, scope or policy changed");
   expect(log, "PI_ADMISSION_STALE_AFTER_WAIT_IS_REFUSED").toEqual([
     "prepare call-stale",
     "stale",
@@ -822,6 +843,170 @@ test.each([
     expect(recorded[0]).toContain("managed worktree");
   },
 );
+
+/** A view whose recording is still pending when its bounded wait ends (#5711). */
+function pendingAtDeadline(reported: unknown[]): Partial<BackendBridge> {
+  return {
+    admissionSafety: {
+      read: () => ({
+        evidenceRevision: "1",
+        trustRevision: "1",
+        authorityEpoch: "1",
+        scope: "ithaca",
+        policyHash: null,
+        restricted: false,
+        recordingAvailable: false,
+        recordingPending: true,
+        operationRecordingAvailable: true,
+        authorityCurrent: true,
+      }),
+      subscribe: () => () => {},
+    },
+    activity: (event) => {
+      if (event.kind === "permission_denied") reported.push(event);
+    },
+  };
+}
+
+test("a native file check refused before the write is reported; one after it says the write stands (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch, context } = harness(
+    { observeFile: (path) => ({ key: `key:${path}`, version: {} as never }) },
+    pendingAtDeadline(reported),
+  );
+  context.grants.set("call-1", {
+    name: "write_file",
+    input: JSON.stringify({ path: "notes/ithaca.md", content: "The guests feast." }),
+  });
+  const phase = (name: string) =>
+    dispatch(rpc("fileObservation", "write_file", { phase: name, path: "notes/ithaca.md" }));
+  await expect(phase("write_check"), "PI_WRITE_CHECK_REFUSES_WITH_CAUSE").rejects.toThrow(
+    SAFETY_ADMISSION_REFUSALS.recording_pending,
+  );
+  expect(reported, "PI_WRITE_CHECK_REFUSAL_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    },
+  ]);
+  await expect(phase("write_end"), "PI_WRITE_END_NEVER_SAYS_NOTHING_RAN").rejects.toThrow(
+    SAFETY_UNSETTLED_AFTER_EFFECT,
+  );
+  expect(reported, "PI_WRITE_END_IS_NO_ADMISSION_REFUSAL").toHaveLength(1);
+});
+
+test("a native write whose lock is refused as stale is reported (#5711)", async () => {
+  const reported: unknown[] = [];
+  const workerLock = { acquire: async () => () => {} } as unknown as KeyedLock;
+  const { dispatch, context } = harness({ workerLock }, pendingAtDeadline(reported));
+  mkdirSync(join(root, "notes"), { recursive: true });
+  context.grants.set("call-1", {
+    name: "write_file",
+    input: JSON.stringify({ path: "notes/ithaca.md", content: "The guests feast." }),
+  });
+  // No admission was remembered for the call, so its lock is refused as an invalid call.
+  await expect(
+    dispatch(rpc("lock", "write_file", { key: `path:${join(root, "notes/ithaca.md")}` })),
+    "PI_WRITE_LOCK_REFUSED",
+  ).rejects.toThrow(SAFETY_ADMISSION_REFUSALS.call_invalid);
+  expect(reported, "PI_WRITE_LOCK_REFUSAL_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.call_invalid,
+    },
+  ]);
+});
+
+/** A view that cannot be read at all (#5711). */
+function unreadable(reported: unknown[]): Partial<BackendBridge> {
+  return {
+    admissionSafety: {
+      read: () => {
+        throw new Error("Invalid live safety revision");
+      },
+      subscribe: () => () => {},
+    },
+    activity: (event) => {
+      if (event.kind === "permission_denied") reported.push(event);
+    },
+  };
+}
+
+test("an unreadable view refuses a native write check before it runs, reported; after it ran, the write stands (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch, context } = harness(
+    { observeFile: (path) => ({ key: `key:${path}`, version: {} as never }) },
+    unreadable(reported),
+  );
+  context.grants.set("call-1", {
+    name: "write_file",
+    input: JSON.stringify({ path: "notes/ithaca.md", content: "The guests feast." }),
+  });
+  const phase = (name: string) =>
+    dispatch(rpc("fileObservation", "write_file", { phase: name, path: "notes/ithaca.md" }));
+  await expect(phase("write_check"), "PI_UNREADABLE_WRITE_CHECK").rejects.toThrow(
+    SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+  );
+  expect(reported, "PI_UNREADABLE_WRITE_CHECK_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    },
+  ]);
+  await expect(phase("write_end"), "PI_UNREADABLE_WRITE_END_SAYS_IT_STANDS").rejects.toThrow(
+    SAFETY_UNSETTLED_AFTER_EFFECT,
+  );
+  expect(reported, "PI_UNREADABLE_WRITE_END_IS_NOT_REPORTED").toHaveLength(1);
+});
+
+test("a permission refused for safety is reported even without a collector (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch } = harness({}, { ...unreadable(reported), inputSafety: undefined });
+  const answer = await dispatch(
+    rpc("permission", "read_file", { path: "notes/ithaca.md" }, "call-bare"),
+  ).then(
+    (value) => value,
+    (error: unknown) => error,
+  );
+  const text =
+    answer instanceof Error ? answer.message : (answer as { message?: string } | null)?.message;
+  expect(text, "PI_BARE_PERMISSION_FIXED_TEXT").toBe(
+    SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+  );
+  expect(reported, "PI_BARE_PERMISSION_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-bare",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    },
+  ]);
+});
+
+test("a permission request carrying an after-effect phase is still an admission refusal and reported (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch } = harness({}, { ...unreadable(reported), inputSafety: undefined });
+  await dispatch(
+    rpc("permission", "read_file", { path: "notes/ithaca.md", phase: "write_end" }, "call-phase"),
+  ).then(
+    () => {},
+    () => {},
+  );
+  expect(reported, "PI_PERMISSION_PHASE_IGNORED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-phase",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    },
+  ]);
+});
 
 test("a bash call's result carries the host note on the Network cards it raised, without recording it as input (#5710)", async () => {
   const { createShellNetworkWindows } =

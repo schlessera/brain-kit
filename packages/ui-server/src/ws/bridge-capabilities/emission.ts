@@ -211,9 +211,14 @@ function offerRetry(ctx: BridgeContext, msg: ResultFrame): ResultFrame {
         { ...turn.retryRequest, ...(turn.providerId ? { providerId: turn.providerId } : {}) },
         turn.retryPrompt,
         msg.failure,
+        turn.retrySentAt,
       )
     ) {
-      return { ...msg, retryOfTurnId: turnId };
+      return {
+        ...msg,
+        retryOfTurnId: turnId,
+        ...(turn.retrySentAt !== undefined ? { retrySentAt: turn.retrySentAt } : {}),
+      };
     }
   }
   return msg;

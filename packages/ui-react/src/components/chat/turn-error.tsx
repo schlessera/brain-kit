@@ -2,22 +2,30 @@ import { useEffect, useState } from "react";
 import { TurnErrorCard } from "@schlessera/brain-ui-kit";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
+  HANDOFF_RETRY_NOT_FIRST,
   PROTOCOL_REV,
   SUBSCRIPTION_AUTH_INSTRUCTIONS,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
 import type { ChatMessage } from "../../stores/chat-store.js";
 import { useChatStore } from "../../stores/chat-store.js";
+import { useConnectionStore } from "../../stores/connection-store.js";
+import { useHandoffStore } from "../../stores/handoff-store.js";
+import { useProviderStore } from "../../stores/provider-store.js";
+import { failedAsk, mintHandoffId, retryOnProfiles } from "../../lib/handoff.js";
 import {
   failurePresentation,
   redactProviderMessage,
   providerMessageInclusion,
 } from "../../lib/turn-failure.js";
+import { resetMoment } from "../../lib/format-time.js";
 import { DiagnosticReview } from "../report/diagnostic-review.js";
 
 type Review = { mode: "copy" | "report"; initial: string };
 
 const REPORT_CLASSES: ReadonlySet<string> = new Set(Object.values(FIRST_PARTY_FAILURE_CLASSES));
+/** Failures another profile may well answer at once (#5692): a limit or an overload of this one. */
+const RETRY_ON_CLASSES: ReadonlySet<string> = new Set(["rate_limit", "overloaded"]);
 
 /** Count down to the reported absolute reset; replay never starts a new delay. */
 function useResetCountdown(resetsAt: number | undefined) {
@@ -34,7 +42,14 @@ function useResetCountdown(resetsAt: number | undefined) {
     tick();
     return () => clearTimeout(timer);
   }, [resetsAt]);
-  return resetsAt === undefined ? 0 : Math.max(0, Math.ceil((resetsAt - now) / 1000));
+  return { remaining: resetsAt === undefined ? 0 : Math.max(0, resetsAt - now), now };
+}
+
+/** A reset at most an hour away counts down; a farther one says when it resets (#5712). */
+function retryWaitLabel(resetsAt: number, remaining: number, now: number): string {
+  return remaining > 3_600_000
+    ? `Retry · resets ${resetMoment(resetsAt, now)}`
+    : `Retry · in ${Math.ceil(remaining / 1000)}s`;
 }
 
 export function TurnError({ message, latest }: { message: ChatMessage; latest: boolean }) {
@@ -58,7 +73,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     pending?.failedTurnId === message.retryOfTurnId &&
     pending?.state === "unknown";
   const presentation = failurePresentation(failure);
-  const resetSeconds = useResetCountdown(
+  const reset = useResetCountdown(
     latest && presentation.retry && message.retryOfTurnId ? failure.resetsAt : undefined,
   );
   // A failure the host replayed (it carries no `failureLive`) is not the
@@ -66,6 +81,76 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
   const [announce] = useState(message.failureLive);
   const [review, setReview] = useState<Review | null>(null);
   const [notice, setNotice] = useState("");
+  // Retry on another runnable profile (#5692), when the host keeps this request and says it can.
+  const retryOnSupported = useHandoffStore((s) => s.retrySupported === true);
+  const available = useProviderStore((s) => s.available);
+  // This chat's own profile, never another chat's pin: unknown rules out its whole backend instead.
+  const failedProfileId = useChatStore((s) => (sessionId ? s.profileIds[sessionId] : undefined));
+  const connected = useConnectionStore((s) => s.wsStatus === "connected");
+  const messages = useChatStore((s) => (sessionId ? s.buffers[sessionId]?.messages : undefined));
+  const retryOnSheet = useHandoffStore((s) =>
+    s.sheet?.retry && s.sheet.retry.failedTurnId === message.retryOfTurnId ? s.sheet.retry : null,
+  );
+  // This failure's last one-click Retry-on, by its handle, or, once a replay dropped the handle (the host consumed
+  // the request, perhaps for that very Retry-on), by the latest failure of its source chat.
+  const retryOutcome = useHandoffStore((s) => {
+    const outcome = sessionId ? s.retryOutcomes[sessionId] : undefined;
+    return outcome &&
+      (message.retryOfTurnId
+        ? outcome.failedTurnId === message.retryOfTurnId
+        : latest && message.turnId === outcome.failedTurnId)
+      ? outcome
+      : null;
+  });
+  const checkLabel = (providerId: string) =>
+    available.find((profile) => profile.id === providerId)?.label ?? "the other profile";
+  const asked = failedAsk(messages, message.id);
+  const retryOn =
+    latest &&
+    retryOnSupported &&
+    Boolean(sessionId) &&
+    Boolean(message.retryOfTurnId) &&
+    RETRY_ON_CLASSES.has(failure.errorClass) &&
+    asked !== null
+      ? retryOnProfiles(available, failedProfileId, backend)
+      : [];
+  const retryingOn = retryOnSheet?.verbatim ? retryOnSheet.providerId : null;
+  function retryOnProfile(providerId: string) {
+    if (!sessionId || !message.retryOfTurnId || !asked) return;
+    const store = root.stores.handoff.getState();
+    const failedTurnId = message.retryOfTurnId;
+    // A chat's first message goes over as it was, in one click; any later one is reviewed first. So is one the host
+    // said was not the first (it may know of an earlier message this view does not show). Any other refusal leaves
+    // the next click a one-click retry.
+    const verbatim =
+      asked.first &&
+      !(retryOutcome?.kind === "refused" && retryOutcome.message === HANDOFF_RETRY_NOT_FIRST);
+    store.setRetryOutcome(sessionId, null);
+    store.open(sessionId, verbatim ? store.retryKey(failedTurnId, providerId) : mintHandoffId(), {
+      retry: {
+        failedTurnId,
+        providerId,
+        verbatim,
+        text: message.retryText ?? asked.ask.content,
+        ...(asked.ask.attachmentFiles?.length
+          ? { attachmentFiles: asked.ask.attachmentFiles }
+          : {}),
+        ...(asked.ask.files?.length ? { files: asked.ask.files } : {}),
+        // A handoff's own first message keeps its shape on the new chat (a chained Retry-on).
+        ...(asked.ask.source === "handoff"
+          ? {
+              firstOffset: asked.ask.retried
+                ? asked.ask.retried.offset
+                : (message.retryText ?? asked.ask.content).length,
+            }
+          : {}),
+        ...(asked.ask.attachmentCount || asked.ask.attachments?.length
+          ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
+          : {}),
+        ...(message.retrySentAt !== undefined ? { sentAt: message.retrySentAt } : {}),
+      },
+    });
+  }
   useEffect(() => {
     if (!message.failureLive) return;
     root.stores.chat.getState().settleAnnouncement(sessionId, message.id, "failureLive");
@@ -115,11 +200,11 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
               ? "Check delivery"
               : busy
                 ? "Retrying…"
-                : resetSeconds > 0
-                  ? `Retry · in ${resetSeconds}s`
+                : reset.remaining > 0
+                  ? retryWaitLabel(failure.resetsAt!, reset.remaining, reset.now)
                   : "Retry",
             primary: true,
-            disabled: busy || (!uncertain && resetSeconds > 0),
+            disabled: busy || (!uncertain && reset.remaining > 0),
             onClick: () => {
               if (uncertain && sessionId) {
                 root.connection.checkRetryDelivery(sessionId);
@@ -133,6 +218,31 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
           },
         ]
       : []),
+    // An unanswered Retry-on whose handle a replay dropped: the same key again only asks for the chat it made.
+    ...(retryOutcome?.kind === "uncertain" && !message.retryOfTurnId
+      ? [
+          {
+            label: `Check the new chat on ${checkLabel(retryOutcome.providerId)}`,
+            primary: true,
+            disabled: busy || !connected || retryingOn !== null,
+            onClick: () => {
+              const store = root.stores.handoff.getState();
+              store.setRetryOutcome(retryOutcome.sourceSessionId, null);
+              store.open(retryOutcome.sourceSessionId, retryOutcome.handoffId, {
+                retry: { ...retryOutcome.retry, checkOnly: true },
+              });
+            },
+          },
+        ]
+      : []),
+    ...retryOn.map((profile, index) => ({
+      label:
+        retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
+      // The first is the way forward while Retry waits on a reset.
+      primary: index === 0 && reset.remaining > 0,
+      disabled: busy || !connected || retryingOn !== null,
+      onClick: () => retryOnProfile(profile.id),
+    })),
     {
       label: failure.authAction ? "Copy instructions" : "Copy details",
       primary: !canContinue && (!presentation.retry || !latest || !message.retryOfTurnId),
@@ -164,7 +274,11 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
             ? "Delivery is unconfirmed. Check delivery before sending another turn."
             : pending?.state === "refused"
               ? pending.message
-              : notice
+              : retryOutcome?.kind === "refused"
+                ? `Couldn't retry on another profile: ${retryOutcome.message ?? "the new chat wasn't created."}`
+                : retryOutcome?.kind === "uncertain"
+                  ? "Didn't hear back about the new chat. Checking again on the same profile won't start a second one."
+                  : notice
         }
         retryWarning={latest && presentation.retry && Boolean(message.retryOfTurnId)}
       />
