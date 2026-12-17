@@ -103,6 +103,43 @@ describe("renderFastMarkdown", () => {
     const fourSpaceContent = renderHtml(["```ts", "    ```", "const knots = 8;", "```"].join("\n"));
     expect(fourSpaceContent).not.toBeNull();
     expect(fourSpaceContent!).toContain("    ```\nconst knots = 8;\n");
+
+    // CommonMark §4.2: trailing # without preceding space stays part of heading text.
+    expect(renderHtml("## C#")).toBe("<h2>C#</h2>");
+    expect(renderHtml("## C# ##")).toBe("<h2>C#</h2>");
+
+    // Block starts containing `|` immediately after a GFM table terminate the table instead of becoming rows.
+    const tableThenBlocks = renderHtml(
+      [
+        "| Island | Bearing |",
+        "| - | - |",
+        "| Ithaca | East |",
+        "# H | S",
+        "> q | r",
+        "- a | b",
+      ].join("\n"),
+    );
+    expect(tableThenBlocks).not.toBeNull();
+    expect(tableThenBlocks!).toContain("</table>\n<h1>H | S</h1>");
+    expect(tableThenBlocks!).toContain("<blockquote><p>q | r</p></blockquote>");
+    expect(tableThenBlocks!).toContain("<ul><li>a | b</li></ul>");
+
+    // Thematic break `- - -` inside a list ends the list and renders <hr/> rather than <li>- -</li>.
+    const listThenHr = renderHtml(["- Check sails", "- - -"].join("\n"));
+    expect(listThenHr).not.toBeNull();
+    expect(listThenHr!).toBe("<ul><li>Check sails</li></ul>\n<hr/>");
+
+    // Link label with inline code containing `]` parses cleanly without truncating the label.
+    const codeInLink = renderHtml("[`a]b`](notes/file.md)");
+    expect(codeInLink).not.toBeNull();
+    expect(codeInLink!).toContain(
+      '<a href="notes/file.md" data-raw-href="notes/file.md"><code>a]b</code></a>',
+    );
+
+    // Single isolated tilde and snake_case stay on the fast path.
+    expect(renderHtml("About ~50% of snake_case_items")).toBe(
+      "<p>About ~50% of snake_case_items</p>",
+    );
   });
 
   test("falls back to null on raw HTML, HTML entities, footnotes, reference links, autolinks, unsafe URLs, and CommonMark/GFM edge cases", () => {
@@ -128,10 +165,17 @@ describe("renderFastMarkdown", () => {
       // Fence info strings with spaces & indented opening fences
       "```ts title=voyage\nconst x = 1;\n```",
       "  ```ts\n  const x = 1;\n  ```",
-      // Emphasis wrapping inline code
+      // Emphasis wrapping inline code or links with markers, single-tilde GFM, and punctuation-preceded _
       "Check *`oars`* before launch",
       "Check **`a**b`** before launch",
       "Check ~~`a~~b`~~ before launch",
+      "**[foo](notes/a**b.md)**",
+      "~~[foo](notes/a~~b.md)~~",
+      "Single ~deleted~ text",
+      "Punctuation foo-_bar_ emphasis",
+      "Double __bold__ underscore",
+      // Lazy list continuation
+      "- first item\nlazy continuation line",
       // 1-3 space indented headings, lists, and blockquotes
       "  # Indented heading",
       "  - Indented bullet",

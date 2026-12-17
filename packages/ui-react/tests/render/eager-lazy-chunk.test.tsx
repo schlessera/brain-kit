@@ -2,10 +2,16 @@ import { registerDom, unregisterDom } from "./dom.js";
 registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Component, useState, type ReactNode } from "react";
+import { Component, Suspense, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { eagerLazyChunk, isStaleChunk, StaleChunkError } from "../../src/lib/lazy-chunk.js";
+import {
+  eagerLazyChunk,
+  isStaleChunk,
+  lazyChunk,
+  StaleChunkError,
+} from "../../src/lib/lazy-chunk.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
+import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 
@@ -148,6 +154,47 @@ describe("eagerLazyChunk", () => {
       view.unmount();
     } finally {
       console.error = prevError;
+      root.dispose();
+    }
+  });
+
+  test("SubagentView focuses BackButton once lazy Suspense resolves without needing spanId to change", async () => {
+    const root = createBrainUiRoot();
+    let resolveView!: (mod: { default: typeof SubagentView }) => void;
+    const LazySub = lazyChunk<typeof SubagentView>(
+      () =>
+        new Promise((resolve) => {
+          resolveView = resolve;
+        }),
+    );
+    let capturedBack: HTMLButtonElement | null = null;
+    function Host() {
+      const backRef = useRef<HTMLButtonElement>(null);
+      return (
+        <BrainUiProvider root={root}>
+          <Suspense fallback={null}>
+            <LazySub
+              spanId="span-1"
+              backRef={(el) => {
+                backRef.current = el;
+                capturedBack = el;
+              }}
+            />
+          </Suspense>
+        </BrainUiProvider>
+      );
+    }
+    try {
+      const view = render(<Host />);
+      expect(capturedBack).toBeNull();
+      await act(async () => {
+        resolveView({ default: SubagentView });
+        await Promise.resolve();
+      });
+      expect(capturedBack).not.toBeNull();
+      expect(document.activeElement).toBe(capturedBack);
+      view.unmount();
+    } finally {
       root.dispose();
     }
   });

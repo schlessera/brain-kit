@@ -73,6 +73,9 @@ export function useHashRoutes(): void {
           root.stores.ui.getState().openSettings("storage");
         });
       },
+      (error: unknown) => {
+        if (!cancelled) console.error("[hash-routes] Failed to load storage guidance.", error);
+      },
     );
     return () => {
       cancelled = true;

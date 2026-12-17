@@ -72,7 +72,7 @@ function destinationWhy(
  * and edits; nothing reaches the destination before `Start new chat`, and
  * starting it grants no tool permission.
  */
-export function HandoffSheet() {
+export function HandoffSheet({ settlesAtOpen }: { settlesAtOpen?: number } = {}) {
   const root = useBrainUiRoot();
   const sheet = useHandoffStore((s) => s.sheet);
   // Stable across renders: the review's cleanup (which stops a running
@@ -87,6 +87,7 @@ export function HandoffSheet() {
       handoffId={sheet.handoffId}
       awaitHistory={sheet.awaitHistory === true}
       preferSourceProfile={sheet.preferSourceProfile === true}
+      settlesAtOpen={settlesAtOpen}
       send={send}
     />
   );
@@ -97,6 +98,7 @@ function HandoffReview({
   handoffId,
   awaitHistory,
   preferSourceProfile,
+  settlesAtOpen: initialSettlesProp,
   send,
 }: {
   sourceSessionId: string;
@@ -104,6 +106,8 @@ function HandoffReview({
   /** The source was just opened: snapshot its fresh history, not a cached buffer. */
   awaitHistory: boolean;
   preferSourceProfile: boolean;
+  /** Captured synchronously when the sheet opened, before lazy chunk load. */
+  settlesAtOpen?: number;
   send: (message: ClientMessage) => boolean | void;
 }) {
   const root = useBrainUiRoot();
@@ -173,7 +177,7 @@ function HandoffReview({
   // now and for one already open that is replaying as the review opens.
   const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
   const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
-  const [settlesAtOpen] = useState(historySettled);
+  const [settlesAtOpen] = useState(() => initialSettlesProp ?? historySettled);
   const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
   const lateAfterTyping = useRef(false);
   // Read at the moment a late replay lands, without restarting the history wait on every keystroke.

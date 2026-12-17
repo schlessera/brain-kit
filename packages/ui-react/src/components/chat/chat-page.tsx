@@ -115,35 +115,16 @@ import type { TrackerState } from "../../lib/trackers.js";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { FIRST_CONTROL, focusFirst, openModal } from "../../lib/destination-start.js";
 import { primeClientEnvironment, READING_COLUMN_ATTR } from "../../lib/client-environment.js";
+import { OutgoingSnapshots } from "./outgoing-snapshots.js";
 const LazyMarkupEditorHost = lazyChunk(() =>
   import("../images/markup-editor.js").then((m) => ({ default: m.MarkupEditorHost })),
 );
 const LazySubagentView = lazyChunk(() =>
   import("./subagent-view.js").then((m) => ({ default: m.SubagentView })),
 );
-const LazyOutgoingSnapshots = lazyChunk(() =>
-  import("./outgoing-snapshots.js").then((m) => ({ default: m.OutgoingSnapshots })),
-);
 const LazyUnconfirmedSends = lazyChunk(() =>
   import("./unconfirmed-sends.js").then((m) => ({ default: m.UnconfirmedSends })),
 );
-
-function OutgoingSnapshotsGate() {
-  const hasAny = useRootStore("drafts", (s) => {
-    if (!s.snapshotsOn) return false;
-    for (const k in s.drafts) {
-      const snaps = s.drafts[k]?.snapshots;
-      if (snaps && snaps.length > 0) return true;
-    }
-    return false;
-  });
-  if (!hasAny) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazyOutgoingSnapshots />
-    </Suspense>
-  );
-}
 
 function UnconfirmedSendsGate() {
   const hasAny = useRootStore("drafts", (s) => {
@@ -319,14 +300,25 @@ function MarkupEditorGate(props: {
   );
 }
 
-function HandoffSheetGate() {
-  const active = useHandoffStore((s) => s.sheet !== null);
-  if (!active) return null;
+function HandoffSheetOpened({ sourceSessionId }: { sourceSessionId: string }) {
+  const root = useBrainUiRoot();
+  // Capture historySettles synchronously when the sheet opens, before the lazy
+  // chunk loads, so a fast session_history replay settling during chunk fetch
+  // is never missed by HandoffReview.
+  const [settlesAtOpen] = useState(
+    () => root.stores.chat.getState().historySettles[sourceSessionId] ?? 0,
+  );
   return (
     <Suspense fallback={null}>
-      <LazyHandoffSheet />
+      <LazyHandoffSheet settlesAtOpen={settlesAtOpen} />
     </Suspense>
   );
+}
+
+function HandoffSheetGate() {
+  const sheet = useHandoffStore((s) => s.sheet);
+  if (!sheet) return null;
+  return <HandoffSheetOpened key={sheet.handoffId} sourceSessionId={sheet.sourceSessionId} />;
 }
 
 /**
@@ -1659,7 +1651,7 @@ export function ChatPage() {
                     <div className="h-full overflow-y-auto pt-14">
                       <div className="px-4 md:px-6">
                         <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
-                          <OutgoingSnapshotsGate />
+                          <OutgoingSnapshots />
                           <UnconfirmedSendsGate />
                         </div>
                       </div>
@@ -1675,7 +1667,7 @@ export function ChatPage() {
                       {unlinked && <MarkAsSeen onMark={markSeen} />}
                       <div className="px-4 md:px-6">
                         <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
-                          <OutgoingSnapshotsGate />
+                          <OutgoingSnapshots />
                           <UnconfirmedSendsGate />
                         </div>
                       </div>
@@ -1884,7 +1876,7 @@ export function ChatPage() {
                         {/* Live frames drawn before the history arrived (#1328). */}
                         {restoring && <RestorationState onNewChat={clearMessages} />}
                         {/* A send the host never confirmed, held where it was sent (D52 §5). */}
-                        <OutgoingSnapshotsGate />
+                        <OutgoingSnapshots />
                         <UnconfirmedSendsGate />
                       </div>
                     </div>

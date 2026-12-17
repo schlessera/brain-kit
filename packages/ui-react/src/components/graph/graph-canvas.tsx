@@ -351,6 +351,7 @@ export default function GraphCanvas({
   const lastBuiltStyleRef = useRef<{
     data: GraphSubgraphResponse;
     layout: GraphCanvasProps["layout"];
+    sceneKey: GraphCanvasProps["sceneKey"];
     nodeColor: GraphCanvasProps["nodeColor"];
     edgeColor: GraphCanvasProps["edgeColor"];
     sizes: ReadonlyMap<number, number>;
@@ -504,6 +505,7 @@ export default function GraphCanvas({
     return () => {
       renderer.kill();
       sigmaRef.current = null;
+      lastBuiltStyleRef.current = null;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount Sigma once; the theme effect below swaps theme settings in place when theme changes.
   }, []);
@@ -539,6 +541,7 @@ export default function GraphCanvas({
       built &&
       built.data === data &&
       built.layout === layout &&
+      built.sceneKey === sceneKey &&
       built.nodeColor === nodeColor &&
       built.edgeColor === edgeColor &&
       built.sizes === sizes &&
@@ -709,7 +712,7 @@ export default function GraphCanvas({
       });
     }
     appliedSizes.current = sizes;
-    lastBuiltStyleRef.current = { data, layout, nodeColor, edgeColor, sizes, theme };
+    lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
 
     if (layout !== "radial" || radialRoot.current !== identity) {
       // Discovery scene changes and initial empty mounts cut cleanly; later
@@ -764,6 +767,7 @@ export default function GraphCanvas({
       built &&
       built.data === data &&
       built.layout === layout &&
+      built.sceneKey === sceneKey &&
       built.nodeColor === nodeColor &&
       built.edgeColor === edgeColor &&
       built.sizes === sizes &&
@@ -801,7 +805,7 @@ export default function GraphCanvas({
     if (sizesChanged && layout !== "radial") separateDisplayedNodes(renderer, false);
     appliedSizes.current = sizes;
     renderer.refresh({ skipIndexation: !sizesChanged });
-  }, [data, layout, nodeColor, edgeColor, sizes, theme]);
+  }, [data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
 
   // Interaction + label policy updates (no graph rebuild).
   useEffect(() => {

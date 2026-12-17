@@ -1,4 +1,4 @@
-import { useMemo, useState, type Ref } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { IconButton } from "@schlessera/brain-ui-kit";
 import { ArrowLeft, Bot, ChevronRight } from "../icons.js";
 import { useShallow } from "zustand/react/shallow";
@@ -56,11 +56,19 @@ export function SubagentView({
     }),
   );
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  // Focus Back once SubagentView actually mounts (including after first lazy
+  // Suspense resolution, when ChatPage's overlay effect ran before BackButton
+  // existed) and whenever the drilled-in span changes.
+  useLayoutEffect(() => {
+    rootRef.current?.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.focus();
+  }, [spanId]);
+
   const timelineItems = useMemo(() => interleave(children, events), [children, events]);
 
   if (!span) {
     return (
-      <div className="flex flex-col gap-3 p-4">
+      <div ref={rootRef} className="flex flex-col gap-3 p-4">
         <BackButton backRef={backRef} onClick={popSubagentView} />
         <p className="text-sm text-muted-foreground">
           No recorded activity for this subagent — it may have been pruned.
@@ -82,7 +90,7 @@ export function SubagentView({
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div ref={rootRef} className="flex h-full flex-col">
       <div className="flex items-center gap-2 border-b border-border-subtle px-4 py-3">
         <BackButton backRef={backRef} onClick={popSubagentView} />
         <Bot className="h-4 w-4 shrink-0 text-muted-foreground" />

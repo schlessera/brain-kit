@@ -22,11 +22,12 @@ const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|\t/;
 // react-markdown decoding; plain ampersands like `Hull & Rigging` stay fast.
 const HTML_ENTITY_RE = /&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/;
 const UNSUPPORTED_PLAIN_RE =
-  /[<\\]|&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});|(?:^|[\s([{"'])_[^_\s]/;
+  /[<\\]|&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});|(?:^|[\s!"#$%&'()*+,\-./:;<=>?@[\\\]^`{|}~])_+(?=[^\s_])/;
 const BARE_AUTOLINK_RE = /(?:https?:\/\/|www\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/;
 // Matches react-markdown's `defaultUrlTransform` protocol allowlist.
 const SAFE_URL_PROTOCOL_RE = /^(?:https?|ircs?|mailto|xmpp):/i;
-const ATX_HEADING_RE = /^(#{1,6})(?:[ ]+(.*?))?[ ]*#*[ ]*$/;
+// CommonMark §4.2: optional closing `#` sequence must be preceded by a space.
+const ATX_HEADING_RE = /^(#{1,6})(?:[ ]+(.*?))?(?:[ ]+#+)?[ ]*$/;
 const FENCE_OPEN_RE = /^(`{3,})[ ]*([^\s`]*)[ ]*$/;
 const FENCE_ANY_OPEN_RE = /^[ ]{0,3}`{3,}/;
 const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,})[ ]*$/;
@@ -182,6 +183,27 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
       let j = openBracket + 1;
       while (j < len && depth > 0) {
         const c = text.charCodeAt(j);
+        if (c === 96 /* ` */) {
+          // Skip inline code spans inside link/image labels so `]` inside code
+          // does not prematurely terminate the bracket scan.
+          let ticks = 1;
+          while (j + ticks < len && text.charCodeAt(j + ticks) === 96) ticks++;
+          const marker = text.slice(j, j + ticks);
+          let close = text.indexOf(marker, j + ticks);
+          while (
+            close !== -1 &&
+            ((close > 0 && text.charCodeAt(close - 1) === 96) ||
+              (close + ticks < len && text.charCodeAt(close + ticks) === 96))
+          ) {
+            close = text.indexOf(marker, close + 1);
+          }
+          if (close !== -1) {
+            j = close + ticks;
+            continue;
+          }
+          j += ticks;
+          continue;
+        }
         if (c === 91) depth++;
         else if (c === 93) depth--;
         j++;
@@ -236,26 +258,32 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
       continue;
     }
 
-    // Strikethrough ~~...~~
-    if (ch === 126 /* ~ */ && i + 1 < len && text.charCodeAt(i + 1) === 126) {
-      if (i + 2 < len && text.charCodeAt(i + 2) === 126) return null;
-      const close = text.indexOf("~~", i + 2);
-      if (close !== -1 && close > i + 2) {
-        const innerText = text.slice(i + 2, close);
-        if (innerText.includes("`")) return null;
-        if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
-          if (!flushPlain(i)) return null;
-          const inner = parseInline(innerText, components);
-          if (!inner) return null;
-          out.push(
-            createTag(components, "del", null, inner.length === 1 ? inner[0] : inner, key++),
-          );
-          i = close + 2;
-          plainStart = i;
-          continue;
+    // Strikethrough ~~...~~ (and single-tilde ~...~ enabled by remark-gfm -> fallback)
+    if (ch === 126 /* ~ */) {
+      if (i + 1 < len && text.charCodeAt(i + 1) === 126) {
+        if (i + 2 < len && text.charCodeAt(i + 2) === 126) return null;
+        const close = text.indexOf("~~", i + 2);
+        if (close !== -1 && close > i + 2) {
+          const innerText = text.slice(i + 2, close);
+          if (innerText.includes("`") || innerText.includes("[")) return null;
+          if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
+            if (!flushPlain(i)) return null;
+            const inner = parseInline(innerText, components);
+            if (!inner) return null;
+            out.push(
+              createTag(components, "del", null, inner.length === 1 ? inner[0] : inner, key++),
+            );
+            i = close + 2;
+            plainStart = i;
+            continue;
+          }
         }
+        i += 2;
+        continue;
       }
-      i += 2;
+      // Single-tilde pair `~...~` is GFM strikethrough under remark-gfm; delegate to react-markdown.
+      if (text.indexOf("~", i + 1) !== -1) return null;
+      i++;
       continue;
     }
 
@@ -268,7 +296,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         if (close !== -1 && close > i + 2) {
           if (close + 2 < len && text.charCodeAt(close + 2) === 42) return null;
           const innerText = text.slice(i + 2, close);
-          if (innerText.includes("`")) return null;
+          if (innerText.includes("`") || innerText.includes("[")) return null;
           if (!innerText.startsWith(" ") && !innerText.endsWith(" ")) {
             if (!flushPlain(i)) return null;
             const inner = parseInline(innerText, components);
@@ -461,6 +489,16 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         while (i < count && lines[i]!.trim() !== "" && lines[i]!.includes("|")) {
           const rowLine = lines[i]!;
           if (
+            FENCE_ANY_OPEN_RE.test(rowLine) ||
+            ATX_HEADING_RE.test(rowLine) ||
+            rowLine.startsWith(">") ||
+            HR_RE.test(rowLine.trim()) ||
+            UL_ITEM_RE.test(rowLine) ||
+            OL_ITEM_RE.test(rowLine)
+          ) {
+            break;
+          }
+          if (
             rowLine.startsWith(" ") ||
             UNSUPPORTED_LINE_RE.test(rowLine) ||
             rowLine.includes("\\")
@@ -529,8 +567,14 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         // Nested indented sublists or multi-line continuations: fall back to react-markdown.
         if (cur.startsWith(" ")) return null;
         if (UNSUPPORTED_LINE_RE.test(cur)) return null;
+        // Thematic breaks like `- - -` or `* * *` terminate the list rather than becoming items.
+        if (HR_RE.test(cur.trim())) break;
         const m = isOrdered ? OL_ITEM_RE.exec(cur) : UL_ITEM_RE.exec(cur);
-        if (!m) break;
+        if (!m) {
+          // CommonMark lazy list continuation (non-blank, non-block-start line) -> react-markdown.
+          if (!isBlockStart(lines, i)) return null;
+          break;
+        }
         const curMarker = isOrdered ? m[2]! : m[1]!;
         if (curMarker !== marker) break;
         let itemText = isOrdered ? m[3]! : m[2]!;

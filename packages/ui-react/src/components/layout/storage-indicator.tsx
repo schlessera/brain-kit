@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { ErrorBoundary } from "./error-boundary.js";
 
 const LazyStorageIndicatorInner = eagerLazyChunk(() =>
   import("./storage-indicator-inner.js").then((m) => ({ default: m.StorageIndicatorInner })),
@@ -10,6 +11,10 @@ const LazyStorageIndicatorInner = eagerLazyChunk(() =>
  * destination. It names the worst volume as the pane's volume card does (#4547).
  * Deferred past the first two paint frames so initial boot avoids loading
  * storage guidance code and firing an eager background request.
+ *
+ * Contained inside its own `ErrorBoundary` because `AppShell` renders it
+ * outside `PageBoundary`: a stale or offline chunk degrades to null rather
+ * than crashing the shell and wiping the active transcript or unsent drafts.
  */
 export function StorageIndicator() {
   const [ready, setReady] = useState(false);
@@ -38,5 +43,14 @@ export function StorageIndicator() {
     };
   }, []);
   if (!ready) return null;
-  return <LazyStorageIndicatorInner />;
+  return (
+    <ErrorBoundary
+      fallback={() => null}
+      onError={(error) =>
+        console.error("[storage-indicator] Failed to load storage indicator.", error)
+      }
+    >
+      <LazyStorageIndicatorInner />
+    </ErrorBoundary>
+  );
 }

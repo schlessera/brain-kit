@@ -171,6 +171,7 @@ import {
 import { insertSuggestion } from "../../lib/answer-suggestions.js";
 import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-entry.js";
 import { DraftIndicator } from "./draft-indicator.js";
+import { focusOldestSnapshot } from "./outgoing-snapshots.js";
 import { WorkerHostNotice } from "./worker-host-notice.js";
 import { useSessionProfile } from "../../hooks/use-session-profile.js";
 import { useChatProfileSlot } from "./chat-policy-state.js";
@@ -202,16 +203,6 @@ function deepEqualFacts(a: unknown, b: unknown): boolean {
     )
       return false;
   }
-  return true;
-}
-
-function focusOldestSnapshot(scope: ParentNode = document): boolean {
-  const heading = scope.querySelector<HTMLElement>(
-    "[data-outgoing-snapshot][data-needs-action] [data-snapshot-heading]",
-  );
-  if (!heading) return false;
-  heading.scrollIntoView({ block: "center" });
-  heading.focus({ preventScroll: true });
   return true;
 }
 
