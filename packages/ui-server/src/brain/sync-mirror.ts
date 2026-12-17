@@ -28,7 +28,11 @@ import {
 import { GOVERNANCE_POLICY_PATH } from "@schlessera/brain-common/internal/governance-policy";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { prepareMaintenanceOutput } from "./maintenance-output.js";
-import { prepareMaintenanceGit, prepareMaintenanceGitTargets } from "./maintenance-git.js";
+import {
+  prepareMaintenanceGit,
+  prepareMaintenanceGitTargets,
+  type UnreadableSubtreesReport,
+} from "./maintenance-git.js";
 import type { ExecutionResult } from "./host-boundary.js";
 
 const MIRROR_CONFIG = `[core]
@@ -349,6 +353,7 @@ async function runLocalSync(
   nativeManager: Parameters<typeof prepareNativeWorkerStartupView>[1] | undefined,
   folderPaths?: readonly string[],
   log?: import("@opentelemetry/api-logs").Logger,
+  unreadable?: UnreadableSubtreesReport,
 ): Promise<ExecutionResult> {
   if (!nativeManager)
     throw new Error(
@@ -369,7 +374,7 @@ async function runLocalSync(
       folderPaths,
       signal: command.signal,
     });
-    const git = await prepareMaintenanceGit(command, outputs, command.signal, log);
+    const git = await prepareMaintenanceGit(command, outputs, command.signal, log, unreadable);
     const { onPolicyChange, upstream, verify, ...worker } = command;
     const result = await runMaintenanceWorker({
       ...worker,
@@ -400,6 +405,8 @@ async function runLocalSync(
 /** Full deterministic sync with the same local merge behavior; remote races repeat its existing re-pull flow. */
 export async function runMirrorSync(input: {
   log?: import("@opentelemetry/api-logs").Logger;
+  /** Each local phase's attribute walk reports the subtrees it skipped (#5700). */
+  unreadableSubtrees?: UnreadableSubtreesReport;
   folderPaths?: readonly string[];
   nativeManager?: Parameters<typeof prepareNativeWorkerStartupView>[1];
   command: MaintenanceCommand;
@@ -452,6 +459,7 @@ async function executeMirrorSync(
       input.nativeManager,
       input.folderPaths,
       input.log,
+      input.unreadableSubtrees,
     );
   prepareMirror(mirror, brain);
   const transport = async (args: readonly string[], outputBytes?: number) => {
@@ -529,6 +537,7 @@ async function executeMirrorSync(
       input.nativeManager,
       input.folderPaths,
       input.log,
+      input.unreadableSubtrees,
     );
     if (last.exitCode !== 0) return last;
     // Maintenance awaits both monitor exit and namespace-owned output EOF.
