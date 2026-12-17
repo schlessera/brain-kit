@@ -192,7 +192,7 @@ describe("tool_call permission gate", () => {
     });
     expect(answer, "PI_GATE_STALE_AFTER_WAIT_BLOCKS").toMatchObject({
       block: true,
-      reason: expect.stringContaining("Safety or authority changed"),
+      reason: expect.stringContaining("authority, scope or policy changed"),
     });
     expect(log, "PI_GATE_STALE_AFTER_WAIT_IS_REFUSED").toEqual([
       "prepare stale",

@@ -188,7 +188,7 @@ test("bashTool without a host final-admission route refuses a call whose safety 
   await expect(
     run(bashTool(tools), params),
     "PI_BASH_FALLBACK_STALE_AFTER_WAIT_REFUSES",
-  ).rejects.toThrow("Safety or authority changed");
+  ).rejects.toThrow("authority, scope or policy changed");
   expect(existsSync(join(root, "ran")), "PI_BASH_FALLBACK_STALE_AFTER_WAIT_DOES_NOT_RUN").toBe(
     false,
   );

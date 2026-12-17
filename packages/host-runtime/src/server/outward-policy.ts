@@ -4,11 +4,13 @@ import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BackendBridge, PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import {
+  SAFETY_ADMISSION_REFUSALS,
   safetySnapshotRefusal,
   STALE_SAFETY_ADMISSION,
   outwardAdmissionRefusal,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
+  readAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
@@ -123,7 +125,7 @@ export function prepareOutwardPlan(options: {
     : classifyOutwardCall(options.toolName, options.shellToolName, options.input);
   const tainted =
     classification.actions.length > 0 &&
-    (options.safety ? options.safety.read().restricted : options.taint?.() != null);
+    (options.safety ? readAdmissionSafety(options.safety)!.restricted : options.taint?.() != null);
   const rules = classification.actions.map((action) => {
     // Unknown preceding code can alter a named destination before the push.
     // A visible action still asks; opaque segments never borrow an allow rule.
@@ -196,14 +198,15 @@ export function commitOutwardPlan(
     // standing rule still sees the full, unexcluded recording/taint state.
     if (!options.approved && options.bridge?.admissionSafety) {
       const full = options.bridge.admissionSafety.read();
-      if (
-        safetySnapshotRefusal(full, options.before) ||
-        (full.restricted && plan.classification.actions.length)
-      )
-        return STALE_SAFETY_ADMISSION;
+      // Authority and recording first, then the call's own view, then new evidence (#5711).
+      const refusal =
+        safetySnapshotRefusal(full, options.before) ?? safetySnapshotRefusal(now, options.before);
+      if (refusal) return refusal;
+      if (full.restricted && plan.classification.actions.length)
+        return SAFETY_ADMISSION_REFUSALS.evidence_changed;
     }
   } catch {
-    return STALE_SAFETY_ADMISSION;
+    return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
   }
   const unavailable =
     safetySnapshotRefusal(now, options.before) ??
@@ -219,7 +222,7 @@ export function commitOutwardPlan(
     plan.needsApproval = true;
   }
   if (plan.voiceRefusal) return OUTWARD_VOICE_REFUSAL;
-  if (plan.needsApproval && !options.approved) return STALE_SAFETY_ADMISSION;
+  if (plan.needsApproval && !options.approved) return SAFETY_ADMISSION_REFUSALS.evidence_changed;
   if (options.approved) plan.rules = plan.rules.map(() => null);
   return null;
 }

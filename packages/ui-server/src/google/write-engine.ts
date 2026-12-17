@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createKeyedLock,
   LockBusyError,
-  STALE_SAFETY_ADMISSION,
+  safetyAdmissionRefusalCause,
   type PermissionDecision,
   type PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
@@ -431,7 +431,7 @@ const stale = error(
 );
 /**
  * A write card the host withdrew before the owner answered it (#6043): the chat's safety changed while it was open
- * (`STALE_SAFETY_ADMISSION`, the permission gate's withdrawal), so the owner declined nothing.
+ * (one of the permission gate's `SAFETY_ADMISSION_REFUSALS`), so the owner declined nothing.
  */
 const withdrawn = error(
   "withdrawn",
@@ -1362,7 +1362,7 @@ export function createGoogleWriteEngine(
         shownCard = { answer: answer.behavior === "allow" ? "allow" : "deny", edited };
         // A card the host withdrew because safety or authority changed while it was open (#6043): the owner declined
         // nothing. A turn that ended or lost its authority meanwhile says so; otherwise the chat's safety changed.
-        if (answer.behavior === "deny" && answer.message === STALE_SAFETY_ADMISSION) {
+        if (answer.behavior === "deny" && safetyAdmissionRefusalCause(answer.message) !== null) {
           const failure = live();
           return await refused(
             failure === cancelled || failure === authorityLost ? failure : withdrawn,

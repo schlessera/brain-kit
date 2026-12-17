@@ -34,7 +34,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import * as heldWriter from "./fixtures/held-publication-writer";
 import { openDialogue, bindDialogue } from "../src/ws/dialogue-storage";
 import { createEffectiveSafety } from "../src/governance/effective-safety";
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import { SAFETY_ADMISSION_REFUSALS } from "@schlessera/brain-ui-sdk/internal";
 import { safetyAdmissionRefusal } from "@schlessera/brain-ui-sdk/server";
 
 for (const mode of ["backward cursor", "exhausted admission"] as const)
@@ -60,7 +60,7 @@ for (const mode of ["backward cursor", "exhausted admission"] as const)
         mode === "backward cursor" ? "moved backwards" : "revision exhausted",
       );
       expect(safetyAdmissionRefusal(safety), "INVALID_REVISION_NEVER_AUTHORIZES_DISPATCH").toBe(
-        STALE_SAFETY_ADMISSION,
+        SAFETY_ADMISSION_REFUSALS.recording_unavailable,
       );
     } finally {
       await loss;

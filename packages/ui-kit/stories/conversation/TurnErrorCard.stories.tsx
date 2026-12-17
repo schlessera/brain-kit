@@ -168,6 +168,35 @@ export const RateLimitFarResetWide = RateLimitFarReset.extend({
   parameters: { stageWidth: 860 },
 });
 
+/**
+ * A weekly limit far away, with other runnable profiles (#5692): Retry waits on the reset, and one click retries the
+ * message on another profile, another backend's first.
+ */
+export const RateLimitRetryOnProfile = Default.extend({
+  args: {
+    headline: "The provider rate limited this request.",
+    tone: "gold",
+    rows: [
+      { k: "backend", v: "claude" },
+      { k: "status", v: "429" },
+      { k: "class", v: "rate_limit" },
+    ],
+    providerMessage: "You've hit your weekly limit",
+    backend: "claude",
+    actions: [
+      // As the chat's card renders a reset days away (#6429), and its first other profile while Retry waits.
+      { label: "Retry · resets 12 Jul 09:00", primary: true, disabled: true, onClick: fn() },
+      { label: "Retry on Codex", primary: true, onClick: fn() },
+      { label: "Retry on Claude Sonnet (team)", onClick: fn() },
+      { label: "Copy details", onClick: fn() },
+    ],
+    providerOpen: false,
+  },
+});
+export const RateLimitRetryOnProfileWide = RateLimitRetryOnProfile.extend({
+  parameters: { stageWidth: 860 },
+});
+
 export const Overloaded = Default.extend({
   args: {
     headline: "The provider is overloaded.",
