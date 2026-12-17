@@ -57,7 +57,12 @@ import {
   requestPolicyPermission,
 } from "@schlessera/brain-host-runtime";
 import { classifyOutwardCall } from "@schlessera/brain-ui-sdk/internal";
-import { safetyAdmissionRefusal, toolAdmissionSafety } from "@schlessera/brain-ui-sdk/server";
+import {
+  readAdmissionSafety,
+  reportSafetyRefusal,
+  safetyAdmissionRefusal,
+  toolAdmissionSafety,
+} from "@schlessera/brain-ui-sdk/server";
 import {
   commitOutwardPlan,
   observeOutwardPlan,
@@ -211,18 +216,18 @@ export function createPermissionGate(options: PermissionGateOptions): InlineExte
           try {
             answer = await admit(event);
           } catch (error) {
+            const reason =
+              error instanceof Error ? error.message : "Host tool admission is unavailable.";
+            reportSafetyRefusal(turn.bridge, event.toolCallId, reason);
             await safety?.refused?.(event.toolCallId, true);
-            return {
-              block: true,
-              reason:
-                error instanceof Error ? error.message : "Host tool admission is unavailable.",
-            };
+            return { block: true, reason };
           }
           // A block is this host's denial before the call runs. It refuses the
           // id at the collector, so nothing later under it is admitted or let
           // through, and for the id's only admission, never let through, it
           // discharges the call's result obligation.
           if (answer?.block) {
+            reportSafetyRefusal(turn.bridge, event.toolCallId, answer.reason);
             await safety?.refused?.(event.toolCallId, true);
             return answer;
           }
@@ -248,12 +253,11 @@ export function createPermissionGate(options: PermissionGateOptions): InlineExte
               dispatchesNow: event.toolName !== "bash",
             });
           } catch (error) {
+            const reason =
+              error instanceof Error ? error.message : "Safety recording refused this call.";
+            reportSafetyRefusal(turn.bridge, event.toolCallId, reason);
             await safety?.refused?.(event.toolCallId, true);
-            return {
-              block: true,
-              reason:
-                error instanceof Error ? error.message : "Safety recording refused this call.",
-            };
+            return { block: true, reason };
           }
           return answer;
         } finally {
@@ -275,7 +279,7 @@ export function createPermissionGate(options: PermissionGateOptions): InlineExte
         // membership and approval. Avoid a second runtime approval card.
         if (turn.bridge?.applyBrain && ROUTED_APPLICATION_TOOL_NAMES.has(event.toolName)) {
           const safety = turn.bridge.admissionSafety,
-            before = safety?.read();
+            before = readAdmissionSafety(safety);
           await turn.bridge.inputSafety?.begin(event.toolCallId, event.toolName, event.input ?? {});
           for (const pending of safety?.pendingRecording?.(before, turn.signal ?? undefined) ?? [])
             await pending;
@@ -386,7 +390,7 @@ async function decidePiToolPermissionUnchecked(
   }
   if (turn.signal?.aborted)
     return { behavior: "deny", message: "Turn cancelled before tool admission." };
-  let snapshot = safety?.read();
+  let snapshot = readAdmissionSafety(safety);
   let waited = false;
   for (const pending of safety?.pendingRecording?.(snapshot, turn.signal ?? undefined) ?? []) {
     waited = true;
@@ -397,7 +401,7 @@ async function decidePiToolPermissionUnchecked(
   if (waited || (snapshot && !snapshot.recordingAvailable)) {
     const refusal = safetyAdmissionRefusal(safety, snapshot);
     if (refusal) return { behavior: "deny", message: refusal };
-    snapshot = safety?.read();
+    snapshot = readAdmissionSafety(safety);
   }
   const outwardPlan = outward(input);
 

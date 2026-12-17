@@ -17,7 +17,7 @@ import { z } from "zod";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import * as hostRuntime from "@schlessera/brain-host-runtime/internal";
 import { createStateLedger, type WorkerSandbox } from "@schlessera/brain-host-runtime/internal";
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import { SAFETY_ADMISSION_REFUSALS } from "@schlessera/brain-ui-sdk/internal";
 import * as sdkServer from "@schlessera/brain-ui-sdk/server";
 import {
   createKeyedLock,
@@ -304,7 +304,7 @@ describe("issue #6082: outward git remote resolution dedup with live taint & con
       ).toMatchObject({
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: STALE_SAFETY_ADMISSION,
+        permissionDecisionReason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
       });
     } finally {
       turnLock.close();

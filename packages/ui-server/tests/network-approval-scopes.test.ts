@@ -17,7 +17,11 @@ import {
   type GovernancePolicyInput,
 } from "@schlessera/brain-common/internal/governance-policy";
 import type { NetworkApprovalScope, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import {
+  SAFETY_ADMISSION_REFUSALS,
+  STALE_SAFETY_ADMISSION,
+  type BackendBridge,
+} from "@schlessera/brain-ui-sdk/server";
 import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
@@ -1781,4 +1785,91 @@ describe("network approval scopes (#3595)", () => {
       await h.close();
     }
   });
+});
+
+test("a Network card revalidated after its authority moved and recording was lost names the authority change (#5711)", async () => {
+  const h = await openScopeHarness();
+  const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("island") });
+  const t1 = await h.openTurn({
+    turnId: "t-order",
+    sessionId: "ithaca-order",
+    createSession: true,
+  });
+  const real = t1.bridge.admissionSafety!;
+  try {
+    await h.addTaint("t-order", "ithaca-order", "web_fetch");
+    await h.writer.idle();
+    // The connection waits on the card; its end, whichever it is, is not under test.
+    void fetchViaProxy(t1.egress.socketPath, new URL("/order", island.url)).catch(() => {});
+    await waitFor(() => h.cards().length === 1, "card raised");
+    const card = h.host.coordinator.pendingApprovals.get(h.cards()[0]!.toolUseId)!;
+    // Both change at once: authority is named first, as every other fence names it.
+    t1.bridge.admissionSafety = {
+      ...real,
+      read: (excluded) => ({
+        ...real.read(excluded),
+        authorityEpoch: "moved",
+        recordingAvailable: false,
+        recordingPending: false,
+      }),
+    };
+    expect(card.request.networkCard!.revalidate(), "NETWORK_CARD_AUTHORITY_FIRST").toBe(
+      STALE_SAFETY_ADMISSION,
+    );
+  } finally {
+    t1.bridge.admissionSafety = real;
+    await t1.stop();
+    island.stop(true);
+    await h.close();
+  }
+});
+
+test("a Network card revalidated on a turn whose recording gap became unreadable names a recording failure (#5711)", async () => {
+  const h = await openScopeHarness();
+  const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("island") });
+  const t1 = await h.openTurn({ turnId: "t-gap", sessionId: "ithaca-gap", createSession: true });
+  try {
+    await h.addTaint("t-gap", "ithaca-gap", "web_fetch");
+    await h.writer.idle();
+    void fetchViaProxy(t1.egress.socketPath, new URL("/gap", island.url)).catch(() => {});
+    await waitFor(() => h.cards().length === 1, "card raised");
+    const card = h.host.coordinator.pendingApprovals.get(h.cards()[0]!.toolUseId)!;
+    // Neither 0 nor 1: the turn's recording gap is unknown, not an ended authority.
+    h.db.exec("UPDATE safety_collections SET restricted_begin=2 WHERE turn_id='t-gap'");
+    expect(card.request.networkCard!.revalidate(), "UNKNOWN_GAP_IS_RECORDING_UNAVAILABLE").toBe(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+    // With the authority moved as well, the authority change is named first.
+    const real = t1.bridge.admissionSafety!;
+    t1.bridge.admissionSafety = {
+      ...real,
+      read: (excluded) => ({ ...real.read(excluded), authorityEpoch: "moved" }),
+    };
+    try {
+      expect(card.request.networkCard!.revalidate(), "GAP_AND_AUTHORITY_NAMES_AUTHORITY").toBe(
+        STALE_SAFETY_ADMISSION,
+      );
+    } finally {
+      t1.bridge.admissionSafety = real;
+    }
+    h.db.exec("UPDATE safety_collections SET restricted_begin=0 WHERE turn_id='t-gap'");
+    // A safety state that cannot be read refuses rather than throwing out of the fence.
+    t1.bridge.admissionSafety = {
+      ...real,
+      read: () => {
+        throw new Error("Safety history unreadable");
+      },
+    };
+    try {
+      expect(card.request.networkCard!.revalidate(), "UNREADABLE_SAFETY_REFUSES").toBe(
+        SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+      );
+    } finally {
+      t1.bridge.admissionSafety = real;
+    }
+  } finally {
+    await t1.stop();
+    island.stop(true);
+    await h.close();
+  }
 });

@@ -739,9 +739,10 @@ export type BackendActivityEvent =
   | {
       /**
        * The backend refused a permission request instead of putting it to the
-       * bridge (`noGrantSurface`). The host records a user's denial as the
-       * card is answered, inside `requestPermission`; this one never gets
-       * there, so it is reported here rather than left to close as the
+       * bridge (`noGrantSurface`), or refused a call at a safety admission
+       * fence (`reportSafetyRefusal`, #5711). The host records a user's denial
+       * as the card is answered, inside `requestPermission`; this one never
+       * gets there, so it is reported here rather than left to close as the
        * backend's own error tool result.
        */
       kind: "permission_denied";
