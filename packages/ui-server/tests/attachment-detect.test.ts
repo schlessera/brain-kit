@@ -136,6 +136,15 @@ test("a ZIP whose directory names a Word document's parts is a document; any oth
   // Both names are required: a main part without the content-type map is not a Word document.
   const bare = zip(docxMembers(LEDGER_BODY).filter((m) => m.name !== "[Content_Types].xml"));
   expect(detectKind(bare, at("loom-ledger.docx"))).toMatchObject({ kind: "archive" });
+  // A macro-enabled package (.docm, .dotm) names the same parts plus a VBA project; it keeps no reader.
+  for (const name of ["word/vbaProject.bin", "word/vbaData.xml", "word/VBAPROJECT.BIN"])
+    expect(
+      detectKind(
+        zip(docxMembers(LEDGER_BODY, { extra: [{ name, data: "Attribute VB_Name" }] })),
+        at("loom-ledger.docm", "application/vnd.ms-word.document.macroEnabled.12"),
+      ),
+      `DETECT_MACRO_ENABLED ${name}`,
+    ).toEqual({ kind: "archive", reader: "none", mediaType: null });
   // A ZIP64 directory is not parsed; neither is a ZIP with no end record.
   expect(detectKind(zip(docxMembers(LEDGER_BODY), { zip64: true }), at("big.docx"))).toMatchObject({
     kind: "archive",

@@ -2955,7 +2955,7 @@ D52's tab-only track path.
   `track`, `image`, `docx` or `none`. `document`/`docx` (additive, 0.46.0,
   #5702) is a Word (.docx) document, with media type
   `application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
-  any other ZIP stays `archive`/`none`, and an original stored before 0.46.0
+  any other ZIP, a macro-enabled one included, stays `archive`/`none`, and an original stored before 0.46.0
   keeps the kind it was stored with. Clients keep a value they do not know
   (see [session handoff](#cross-backend-handoff-additive-61), #5708).
 - **`chat_message.attachmentRefs?: ChatAttachmentReference[]`**, each

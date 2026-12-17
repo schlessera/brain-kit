@@ -118,10 +118,20 @@ const DOCX_CONTENT_TYPES = "[Content_Types].xml";
 export const DOCX_DOCUMENT = "word/document.xml";
 export const DOCX_COMMENTS = "word/comments.xml";
 
-/** Whether a ZIP's central directory, within its bounds, names a Word document. Inflates nothing. */
+/** A VBA project part: its presence makes a package macro-enabled (`.docm`, `.dotm`), which keeps no reader. */
+const MACRO_PART = /(?:^|\/)vba(?:Project\.bin|Data\.xml)$/i;
+
+/**
+ * Whether a ZIP's central directory, within its bounds, names a Word document. Inflates nothing.
+ * A macro-enabled package names the same parts plus a VBA project; it stays an archive with no reader.
+ */
 export function isDocxDirectory(bytes: Uint8Array): boolean {
   const directory = readZipDirectory(bytes);
   if (!directory.ok) return false;
   const names = new Set(directory.entries.map((entry) => entry.name));
-  return names.has(DOCX_CONTENT_TYPES) && names.has(DOCX_DOCUMENT);
+  return (
+    names.has(DOCX_CONTENT_TYPES) &&
+    names.has(DOCX_DOCUMENT) &&
+    !directory.entries.some((entry) => MACRO_PART.test(entry.name))
+  );
 }

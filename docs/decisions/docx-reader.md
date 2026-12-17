@@ -28,7 +28,9 @@ extractor child, is a reader for one document format, not archive expansion.
   server process on upload, outside the child's limits, so it inflates no
   member and parses at most 4,096 entries and 1 MiB of directory
   (`ZIP_DIRECTORY_BOUNDS`). Past either bound, a ZIP64 directory or no
-  directory at all, the file stays `archive`/`none`. Originals stored before
+  directory at all, the file stays `archive`/`none`. So does a macro-enabled
+  package (`.docm`, `.dotm`), which names a VBA project part
+  (`vbaProject.bin` or `vbaData.xml`) beside the same two names. Originals stored before
   the reader keep the kind they were stored with.
 - **The reader inflates two members, capped as they decompress.** In the
   extractor child (`docxText`, `packages/ui-server/src/attachments/docx.ts`),
