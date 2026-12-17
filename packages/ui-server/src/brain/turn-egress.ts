@@ -781,14 +781,15 @@ export async function prepareTurnEgress(options: {
       if (cardsAllowed() !== "allowed") return STALE_SAFETY_ADMISSION;
       const now = options.bridge.admissionSafety?.read();
       if (!now) return null;
+      // Authority first, as every other fence names it (#5711).
+      if (initialSafety && !sameAuthority(now, initialSafety)) return STALE_SAFETY_ADMISSION;
+      if (!now.authorityCurrent) return STALE_SAFETY_ADMISSION;
       if (
         !now.recordingAvailable &&
         (!now.recordingPending || now.operationRecordingAvailable === false)
       ) {
         return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       }
-      if (initialSafety && !sameAuthority(now, initialSafety)) return STALE_SAFETY_ADMISSION;
-      if (!now.authorityCurrent) return STALE_SAFETY_ADMISSION;
       return null;
     };
     let settledByRuleOrClear = false;

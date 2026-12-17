@@ -283,40 +283,47 @@ export function createCausalAdmissionSafety(
         baseline.externalRevision === null &&
         settled.size
       ) {
-        readSnapshot(db, () => {
-          const own = options.own(),
-            turns = [...safetyScopeTurns(db, options.turnId, options.sessionId())].sort(),
-            after = view.read();
-          const allSettled = new Set([
-            ...(settledByBaseline.get(before.evidenceRevision)?.ids ?? []),
-            ...settled,
-          ]);
-          const committed = [...allSettled].every(
-            (id) =>
-              !!db.query("SELECT 1 FROM safety_records WHERE id=? AND kind='occurrence'").get(id),
-          );
-          const projection = options.writes.safety(options.turnId, options.sessionId());
-          if (
-            own.valid &&
-            committed &&
-            after.recordingAvailable &&
-            JSON.stringify(turns) === baseline.turns &&
-            JSON.stringify(projection.coverage) === baseline.coverage &&
-            sequenceWithout(turns, [...own.ids, ...allSettled]) === baseline.sequence
-          ) {
-            retainSettledAdmission(view, before, after);
-            for (const entry of settledByBaseline.values()) {
-              if (entry.revision === before.evidenceRevision) {
-                for (const id of allSettled) entry.ids.add(id);
-                entry.revision = after.evidenceRevision;
+        // Settlement only ever widens what a later admission accepts, so a view
+        // that cannot be read settles nothing; the caller's own next read then
+        // refuses with its fixed text (#5711).
+        try {
+          readSnapshot(db, () => {
+            const own = options.own(),
+              turns = [...safetyScopeTurns(db, options.turnId, options.sessionId())].sort(),
+              after = view.read();
+            const allSettled = new Set([
+              ...(settledByBaseline.get(before.evidenceRevision)?.ids ?? []),
+              ...settled,
+            ]);
+            const committed = [...allSettled].every(
+              (id) =>
+                !!db.query("SELECT 1 FROM safety_records WHERE id=? AND kind='occurrence'").get(id),
+            );
+            const projection = options.writes.safety(options.turnId, options.sessionId());
+            if (
+              own.valid &&
+              committed &&
+              after.recordingAvailable &&
+              JSON.stringify(turns) === baseline.turns &&
+              JSON.stringify(projection.coverage) === baseline.coverage &&
+              sequenceWithout(turns, [...own.ids, ...allSettled]) === baseline.sequence
+            ) {
+              retainSettledAdmission(view, before, after);
+              for (const entry of settledByBaseline.values()) {
+                if (entry.revision === before.evidenceRevision) {
+                  for (const id of allSettled) entry.ids.add(id);
+                  entry.revision = after.evidenceRevision;
+                }
               }
+              settledByBaseline.set(before.evidenceRevision, {
+                revision: after.evidenceRevision,
+                ids: allSettled,
+              });
             }
-            settledByBaseline.set(before.evidenceRevision, {
-              revision: after.evidenceRevision,
-              ids: allSettled,
-            });
-          }
-        });
+          });
+        } catch {
+          /* Nothing is retained. */
+        }
       }
     },
     subscribe: (changed) => root.subscribe(changed),

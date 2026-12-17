@@ -53,6 +53,12 @@ describe("safety admission causes (#5711)", () => {
       }),
     ).toBe("recording_unavailable");
     expect(safetySnapshotCause(HEALTHY, HEALTHY)).toBeNull();
+    // A legacy snapshot without the recorder detail stays conservative.
+    const { operationRecordingAvailable: _detail, ...legacy } = HEALTHY;
+    expect(
+      safetySnapshotCause({ ...legacy, recordingAvailable: false, recordingPending: true }),
+      "LEGACY_PENDING_IS_UNAVAILABLE",
+    ).toBe("recording_unavailable");
   });
 
   test("a change cause compares against the earlier snapshot first", () => {

@@ -18,13 +18,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusal,
   safetyAdmissionRefusalCause,
+  toolAdmissionSafety,
   type AdmissionSafetySnapshot,
   type BackendActivityEvent,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
+import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { openSqliteWriter } from "../src/db/write-worker";
@@ -61,7 +64,11 @@ async function host() {
   async function turn(
     turnId: string,
     at: number,
-    changes: { epoch?: () => string; policyHash?: () => string | null; onLock?: () => void } = {},
+    changes: {
+      epoch?: () => string;
+      policyHash?: () => string | null;
+      onLock?: () => void;
+    } = {},
   ) {
     const bindingId = crypto.randomUUID();
     const first = at === 0;
@@ -144,12 +151,14 @@ async function host() {
     /** The view a call's admission reads, for the snapshot receipt. */
     const view = (id: string, tool: string): AdmissionSafetySnapshot =>
       collector.forAdmission!(id, tool, safety).read();
-    return { turnId, collector, safety, hooks, activity, view };
+    return { turnId, bindingId, collector, safety, hooks, activity, view };
   }
 
   return {
     root,
     note,
+    db,
+    writer,
     writes,
     turn,
     async close() {
@@ -359,5 +368,66 @@ test("the follow-up Edit still refuses on recording loss, an authority epoch cha
     ).toContain(SAFETY_ADMISSION_REFUSALS.authority_changed);
   } finally {
     await changed.close();
+  }
+});
+
+test("a call id reused under another tool name refuses as call_invalid on the real collector (#5711)", async () => {
+  const h = await host();
+  try {
+    const two = await followUp(h);
+    two.view("reused", "Edit");
+    let refusal: unknown;
+    try {
+      toolAdmissionSafety(
+        { admissionSafety: two.safety, inputSafety: two.collector } as never,
+        "reused",
+        "Bash",
+      );
+    } catch (error) {
+      refusal = error;
+    }
+    expect((refusal as Error | undefined)?.message, "REUSED_ID_IS_CALL_INVALID").toBe(
+      SAFETY_ADMISSION_REFUSALS.call_invalid,
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("a view that becomes unreadable while a sibling's evidence settles refuses with the fixed text (#5711)", async () => {
+  const h = await host();
+  try {
+    const two = await followUp(h);
+    const view = two.collector.forAdmission!("settling", "Bash", two.safety);
+    const before = view.read();
+    const release = await holdSiblingEvidence(
+      h.writer,
+      h.writes,
+      "hall-2",
+      two.bindingId,
+      "ithaca",
+    );
+    let failure: unknown;
+    try {
+      let released = false;
+      for (const pending of view.pendingRecording!(before, undefined)) {
+        if (!released) {
+          released = true;
+          await release();
+          // The safety history's revision moves backwards: every later read of the view throws.
+          h.db.exec("UPDATE safety_meta SET revision='0'");
+        }
+        await pending;
+      }
+    } catch (error) {
+      failure = error;
+    }
+    // The settlement read fails closed inside the view; the caller's own read refuses.
+    expect((failure as Error | undefined)?.message, "SETTLEMENT_READ_NEVER_LEAKS").toBeUndefined();
+    expect(safetyAdmissionRefusal(view, before), "UNREADABLE_VIEW_FIXED_TEXT").toBe(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+  } finally {
+    await h.close();
   }
 });

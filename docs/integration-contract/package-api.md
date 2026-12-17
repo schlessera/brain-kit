@@ -2087,7 +2087,15 @@ host error text reaches the model. `reportSafetyRefusal` reports a backend's
 safety refusal as a `permission_denied` activity event with its exact text,
 once per refused admission, so the host's refusal record carries its cause.
 `AdmissionSafetySnapshot.callAdmissionValid` is false only when a call's own
-admission state is the sole recording block. All are on
+admission state is the sole recording block. `recording_pending` needs
+`operationRecordingAvailable: true`; a snapshot without that detail refuses as
+`recording_unavailable`. A tool id reused under another tool name refuses as
+`call_invalid`. An owner's `tool_denial` whose text is exactly one of these
+texts reaches the backend as "The owner denied this request." instead, so it
+never reads as a host withdrawal. Pi's native file check that fails after the
+file operation already ran (`read_end`, `write_end`) does not use these texts,
+which say nothing ran: it says the change stands and the file should be read
+again. All are on
 `@schlessera/brain-ui-sdk/server` (`packages/ui-sdk/src/server/admission-safety.ts`);
 the `/internal` copies stay for the host server and host runtime. Which calls
 are admitted or refused is unchanged.

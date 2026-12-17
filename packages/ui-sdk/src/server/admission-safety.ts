@@ -138,8 +138,9 @@ export function reportSafetyRefusal(
 /**
  * Why `now` refuses admission when compared with `before`, or null when it
  * does not. Authority is checked first, then this call's own state, then
- * recording. A pending-only block whose own recorder is healthy is
- * `recording_pending`; any other loss is `recording_unavailable`.
+ * recording. A pending-only block whose own recorder is known healthy is
+ * `recording_pending`; any other loss, or a snapshot without that detail, is
+ * `recording_unavailable`.
  */
 export function safetySnapshotCause(
   now: AdmissionSafetySnapshot | undefined,
@@ -149,7 +150,8 @@ export function safetySnapshotCause(
   if (!sameAuthority(now, before)) return "authority_changed";
   if (now.recordingAvailable) return null;
   if (now.callAdmissionValid === false) return "call_invalid";
-  return now.recordingPending === true && now.operationRecordingAvailable !== false
+  // A snapshot without the recorder detail stays conservative: unavailable.
+  return now.recordingPending === true && now.operationRecordingAvailable === true
     ? "recording_pending"
     : "recording_unavailable";
 }
@@ -238,8 +240,10 @@ export function toolAdmissionSafety(
   if (!root || !bridge?.inputSafety?.forAdmission) return root;
   try {
     return bridge.inputSafety.forAdmission(toolUseId, toolName, root);
-  } catch {
-    // The host's own error text never reaches the model (#5711).
+  } catch (error) {
+    // A host refusal that already names its cause keeps it; any other host
+    // error text never reaches the model (#5711).
+    if (error instanceof Error && safetyAdmissionRefusalCause(error.message) !== null) throw error;
     throw new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
   }
 }

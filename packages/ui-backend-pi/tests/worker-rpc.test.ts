@@ -31,6 +31,7 @@ import type { PiApplicationReceipt } from "../src/worker-receipts";
 import { makeMockBridge } from "./mock-bridge";
 import { staleAfterTicket } from "./stale-admission";
 import { rememberPiAdmission } from "../src/tool-admission";
+import { SAFETY_UNSETTLED_AFTER_EFFECT } from "../src/worker-rpc";
 
 let root: string;
 beforeEach(() => {
@@ -842,3 +843,80 @@ test.each([
     expect(recorded[0]).toContain("managed worktree");
   },
 );
+
+/** A view whose recording is still pending when its bounded wait ends (#5711). */
+function pendingAtDeadline(reported: unknown[]): Partial<BackendBridge> {
+  return {
+    admissionSafety: {
+      read: () => ({
+        evidenceRevision: "1",
+        trustRevision: "1",
+        authorityEpoch: "1",
+        scope: "ithaca",
+        policyHash: null,
+        restricted: false,
+        recordingAvailable: false,
+        recordingPending: true,
+        operationRecordingAvailable: true,
+        authorityCurrent: true,
+      }),
+      subscribe: () => () => {},
+    },
+    activity: (event) => {
+      if (event.kind === "permission_denied") reported.push(event);
+    },
+  };
+}
+
+test("a native file check refused before the write is reported; one after it says the write stands (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch, context } = harness(
+    { observeFile: (path) => ({ key: `key:${path}`, version: {} as never }) },
+    pendingAtDeadline(reported),
+  );
+  context.grants.set("call-1", {
+    name: "write_file",
+    input: JSON.stringify({ path: "notes/ithaca.md", content: "The guests feast." }),
+  });
+  const phase = (name: string) =>
+    dispatch(rpc("fileObservation", "write_file", { phase: name, path: "notes/ithaca.md" }));
+  await expect(phase("write_check"), "PI_WRITE_CHECK_REFUSES_WITH_CAUSE").rejects.toThrow(
+    SAFETY_ADMISSION_REFUSALS.recording_pending,
+  );
+  expect(reported, "PI_WRITE_CHECK_REFUSAL_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    },
+  ]);
+  await expect(phase("write_end"), "PI_WRITE_END_NEVER_SAYS_NOTHING_RAN").rejects.toThrow(
+    SAFETY_UNSETTLED_AFTER_EFFECT,
+  );
+  expect(reported, "PI_WRITE_END_IS_NO_ADMISSION_REFUSAL").toHaveLength(1);
+});
+
+test("a native write whose lock is refused as stale is reported (#5711)", async () => {
+  const reported: unknown[] = [];
+  const workerLock = { acquire: async () => () => {} } as unknown as KeyedLock;
+  const { dispatch, context } = harness({ workerLock }, pendingAtDeadline(reported));
+  mkdirSync(join(root, "notes"), { recursive: true });
+  context.grants.set("call-1", {
+    name: "write_file",
+    input: JSON.stringify({ path: "notes/ithaca.md", content: "The guests feast." }),
+  });
+  // No admission was remembered for the call, so its lock is refused as an invalid call.
+  await expect(
+    dispatch(rpc("lock", "write_file", { key: `path:${join(root, "notes/ithaca.md")}` })),
+    "PI_WRITE_LOCK_REFUSED",
+  ).rejects.toThrow(SAFETY_ADMISSION_REFUSALS.call_invalid);
+  expect(reported, "PI_WRITE_LOCK_REFUSAL_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.call_invalid,
+    },
+  ]);
+});

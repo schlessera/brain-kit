@@ -165,8 +165,8 @@ async function lock(
     live();
     const stale = revalidatePiAdmission(turnContext, msg.toolName, msg.toolCallId, input);
     if (stale) {
-      // Only a shell call's lock refusal refuses the call at the collector (below).
-      if (msg.toolName === "bash") reportSafetyRefusal(bridge, msg.toolCallId, stale);
+      // The lock is refused before the operation runs, so it is the call's refusal (#5711).
+      reportSafetyRefusal(bridge, msg.toolCallId, stale);
       throw new Error(stale);
     }
     const lockId = randomUUID();
@@ -229,9 +229,21 @@ async function fileObservation(
   for (const pending of safety?.pendingRecording?.(before, context.turn.signal ?? undefined) ?? [])
     await pending;
   const unavailable = safetyAdmissionRefusal(safety, before);
-  if (unavailable) throw new Error(unavailable);
+  if (unavailable) {
+    // Before the file operation (`read_start`, `write_check`) nothing ran, and the
+    // refusal is the call's own (#5711). After it (`read_end`, `write_end`) the
+    // operation already happened, so the cause texts, which say nothing ran, do not fit.
+    if (phase === "read_end" || phase === "write_end")
+      throw new Error(SAFETY_UNSETTLED_AFTER_EFFECT);
+    reportSafetyRefusal(context.turn.bridge, msg.toolCallId, unavailable);
+    throw new Error(unavailable);
+  }
   return { ok: true };
 }
+
+/** A safety check that failed after a native file operation ran (#5711): what it did stands. */
+export const SAFETY_UNSETTLED_AFTER_EFFECT =
+  "Safety recording could not be confirmed after this call ran, so its result is withheld. Whatever it changed stands; read the file again before changing it.";
 
 /** Writes the worker's refreshed native login back to the host's store. */
 async function syncAuth(

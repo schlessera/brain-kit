@@ -9,12 +9,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createKeyedLock,
+  SAFETY_ADMISSION_REFUSALS,
   type BackendBridge,
   type PermissionDecision,
 } from "@schlessera/brain-ui-sdk/server";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createUiDb } from "../src/db/client.js";
+import { until } from "../../../tests/helpers/until";
 import { WsHost } from "../src/ws/host.js";
+import { handleToolDenial } from "../src/ws/handlers/tool-permission.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import type { RunningTurn } from "../src/ws/turns.js";
@@ -854,3 +857,70 @@ for (const backendId of ["claude", "pi"])
       f.cleanup();
     }
   });
+
+test("a failed session binding refuses a permission as recording unavailable, not an authority change (#5711)", async () => {
+  const f = fixture();
+  try {
+    (f.ctx.sessionBinding as { failed: boolean }).failed = true;
+    const bridge = createPermissions(f.ctx, () => ({}) as BackendBridge);
+    expect(
+      await bridge.requestPermission!({
+        toolUseId: "raft",
+        toolName: "Bash",
+        input: { command: "ls" },
+      }),
+      "FAILED_BINDING_IS_RECORDING_UNAVAILABLE",
+    ).toEqual({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_unavailable });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("an owner's denial whose text is a host safety refusal does not pass as one (#5711)", async () => {
+  const f = fixture({ clients: false });
+  const sent: ServerMessage[] = [];
+  const ws = {
+    send: (text: string) => {
+      sent.push(JSON.parse(text));
+    },
+  };
+  f.host.clients.add(ws, "odysseus");
+  try {
+    const bridge = createPermissions(f.ctx, () => ({}) as BackendBridge);
+    const answer = bridge.requestPermission!({
+      toolUseId: "raft",
+      toolName: "Bash",
+      input: { command: "rm -rf notes" },
+    });
+    await until(() => sent.some((frame) => frame.type === "tool_approval_request"));
+    const card = sent.find((frame) => frame.type === "tool_approval_request") as
+      | { turnId?: string }
+      | undefined;
+    expect(card, "CARD_RAISED").toBeDefined();
+    await handleToolDenial(
+      {
+        host: f.host,
+        ws,
+        requireEcho: false,
+        connection: {
+          principal: { id: "odysseus" },
+          authorization: f.turn.authorization,
+          capabilities: {},
+        },
+      } as never,
+      {
+        type: "tool_denial",
+        toolUseId: "raft",
+        ...(card?.turnId ? { turnId: card.turnId } : {}),
+        channel: "card",
+        message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+      },
+    );
+    expect(await answer, "OWNER_DENIAL_NEVER_IMPERSONATES_A_HOST_REFUSAL").toEqual({
+      behavior: "deny",
+      message: "The owner denied this request.",
+    });
+  } finally {
+    f.cleanup();
+  }
+});

@@ -584,8 +584,12 @@ export function createPermissions(
   return {
     requestPermission: (req) => {
       if (coordinator.drainedReason(turn, turnId) !== undefined) return requestPermission(req);
+      // A chat whose session binding failed cannot record this call (#5711).
       if (ctx.sessionBinding.failed)
-        return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+        return Promise.resolve({
+          behavior: "deny",
+          message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+        });
       if (!ctx.sessionBinding.pending) return requestPermission(req);
       // One bounded identity wait, before capturing any approval snapshot.
       // Actual permission/health/authority checks remain in the continuation.
@@ -595,8 +599,19 @@ export function createPermissions(
         ctx.signal,
         Date.now() + STORAGE_SETTLEMENT_MS,
       ).then((settled) => {
-        if (!settled || ctx.sessionBinding.failed || (ctx.sessionBinding.pending && ctx.current()))
-          return { behavior: "deny" as const, message: STALE_SAFETY_ADMISSION };
+        // A binding still pending at the deadline of a current turn may yet settle; a failed one
+        // cannot record; a turn no longer current lost its authority (#5711).
+        if (ctx.sessionBinding.failed)
+          return {
+            behavior: "deny" as const,
+            message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+          };
+        if (ctx.sessionBinding.pending && ctx.current())
+          return {
+            behavior: "deny" as const,
+            message: SAFETY_ADMISSION_REFUSALS.recording_pending,
+          };
+        if (!settled) return { behavior: "deny" as const, message: STALE_SAFETY_ADMISSION };
         return requestPermission(req);
       });
     },
