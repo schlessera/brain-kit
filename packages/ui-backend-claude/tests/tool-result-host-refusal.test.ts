@@ -19,13 +19,15 @@ const RUNTIME_REFUSAL =
 const IDENTITY_A = `brain-refusal-${"a".repeat(32)}`;
 const IDENTITY_B = `brain-refusal-${"b".repeat(32)}`;
 
+/** A relay refusal as the relay reports it: a cancelled turn's is 499 and cancelled, any other 403 and refused. */
 function refused(denialReason: string, refusal?: string): InferenceRelayEvent {
+  const cancelled = denialReason === "turn_cancelled";
   return {
     method: "POST",
     path: "/v1/messages",
     outcome: "refused",
-    status: 403,
-    reason: "Inference network admission refused",
+    status: cancelled ? 499 : 403,
+    reason: cancelled ? "Inference request cancelled" : "Inference network admission refused",
     denialReason,
     ...(refusal ? { refusal } : {}),
   } as InferenceRelayEvent;
@@ -88,12 +90,14 @@ function webFetch(log: RelayRefusalLog, output: string, during: () => void = () 
 
 test("a WebFetch result that is the relay's refusal, during a turn whose relay refused, carries the host's account", () => {
   const log = new RelayRefusalLog();
-  const result = webFetch(log, RUNTIME_REFUSAL, () => log.observe(refused("turn_cancelled")));
+  const result = webFetch(log, RUNTIME_REFUSAL, () => log.observe(refused("safety_changed")));
   expect(result.output, "RESULT_TEXT_BYTE_IDENTICAL").toBe(RUNTIME_REFUSAL);
   expect(result.hostRefusal, "TOOL_RESULT_CARRIES_HOST_REFUSAL").toBe(
-    hostRefusalMessage("turn_cancelled"),
+    hostRefusalMessage("safety_changed"),
   );
-  expect(result.hostRefusal).toBe("The host refused this model request (the turn was cancelled).");
+  expect(result.hostRefusal).toBe(
+    "The host refused this model request (safety changed during admission).",
+  );
 });
 
 test("the same result text with no relay refusal record carries no marker", () => {
@@ -136,8 +140,37 @@ test("a result that is not in the relay's words carries no marker, whatever the 
 test("refusals with different causes in the window bind the result without naming a cause", () => {
   const log = new RelayRefusalLog();
   const result = webFetch(log, RUNTIME_REFUSAL, () => {
-    log.observe(refused("turn_cancelled"));
+    log.observe(refused("destination_not_allowed"));
     log.observe(refused("safety_changed"));
   });
   expect(result.hostRefusal).toBe("The host refused this model request.");
+});
+
+// Review F1 on #6403 (F2 there): an unnamed result binds only a refusal whose own status and message it repeats, so a
+// page that says "403 … admission refused" is not bound to the turn's 499 cancellation.
+test("a result whose status and message contradict the relay's refusal carries no marker", () => {
+  const log = new RelayRefusalLog();
+  const result = webFetch(log, RUNTIME_REFUSAL, () => log.observe(refused("turn_cancelled")));
+  expect(result.hostRefusal, "CONTRADICTING_REFUSAL_BINDS_NOTHING").toBeUndefined();
+  const otherMessage = new RelayRefusalLog();
+  expect(
+    webFetch(otherMessage, "Inference network admission refused", () =>
+      otherMessage.observe(refused("turn_cancelled")),
+    ).hostRefusal,
+    "CONTRADICTING_MESSAGE_BINDS_NOTHING",
+  ).toBeUndefined();
+  const otherStatus = new RelayRefusalLog();
+  expect(
+    webFetch(otherStatus, "API Error: 500 Inference network admission refused", () =>
+      otherStatus.observe(refused("safety_changed")),
+    ).hostRefusal,
+    "CONTRADICTING_STATUS_BINDS_NOTHING",
+  ).toBeUndefined();
+  const cancelled = new RelayRefusalLog();
+  expect(
+    webFetch(cancelled, "API Error: 499 Inference request cancelled", () =>
+      cancelled.observe(refused("turn_cancelled")),
+    ).hostRefusal,
+    "MATCHING_REFUSAL_BINDS",
+  ).toBe(hostRefusalMessage("turn_cancelled"));
 });
