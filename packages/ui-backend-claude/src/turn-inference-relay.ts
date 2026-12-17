@@ -119,8 +119,12 @@ export class TurnInferenceRelay {
   readonly #refusals = new RelayRefusalLog();
 
   /** The refusal this relay answered at or after `since` that a tool's result `text` repeats (`RelayRefusalLog`). */
-  refusalDuring(since: number, text: string): RelayRefusal | undefined {
-    return this.#refusals.during(since, text);
+  refusalDuring(
+    since: number,
+    text: string,
+    alone?: (at: number) => boolean,
+  ): RelayRefusal | undefined {
+    return this.#refusals.during(since, text, alone);
   }
 
   /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */

@@ -27,6 +27,8 @@ export interface TurnStopLedger {
    * (`hostRefusalMessage`), or null when the failure carried no such sentence.
    */
   refusal?: string | null;
+  /** That failure's HTTP status, when it carried one: an admission refusal (403) or cancellation (499) is no credential's. */
+  refusalStatus?: number | undefined;
   /** The model answered in this turn (text, thinking or a tool call), so its request carried the turn's prompt. */
   responded?: boolean;
 }
@@ -66,9 +68,14 @@ const STOP_CAUSES: Readonly<Record<NonNullable<TurnEndFacts["stop"]>, string>> =
 
 /**
  * What a turn's own stops (`TurnStops`) say ended it, for its note: the owner's Stop at a scope limit is the owner's
- * cancel (`SCOPE_STOPPED_BY_OWNER`); any other scope stop, and a budget stop, is the host's, named by kind.
+ * cancel (`SCOPE_STOPPED_BY_OWNER`); any other scope stop, and a budget stop, is the host's, named by kind. The owner's
+ * cancel (`ownerCancelled`, from the cancel handler) counts only when no such stop came first: a cancel that lands
+ * while one unwinds does not relabel it, as the turn's outcome does not.
  */
-export function stopCause(stops: { readonly scope?: string; readonly budget?: Error }): {
+export function stopCause(
+  stops: { readonly scope?: string; readonly budget?: Error },
+  ownerCancelled: boolean,
+): {
   owner: boolean;
   stop?: NonNullable<TurnEndFacts["stop"]>;
 } {
@@ -77,8 +84,11 @@ export function stopCause(stops: { readonly scope?: string; readonly budget?: Er
   if (stops.budget instanceof BudgetUnavailable)
     return { owner: false, stop: "budget_unavailable" };
   if (stops.budget) return { owner: false, stop: "budget_exceeded" };
-  return { owner: false };
+  return { owner: ownerCancelled };
 }
+
+/** A tool name as rosters spell them (`Bash`, `mcp__brain-ui__ask_user`): one short token, no spaces or line breaks. */
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 /** At most this many tool names are listed; the rest are counted. */
 const NAMED_CALLS = 8;
@@ -87,8 +97,12 @@ const NAMED_CALLS = 8;
 function interruptedCalls(ledger: TurnStopLedger | undefined): string | undefined {
   if (!ledger) return undefined;
   const counts = new Map<string, number>();
-  for (const call of ledger.calls.values())
-    if (!call.finished) counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+  for (const call of ledger.calls.values()) {
+    if (call.finished) continue;
+    // Only a plain tool name enters the note; anything else a backend frame carried is named generically.
+    const name = TOOL_NAME.test(call.name) ? call.name : "another tool";
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
   if (!counts.size) return undefined;
   const named = [...counts].map(([name, count]) => (count > 1 ? `${name} (${count})` : name));
   const shown = named.slice(0, NAMED_CALLS).join(", ");
@@ -127,7 +141,10 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
     return join(
       "The previous turn ended because the host's inference relay refused its model request.",
       refusal && isHostRefusalMessage(refusal) ? refusal : undefined,
-      "No credential failed: the authentication error it showed came from that refusal.",
+      // Only an admission refusal or cancellation is no credential's: the relay also refuses when it has none.
+      facts.ledger?.refusalStatus === 403 || facts.ledger?.refusalStatus === 499
+        ? "No credential failed: the authentication error it showed came from that refusal."
+        : undefined,
       interrupted,
     );
   return undefined;

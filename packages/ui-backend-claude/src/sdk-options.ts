@@ -821,15 +821,14 @@ export function assemblePromptContext(
     append = brief ? `${brief}\n\n${sandboxNote}` : sandboxNote;
   }
   if (context) sandboxNote = beforePrepare?.(contextId) ?? sandboxNote;
-  // How the previous turn ended, once, in the new tail (#5690): queued in the owned store, so a turn that never
-  // reaches the provider leaves it for the next one, and replay strips it by ownership.
-  if (context && req.hostNote)
-    context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
   const available = (name: string) =>
     toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
   const prepare = context
-    ? () =>
-        context.prepare(
+    ? () => {
+        // How the previous turn ended, once, in the new tail (#5690): queued in the owned store only as the prompt is
+        // released, so a turn its settings gate refuses persists nothing, and replay strips it by ownership.
+        if (req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
+        return context.prepare(
           req.prompt,
           {
             device: req.client
@@ -872,7 +871,8 @@ export function assemblePromptContext(
           },
           // When it was sent, only when that is news (#5713).
           { sendTime: req.sendTime, timeZone: req.client?.timeZone },
-        )
+        );
+      }
     : undefined;
   return { contextId, context, append, prepare, calendarTools };
 }

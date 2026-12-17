@@ -36,7 +36,7 @@ function refused(denialReason: string, refusal?: string): InferenceRelayEvent {
 /** A WebFetch call through one adapter whose relay log is `log`; `during` runs while the call is in progress. */
 function webFetch(log: RelayRefusalLog, output: string, during: () => void = () => {}) {
   const adapter = new StreamAdapter(undefined, {
-    relayRefusalDuring: (since, text) => log.during(since, text),
+    relayRefusalDuring: (since, text, alone) => log.during(since, text, alone),
   });
   adapter.adapt(
     asMsg({
@@ -199,4 +199,47 @@ test("a named result binds only a refusal it repeats in its own words, and two n
     ).hostRefusal,
     "TWO_NAMES_BIND_NOTHING",
   ).toBeUndefined();
+});
+
+// Review round 3 on #6403: with two calls in progress, a result that names no refusal could be either's, so it binds
+// nothing; a named one still binds its own.
+test("a refusal answered while two calls were in progress binds only a result that names it", () => {
+  const log = new RelayRefusalLog();
+  const adapter = new StreamAdapter(undefined, {
+    relayRefusalDuring: (since, text, alone) => log.during(since, text, alone),
+  });
+  for (const [id, name] of [
+    ["fetch-ithaca", "WebFetch"],
+    ["bash-ithaca", "Bash"],
+  ])
+    adapter.adapt(
+      asMsg({
+        type: "stream_event",
+        event: { type: "content_block_start", content_block: { type: "tool_use", id, name } },
+      }),
+    );
+  log.observe(refused("safety_changed", IDENTITY_A));
+  const result = (id: string, content: string) => {
+    const frame = adapter
+      .adapt(
+        asMsg({
+          type: "user",
+          message: {
+            content: [{ type: "tool_result", tool_use_id: id, content, is_error: false }],
+          },
+        }),
+      )
+      .find((f) => f.type === "tool_result");
+    if (frame?.type !== "tool_result") throw new Error("no tool_result frame");
+    return frame;
+  };
+  expect(
+    result("bash-ithaca", RUNTIME_REFUSAL).hostRefusal,
+    "CONCURRENT_UNNAMED_BINDS_NOTHING",
+  ).toBeUndefined();
+  expect(
+    result("fetch-ithaca", `API Error: 403 Inference network admission refused (${IDENTITY_A})`)
+      .hostRefusal,
+    "NAMED_STILL_BINDS",
+  ).toBe(hostRefusalMessage("safety_changed"));
 });

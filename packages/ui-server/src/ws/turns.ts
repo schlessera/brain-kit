@@ -1441,6 +1441,12 @@ export class TurnCoordinator {
     else turn.pendingCancellationPrincipalIds.push(principalId);
   }
 
+  /** The owner denied tool call `toolUseId` of turn `turnId` on its card (#5690): its refusal is the owner's. */
+  ownerDenied(turnId: string, toolUseId: string): boolean {
+    const record = this.#resolvedApprovals.get(toolUseId);
+    return record?.turnId === turnId && record.outcome === "denied";
+  }
+
   /** The terminal host receipt distinguishes an expired card from an owner denial (#5685). */
   networkRefusal(
     turnId: string,

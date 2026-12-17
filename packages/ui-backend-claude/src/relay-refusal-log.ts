@@ -40,16 +40,19 @@ export class RelayRefusalLog {
   /**
    * The refusal the relay answered at or after `since` that a tool's result `text` repeats, or undefined when it
    * answered none. The result must repeat the refusal's message, and its status too when it states one (`API Error:
-   * 403 …`); one that names a refusal's identity binds only that refusal, and one that names two binds none. Its cause is the one those refusals share, undefined when they differ. The relay's own record decides,
+   * 403 …`); one that names a refusal's identity binds only that refusal, and one that names two binds none. One that
+   * names none binds a refusal only where `alone` says no other call was in progress when it was answered. Its cause is the one those refusals share, undefined when they differ. The relay's own record decides,
    * never the result text alone, so a fetched page that repeats the words binds nothing.
    */
-  during(since: number, text: string): RelayRefusal | undefined {
+  during(since: number, text: string, alone?: (at: number) => boolean): RelayRefusal | undefined {
     const named = new Set(text.match(REFUSAL_IDENTITY) ?? []);
     // Two identities in one result name no single refusal.
     if (named.size > 1) return undefined;
     const status = /\bAPI Error: ([1-5]\d\d)\b/.exec(text)?.[1];
     const repeats = (entry: RefusalEntry) =>
-      (named.size === 0 || (entry.refusal !== undefined && named.has(entry.refusal))) &&
+      (named.size > 0
+        ? entry.refusal !== undefined && named.has(entry.refusal)
+        : alone === undefined || alone(entry.at)) &&
       entry.message !== undefined &&
       text.includes(entry.message) &&
       (status === undefined || Number(status) === entry.status);

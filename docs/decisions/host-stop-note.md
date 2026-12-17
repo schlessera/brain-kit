@@ -30,7 +30,9 @@ correction was a standing line in the system append that says a tool error is "u
    (`hostRefusalMessage`), and the tool card shows it. The marker needs both: the result in the relay's words
    (`inferenceRefusalText`), and the turn relay's own record of a refusal answered while the call was in progress
    (`RelayRefusalLog`, `packages/ui-backend-claude/src/relay-refusal-log.ts`). A result that names a refusal's identity
-   binds only that refusal. Text alone never sets it, since a fetched page can repeat the words. The record is read,
+   binds only that refusal, and only if it also repeats that refusal's message and status; one that names none binds a
+   refusal only when no other call was in progress as it was answered. Text alone never sets it, since a fetched page
+   can repeat the words. The record is read,
    never spent, so the turn's own failure keeps its evidence. The text the runtime received is never rewritten.
 3. **The next turn carries one host note.** After a turn ends that way, the chat's next turn's new user content carries
    one `previousTurn` line (`previousTurnNote`, `packages/ui-server/src/ws/stop-note.ts`):
@@ -39,8 +41,9 @@ correction was a standing line in the system append that says a tool error is "u
      owner did not refuse those calls and that no credential failed, the latter even when no call was interrupted.
    - **Host refusal**: says the host relay refused the previous turn's model request, quotes the host's own refusal
      sentence when the failure carried exactly one `hostRefusalMessage` gives (`isHostRefusalMessage`), and says the
-     authentication error came from that refusal, not a credential. It does not say the owner refused nothing: a
-     Google history refusal can be the owner's own choice.
+     authentication error came from that refusal, not a credential, only for an admission refusal (403) or a
+     cancellation (499): the relay also refuses when it has no usable credential. It does not say the owner refused
+     nothing: a Google history refusal can be the owner's own choice.
 
    The disclaimer covers only what the host caused, so an owner's real denial earlier in the turn is not disowned.
    - **Owner cancel**, including the owner's Stop at a scope limit (`SCOPE_STOPPED_BY_OWNER`): "The owner stopped
@@ -64,8 +67,12 @@ correction was a standing line in the system append that says a tool error is "u
 - **Never in the append.** The system prompt and every earlier message stay byte-identical; the keyless guard
   (`packages/ui-backend-claude/tests/provider-history.test.ts`) checks the note's turn.
 - **Interrupted calls** are the turn's top-level calls with no result, or whose result arrived as an error once the
-  turn was stopped (`noteForStop` in `createEmission`, `packages/ui-server/src/ws/bridge-capabilities/emission.ts`).
-  Only tool names are listed, never input or output.
+  turn was stopped, unless the owner had denied that call on its card (`noteForStop` in `createEmission`,
+  `packages/ui-server/src/ws/bridge-capabilities/emission.ts`). Only plain tool names are listed, never input or
+  output; a name that is not one short token is listed as "another tool".
+- **Released with the prompt.** The Claude backend queues the note only as its prompt is released
+  (`assemblePromptContext`, `packages/ui-backend-claude/src/sdk-options.ts`), so a turn its settings gate refuses
+  persists nothing.
 
 ## Limits
 

@@ -396,10 +396,10 @@ function keepStopNote(run: TurnRun): void {
       host.coordinator.settleStopNote(offered.sessionId, offered.id);
     const sessionId = turn.sessionId;
     if (!sessionId || turn.turnId !== turnId) return;
-    const recorded = stopCause(stops);
+    const recorded = stopCause(stops, turn.ownerCancelledTurnId === turnId);
     const text = previousTurnNote({
       ...abortFacts(run),
-      ownerCancelled: turn.ownerCancelledTurnId === turnId || recorded.owner,
+      ownerCancelled: recorded.owner,
       ...(recorded.stop ? { stop: recorded.stop } : {}),
       ledger,
     });

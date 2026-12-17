@@ -305,7 +305,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
   const adapter = new StreamAdapter(req.bridge.activity, {
     claimRelayRefusal: (text, requestId) => relay?.claimRefusal(text, requestId),
     claimRelayStop: () => relay?.claimStop(),
-    relayRefusalDuring: (since, text) => relay?.refusalDuring(since, text),
+    relayRefusalDuring: (since, text, alone) => relay?.refusalDuring(since, text, alone),
     subscriptionAuth: profile.billing !== "api",
     autonomousUsage: req.autonomous?.containment === "restricted",
     freshRuntimeUsage: req.autonomous?.persistence === "none" && req.sessionId === undefined,

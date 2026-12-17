@@ -51,7 +51,7 @@ export class StreamAdapter {
   /** ID of the top-level tool_use block currently being streamed */
   private currentToolUseId: string = "";
   /** When each tool call was first seen (`performance.now()`), so a relay refusal can be bound to it (#5690). */
-  private readonly toolStarted = new Map<string, number>();
+  private readonly toolStarted = new Map<string, { start: number; end?: number }>();
   /**
    * The top-level API error the runtime reported as an assistant message
    * (#575). It carries the class; the turn's `result` carries the status and
@@ -511,7 +511,8 @@ export class StreamAdapter {
   }
 
   private noteToolStart(toolUseId: string): void {
-    if (!this.toolStarted.has(toolUseId)) this.toolStarted.set(toolUseId, performance.now());
+    if (!this.toolStarted.has(toolUseId))
+      this.toolStarted.set(toolUseId, { start: performance.now() });
   }
 
   /**
@@ -520,11 +521,18 @@ export class StreamAdapter {
    * fetched page can repeat the words. The result itself is never rewritten.
    */
   private toolHostRefusal(toolUseId: string, output: string): string | undefined {
-    const since = this.toolStarted.get(toolUseId);
-    this.toolStarted.delete(toolUseId);
-    if (since === undefined || !this.options.relayRefusalDuring || !inferenceRefusalText(output))
-      return undefined;
-    const refusal = this.options.relayRefusalDuring(since, output);
+    const span = this.toolStarted.get(toolUseId);
+    if (!span || span.end !== undefined) return undefined;
+    span.end = performance.now();
+    if (!this.options.relayRefusalDuring || !inferenceRefusalText(output)) return undefined;
+    // A result that names no refusal binds one only while no other call was in progress: with two, the refusal
+    // could be either's (#5690 review).
+    const alone = (at: number) =>
+      [...this.toolStarted].every(
+        ([id, other]) =>
+          id === toolUseId || other.start > at || (other.end !== undefined && other.end < at),
+      );
+    const refusal = this.options.relayRefusalDuring(span.start, output, alone);
     return refusal ? hostRefusalMessage(refusal.reason) : undefined;
   }
 
@@ -569,7 +577,11 @@ export interface StreamAdapterOptions {
    * The refusal the turn's own relay answered at or after `since` (`performance.now()`) that a tool result's `text`
    * repeats, without spending it, or undefined (#5690). Asked once per tool result in the relay's words. Host-only.
    */
-  relayRefusalDuring?: (since: number, text: string) => RelayRefusal | undefined;
+  relayRefusalDuring?: (
+    since: number,
+    text: string,
+    alone?: (at: number) => boolean,
+  ) => RelayRefusal | undefined;
   /** A fresh nonpersistent helper has no resumed history in its terminal totals. */
   freshRuntimeUsage?: boolean;
   /** Restricted autonomous accounting; no additional client frames. */

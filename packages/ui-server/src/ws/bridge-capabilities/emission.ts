@@ -536,14 +536,22 @@ export function createEmission(
     } else if (msg.type === "tool_result") {
       const call =
         turn.stopLedger?.turnId === turnId ? turn.stopLedger.calls.get(msg.toolUseId) : undefined;
-      // A result that arrives as an error once the turn was stopped is the stop's, not the tool's.
-      if (call && !(msg.isError && (controller.signal.aborted || turn.cancelled)))
+      // A result that arrives as an error once the turn was stopped is the stop's, not the tool's, unless the owner
+      // had denied that call on its card: that refusal is the owner's.
+      if (
+        call &&
+        (!(msg.isError && (controller.signal.aborted || turn.cancelled)) ||
+          coordinator.ownerDenied(turnId, msg.toolUseId))
+      )
         call.finished = true;
     } else if (
       msg.type === "result" &&
       msg.failure?.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused
     )
-      ledger().refusal = msg.failure.message ?? null;
+      Object.assign(ledger(), {
+        refusal: msg.failure.message ?? null,
+        refusalStatus: msg.failure.status,
+      });
   };
 
   return {
