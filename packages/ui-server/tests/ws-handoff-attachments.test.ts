@@ -600,3 +600,26 @@ test("Retry of a destination's failed first turn restores its carried references
   ).toMatchObject({ state: "accepted" });
   expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2"]);
 });
+
+test("a destination handed off again restores the references its first write missed before they are checked", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const failing = failCarry(h);
+  const first = await h.handoff({
+    handoffId: "handoff-chain-first",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(first.type, JSON.stringify(first)).toBe("result");
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
+  failing.on = false;
+  // The first destination's link and first message are recorded off the event loop.
+  await until(() => h.t.app.wsHost.catalog.carriedAttachments?.("voyage-2") != null);
+  const second = await h.handoff({
+    handoffId: "handoff-chain-second",
+    sourceSessionId: "voyage-2",
+    fileIds: [source.file.fileId],
+  });
+  expect(second.type, `CHAIN_RESTORED ${JSON.stringify(second)}`).toBe("result");
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2", "voyage-3"]);
+});

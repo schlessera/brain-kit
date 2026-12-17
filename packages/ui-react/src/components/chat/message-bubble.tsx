@@ -201,11 +201,14 @@ export const MessageBubble = memo(function MessageBubble({
 
       {/* Content */}
       {isUser && message.source === "handoff" ? (
-        <>
-          <HandoffCard content={message.content} />
-          {/* The source's originals the handoff carried (#5708). */}
-          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
-        </>
+        <HandoffCard
+          content={message.content}
+          files={
+            message.attachmentFiles?.length ? (
+              <SentFiles files={message.attachmentFiles} />
+            ) : undefined
+          }
+        />
       ) : isUser && message.source === "voice-context" ? (
         <ConversationTaskContext
           message={message}

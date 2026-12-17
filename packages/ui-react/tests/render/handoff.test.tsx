@@ -735,10 +735,52 @@ describe("carrying the source's attachments (#5708)", () => {
     withAttachments(socket);
     expect(root.stores.handoff.getState().attachmentsSupported).toBe(true);
     act(() => socket.close(1006));
-    expect(root.stores.handoff.getState().attachmentsSupported, "CAPABILITY_RESET").toBe(false);
+    expect(root.stores.handoff.getState().attachmentsSupported, "CAPABILITY_RESET").toBeNull();
     open(root);
     await flush();
     expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+  });
+
+  test("a reviewed handoff with attachments can't start until the host's hello says whether it carries them", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    // A reconnect: connected again, its hello not here yet.
+    act(() => root.stores.handoff.getState().setAttachmentsSupported(null));
+    open(root);
+    await flush();
+    expect(start().getAttribute("aria-disabled"), "AWAIT_HELLO").toBe("true");
+    expect(screen.q.getByText(/waiting for the host/)).toBeTruthy();
+    fireEvent.click(start());
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    await flush();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toHaveLength(3);
+  });
+
+  test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
+    const { root } = setup({ summarize: false });
+    void root;
+    render(
+      <BrainUiProvider root={root}>
+        <HandoffCard content="Odysseus is sailing home." files={<span>ithaca-voyage.docx</span>} />
+      </BrainUiProvider>,
+    );
+    const card = screen.q.getAllByRole("region", { name: "Handoff" }).at(-1)!;
+    expect(within(card).getByText("ithaca-voyage.docx")).toBeTruthy();
+    expect(
+      within(card).getByText(
+        "This chat only knows what is in this card and the files attached to it.",
+      ),
+      "CARD_NAMES_FILES",
+    ).toBeTruthy();
   });
 
   test("a destination an earlier send created is not drawn with the files of a later one", async () => {

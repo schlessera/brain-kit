@@ -57,7 +57,8 @@ No bytes pass through the client.
   `packages/ui-server/src/attachments/carry.ts`). It reads the carried ids and
   their source from durable records, the destination's link and its recorded
   first message, so a restart loses nothing. Only that one read or Retry is
-  refused while the write still fails. Refusing the destination's whole turn
+  refused while the write still fails. A handoff from that destination restores
+  them the same way before it checks them. Refusing the destination's whole turn
   would restrict far more than the uncertain thing, which
   [proportionate-containment.md](proportionate-containment.md) rules out.
 - **Routing admits them again.** Routing falls back to another backend when the
@@ -68,7 +69,12 @@ No bytes pass through the client.
 - **Only a host that says so is offered them.** `server_hello` advertises
   `handoffAttachments`. A client lists and sends the source's attachments only
   to such a host, because an older host would ignore the references and the
-  destination would never see the files the sheet showed as carried.
+  destination would never see the files the sheet showed as carried. Until the
+  current socket's hello arrives, including right after a reconnect, a source
+  with attachments can't be handed off, so none is dropped unseen.
+- **The handoff card shows them.** The destination's handoff card lists the
+  carried files and says the chat knows what is in the card and the files
+  attached to it.
 - **Kinds and readers stay open.** A client keeps any lowercase token it
   receives as an original's kind or reader, instead of dropping the message's
   whole list. A value a later reader adds then reaches the sheet, and the sheet

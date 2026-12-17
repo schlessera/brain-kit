@@ -1944,7 +1944,9 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   any session exists. A repeated `handoffId` attaches nothing again.
   `server_hello.capabilities.handoffAttachments` says the host honors
   `attachmentRefs`; a host without it ignores them, so a client lists and sends
-  the source's attachments only when it is present.
+  the source's attachments only when the current socket's hello carries it.
+  A handoff from a destination whose reference write failed restores those
+  references before it checks them.
 - **Attachment kinds and readers stay open** (#5708). A client parses any
   lowercase token (`^[a-z][a-z0-9-]{0,31}$`) as `AttachmentFile.kind` and
   `.reader` and keeps it unchanged, so a value a newer host adds reaches it

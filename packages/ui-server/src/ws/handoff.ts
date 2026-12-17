@@ -46,7 +46,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
-import { resolveCarriedAttachments } from "../attachments/carry.js";
+import { resolveCarriedAttachments, restoreCarriedReferences } from "../attachments/carry.js";
 import type { MessageAttachment } from "../attachments/context.js";
 import { createTurnRecorder, type TurnRecorder } from "../activity/recorder.js";
 import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../activity/google-spans.js";
@@ -308,6 +308,7 @@ export async function startHandoff(
         sourceSessionId: handoff.sourceSessionId,
         principalId,
         destinationBackendId: backend.id,
+        restore: (fileIds) => restoreCarriedReferences(host, handoff.sourceSessionId, fileIds),
       });
     } catch (error) {
       return refuse(

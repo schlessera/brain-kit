@@ -383,10 +383,13 @@ function HandoffReview({
 
   // Only a host that carries them is offered them: an older one would ignore the references (#5708).
   const attachmentsSupported = useHandoffStore((s) => s.attachmentsSupported);
-  const attachable = useMemo(
-    () => (snapshot && attachmentsSupported ? sourceAttachments(snapshot.messages) : []),
-    [snapshot, attachmentsSupported],
+  const sourceFiles = useMemo(
+    () => (snapshot ? sourceAttachments(snapshot.messages) : []),
+    [snapshot],
   );
+  const attachable = attachmentsSupported === true ? sourceFiles : [];
+  // Until the host's hello says whether it carries them, starting would drop them unseen.
+  const awaitingHost = attachmentsSupported === null && sourceFiles.length > 0;
   const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
   const left = attachable.filter((file) => unchecked.includes(file.fileId));
   const readable = references.filter((r) => r.state === "readable");
@@ -405,7 +408,9 @@ function HandoffReview({
             ? "checking references"
             : carried.length > ATTACHMENT_MAX_FILES
               ? `carry at most ${ATTACHMENT_MAX_FILES} attached files`
-              : undefined));
+              : awaitingHost
+                ? "waiting for the host"
+                : undefined));
 
   function start() {
     if (why || busy || !destination) return;

@@ -67,6 +67,11 @@ export async function resolveCarriedAttachments(input: {
   sourceSessionId: string;
   principalId: string;
   destinationBackendId: string;
+  /**
+   * Restore the source's own references to originals its first message carried, when the source is itself a
+   * handoff destination whose write failed (`restoreCarriedReferences`). Run before they are checked.
+   */
+  restore?: (fileIds: readonly string[]) => Promise<void>;
 }): Promise<MessageAttachment[]> {
   const { brainRoot, store, refs, sourceSessionId, principalId, destinationBackendId } = input;
   if (!refs?.length) return [];
@@ -77,6 +82,7 @@ export async function resolveCarriedAttachments(input: {
   if (ids.length > ATTACHMENT_MAX_FILES)
     throw Error(`A new chat takes at most ${ATTACHMENT_MAX_FILES} attached files.`);
   const rows: AttachmentRow[] = [];
+  await input.restore?.(ids);
   try {
     // Read after every earlier acceptance on the write channel: a message's reference is written there.
     await store.settled?.();

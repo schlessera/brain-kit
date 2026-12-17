@@ -75,9 +75,12 @@ export interface HandoffState {
   forward: Record<string, HandoffLink[]>;
   /** Source by destination session: the destination's handoff card link. */
   from: Record<string, HandoffLink>;
-  /** `server_hello.capabilities.handoffAttachments` (#5708): the host carries the source's attachments. */
-  attachmentsSupported: boolean;
-  setAttachmentsSupported(supported: boolean): void;
+  /**
+   * `server_hello.capabilities.handoffAttachments` (#5708): the host carries the source's attachments. Null until
+   * the current socket's hello (or its absence) says, including right after a reconnect.
+   */
+  attachmentsSupported: boolean | null;
+  setAttachmentsSupported(supported: boolean | null): void;
 
   open(
     sourceSessionId: string,
@@ -110,7 +113,7 @@ export function createHandoffStore(_env?: StoreEnvironment) {
     created: null,
     forward: {},
     from: {},
-    attachmentsSupported: false,
+    attachmentsSupported: null,
     setAttachmentsSupported: (attachmentsSupported) => set({ attachmentsSupported }),
 
     open: (sourceSessionId, handoffId, options) =>
