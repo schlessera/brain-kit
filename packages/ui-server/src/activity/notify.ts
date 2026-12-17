@@ -111,7 +111,7 @@ const JOB_CHANGE_QUIET_MS = 24 * 60 * 60 * 1000;
 /** The failure that turns a blip into an outage worth a second push. */
 const JOB_ESCALATE_AT = 3;
 /** The error tail an item keeps, in characters, after redaction. */
-export const JOB_ERROR_TAIL_CHARS = 500;
+const JOB_ERROR_TAIL_CHARS = 500;
 
 export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNotifier {
   const { db, store, isWatched, log } = deps;
