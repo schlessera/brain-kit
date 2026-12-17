@@ -5,6 +5,7 @@ import {
   hostStopOutcomeDetail,
   stateRoomWarning,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { isHostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { TurnTextCollector } from "../../classification/classify-turn.js";
 import type { ClaudeUsageEvidence } from "../claude-usage-accounting.js";
@@ -124,6 +125,16 @@ function normalizeFrame(
   // Only the host attests a host stop: a backend's own claim of one is dropped.
   if (msg.type === "tool_result" && msg.hostStop !== undefined) {
     const { hostStop: _claimed, ...rest } = msg;
+    msg = rest;
+  }
+  // A backend may mark a relay refusal (#5690), but only in the host's reviewed words: any other text is dropped, so
+  // no backend puts its own words on a tool card under the host's name.
+  if (
+    msg.type === "tool_result" &&
+    msg.hostRefusal !== undefined &&
+    !isHostRefusalMessage(msg.hostRefusal)
+  ) {
+    const { hostRefusal: _claimed, ...rest } = msg;
     msg = rest;
   }
   if (msg.type === "result" && hostStopFromOutcomeDetail(msg.outcomeDetail) !== undefined) {

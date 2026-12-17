@@ -1815,7 +1815,9 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
   while the call was in progress. Text alone never sets it. Display only:
   `output` is still the runtime's text (for a Claude turn, `Failed to
   authenticate. API Error: 403 …`). The backend that owns the turn's relay
-  sets it; a client shows it in place of `output`. A client that validates
+  sets it, and the host keeps it only when it is exactly one of the
+  sentences `hostRefusalMessage` gives; a client shows it in place of
+  `output`. A client that validates
   with `@schlessera/brain-ui-sdk/schemas` drops an unreadable value and keeps
   the result.
 - **The model's account** (0.46.0, #5690). After a host stop, an owner's
