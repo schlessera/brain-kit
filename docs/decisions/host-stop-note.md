@@ -31,9 +31,14 @@ correction was a standing line in the system append that says a tool error is "u
    never spent, so the turn's own failure keeps its evidence. The text the runtime received is never rewritten.
 3. **The next turn carries one host note.** After a turn ends that way, the chat's next turn's new user content carries
    one `previousTurn` line (`previousTurnNote`, `packages/ui-server/src/ws/stop-note.ts`):
-   - **Host stop**, or an abort that was not the owner's nor the time limit: names the cause and the interrupted tool
-     calls, and says the owner did not refuse anything and no credential failed.
-   - **Host refusal**: says the host relay refused the previous turn's model request, with the same disclaimer.
+   - **Host stop**, or an abort that was not the owner's nor the time limit: names the cause (a `HostStopCause`, or a
+     scope or budget stop in the host's own words, never an error's text) and the interrupted tool calls, and says the
+     owner did not refuse those calls and no credential failed.
+   - **Host refusal**: says the host relay refused the previous turn's model request, quotes the host's own refusal
+     sentence (`hostRefusalMessage`) when the failure carried it, and says the authentication error came from that
+     refusal, not a credential.
+
+   The disclaimer covers only what the host caused, so an owner's real denial earlier in the turn is not disowned.
    - **Owner cancel**: "The owner stopped the previous turn. Do not resume the interrupted calls unless asked." It
      never says the owner did not refuse them.
 
@@ -42,11 +47,14 @@ correction was a standing line in the system append that says a tool error is "u
 
 ## How the note is carried
 
-- **Once, by ownership.** The host keeps the note for the chat's next turn request (`setStopNote`, `takeStopNote` on
-  the coordinator) and hands it over as `StartTurnRequest.hostNote`. The Claude backend queues it in the session's
-  owned prompt context (`queueNote` on `sessionPromptContext`), which adds it after the changed facts until a turn
-  carrying it is acknowledged, then drops it. The key is never latched, so a later stop in the same chat has its
-  own note. Replay returns the turn's original text by structured ownership, as for every new-tail fact, so a user's
+- **Once, by ownership.** The host keeps the note, named by the stopped turn's id, for the chat's next turn requests
+  (`setStopNote`, `peekStopNote` on the coordinator) and hands it over as `StartTurnRequest.hostNote`. It settles the
+  note (`settleStopNote`) once a turn that carried it ends with its backend call resolved; a turn whose backend
+  rejected first offers it again. The Claude backend queues it in the session's owned prompt context (`queueNote` on
+  `sessionPromptContext`), which adds it after the changed facts until a turn carrying it is acknowledged, then drops
+  it and remembers its id, so a note offered again reaches the model once. An acknowledgement clears only the notes
+  its turn carried, by id, so a second stop in the same words stays pending. The key is never latched, so a later
+  stop in the same chat has its own note. Replay returns the turn's original text by structured ownership, as for every new-tail fact, so a user's
   own lookalike survives.
 - **Never in the append.** The system prompt and every earlier message stay byte-identical; the keyless guard
   (`packages/ui-backend-claude/tests/provider-history.test.ts`) checks the note's turn.
@@ -58,6 +66,7 @@ correction was a standing line in the system append that says a tool error is "u
 
 - The note waits in memory between the stop and the next turn's request. A host restart in that window drops it; the
   standing system-append line still applies. Once handed over, the backend's owned store keeps it across restarts.
+  [#6405](https://github.com/schlessera/brain-kit/issues/6405) tracks keeping it durable.
 - Pi ignores `hostNote`, and Pi's provider relay admission still records an ended turn's lost authority as
   `safety_changed`. Both are tracked in [#6401](https://github.com/schlessera/brain-kit/issues/6401).
 - The turn time limit is not covered: its own account (#3356) already names it on the turn.

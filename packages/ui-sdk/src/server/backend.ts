@@ -944,8 +944,9 @@ export interface StartTurnRequest {
   /**
    * @internal How the chat's previous turn ended, when the host stopped it, the owner cancelled it or the host relay
    * refused its model request (#5690): one host note, delivered once as owned new tail context, never in the append.
+   * `id` names the stop it describes, so a note the host offers again after a failed turn reaches the model once.
    */
-  hostNote?: string;
+  hostNote?: { id: string; text: string };
   /** @internal Host-prepared native immutable input owner; non-governed workers retain one reference per child. */
   workerStartupView?: import("./host-types.js").WorkerStartupView;
   /** @internal Parent-owned lifecycle control; never serialized into a worker. */

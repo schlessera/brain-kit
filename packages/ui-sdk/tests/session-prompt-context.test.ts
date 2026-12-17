@@ -549,14 +549,25 @@ test("a next-turn note is delivered once, recognised on replay by ownership, and
   );
 });
 
-test("acknowledging a turn that carried an older note keeps a newer one pending", () => {
+test("acknowledging a turn that carried an older note keeps a newer one pending, even in the same words", () => {
   const { store } = fixture();
-  store().queueNote("previousTurn", "The host stopped the previous turn.");
+  const stopped = "The owner stopped the previous turn.";
+  store().queueNote("previousTurn", stopped, "stop-1");
   const carried = store().prepare("Sail", {});
-  store().queueNote("previousTurn", "The owner stopped the previous turn.");
+  // A second stop in the same words, before the first turn's acknowledgement.
+  store().queueNote("previousTurn", stopped, "stop-2");
   store().acknowledge(carried.id);
   // A fresh store reads the same file, as after a server restart.
   expect(store().prepare("Row", {}).text, "NEWER_NOTE_SURVIVES").toBe(
-    `Row${block(["previousTurn: The owner stopped the previous turn."])}`,
+    `Row${block([`previousTurn: ${stopped}`])}`,
   );
+});
+
+test("a note offered again after its delivery is not delivered twice", () => {
+  const { store } = fixture();
+  store().queueNote("previousTurn", "The host stopped the previous turn.", "stop-1");
+  store().acknowledge(store().prepare("Sail", {}).id);
+  // The host offers it again, as after a later turn whose backend call failed.
+  store().queueNote("previousTurn", "The host stopped the previous turn.", "stop-1");
+  expect(store().prepare("Row", {}).text, "DELIVERED_NOTE_NOT_REPEATED").toBe("Row");
 });

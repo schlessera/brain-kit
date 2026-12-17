@@ -514,8 +514,7 @@ export function createEmission(
 
   // This turn's tool calls and relay refusal, for the next turn's host note (#5690).
   const ledger = () => {
-    if (turn.stopLedger?.turnId !== turnId)
-      turn.stopLedger = { turnId, calls: new Map(), hostRefused: false };
+    if (turn.stopLedger?.turnId !== turnId) turn.stopLedger = { turnId, calls: new Map() };
     return turn.stopLedger;
   };
   const noteForStop = (msg: ReturnType<typeof normalizeFrame>) => {
@@ -536,7 +535,7 @@ export function createEmission(
       msg.type === "result" &&
       msg.failure?.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused
     )
-      ledger().hostRefused = true;
+      ledger().refusal = msg.failure.message ?? null;
   };
 
   return {

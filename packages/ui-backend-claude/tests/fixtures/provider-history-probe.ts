@@ -384,8 +384,10 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
           // #5690: turn 0 was stopped by the host, so turn 1 carries the host's note once.
           ...(scenario === "facts" && turnIndex === 1
             ? {
-                hostNote:
-                  "The host stopped the previous turn because the turn's changes could not be recorded.",
+                hostNote: {
+                  id: "odysseus-0",
+                  text: "The host stopped the previous turn because the turn's changes could not be recorded.",
+                },
               }
             : {}),
           ...((scenario === "posture" || scenario === "compute") && turnIndex === 1

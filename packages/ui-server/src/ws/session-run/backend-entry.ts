@@ -853,8 +853,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
   const budget = governedHold && (held.admissionBudget ?? host.budgets?.receipt(turn.turnId));
-  // How the chat's previous turn ended, handed over once to this turn's owned new tail (#5690).
-  const hostNote = resumeId ? host.coordinator.takeStopNote(resumeId) : undefined;
+  // How the chat's previous turn ended, for this turn's owned new tail (#5690): offered until a turn's backend took it.
+  const hostNote = resumeId ? host.coordinator.peekStopNote(resumeId) : undefined;
+  if (resumeId && hostNote) held.stopNoteOffered = { sessionId: resumeId, id: hostNote.id };
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,

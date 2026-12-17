@@ -640,7 +640,7 @@ export class TurnCoordinator {
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
   /** Each chat's host note about how its last turn ended, until its next turn request takes it (#5690). */
-  readonly #stopNotes = new Map<string, string>();
+  readonly #stopNotes = new Map<string, import("./stop-note.js").StopNote>();
 
   constructor(options: TurnCoordinatorOptions = {}) {
     this.#log = options.log;
@@ -1409,22 +1409,28 @@ export class TurnCoordinator {
   }
 
   /**
-   * Keep the host note about how `sessionId`'s last turn ended for its next turn request (#5690), replacing any
-   * earlier one; undefined clears it, since a later turn's ending supersedes it. Bounded: the oldest chat's drops.
+   * Keep the host note about how `sessionId`'s last turn ended for its next turn requests (#5690), replacing any
+   * earlier one. Bounded: the oldest chat's drops.
    */
-  setStopNote(sessionId: string, note: string | undefined): void {
+  setStopNote(sessionId: string, note: import("./stop-note.js").StopNote): void {
     this.#stopNotes.delete(sessionId);
-    if (note === undefined) return;
     this.#stopNotes.set(sessionId, note);
     if (this.#stopNotes.size > STOP_NOTES_KEPT)
       this.#stopNotes.delete(this.#stopNotes.keys().next().value!);
   }
 
-  /** The host note `sessionId`'s next turn carries, handed over once (#5690). */
-  takeStopNote(sessionId: string): string | undefined {
-    const note = this.#stopNotes.get(sessionId);
-    this.#stopNotes.delete(sessionId);
-    return note;
+  /**
+   * The host note `sessionId`'s next turn request carries (#5690). It stays until a turn that carried it ends with its
+   * backend call resolved (`settleStopNote`): a turn whose backend rejected before taking it offers it again, and the
+   * backend's owned store delivers one `id` once.
+   */
+  peekStopNote(sessionId: string): import("./stop-note.js").StopNote | undefined {
+    return this.#stopNotes.get(sessionId);
+  }
+
+  /** The backend took note `id` for `sessionId` (#5690); a later note under the chat stays. */
+  settleStopNote(sessionId: string, id: string): void {
+    if (this.#stopNotes.get(sessionId)?.id === id) this.#stopNotes.delete(sessionId);
   }
 
   /** Record now, or retain the actor across the pre-recorder startup window. */

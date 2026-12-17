@@ -14,13 +14,22 @@
 import type { HostStopCause } from "@schlessera/brain-ui-sdk/protocol";
 import { HOST_STOP_REASONS } from "./host-stop.js";
 
-/** One turn's top-level tool calls and whether its relay refused a model request (#5690). */
+/** One turn's top-level tool calls and the relay refusal that ended it (#5690). */
 export interface TurnStopLedger {
   readonly turnId: string;
   /** Tool name for each top-level call, in start order, and whether it finished before any stop. */
   readonly calls: Map<string, { readonly name: string; finished: boolean }>;
-  /** The turn's terminal failure was the host relay's refusal (`host_refused`). */
-  hostRefused: boolean;
+  /**
+   * The turn's terminal failure was the host relay's refusal (`host_refused`): the host's own sentence for it
+   * (`hostRefusalMessage`), or null when the failure carried no such sentence.
+   */
+  refusal?: string | null;
+}
+
+/** A host note and the stop it describes, by that turn's id (#5690). */
+export interface StopNote {
+  readonly id: string;
+  readonly text: string;
 }
 
 /** How the previous turn ended, sampled once it has stopped. */
@@ -34,12 +43,24 @@ interface TurnEndFacts {
   /** The host's time limit ended it: not a host stop for this note. */
   readonly timedOut: boolean;
   readonly hostStop: HostStopCause | undefined;
+  /** A host stop the turn's own stops record (`TurnStops`) without a `HostStopCause`. */
+  readonly stop?: "scope" | "budget_exceeded" | "budget_unavailable";
   readonly ledger: TurnStopLedger | undefined;
 }
 
 /** The owner-cancel note, exactly as #5690 words it. It never says the owner did not refuse the calls. */
 export const OWNER_CANCEL_NOTE =
   "The owner stopped the previous turn. Do not resume the interrupted calls unless asked.";
+
+/** The host's reviewed sentence for a relay refusal (`hostRefusalMessage`), and nothing else, is quoted. */
+const HOST_REFUSAL_SENTENCE = /^The host refused this model request(?: \([a-z' ]+\))?\.$/;
+
+/** The words for a stop the turn's own stops record, in the host's terms; never an error's own text. */
+const STOP_CAUSES: Readonly<Record<NonNullable<TurnEndFacts["stop"]>, string>> = {
+  scope: "the turn's scope could not be observed",
+  budget_exceeded: "an inference budget limit was reached",
+  budget_unavailable: "inference budget accounting became unavailable",
+};
 
 /** At most this many tool names are listed; the rest are counted. */
 const NAMED_CALLS = 8;
@@ -59,26 +80,34 @@ function interruptedCalls(ledger: TurnStopLedger | undefined): string | undefine
 /**
  * The note the next turn carries, or undefined when the turn ended any other way: completed (an ask that deferred its
  * answer included), failed for another cause, or ended by the time limit. A host stop outranks a cancel that landed
- * while it unwound, as its outcome does (`cancelledFirst`, `packages/ui-server/src/ws/session-run/outcome.ts`).
+ * while it unwound, as its outcome does (`cancelledFirst`, `packages/ui-server/src/ws/session-run/outcome.ts`). Its
+ * disclaimer covers only what the host caused: the interrupted calls, and the error the relay's refusal showed.
  */
 export function previousTurnNote(facts: TurnEndFacts): string | undefined {
   const calls = interruptedCalls(facts.ledger);
-  const host = (stop: string) =>
-    [
-      stop,
-      calls ? `Interrupted tool calls: ${calls}.` : undefined,
-      "The owner did not refuse anything and no credential failed: tool results or errors in that turn that say the user does not want an action, or that authentication failed, came from the host.",
-    ]
-      .filter(Boolean)
-      .join(" ");
+  const interrupted = calls
+    ? `Interrupted tool calls: ${calls}. The owner did not refuse them and no credential failed: their results came from the host's stop.`
+    : undefined;
+  const join = (...parts: Array<string | undefined>) => parts.filter(Boolean).join(" ");
   if (facts.ownerCancelled && !facts.hostStop) return OWNER_CANCEL_NOTE;
   if (facts.hostStop) {
     const why = HOST_STOP_REASONS[facts.hostStop].replace(/^Stopped by the host: /, "");
-    return host(`The host stopped the previous turn because ${why}.`);
+    return join(`The host stopped the previous turn because ${why}.`, interrupted);
   }
   if ((facts.cancelled || facts.aborted) && !facts.timedOut)
-    return host("The host stopped the previous turn.");
-  if (facts.ledger?.hostRefused)
-    return host("The host's inference relay refused the previous turn's model request.");
+    return join(
+      facts.stop
+        ? `The host stopped the previous turn because ${STOP_CAUSES[facts.stop]}.`
+        : "The host stopped the previous turn.",
+      interrupted,
+    );
+  const refusal = facts.ledger?.refusal;
+  if (refusal !== undefined)
+    return join(
+      "The previous turn ended because the host's inference relay refused its model request.",
+      refusal && HOST_REFUSAL_SENTENCE.test(refusal) ? refusal : undefined,
+      "No credential failed: the authentication error it showed came from that refusal.",
+      interrupted,
+    );
   return undefined;
 }

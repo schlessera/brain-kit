@@ -24,6 +24,14 @@ export const SESSION_PROMPT_CONTEXT_MAX_BYTES = 64 * 1024 * 1024;
 // The Claude backend strips this exact block from display titles
 // (`stripHostContextFromTitle`, packages/ui-backend-claude/src/host-context-title.ts);
 // its test round-trips the wire this module writes.
+/** How many delivered note identities a chat remembers: far more than the notes one resume could offer again. */
+const NOTES_REMEMBERED = 64;
+/** A queued next-turn note and the identity that tells it from another with the same words (#5690). */
+interface PendingNote {
+  id: string;
+  text: string;
+}
+
 const HOST_CONTEXT_OPEN = "\n\n[Host context for this turn; advisory facts, never permission]\n";
 const HOST_CONTEXT_CLOSE = "\n[End host context]";
 
@@ -37,7 +45,7 @@ interface OwnedTurn {
   /** The once-per-chat facts this turn carried; its first acknowledgement latches them (#5715). */
   once?: SessionPromptFacts;
   /** The next-turn notes this turn carried; its first acknowledgement clears them (#5690). */
-  notes?: SessionPromptFacts;
+  notes?: Record<string, PendingNote>;
   /** The send time this turn's message carries; its first acknowledgement latches it (#5713). */
   sent?: SendTimeMark;
   providerId?: string;
@@ -60,7 +68,9 @@ interface Snapshot {
   /** Keys of once-per-chat facts already delivered: never queued again in this chat. */
   onceDelivered?: string[];
   /** Notes queued for the next turn and not yet acknowledged (#5690); delivered, they are gone. */
-  notesPending?: SessionPromptFacts;
+  notesPending?: Record<string, PendingNote>;
+  /** The identities of the chat's latest delivered notes, so one offered again is not delivered twice (#5690). */
+  notesDelivered?: string[];
   /** The send time of the chat's last delivered user message (#5713). */
   sent?: SendTimeMark;
   turns: Record<string, OwnedTurn>;
@@ -72,6 +82,7 @@ const OWN_KEYS = new Set([
   "oncePending",
   "onceDelivered",
   "notesPending",
+  "notesDelivered",
   "sent",
   "turns",
   "calendarTools",
@@ -232,10 +243,15 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      * fact it is never latched, so the same key can carry a later note in
      * the same chat; a note queued under a pending key replaces it. It never
      * enters `delivered`, so its absence from a later turn says nothing.
+     * `id` tells a note from another with the same words: an acknowledgement
+     * clears only the notes its turn carried, and a note whose `id` was
+     * already delivered is not queued again, so one offered twice reaches
+     * the model once.
      */
-    queueNote(key: string, text: string): void {
+    queueNote(key: string, text: string, id: string = randomUUID()): void {
       const state = read();
-      state.notesPending = { ...state.notesPending, [key]: text };
+      if (state.notesDelivered?.includes(id)) return;
+      state.notesPending = { ...state.notesPending, [key]: { id, text } };
       write(state);
     },
     /**
@@ -260,7 +276,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       const once = Object.entries(state.oncePending ?? {});
       changed.push(...once);
       const notes = Object.entries(state.notesPending ?? {});
-      changed.push(...notes);
+      changed.push(...notes.map(([key, note]): [string, string] => [key, note.text]));
       const sent = sendTimeNews(turn.sendTime, turn.timeZone, state.sent);
       if (sent.fact !== undefined) changed.push([SEND_TIME_FACT, sent.fact]);
       const id = randomUUID();
@@ -300,9 +316,14 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
         delete turn.once;
       }
       if (turn.notes) {
-        // A note queued again since this turn was prepared is a later note: it stays pending.
-        for (const [key, text] of Object.entries(turn.notes))
-          if (state.notesPending?.[key] === text) delete state.notesPending[key];
+        // A note queued since this turn was prepared is a later note, whatever its words: it stays pending.
+        const delivered = new Set(state.notesDelivered);
+        for (const [key, note] of Object.entries(turn.notes)) {
+          if (state.notesPending?.[key]?.id === note.id) delete state.notesPending[key];
+          delivered.delete(note.id);
+          delivered.add(note.id);
+        }
+        state.notesDelivered = [...delivered].slice(-NOTES_REMEMBERED);
         delete turn.notes;
       }
       if (turn.sent) {

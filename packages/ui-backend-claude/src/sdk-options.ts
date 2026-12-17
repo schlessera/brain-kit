@@ -823,7 +823,8 @@ export function assemblePromptContext(
   if (context) sandboxNote = beforePrepare?.(contextId) ?? sandboxNote;
   // How the previous turn ended, once, in the new tail (#5690): queued in the owned store, so a turn that never
   // reaches the provider leaves it for the next one, and replay strips it by ownership.
-  if (context && req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote);
+  if (context && req.hostNote)
+    context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
   const available = (name: string) =>
     toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
   const prepare = context

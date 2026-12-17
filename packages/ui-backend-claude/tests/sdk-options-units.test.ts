@@ -318,9 +318,10 @@ describe("assemblePromptContext", () => {
       };
       expect(turn(), "CLAUDE_NO_NOTE_BEFORE_A_STOP").not.toContain("previousTurn:");
       // The turn that carried it never reached the provider: the next one carries it again.
-      expect(turn({ hostNote: note }, false), "CLAUDE_NOTE_IN_NEW_TAIL").toContain(
-        `\npreviousTurn: ${note}\n[End host context]`,
-      );
+      expect(
+        turn({ hostNote: { id: "voyage-stop", text: note } }, false),
+        "CLAUDE_NOTE_IN_NEW_TAIL",
+      ).toContain(`\npreviousTurn: ${note}\n[End host context]`);
       expect(turn(), "CLAUDE_UNACKNOWLEDGED_NOTE_RETRIED").toContain(`previousTurn: ${note}`);
       expect(turn(), "CLAUDE_NOTE_ONCE").not.toContain("previousTurn:");
       expect(new Set(appends).size, "CLAUDE_APPEND_UNCHANGED_BY_NOTE").toBe(1);
