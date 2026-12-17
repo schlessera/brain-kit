@@ -5,7 +5,7 @@
  * `tool_approval` echoing the review). Real proxy, real trust settings, real
  * WebSocket handlers; nothing here reaches a model.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
@@ -531,6 +531,51 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
     } finally {
       island.stop(true);
       await h.close();
+    }
+  });
+
+  test("a commit that throws after the policy was published is read back from its receipt, never reported as not saved", async () => {
+    for (const readable of [true, false]) {
+      const h = await openRuleHarness();
+      const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+      const commit = h.settings.commit.bind(h.settings);
+      const commitSpy = spyOn(h.settings, "commit").mockImplementation(async (...args) => {
+        await commit(...args);
+        throw new Error("injected failure after publication");
+      });
+      const read = h.settings.read.bind(h.settings);
+      const readSpy = spyOn(h.settings, "read").mockImplementation(async (...args) => {
+        if (!readable) throw new Error("injected unreadable receipt");
+        return read(...args);
+      });
+      try {
+        const a = await h.openTurn("turn-a", "chat-a");
+        await h.taint("turn-a", "chat-a");
+        await h.writer.idle();
+        const waiting = connectViaProxy(a.egress.socketPath, `127.0.0.2:${island.port}`);
+        await waitFor(() => h.cards().length === 1, "card");
+        const card = h.cards()[0]!;
+        await h.confirm(card, (await h.prepare(card)).review!);
+        expect(h.policyRules(), `readable=${readable}: RULE_WAS_PUBLISHED`).toHaveLength(1);
+        const resolution = () => h.resolutions().find((r) => r.toolUseId === card.toolUseId);
+        if (readable) {
+          // The durable receipt says committed and enforced: the published rule admits.
+          expect(await waiting, "READ_BACK_RECEIPT_ADMITS_AS_THE_RULE").toStartWith("HTTP/1.1 200");
+          expect(resolution(), "READ_BACK_RECEIPT_GRANTS").toMatchObject({ outcome: "granted" });
+        } else {
+          expect(await waiting, "UNREADABLE_RECEIPT_ADMITS_NOTHING").toStartWith("HTTP/1.1 403");
+          await waitFor(() => resolution() !== undefined, "the card settles");
+          expect(resolution(), "UNREADABLE_RECEIPT_SAYS_UNKNOWN").toMatchObject({
+            outcome: "expired",
+            reason: NETWORK_RULE_REFUSALS.unknown,
+          });
+        }
+      } finally {
+        commitSpy.mockRestore();
+        readSpy.mockRestore();
+        island.stop(true);
+        await h.close();
+      }
     }
   });
 

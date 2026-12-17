@@ -1170,7 +1170,8 @@ export async function prepareTurnEgress(options: {
           },
         );
       } catch {
-        return failed(NETWORK_RULE_REFUSALS.not_saved);
+        // A throw says nothing about whether the file was published (#5687 review 3).
+        return failed(NETWORK_RULE_REFUSALS.unknown);
       }
       if (receipt.publication === "unknown") return failed(NETWORK_RULE_REFUSALS.unknown);
       if (receipt.publication !== "proved") return failed(NETWORK_RULE_REFUSALS.not_saved);

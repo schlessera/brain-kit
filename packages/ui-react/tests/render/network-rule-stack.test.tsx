@@ -201,6 +201,51 @@ describe("Always allow this host in the network stack (#5687)", () => {
     }
   });
 
+  test("a review lost with its socket does not hold the choice: the host's redelivery frees it, and choosing again asks again", () => {
+    const { root, sent, view } = openStack();
+    try {
+      fireEvent.click(view.getByText("Always allow this host"));
+      expect(view.getByText("Preparing rule…")).toBeTruthy();
+      // The socket dropped before the host answered; on reconnect the host sends the card again.
+      act(() => {
+        root.stores.chat
+          .getState()
+          .requestToolApproval(
+            "ithaca",
+            "net-1",
+            "Network",
+            { host: "xn--bcher-kva.example", port: 443, method: "CONNECT" },
+            "Allow xn--bcher-kva.example?",
+            "command",
+            false,
+            "turn-1",
+            undefined,
+            {
+              origin: "connect://xn--bcher-kva.example:443",
+              revision: "card-rev-1",
+              network: {
+                transport: "connect",
+                scheme: "connect",
+                host: "xn--bcher-kva.example",
+                port: 443,
+                scopes: ["once", "origin", "session"],
+                classes: ["web_fetch"],
+                recipientRule: true,
+              },
+            },
+          );
+      });
+      expect(view.queryByText("Preparing rule…"), "REDELIVERY_FREES_THE_CHOICE").toBeNull();
+      fireEvent.click(view.getByText("Always allow this host"));
+      expect(
+        sent.filter((m) => m.type === "network_rule_prepare"),
+        "CHOOSING_AGAIN_ASKS_AGAIN",
+      ).toHaveLength(2);
+    } finally {
+      root.dispose();
+    }
+  });
+
   test("a card the host does not offer it on draws no choice, and an unasked review is dropped", () => {
     const { root, sent, view } = openStack({ recipientRule: undefined });
     try {

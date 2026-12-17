@@ -497,9 +497,12 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             const prev = list[idx]!;
             if (prev.readOnly && prev.readOnly !== "unlisted") return {};
             const revisionChanged = meta?.revision !== undefined && meta.revision !== prev.revision;
-            const { sending: _s, sendingScope: _sc, readOnly: _ro, ...basePrev } = prev;
+            const { sending: _s, sendingScope: _sc, readOnly: _ro, rule, ...basePrev } = prev;
             list[idx] = {
               ...basePrev,
+              // A review asked for on a socket that dropped never arrives: the host's
+              // redelivery (a reconnect) frees the choice again (#5687 review 3).
+              ...(rule && rule.state !== "preparing" ? { rule } : {}),
               input,
               origin,
               originLabel,

@@ -154,7 +154,10 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
     /**
      * Publish the reviewed rule for exactly the card it was prepared for.
      * `check` runs at the publication fence, so a card that stopped holding
-     * publishes nothing. The receipt says what happened.
+     * publishes nothing. The receipt says what happened: when the commit
+     * throws, the request's own durable receipt is read back, since a throw
+     * may follow a publication (#5687 review 3); one that cannot be read is
+     * unknown, never "not saved".
      */
     async commit(
       principalId: string,
@@ -162,20 +165,28 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
       binding: NetworkRuleBinding,
       check: () => void,
       signal?: AbortSignal,
-    ): Promise<Receipt> {
-      const result = await settings.commit(
-        principalId,
-        {
-          version: 1,
-          requestId: confirm.requestId,
-          reviewId: confirm.reviewId,
-          reviewedBytesHash: confirm.reviewedBytesHash,
-        },
-        signal,
-        undefined,
-        { binding, check },
-      );
-      return result.receipt;
+    ): Promise<Pick<Receipt, "stage" | "publication" | "enforcement">> {
+      try {
+        const result = await settings.commit(
+          principalId,
+          {
+            version: 1,
+            requestId: confirm.requestId,
+            reviewId: confirm.reviewId,
+            reviewedBytesHash: confirm.reviewedBytesHash,
+          },
+          signal,
+          undefined,
+          { binding, check },
+        );
+        return result.receipt;
+      } catch {
+        try {
+          return (await settings.read(principalId, confirm.requestId)).receipt;
+        } catch {
+          return { stage: "unknown", publication: "unknown", enforcement: "unavailable" };
+        }
+      }
     },
   };
 }
