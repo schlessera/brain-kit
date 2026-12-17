@@ -21,12 +21,7 @@ ALTER TABLE notification_intents ADD COLUMN push_count INTEGER NOT NULL DEFAULT 
 ALTER TABLE notification_intents ADD COLUMN resolved_at INTEGER;
 
 -- Rows written before items existed: an acknowledged or superseded failure
--- is settled history, and a live one becomes its job's open item, so the
--- first failure after the upgrade updates it instead of paging afresh.
+-- is settled history. A live one stays its job's open item; the notifier
+-- reads its missing item columns from created_at and a count of one.
 UPDATE notification_intents SET resolved_at = updated_at
   WHERE kind = 'failure' AND acknowledged = 1;
-UPDATE notification_intents
-  SET first_failed_at = created_at, failures = 1, last_failed_at = created_at,
-      last_pushed_at = CASE WHEN status = 'suppressed' THEN NULL ELSE created_at END,
-      push_count = CASE WHEN status = 'suppressed' THEN 0 ELSE 1 END
-  WHERE kind = 'failure';

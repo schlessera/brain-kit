@@ -7,6 +7,7 @@
  * never by rows.
  */
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import { createActivityNotifier, errorSignature } from "../src/activity/notify";
 import { createPushSender } from "../src/activity/push-sender";
@@ -234,6 +235,44 @@ describe("scheduled job failure items (#5699)", () => {
       await tick(T0 + 3 * DAY + 60_000);
       expect(notifier.inbox().map((i) => i.failures)).toEqual([1]);
       expect(items(db, "scrape").map((i) => i.resolved_at !== null)).toEqual([true, false]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an upgrade keeps a live pre-item failure as the job's item and settles acknowledged ones", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      // Intents the previous notifier wrote: one live and delivered, one dismissed.
+      const legacy = db.query(
+        `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+         VALUES (?, 'failure', ?, ?, 'Open to see the run.', 'sent', ?, ?, ?)`,
+      );
+      legacy.run("cron-scrape-old", "failure:scrape", "scrape failed", 0, T0 + 60_000, T0 + 60_000);
+      legacy.run("cron-loom-old", "failure:loom", "loom failed", 1, T0 + 60_000, T0 + 60_000);
+      // The migration's own upgrade statement, as it ran on those rows.
+      const sql = readFileSync(
+        new URL("../migrations/128_notification_failure_items.sql", import.meta.url),
+        "utf8",
+      );
+      db.exec(sql.slice(sql.indexOf("-- Rows written before items existed")));
+      db.query(
+        "INSERT INTO cron_runs (job_name, started_at, status, error_message) VALUES ('scrape', ?, 'error', 'x'), ('loom', ?, 'error', 'x')",
+      ).run(T0, T0);
+
+      run(db, store, "scrape", T0 + DAY);
+      run(db, store, "loom", T0 + DAY);
+      await tick(T0 + DAY + 60_000);
+      const scrape = items(db, "scrape");
+      expect(scrape.map((i) => [i.run_id, i.failures])).toEqual([[`cron-scrape-${T0 + DAY}`, 2]]);
+      // The dismissed one stays dismissed; its job's next failure is a new item.
+      expect(items(db, "loom").map((i) => [i.acknowledged, i.resolved_at !== null])).toEqual([
+        [1, true],
+        [0, false],
+      ]);
+      // Only the new item pushed: the live one was already delivered.
+      expect(pushes.map((p) => p.title)).toEqual(["loom failed"]);
+      expect(notifier.inbox()).toHaveLength(2);
     } finally {
       db.close();
     }
