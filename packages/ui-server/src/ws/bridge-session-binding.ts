@@ -14,6 +14,14 @@ export function retainTurnSessionBinding(bridge: BackendBridge, context: BridgeC
   contexts.set(bridge, context);
 }
 
+/**
+ * The bridge's turn already ended (#5690): the host aborted it, or the owner cancelled it before its signal fired. Its
+ * lost authority is that stop, never a change of safety.
+ */
+function turnEnded(ctx: BridgeContext): boolean {
+  return ctx.signal.aborted || (ctx.turn.turnId === ctx.turnId && ctx.turn.cancelled);
+}
+
 /** Join only this bridge's announced binding, before minting admission authority. */
 export async function settleTurnSessionBinding(
   bridge: BackendBridge,
@@ -22,13 +30,14 @@ export async function settleTurnSessionBinding(
   if (signal.aborted) return "turn_cancelled";
   const ctx = contexts.get(bridge);
   if (!ctx) return null;
+  if (turnEnded(ctx)) return "turn_cancelled";
   const settled = await waitWhile(
     () => !!ctx.sessionBinding.pending && ctx.current(),
     () => ctx.sessionBinding.pending!,
     signal,
     Date.now() + STORAGE_SETTLEMENT_MS,
   );
-  if (signal.aborted) return "turn_cancelled";
+  if (signal.aborted || turnEnded(ctx)) return "turn_cancelled";
   if (!ctx.current()) return "safety_changed";
   if (!settled || ctx.sessionBinding.pending || ctx.sessionBinding.failed)
     return "session_binding_unavailable";
