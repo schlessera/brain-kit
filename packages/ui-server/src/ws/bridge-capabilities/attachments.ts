@@ -1,6 +1,8 @@
 import { ATTACHMENT_READS_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { createExtractor } from "../../attachments/extract.js";
+import { ProviderMaskRefusedError } from "../../brain/provider-mask-refusal.js";
 import { toAttachmentReadEntry } from "../../attachments/store.js";
+import { backendReadsAttachments, restoreCarriedReferences } from "../../attachments/carry.js";
 import {
   createAttachmentReader,
   type AttachmentReader,
@@ -22,11 +24,28 @@ function attachmentReaderOf(host: object): AttachmentReader {
  * the call names a file and a scope only. The budget is per turn.
  */
 export function createAttachmentRead(
-  ctx: Pick<BridgeContext, "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId">,
+  ctx: Pick<
+    BridgeContext,
+    "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId" | "maskGuard" | "toolName"
+  >,
   transcript: Pick<TurnTranscript, "collectedSessionId">,
 ): Partial<BridgeSlice<"readAttachment">> {
-  const { host, turn, turnId, principalId, signal, backendId } = ctx;
-  if (!host.drafts || !host.brainPath || (backendId !== "claude" && backendId !== "pi")) return {};
+  const { host, turn, turnId, principalId, signal, backendId, maskGuard, toolName } = ctx;
+  // The turn's provider masks apply to originals as to every other host read (#6383): refused, and recorded as the
+  // guard records each refusal.
+  const masked = maskGuard
+    ? (path: string) => {
+        try {
+          // Recorded as the agent called it (`mcp__brain-ui__read_attachment` on Claude).
+          maskGuard.assert(toolName("read_attachment"), [path]);
+          return null;
+        } catch (error) {
+          if (!(error instanceof ProviderMaskRefusedError)) throw error;
+          return "The governance policy hides this attachment's folder from this turn's model provider.";
+        }
+      }
+    : undefined;
+  if (!host.drafts || !host.brainPath || !backendReadsAttachments(backendId)) return {};
   const drafts = host.drafts,
     brainRoot = host.brainPath,
     reader = attachmentReaderOf(host),
@@ -39,6 +58,8 @@ export function createAttachmentRead(
     settled: async () => {
       await drafts.settled?.();
     },
+    restore: (fileId, sessionId) =>
+      restoreCarriedReferences({ catalog: host.catalog, drafts }, sessionId, [fileId]),
     async recordAttachmentRead(read) {
       const recorded = await drafts.recordAttachmentRead(read);
       if (!host.catalog.chatRetired?.({ sessionId: read.sessionId })) {
@@ -62,6 +83,7 @@ export function createAttachmentRead(
           turnId,
           signal,
           budget,
+          ...(masked ? { masked } : {}),
         },
         input,
       ),
