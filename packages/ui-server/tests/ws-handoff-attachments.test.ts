@@ -646,3 +646,55 @@ test("a carried track reaches the destination as its path only, never its coordi
   expect(prompt).toContain(`"kind":"track"`);
   expect(prompt, "TRACK_PATH_ONLY").not.toContain("38.2");
 });
+
+test("Retry of a destination's first turn replays a carried track in its carried shape", async () => {
+  const h = await harness();
+  const gpx =
+    '<gpx version="1.1"><trk><trkseg><trkpt lat="38.2" lon="20.7"/><trkpt lat="38.2" lon="20.701"/></trkseg></trk></gpx>';
+  const source = await h.sourceChat(
+    "draft-track",
+    "ithaca-shore.gpx",
+    new TextEncoder().encode(gpx),
+  );
+  h.script.failNext = true;
+  const answer = await h.handoff({
+    handoffId: "handoff-track-retry",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer).toMatchObject({ type: "result", isError: true });
+  const failedTurnId = (answer as { retryOfTurnId?: string }).retryOfTurnId!;
+  const { coordinator } = h.t.app.wsHost;
+  await until(
+    () => !coordinator.bySession.has("voyage-2") && !coordinator.startingBySession.has("voyage-2"),
+  );
+  const seen = h.frames.length;
+  h.send({ type: "retry_turn", sessionId: "voyage-2", failedTurnId, requestId: "track-retry" });
+  await until(() => h.frames.slice(seen).some((f) => f.type === "result"));
+  expect(h.frames.slice(seen).find((f) => f.type === "retry_receipt")).toMatchObject({
+    state: "accepted",
+  });
+  expect(h.starts.at(-1)!.prompt).not.toContain("38.2");
+  // Every recorded copy of the destination's message names the track in its carried shape, so replay matches it.
+  await until(
+    () =>
+      (
+        h.t.app.db
+          .query(
+            "SELECT COUNT(*) AS n FROM message_sources WHERE session_id = 'voyage-2' AND attachment_files IS NOT NULL",
+          )
+          .get() as { n: number }
+      ).n >= 2,
+  );
+  const recorded = (
+    h.t.app.db
+      .query(
+        "SELECT attachment_files FROM message_sources WHERE session_id = 'voyage-2' AND attachment_files IS NOT NULL ORDER BY rowid",
+      )
+      .all() as { attachment_files: string }[]
+  ).map((row) => JSON.parse(row.attachment_files)[0]);
+  expect(
+    recorded.map((file) => "track" in file),
+    "RETRY_CARRIED_SHAPE",
+  ).toEqual([false, false]);
+});

@@ -967,6 +967,110 @@ describe("carrying the source's attachments (#5708)", () => {
     ).toBeTruthy();
   }, 15_000);
 
+  test("a cached chat refreshed after the review opened lists what the refreshed source holds", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    // The cached buffer from setup() has no attachments; the review snapshots it.
+    open(root, "h-refreshed-001");
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "REFRESHED_SOURCE_LISTED",
+    ).toBeTruthy();
+  });
+
+  test("Start stays held while a replay is open, even past the history wait", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-held-replay1", { awaitHistory: true }));
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+        ],
+      }),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    expect(start().getAttribute("aria-disabled"), "REPLAY_HOLDS_START").toBe("true");
+    fireEvent.click(start());
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+  }, 15_000);
+
+  test("a replay that lands while the new chat is being started starts no summary", async () => {
+    const { root, socket } = setup({ summarize: true });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: false },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-late-start01", { awaitHistory: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    fireEvent.click(start());
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [{ role: "user", content: "Plan the return.", toolCalls: [] }],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      socket.frames().filter((f) => f.type === "handoff_prepare"),
+      "NO_LATE_SUMMARY",
+    ).toHaveLength(0);
+  }, 15_000);
+
   test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
     const { root } = setup({ summarize: false });
     void root;

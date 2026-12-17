@@ -182,8 +182,10 @@ function HandoffReview({
   const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
   const [settlesAtOpen] = useState(historySettled);
   const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
+  // A replay that lands once the new chat is being started is not taken: it would start a second, paid summary.
+  const reviewing = useHandoffStore((s) => s.phase.kind === "review");
   useEffect(() => {
-    if (snapshot) return;
+    if (snapshot || !reviewing) return;
     if (ready && source && source.messages.length > 0) {
       // A replay that lands after the wait still gives the review its snapshot and attachments.
       setHistoryError(false);
@@ -193,7 +195,7 @@ function HandoffReview({
     if (historyError) return;
     const timer = setTimeout(() => setHistoryError(true), HISTORY_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [source, snapshot, historyError, ready, awaitHistory, runState]);
+  }, [source, snapshot, historyError, ready, awaitHistory, runState, reviewing]);
 
   function checkReference(path: string) {
     const clean = path.trim().replace(/^\.?\/+/, "");
@@ -380,16 +382,22 @@ function HandoffReview({
 
   // Only a host that carries them is offered them: an older one would ignore the references (#5708).
   const attachmentsSupported = useHandoffStore((s) => s.attachmentsSupported);
+  // From the source as it stands, not the snapshot: a replay that completes after the snapshot (a cached chat
+  // refreshed as the review opened) lists what the refreshed source holds. Nothing is listed mid-replay.
   const sourceFiles = useMemo(
-    () => (snapshot ? sourceAttachments(snapshot.messages) : []),
-    [snapshot],
+    () =>
+      snapshot && !replaying && source
+        ? sourceAttachments(snapshotSource(source, runState).messages)
+        : [],
+    [snapshot, replaying, source, runState],
   );
   const attachable = attachmentsSupported === true ? sourceFiles : [];
   // Until the host's hello says whether it carries them, starting would drop them unseen.
   const awaitingHost = attachmentsSupported === null && sourceFiles.length > 0;
   // Nor before the snapshot lists them: a source still replaying would send none the owner reviewed. A history that
   // never arrives is written by hand, as before (#5708).
-  const awaitingSource = attachmentsSupported !== false && !snapshot && !historyError;
+  const awaitingSource =
+    attachmentsSupported !== false && (replaying || (!snapshot && !historyError));
   const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
   const left = attachable.filter((file) => unchecked.includes(file.fileId));
   const readable = references.filter((r) => r.state === "readable");

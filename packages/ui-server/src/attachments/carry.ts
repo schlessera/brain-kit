@@ -1,6 +1,7 @@
 import {
   ATTACHMENT_MAX_FILES,
   ATTACHMENT_MAX_TOTAL_BYTES,
+  type AttachmentFile,
   type ChatAttachmentReference,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
@@ -130,12 +131,17 @@ export async function resolveCarriedAttachments(input: {
   );
   if (refused) throw Error(refused);
   // No image frame travels with a carried original: the agent has its path, as for an image past the frame budget.
-  // A carried track travels as its path only: its parsed summary would put coordinates in the destination's prompt
-  // before any provider mask applies, so the agent reads it through `read_attachment`, which applies them.
-  return rows.map((row) => {
-    const { track: _track, ...file } = toAttachmentFile(row);
-    return { ...file, ...(row.kind === "image" ? { inline: false } : {}) };
-  });
+  return rows.map((row) => asCarried(toAttachmentFile(row)));
+}
+
+/**
+ * An original as a handoff destination's message carries it: no image frame travels with it, and a track travels as
+ * its path only, since its parsed summary would put coordinates in the prompt before any provider mask applies. The
+ * agent reads it through `read_attachment`, which applies them. A Retry of that message replays the same shape.
+ */
+export function asCarried(file: AttachmentFile): MessageAttachment {
+  const { track: _track, ...rest } = file;
+  return { ...rest, ...(file.kind === "image" ? { inline: false } : {}) };
 }
 
 /**

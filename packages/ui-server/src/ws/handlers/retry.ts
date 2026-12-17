@@ -2,7 +2,7 @@ import type { SharedFileMeta } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveChatFiles, withTrackFiles } from "../../tracks/read.js";
 import { includesAttachments, type MessageAttachment } from "../../attachments/context.js";
 import { resolveAttachmentRefs } from "../../attachments/resolve.js";
-import { restoreCarriedReferences } from "../../attachments/carry.js";
+import { asCarried, restoreCarriedReferences } from "../../attachments/carry.js";
 import { handleChatMessage } from "../run-session.js";
 import type { ClientMessageHandler } from "./context.js";
 
@@ -122,6 +122,8 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
           { sessionId: msg.sessionId },
           original.request.attachments ?? [],
         );
+        // A handoff's first message carried its originals in their carried shape; its Retry replays that shape.
+        if (original.request.source === "handoff") attachmentFiles = attachmentFiles.map(asCarried);
         if (attachmentFiles.length && !includesAttachments(original.prompt, attachmentFiles)) {
           await refuse(
             "An attached original changed. Start a new message with the current file instead.",

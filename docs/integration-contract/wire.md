@@ -1935,7 +1935,8 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   `mediaType` from the stored record, never re-detected. A carried track
   travels as its path only, without its parsed `track` block, so its
   coordinates reach the destination only through `read_attachment` and the
-  turn's provider masks. Once the destination
+  turn's provider masks. A Retry of that message replays the same carried
+  shape. Once the destination
   is named, it holds its own message reference to each original, so its turns
   may read them. If that write fails or never ran, a `read_attachment` call or
   a Retry that finds a carried original unreferenced writes the reference
