@@ -231,7 +231,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
       label:
         retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
       // The first is the way forward while Retry waits on a reset.
-      primary: index === 0 && resetSeconds > 0,
+      primary: index === 0 && reset.remaining > 0,
       disabled: busy || !connected || retryingOn !== null,
       onClick: () => retryOnProfile(profile.id),
     })),

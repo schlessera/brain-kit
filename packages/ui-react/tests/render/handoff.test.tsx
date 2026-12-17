@@ -1452,7 +1452,12 @@ describe("retry on another profile (#5692)", () => {
       ),
     ]
       // A countdown moves between renders: only its shape is compared.
-      .map((button) => button.textContent?.trim().replace(/ in \d+s$/, " in Ns"));
+      .map((button) =>
+        button.textContent
+          ?.trim()
+          .replace(/ in \d+s$/, " in Ns")
+          .replace(/ resets .+$/, " resets later"),
+      );
 
   test("offers every other runnable profile, another backend's first, and never an unavailable one", () => {
     failedChat();
@@ -1473,7 +1478,7 @@ describe("retry on another profile (#5692)", () => {
     expect(actionLabels()).toEqual(without);
     expect(without.some((label) => label?.startsWith("Retry on"))).toBe(false);
     expect(without).toHaveLength(2);
-    expect(without[0]).toBe("Retry · in Ns");
+    expect(without[0]).toBe("Retry · resets later");
     expect(without[1]).toBe("Copy details");
   });
 

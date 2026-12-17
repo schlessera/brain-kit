@@ -78,7 +78,7 @@ The 4000-character limit applies to the reviewed text only.
 ## Send time
 
 Each retained request records when the host first received it
-(`retry_requests.sent_at`, migration `129_retry_sent_at.sql`). A request
+(`retry_requests.sent_at`, migration `130_retry_sent_at.sql`). A request
 retained without one, including every row from before the column, has none;
 it still retries, shows no time and never takes the retry's own time. The
 destination's first message records that time beside its source
