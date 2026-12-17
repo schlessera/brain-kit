@@ -354,7 +354,16 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       sentAt?: number,
     ) {
       live(sessionId);
-      retries.saveRetryRequest(db, sessionId, turnId, principalId, request, prompt, failure, sentAt);
+      retries.saveRetryRequest(
+        db,
+        sessionId,
+        turnId,
+        principalId,
+        request,
+        prompt,
+        failure,
+        sentAt,
+      );
       invalidatedRetries.delete(sessionId);
     },
     clearRetryRequest(sessionId: string) {

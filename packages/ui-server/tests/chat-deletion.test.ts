@@ -187,14 +187,7 @@ async function seedChat(
   ).run(sessionId, "x1", "/note", text, text, text, at);
   db.prepare(
     "INSERT INTO retry_requests(session_id,turn_id,principal_id,request_json,prompt,failure_message) VALUES(?,?,?,?,?,?)",
-  ).run(
-    sessionId,
-    "t1",
-    principalId,
-    JSON.stringify({ text }),
-    text,
-    text,
-  );
+  ).run(sessionId, "t1", principalId, JSON.stringify({ text }), text, text);
   db.prepare("INSERT INTO retry_receipts VALUES(?,?,?,?)").run(
     `${sessionId}-retry`,
     sessionId,

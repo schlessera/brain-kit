@@ -82,9 +82,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     s.sheet?.retry && s.sheet.retry.failedTurnId === message.retryOfTurnId ? s.sheet.retry : null,
   );
   const retryOutcome = useHandoffStore((s) =>
-    s.retryOutcome && s.retryOutcome.failedTurnId === message.retryOfTurnId
-      ? s.retryOutcome
-      : null,
+    s.retryOutcome && s.retryOutcome.failedTurnId === message.retryOfTurnId ? s.retryOutcome : null,
   );
   const asked = failedAsk(messages, message.id);
   const retryOn =
@@ -191,7 +189,8 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
         ]
       : []),
     ...retryOn.map((profile, index) => ({
-      label: retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
+      label:
+        retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
       // The first is the way forward while Retry waits on a reset.
       primary: index === 0 && resetSeconds > 0,
       disabled: busy || !connected || retryingOn !== null,

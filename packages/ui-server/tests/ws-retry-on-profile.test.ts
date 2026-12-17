@@ -109,7 +109,11 @@ async function harness() {
     server.stop(true);
   });
   const owner = seedServingDb(t.app.db, (seeding) =>
-    createPrincipal(seeding, { authMethod: "password", label: "Penelope tablet", ttlSeconds: 3600 }),
+    createPrincipal(seeding, {
+      authMethod: "password",
+      label: "Penelope tablet",
+      ttlSeconds: 3600,
+    }),
   );
   const cookie = (await generateSignedCookie("brain_ui_session", owner.id, SECRET)).split(";")[0]!;
   const call = (path: string, init: RequestInit = {}) => {
@@ -221,7 +225,9 @@ async function harness() {
     await until(() =>
       frames
         .slice(seen)
-        .some((f) => f.type === "status" && f.status === "idle" && f.sessionId === failed.sessionId),
+        .some(
+          (f) => f.type === "status" && f.status === "idle" && f.sessionId === failed.sessionId,
+        ),
     );
     expect(failed.retryOfTurnId).toBeDefined();
     // Retained rows commit off the event loop: the request is retryable once it is stored.
@@ -314,9 +320,9 @@ async function harness() {
 
   const sessionsOn = (backendId: string) =>
     (
-      t.app.db
-        .query("SELECT COUNT(*) AS n FROM sessions WHERE backend_id = ?")
-        .get(backendId) as { n: number }
+      t.app.db.query("SELECT COUNT(*) AS n FROM sessions WHERE backend_id = ?").get(backendId) as {
+        n: number;
+      }
     ).n;
 
   return {
@@ -489,10 +495,11 @@ test("once Retry on the source is accepted, Retry-on is refused as no longer the
 
 test("a 10,000-character first message with an attachment is retried on another profile in one click", async () => {
   const h = await harness();
-  const transcript = `Meeting transcript, council of Ithaca.\n${"Telemachus: the suitors must leave. ".repeat(280)}`.slice(
-    0,
-    10_000,
-  );
+  const transcript =
+    `Meeting transcript, council of Ithaca.\n${"Telemachus: the suitors must leave. ".repeat(280)}`.slice(
+      0,
+      10_000,
+    );
   expect(transcript).toHaveLength(10_000);
   const file = await h.upload("draft-transcript", "council-notes.docx", VOYAGE_DOCX, transcript);
   const source = await h.failedChat({

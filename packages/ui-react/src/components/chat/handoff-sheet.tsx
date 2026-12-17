@@ -115,7 +115,6 @@ export function HandoffSheet() {
   );
 }
 
-
 /**
  * One click on "Retry on <profile>" for a chat's first message (#5692): the
  * host's retained request is sent as it was, by reference, to a new linked
@@ -308,10 +307,13 @@ function HandoffReview({
   }
   const [snapshot, setSnapshot] = useState<HandoffSnapshot | null>(null);
   /** The source as this review summarizes it: a Retry-on's failed message is attached below, never drafted twice. */
-  const take = (chat: Parameters<typeof snapshotSource>[0]): HandoffSnapshot => {
-    const taken = snapshotSource(chat, runState);
-    return retry ? { ...taken, messages: withoutFailedAsk(taken.messages) } : taken;
-  };
+  const take = useCallback(
+    (chat: Parameters<typeof snapshotSource>[0]): HandoffSnapshot => {
+      const taken = snapshotSource(chat, runState);
+      return retry ? { ...taken, messages: withoutFailedAsk(taken.messages) } : taken;
+    },
+    [retry, runState],
+  );
   const [historyError, setHistoryError] = useState(false);
   const [text, setText] = useState("");
   const [origin, setOrigin] = useState<Origin>("none");
@@ -354,7 +356,7 @@ function HandoffReview({
     if (historyError) return;
     const timer = setTimeout(() => setHistoryError(true), HISTORY_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [source, snapshot, historyError, ready, awaitHistory, runState, reviewing]);
+  }, [source, snapshot, historyError, ready, awaitHistory, runState, reviewing, take]);
 
   function checkReference(path: string) {
     const clean = path.trim().replace(/^\.?\/+/, "");

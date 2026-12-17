@@ -294,7 +294,9 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
             </div>
           ) : null}
         </UserTurn>
-        <RetriedFrom {...(message.retried!.sentAt !== undefined ? { sentAt: message.retried!.sentAt } : {})} />
+        <RetriedFrom
+          {...(message.retried!.sentAt !== undefined ? { sentAt: message.retried!.sentAt } : {})}
+        />
       </div>
     </div>
   );

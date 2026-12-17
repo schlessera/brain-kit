@@ -237,7 +237,10 @@ export async function startHandoff(
       msg,
       "A retried message is sent as it was. Review it to add references or files.",
     );
-  if (retryOf !== undefined && (!catalog.peekRetry || !catalog.reserveRetry || !catalog.releaseRetry))
+  if (
+    retryOf !== undefined &&
+    (!catalog.peekRetry || !catalog.reserveRetry || !catalog.releaseRetry)
+  )
     return refuse(host, ws, msg, "This server can't retry a message on another profile.");
   if (msg.text.length > HANDOFF_MAX_CHARS)
     return refuse(host, ws, msg, `Shorten the handoff to ${HANDOFF_MAX_CHARS} characters.`);

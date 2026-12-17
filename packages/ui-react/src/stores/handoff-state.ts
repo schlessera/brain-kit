@@ -43,7 +43,7 @@ export interface HandoffRetry {
 }
 
 /** What became of the last one-click Retry-on that got no destination (#5692), for its failure card. */
-export interface RetryOnOutcome {
+interface RetryOnOutcome {
   failedTurnId: string;
   providerId: string;
   kind: "refused" | "uncertain";

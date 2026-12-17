@@ -981,14 +981,12 @@ export function createSessionCatalog(
           prompt,
           failure,
           sentAt,
-        ).then(
-          () => {
-            if ((retryGenerations.get(sessionId) ?? 0) === generation) {
-              invalidatedRetries.delete(sessionId);
-              failedRetryClears.delete(sessionId);
-            }
-          },
-        );
+        ).then(() => {
+          if ((retryGenerations.get(sessionId) ?? 0) === generation) {
+            invalidatedRetries.delete(sessionId);
+            failedRetryClears.delete(sessionId);
+          }
+        });
       // Keep the pending session row ahead of its retry, and do not retain a
       // deferred failure if an accepted input invalidated it meanwhile.
       count(retrySaves, sessionId, 1);

@@ -1470,7 +1470,7 @@ describe("retry on another profile (#5692)", () => {
   });
 
   test("a refused one-click retry says why, and the next click is a new request", async () => {
-    const { root, socket } = failedChat();
+    const { socket } = failedChat();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
     const first = socket.frames().filter((f) => f.type === "chat_message")[0]!;
