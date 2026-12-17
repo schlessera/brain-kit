@@ -270,7 +270,10 @@ test.each(["same-turn", "resume"] as const)(
             bytes(withoutMessageCacheControls([resent[index]]))
           )
             continue;
-          expect(message.role, "ONLY_THE_CARRIER_CHANGES_ENCODING").toBe("system");
+          // Any role's breakpoint carrier (#5696): with no runtime reminder after it, the user's prompt.
+          expect(message.content, "ONLY_THE_CARRIER_CHANGES_ENCODING").toEqual([
+            { type: "text", text: expect.any(String), cache_control: expect.anything() },
+          ]);
           expect(resent[index], "EXACT_CARRIER_TO_STRING_ONLY").toEqual({
             ...message,
             content: message.content[0].text,

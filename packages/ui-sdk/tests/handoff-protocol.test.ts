@@ -83,3 +83,81 @@ describe("handoff frames at the boundary", () => {
     ).toBe(false);
   });
 });
+
+describe("carried attachments (#5708)", () => {
+  const original = (kind: string, reader: string) => ({
+    fileId: "11111111-1111-4111-8111-111111111111",
+    name: "ithaca-voyage.docx",
+    path: ".brain-ui/attachments/11111111-1111-4111-8111-111111111111/ithaca-voyage.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    bytes: 18_000,
+    sha256: "a".repeat(64),
+    kind,
+    reader,
+  });
+  const history = (file: unknown) =>
+    JSON.stringify({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [
+        { role: "user", content: "Plan the voyage.", toolCalls: [], attachmentFiles: [file] },
+      ],
+    });
+
+  test("a handoff chat_message keeps its attachment references, at most ten", () => {
+    const refs = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        kind: "attachment" as const,
+        fileId: `${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`,
+      }));
+    const parsed = parseClientMessage(
+      JSON.stringify({
+        type: "chat_message",
+        text: SUMMARY,
+        providerId: "pi",
+        handoff: {
+          handoffId: "h-ithaca-0001",
+          sourceSessionId: "s1",
+          references: [],
+          attachmentRefs: refs(2),
+        },
+      }),
+    );
+    expect(
+      parsed.ok && parsed.message.type === "chat_message" && parsed.message.handoff?.attachmentRefs,
+    ).toEqual(refs(2));
+    const many = parseClientMessage(
+      JSON.stringify({
+        type: "chat_message",
+        text: SUMMARY,
+        providerId: "pi",
+        handoff: {
+          handoffId: "h-ithaca-0001",
+          sourceSessionId: "s1",
+          references: [],
+          attachmentRefs: refs(11),
+        },
+      }),
+    );
+    expect(many.ok).toBe(false);
+  });
+
+  test("a replayed original keeps a kind and reader this client does not know, unchanged", () => {
+    const parsed = parseServerMessage(history(original("document", "docx")));
+    expect(
+      parsed.ok &&
+        parsed.message.type === "session_history" &&
+        parsed.message.messages[0]!.attachmentFiles,
+    ).toEqual([original("document", "docx") as never]);
+  });
+
+  test("a malformed kind is still refused, and drops only that message's list", () => {
+    const parsed = parseServerMessage(history(original("Document <b>", "docx")));
+    expect(parsed.ok).toBe(true);
+    expect(
+      parsed.ok &&
+        parsed.message.type === "session_history" &&
+        parsed.message.messages[0]!.attachmentFiles,
+    ).toBeUndefined();
+  });
+});

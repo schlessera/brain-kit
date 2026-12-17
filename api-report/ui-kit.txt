@@ -317,6 +317,9 @@ export "." (./src/index.ts)
   GraphView
   type GraphViewProps
   HATCH_GLYPH
+  type HandoffAttachmentItem
+  HandoffAttachmentList
+  type HandoffAttachmentListProps
   HistoryChart
   type HistoryChartProps
   type HistoryEvidenceReason
@@ -2954,6 +2957,22 @@ signatures (every public export and the types it is made of)
     const HATCH_GLYPH: "▨";
   HTML_ICON_LINKS (packages/ui-kit/src/brand.ts)
     const HTML_ICON_LINKS: readonly HtmlIconLink[];
+  HandoffAttachmentItem (packages/ui-kit/src/conversation/HandoffAttachmentList.tsx)
+    export interface HandoffAttachmentItem {
+        id: string;
+        name: string;
+        detail: string;
+    }
+  HandoffAttachmentList (packages/ui-kit/src/conversation/HandoffAttachmentList.tsx)
+    export function HandoffAttachmentList(p: HandoffAttachmentListProps): import("react").JSX.Element | null;
+  HandoffAttachmentListProps (packages/ui-kit/src/conversation/HandoffAttachmentList.tsx)
+    export interface HandoffAttachmentListProps {
+        items: readonly HandoffAttachmentItem[];
+        checked: readonly string[];
+        onToggle?: (id: string) => void;
+        disabled?: boolean;
+        label?: string;
+    }
   HistoryChart (packages/ui-kit/src/storage/HistoryChart.tsx)
     export function HistoryChart(p: HistoryChartProps): import("react").JSX.Element;
   HistoryChartProps (packages/ui-kit/src/storage/HistoryChart.tsx)

@@ -578,7 +578,8 @@ describe("turn runtime overhead optimizations (#6206)", () => {
     await admitGovernedTurn(run as never);
     const req = turnRequest(run as never, "Sail home", {} as never);
     expect(receiptCalls, "TURN_REQUEST_REUSES_ADMISSION_BUDGET_WITHOUT_RECEIPT_QUERY").toBe(0);
-    expect(req.maxBudgetUsd).toBe(5);
+    // #5696: the host passes no SDK budget; its own mid-turn block is the USD stop.
+    expect(req.maxBudgetUsd, "HOST_PASSES_NO_SDK_BUDGET").toBeUndefined();
 
     // 2. Barrier test proving teardownTurn overlaps closeGeneration, governedHold.end(), and shares.end().
     const wtEntered = Promise.withResolvers<void>();

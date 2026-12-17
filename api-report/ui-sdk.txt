@@ -239,6 +239,7 @@ export "." (./src/index.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
@@ -1151,6 +1152,7 @@ export "./client" (./src/client/index.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
@@ -2196,6 +2198,7 @@ export "./protocol" (./src/protocol.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
@@ -3413,6 +3416,7 @@ export "./server" (./src/server/index.ts)
   type GraphMetaResponse
   type GraphNodePayload
   type GraphSubgraphResponse
+  HANDOFF_ATTACHMENTS_CAPABILITY
   HANDOFF_DRAFT_MESSAGES
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
@@ -15951,6 +15955,8 @@ signatures (every public export and the types it is made of)
         reachableCount?: number;
         unreachableCount?: number;
     }
+  HANDOFF_ATTACHMENTS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_ATTACHMENTS_CAPABILITY: "handoffAttachments";
   HANDOFF_DRAFT_MESSAGES (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_DRAFT_MESSAGES: 6;
   HANDOFF_MAX_CHARS (packages/ui-sdk/src/protocol.ts)
@@ -15970,6 +15976,7 @@ signatures (every public export and the types it is made of)
         handoffId: string;
         sourceSessionId: string;
         references: string[];
+        attachmentRefs?: ChatAttachmentReference[];
     }
   HelloState (packages/ui-sdk/src/client/ws-client.ts)
     export type HelloState = "pending" | "received" | "absent";

@@ -30,6 +30,7 @@ import { DraftAuthError, DraftError, invalid } from "./errors.js";
 import { legacyOutgoing, nextSnapshots, snapshotFiles } from "./snapshot-list.js";
 import {
   addRef,
+  attachmentUploadedBy,
   draftEnvelope,
   draftReferencedBytes,
   FILE_ID,
@@ -194,6 +195,15 @@ export interface DraftStore {
   adoptOrphan(file: NewAttachment): void;
   /** Remove a deleted chat's `message` references, starting their seven-day clocks, and its read records. */
   releaseSession(sessionId: string): void;
+  /**
+   * Give a handoff destination (#5708) a `message` reference to each original that a message of its source still
+   * references and that is still stored, so its turns may read them. Returns the ids it referenced. Idempotent.
+   */
+  carryAttachments(input: {
+    sourceSessionId: string;
+    sessionId: string;
+    fileIds: string[];
+  }): string[];
   /** Record one `read_attachment` call (#3154): UI and internal data, never provider context. */
   recordAttachmentRead(read: import("../attachments/store.js").AttachmentReadRecord): {
     at: number;
@@ -212,6 +222,8 @@ export interface DraftStore {
     owner: import("../attachments/store.js").AttachmentOwner,
     ownerId: string,
   ): boolean;
+  /** Read side: whether `principalId`'s account uploaded `fileId` (`attachmentUploadedBy`). */
+  attachmentUploadedBy(fileId: string, principalId: string): boolean;
   /** Read side: whether any reference protects `fileId`. */
   attachmentReferenced(fileId: string): boolean;
   /** Read side: every recorded file id and state, for boot reconciliation. */
@@ -320,6 +332,7 @@ export const DRAFT_WRITE_METHODS = [
   "markMissing",
   "adoptOrphan",
   "releaseSession",
+  "carryAttachments",
   "recordAttachmentRead",
 ] as const;
 export type DraftWrite = (typeof DRAFT_WRITE_METHODS)[number];
@@ -1341,6 +1354,30 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       }).immediate();
     },
 
+    carryAttachments({ sourceSessionId, sessionId, fileIds }) {
+      return db
+        .transaction(() => {
+          const at = now();
+          const carried: string[] = [];
+          // Re-checked in the write's own transaction: a sweep cannot have marked a file the source still references.
+          for (const [id, file] of readAttachments(db, [...new Set(fileIds)])) {
+            if (file.state !== "stored") continue;
+            if (
+              !db
+                .query(
+                  "SELECT 1 FROM attachment_refs WHERE file_id = ? AND owner = 'message' AND owner_id = ?",
+                )
+                .get(id, sourceSessionId)
+            )
+              continue;
+            addRef(db, id, "message", sessionId, at);
+            carried.push(id);
+          }
+          return carried;
+        })
+        .immediate();
+    },
+
     recordAttachmentRead(read) {
       const at = now();
       db.transaction(() => insertAttachmentRead(db, read, at)).immediate();
@@ -1361,6 +1398,10 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
           .query("SELECT 1 FROM attachment_refs WHERE file_id = ? AND owner = ? AND owner_id = ?")
           .get(fileId, owner, ownerId) !== null
       );
+    },
+
+    attachmentUploadedBy(fileId, principalId) {
+      return attachmentUploadedBy(db, fileId, principalId);
     },
 
     attachmentReferenced(fileId) {

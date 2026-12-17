@@ -19,7 +19,7 @@ import type { AwaitableDraftStore } from "../drafts/store.js";
 import { cutUtf8 } from "./extract-protocol.js";
 import type { Extractor } from "./extract.js";
 import { readVerified } from "./files.js";
-import { FILE_ID, type AttachmentRow } from "./store.js";
+import { attachmentPath, FILE_ID, type AttachmentRow } from "./store.js";
 
 /** What one turn's reads have returned so far; the bridge keeps one per turn. */
 interface AttachmentReadBudget {
@@ -36,6 +36,11 @@ export interface AttachmentReadContext {
   signal: AbortSignal;
   budget: AttachmentReadBudget;
   backendId?: string;
+  /**
+   * Why the turn's provider masks hide an original at this brain-relative path from its model provider, or null
+   * (#5708, #6383): the same guard the turn's other host reads assert. Absent when the turn masks nothing.
+   */
+  masked?: (path: string) => string | null;
   /** Test seam for the per-turn bound; defaults to the contract's. */
   maxTurnBytes?: number;
 }
@@ -65,7 +70,13 @@ function refused(id: string, message: string, row?: AttachmentRow): AttachmentRe
 export type AttachmentReadStore = Pick<
   AwaitableDraftStore,
   "attachments" | "attachmentRef" | "settled" | "recordAttachmentRead"
->;
+> & {
+  /**
+   * Write again a handoff destination's missing reference to an original its first message carried (#5708,
+   * `restoreCarriedReferences`). Never rejects; the read is refused when the reference is still missing.
+   */
+  restore?(fileId: string, sessionId: string): Promise<void>;
+};
 
 export function createAttachmentReader(extractor: Extractor) {
   async function read(
@@ -80,9 +91,17 @@ export function createAttachmentReader(extractor: Extractor) {
     await ctx.store.settled?.();
     const row = ctx.store.attachments([id]).get(id);
     // Draft and outgoing references are not readable by a turn; only this session's messages grant a read.
-    if (!row || !ctx.store.attachmentRef(id, "message", ctx.sessionId))
+    let referenced = !!row && ctx.store.attachmentRef(id, "message", ctx.sessionId);
+    if (row && !referenced && ctx.store.restore) {
+      await ctx.store.restore(id, ctx.sessionId);
+      referenced = ctx.store.attachmentRef(id, "message", ctx.sessionId);
+    }
+    if (!row || !referenced)
       return refused(id, "This conversation was not sent an attachment with this id.");
     if (row.state !== "stored") return refused(id, "This attachment was deleted.", row);
+    // A carried or composer original in a folder the governance policy hides from this turn's provider stays unread.
+    const hidden = ctx.masked?.(attachmentPath(row.file_id, row.stored_name));
+    if (hidden) return refused(id, hidden, row);
     const base = { id, name: row.stored_name, kind: row.kind } as const;
     const textual = row.reader === "text" || row.reader === "track";
     if (input.pages && row.reader !== "pdf")

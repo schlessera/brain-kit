@@ -425,6 +425,12 @@ export interface SessionCatalog {
    * how one is found again after a restart. Throws when unreadable.
    */
   unlinkedHandoff?(sessionId: string): boolean;
+  /**
+   * The originals a linked handoff destination's first message carried, and the source they came from (#5708):
+   * what a read restores the destination's own reference from when it is missing. Null when it carried none.
+   * Throws when unreadable.
+   */
+  carriedAttachments?(sessionId: string): { sourceSessionId: string; fileIds: string[] } | null;
   /** Mark such a destination as holding Google data from an unknown account. Settles false when not stored. */
   recordUnknownHandoff?(sessionId: string): Promise<boolean>;
   /** The destination already created for a handoff key, or null. */
@@ -1458,6 +1464,30 @@ export function createSessionCatalog(
       if (uncertain !== undefined)
         prints.push({ kind: "gap", key: "delivery_unknown", windows: null, recordedAt: uncertain });
       return { marks, prints };
+    },
+
+    carriedAttachments(sessionId) {
+      const row = db()
+        .query(
+          `SELECT s.handoff_from AS source, m.attachment_files AS files FROM sessions s
+             JOIN message_sources m ON m.session_id = s.id AND m.source = 'handoff'
+            WHERE s.id = ? AND s.handoff_from IS NOT NULL AND m.attachment_files IS NOT NULL
+            ORDER BY m.rowid LIMIT 1`,
+        )
+        .get(sessionId) as { source: string; files: string } | null;
+      if (!row) return null;
+      let files: unknown;
+      try {
+        files = JSON.parse(row.files);
+      } catch {
+        return null;
+      }
+      const fileIds = Array.isArray(files)
+        ? files.flatMap((file: { fileId?: unknown }) =>
+            typeof file?.fileId === "string" ? [file.fileId] : [],
+          )
+        : [];
+      return fileIds.length ? { sourceSessionId: row.source, fileIds } : null;
     },
 
     unlinkedHandoff(sessionId) {

@@ -22,7 +22,6 @@ import {
   BudgetUnavailable,
   inferenceBudgetContext,
   inferenceBudgetLimits,
-  remainingTurnBudgetUsd,
 } from "../../brain/turn-budgets.js";
 import {
   createSafetyCollector,
@@ -905,7 +904,6 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     prompt,
     ...(budget
       ? {
-          maxBudgetUsd: remainingTurnBudgetUsd(budget),
           sessionBudgetLimits: inferenceBudgetLimits(budget),
           budgetContext: inferenceBudgetContext(budget),
         }

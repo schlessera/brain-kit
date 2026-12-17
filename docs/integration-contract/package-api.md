@@ -6221,8 +6221,9 @@ facts. No new extension seam or editor is introduced.
 `BackendActivityEvent.usage` reports cumulative completed-response usage for
 ordinary interactive/voice turns; the existing autonomous variants retain
 their Queue semantics. `budget_backstop` reports Claude's SDK budget stop.
-`StartTurnRequest.maxBudgetUsd` passes the host's remaining turn limit to that
-SDK. `ServerUsage`, `TurnBudgetReceipt`, `BudgetObservation` and `BudgetScope`
+`StartTurnRequest.maxBudgetUsd` sets that SDK stop. The Claude backend forwards
+it when set; the brain-kit host no longer sets it, because the runtime then
+shows the model a USD-budget reminder on every request (#5696). `ServerUsage`, `TurnBudgetReceipt`, `BudgetObservation` and `BudgetScope`
 are the additive public wire types. `TurnJournalSummary.budget` shares the
 existing receipt; its list-price cost never changes the effective billing cost.
 `TurnFailure.budgetScope` supports the reviewed conversation handoff and UTC
