@@ -1360,6 +1360,8 @@ describe("retry on another profile (#5692)", () => {
       live?: boolean;
       /** The host's text for the request, when the row before it merged an earlier message. */
       retryText?: string;
+      /** The failed message is a handoff's first message: a reviewed one, or a Retry-on's at this offset. */
+      askHandoff?: { retriedOffset?: number };
     } = {},
   ) {
     const { root, socket } = setup();
@@ -1391,6 +1393,14 @@ describe("retry on another profile (#5692)", () => {
       ...message("user", "Draft a pre-call brief from this council transcript."),
       ...(opts.askImages ? { attachmentCount: opts.askImages } : {}),
       ...(opts.requestIds ? { requestId: opts.requestIds.ask } : {}),
+      ...(opts.askHandoff
+        ? {
+            source: "handoff" as const,
+            ...(opts.askHandoff.retriedOffset !== undefined
+              ? { retried: { offset: opts.askHandoff.retriedOffset } }
+              : {}),
+          }
+        : {}),
       ...(opts.askTracks
         ? {
             files: [
@@ -1543,6 +1553,34 @@ describe("retry on another profile (#5692)", () => {
     );
     await flush();
     expect(root.stores.chat.getState().activeSessionId).toBe("dst");
+  });
+
+  test("a chained one-click retry keeps a handoff's first message as it was: a card stays a card", async () => {
+    for (const [askHandoff, retried] of [
+      [{}, undefined],
+      [{ retriedOffset: 0 }, { offset: 0 }],
+    ] as const) {
+      const { root, socket } = failedChat({ askHandoff });
+      fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+      await flush();
+      const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+      act(() =>
+        socket.deliver({
+          type: "session_info",
+          sessionId: "dst",
+          isNew: true,
+          draftId: sent.draftId,
+          requestId: sent.requestId,
+        }),
+      );
+      await flush();
+      const first = root.stores.chat.getState().buffers.dst!.messages[0]!;
+      expect(first.source).toBe("handoff");
+      expect(first.retried === undefined ? undefined : { offset: first.retried.offset }).toEqual(
+        retried,
+      );
+      cleanup();
+    }
   });
 
   test("the new chat's live first message is the retried one, with its images and send time", async () => {

@@ -124,6 +124,10 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
           ? { attachmentFiles: asked.ask.attachmentFiles }
           : {}),
         ...(asked.ask.files?.length ? { files: asked.ask.files } : {}),
+        // A handoff's own first message keeps its shape on the new chat (a chained Retry-on).
+        ...(asked.ask.source === "handoff"
+          ? { firstOffset: asked.ask.retried ? asked.ask.retried.offset : null }
+          : {}),
         ...(asked.ask.attachmentCount || asked.ask.attachments?.length
           ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
           : {}),

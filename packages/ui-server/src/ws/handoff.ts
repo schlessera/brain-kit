@@ -505,9 +505,20 @@ export async function startHandoff(
     if (!connection.authorization.valid) return;
     // The text the destination's first message carries: the reviewed handoff, then the retained request after it.
     const handoffText = composeHandoffText(msg.text, references);
+    // A first message that was itself a handoff (a chained Retry-on) keeps its shape: a reviewed handoff stays a card,
+    // and a Retry-on's first message keeps where its own request starts. Only the user's own text is a plain message.
+    let chainedOffset: number | null = 0;
+    if (verbatim && retained?.request.source === "handoff") {
+      try {
+        chainedOffset =
+          catalog.retriedMessage?.(handoff.sourceSessionId, retained.turnId)?.offset ?? null;
+      } catch {
+        chainedOffset = null;
+      }
+    }
     const composed = retained
       ? verbatim
-        ? { text: retained.request.text, offset: 0 }
+        ? { text: retained.request.text, offset: chainedOffset ?? 0 }
         : composeRetriedHandoffText(handoffText, retained.request.text)
       : { text: handoffText, offset: 0 };
     // A first message longer than any message may be could never be retained or retried itself.
@@ -558,10 +569,15 @@ export async function startHandoff(
         ? {
             // Delivered late: the destination's turn is a retry of the original (#5713), never stamped now.
             isRetry: true,
-            retried: {
-              offset: composed.offset,
-              ...(retained.sentAt !== undefined ? { sentAt: retained.sentAt } : {}),
-            },
+            // A resent reviewed handoff stays a handoff card: it carries no `retried` marker.
+            ...(verbatim && chainedOffset === null
+              ? {}
+              : {
+                  retried: {
+                    offset: composed.offset,
+                    ...(retained.sentAt !== undefined ? { sentAt: retained.sentAt } : {}),
+                  },
+                }),
           }
         : {}),
       providerId: destination.id,

@@ -49,6 +49,11 @@ export interface HandoffRetry {
   sentAt?: number;
   /** Only ask what became of an unanswered one under its key, never send it again. */
   checkOnly?: boolean;
+  /**
+   * Where the user's own request starts in `text`, when it is itself a handoff's first message (a chained
+   * Retry-on): a Retry-on's offset, or null for a reviewed handoff, which stays a card. Absent means 0.
+   */
+  firstOffset?: number | null;
 }
 
 /** What became of the last one-click Retry-on that got no destination (#5692), for its failure card. */

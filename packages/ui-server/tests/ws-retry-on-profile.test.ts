@@ -1126,3 +1126,86 @@ test("a replay whose row merged an earlier message says which text the host hold
   expect(plain!.retryOfTurnId).toBe(source.failedTurnId);
   expect(plain!.retryText).toBeUndefined();
 });
+
+test("a chained Retry-on keeps a handoff's first message in its shape: retried stays retried, a reviewed one stays a card", async () => {
+  const h = await harness();
+  const recorded = (sessionId: string) =>
+    h.t.app.db
+      .query(
+        "SELECT source, retried_offset FROM message_sources WHERE session_id = ? ORDER BY rowid",
+      )
+      .all(sessionId) as { source: string; retried_offset: number | null }[];
+  const failedOn = async (answer: ServerMessage) => {
+    const failed = answer as { type: string; sessionId: string; retryOfTurnId?: string };
+    expect(failed.type, JSON.stringify(answer)).toBe("result");
+    expect(failed.retryOfTurnId).toBeDefined();
+    await until(
+      () =>
+        h.t.app.db
+          .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+          .get(failed.sessionId) !== null,
+    );
+    await until(() =>
+      h.frames.some(
+        (f) => f.type === "status" && f.status === "idle" && f.sessionId === failed.sessionId,
+      ),
+    );
+    return failed;
+  };
+
+  // A Retry-on whose destination fails too, retried on again: the user's own message, retried.
+  const source = await h.failedChat({ profile: "claude", text: "Summon the council." });
+  h.script.failNext.add("pi");
+  const first = await failedOn(
+    await h.retryOn({
+      handoffId: "h-council-25",
+      sourceSessionId: source.sessionId,
+      failedTurnId: source.failedTurnId,
+      providerId: "pi",
+    }),
+  );
+  const again = await h.retryOn({
+    handoffId: "h-council-26",
+    sourceSessionId: first.sessionId,
+    failedTurnId: first.retryOfTurnId!,
+    providerId: "claude",
+  });
+  expect(again.type, JSON.stringify(again)).toBe("result");
+  const chained = (again as { sessionId: string }).sessionId;
+  await until(() => recorded(chained).length === 1);
+  expect(recorded(chained)).toEqual([{ source: "handoff", retried_offset: 0 }]);
+
+  // A reviewed handoff whose destination fails, retried on in one click: still a handoff card, never a user message.
+  const plain = await h.failedChat({ profile: "claude", text: "Plan the voyage." });
+  const seen = h.frames.length;
+  h.script.failNext.add("pi");
+  h.send({
+    type: "chat_message",
+    text: "Asked: Plan the voyage.",
+    providerId: "pi",
+    requestId: "plain-handoff-send",
+    draftId: "h-voyage-0001",
+    source: "handoff",
+    handoff: { handoffId: "h-voyage-0001", sourceSessionId: plain.sessionId, references: [] },
+  });
+  let named: ServerMessage | undefined;
+  await until(() => {
+    const later = h.frames.slice(seen);
+    const info = later.find(
+      (f) => f.type === "session_info" && f.requestId === "plain-handoff-send",
+    ) as { sessionId: string } | undefined;
+    named = info && later.find((f) => f.type === "result" && f.sessionId === info.sessionId);
+    return named !== undefined;
+  });
+  const handed = await failedOn(named!);
+  const card = await h.retryOn({
+    handoffId: "h-voyage-0002",
+    sourceSessionId: handed.sessionId,
+    failedTurnId: handed.retryOfTurnId!,
+    providerId: "claude",
+  });
+  expect(card.type, JSON.stringify(card)).toBe("result");
+  const resent = (card as { sessionId: string }).sessionId;
+  await until(() => recorded(resent).length === 1);
+  expect(recorded(resent)).toEqual([{ source: "handoff", retried_offset: null }]);
+});

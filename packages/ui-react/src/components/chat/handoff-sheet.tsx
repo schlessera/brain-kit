@@ -178,7 +178,14 @@ function RetryOnSend({
       ...(retry.attachmentFiles?.length ? { attachmentFiles: retry.attachmentFiles } : {}),
       ...(retry.files?.length ? { files: retry.files } : {}),
       ...(retry.attachmentCount ? { attachmentCount: retry.attachmentCount } : {}),
-      retried: { offset: 0, ...(retry.sentAt !== undefined ? { sentAt: retry.sentAt } : {}) },
+      ...(retry.firstOffset === null
+        ? {}
+        : {
+            retried: {
+              offset: retry.firstOffset ?? 0,
+              ...(retry.sentAt !== undefined ? { sentAt: retry.sentAt } : {}),
+            },
+          }),
     });
     const ok = send({
       type: "chat_message",
