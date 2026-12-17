@@ -2,7 +2,7 @@ import { Callout } from "@schlessera/brain-ui-kit";
 import { useEffect, useRef, useState } from "react";
 import type { WebSearchConfig } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { WebSearchChain } from "./web-search-chain.js";
 
 /**
@@ -62,12 +62,12 @@ export function WebSearchSection({
     onPresence?.(cached ? cached.configured : null);
     if (active) {
       const request = ++listRequest.current;
-      const epoch = root.authLock.epoch();
+      const cacheScope = settingsCacheScope(root);
       void api
         .webSearchConfig()
         .then((next) => {
           if (generation !== lifetime.current || request !== listRequest.current) return;
-          writeSettingsTabCache(root, epoch, "webSearch", next);
+          writeSettingsTabCache(root, cacheScope, "webSearch", next);
           setConfig(next);
           onPresence?.(next.configured);
           setError(null);
@@ -93,13 +93,13 @@ export function WebSearchSection({
   }) {
     const generation = lifetime.current;
     const request = ++listRequest.current;
-    const epoch = root.authLock.epoch();
+    const cacheScope = settingsCacheScope(root);
     setBusy(true);
     setError(null);
     try {
       const next = await api.webSearchUpdate(change);
       if (generation !== lifetime.current || request !== listRequest.current) return;
-      writeSettingsTabCache(root, epoch, "webSearch", next);
+      writeSettingsTabCache(root, cacheScope, "webSearch", next);
       setConfig(next);
       if (change.apiKeys) {
         setKeyDraft("");

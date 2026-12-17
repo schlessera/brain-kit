@@ -35,7 +35,7 @@ interface SettingsTabCache {
 }
 
 interface RootSettingsBucket {
-  epoch: number;
+  scope: string;
   moduleSession: ModuleSettingsSessionStore;
   tabs: SettingsTabCache;
   listPrefetch: Promise<void> | null;
@@ -60,8 +60,20 @@ const EMPTY_TAB_CACHE: Readonly<SettingsTabCache> = Object.freeze(emptyTabCache(
 
 const buckets = new WeakMap<object, RootSettingsBucket>();
 
-function resetBucket(bucket: RootSettingsBucket, epoch: number) {
-  bucket.epoch = epoch;
+function cacheAllowed(root: BrainUiRoot): boolean {
+  if (root.authLock.state.getState().phase !== "active") return false;
+  const vpnStatus = root.stores.connection.getState().vpnStatus;
+  return vpnStatus !== "forbidden" && vpnStatus !== "unauthorized";
+}
+
+/** Opaque scope token combining auth epoch and connected account key. */
+export function settingsCacheScope(root: BrainUiRoot): string {
+  const accountKey = root.stores.connection.getState().accountKey;
+  return `${root.authLock.epoch()}:${accountKey ?? ""}`;
+}
+
+function resetBucket(bucket: RootSettingsBucket, scope: string) {
+  bucket.scope = scope;
   bucket.moduleSession = createModuleSettingsSession();
   bucket.tabs = emptyTabCache();
   bucket.listPrefetch = null;
@@ -69,11 +81,11 @@ function resetBucket(bucket: RootSettingsBucket, epoch: number) {
 }
 
 function bucketFor(root: BrainUiRoot): RootSettingsBucket {
-  const epoch = root.authLock.epoch();
+  const scope = settingsCacheScope(root);
   let found = buckets.get(root.stores);
   if (!found) {
     found = {
-      epoch,
+      scope,
       moduleSession: createModuleSettingsSession(),
       tabs: emptyTabCache(),
       listPrefetch: null,
@@ -83,44 +95,54 @@ function bucketFor(root: BrainUiRoot): RootSettingsBucket {
     buckets.set(root.stores, bucket);
     root.authLock.state.subscribe((state) => {
       if (state.phase !== "active") {
-        resetBucket(bucket, root.authLock.epoch());
+        resetBucket(bucket, settingsCacheScope(root));
+      }
+    });
+    root.stores.connection.subscribe((state) => {
+      const nextScope = `${root.authLock.epoch()}:${state.accountKey ?? ""}`;
+      if (
+        state.vpnStatus === "forbidden" ||
+        state.vpnStatus === "unauthorized" ||
+        nextScope !== bucket.scope
+      ) {
+        resetBucket(bucket, nextScope);
       }
     });
     return bucket;
   }
-  if (found.epoch !== epoch) {
-    resetBucket(found, epoch);
+  if (!cacheAllowed(root) || found.scope !== scope) {
+    resetBucket(found, scope);
   }
   return found;
 }
 
 /**
- * Root- and auth-epoch-scoped module settings session. Survives closing and
+ * Root- and auth-scope-bound module settings session. Survives closing and
  * reopening Settings, responsive drawer/pane transitions, and page changes
- * while clearing automatically on auth lock or root replacement.
+ * while clearing automatically on auth lock, account change, or root replacement.
  */
 export function moduleSettingsSession(root: BrainUiRoot): ModuleSettingsSessionStore {
   return bucketFor(root).moduleSession;
 }
 
-/** Root- and auth-epoch-scoped stale-while-revalidate cache for Settings tabs. */
+/** Root- and auth-scope-bound stale-while-revalidate cache for Settings tabs. */
 export function settingsTabCache(root: BrainUiRoot): Readonly<SettingsTabCache> {
-  if (root.authLock.state.getState().phase !== "active") return EMPTY_TAB_CACHE;
+  if (!cacheAllowed(root)) return EMPTY_TAB_CACHE;
   return bucketFor(root).tabs;
 }
 
 /**
- * Write one tab entry only while the root stays active on the auth epoch that
- * started the request, so an in-flight response or AbortError after lock/expire
- * can never repopulate a cleared cache.
+ * Write one tab entry only while the root stays active on the auth epoch and
+ * account key that started the request, so an in-flight response or AbortError
+ * after lock/expire/account-switch can never repopulate a cleared cache.
  */
 export function writeSettingsTabCache<K extends keyof SettingsTabCache>(
   root: BrainUiRoot,
-  epoch: number,
+  scope: string,
   key: K,
   value: SettingsTabCache[K],
 ): void {
-  if (root.authLock.state.getState().phase !== "active" || root.authLock.epoch() !== epoch) {
+  if (!cacheAllowed(root) || settingsCacheScope(root) !== scope) {
     return;
   }
   bucketFor(root).tabs[key] = value;
@@ -129,24 +151,20 @@ export function writeSettingsTabCache<K extends keyof SettingsTabCache>(
 /**
  * Warm the module list in the background (for pointer intent on the Modules
  * tab). Silently ignored on error; never overwrites active or dirty editor
- * state, and drops its answer if the auth epoch moved on meanwhile.
+ * state, and drops its answer if the auth epoch or account moved on meanwhile.
  */
 export function prefetchModulesList(root: BrainUiRoot): Promise<void> {
-  if (root.authLock.state.getState().phase !== "active") return Promise.resolve();
+  if (!cacheAllowed(root)) return Promise.resolve();
   const bucket = bucketFor(root);
   const store = bucket.moduleSession;
   if (store.getState().loaded || store.getState().loading) return Promise.resolve();
   if (bucket.listPrefetch) return bucket.listPrefetch;
 
-  const epoch = bucket.epoch;
+  const scope = bucket.scope;
   const run = root.api
     .modulesList()
     .then((result) => {
-      if (
-        bucket.epoch !== epoch ||
-        root.authLock.epoch() !== epoch ||
-        root.authLock.state.getState().phase !== "active"
-      ) {
+      if (!cacheAllowed(root) || bucket.scope !== scope || settingsCacheScope(root) !== scope) {
         return;
       }
       const state = store.getState();
@@ -165,26 +183,22 @@ export function prefetchModulesList(root: BrainUiRoot): Promise<void> {
 
 /**
  * Warm one module's settings snapshot in the background (for pointer hover on
- * a module card). Silently ignored on error and dropped on auth epoch change.
+ * a module card). Silently ignored on error and dropped on auth/account change.
  */
 export function prefetchModuleSettings(root: BrainUiRoot, name: string): Promise<void> {
-  if (root.authLock.state.getState().phase !== "active") return Promise.resolve();
+  if (!cacheAllowed(root)) return Promise.resolve();
   const bucket = bucketFor(root);
   const store = bucket.moduleSession;
   if (store.getState().snapshots[name]) return Promise.resolve();
   const existing = bucket.settingsPrefetch.get(name);
   if (existing) return existing;
 
-  const epoch = bucket.epoch;
+  const scope = bucket.scope;
   const startGeneration = store.getState().generation;
   const run = root.api
     .moduleSettings(name)
     .then((snapshot) => {
-      if (
-        bucket.epoch !== epoch ||
-        root.authLock.epoch() !== epoch ||
-        root.authLock.state.getState().phase !== "active"
-      ) {
+      if (!cacheAllowed(root) || bucket.scope !== scope || settingsCacheScope(root) !== scope) {
         return;
       }
       store.setState((state) => {

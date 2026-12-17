@@ -154,6 +154,10 @@ export function ModulesTab({
     if (active) void reload();
     const invalidate = () => {
       listRequestRef.current++;
+      const state = store.getState();
+      if (!state.loaded && state.loading && !state.name) {
+        store.setState({ loading: false });
+      }
     };
     return invalidate;
   }, [active, store, reload]);

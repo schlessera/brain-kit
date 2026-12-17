@@ -177,8 +177,10 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   const settingsProtected = useUIStore((s) => s.settingsNavigationProtected);
   const setTab = useUIStore((s) => s.setSettingsTab);
   const root = useBrainUiRoot();
-  // Subscribe to auth lock phase so sign-out/lock swaps to a clean session.
+  // Subscribe to auth lock phase and connection account so sign-out/lock or account switches swap to a clean session.
   useStore(root.authLock.state, (s) => s.phase);
+  useStore(root.stores.connection, (s) => s.accountKey);
+  useStore(root.stores.connection, (s) => s.vpnStatus);
   // Drafts and loaded module lists survive panel close/reopen, page switches
   // and width changes, but never a replacement brain root or auth lock.
   const moduleSession = moduleSettingsSession(root);

@@ -22,6 +22,7 @@ import { PasskeyTab } from "../../src/components/settings/passkey-tab.js";
 import { PiAccountsSection } from "../../src/components/settings/pi-accounts.js";
 import { ToolPermissionsSection } from "../../src/components/settings/tool-permissions.js";
 import {
+  settingsCacheScope,
   settingsTabCache,
   writeSettingsTabCache,
 } from "../../src/components/settings/settings-cache.js";
@@ -818,7 +819,7 @@ describe("settings loading and modules optimization", () => {
       // Trigger a second fetch at epoch 0, expire authLock, then re-sign in so phase === "active"
       // on a new epoch BEFORE the old-epoch requests settle (throwing AbortError("Account context changed")).
       // Reading settingsTabCache(root) while active verifies the real bucket.tabs (not EMPTY_TAB_CACHE).
-      const oldEpoch = root.authLock.epoch();
+      const oldScope = settingsCacheScope(root);
       view.rerender(
         <BrainUiProvider root={root}>
           <PasskeyTab active={false} />
@@ -840,9 +841,9 @@ describe("settings loading and modules optimization", () => {
         pendingPi.resolve(Response.json({ providers: [] }));
         await flushPromises();
       });
-      // Old-epoch writes via writeSettingsTabCache must also be ignored while active on the new epoch.
-      writeSettingsTabCache(root, oldEpoch, "passkeys", { credentials: [], passkeyMode: false });
-      writeSettingsTabCache(root, oldEpoch, "piProviders", []);
+      // Old-scope writes via writeSettingsTabCache must also be ignored while active on the new epoch.
+      writeSettingsTabCache(root, oldScope, "passkeys", { credentials: [], passkeyMode: false });
+      writeSettingsTabCache(root, oldScope, "piProviders", []);
       expect(root.authLock.state.getState().phase).toBe("active");
       expect(settingsTabCache(root).passkeys).toBeNull();
       expect(settingsTabCache(root).piProviders).toBeNull();
@@ -1203,6 +1204,168 @@ describe("settings loading and modules optimization", () => {
       expect(settingsTabCache(root).personas?.selection.value).toBe("mentor");
     } finally {
       staleRevalidation.resolve(Response.json(personasPayload));
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("leaving Modules mid-initial load clears loading so hover prefetch still works afterwards", async () => {
+    const firstList = deferred<Response>();
+    let listCalls = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        if (new URL(url, "https://ithaca.example").pathname === "/api/modules") {
+          listCalls++;
+          if (listCalls === 1) return firstList.promise;
+          return Response.json({ enabled: odysseusModules, available: [] });
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.ui.getState().setSettingsTab("modules");
+    await import("../../src/components/settings/modules-tab.js");
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <SettingsPanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      expect(listCalls).toBe(1);
+      // Leave Modules before the initial /api/modules load settles.
+      fireEvent.click(view.getByRole("tab", { name: "Appearance & input" }));
+      firstList.resolve(Response.json({ enabled: odysseusModules, available: [] }));
+      await act(flushPromises);
+
+      // Hovering Modules must NOT be blocked by a stuck loading=true flag.
+      fireEvent.pointerEnter(view.getByRole("tab", { name: "Modules" }));
+      await act(flushPromises);
+      expect(listCalls).toBe(2);
+      fireEvent.click(view.getByRole("tab", { name: "Modules" }));
+      expect(view.getByText("Voyages")).toBeTruthy();
+    } finally {
+      firstList.resolve(Response.json({ enabled: [], available: [] }));
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("changing connection accountKey or vpnStatus forbidden clears settings caches and prevents cross-account coalescing", async () => {
+    const firstList = deferred<Response>();
+    let listCalls = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        if (new URL(url, "https://ithaca.example").pathname === "/api/modules") {
+          listCalls++;
+          if (listCalls === 1) return firstList.promise;
+          return Response.json({ enabled: [odysseusModules[1]!], available: [] });
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.connection.getState().setVpnStatus("connected", "odysseus");
+    try {
+      // Seed a tab cache entry under odysseus.
+      const odysseusScope = settingsCacheScope(root);
+      writeSettingsTabCache(root, odysseusScope, "toolPermissions", ["Bash"]);
+      expect(settingsTabCache(root).toolPermissions).toEqual(["Bash"]);
+
+      // Start an in-flight modulesList() under odysseus, then switch accountKey to penelope without authLock.expire().
+      const odysseusCall = root.api.modulesList();
+      expect(listCalls).toBe(1);
+      root.stores.connection.getState().setVpnStatus("connected", "penelope");
+
+      // Tab cache cleared and old-account write rejected under penelope.
+      expect(settingsTabCache(root).toolPermissions).toBeNull();
+      writeSettingsTabCache(root, odysseusScope, "toolPermissions", ["Bash"]);
+      expect(settingsTabCache(root).toolPermissions).toBeNull();
+
+      // modulesList() under penelope must NOT coalesce onto odysseus's pending flight.
+      const penelopeResult = await root.api.modulesList();
+      expect(listCalls).toBe(2);
+      expect(penelopeResult.enabled.map((m) => m.name)).toEqual(["council"]);
+
+      // Marking connection forbidden clears penelope's cache too.
+      writeSettingsTabCache(root, settingsCacheScope(root), "toolPermissions", ["Read"]);
+      expect(settingsTabCache(root).toolPermissions).toEqual(["Read"]);
+      root.stores.connection.getState().setVpnStatus("forbidden");
+      expect(settingsTabCache(root).toolPermissions).toBeNull();
+
+      firstList.resolve(Response.json({ enabled: [odysseusModules[0]!], available: [] }));
+      expect((await odysseusCall).enabled.map((m) => m.name)).toEqual(["voyages"]);
+    } finally {
+      firstList.resolve(Response.json({ enabled: [], available: [] }));
+      root.dispose();
+    }
+  });
+
+  test("SkillsTab install failure error is not cleared by a slower pre-install SWR skillsList revalidation", async () => {
+    let skillReads = 0;
+    const staleList = deferred<Response>();
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/skills" && (!init?.method || init.method === "GET")) {
+          skillReads++;
+          if (skillReads === 1) {
+            return Response.json({
+              skills: [
+                {
+                  name: "voyage-log",
+                  description: "Log each landfall.",
+                  source: "custom",
+                  enabled: true,
+                },
+              ],
+            });
+          }
+          return staleList.promise;
+        }
+        if (path === "/api/skills/install/github" && init?.method === "POST") {
+          return Response.json({ error: "Archive rejected" }, { status: 400 });
+        }
+        return Response.json({});
+      },
+    });
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <SkillsTab active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(view.getByText("voyage-log")).toBeTruthy();
+
+      // Reopen so SWR renders cached skills while a slower skillsList() revalidation is in flight.
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <SkillsTab active={false} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <SkillsTab active />
+        </BrainUiProvider>,
+      );
+      expect(skillReads).toBe(2);
+
+      // Submit a failing GitHub skill install while mount revalidation is still pending.
+      const sourceInput = view.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement;
+      changeControlledInput(sourceInput, "odysseus/ithaca-skills");
+      fireEvent.click(view.getByRole("button", { name: /Install/i }));
+      await act(flushPromises);
+      expect(view.container.textContent).toContain("Archive rejected");
+
+      // Stale pre-install skillsList() now resolves: must NOT clear the install error banner.
+      staleList.resolve(Response.json({ skills: [] }));
+      await act(flushPromises);
+      expect(view.container.textContent).toContain("Archive rejected");
+    } finally {
+      staleList.resolve(Response.json({ skills: [] }));
       view.unmount();
       root.dispose();
     }

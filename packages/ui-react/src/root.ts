@@ -174,11 +174,14 @@ export function createRoot(
       },
     });
   };
+  let connectionStore: ReturnType<typeof createBrainStores>["connection"] | undefined;
   bindApiCoalescingScope(request, () => {
-    if (!authLock) return null;
+    if (!authLock || !connectionStore) return null;
     const phase = authLock.state.getState().phase;
     if (phase !== "active" && phase !== "restoring") return null;
-    return `${phase}:${authLock.epoch()}`;
+    const conn = connectionStore.getState();
+    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
+    return `${phase}:${authLock.epoch()}:${conn.accountKey ?? ""}`;
   });
   const apiBase = () => apiBaseFor(config);
   // Injected clients (including the legacy default application API) have
@@ -262,6 +265,7 @@ export function createRoot(
     // Only called once the root is built, so the auth lock is there.
     watchSignIn: () => watchSignIn(authLock!),
   });
+  connectionStore = stores.connection;
   // A roster change invalidates known old ratios and dismissal even while
   // their conversation/page is not visible. The persisted preference carries
   // only the identity/time needed to reconcile a dismissal before history loads.

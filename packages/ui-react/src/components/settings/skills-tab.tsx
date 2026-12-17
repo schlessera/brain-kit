@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SkillDetail, SkillEntry, SkillInstallOutcome } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { SkillEditor, SkillsList } from "./skills-list.js";
 
 /**
@@ -55,12 +55,12 @@ export function SkillsTab({ active }: { active: boolean }) {
   const reload = useCallback(async () => {
     const generation = lifetime.current;
     const request = ++listRequest.current;
-    const epoch = root.authLock.epoch();
+    const cacheScope = settingsCacheScope(root);
     const current = () => generation === lifetime.current && request === listRequest.current;
     try {
       const { skills } = await api.skillsList();
       if (!current()) return;
-      writeSettingsTabCache(root, epoch, "skills", skills);
+      writeSettingsTabCache(root, cacheScope, "skills", skills);
       setSkills(skills);
       setError(null);
     } catch (err) {
@@ -87,13 +87,13 @@ export function SkillsTab({ active }: { active: boolean }) {
     const generation = ++lifetime.current;
     if (active) {
       const request = ++listRequest.current;
-      const epoch = root.authLock.epoch();
+      const cacheScope = settingsCacheScope(root);
       const current = () => generation === lifetime.current && request === listRequest.current;
       void api
         .skillsList()
         .then(({ skills }) => {
           if (!current()) return;
-          writeSettingsTabCache(root, epoch, "skills", skills);
+          writeSettingsTabCache(root, cacheScope, "skills", skills);
           setSkills(skills);
           setError(null);
         })
@@ -169,6 +169,7 @@ export function SkillsTab({ active }: { active: boolean }) {
 
   async function install(fn: () => Promise<{ outcomes: SkillInstallOutcome[]; warning?: string }>) {
     const generation = lifetime.current;
+    listRequest.current++;
     setInstalling(true);
     setError(null);
     setWarning(null);

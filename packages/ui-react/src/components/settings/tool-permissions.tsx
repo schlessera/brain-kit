@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useBrainUiRoot } from "../../root-context.js";
-import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { ToolPermissionsList } from "./tool-permissions-list.js";
 
 /**
@@ -32,12 +32,12 @@ export function ToolPermissionsSection({ active }: { active: boolean }) {
     if (active) {
       const request = ++listRequest.current;
       const current = () => generation === lifetime.current && request === listRequest.current;
-      const epoch = root.authLock.epoch();
+      const cacheScope = settingsCacheScope(root);
       api
         .toolPermissions()
         .then(({ tools }) => {
           if (current()) {
-            writeSettingsTabCache(root, epoch, "toolPermissions", tools);
+            writeSettingsTabCache(root, cacheScope, "toolPermissions", tools);
             setTools(tools);
           }
         })
@@ -55,13 +55,13 @@ export function ToolPermissionsSection({ active }: { active: boolean }) {
   async function revoke(tool: string) {
     const generation = lifetime.current;
     const request = ++listRequest.current;
-    const epoch = root.authLock.epoch();
+    const cacheScope = settingsCacheScope(root);
     setBusy(tool);
     setError(null);
     try {
       const { tools } = await api.toolPermissionRevoke(tool);
       if (generation === lifetime.current && request === listRequest.current) {
-        writeSettingsTabCache(root, epoch, "toolPermissions", tools);
+        writeSettingsTabCache(root, cacheScope, "toolPermissions", tools);
         setTools(tools);
       }
     } catch (err) {
