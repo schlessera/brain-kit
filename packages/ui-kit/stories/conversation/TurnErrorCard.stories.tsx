@@ -184,8 +184,9 @@ export const RateLimitRetryOnProfile = Default.extend({
     providerMessage: "You've hit your weekly limit",
     backend: "claude",
     actions: [
-      { label: "Retry · in 302400s", primary: true, disabled: true, onClick: fn() },
-      { label: "Retry on Codex", onClick: fn() },
+      // As the chat's card renders a reset days away (#6429), and its first other profile while Retry waits.
+      { label: "Retry · resets 12 Jul 09:00", primary: true, disabled: true, onClick: fn() },
+      { label: "Retry on Codex", primary: true, onClick: fn() },
       { label: "Retry on Claude Sonnet (team)", onClick: fn() },
       { label: "Copy details", onClick: fn() },
     ],
