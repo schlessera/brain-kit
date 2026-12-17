@@ -1,0 +1,450 @@
+import { afterEach, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { generateSignedCookie } from "hono/cookie";
+import type {
+  AttachmentFile,
+  ServerMessage,
+  StartTurnRequest,
+} from "@schlessera/brain-ui-sdk/server";
+import type { AttachmentReadResult } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
+import { createStaticBackendRegistry } from "../src/agent/backend";
+import { withChatFiles } from "../src/attachments/context";
+import { createPrincipal } from "../src/db/principals";
+import { makeFakeBackend } from "./helpers/fake-backend";
+import { httpContractApp } from "./helpers/http-contract-app";
+import { ithacaPermitPdf } from "./helpers/odysseus-pdf";
+import { seedServingDb } from "./helpers/serving-seed.js";
+import { until } from "../../../tests/helpers/until";
+
+// A handoff carries the source chat's checked attachments by server-side
+// reference (#5708, docs/decisions/handoff-attachments.md), through a real
+// composition root and socket: the destination's first message names the
+// stored original exactly as a composer attachment would, its turn may read
+// it, and every refusal leaves no destination behind.
+
+const SECRET = "handoff-attachments-fixture-secret-0123456789";
+const HeaderWebSocket = WebSocket as unknown as {
+  new (url: string, options: { headers: Record<string, string> }): WebSocket;
+};
+/** A Word document as far as detection goes: a zip container, named `.docx`. */
+const VOYAGE_DOCX = new Uint8Array([
+  0x50,
+  0x4b,
+  0x03,
+  0x04,
+  ...new TextEncoder().encode("word/document.xml Odysseus sails from Troy to Ithaca."),
+]);
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+async function harness() {
+  const starts: StartTurnRequest[] = [];
+  const reads: Array<{ sessionId: string; result: AttachmentReadResult }> = [];
+  let sessions = 0;
+  const startTurn = async (req: StartTurnRequest) => {
+    starts.push(req);
+    const sessionId = req.sessionId ?? `voyage-${++sessions}`;
+    req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
+    // A destination's turn reads what its first message names, as an agent would.
+    if (req.bridge.readAttachment)
+      for (const [, id] of req.prompt.matchAll(/"id":"([a-f0-9-]{36})"/g))
+        reads.push({ sessionId, result: await req.bridge.readAttachment({ id: id! }) });
+    req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+  };
+  // `claude` is offered the host's attachment reader; `fixture` is not.
+  const claude = makeFakeBackend({ id: "claude", getHistory: async () => [], startTurn });
+  const fixture = makeFakeBackend({ id: "fixture", getHistory: async () => [], startTurn });
+  const t = await httpContractApp({
+    registry: createStaticBackendRegistry([claude, fixture], "claude"),
+    env: {
+      AUTH_MODE: "password",
+      BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
+      COOKIE_SECRET: SECRET,
+      BRAIN_UI_ALLOW_LOOPBACK_ORIGIN: "1",
+    },
+  });
+  cleanups.push(() => t.close());
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: t.app.fetch,
+    websocket: t.app.websocket,
+  });
+  cleanups.push(() => {
+    server.stop(true);
+  });
+  const owner = seedServingDb(t.app.db, (seeding) =>
+    createPrincipal(seeding, { authMethod: "password", label: "Odysseus phone", ttlSeconds: 3600 }),
+  );
+  const cookie = (await generateSignedCookie("brain_ui_session", owner.id, SECRET)).split(";")[0]!;
+  const call = (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("cookie", cookie);
+    headers.set("origin", "http://localhost");
+    headers.set("host", "localhost");
+    return t.fetch(path, { ...init, headers });
+  };
+  const frames: ServerMessage[] = [];
+  const ws = new HeaderWebSocket(`ws://127.0.0.1:${server.port}/ws`, {
+    headers: { cookie, origin: `http://127.0.0.1:${server.port}` },
+  });
+  cleanups.push(() => ws.close());
+  await new Promise<void>((resolve) =>
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as ServerMessage;
+      frames.push(frame);
+      if (frame.type === "server_hello") resolve();
+    }),
+  );
+
+  /** Upload one original to its own draft and send it, starting a source chat. */
+  async function sourceChat(draftId: string, name: string, body: Uint8Array) {
+    const uploaded = await call(`/api/drafts/${draftId}/files`, {
+      method: "POST",
+      headers: {
+        "idempotency-key": `${draftId}-${name}`,
+        "content-type": "application/octet-stream",
+        "x-file-name": encodeURIComponent(name),
+      },
+      body: body as BodyInit,
+    });
+    expect(uploaded.status).toBe(201);
+    const file = (await uploaded.json()) as AttachmentFile;
+    const saved = await call(`/api/drafts/${draftId}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "if-match": "0",
+        "idempotency-key": `${draftId}-save`,
+      },
+      body: JSON.stringify({
+        sessionId: null,
+        attachmentIds: [],
+        text: "Plan the voyage home.",
+        fileIds: [file.fileId],
+      }),
+    });
+    expect(saved.status).toBe(200);
+    const before = starts.length;
+    ws.send(
+      JSON.stringify({
+        type: "chat_message",
+        text: "Plan the voyage home.",
+        providerId: "claude",
+        requestId: `${draftId}-send`,
+        draftId,
+        draftRef: { draftId, revision: 1 },
+        attachmentRefs: [{ kind: "attachment", fileId: file.fileId }],
+      }),
+    );
+    await until(() => frames.some((f) => f.type === "result" && starts.length > before));
+    const sessionId = starts.length > before ? `voyage-${sessions}` : null;
+    expect(sessionId).not.toBeNull();
+    // Catalog rows commit off the event loop: the source is counted once it is stored.
+    await until(() => t.app.db.query("SELECT 1 FROM sessions WHERE id = ?").get(sessionId) !== null);
+    return { file, sessionId: sessionId! };
+  }
+
+  /** Send one handoff and wait for its answer: the destination's result, a refusal or a receipt. */
+  async function handoff(
+    input: {
+      handoffId: string;
+      sourceSessionId: string;
+      providerId?: string;
+      fileIds: string[];
+      /** Fields beside `handoff` on the same message. */
+      extra?: Record<string, unknown>;
+    },
+    requestId = `${input.handoffId}-send`,
+  ): Promise<ServerMessage> {
+    const seen = frames.length;
+    ws.send(
+      JSON.stringify({
+        type: "chat_message",
+        text: "Odysseus is sailing home; the Word file holds the route.",
+        providerId: input.providerId ?? "claude",
+        requestId,
+        draftId: input.handoffId,
+        source: "handoff",
+        handoff: {
+          handoffId: input.handoffId,
+          sourceSessionId: input.sourceSessionId,
+          references: [],
+          attachmentRefs: input.fileIds.map((fileId) => ({ kind: "attachment", fileId })),
+        },
+        ...input.extra,
+      }),
+    );
+    let answer: ServerMessage | undefined;
+    await until(() => {
+      answer = frames
+        .slice(seen)
+        .find(
+          (f) =>
+            (f.type === "error" && f.requestId === requestId) ||
+            f.type === "handoff_receipt" ||
+            f.type === "result",
+        );
+      return answer !== undefined;
+    });
+    return answer!;
+  }
+
+  const sessionCount = () =>
+    (t.app.db.query("SELECT COUNT(*) AS n FROM sessions").get() as { n: number }).n;
+  const messageRefs = (fileId: string) =>
+    (
+      t.app.db
+        .query(
+          "SELECT owner_id FROM attachment_refs WHERE file_id = ? AND owner = 'message' ORDER BY owner_id",
+        )
+        .all(fileId) as { owner_id: string }[]
+    ).map((r) => r.owner_id);
+  const write = (sql: string, ...args: string[]) =>
+    seedServingDb(t.app.db, (db) => db.query(sql).run(...args));
+
+  return {
+    t,
+    owner,
+    starts,
+    reads,
+    frames,
+    sourceChat,
+    handoff,
+    sessionCount,
+    messageRefs,
+    write,
+  };
+}
+
+test("a checked Word file reaches the destination's first message by reference, and its turn may read it", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const answer = await h.handoff({
+    handoffId: "handoff-voyage-1",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  const destination = h.starts.at(-1)!;
+  // Named exactly as a composer attachment of that message would be: the same block, same metadata, no bytes.
+  expect(destination.prompt).toBe(
+    withChatFiles("Odysseus is sailing home; the Word file holds the route.", undefined, [
+      source.file,
+    ]),
+  );
+  expect(destination.prompt).not.toContain("Odysseus sails from Troy");
+  // The destination references the original itself, so its turn's read is not refused.
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2"]);
+  expect(h.reads.map((r) => [r.sessionId, r.result.outcome])).toEqual([
+    [source.sessionId, "unavailable"],
+    ["voyage-2", "unavailable"],
+  ]);
+});
+
+test("a re-sent handoff key after a dropped acknowledgement returns the same destination, attached once", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const first = await h.handoff({
+    handoffId: "handoff-voyage-2",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(first.type).toBe("result");
+  const sessions = h.sessionCount();
+  const startCount = h.starts.length;
+  const again = await h.handoff(
+    {
+      handoffId: "handoff-voyage-2",
+      sourceSessionId: source.sessionId,
+      fileIds: [source.file.fileId],
+    },
+    "handoff-voyage-2-retry",
+  );
+  expect(again).toMatchObject({
+    type: "handoff_receipt",
+    handoffId: "handoff-voyage-2",
+    state: "created",
+    sessionId: "voyage-2",
+  });
+  expect(h.sessionCount()).toBe(sessions);
+  expect(h.starts.length).toBe(startCount);
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2"]);
+});
+
+test("an original of another session is refused, and no destination is created", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const other = await h.sourceChat("draft-troy", "troy-siege.docx", VOYAGE_DOCX);
+  const sessions = h.sessionCount();
+  const answer = await h.handoff({
+    handoffId: "handoff-other-chat",
+    sourceSessionId: source.sessionId,
+    fileIds: [other.file.fileId],
+  });
+  expect(answer).toMatchObject({
+    type: "error",
+    code: "HANDOFF_REJECTED",
+    message: "An attached file isn't part of the source chat.",
+  });
+  expect(h.sessionCount()).toBe(sessions);
+  expect(h.messageRefs(other.file.fileId)).toEqual([other.sessionId]);
+});
+
+test("an original another principal uploaded is refused, though the source chat references it", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  // A delegated agent principal is an account of its own: it matches only itself.
+  const suitor = seedServingDb(h.t.app.db, (db) =>
+    createPrincipal(db, {
+      authMethod: "delegated",
+      label: "Antinous agent",
+      createdBy: h.owner.id,
+      ttlSeconds: 3600,
+    }),
+  );
+  h.write(
+    "UPDATE attachment_files SET created_by = ?, created_by_account = NULL WHERE file_id = ?",
+    suitor.id,
+    source.file.fileId,
+  );
+  const sessions = h.sessionCount();
+  const answer = await h.handoff({
+    handoffId: "handoff-suitor-file",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer, "CROSS_PRINCIPAL_REFUSED").toMatchObject({
+    type: "error",
+    code: "HANDOFF_REJECTED",
+    message: "An attached file isn't part of the source chat.",
+  });
+  expect(h.sessionCount()).toBe(sessions);
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
+});
+
+test("a pruned or deleted original is refused by name, and nothing is created", async () => {
+  const h = await harness();
+  const pruned = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const deleted = await h.sourceChat("draft-crew", "crew-roster.docx", VOYAGE_DOCX);
+  h.write("UPDATE attachment_files SET state = 'missing' WHERE file_id = ?", pruned.file.fileId);
+  rmSync(join(h.t.brainPath, ATTACHMENT_DIR, deleted.file.fileId), {
+    recursive: true,
+    force: true,
+  });
+  const sessions = h.sessionCount();
+  const handoffRows = () =>
+    (h.t.app.db.query("SELECT COUNT(*) AS n FROM sessions WHERE handoff_id IS NOT NULL").get() as {
+      n: number;
+    }).n;
+  const gone = await h.handoff({
+    handoffId: "handoff-pruned",
+    sourceSessionId: pruned.sessionId,
+    fileIds: [pruned.file.fileId],
+  });
+  expect(gone).toMatchObject({
+    type: "error",
+    code: "HANDOFF_REJECTED",
+    message: "ithaca-voyage.docx is no longer stored. Uncheck it and try again.",
+  });
+  const missing = await h.handoff({
+    handoffId: "handoff-deleted",
+    sourceSessionId: deleted.sessionId,
+    fileIds: [deleted.file.fileId],
+  });
+  expect(missing).toMatchObject({
+    type: "error",
+    code: "HANDOFF_REJECTED",
+    message:
+      "crew-roster.docx is missing or changed since it was attached. Uncheck it and try again.",
+  });
+  expect(h.sessionCount()).toBe(sessions);
+  expect(handoffRows()).toBe(0);
+});
+
+test("a destination profile that can't read the original refuses it by name and creates nothing", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-permit", "ithaca-permit.pdf", ithacaPermitPdf());
+  const sessions = h.sessionCount();
+  const startCount = h.starts.length;
+  const answer = await h.handoff({
+    handoffId: "handoff-no-reader",
+    sourceSessionId: source.sessionId,
+    providerId: "fixture",
+    fileIds: [source.file.fileId],
+  });
+  expect(answer).toMatchObject({
+    type: "error",
+    code: "HANDOFF_REJECTED",
+    message: "fixture can't read ithaca-permit.pdf. Uncheck it or choose another profile.",
+  });
+  expect(h.sessionCount()).toBe(sessions);
+  expect(h.starts.length).toBe(startCount);
+  // The same original is admitted by a destination with the reader.
+  const admitted = await h.handoff({
+    handoffId: "handoff-with-reader",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(admitted.type).toBe("result");
+});
+
+test("kind and reader values travel unchanged from the record, never re-read from the bytes", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  // A record that says something other than what detecting these bytes would say now.
+  h.write(
+    "UPDATE attachment_files SET kind = 'text', reader = 'text', media_type = 'text/plain' WHERE file_id = ?",
+    source.file.fileId,
+  );
+  const answer = await h.handoff({
+    handoffId: "handoff-recorded-kind",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  expect(h.starts.at(-1)!.prompt).toContain(`"kind":"text"`);
+  const recorded = h.t.app.db
+    .query(
+      "SELECT attachment_files FROM message_sources WHERE session_id = 'voyage-2' AND attachment_files IS NOT NULL",
+    )
+    .get() as { attachment_files: string };
+  expect(JSON.parse(recorded.attachment_files)).toMatchObject([
+    { fileId: source.file.fileId, kind: "text", reader: "text", mediaType: "text/plain" },
+  ]);
+});
+
+test("a composer's own attachments, files and exchanges still never ride on a handoff", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const sessions = h.sessionCount();
+  const raw: Array<Record<string, unknown>> = [
+    { attachmentRefs: [{ kind: "attachment", fileId: source.file.fileId }] },
+    { files: [{ kind: "file", path: "notes/arrival.md" }] },
+    {
+      localExchanges: [
+        { id: "exchange-1", command: "stats", prompt: "/stats", answer: null, context: "" },
+      ],
+    },
+  ];
+  for (const [index, extra] of raw.entries()) {
+    const answer = await h.handoff({
+      handoffId: `handoff-raw-${index}`,
+      sourceSessionId: source.sessionId,
+      fileIds: [],
+      extra,
+    });
+    expect(answer, JSON.stringify(extra)).toMatchObject({
+      type: "error",
+      code: "HANDOFF_REJECTED",
+      message:
+        "A handoff carries only its reviewed text, references and the source chat's attached files.",
+    });
+  }
+  expect(h.sessionCount()).toBe(sessions);
+});

@@ -18,6 +18,14 @@ function attachmentReaderOf(host: object): AttachmentReader {
 }
 
 /**
+ * Whether a turn on `backendId` is offered the host's `read_attachment` (#3154): the two first-party backends, as
+ * Apify and compute are. A handoff carries a readable original only to one of these (#5708).
+ */
+export function backendReadsAttachments(backendId: string): boolean {
+  return backendId === "claude" || backendId === "pi";
+}
+
+/**
  * Attachment reads (#3154): the session, principal and turn are this turn's;
  * the call names a file and a scope only. The budget is per turn.
  */
@@ -26,7 +34,7 @@ export function createAttachmentRead(
   transcript: Pick<TurnTranscript, "collectedSessionId">,
 ): Partial<BridgeSlice<"readAttachment">> {
   const { host, turn, turnId, principalId, signal, backendId } = ctx;
-  if (!host.drafts || !host.brainPath || (backendId !== "claude" && backendId !== "pi")) return {};
+  if (!host.drafts || !host.brainPath || !backendReadsAttachments(backendId)) return {};
   const drafts = host.drafts,
     brainRoot = host.brainPath,
     reader = attachmentReaderOf(host),

@@ -18,8 +18,13 @@
  *   key. A repeated key returns the destination it already created, or
  *   `pending` while that creation is in flight, and never a second session.
  *
- * Nothing transfers: no native history, no approvals or remembered grants,
- * no running work. The destination's turns follow its own profile's policy.
+ * Nothing else transfers: no native history, no approvals or remembered
+ * grants, no running work. The destination's turns follow its own profile's
+ * policy. The source's user attachments the owner kept checked do transfer
+ * (#5708, docs/decisions/handoff-attachments.md): by reference to the stored
+ * originals, checked like a composer attachment for the destination
+ * (`resolveCarriedAttachments`), and referenced by the destination's first
+ * message once it has a name.
  * Google provenance does transfer (#5547): the summary may quote Google
  * results the source holds, so the destination is marked with the source's
  * accounts when its link is recorded, and its first turn is admitted for them
@@ -41,6 +46,8 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
+import { resolveCarriedAttachments } from "../attachments/carry.js";
+import type { MessageAttachment } from "../attachments/context.js";
 import { createTurnRecorder, type TurnRecorder } from "../activity/recorder.js";
 import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../activity/google-spans.js";
 import type { WSContext } from "./clients.js";
@@ -133,6 +140,34 @@ function refuse(
   });
 }
 
+/** Reference the carried originals from the destination; a failure is logged, and its turns are refused the read. */
+function carryAttachments(
+  host: WsHost,
+  sourceSessionId: string,
+  sessionId: string,
+  files: readonly MessageAttachment[],
+): void {
+  const fileIds = files.map((file) => file.fileId);
+  const unbound = (carried: readonly string[] | null) => {
+    if (carried && carried.length === fileIds.length) return;
+    host.log.emit({
+      severityText: "WARN",
+      body: "handoff attachments not referenced by the destination; its turns can't read them",
+      attributes: {
+        "session.id": sessionId,
+        "attachment.count": fileIds.length - (carried?.length ?? 0),
+      },
+    });
+  };
+  try {
+    const carried = host.drafts?.carryAttachments({ sourceSessionId, sessionId, fileIds });
+    if (carried instanceof Promise) void carried.then(unbound, () => unbound(null));
+    else unbound(carried ?? null);
+  } catch {
+    unbound(null);
+  }
+}
+
 /**
  * Create a handoff destination, or return the one this key already made.
  * The in-flight entry is claimed synchronously, before the first await, so
@@ -149,13 +184,20 @@ export async function startHandoff(
   const { coordinator, catalog } = host;
   if (msg.sessionId)
     return refuse(host, ws, msg, "A handoff starts a new chat; it can't continue an existing one.");
+  // The source's originals travel as `handoff.attachmentRefs`, which the host checks against the source (#5708);
+  // a composer's own attachments, files and exchanges never ride along.
   if (
     msg.attachments?.length ||
     msg.files?.length ||
     msg.attachmentRefs?.length ||
     msg.localExchanges?.length
   ) {
-    return refuse(host, ws, msg, "A handoff carries only its reviewed text and references.");
+    return refuse(
+      host,
+      ws,
+      msg,
+      "A handoff carries only its reviewed text, references and the source chat's attached files.",
+    );
   }
   if (!msg.text.trim())
     return refuse(host, ws, msg, "The handoff is empty. Write what the new chat should know.");
@@ -240,6 +282,26 @@ export async function startHandoff(
         `Not readable by ${backend.id}: ${blocked.map((reference) => reference.path).join(", ")}. Remove it and try again.`,
       );
     }
+    // The source's originals, checked against the source and this principal, then admitted as the destination
+    // would admit a composer attachment. Nothing is created when one fails.
+    let attachmentFiles: MessageAttachment[];
+    try {
+      attachmentFiles = await resolveCarriedAttachments({
+        brainRoot: host.brainPath,
+        store: host.attachmentLimits ? (host.drafts ?? undefined) : undefined,
+        refs: handoff.attachmentRefs,
+        sourceSessionId: handoff.sourceSessionId,
+        principalId,
+        destinationBackendId: backend.id,
+      });
+    } catch (error) {
+      return refuse(
+        host,
+        ws,
+        msg,
+        error instanceof Error ? error.message : "The attached files couldn't be checked.",
+      );
+    }
     // Where the source stood, so its forward marker keeps its place as the
     // source continues. Unreadable history is not a reason to refuse.
     let sourceTurns: number | null = null;
@@ -261,6 +323,7 @@ export async function startHandoff(
       authorization: connection.authorization,
       text: composeHandoffText(msg.text, references),
       attachments: [],
+      ...(attachmentFiles.length ? { attachmentFiles } : {}),
       providerId: destination.id,
       // The destination is a new conversation: it takes the requested speed (#4310).
       ...(msg.outputSpeed ? { outputSpeed: msg.outputSpeed } : {}),
@@ -273,6 +336,9 @@ export async function startHandoff(
         sourceSessionId: handoff.sourceSessionId,
         onNamed: (sessionId) => {
           entry.sessionId = sessionId;
+          // The destination's own message references, so its turns may read the originals it was sent, and a
+          // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read.
+          if (attachmentFiles.length) carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles);
           // The key stays held until the link commits (#2850): until then a
           // retry finds this destination here rather than in the catalog.
           // The destination's later turns wait for the link and the source's

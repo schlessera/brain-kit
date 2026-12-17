@@ -452,6 +452,15 @@ export interface HandoffRequest {
   sourceSessionId: string;
   /** Brain-relative file paths the host checks and lists after the text. */
   references: string[];
+  /**
+   * The source chat's user attachments the destination's first message
+   * carries (additive; #5708), at most `ATTACHMENT_MAX_FILES`. Each names a
+   * stored original that a message of `sourceSessionId` already references
+   * and that the requesting principal's account uploaded. The host attaches
+   * the originals by reference, exactly as a composer attachment, and the
+   * destination's turns may read them. Only with `capabilities.composerFiles`.
+   */
+  attachmentRefs?: ChatAttachmentReference[];
 }
 
 /**

@@ -1,0 +1,74 @@
+# A handoff carries the source chat's checked attachments
+
+**2026-12-09, maintainer ruling on [#5708](https://github.com/schlessera/brain-kit/issues/5708)**
+(option A, moved there from #5693 when that issue was split). It amends the
+Decision paragraph of [session-handoff.md](session-handoff.md#decision-a-new-linked-session-seeded-with-a-reviewed-handoff),
+which seeds the destination with "a summary the user reviewed and edited,
+followed by the brain files they kept as references". Its "What never
+transfers" section is unchanged.
+
+## Decision
+
+The destination's first message is the reviewed summary, the brain files kept
+as references, **and the source chat's user attachments the owner kept
+checked**. They are carried by server-side reference to the stored originals.
+No bytes pass through the client.
+
+- **The sheet lists them.** The handoff sheet lists the composer originals
+  that the source's user messages sent, each once, all checked by default, with
+  name, kind and size (`sourceAttachments`, `packages/ui-react/src/lib/handoff.ts`;
+  `HandoffAttachmentList`, `packages/ui-kit/src/conversation/HandoffAttachmentList.tsx`).
+  Assistant output, tool results and scratch files are never listed.
+- **The request names ids only.** `chat_message.handoff.attachmentRefs` holds
+  `{ kind: "attachment", fileId }` entries, the shape `chat_message.attachmentRefs`
+  already uses. Raw `attachments`, `files`, `attachmentRefs` and
+  `localExchanges` beside a handoff stay refused.
+- **The host verifies each one before anything is created**
+  (`resolveCarriedAttachments`, `packages/ui-server/src/attachments/carry.ts`).
+  An original is accepted only when a message of the source session references
+  it, the requesting principal's account uploaded it (`attachmentUploadedBy`,
+  `packages/ui-server/src/attachments/store.ts`), it is still stored, and its
+  bytes match the record. The first two refuse with the same message and never
+  name the file, so a caller learns nothing about an original that is not
+  theirs. A missing or changed original is refused by name. Every refusal is a
+  `HANDOFF_REJECTED` error before the destination exists: no session, catalog
+  row or turn.
+- **The destination admits them as a composer attachment.** The message
+  envelope (`ATTACHMENT_MAX_FILES`, `ATTACHMENT_MAX_TOTAL_BYTES`) applies. An
+  original with a reader reaches the agent only through `read_attachment`, which
+  the host offers to the first-party backends (`backendReadsAttachments`,
+  `packages/ui-server/src/ws/bridge-capabilities/attachments.ts`). A destination
+  on any other backend refuses such an original by name, and the owner unchecks
+  it or chooses another profile. An original with no reader is admitted
+  everywhere, as its path is all any agent gets. No image frame travels with a
+  carried image.
+- **The first message names them like a composer attachment.** The destination's
+  prompt carries the same attachment block `withChatFiles` writes for a composer
+  message, and the message records the same `attachmentFiles`. Kind, reader and
+  media type come from the stored record unchanged. Nothing is re-read or
+  re-classified, so a value a later reader adds passes through.
+- **The destination references them itself.** When the destination is named,
+  the host writes a `message` reference from it to each carried original
+  (`carryAttachments`, `packages/ui-server/src/drafts/store.ts`). Its turns may
+  then read them, and deleting the source no longer starts their collection
+  clock.
+- **Idempotency follows `handoffId`.** A repeated key returns the existing
+  destination and attaches nothing again.
+
+## Why
+
+The owner of a self-hosted instance handed off a chat with a Word document and
+had to attach it again by hand. Composer originals already travel by
+server-side reference, and a retry already replays a retained request's
+references. Reusing that mechanism keeps one admission path for originals.
+Building it at the host as a verified reference from the destination's first
+message to the source's stored originals lets "Retry on another profile"
+(#5692) reuse it unchanged.
+
+## What still never transfers
+
+Pending approvals, remembered grants and running work stay on the source, as
+[session-handoff.md](session-handoff.md#what-never-transfers) says. A carried
+original grants no tool permission and no path authority. The destination's
+turns read it under their own profile's policy, through the same reader every
+composer attachment uses.
