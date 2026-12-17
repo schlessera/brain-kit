@@ -823,7 +823,7 @@ test.each([
   },
 );
 
-test("a bash call's result carries the host note on the Network cards it raised, and records it (#5710)", async () => {
+test("a bash call's result carries the host note on the Network cards it raised, without recording it as input (#5710)", async () => {
   const { createShellNetworkWindows } =
     await import("../../ui-server/src/ws/bridge-capabilities/shell-network.js");
   const windows = createShellNetworkWindows();
@@ -864,7 +864,8 @@ test("a bash call's result carries the host note on the Network cards it raised,
     ]),
     "PI_SUCCESS_RESULT_CARRIES_NETWORK_NOTE",
   ).toEqual({ ok: true, workspaceNote: note });
-  expect(recorded.at(-1), "PI_NOTE_RECORDED_WITH_RESULT").toBe(`Written island.png\n\n${note}`);
+  // The note names hosts the command contacted: it is not recorded as the tool's input.
+  expect(recorded.at(-1), "PI_NOTE_NOT_RECORDED_AS_INPUT").toBe("Written island.png");
   expect(await run("quiet", []), "PI_NO_CARD_NO_NOTE").toEqual({ ok: true });
 });
 

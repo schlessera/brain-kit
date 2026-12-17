@@ -241,6 +241,29 @@ describe("roadblock episodes", () => {
     });
   });
 
+  test("a host Network note after pi's bash output is not the command's output (#5710)", () => {
+    const note = (host: string) =>
+      `\n\nHost note: this command's network connections raised Network approval cards: ${host} (still pending). A pending card stays on the owner's screen until it is answered or withdrawn.`;
+    const episodes = classifyRoadblocks(
+      trace([
+        call("n1", "bash", { command: "chromium --headless --screenshot island.html" }, 0, {
+          output: `render failed\n[exit 7]${note("eperm.example")}`,
+        }),
+        call("n2", "bash", { command: "node render.mjs" }, 100, {
+          output: `render failed\n[exit 7]${note("enotfound.example")}`,
+        }),
+      ]),
+      [],
+    );
+    expect(
+      episodes.flatMap((e) => e.failures.map((f) => [f.toolCallId, f.category])),
+      "HOST_NOTE_HOSTNAMES_ARE_NOT_ERROR_CODES",
+    ).toEqual([
+      ["n1", "shell_nonzero"],
+      ["n2", "shell_nonzero"],
+    ]);
+  });
+
   test("network refusals and tool errors get their own categories", () => {
     const episodes = classifyRoadblocks(
       trace([

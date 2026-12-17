@@ -5,6 +5,11 @@ import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 /** Where one Network card stands when a shell call's note is written (#5710). */
 export type ShellNetworkCardState = "pending" | "withdrawn" | "answered";
 
+/** How every Network note starts; a reader of the tool's own output leaves its paragraph out. */
+const SHELL_NOTE_PREFIX = "Host note: ";
+/** A Network note paragraph appended after a tool's own output. */
+export const SHELL_NOTE_PARAGRAPH = /\n\nHost note: [^\n]*Network approval card[^\n]*/g;
+
 /** At most this many hosts are named in one note; the rest are counted. */
 export const SHELL_NOTE_MAX_HOSTS = 5;
 /** A longer hostname is cut to this many characters, ending in "...". */
@@ -47,8 +52,8 @@ export function shellNetworkNote(
   if (cards.length === 0) return null;
   if (overlapped)
     return cards.length === 1
-      ? "Host note: 1 Network approval card was raised while this and other commands ran."
-      : `Host note: ${cards.length} Network approval cards were raised while this and other commands ran.`;
+      ? `${SHELL_NOTE_PREFIX}1 Network approval card was raised while this and other commands ran.`
+      : `${SHELL_NOTE_PREFIX}${cards.length} Network approval cards were raised while this and other commands ran.`;
   const entries = [
     ...new Set(
       cards.map((card) =>
@@ -62,7 +67,7 @@ export function shellNetworkNote(
     .map(([host, state]) => `${shownHost(host)} (${STATE_WORDING[STATE_ORDER[state]!]})`);
   const shown = entries.slice(0, SHELL_NOTE_MAX_HOSTS);
   const more = entries.length - shown.length;
-  return `Host note: this command's network connections raised Network approval cards: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. A pending card stays on the owner's screen until it is answered or withdrawn.`;
+  return `${SHELL_NOTE_PREFIX}this command's network connections raised Network approval cards: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. A pending card stays on the owner's screen until it is answered or withdrawn.`;
 }
 
 interface CardWindow {

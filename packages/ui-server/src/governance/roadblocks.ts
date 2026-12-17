@@ -1,3 +1,4 @@
+import { SHELL_NOTE_PARAGRAPH } from "../ws/bridge-capabilities/shell-network.js";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 
@@ -539,7 +540,9 @@ function failureCause(call: TracedCall): Cause | null {
   // cause, so the roadblock's detail and signature hold none of its text.
   if (call.google || isGoogleActivityTool(call.tool))
     return call.isError ? { category: "tool_error", detail: "error" } : null;
-  const output = call.output;
+  // A host note on the Network cards a shell call raised names hosts the command chose (#5710):
+  // it is not the command's output, and a hostname must not read as an error code.
+  const output = call.output.replace(SHELL_NOTE_PARAGRAPH, "");
   const shell = FAMILY_BY_TOOL[bareTool(call.tool).name.toLowerCase()] === "shell";
   const exit = shell ? exitCodeOf(output) : null;
   // Exit 1 of a search or diff is an answer, not a failure, whichever way the

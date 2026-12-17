@@ -613,14 +613,18 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
     const network =
       msg.toolName === "bash" ? (bridge.shellNetwork?.end(msg.toolCallId) ?? null) : null;
     const workspaceNote = [workspaceRefusal, network].filter(Boolean).join("\n\n") || undefined;
-    const output = workspaceNote ? `${msg.input.output}\n\n${workspaceNote}` : msg.input.output;
+    // The Network note is host-authored and names hosts the command contacted, so it is not
+    // recorded as the tool's input: it must not change what later connections are judged against.
+    const output = workspaceRefusal
+      ? `${msg.input.output}\n\n${workspaceRefusal}`
+      : msg.input.output;
     const segments = msg.input.segments as string[] | undefined;
     await bridge.inputSafety?.result(
       msg.toolCallId,
       msg.toolName,
       output,
       bounded,
-      workspaceNote && segments ? [...segments, workspaceNote] : segments,
+      workspaceRefusal && segments ? [...segments, workspaceRefusal] : segments,
       status,
     );
     context.live();

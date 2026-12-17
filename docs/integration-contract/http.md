@@ -1278,7 +1278,8 @@ same call id, the note only counts the cards raised.
 Cards raised outside every shell call's window are never reported, and a call
 the backend refused gets no note. The note is new text at the end of that one
 result, with no ids, receipts or times, so identical card states give the same
-bytes.
+bytes. It is host-authored, so it is not recorded as the tool's input, and
+roadblock classification reads the command's output without it.
 
 The `outward_action` kind's `action` gains `compute_run` and the `taint`
 kind's `source` gains `compute_output` (both additive, #3108): a hosted
