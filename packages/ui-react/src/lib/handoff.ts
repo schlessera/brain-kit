@@ -69,22 +69,117 @@ function firstParagraph(text: string): string {
   return (end >= 0 ? trimmed.slice(0, end) : trimmed).trim();
 }
 
+/** Marks where the draft cut a message: after a kept front, before a kept end. */
+const CUT_AFTER = " … [cut]";
+const CUT_BEFORE = "[cut] … ";
+const SEPARATOR = "\n\n";
+
 /**
- * The draft that needs no model: the user's asks verbatim and the first
- * paragraph of each reply, from the last `HANDOFF_DRAFT_MESSAGES` settled
- * messages, held to `HANDOFF_MAX_CHARS`.
+ * A reply's text, its segments apart (#5693). Live, `content` glues the text
+ * on either side of a tool call ("layers.I've"); a replay joins entries with
+ * a blank line. The text parts are the same segments either way, so the
+ * draft reads those, each its own paragraph.
+ */
+function replyText(messages: readonly ChatMessage[]): string {
+  const segments: string[] = [];
+  for (const message of messages) {
+    const texts = message.parts.filter((part) => part.kind === "text");
+    // A message drawn without parts (a stats answer, an old buffer) has only `content`.
+    const source = texts.length > 0 ? texts.map((part) => part.text) : [message.content];
+    for (const text of source) if (text.trim()) segments.push(text.trim());
+  }
+  return segments.join(SEPARATOR);
+}
+
+interface DraftEntry {
+  role: "user" | "assistant";
+  text: string;
+}
+
+/**
+ * The transcript as asks and replies. Consecutive assistant messages are one
+ * reply, so a replay that keeps its transcript entries apart reads like the
+ * live message that held them together.
+ */
+function draftEntries(messages: readonly ChatMessage[]): DraftEntry[] {
+  const entries: DraftEntry[] = [];
+  let reply: ChatMessage[] = [];
+  const flush = () => {
+    const text = replyText(reply);
+    if (text) entries.push({ role: "assistant", text });
+    reply = [];
+  };
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      reply.push(message);
+      continue;
+    }
+    flush();
+    const text = message.content.trim();
+    if (text) entries.push({ role: "user", text });
+  }
+  flush();
+  return entries;
+}
+
+/**
+ * The draft that needs no model, from the last `HANDOFF_DRAFT_MESSAGES` asks
+ * and replies, held to `HANDOFF_MAX_CHARS`: the newest reply whole, then the
+ * user's asks verbatim and the first paragraph of each earlier reply.
+ *
+ * The budget goes newest first (#5693). The newest reply is placed first; if
+ * it alone is over the limit it keeps its end. Then each earlier message,
+ * newest to oldest, while budget remains: one that does not fit keeps its
+ * front, and older messages are left out. A cut is marked. One long paste
+ * never pushes a newer message out. The draft reads in chronological order.
  */
 export function deterministicDraft(messages: readonly ChatMessage[]): string {
-  const recent = messages
-    .filter((message) => message.content.trim().length > 0)
-    .slice(-HANDOFF_DRAFT_MESSAGES);
-  const lines = recent.map((message) =>
-    message.role === "user"
-      ? `Asked: ${message.content.trim()}`
-      : `Answer: ${firstParagraph(message.content)}`,
+  const recent = draftEntries(messages).slice(-HANDOFF_DRAFT_MESSAGES);
+  let newest = -1;
+  for (let index = recent.length - 1; index >= 0; index--) {
+    if (recent[index]!.role === "assistant") {
+      newest = index;
+      break;
+    }
+  }
+  const lines = recent.map((entry, index) =>
+    entry.role === "user"
+      ? { prefix: "Asked: ", text: entry.text }
+      : { prefix: "Answer: ", text: index === newest ? entry.text : firstParagraph(entry.text) },
   );
-  const text = lines.join("\n\n");
-  return text.length > HANDOFF_MAX_CHARS ? text.slice(0, HANDOFF_MAX_CHARS) : text;
+  const kept = new Map<number, string>();
+  let left = HANDOFF_MAX_CHARS;
+  const place = (index: number): boolean => {
+    const { prefix, text } = lines[index]!;
+    const separator = kept.size > 0 ? SEPARATOR.length : 0;
+    const whole = prefix + text;
+    if (whole.length + separator <= left) {
+      kept.set(index, whole);
+      left -= whole.length + separator;
+      return true;
+    }
+    // The newest reply keeps its end, where its conclusion is; an earlier message its front.
+    const marker = index === newest ? CUT_BEFORE : CUT_AFTER;
+    const room = left - separator - prefix.length - marker.length;
+    if (room > 0) {
+      kept.set(
+        index,
+        index === newest
+          ? prefix + marker + text.slice(-room).trimStart()
+          : prefix + text.slice(0, room).trimEnd() + marker,
+      );
+    }
+    left = 0;
+    return false;
+  };
+  if (newest >= 0) place(newest);
+  for (let index = recent.length - 1; index >= 0 && left > 0; index--) {
+    if (index !== newest && !place(index)) break;
+  }
+  return [...kept.keys()]
+    .sort((a, b) => a - b)
+    .map((index) => kept.get(index)!)
+    .join(SEPARATOR);
 }
 
 const PATH_RE =
