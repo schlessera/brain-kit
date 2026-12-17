@@ -46,6 +46,7 @@ import {
   isEnvName,
 } from "@schlessera/brain-common/internal/protected-paths";
 import { BRAIN_SCRATCH_DIR } from "@schlessera/brain-common/internal/worker-areas";
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
 import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
 import { BRAIN_LOCK_KEY, type KeyedLock } from "@schlessera/brain-ui-sdk/server";
@@ -84,7 +85,7 @@ export type ScratchKeepRefusal =
   | "journal_unavailable"
   | "busy";
 
-export interface ScratchKeepResponse {
+interface ScratchKeepResponse {
   /** The brain path the file now has. */
   path: string;
   bytes: number;
@@ -98,7 +99,7 @@ export interface ScratchKeepResponse {
 }
 
 /** How long a keep waits for running turns to let go of the brain before it is refused as `busy`. */
-export const SCRATCH_KEEP_GATE_WAIT_MS = 15_000;
+const SCRATCH_KEEP_GATE_WAIT_MS = 15_000;
 
 const MESSAGES: Record<ScratchKeepRefusal, string> = {
   invalid_request: "The keep request is not valid.",
@@ -153,14 +154,11 @@ function segments(value: string): string[] | "outside" | null {
 }
 
 /** Whether `path` is `entry` or lies under it, compared case-insensitively so a differently cased name is not a way past it. */
-const under = (path: string, entry: string) => {
-  const p = path.toLowerCase(),
-    e = entry.replace(/\/+$/, "").toLowerCase();
-  return p === e || p.startsWith(`${e}/`);
-};
+const under = (path: string, entry: string) =>
+  isWithin(entry.replace(/\/+$/, "").toLowerCase(), path.toLowerCase());
 
 /** The destination refusal a path's name alone earns, before the file system is read. */
-export function destinationRefusal(
+function destinationRefusal(
   destination: string,
   protect: readonly string[] = [],
 ): ScratchKeepRefusal | null {
@@ -307,7 +305,7 @@ function inspectDestination(brain: string, destination: string): Destination {
   }
 }
 
-export interface ScratchKeepOptions {
+interface ScratchKeepOptions {
   brainPath: string;
   journal: TurnJournal;
   gate: WriterGate;

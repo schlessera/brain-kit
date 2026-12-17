@@ -27,6 +27,7 @@ import {
 } from "@schlessera/brain-common/internal/protected-paths";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { runCliInProcess } from "../../core/tests/cli-in-process-runner";
+import { initBrainRepo } from "../../core/tests/git-fixture";
 import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal, resolvePrincipal, type Principal } from "../src/db/principals.js";
@@ -61,13 +62,6 @@ function put(root: string, path: string, data: string | Buffer) {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), data);
 }
-function git(root: string, ...args: string[]) {
-  const r = Bun.spawnSync(["git", ...args], {
-    cwd: root,
-    env: { PATH: process.env.PATH ?? "", ...cliEnv(root) },
-  });
-  expect(r.exitCode).toBe(0);
-}
 
 const clean: Array<() => Promise<void> | void> = [];
 const cleanAtEnd: Array<() => Promise<void> | void> = [];
@@ -86,21 +80,10 @@ async function setup(options: { protect?: string[]; gateWaitMs?: number; shared?
   const directory = mkdtempSync(join(tmpdir(), "brain-scratch-keep-"));
   const root = join(directory, "brain");
   mkdirSync(root);
-  git(root, "init", "-q", "-b", "main");
   put(root, ".gitignore", ".brain/\n.brain-index/\n.bun/\n");
   put(root, "brain.config.json", "{}\n");
   put(root, "places/ithaca.md", "# Ithaca\n");
-  git(root, "add", "-A");
-  git(
-    root,
-    "-c",
-    "user.name=Odysseus",
-    "-c",
-    "user.email=odysseus@example.test",
-    "commit",
-    "-qm",
-    "fixture",
-  );
+  initBrainRepo(root);
   put(root, BRIEF, BRIEF_HTML);
   put(root, PLAN, PLAN_PNG);
   put(root, NOTES, NOTES_MD);
