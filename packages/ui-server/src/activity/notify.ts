@@ -374,8 +374,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     const previousSignature = errorSignature(
       streak.previousError ? redactCredentials(streak.previousError) : null,
     );
+    // The run the item opens: this one, or, for a run still in progress, the
+    // failure before it that the streak counted.
+    const target = (!streak.counted && countedRun(span.jobName, at)) || {
+      runId: span.runId,
+      spanId: span.spanId,
+      outcome: span.outcome,
+    };
     const failedTitle = `${span.jobName} ${
-      span.outcome === "interrupted" ? "was interrupted" : "failed"
+      target.outcome === "interrupted" ? "was interrupted" : "failed"
     }`;
     // An open item older than this streak missed the success between them:
     // one recorded anywhere (`cron_runs`, a span, a rollup that outlived its
@@ -425,19 +432,25 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         !acknowledged &&
         (open.failures ?? 1) < JOB_ESCALATE_AT &&
         merged.failures >= JOB_ESCALATE_AT;
-      // A failure the owner watched happen updates the item, but is no push.
-      const push = !watched && (changePush || reminder || escalation);
-      // The inbox always opens the latest failure; a queued push keeps the
-      // run and words that earned it (push_run_id, push_body).
+      // A failure the owner watched happen updates the item, but is no push;
+      // so does a run that started before the job's last push or dismissal
+      // (one replayed late).
+      const push =
+        !watched &&
+        (job.pushed === null || at > job.pushed) &&
+        (changePush || reminder || escalation);
+      // The inbox always shows the latest failure; a queued push keeps the
+      // run and words that earned it (push_run_id, push_title, push_body).
       db.query(
         `UPDATE notification_intents SET
-           run_id = ?, span_id = ?, body = ?, first_failed_at = ?, failures = ?,
+           run_id = ?, span_id = ?, title = ?, body = ?, first_failed_at = ?, failures = ?,
            last_failed_at = ?, signature = ?, last_error = ?,
            updated_at = CASE WHEN status = 'send_failed' THEN updated_at ELSE ? END
          WHERE id = ?`,
       ).run(
-        span.runId,
-        span.spanId,
+        target.runId,
+        target.spanId,
+        failedTitle,
         body,
         merged.firstFailedAt,
         merged.failures,
@@ -448,22 +461,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         open.id,
       );
       if (push) {
+        const pushTitle = changePush ? `${span.jobName} is failing differently` : failedTitle;
         db.query(
           `UPDATE notification_intents SET
              title = ?, status = 'pending', send_attempts = 0, acknowledged = 0,
-             push_run_id = ?, push_body = ?,
+             push_run_id = ?, push_title = ?, push_body = ?,
              last_pushed_at = ?, push_count = push_count + 1,
              last_changed_at = CASE WHEN ? THEN ? ELSE last_changed_at END
            WHERE id = ?`,
-        ).run(
-          changePush ? `${span.jobName} is failing differently` : failedTitle,
-          span.runId,
-          body,
-          at,
-          changePush ? 1 : 0,
-          at,
-          open.id,
-        );
+        ).run(pushTitle, target.runId, pushTitle, body, at, changePush ? 1 : 0, at, open.id);
         log?.emit({
           severityText: "INFO",
           body: "notification intent raised again",
@@ -495,7 +501,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     const dismissed =
       notice !== null &&
       notice.acknowledged === 1 &&
-      !recoveredSince(span.jobName, notice.created_at);
+      !recoveredSince(span.jobName, notice.run_started_at);
     const reopenChange =
       dismissed &&
       at > notice!.updated_at &&
@@ -507,17 +513,18 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
       .get(now - 60 * 60 * 1000) as { n: number };
     const push = !watched && !quiet && recent.n < MAX_INTENTS_PER_HOUR;
+    const title = reopenChange ? `${span.jobName} is failing differently` : failedTitle;
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
           first_failed_at, failures, last_failed_at, signature, last_error, last_pushed_at,
-          push_count, push_run_id, push_body, last_changed_at)
-       VALUES (?, ?, 'failure', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          push_count, push_run_id, push_title, push_body, last_changed_at)
+       VALUES (?, ?, 'failure', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      span.runId,
-      span.spanId,
+      target.runId,
+      target.spanId,
       tag,
-      reopenChange ? `${span.jobName} is failing differently` : failedTitle,
+      title,
       body,
       push ? "pending" : "suppressed",
       quiet ? 1 : 0,
@@ -531,7 +538,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       // A dismissed outage reminds a week after the owner dismissed it.
       push ? at : quiet ? notice!.updated_at : null,
       push ? 1 : 0,
-      push ? span.runId : null,
+      push ? target.runId : null,
+      push ? title : null,
       push ? body : null,
       push && reopenChange ? at : null,
     );
@@ -546,21 +554,45 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     });
   }
 
+  /** The job's scheduled run whose `cron_runs` row started at `at`: its span opens a moment later. */
+  function countedRun(
+    jobName: string,
+    at: number,
+  ): { runId: string; spanId: string; outcome: string | null } | null {
+    const row = db
+      .query(
+        `SELECT run_id, span_id, outcome FROM activity_spans
+         WHERE job_name = ? AND origin = 'cron' AND parent_span_id IS NULL AND started_at >= ?
+         ORDER BY started_at LIMIT 1`,
+      )
+      .get(jobName, at) as { run_id: string; span_id: string; outcome: string | null } | null;
+    return row && { runId: row.run_id, spanId: row.span_id, outcome: row.outcome };
+  }
+
   /**
    * The newest failure notice the notifier wrote for this job before items
    * existed, from one of its scheduled runs; a compute job with the same name
    * wrote its own.
    */
-  function legacyNotice(
-    tag: string,
-  ): { acknowledged: number; created_at: number; updated_at: number } | null {
+  function legacyNotice(tag: string): {
+    acknowledged: number;
+    created_at: number;
+    updated_at: number;
+    run_started_at: number;
+  } | null {
     return db
       .query(
-        `SELECT acknowledged, created_at, updated_at FROM notification_intents
+        `SELECT acknowledged, created_at, updated_at, ${LEGACY_RUN_START} AS run_started_at
+         FROM notification_intents
          WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NULL AND ${LEGACY_CRON_RUN}
          ORDER BY id DESC LIMIT 1`,
       )
-      .get(tag) as { acknowledged: number; created_at: number; updated_at: number } | null;
+      .get(tag) as {
+      acknowledged: number;
+      created_at: number;
+      updated_at: number;
+      run_started_at: number;
+    } | null;
   }
 
   /** A scheduled job's success resolves its open failure item, acknowledged or not. */
@@ -574,7 +606,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     db.query(
       `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
        WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NULL AND acknowledged = 0
-         AND created_at < ? AND ${LEGACY_CRON_RUN}`,
+         AND ${LEGACY_RUN_START} < ? AND ${LEGACY_CRON_RUN}`,
     ).run(now, `failure:${span.jobName}`, span.startedAt);
   }
 
@@ -658,14 +690,19 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           const head = latestCursor(db);
           const rows = store.terminalRootChangesSince(cursor, 500);
           for (const { span } of rows) intentForSpan(span, now);
-          // A success recorded only in `cron_runs` (its span never closed)
-          // still resolves the job's item.
+          // A success recorded only in `cron_runs` (its span never closed),
+          // or only in a rollup (its span pruned before it was seen), still
+          // resolves the job's item.
           db.query(
             `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-               AND EXISTS (SELECT 1 FROM cron_runs
-                 WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
-                   AND status = 'success' AND started_at > notification_intents.last_failed_at)`,
+               AND (EXISTS (SELECT 1 FROM cron_runs
+                   WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
+                     AND status = 'success' AND started_at > notification_intents.last_failed_at)
+                 OR EXISTS (SELECT 1 FROM activity_run_rollups
+                   WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
+                     AND origin = 'cron' AND outcome = 'success'
+                     AND started_at > notification_intents.last_failed_at))`,
           ).run(now, now);
           // And the job's live notices from before items.
           db.query(
@@ -674,7 +711,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
                AND ${LEGACY_CRON_RUN}
                AND EXISTS (SELECT 1 FROM cron_runs
                  WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
-                   AND status = 'success' AND started_at > notification_intents.created_at)`,
+                   AND status = 'success' AND started_at > ${LEGACY_RUN_START})`,
           ).run(now);
           const lastSeen = rows.length > 0 ? rows[rows.length - 1]!.changeId : cursor;
           // Commit intents and progress together. A crash retries the entire
@@ -765,6 +802,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         ...rowToIntent(r),
         // A job item delivers what its push point earned (#5699).
         runId: r.push_run_id ?? r.run_id,
+        title: r.push_title ?? r.title,
         body: r.push_body ?? r.body,
         pushCount: r.push_count,
       }));
@@ -815,6 +853,16 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   };
 }
 
+/**
+ * When a pre-item failure intent's run started, by its rollup or its retained
+ * root span: the old notifier may have written it long after.
+ */
+const LEGACY_RUN_START = `COALESCE(
+  (SELECT started_at FROM activity_run_rollups WHERE run_id = notification_intents.run_id),
+  (SELECT started_at FROM activity_spans
+    WHERE run_id = notification_intents.run_id AND parent_span_id IS NULL),
+  notification_intents.created_at)`;
+
 /** A pre-item failure intent's run was a scheduled run, by its rollup or its retained root span. */
 const LEGACY_CRON_RUN = `(run_id IN (SELECT run_id FROM activity_run_rollups WHERE origin = 'cron')
   OR run_id IN (SELECT run_id FROM activity_spans WHERE parent_span_id IS NULL AND origin = 'cron'))`;
@@ -855,6 +903,8 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
  * one digit and one letter; or eight or more hex letters alone.
  */
 const HEX_ID = /\b(?:0x[0-9a-f]+|(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}|[a-f]{8,})\b/gi;
+/** An absolute path in quotes, which may hold spaces. */
+const QUOTED_PATH = /(['"`])(\/[^'"`\n]*)\1/g;
 const ABSOLUTE_PATH = /(?<![\w.~-])\/[^\s:'"`,;()[\]]+/g;
 /** A path through a temporary area: `/tmp`, a turn's private temp, a checkpoint. */
 const TEMP_SEGMENT = /(?:^|\/)(?:tmp|temp|turn-temp[^/]*|checkpoints?[^/]*)(?:\/|$)/i;
@@ -876,6 +926,9 @@ export function errorSignature(error: string | null): string | null {
   return line
     .replace(/\[redacted\]/g, "<redacted>")
     .replace(ISO_TIME, "<time>")
+    .replace(QUOTED_PATH, (quoted, _q, path: string) =>
+      TEMP_SEGMENT.test(path) ? "<path>" : quoted,
+    )
     .replace(ABSOLUTE_PATH, (path) => (TEMP_SEGMENT.test(path) ? "<path>" : path))
     .replace(UUID, "<id>")
     .replace(HEX_ID, "<id>")
@@ -915,6 +968,7 @@ interface IntentDbRow {
   push_count: number;
   resolved_at: number | null;
   push_run_id: string | null;
+  push_title: string | null;
   push_body: string | null;
 }
 

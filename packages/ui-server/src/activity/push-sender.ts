@@ -272,6 +272,12 @@ export function createPushSender(
 
       for (const intent of pending) {
         if (closing) break;
+        // Re-read per intent: one acknowledged, resolved or raised again
+        // while an earlier one was being sent is not sent as it was read.
+        const still = notifier
+          .pending()
+          .some((p) => p.id === intent.id && p.pushCount === intent.pushCount);
+        if (!still) continue;
         // Re-read per intent: an endpoint pruned as dead during the previous
         // intent's pass must not be attempted again in this one.
         const subs = deliverableRows(Date.now());

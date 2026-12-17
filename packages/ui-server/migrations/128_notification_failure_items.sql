@@ -11,6 +11,7 @@
 --   push_count       how many times it was marked for delivery
 --   resolved_at      when a success ended the streak
 --   push_run_id      the run the queued push opens, fixed at its push point
+--   push_title       the title the queued push shows, fixed at its push point
 --   push_body        the words the queued push says, fixed at its push point
 ALTER TABLE notification_intents ADD COLUMN first_failed_at INTEGER;
 ALTER TABLE notification_intents ADD COLUMN failures INTEGER;
@@ -22,6 +23,7 @@ ALTER TABLE notification_intents ADD COLUMN last_changed_at INTEGER;
 ALTER TABLE notification_intents ADD COLUMN push_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE notification_intents ADD COLUMN resolved_at INTEGER;
 ALTER TABLE notification_intents ADD COLUMN push_run_id TEXT;
+ALTER TABLE notification_intents ADD COLUMN push_title TEXT;
 ALTER TABLE notification_intents ADD COLUMN push_body TEXT;
 
 -- Rows written before items existed stay plain intents. A job's first item

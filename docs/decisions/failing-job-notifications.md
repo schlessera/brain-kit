@@ -75,8 +75,12 @@ bounded to its last 500 characters. It is served only on the owner-only
 minimal (#3354): title and body name the job, an outcome word, and the
 count and age, never error text.
 
-**Delivery.** A push delivers the run and words of the push point that earned
-it, while the inbox always shows the item's latest run. An item raised again
+**Delivery.** A push delivers the run, title and words of the push point that
+earned it, while the inbox always shows the item's latest run and outcome. A
+run still in progress links the failure before it that the item counted. A
+run that started before the job's last push or dismissal (one replayed late)
+raises no push. Each queued push is checked again just before it is sent, so
+one resolved, acknowledged or raised again meanwhile is not sent as read. An item raised again
 is queued like a new one and lists in the inbox by its latest push. A delivery still in flight when the item is raised
 again settles without overwriting the newer push, and updating an item never
 postpones the retry of a failed delivery.
