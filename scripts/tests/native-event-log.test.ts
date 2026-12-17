@@ -205,3 +205,41 @@ test("NATIVE_EVENT_FIRST_FAILURE: shutdown cannot overwrite the original malform
     JSON.parse(readFileSync(join(f.artifacts, "event-observation-failure.json"), "utf8")),
   ).toMatchObject({ phase: "queued-refresh", final: false, snapshotBytes: first.length });
 });
+
+test("the retained namespace control waits for the queued index before reporting the original failure", () => {
+  const { path, log } = fixture();
+  const error =
+    "NativeBrainManagerError: Native manager outcome is unknown; reconcile the same checkpoint identity.";
+  const failure = "NATIVE_AUTOMATIC_INDEX_COMPLETED: " + error;
+  const append = (row: object) => appendFileSync(path, JSON.stringify(row) + "\n");
+  append({ kind: "automatic_index_started", ordinal: 1, at: 1 });
+  append({ kind: "worker_exit", attempt: 2, at: 2 });
+  append({ kind: "automatic_index_failed", ordinal: 1, error, at: 3 });
+  expect(() => log.queuedRefreshComplete(false, false)).toThrow(failure);
+  expect(log.queuedRefreshComplete(true, false)).toBe(false);
+  expect(() => log.queuedRefreshComplete(true, true)).toThrow(failure);
+  append({ kind: "automatic_index_started", ordinal: 2, at: 4 });
+  expect(log.queuedRefreshComplete(true, false)).toBe(false);
+  const finish = JSON.stringify({ kind: "automatic_index_finished", ordinal: 2, at: 5 });
+  appendFileSync(path, finish);
+  expect(log.queuedRefreshComplete(true, false)).toBe(false);
+  appendFileSync(path, "\n");
+  expect(() => log.queuedRefreshComplete(true, false)).toThrow(failure);
+});
+
+test("healthy runs drain the post-warm index and unrelated failures never wait for recovery", () => {
+  const { path, log } = fixture();
+  const append = (row: object) => appendFileSync(path, JSON.stringify(row) + "\n");
+  append({ kind: "automatic_index_started", ordinal: 1, at: 1 });
+  append({ kind: "worker_exit", attempt: 2, at: 2 });
+  append({ kind: "automatic_index_finished", ordinal: 1, at: 3 });
+  expect(log.queuedRefreshComplete(false, false)).toBe(false);
+  append({ kind: "automatic_index_started", ordinal: 2, at: 4 });
+  append({ kind: "automatic_index_finished", ordinal: 2, at: 5 });
+  expect(log.queuedRefreshComplete(false, false)).toBe(true);
+  writeFileSync(path, "");
+  append({ kind: "automatic_index_failed", ordinal: 1, error: "unexpected" });
+  expect(() => log.queuedRefreshComplete(true, false)).toThrow(
+    "NATIVE_AUTOMATIC_INDEX_COMPLETED: unexpected",
+  );
+});

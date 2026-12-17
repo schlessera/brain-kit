@@ -283,10 +283,12 @@ afterAll(async () => {
 const { serializeSigned } = await import(join(SOURCE, "node_modules/hono/dist/utils/cookie.js"));
 const NativeWebSocket = WebSocket as any;
 const sleep = (ms: number) => Bun.sleep(ms);
-async function until(check: () => boolean, deadlineMs = 20000) {
+async function until(check: (expired: boolean) => boolean, deadlineMs = 20000) {
   const end = performance.now() + Math.max(deadlineMs, LARGE_TREE_WATCHDOG ?? 0);
-  while (!check()) {
-    if (performance.now() > end) throw Error("Probe wait deadline exceeded");
+  for (;;) {
+    const expired = performance.now() > end;
+    if (check(expired)) return;
+    if (expired) throw Error("Probe wait deadline exceeded");
     await sleep(10);
   }
 }
@@ -2051,24 +2053,10 @@ print(json.dumps(result))`;
         );
       }
       // Drain the real queued refresh before shutdown intentionally discards pending work.
-      await until(() => {
-        const events = eventLog.read("queued-refresh");
-        const failed = events.find((row) => row.kind === "automatic_index_failed");
-        if (failed) throw Error(`NATIVE_AUTOMATIC_INDEX_COMPLETED: ${failed.error}`);
-        const warm = events.find((row) => row.kind === "worker_exit" && row.attempt === 2);
-        // index() acquires its complete native input after this observed invocation.
-        return (
-          warm !== undefined &&
-          events.some(
-            (start) =>
-              start.kind === "automatic_index_started" &&
-              start.at > warm.at &&
-              events.some(
-                (end) => end.kind === "automatic_index_finished" && end.ordinal === start.ordinal,
-              ),
-          )
-        );
-      }, 90000);
+      await until(
+        (expired) => eventLog.queuedRefreshComplete(RETAIN_INDEX_NAMESPACE, expired),
+        90000,
+      );
       if (descendants) {
         const lifetime = descendants.result();
         expect(lifetime.truncated, "NATIVE_INDEX_DESCENDANT_WITNESS_NOT_TRUNCATED").toBe(false);
