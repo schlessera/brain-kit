@@ -712,7 +712,10 @@ export const chatFrameHandlers = {
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
       context.markHistoryReplaced(context.key);
     }
-    if (context.key !== null) context.state.noteHistoryLoaded(context.key);
+    if (context.key !== null) {
+      context.state.noteHistoryChunk(context.key);
+      context.state.noteHistoryLoaded(context.key);
+    }
   },
   status: (msg, context) => {
     // Both a resume and the host's connect snapshot send their scoped status
@@ -722,6 +725,7 @@ export const chatFrameHandlers = {
         context.key,
         msg.status !== "idle" && msg.status !== "cancelled",
       );
+      if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     // A model call the runtime is retrying: the turn is alive, and says why
     // it is waiting (#575). Any other progress means the retry is behind it.

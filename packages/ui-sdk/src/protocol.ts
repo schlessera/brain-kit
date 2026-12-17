@@ -439,6 +439,12 @@ export const HANDOFF_MAX_CHARS = 4000;
 export const HANDOFF_MAX_REFERENCES = 8;
 /** Settled messages the deterministic fallback draft is built from (#61). */
 export const HANDOFF_DRAFT_MESSAGES = 6;
+/**
+ * `server_hello` capability (additive; #5708): the host honors
+ * `chat_message.handoff.attachmentRefs`. A host without it ignores them, so a
+ * client lists and sends the source's attachments only when it is present.
+ */
+export const HANDOFF_ATTACHMENTS_CAPABILITY = "handoffAttachments";
 /** The heading that opens a handoff's references block in its first message. */
 export const HANDOFF_REFERENCES_HEADING = "References:";
 
@@ -452,6 +458,16 @@ export interface HandoffRequest {
   sourceSessionId: string;
   /** Brain-relative file paths the host checks and lists after the text. */
   references: string[];
+  /**
+   * The source chat's user attachments the destination's first message
+   * carries (additive; #5708), at most `ATTACHMENT_MAX_FILES`. Each names a
+   * stored original that a message of `sourceSessionId` already references
+   * and that the requesting principal's account uploaded. The host attaches
+   * the originals by reference, exactly as a composer attachment, and the
+   * destination's turns may read them. Only with
+   * `capabilities.handoffAttachments`; a host without it ignores them.
+   */
+  attachmentRefs?: ChatAttachmentReference[];
 }
 
 /**
@@ -3414,7 +3430,12 @@ export interface ChatAttachmentReference {
   fileId: string;
 }
 
-/** What detection found in the stored bytes; names and MIME types are hints only. */
+/**
+ * What detection found in the stored bytes; names and MIME types are hints only.
+ * A client parses any lowercase token here and in `AttachmentReader`, so a value
+ * a newer host adds reaches it unchanged (#5708); it shows one it does not know
+ * as a plain file.
+ */
 export type AttachmentKind = "pdf" | "text" | "track" | "image" | "archive" | "binary";
 /** Which reader applies. `none` means the agent has the file but no reader here. */
 export type AttachmentReader = "pdf" | "text" | "track" | "image" | "none";

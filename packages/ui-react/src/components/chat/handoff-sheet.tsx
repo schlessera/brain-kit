@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Overlay, Label, Button, IconButton, TextButton } from "@schlessera/brain-ui-kit";
 import {
+  Overlay,
+  Label,
+  Button,
+  HandoffAttachmentList,
+  IconButton,
+  TextButton,
+} from "@schlessera/brain-ui-kit";
+import {
+  ATTACHMENT_MAX_FILES,
   composeHandoffText,
   HANDOFF_DRAFT_MESSAGES,
   HANDOFF_MAX_CHARS,
@@ -20,16 +28,17 @@ import {
   countTurns,
   deterministicDraft,
   snapshotSource,
+  sourceAttachments,
   suggestedReferences,
   type HandoffSnapshot,
 } from "../../lib/handoff.js";
+import { fileKindLabel } from "../../lib/attachment-queue.js";
+import { formatBytes } from "../../lib/format-bytes.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
 import { cn } from "../../lib/utils.js";
 
 /** How long the sheet waits for an unloaded source's history. */
 const HISTORY_WAIT_MS = 5000;
-/** How long a just-replayed history must stay unchanged before it is snapshotted. */
-const HISTORY_SETTLE_MS = 250;
 /** How long a send may go unacknowledged before it reads as uncertain. */
 const ACK_WAIT_MS = 15000;
 
@@ -161,29 +170,41 @@ function HandoffReview({
   const [confirmReplace, setConfirmReplace] = useState<null | { text: string; origin: Origin }>(
     null,
   );
+  // The source's user attachments (#5708): every one is carried unless unchecked here.
+  const [unchecked, setUnchecked] = useState<readonly string[]>([]);
 
   // --- Snapshot, at open (§3): the latest settled turn, once history is here.
-  // A source opened just now replays its history in one or more chunks; the
-  // snapshot waits until the transcript has stopped growing for a moment.
-  const historyLoaded = useChatStore((s) => s.historyLoads[sourceSessionId] ?? 0);
-  const [loadsAtOpen] = useState(historyLoaded);
-  const ready = !awaitHistory || historyLoaded > loadsAtOpen;
+  // A replay arrives in one or more chunks and is whole only once the host's
+  // status after the last one arrives (#5708): a snapshot taken between chunks
+  // would miss the attachments of the rest. That holds for a source opened just
+  // now and for one already open that is replaying as the review opens.
+  const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
+  const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
+  const [settlesAtOpen] = useState(historySettled);
+  const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
+  const lateAfterTyping = useRef(false);
+  // Read at the moment a late replay lands, without restarting the history wait on every keystroke.
+  const typed = useRef(false);
+  typed.current = origin === "user";
+  // A replay that lands while the new chat is being started is not taken until that send is answered. A refused or
+  // uncertain send takes it, so Try again lists and carries the attachments it brought.
+  const reviewing = useHandoffStore(
+    (s) => s.phase.kind !== "creating" && s.phase.kind !== "checking",
+  );
   useEffect(() => {
-    if (snapshot || historyError) return;
+    if (snapshot || !reviewing) return;
     if (ready && source && source.messages.length > 0) {
-      if (!awaitHistory) {
-        setSnapshot(snapshotSource(source, runState));
-        return;
-      }
-      const timer = setTimeout(
-        () => setSnapshot(snapshotSource(source, runState)),
-        HISTORY_SETTLE_MS,
-      );
-      return () => clearTimeout(timer);
+      // A replay that lands after the wait still gives the review its snapshot and attachments, but once the owner
+      // has started writing it starts no summary: typing stops preparation (R1).
+      lateAfterTyping.current = typed.current;
+      setHistoryError(false);
+      setSnapshot(snapshotSource(source, runState));
+      return;
     }
+    if (historyError) return;
     const timer = setTimeout(() => setHistoryError(true), HISTORY_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [source, snapshot, historyError, ready, awaitHistory, runState]);
+  }, [source, snapshot, historyError, ready, awaitHistory, runState, reviewing]);
 
   function checkReference(path: string) {
     const clean = path.trim().replace(/^\.?\/+/, "");
@@ -264,7 +285,8 @@ function HandoffReview({
     if (!snapshot) return;
     offerText(deterministicDraft(snapshot.messages), "deterministic");
     for (const path of suggestedReferences(snapshot.messages)) checkReference(path);
-    prepare(countTurns(snapshot.messages));
+    if (!lateAfterTyping.current) prepare(countTurns(snapshot.messages));
+    lateAfterTyping.current = false;
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- seed fallback draft, check references and start summary preparation only when a new snapshot arrives.
   }, [snapshot]);
 
@@ -368,6 +390,25 @@ function HandoffReview({
     setOrigin("user");
   }
 
+  // Only a host that carries them is offered them: an older one would ignore the references (#5708).
+  const attachmentsSupported = useHandoffStore((s) => s.attachmentsSupported);
+  // From the source as it stands, not the snapshot: a replay that completes after the snapshot (a cached chat
+  // refreshed as the review opened) lists what the refreshed source holds. Every user message counts, a running
+  // one's ask included: its originals are already the source's, and a running state that is only a reconnect's
+  // first frame must not hide them. Nothing is listed mid-replay.
+  const sourceFiles = useMemo(
+    () => (snapshot && !replaying && source ? sourceAttachments(source.messages) : []),
+    [snapshot, replaying, source],
+  );
+  const attachable = attachmentsSupported === true ? sourceFiles : [];
+  // Until the host's hello says whether it carries them, starting would drop them unseen.
+  const awaitingHost = attachmentsSupported === null && sourceFiles.length > 0;
+  // Nor before the snapshot lists them: a source still replaying would send none the owner reviewed. A history that
+  // never arrives is written by hand, as before (#5708).
+  const awaitingSource =
+    attachmentsSupported !== false && (replaying || (!snapshot && !historyError));
+  const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
+  const left = attachable.filter((file) => unchecked.includes(file.fileId));
   const readable = references.filter((r) => r.state === "readable");
   const excluded = references.filter((r) => r.state === "missing" || r.state === "unreadable");
   const checking = references.some((r) => r.state === "checking");
@@ -382,7 +423,13 @@ function HandoffReview({
           ? "write the handoff"
           : checking
             ? "checking references"
-            : undefined));
+            : carried.length > ATTACHMENT_MAX_FILES
+              ? `carry at most ${ATTACHMENT_MAX_FILES} attached files`
+              : awaitingHost
+                ? "waiting for the host"
+                : awaitingSource
+                  ? "loading this chat"
+                  : undefined));
 
   function start() {
     if (why || busy || !destination) return;
@@ -396,6 +443,7 @@ function HandoffReview({
       draftId: handoffId,
       text: composeHandoffText(text, paths),
       providerId: destination.id,
+      ...(carried.length ? { attachmentFiles: carried } : {}),
     });
     const sent = send({
       type: "chat_message",
@@ -405,7 +453,20 @@ function HandoffReview({
       draftId: handoffId,
       client: detectClientEnvironment(),
       source: "handoff",
-      handoff: { handoffId, sourceSessionId, references: paths },
+      handoff: {
+        handoffId,
+        sourceSessionId,
+        references: paths,
+        // By reference only: the host checks each against the source and attaches the stored original.
+        ...(carried.length
+          ? {
+              attachmentRefs: carried.map((file) => ({
+                kind: "attachment" as const,
+                fileId: file.fileId,
+              })),
+            }
+          : {}),
+      },
     });
     if (sent === false) store.setPhase({ kind: "uncertain" });
   }
@@ -657,6 +718,27 @@ function HandoffReview({
           </p>
         </div>
 
+        {/* The source's user attachments, carried by reference (#5708) */}
+        {attachable.length ? (
+          <div className="flex flex-col gap-1.5">
+            <Label text="Attached files" />
+            <HandoffAttachmentList
+              items={attachable.map((file) => ({
+                id: file.fileId,
+                name: file.incomingName || file.name,
+                detail: `${fileKindLabel(file)} · ${formatBytes(file.bytes)}`,
+              }))}
+              checked={carried.map((file) => file.fileId)}
+              disabled={busy}
+              onToggle={(id) =>
+                setUnchecked((current) =>
+                  current.includes(id) ? current.filter((x) => x !== id) : [...current, id],
+                )
+              }
+            />
+          </div>
+        ) : null}
+
         {/* Not carried over, always visible */}
         <div className="flex flex-col gap-1">
           <Label text="Not carried over" />
@@ -679,6 +761,9 @@ function HandoffReview({
               <li key={r.path}>
                 {r.path} · {r.state === "missing" ? "missing" : "not readable"}
               </li>
+            ))}
+            {left.map((file) => (
+              <li key={file.fileId}>{file.incomingName || file.name} · unchecked</li>
             ))}
           </ul>
         </div>

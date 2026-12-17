@@ -636,6 +636,7 @@ const DRAFT_READ_METHODS = [
   "attachments",
   "attachmentRef",
   "attachmentReferenced",
+  "attachmentUploadedBy",
   "attachmentInventory",
   "attachmentReads",
   "attachmentPoolBytes",

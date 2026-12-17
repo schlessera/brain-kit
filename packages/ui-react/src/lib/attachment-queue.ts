@@ -100,7 +100,8 @@ const KIND_LABEL: Record<AttachmentFile["kind"], string> = {
 
 /** A stored original's kind, as the chip and the sent row name it. */
 export const fileKindLabel = (file: Pick<AttachmentFile, "kind">): string =>
-  KIND_LABEL[file.kind] ?? "File";
+  // Own keys only: a kind a newer host reports may name an inherited property, such as `constructor` (#5708).
+  Object.hasOwn(KIND_LABEL, file.kind) ? KIND_LABEL[file.kind] : "File";
 
 /**
  * What a stored original's chip says, and why (design §8.4). Stored is never
