@@ -3,6 +3,7 @@ import { expect, fn, userEvent } from "storybook/test";
 
 import { LongChatNotice } from "../../src/conversation/LongChatNotice.js";
 import { overflowing, stage, wide } from "../_stage.js";
+import { target } from "./_consumer-parity.js";
 
 /**
  * The long-chat notice beside the composer (#5695), in its three states: the
@@ -32,8 +33,14 @@ const meta = preview.meta({
 const fits = async (canvasElement: HTMLElement) => {
   const notice = canvasElement.querySelector<HTMLElement>("[data-long-chat-notice]")!;
   await expect(overflowing(notice)).toEqual([]);
-  for (const control of notice.querySelectorAll<HTMLElement>('[role="button"]'))
-    await expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  const controls = [...notice.querySelectorAll<HTMLElement>('[role="button"]')];
+  await expect(controls).toHaveLength(2);
+  for (const control of controls) await target(control, control.textContent ?? "");
+  // A reaching md Button keeps 9px to its neighbour (#3252).
+  const [first, second] = controls.map((control) => control.getBoundingClientRect());
+  if (first!.top === second!.top)
+    await expect(second!.left - first!.right).toBeGreaterThanOrEqual(9);
+  else await expect(second!.top - first!.bottom).toBeGreaterThanOrEqual(9);
   return notice;
 };
 
@@ -77,7 +84,9 @@ export const Blocked = meta.story({
   args: { blockedReason: "needs the host" },
   play: async ({ canvas, args }) => {
     await expect(canvas.getByText("needs the host")).toBeInTheDocument();
-    await userEvent.click(canvas.getByRole("button", { name: "Continue in a new conversation" }));
+    const action = canvas.getByRole("button", { name: "Continue in a new conversation" });
+    await expect(action).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(action, { pointerEventsCheck: 0 });
     await expect(args.onContinue).not.toHaveBeenCalled();
   },
 });

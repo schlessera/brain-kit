@@ -45,8 +45,8 @@ export function LongChatNotice(p: LongChatNoticeProps) {
   const actions: CSSProperties = {
     display: "flex",
     flexWrap: "wrap",
-    gap: 8,
-    rowGap: 12,
+    // Twice a reaching md Button's reach between neighbours (#3252).
+    gap: 9,
     marginTop: 6,
   };
   return (
