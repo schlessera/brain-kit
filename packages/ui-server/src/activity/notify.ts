@@ -127,6 +127,8 @@ const JOB_REMINDER_MS = 7 * 24 * 60 * 60 * 1000;
 const JOB_CHANGE_QUIET_MS = 24 * 60 * 60 * 1000;
 /** The failure that turns a blip into an outage worth a second push. */
 const JOB_ESCALATE_AT = 3;
+/** How long before its span the wrapper writes a run's `cron_runs` row, at most. */
+const CRON_SPAN_SLACK_MS = 60 * 1000;
 /** The error tail an item keeps, in characters, after redaction. */
 const JOB_ERROR_TAIL_CHARS = 500;
 
@@ -278,37 +280,65 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    */
   function cronStreak(jobName: string, at: number): JobStreak | null {
     if (!db.query("SELECT 1 FROM cron_runs WHERE job_name = ? LIMIT 1").get(jobName)) return null;
-    const rows = db
+    // Aggregates and a few rows: an outage can hold thousands of runs, each
+    // with an error tail, and this runs under the write lock.
+    const since = (
+      db
+        .query(
+          `SELECT COALESCE(MAX(started_at), -1) AS at FROM cron_runs
+           WHERE job_name = ? AND status = 'success' AND started_at <= ?`,
+        )
+        .get(jobName, at) as { at: number }
+    ).at;
+    const latest = (
+      db.query("SELECT MAX(started_at) AS at FROM cron_runs WHERE job_name = ?").get(jobName) as {
+        at: number | null;
+      }
+    ).at;
+    const range = "job_name = ? AND started_at <= ? AND started_at > ?";
+    const failing = `${range} AND (status = 'error' OR (status = 'running' AND started_at != ?))`;
+    // Counted from the (job_name, status, started_at) index alone; the job's
+    // latest row, while running, is taken back out below.
+    const agg = db
       .query(
-        `SELECT started_at, status, error_message FROM cron_runs
-         WHERE job_name = ? AND started_at <= ?
-           AND started_at > COALESCE((SELECT MAX(started_at) FROM cron_runs
-             WHERE job_name = ? AND status = 'success' AND started_at <= ?), -1)
-         ORDER BY started_at`,
+        `SELECT COUNT(*) AS n, MIN(started_at) AS first FROM cron_runs
+         WHERE job_name = ? AND status IN ('error', 'running') AND started_at <= ? AND started_at > ?`,
       )
-      .all(jobName, at, jobName, at) as Array<{
-      started_at: number;
-      status: string;
-      error_message: string | null;
-    }>;
-    const latest = db
-      .query("SELECT MAX(started_at) AS at FROM cron_runs WHERE job_name = ?")
-      .get(jobName) as { at: number | null };
-    const failed = rows.filter(
-      (r) => r.status === "error" || (r.status === "running" && r.started_at !== latest.at),
-    );
-    const current = rows.at(-1);
-    const last = failed.at(-1);
-    const counted = current !== undefined && last === current;
-    const errors = failed.filter((r) => r.status === "error");
+      .get(jobName, at, since) as { n: number; first: number | null };
+    const latestRunning =
+      latest !== null &&
+      latest <= at &&
+      latest > since &&
+      db
+        .query(
+          "SELECT 1 FROM cron_runs WHERE job_name = ? AND started_at = ? AND status = 'running'",
+        )
+        .get(jobName, latest) !== null;
+    const current = db
+      .query(`SELECT started_at FROM cron_runs WHERE ${range} ORDER BY started_at DESC LIMIT 1`)
+      .get(jobName, at, since) as { started_at: number } | null;
+    const last = db
+      .query(`SELECT started_at FROM cron_runs WHERE ${failing} ORDER BY started_at DESC LIMIT 1`)
+      .get(jobName, at, since, latest ?? -1) as { started_at: number } | null;
+    const errors = db
+      .query(
+        `SELECT started_at, error_message FROM cron_runs
+         WHERE ${range} AND status = 'error' ORDER BY started_at DESC LIMIT 2`,
+      )
+      .all(jobName, at, since) as Array<{ started_at: number; error_message: string | null }>;
+    const counted = current !== null && last !== null && last.started_at === current.started_at;
+    const previous = errors.find((r) => r.started_at !== last?.started_at);
+    const failures = agg.n - (latestRunning ? 1 : 0);
+    // The latest row is the newest, so it is the first only when it is alone.
+    const first = failures === 0 ? null : agg.first;
     return {
-      failures: failed.length,
-      firstFailedAt: failed[0]?.started_at ?? at,
+      failures,
+      firstFailedAt: first ?? at,
       // An uncounted run's streak ends at the failure before it.
       runAt: (counted ? current : last)?.started_at ?? at,
       counted,
-      lastError: errors.at(-1)?.error_message ?? null,
-      previousError: errors.filter((r) => r !== last).at(-1)?.error_message ?? null,
+      lastError: errors[0]?.error_message ?? null,
+      previousError: previous?.error_message ?? null,
       limited: false,
     };
   }
@@ -363,7 +393,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     // A run that ended after a later run succeeded (an orphan closed late) is
     // history: the job has recovered since.
     if (recoveredSince(span.jobName, span.startedAt)) return;
-    const streak = cronStreak(span.jobName, span.startedAt) ?? spanStreak(span);
+    // A run counts from `cron_runs` only when it has a row there (the wrapper
+    // writes it a moment before the span); a run of another kind under the
+    // same name (a module job named like ui-sync) keeps the span streak.
+    const ownRow = db
+      .query(
+        "SELECT 1 FROM cron_runs WHERE job_name = ? AND started_at <= ? AND started_at >= ? LIMIT 1",
+      )
+      .get(span.jobName, span.startedAt, span.startedAt - CRON_SPAN_SLACK_MS);
+    const streak = (ownRow ? cronStreak(span.jobName, span.startedAt) : null) ?? spanStreak(span);
     const open = db
       .query(
         `SELECT * FROM notification_intents
@@ -389,10 +427,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     const at = streak.runAt;
     const redacted = streak.lastError ? redactCredentials(streak.lastError) : null;
     const lastError = redacted ? redacted.slice(-JOB_ERROR_TAIL_CHARS) : null;
-    const signature = errorSignature(redacted);
-    const previousSignature = errorSignature(
-      streak.previousError ? redactCredentials(streak.previousError) : null,
-    );
+    const signature = errorSignature(streak.lastError);
+    const previousSignature = errorSignature(streak.previousError);
     // The run the item opens: this one, or, for a run still in progress, the
     // failure before it that the streak counted.
     const target = (!streak.counted && countedRun(span.jobName, at, span)) || {
@@ -892,18 +928,25 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
 /**
  * When a pre-item failure intent's run started, by its rollup or its retained
  * root span: the old notifier may have written it long after.
+ * @internal Exported for its query-plan test.
  */
-/** @internal Exported for its query-plan test. */
 export const LEGACY_RUN_START = `COALESCE(
   (SELECT started_at FROM activity_run_rollups WHERE run_id = notification_intents.run_id),
   (SELECT started_at FROM activity_spans
     WHERE run_id = notification_intents.run_id AND parent_span_id IS NULL),
   notification_intents.created_at)`;
 
-/** A pre-item failure intent's run was a scheduled run, by its rollup or its retained root span. */
-/** @internal Exported for its query-plan test. */
-export const LEGACY_CRON_RUN = `(run_id IN (SELECT run_id FROM activity_run_rollups WHERE origin = 'cron')
-  OR run_id IN (SELECT run_id FROM activity_spans WHERE parent_span_id IS NULL AND origin = 'cron'))`;
+/**
+ * A pre-item failure intent's run was a scheduled run, by its rollup or its
+ * retained root span; each looked up by the intent's run, never by a scan.
+ * @internal Exported for its query-plan test.
+ */
+export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
+    WHERE activity_run_rollups.run_id = notification_intents.run_id
+      AND activity_run_rollups.origin = 'cron')
+  OR EXISTS (SELECT 1 FROM activity_spans
+    WHERE activity_spans.run_id = notification_intents.run_id
+      AND activity_spans.parent_span_id IS NULL AND activity_spans.origin = 'cron'))`;
 
 /** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
 interface JobStreak {
@@ -943,14 +986,20 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 const HEX_ID = /\b(?:0x[0-9a-f]+|(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}|[a-f]{8,})\b/gi;
 /** An absolute path in quotes, which may hold spaces. */
 const QUOTED_PATH = /(['"`])(\/[^'"`\n]*)\1/g;
-const ABSOLUTE_PATH = /(?<![\w.~-])\/[^\s:'"`,;()[\]]+/g;
+const ABSOLUTE_PATH = /(?<![\w.~-])\/[^\s:'"`,;]+/g;
+
+/** Whether `path` ends in more closing brackets than it opened. */
+function unbalanced(path: string): boolean {
+  const count = (re: RegExp) => path.match(re)?.length ?? 0;
+  return count(/\)/g) > count(/\(/g) || count(/\]/g) > count(/\[/g);
+}
 /** A path through a temporary area: `/tmp`, a turn's private temp, a checkpoint. */
 const TEMP_SEGMENT = /(?:^|\/)(?:tmp|temp|turn-temp[^/]*|checkpoints?[^/]*)(?:\/|$)/i;
 
 /**
  * What a job's failure looks like, for telling a new failure from the same
- * one again (#5699): the first line of the redacted error, with the parts
- * that change from run to run replaced. Timestamps, hex ids and digit runs of
+ * one again (#5699): the first line of the error, credentials redacted, with
+ * the parts that change from run to run replaced. Timestamps, hex ids and digit runs of
  * four or more (pids, run ids, epochs) become placeholders while short
  * numbers such as exit codes stay; a path through a temporary area becomes
  * one placeholder; whitespace collapses.
@@ -961,13 +1010,25 @@ export function errorSignature(error: string | null): string | null {
     .find((l) => l.trim())
     ?.trim();
   if (!line) return null;
-  return line
-    .replace(/\[redacted\]/g, "<redacted>")
-    .replace(ISO_TIME, "<time>")
+  // Temp paths go first, whole, before redaction can cut a long name out of
+  // one; credentials are then redacted from the rest.
+  const paths = line
     .replace(QUOTED_PATH, (quoted, _q, path: string) =>
       TEMP_SEGMENT.test(path) ? "<path>" : quoted,
     )
-    .replace(ABSOLUTE_PATH, (path) => (TEMP_SEGMENT.test(path) ? "<path>" : path))
+    .replace(ABSOLUTE_PATH, (match: string) => {
+      // A closing bracket the path did not open belongs to the text around it.
+      let path = match;
+      let tail = "";
+      while (/[)\]]$/.test(path) && unbalanced(path)) {
+        tail = path.slice(-1) + tail;
+        path = path.slice(0, -1);
+      }
+      return (TEMP_SEGMENT.test(path) ? "<path>" : path) + tail;
+    });
+  return redactCredentials(paths)
+    .replace(/\[redacted\]/g, "<redacted>")
+    .replace(ISO_TIME, "<time>")
     .replace(UUID, "<id>")
     .replace(HEX_ID, "<id>")
     .replace(/\d{4,}(?:[.,]\d+)?/g, "<id>")

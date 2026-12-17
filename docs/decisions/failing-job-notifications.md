@@ -27,7 +27,9 @@ since. A success recorded only in `cron_runs` resolves the item too, and
 retention never deletes an acknowledged item whose outage is still open.
 
 **The streak comes from `cron_runs`**, which is never pruned, so the count and
-age cover the whole outage. A `running` row the job has moved past died
+age cover the whole outage. A run uses it when it has a `cron_runs` row of its
+own, written a moment before its span; a run of another kind under the same
+name (a module job named like ui-sync) does not. A `running` row the job has moved past died
 without finishing and counts as a failure; the job's latest row, while
 running, is in progress and counts as neither. Such a run changes the item
 only by the failures before it that nothing raised yet, such as processes that
@@ -62,7 +64,8 @@ keep updating meanwhile.
 but is no push and does not move the weekly anchor. Whether it was watched is
 asked of the run the item opens.
 
-**The error signature** is the first line of the redacted error, with ISO
+**The error signature** is the first line of the error, its temp paths taken
+whole before credentials are redacted from the rest, with ISO
 timestamps, UUIDs, hex ids (`0x…`, mixed digits and letters, or eight or more
 hex letters) and digit runs of four or more (with any fraction) replaced by
 placeholders, a path through `/tmp`, a turn's temp area or a checkpoint

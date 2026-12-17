@@ -26,5 +26,9 @@ ALTER TABLE notification_intents ADD COLUMN push_run_id TEXT;
 ALTER TABLE notification_intents ADD COLUMN push_title TEXT;
 ALTER TABLE notification_intents ADD COLUMN push_body TEXT;
 
+-- A failing job's streak is counted on every failing run, under the write
+-- lock, over an outage that may hold thousands of runs: by index alone.
+CREATE INDEX idx_cron_runs_job_status ON cron_runs(job_name, status, started_at);
+
 -- Rows written before items existed stay plain intents. A job's first item
 -- takes over from them when the job next fails (see the notifier).

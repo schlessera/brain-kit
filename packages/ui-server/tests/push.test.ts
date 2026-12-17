@@ -98,8 +98,8 @@ describe("push sender", () => {
     sender.subscribe(SUB(2), principal.id, "laptop");
     // The job's run history carries its stderr tail (#5699).
     db.query(
-      "INSERT INTO cron_runs (job_name, started_at, status, error_message) VALUES ('sync', 0, 'error', 'exit code 1; stderr tail: boom')",
-    ).run();
+      "INSERT INTO cron_runs (job_name, started_at, status, error_message) VALUES ('sync', ?, 'error', 'exit code 1; stderr tail: boom')",
+    ).run(Date.now());
     failRun(store, "run-1");
     notifier.tick();
     // The inbox item carries the tail; the push never does.
