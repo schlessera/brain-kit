@@ -1,7 +1,8 @@
 /**
  * The fixed "Shareable output" guidance (#5704, maintainer ruling 2026-12-09):
  * infer that a file is to be kept or handed on and build it in the brain, use
- * scratch only for previews and share-and-forget output, and point to Keep in
+ * scratch only for previews, share-and-forget output and work in progress a
+ * later answer needs (as the sandbox note says, #5707), and point to Keep in
  * brain where the brain cannot take the file. The text is fixed per session,
  * so it states the condition rather than varying with the profile.
  */
@@ -34,9 +35,9 @@ test("a read-only brain or a binary file is built in scratch and the user is poi
   );
 });
 
-test("scratch is only for previews and share-and-forget output", () => {
+test("scratch is only for previews, share-and-forget output and work in progress a later answer needs", () => {
   expect(section, "KEEP_SCRATCH_ONLY_FOR_NOW").toContain(
-    "Use the brain's scratch area, `.brain/scratch/` (`brain render --scratch`, `brain image --scratch`), only for previews and share-and-forget output.",
+    "Use the brain's scratch area, `.brain/scratch/` (`brain render --scratch`, `brain image --scratch`), only for previews, share-and-forget output and work in progress a later answer in this conversation needs.",
   );
   expect(section).toContain("Scratch files are never committed and are pruned after 7 days.");
 });

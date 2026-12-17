@@ -102,11 +102,12 @@ a PDF), build it in scratch, link it, and tell the user to use **Keep in
 brain…** in the file viewer to keep it.
 
 Use the brain's scratch area, \`.brain/scratch/\` (\`brain render --scratch\`,
-\`brain image --scratch\`), only for previews and share-and-forget output.
-Scratch is hidden from normal file-tree browsing; give the reader a direct
-chat link to the exact repo-relative output path returned by the command,
-including its leading dot, for preview or download. Scratch files are never
-committed and are pruned after 7 days.
+\`brain image --scratch\`), only for previews, share-and-forget output and
+work in progress a later answer in this conversation needs. Scratch is
+hidden from normal file-tree browsing; give the reader a direct chat link to
+the exact repo-relative output path returned by the command, including its
+leading dot, for preview or download. Scratch files are never committed and
+are pruned after 7 days.
 
 When the user names a format they will import elsewhere (a Google Doc, a
 slide deck), produce the format that imports cleanly and say which.

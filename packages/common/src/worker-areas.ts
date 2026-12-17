@@ -50,7 +50,7 @@ export function turnTempRule(places: string = TURN_TEMP_PLACES): string {
 export function linkRule(scratchDir: string | undefined): string {
   return scratchDir === undefined
     ? "A link in your answer must point into the brain."
-    : `A link in your answer must point into the brain or \`${scratchDir}/\`. A file the user will keep or hand on belongs at a brain path. Put it in \`${scratchDir}/\` only when it is a preview or share-and-forget output, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.`;
+    : `A link in your answer must point into the brain or \`${scratchDir}/\`. A file the user will keep or hand on belongs at a brain path. Put it in \`${scratchDir}/\` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.`;
 }
 
 /** Why a direct write into a read-only brain fails, and the way to change it instead. */

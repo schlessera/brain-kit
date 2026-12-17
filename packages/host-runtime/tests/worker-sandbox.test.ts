@@ -768,7 +768,7 @@ describe("the sandbox note's wording (#1654)", () => {
       Write \`workspaces/\` through \`/tmp/brain-worker-areas/workspaces/\`, outside that view; link the repo-relative destination.
       3. **The brain: canonical and versioned.**
 
-      A link in your answer must point into the brain or \`.brain/scratch/\`. A file the user will keep or hand on belongs at a brain path. Put it in \`.brain/scratch/\` only when it is a preview or share-and-forget output, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.
+      A link in your answer must point into the brain or \`.brain/scratch/\`. A file the user will keep or hand on belongs at a brain path. Put it in \`.brain/scratch/\` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.
       The brain's packaged CLI directory \`/srv/ithaca/brain/node_modules/.bin\` is first on PATH.
       The packaged \`brain\` CLI is missing. Install \`@schlessera/brain\` in the brain repository and run \`bun install\` there before using \`brain\` commands.
 
@@ -864,7 +864,7 @@ describe("the sandbox note's wording (#1654)", () => {
       "A file the user will keep or hand on belongs at a brain path.",
     );
     expect(note, "LINK_RULE_SCRATCH_FOR_BINARY_OR_READ_ONLY").toContain(
-      "Put it in `.brain/scratch/` only when it is a preview or share-and-forget output, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.",
+      "Put it in `.brain/scratch/` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.",
     );
   });
 
