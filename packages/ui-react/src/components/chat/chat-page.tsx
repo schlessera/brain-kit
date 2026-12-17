@@ -253,6 +253,7 @@ function MountOnOpen({
       message={`Couldn’t load ${title ?? "this panel"}. Retry when back online.`}
       resetKeys={[open]}
       onError={() => setFailed(true)}
+      onReset={() => setFailed(false)}
       onDismiss={() => {
         setFailed(false);
         setMounted(false);
@@ -344,15 +345,19 @@ function MaskEditorGate(props: {
   onCancel: (request: MaskRequest, message: string) => boolean;
 }) {
   const root = useBrainUiRoot();
-  const active = useMaskStore((s) => s.request !== null);
-  if (!active) return null;
+  const request = useMaskStore((s) => s.request);
+  if (!request) return null;
   return (
     <LazyChunkBoundary
       label="mask-editor"
       variant="dialog"
       title="Image mask editor"
-      message="Couldn’t load the mask editor. Retry when back online."
-      onDismiss={() => root.stores.mask.getState().close()}
+      message="Couldn’t load the mask editor. Retry when back online, or close to cancel."
+      onDismiss={() => {
+        if (!props.onCancel(request, "The user closed the mask editor")) return false;
+        root.stores.mask.getState().close();
+        return true;
+      }}
     >
       <LazyMaskEditor {...props} />
     </LazyChunkBoundary>
@@ -363,15 +368,19 @@ function MarkupEditorGate(props: {
   onDecline: (request: MarkupRequest, message: string) => boolean;
 }) {
   const root = useBrainUiRoot();
-  const active = useMarkupStore((s) => s.request !== null);
-  if (!active) return null;
+  const request = useMarkupStore((s) => s.request);
+  if (!request) return null;
   return (
     <LazyChunkBoundary
       label="markup-editor"
       variant="dialog"
       title="Image markup editor"
-      message="Couldn’t load the markup editor. Retry when back online."
-      onDismiss={() => root.stores.markup.getState().close()}
+      message="Couldn’t load the markup editor. Retry when back online, or close to decline."
+      onDismiss={() => {
+        if (!props.onDecline(request, "The user closed the markup editor")) return false;
+        root.stores.markup.getState().close(request.requestId);
+        return true;
+      }}
     >
       <LazyMarkupEditorHost {...props} />
     </LazyChunkBoundary>

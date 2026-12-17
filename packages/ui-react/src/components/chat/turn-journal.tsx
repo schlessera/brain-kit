@@ -154,6 +154,7 @@ export const TurnJournal = memo(function TurnJournal({
           message="Couldn’t load retained turn details. Retry when back online."
           resetKeys={[sessionId, turnId]}
           onError={() => setBodyFailed(true)}
+          onReset={() => setBodyFailed(false)}
         >
           <LazyTurnJournalBody
             sessionId={sessionId}

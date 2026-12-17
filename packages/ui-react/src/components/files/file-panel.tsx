@@ -1,5 +1,4 @@
 import {
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -38,6 +37,7 @@ import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart, openModal } from "../../lib/destination-start.js";
 import { STALE_AFTER_DAYS, ageInDays, formatAge } from "./staleness.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { forgetFileEntry, hasFileEntry, takeFileEntryTarget } from "../../lib/file-entry-focus.js";
 
@@ -245,9 +245,12 @@ export function FilePanel({ open, onClose }: { open: boolean; onClose: () => voi
             >
               <MarksTreeArea
                 tree={
-                  <Suspense fallback={null}>
+                  <LazyChunkBoundary
+                    label="file-tree"
+                    message="Couldn’t load the file tree. Retry when back online."
+                  >
                     <FileTree />
-                  </Suspense>
+                  </LazyChunkBoundary>
                 }
               />
             </div>
@@ -256,9 +259,12 @@ export function FilePanel({ open, onClose }: { open: boolean; onClose: () => voi
           {/* Viewer area */}
           {showContent && currentPath && (
             <div className="flex-1 overflow-hidden">
-              <Suspense fallback={null}>
+              <LazyChunkBoundary
+                label="file-viewer"
+                message="Couldn’t load the file viewer. Retry when back online."
+              >
                 <FileViewer />
-              </Suspense>
+              </LazyChunkBoundary>
             </div>
           )}
         </div>
@@ -419,9 +425,12 @@ function FilePanes({
                   items[(here + (key === "j" ? 1 : -1) + items.length) % items.length]?.focus();
                 }}
               >
-                <Suspense fallback={null}>
+                <LazyChunkBoundary
+                  label="file-tree"
+                  message="Couldn’t load the file tree. Retry when back online."
+                >
                   <FileTree />
-                </Suspense>
+                </LazyChunkBoundary>
               </div>
             }
           />
@@ -461,9 +470,12 @@ function FilePanes({
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
             <div className="mx-auto h-full w-full max-w-[720px]">
-              <Suspense fallback={null}>
+              <LazyChunkBoundary
+                label="file-viewer"
+                message="Couldn’t load the file viewer. Retry when back online."
+              >
                 <FileViewer />
-              </Suspense>
+              </LazyChunkBoundary>
             </div>
           </div>
         </section>

@@ -26,6 +26,7 @@ import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
 import { cachedShowBlockPayload } from "../../lib/show-block-payload.js";
 import { Share2 } from "../icons.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { ZoomableImage } from "../images/zoomable-image.js";
 import { AttachmentCount, ThinkingBlock, TurnHeader, UserTurn } from "./transcript-turn.js";
 import { TurnNotice } from "./turn-notice.js";
@@ -52,7 +53,18 @@ const LazyMessageShareMenu = memo(function LazyMessageShareMenu({
   if (engaged) {
     return (
       <div className={wrapperClass}>
-        <LazyMessageShareMenuInner message={message} defaultOpen onOpenChange={setMenuOpen} />
+        <LazyChunkBoundary
+          label="message-share-menu"
+          variant="dialog"
+          title="Share message"
+          message="Couldn’t load message sharing controls. Retry when back online."
+          onDismiss={() => {
+            setMenuOpen(false);
+            setEngaged(false);
+          }}
+        >
+          <LazyMessageShareMenuInner message={message} defaultOpen onOpenChange={setMenuOpen} />
+        </LazyChunkBoundary>
       </div>
     );
   }

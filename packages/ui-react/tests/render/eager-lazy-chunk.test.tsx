@@ -1049,4 +1049,86 @@ describe("eagerLazyChunk", () => {
       console.error = prevError;
     }
   });
+
+  test("LazyChunkBoundary invokes onReset on Retry and online recovery and refuses dismiss when onDismiss returns false", async () => {
+    const prevError = console.error;
+    console.error = () => {};
+    let attempts = 0;
+    let resets = 0;
+    let allowDismiss = false;
+    let dismissCalls = 0;
+    const LazyHost = eagerLazyChunk(async () => {
+      attempts++;
+      if (attempts <= 2) throw new TypeError("Failed to fetch editor chunk offline");
+      return { default: () => <div data-editor-recovered="">Editor ready</div> };
+    });
+    try {
+      const view = render(
+        <LazyChunkBoundary
+          label="mask-editor-test"
+          variant="dialog"
+          title="Image mask editor"
+          message="Couldn’t load the mask editor. Retry when back online, or close to cancel."
+          onReset={() => {
+            resets++;
+          }}
+          onDismiss={() => {
+            dismissCalls++;
+            return allowDismiss;
+          }}
+        >
+          <LazyHost />
+        </LazyChunkBoundary>,
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(1);
+      expect(resets).toBe(0);
+
+      // Clicking Close while host delivery returns false must keep the dialog open and show delivery notice.
+      const closeBtn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
+        (el) => el.textContent?.trim() === "Close",
+      )!;
+      await act(async () => {
+        fireEvent.click(closeBtn);
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(dismissCalls).toBe(1);
+      expect(resets).toBe(0);
+      expect(document.querySelector("[data-lazy-chunk-dismiss-error]")?.textContent).toContain(
+        "Couldn’t notify the host right now.",
+      );
+      expect(document.querySelector("[role='dialog']")).not.toBeNull();
+
+      // Clicking Retry resets the boundary (invoking onReset) and retries (attempt 2 fails).
+      const retryBtn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
+        (el) => el.textContent?.trim() === "Retry",
+      )!;
+      await act(async () => {
+        fireEvent.click(retryBtn);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(2);
+      expect(resets).toBe(1);
+
+      // Browser online event resets the boundary (invoking onReset again) and recovers on attempt 3.
+      allowDismiss = true;
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(3);
+      expect(resets).toBe(2);
+      expect(view.container.querySelector("[data-editor-recovered]")?.textContent).toBe(
+        "Editor ready",
+      );
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      console.error = prevError;
+    }
+  });
 });

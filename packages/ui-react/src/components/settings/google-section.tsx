@@ -12,6 +12,7 @@ import {
   type GooglePolicyField,
 } from "@schlessera/brain-ui-kit";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
 const LazyGoogleDisconnectFlow = eagerLazyChunk(() =>
   import("./google-lazy-views.js").then((m) => ({ default: m.GoogleDisconnectFlow })),
@@ -539,14 +540,19 @@ export function GoogleSection({
         </div>
       );
     return (
-      <LazyPolicyProposalReview
-        marker="google"
-        review={pending.proposal.review}
-        deciding={pending.phase === "deciding"}
-        autoFocus={pending.phase === "review"}
-        onApprove={() => void answer(true)}
-        onDecline={() => void answer(false)}
-      />
+      <LazyChunkBoundary
+        label="google-policy-review"
+        message="Couldn’t load policy change review. Nothing was changed — retry when back online."
+      >
+        <LazyPolicyProposalReview
+          marker="google"
+          review={pending.proposal.review}
+          deciding={pending.phase === "deciding"}
+          autoFocus={pending.phase === "review"}
+          onApprove={() => void answer(true)}
+          onDecline={() => void answer(false)}
+        />
+      </LazyChunkBoundary>
     );
   }
 
@@ -699,19 +705,24 @@ export function GoogleSection({
     : null;
   /** The confirmations and their Withdraw; `giving` adds the voice confirmation, which restricted never offers. */
   const trainingList = (giving: boolean) => (
-    <LazyGoogleTrainingConfirmations
-      state={training.state}
-      confirmations={confirmationViews(training.rows, now)}
-      busy={training.busy}
-      error={training.error}
-      onWithdraw={withdraw}
-      onRetry={() => {
-        setTraining((was) => ({ ...was, state: "loading" }));
-        void loadTraining();
-      }}
-      {...(giving ? { voice, giving: training.giving, onGiveVoice: giveVoice } : {})}
-      policyAccount={read?.voice.account ?? null}
-    />
+    <LazyChunkBoundary
+      label="google-training-confirmations"
+      message="Couldn’t load Google training confirmations. Retry when back online."
+    >
+      <LazyGoogleTrainingConfirmations
+        state={training.state}
+        confirmations={confirmationViews(training.rows, now)}
+        busy={training.busy}
+        error={training.error}
+        onWithdraw={withdraw}
+        onRetry={() => {
+          setTraining((was) => ({ ...was, state: "loading" }));
+          void loadTraining();
+        }}
+        {...(giving ? { voice, giving: training.giving, onGiveVoice: giveVoice } : {})}
+        policyAccount={read?.voice.account ?? null}
+      />
+    </LazyChunkBoundary>
   );
   return (
     <div className="min-w-0" data-google-settings-container>
@@ -732,19 +743,25 @@ export function GoogleSection({
         onRetry={() => void load()}
         disconnect={
           flow ? (
-            <LazyGoogleDisconnectFlow
-              state={flow.state}
-              preview={flow.preview}
-              answer={flow.answer}
-              error={flow.error}
-              onConfirm={confirmDisconnect}
-              {...(flow.state === "running" ? {} : { onCancel: () => setFlow(null) })}
-              onRetry={() => {
-                setFlow((was) => was && { ...was, state: "loading", answer: null, error: null });
-                void readPreview();
-              }}
-              onClose={closeDisconnect}
-            />
+            <LazyChunkBoundary
+              label="google-disconnect"
+              message="Couldn’t load Google disconnect controls. Nothing was disconnected — retry when back online."
+              onDismiss={flow.state === "running" ? undefined : () => setFlow(null)}
+            >
+              <LazyGoogleDisconnectFlow
+                state={flow.state}
+                preview={flow.preview}
+                answer={flow.answer}
+                error={flow.error}
+                onConfirm={confirmDisconnect}
+                {...(flow.state === "running" ? {} : { onCancel: () => setFlow(null) })}
+                onRetry={() => {
+                  setFlow((was) => was && { ...was, state: "loading", answer: null, error: null });
+                  void readPreview();
+                }}
+                onClose={closeDisconnect}
+              />
+            </LazyChunkBoundary>
           ) : restricted ? (
             // Restricted draws no children: what takes consent back stays here, and sends Google nothing.
             <>
@@ -756,21 +773,26 @@ export function GoogleSection({
       >
         {read && (
           <>
-            <LazyGooglePolicyControls
-              policy={policyView(read.policy)}
-              // Held, in place, while Google is off: Settings never writes the first `google` block (#6014).
-              editable={read.policy.valid && !off}
-              {...(!read.policy.valid
-                ? { readOnlyReason: POLICY_INVALID_REASON }
-                : off
-                  ? { readOnlyReason: POLICY_OFF_REASON }
-                  : {})}
-              pending={edit?.field ?? null}
-              review={reviewOf(edit)}
-              checkSendTo={checkSendTo}
-              checkHiddenLabel={checkHiddenLabel}
-              onPropose={propose}
-            />
+            <LazyChunkBoundary
+              label="google-policy-controls"
+              message="Couldn’t load Google policy controls. Retry when back online."
+            >
+              <LazyGooglePolicyControls
+                policy={policyView(read.policy)}
+                // Held, in place, while Google is off: Settings never writes the first `google` block (#6014).
+                editable={read.policy.valid && !off}
+                {...(!read.policy.valid
+                  ? { readOnlyReason: POLICY_INVALID_REASON }
+                  : off
+                    ? { readOnlyReason: POLICY_OFF_REASON }
+                    : {})}
+                pending={edit?.field ?? null}
+                review={reviewOf(edit)}
+                checkSendTo={checkSendTo}
+                checkHiddenLabel={checkHiddenLabel}
+                onPropose={propose}
+              />
+            </LazyChunkBoundary>
             <GoogleApprovalsSection key={approvals} active={active} always />
             {trainingList(true)}
           </>

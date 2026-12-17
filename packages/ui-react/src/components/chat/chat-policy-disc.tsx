@@ -113,6 +113,7 @@ export function ChatPolicyDisc({
             message="Couldn’t load chat policy controls. Retry when back online."
             resetKeys={[open]}
             onError={() => setLoadFailed(true)}
+            onReset={() => setLoadFailed(false)}
             onDismiss={() => {
               setLoadFailed(false);
               setEverOpened(false);

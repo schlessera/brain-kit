@@ -12,7 +12,8 @@ import { ErrorBoundary } from "./error-boundary.js";
  *    when `variant="dialog"`, with an explicit `Retry` button unless `silent`
  *    is explicitly set for non-critical shell chrome).
  * 2. Automatically retry when the browser fires `online` or any `resetKeys`
- *    value changes, without needing a full page reload.
+ *    value changes, without needing a full page reload, and invoke `onReset`
+ *    whenever recovery clears the error state.
  */
 export function LazyChunkBoundary({
   label,
@@ -22,6 +23,7 @@ export function LazyChunkBoundary({
   resetKeys,
   silent = false,
   onError,
+  onReset,
   onDismiss,
   children,
 }: {
@@ -39,17 +41,23 @@ export function LazyChunkBoundary({
   silent?: boolean;
   /** Optional notification when the boundary catches an error. */
   onError?: (error: unknown) => void;
-  /** Optional dismiss handler for modal/panel error states. */
-  onDismiss?: () => void;
+  /** Optional notification when the boundary resets (Retry, online event, resetKeys, or dismiss). */
+  onReset?: () => void;
+  /**
+   * Optional dismiss handler for modal/panel error states. Return `false` to
+   * refuse dismissal (for example, when notifying the host failed offline) and
+   * keep the dialog open.
+   */
+  onDismiss?: () => void | boolean;
   children: ReactNode;
 }) {
   const [onlineRetry, setOnlineRetry] = useState(0);
   const [hasError, setHasError] = useState(false);
+  const [dismissNotice, setDismissNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hasError || typeof window === "undefined") return;
     const onOnline = () => {
-      setHasError(false);
       setOnlineRetry((n) => n + 1);
     };
     window.addEventListener("online", onOnline);
@@ -63,19 +71,32 @@ export function LazyChunkBoundary({
       resetKeys={combinedResetKeys}
       onError={(error) => {
         setHasError(true);
+        setDismissNotice(null);
         onError?.(error);
         console.error(`[${label}] Failed to load component.`, error);
+      }}
+      onReset={() => {
+        setHasError(false);
+        setDismissNotice(null);
+        onReset?.();
       }}
       fallback={({ reset }) => {
         if (silent) return null;
         const notice = message ?? "Couldn’t load this section. Retry when back online.";
         const retry = () => {
-          setHasError(false);
+          setDismissNotice(null);
           reset();
         };
         const dismiss = () => {
+          if (onDismiss?.() === false) {
+            setDismissNotice(
+              "Couldn’t notify the host right now. Check your connection and try again.",
+            );
+            return;
+          }
           setHasError(false);
-          onDismiss?.();
+          setDismissNotice(null);
+          onReset?.();
           reset();
         };
         if (variant === "dialog") {
@@ -89,6 +110,11 @@ export function LazyChunkBoundary({
             >
               <div role="alert" className="space-y-3" data-lazy-chunk-error={label}>
                 <p className="text-sm text-muted-foreground">{notice}</p>
+                {dismissNotice ? (
+                  <p className="text-sm text-foreground" data-lazy-chunk-dismiss-error="">
+                    {dismissNotice}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button
                     label="Retry"
@@ -116,6 +142,11 @@ export function LazyChunkBoundary({
         return (
           <div role="alert" className="my-2 space-y-2" data-lazy-chunk-error={label}>
             <Callout tone="gold" icon="failed" text={notice} />
+            {dismissNotice ? (
+              <p className="text-sm text-foreground" data-lazy-chunk-dismiss-error="">
+                {dismissNotice}
+              </p>
+            ) : null}
             <div className="flex flex-wrap gap-2">
               <Button label="Retry" tone="quiet" size="sm" block={false} reach onClick={retry} />
               {onDismiss ? (
