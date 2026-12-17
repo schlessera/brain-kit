@@ -184,6 +184,7 @@ test.skipIf(asRoot)(
         "notes/voyage/raft.md: odysseus: ithaca\nnotes/voyage/raft.md: crew: twelve\n" +
         `${SEALED}/log.md: odysseus: ithaca\n${SEALED}/log.md: crew: unspecified\n`,
     );
+    expect(seen.status.code, "WORKER_GIT_STATUS_SUCCEEDS").toBe(0);
     expect(
       seen.status.out.split("\n").filter((line) => line.includes(SEALED)),
       "SKIPPED_SUBTREE_NOT_REPORTED_DELETED",
