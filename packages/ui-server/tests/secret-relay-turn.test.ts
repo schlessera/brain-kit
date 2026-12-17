@@ -3,7 +3,7 @@
  * interactive governed turn gets one, linked beside its proxy and reading the
  * host store; a voice turn, and a host with no store, get none.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import { prepareRelayedEgress } from "../src/ws/session-run/backend-entry.js";
 import type { TurnBudget } from "../src/ws/session-run/budget.js";
 import type { TurnRun } from "../src/ws/session-run/types.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
+import * as binding from "../src/ws/bridge-session-binding.js";
 
 let brain: string;
 beforeAll(() => {
@@ -161,6 +162,27 @@ describe("a turn's secret relay", () => {
       });
       expect(JSON.stringify(cards), "OUTWARD_CARD_HOLDS_NO_VALUE").not.toContain(SENTINEL);
     } finally {
+      await t.stop();
+    }
+  });
+
+  test("a secret request waits for the turn's session binding, and an unsettled one refuses before any card", async () => {
+    const t = await prepared("interactive", true);
+    cards.length = 0;
+    const settle = spyOn(binding, "settleTurnSessionBinding").mockResolvedValue(
+      "session_binding_unavailable",
+    );
+    try {
+      const answer = await named(t.run.held.secretRelay!.socketPath, "ITHACA_KEY", BOUND);
+      expect(answer.status).toBe(503);
+      expect(JSON.parse(answer.body).error).toMatchObject({
+        reason: "egress_refused",
+        message: "Secret relay egress unavailable",
+      });
+      expect(settle, "SECRET_REQUEST_JOINS_SESSION_BINDING").toHaveBeenCalled();
+      expect(cards, "NO_CARD_BEFORE_BINDING").toEqual([]);
+    } finally {
+      settle.mockRestore();
       await t.stop();
     }
   });

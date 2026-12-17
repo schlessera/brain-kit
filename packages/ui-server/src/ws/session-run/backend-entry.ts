@@ -841,12 +841,18 @@ export async function prepareRelayedEgress(
     } catch {
       /* An unreadable host config allows no private range. */
     }
-    held.secretRelay = startSecretRelay({
-      egress,
-      allowRanges,
-      secret: (name) => secrets.store.relaySecret(name),
-    });
-    linkSync(held.secretRelay.socketPath, join(egress.dir, SECRET_RELAY_SOCKET_NAME));
+    // A relay that cannot start leaves this turn without secrets; the turn itself runs.
+    try {
+      held.secretRelay = startSecretRelay({
+        egress,
+        allowRanges,
+        secret: (name) => secrets.store.relaySecret(name),
+      });
+      linkSync(held.secretRelay.socketPath, join(egress.dir, SECRET_RELAY_SOCKET_NAME));
+    } catch {
+      await held.secretRelay?.stop();
+      held.secretRelay = undefined;
+    }
   }
 }
 

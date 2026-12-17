@@ -1733,5 +1733,9 @@ export async function prepareTurnEgress(options: {
       relayOperation("relayed", method, target, signal),
     managedReference: (target: URL, signal: AbortSignal) =>
       settleOperation(proxy.managedReference(target, signal)),
+    // A secret-relay request (#5703) joins the turn's records and session binding before its first snapshot,
+    // as every other admission through this proxy does.
+    secretRelayed: (method: string, target: URL, signal: AbortSignal, name: string) =>
+      settleOperation(proxy.secretRelayed(method, target, signal, name)),
   };
 }

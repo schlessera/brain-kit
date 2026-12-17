@@ -184,15 +184,32 @@ export function isExactSecretOrigin(value: string): boolean {
 }
 
 /**
- * Every form of the secret a response may echo: the value, its URL and JSON
- * escapes, and the characters of its base64 and base64url encodings that do
- * not depend on the bytes around it, at each of the three alignments.
+ * The secret as a response may echo it character by character: each
+ * character literal, percent-encoded in either hex case (any URL or form
+ * encoder, whichever characters it leaves alone), or JSON-escaped (`\u00XX`,
+ * and `\/` for a slash). A value has no space, so `+` for a space never
+ * arises.
+ */
+function secretPattern(value: string): RegExp {
+  const hexCase = (hex: string) =>
+    [...hex]
+      .map((digit) => (/[a-f]/.test(digit) ? `[${digit}${digit.toUpperCase()}]` : digit))
+      .join("");
+  const parts = [...value].map((character) => {
+    const hex = hexCase(character.charCodeAt(0).toString(16).padStart(2, "0"));
+    const forms = [character.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&"), `%${hex}`, `\\\\u00${hex}`];
+    if (character === "/") forms.push("\\\\/");
+    return `(?:${forms.join("|")})`;
+  });
+  return new RegExp(parts.join(""), "g");
+}
+
+/**
+ * The secret's base64 and base64url forms: the characters that do not depend
+ * on the bytes around it, at each of the three alignments, with the raw value.
  */
 export function secretNeedles(value: string): string[] {
   const needles = new Set<string>([value]);
-  needles.add(encodeURIComponent(value));
-  needles.add(encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()));
-  needles.add(JSON.stringify(value).slice(1, -1));
   const bytes = Buffer.from(value, "utf8");
   for (let offset = 0; offset < 3; offset++) {
     const encoded = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64");
@@ -207,27 +224,25 @@ export function secretNeedles(value: string): string[] {
   return [...needles].filter((needle) => needle.length > 0);
 }
 
-/** Replaces every needle in `text`, longest first, with `[redacted]`. */
-function scrubText(bytes: Uint8Array, needles: readonly string[]): Uint8Array {
-  let data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
-    const target = Buffer.from(needle);
-    if (data.indexOf(target) === -1) continue;
-    const parts: Buffer[] = [];
-    let start = 0;
-    for (let found = data.indexOf(target); found !== -1; found = data.indexOf(target, start)) {
-      parts.push(data.subarray(start, found), Buffer.from("[redacted]"));
-      start = found + target.length;
-    }
-    parts.push(data.subarray(start));
-    data = Buffer.concat(parts);
-  }
-  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+/** Replaces every echo of the secret, per {@link secretPattern} and {@link secretNeedles}, with `[redacted]`. */
+function scrubText(bytes: Uint8Array, pattern: RegExp, needles: readonly string[]): Uint8Array {
+  // Latin-1 maps each byte to one character and back, so binary bodies pass unchanged.
+  let text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
+  const before = text;
+  text = text.replace(pattern, "[redacted]");
+  for (const needle of [...needles].sort((a, b) => b.length - a.length))
+    if (text.includes(needle)) text = text.split(needle).join("[redacted]");
+  if (text === before) return bytes;
+  const out = Buffer.from(text, "latin1");
+  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
-/** Whether any needle occurs in `text`. */
-function echoes(text: string, needles: readonly string[]): boolean {
-  return needles.some((needle) => text.includes(needle));
+/** Whether `text` echoes the secret in any form. */
+function echoes(text: string, pattern: RegExp, needles: readonly string[]): boolean {
+  pattern.lastIndex = 0;
+  const found = pattern.test(text) || needles.some((needle) => text.includes(needle));
+  pattern.lastIndex = 0;
+  return found;
 }
 
 const ROUTING_HEADERS = new Set([SECRET_RELAY_NAME_HEADER, SECRET_RELAY_ORIGIN_HEADER]);
@@ -236,7 +251,17 @@ const PLACEMENT_HEADERS: ReadonlySet<string> = new Set(
 );
 
 export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
-  const allowList = rangeList(options.allowRanges ?? []);
+  // A malformed owner range allows nothing; it never stops the relay, or the turn, from starting.
+  const allowList = rangeList(
+    (options.allowRanges ?? []).filter((range) => {
+      try {
+        rangeList([range]);
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
   const resolve =
     options.lookup ??
     (async (host: string) => (await dnsLookup(host, { all: true, verbatim: true })) ?? []);
@@ -563,7 +588,8 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
       await incoming.cancel().catch(() => {});
       return chargeDenied(incoming.headerFailure);
     }
-    if (response.status >= 300 && response.status < 400) {
+    // A 304 answers a conditional request the worker sent; every other 3xx would choose another place.
+    if (response.status >= 300 && response.status < 400 && response.status !== 304) {
       operation?.finish("failed", "upstream_redirected");
       await response.body?.cancel().catch(() => {});
       return refuse(
@@ -602,12 +628,13 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
     const fenced = incoming.fence();
     if (fenced) return chargeDenied(fenced);
     const needles = secretNeedles(value);
+    const pattern = secretPattern(value);
     const out = new Headers();
     // A header that echoes the secret in any form is dropped whole.
     for (const [header, item] of response.headers)
-      if (!RELAY_RESPONSE_STRIPPED.has(header.toLowerCase()) && !echoes(item, needles))
+      if (!RELAY_RESPONSE_STRIPPED.has(header.toLowerCase()) && !echoes(item, pattern, needles))
         out.set(header, item);
-    const clean = scrubText(Buffer.concat(answer), needles);
+    const clean = scrubText(Buffer.concat(answer), pattern, needles);
     operation?.finish("completed");
     done();
     return new Response(request.method === "HEAD" ? null : (clean as Uint8Array<ArrayBuffer>), {

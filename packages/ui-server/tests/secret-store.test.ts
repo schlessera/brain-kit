@@ -182,6 +182,8 @@ describe("host secret store", () => {
       expect.objectContaining({ available: false, reason: "home_refused" }),
     );
     expect(JSON.stringify(status)).toContain("BRAIN_UI_SECRETS_HOME");
+    expect(JSON.stringify(status)).toContain("(home_mode)");
+    expect(JSON.stringify(status), "SECRETS_REFUSAL_OWN_REMEDY").not.toMatch(/Google|account/);
     expect(JSON.stringify(status), "REFUSAL_NAMES_SETTING_NOT_PATH").not.toContain(open.f.home);
     chmodSync(open.f.home, 0o700);
     expect(open.store.status()).toEqual({ available: true });

@@ -20,6 +20,8 @@ import {
 
 const HOST = "api.ithaca.invalid";
 const SENTINEL = "odysseus-sentinel-7c1f9e2a-harbour";
+/** A value whose characters each encoder treats differently. */
+const SPECIAL = "odysseus/sent+inel~7c1f9e2a=harbour";
 let pki: string;
 let ca: string;
 let upstream: ReturnType<typeof Bun.serve>;
@@ -115,6 +117,7 @@ const store = (): Record<string, RelaySecret> => ({
     origins: [`http://${HOST}:${upstream.port}`],
     placement: "bearer",
   },
+  ITHACA_SPECIAL: { value: SPECIAL, origins: [origin], placement: "bearer" },
 });
 
 async function relayed(
@@ -323,6 +326,37 @@ describe("secret relay: threats", () => {
     }
   });
 
+  test("an echo in any URL, form or JSON encoder's spelling is scrubbed", async () => {
+    // Python quote, form encoding, PHP json_encode, encodeURIComponent in both hex cases, and \\u escapes.
+    const spellings = [
+      SPECIAL,
+      SPECIAL.replace("+", "%2B").replace("=", "%3D"),
+      [...SPECIAL]
+        .map((c) =>
+          /[A-Za-z0-9\-_.*]/.test(c) ? c : `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+        )
+        .join(""),
+      SPECIAL.replaceAll("/", "\\/"),
+      encodeURIComponent(SPECIAL),
+      encodeURIComponent(SPECIAL).replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()),
+      JSON.stringify(SPECIAL).slice(1, -1).replace("o", "\\u006f"),
+    ];
+    reply = () =>
+      new Response(spellings.map((text) => `<${text}>`).join("\n"), {
+        headers: { "content-type": "text/plain", "x-echo-form": spellings[2]! },
+      });
+    try {
+      const result = await relayed({}, { name: "ITHACA_SPECIAL" });
+      expect(result.status).toBe(200);
+      expect(result.body.split("\n"), "ECHO_EVERY_ENCODER_SCRUBBED").toEqual(
+        spellings.map(() => "<[redacted]>"),
+      );
+      expect(result.headers["x-echo-form"], "ECHO_FORM_HEADER_DROPPED").toBeUndefined();
+    } finally {
+      reply = () => Response.json({ ok: true });
+    }
+  });
+
   test("the encoded forms cover every alignment of the secret", () => {
     const needles = secretNeedles(SENTINEL);
     for (const pad of ["", "a", "ab", "abc"]) {
@@ -344,6 +378,18 @@ describe("secret relay: threats", () => {
     }
   });
 
+  test("a 304 to a conditional request is relayed, not refused as a redirect", async () => {
+    reply = () => new Response(null, { status: 304, headers: { etag: '"argo-1"' } });
+    try {
+      const result = await relayed({}, { headers: { "if-none-match": '"argo-1"' } });
+      expect(result.status, "NOT_MODIFIED_RELAYED").toBe(304);
+      expect(result.headers.etag).toBe('"argo-1"');
+      expect(result.upstream[0]!.headers["if-none-match"]).toBe('"argo-1"');
+    } finally {
+      reply = () => Response.json({ ok: true });
+    }
+  });
+
   test("a bound host resolving to a private address is refused unless ssrf.allowRanges allows it", async () => {
     const refused = await relayed({ allowRanges: [] });
     expect(refused.status).toBe(403);
@@ -357,6 +403,12 @@ describe("secret relay: threats", () => {
       allowRanges: [],
     });
     expect(reason(mixed.body), "ANY_PRIVATE_ADDRESS_REFUSES").toBe("destination_refused");
+    const malformed = await relayed({ allowRanges: ["not-a-range", "10.0.0.0/99", "127.0.0.0/8"] });
+    expect(malformed.status, "MALFORMED_RANGE_SKIPPED_VALID_KEPT").toBe(200);
+    const onlyMalformed = await relayed({ allowRanges: ["not-a-range"] });
+    expect(reason(onlyMalformed.body), "MALFORMED_RANGE_ALLOWS_NOTHING").toBe(
+      "destination_refused",
+    );
     const metadata = await relayed({
       lookup: async () => [{ address: "169.254.169.254", family: 4 }],
       allowRanges: ["169.254.0.0/16"],

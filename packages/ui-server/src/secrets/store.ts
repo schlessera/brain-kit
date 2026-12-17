@@ -208,11 +208,11 @@ export function createHostSecretStore(options: HostSecretStoreOptions): HostSecr
         `A directory ${SETTING} is checked against cannot be resolved.`,
       );
     }
-    // The Google home's words name its own remedy; a secret store is filled again, not reconnected.
+    // The check is the Google home's; its words name Google's remedy, so the store gives its own.
     if (!checked.ok)
       return unavailable(
         "home_refused",
-        checked.detail.replace("connect the account again", "store its secrets again"),
+        `${SETTING} fails the host-only home check (${checked.reason}): it must be an existing directory with mode 0700, owned by the server's user, outside the brain, the database directory, every host path workers see and every temp area. Host secrets stay unavailable until it passes; a home created, replaced or moved after the server started needs a restart, and a home a worker could see means every secret stored there is exposed and must be rotated.`,
       );
     const problem = googleTokenKeyProblem(options.key);
     if (problem === "token_key_unset")

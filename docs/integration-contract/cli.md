@@ -824,10 +824,11 @@ request's path, query, body and other headers to that origin. It strips every
 credential header the worker sent and puts the secret only in the header the
 owner chose: `Authorization: Bearer`, `Authorization: Token`, `x-api-key`,
 `api-key`, `x-auth-token`, `x-access-token` or `private-token`. Each request
-first asks the owner on an outward approval card. Redirects are not followed.
-The response comes back whole, up to 8 MiB, with any copy of the secret
-replaced by `[redacted]` (raw, URL-encoded, JSON-escaped, base64 or base64url),
-and without any response header that held one.
+first asks the owner on an outward approval card. Redirects are not followed;
+a `304` to the worker's own conditional request comes back as is. The
+response comes back whole, up to 8 MiB, with any copy of the secret replaced
+by `[redacted]` (raw, percent-encoded by any URL or form encoder, JSON-escaped,
+base64 or base64url), and without any response header that held one.
 
 A refusal is JSON with the HTTP status
 `{ "type": "error", "error": { "type": "brain_secret_refused", "reason", "message" } }`.

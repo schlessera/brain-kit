@@ -71,7 +71,8 @@ again on every later turn.
 It has the provider relay's shape (`startProviderRelay`,
 `packages/host-runtime/src/server/provider-relay.ts`) and reuses its parts:
 exact origins per key, worker credentials stripped (`RELAY_REQUEST_STRIPPED`),
-redirects never followed (`upstream_redirected`), and response scrubbing.
+redirects never followed (`upstream_redirected`; a `304` answering the
+worker's own conditional request is relayed), and response scrubbing.
 
 - **Method and path policy.** This is the one difference from the provider
   relay, which forwards fixed first-party routes. The owner, not brain-kit,
@@ -86,9 +87,9 @@ redirects never followed (`upstream_redirected`), and response scrubbing.
   placement header are stripped.
 - **Echoes.** The response is read whole, up to 8 MiB, and scrubbed of the
   value in each of these forms:
-  - raw;
-  - URL-encoded, in upper and lower case;
-  - JSON-escaped;
+  - each character literal, percent-encoded in either hex case, or
+    JSON-escaped (`\u00XX`, `\/`), so any URL, form or JSON encoder's
+    spelling matches, whichever characters it leaves alone;
   - the base64 and base64url characters that depend only on the value, at all
     three alignments.
 
