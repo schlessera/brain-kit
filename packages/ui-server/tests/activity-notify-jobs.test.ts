@@ -1255,3 +1255,162 @@ describe("review round 4 on #6381 (#5699)", () => {
     }
   });
 });
+
+describe("review round 5 on #6381 (#5699)", () => {
+  const notice = (
+    db: Db,
+    runId: string,
+    job: string,
+    acknowledged: number,
+    at: number,
+    touchedAt = at,
+  ) =>
+    db
+      .query(
+        `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+         VALUES (?, 'failure', ?, ?, 'Open to see the run.', 'sent', ?, ?, ?) RETURNING id`,
+      )
+      .get(runId, `failure:${job}`, `${job} failed`, acknowledged, at, touchedAt) as { id: number };
+  const bow = { error: "exit code 1; stderr tail: the bow will not bend" };
+  const loom = { error: "exit code 2; stderr tail: the loom is unstrung" };
+
+  test("no run from before the job's last push or dismissal raises a push", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0, bow);
+      store.rollupRun(first);
+      run(db, store, "scrape", T0 + HOUR, bow);
+      run(db, store, "scrape", T0 + 2 * HOUR, loom);
+      notice(db, first, "scrape", 1, T0 + 60_000, T0 + 3 * HOUR);
+      // No cursor yet: every retained change replays.
+      await tick(T0 + 4 * HOUR);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a span-only job's success known only from its rollup resolves its item at the next tick", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      const sync = (runId: string, at: number, outcome: "error" | "success") => {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, { outcome, endedAt: at + 1000 });
+        store.rollupRun(runId);
+      };
+      sync("s-1", T0, "error");
+      await tick(T0 + 60_000);
+      sync("s-2", T0 + DAY, "success");
+      db.query("DELETE FROM activity_spans WHERE run_id = 's-2'").run();
+      db.query("DELETE FROM activity_changes WHERE run_id = 's-2'").run();
+      await tick(T0 + DAY + 60_000);
+      expect(notifier.inbox()).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an item raised by a run still in progress opens the failure it counted", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0, { status: "running", outcome: "interrupted" });
+      await notifier.tick(T0 + HOUR);
+      run(db, store, "scrape", T0 + DAY, { status: "running", outcome: "interrupted" });
+      await notifier.tick(T0 + DAY + HOUR);
+      const counted = `cron-scrape-${T0}`;
+      expect(notifier.inbox().map((i) => [i.runId, i.spanId, i.failures])).toEqual([
+        [counted, `${counted}:root`, 1],
+      ]);
+      expect(notifier.pending().map((i) => i.runId)).toEqual([counted]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a notice the old notifier wrote after the job recovered does not dismiss the next outage", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0);
+      store.rollupRun(first);
+      run(db, store, "scrape", T0 + DAY, { status: "success" });
+      // Written late, from an offline backlog, after that success; then dismissed.
+      notice(db, first, "scrape", 1, T0 + 2 * DAY);
+      await tick(T0 + 2 * DAY);
+      pushes.length = 0;
+      run(db, store, "scrape", T0 + 3 * DAY);
+      await tick(T0 + 3 * DAY + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape failed"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the inbox title follows the latest run; a queued push keeps its own", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0, { outcome: "interrupted" });
+      await notifier.tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + HOUR);
+      await notifier.tick(T0 + HOUR + 60_000);
+      expect(notifier.inbox().map((i) => i.title)).toEqual(["scrape failed"]);
+      expect(notifier.pending().map((i) => i.title)).toEqual(["scrape was interrupted"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a quoted temp path with a space is one path", () => {
+    expect(errorSignature("cannot open '/tmp/loom thread-abc/file'")).toBe(
+      errorSignature("cannot open '/tmp/loom thread-xyz/file'"),
+    );
+  });
+
+  test("a job that recovered while another's push was in flight is not pushed", async () => {
+    const db = createUiDb(":memory:");
+    const store = createActivityStore(db, { writer: "test" });
+    const notifier = createActivityNotifier({ db, store, isWatched: () => false });
+    const sent: string[] = [];
+    let recovered = false;
+    const sender = createPushSender(db, {
+      send: async (_sub, payload) => {
+        sent.push(JSON.parse(payload).title);
+        if (!recovered) {
+          recovered = true;
+          run(db, store, "loom", T0 + HOUR, { status: "success" });
+          await notifier.tick(T0 + HOUR + 60_000);
+        }
+      },
+    });
+    const owner = createPrincipal(db, {
+      authMethod: "password",
+      label: "Penelope",
+      ttlSeconds: 3600,
+    });
+    sender.subscribe(
+      {
+        endpoint: "https://push.example.test/ithaca",
+        keys: { p256dh: "p".repeat(20), auth: "a".repeat(10) },
+      },
+      owner.id,
+    );
+    try {
+      run(db, store, "scrape", T0);
+      run(db, store, "loom", T0 + 1000);
+      await notifier.tick(T0 + 60_000);
+      await sender.deliverPending(notifier);
+      expect(sent).toEqual(["scrape failed"]);
+    } finally {
+      await sender.close();
+      db.close();
+    }
+  });
+});
