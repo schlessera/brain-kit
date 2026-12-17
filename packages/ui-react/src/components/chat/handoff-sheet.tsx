@@ -186,14 +186,17 @@ function HandoffReview({
   // Read at the moment a late replay lands, without restarting the history wait on every keystroke.
   const typed = useRef(false);
   typed.current = origin === "user";
-  // A replay that lands once the new chat is being started is not taken: it would start a second, paid summary.
-  const reviewing = useHandoffStore((s) => s.phase.kind === "review");
+  // A replay that lands while the new chat is being started is not taken until that send is answered. A refused or
+  // uncertain send takes it, so Try again lists and carries the attachments it brought.
+  const reviewing = useHandoffStore(
+    (s) => s.phase.kind !== "creating" && s.phase.kind !== "checking",
+  );
   useEffect(() => {
     if (snapshot || !reviewing) return;
     if (ready && source && source.messages.length > 0) {
       // A replay that lands after the wait still gives the review its snapshot and attachments, but once the owner
       // has started writing it starts no summary: typing stops preparation (R1).
-      lateAfterTyping.current = historyError && typed.current;
+      lateAfterTyping.current = typed.current;
       setHistoryError(false);
       setSnapshot(snapshotSource(source, runState));
       return;
