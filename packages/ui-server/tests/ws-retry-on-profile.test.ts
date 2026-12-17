@@ -517,7 +517,11 @@ test("the destination's first message records the original send time, and replay
     role: "user",
     content: "When does the council meet?",
     retried: { offset: 0, sentAt: source.sentAt },
-  });
+  }); // The model is told the original's time, delivered late as a retry (#5713), never the destination's start.
+  const start = h.starts.pi[0]!;
+  expect(start.sendTime?.at, "RETRY_ON_KEEPS_STORED_SEND_TIME").toBe(source.sentAt!);
+  expect(start.sendTime?.delayed?.reason, "RETRY_ON_IS_DELAYED").toBe("retry");
+  expect(start.sendTime!.delayed!.deliveredAt).toBeGreaterThanOrEqual(source.after);
 });
 
 test("a request retained before its send time was recorded still retries, and never takes the retry's time", async () => {
@@ -546,7 +550,8 @@ test("a request retained before its send time was recorded still retries, and ne
     .get(sessionId) as { retried_sent_at: number | null };
   expect(row.retried_sent_at).toBeNull();
   const [first] = await h.replay(sessionId);
-  expect(first!.retried).toEqual({ offset: 0 });
+  expect(first!.retried).toEqual({ offset: 0 }); // No stored time, so the model is told none (#5713).
+  expect(h.starts.pi[0]!.sendTime, "RETRY_ON_WITHOUT_STORED_TIME_HAS_NONE").toBeUndefined();
 });
 
 test("once Retry-on is accepted, Retry on the source is refused as no longer the latest turn", async () => {
