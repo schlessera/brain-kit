@@ -383,13 +383,12 @@ function HandoffReview({
   // Only a host that carries them is offered them: an older one would ignore the references (#5708).
   const attachmentsSupported = useHandoffStore((s) => s.attachmentsSupported);
   // From the source as it stands, not the snapshot: a replay that completes after the snapshot (a cached chat
-  // refreshed as the review opened) lists what the refreshed source holds. Nothing is listed mid-replay.
+  // refreshed as the review opened) lists what the refreshed source holds. Every user message counts, a running
+  // one's ask included: its originals are already the source's, and a running state that is only a reconnect's
+  // first frame must not hide them. Nothing is listed mid-replay.
   const sourceFiles = useMemo(
-    () =>
-      snapshot && !replaying && source
-        ? sourceAttachments(snapshotSource(source, runState).messages)
-        : [],
-    [snapshot, replaying, source, runState],
+    () => (snapshot && !replaying && source ? sourceAttachments(source.messages) : []),
+    [snapshot, replaying, source],
   );
   const attachable = attachmentsSupported === true ? sourceFiles : [];
   // Until the host's hello says whether it carries them, starting would drop them unseen.

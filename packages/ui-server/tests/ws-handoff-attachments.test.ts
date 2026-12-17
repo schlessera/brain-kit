@@ -168,7 +168,7 @@ async function harness(options: { defaultBackend?: "claude" | "fixture" } = {}) 
       }),
     });
     expect(saved.status).toBe(200);
-    const before = starts.length;
+    const seen = frames.length;
     ws.send(
       JSON.stringify({
         type: "chat_message",
@@ -180,8 +180,8 @@ async function harness(options: { defaultBackend?: "claude" | "fixture" } = {}) 
         attachmentRefs: [{ kind: "attachment", fileId: file.fileId }],
       }),
     );
-    await until(() => frames.some((f) => f.type === "result" && starts.length > before));
-    const sessionId = starts.length > before ? `voyage-${sessions}` : null;
+    // This request's own session and its own result: an earlier chat's late frames never stand in for them.
+    const sessionId = await requestResult(seen, `${draftId}-send`);
     expect(sessionId).not.toBeNull();
     // Catalog rows commit off the event loop: the source is counted once it is stored.
     await until(
@@ -222,17 +222,36 @@ async function harness(options: { defaultBackend?: "claude" | "fixture" } = {}) 
     );
     let answer: ServerMessage | undefined;
     await until(() => {
-      answer = frames
-        .slice(seen)
-        .find(
-          (f) =>
-            (f.type === "error" && f.requestId === requestId) ||
-            f.type === "handoff_receipt" ||
-            f.type === "result",
-        );
+      const later = frames.slice(seen);
+      // The destination this request named, and only that session's result.
+      const named = later.find((f) => f.type === "session_info" && f.requestId === requestId) as
+        | { sessionId: string }
+        | undefined;
+      answer = later.find(
+        (f) =>
+          (f.type === "error" && f.requestId === requestId) ||
+          (f.type === "handoff_receipt" && f.handoffId === input.handoffId) ||
+          (f.type === "result" && named !== undefined && f.sessionId === named.sessionId),
+      );
       return answer !== undefined;
     });
     return answer!;
+  }
+
+  /** The session a request named, once that session's result arrived after `seen`. */
+  async function requestResult(seen: number, requestId: string): Promise<string> {
+    let sessionId: string | undefined;
+    await until(() => {
+      const later = frames.slice(seen);
+      const named = later.find((f) => f.type === "session_info" && f.requestId === requestId) as
+        | { sessionId: string }
+        | undefined;
+      if (!named) return false;
+      if (!later.some((f) => f.type === "result" && f.sessionId === named.sessionId)) return false;
+      sessionId = named.sessionId;
+      return true;
+    });
+    return sessionId!;
   }
 
   const sessionCount = () =>
@@ -552,14 +571,17 @@ test("a destination reference never written is restored from durable records whe
   // writes it again from the destination's link and recorded first message, as it would after a restart.
   failing.on = false;
   h.script.readAlso = [source.file.fileId];
-  const results = h.frames.filter((f) => f.type === "result").length;
+  const results = h.frames.filter((f) => f.type === "result" && f.sessionId === "voyage-2").length;
   h.send({
     type: "chat_message",
     sessionId: "voyage-2",
     text: "Which harbour comes first?",
     requestId: "voyage-2-follow-up",
   });
-  await until(() => h.frames.filter((f) => f.type === "result").length > results);
+  await until(
+    () =>
+      h.frames.filter((f) => f.type === "result" && f.sessionId === "voyage-2").length > results,
+  );
   expect(h.reads.at(-1), "CARRY_RESTORED_ON_READ").toMatchObject({
     sessionId: "voyage-2",
     result: { outcome: "unavailable" },
@@ -592,7 +614,11 @@ test("Retry of a destination's failed first turn restores its carried references
   await until(() =>
     h.frames
       .slice(seen)
-      .some((f) => f.type === "result" || (f.type === "retry_receipt" && f.state === "refused")),
+      .some(
+        (f) =>
+          (f.type === "result" && f.sessionId === "voyage-2") ||
+          (f.type === "retry_receipt" && f.state === "refused"),
+      ),
   );
   expect(
     h.frames.slice(seen).find((f) => f.type === "retry_receipt"),
@@ -670,7 +696,9 @@ test("Retry of a destination's first turn replays a carried track in its carried
   );
   const seen = h.frames.length;
   h.send({ type: "retry_turn", sessionId: "voyage-2", failedTurnId, requestId: "track-retry" });
-  await until(() => h.frames.slice(seen).some((f) => f.type === "result"));
+  await until(() =>
+    h.frames.slice(seen).some((f) => f.type === "result" && f.sessionId === "voyage-2"),
+  );
   expect(h.frames.slice(seen).find((f) => f.type === "retry_receipt")).toMatchObject({
     state: "accepted",
   });

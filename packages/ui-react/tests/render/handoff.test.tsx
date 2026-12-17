@@ -1071,6 +1071,60 @@ describe("carrying the source's attachments (#5708)", () => {
     ).toHaveLength(0);
   }, 15_000);
 
+  test("a source that reads as running for a moment still offers every attachment its user messages sent", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root, "h-running-0001");
+    await flush();
+    // A reconnect's first frame can mark the source running before its history arrives.
+    act(() => root.stores.chat.getState().setRunState("src", "streaming"));
+    await flush();
+    expect(
+      boxes().map((box) => box.textContent?.split(/(Archive|PDF|File) ·/)[0]),
+      "RUNNING_ASK_LISTED",
+    ).toEqual(["ithaca-voyage.docx", "aeolus-permit.pdf", "star-chart.xyz"]);
+    act(() => root.stores.chat.getState().setRunState("src", "idle"));
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toHaveLength(3);
+  });
+
+  test("an attachment kind named like an inherited property reads as a plain file", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    const odd = file("55555555-5555-4555-8555-555555555555", "ship-log.bin", "constructor", "none");
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "The log.", toolCalls: [], attachmentFiles: [odd] },
+          { role: "assistant", content: "Read.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    open(root, "h-odd-kind-0001");
+    await flush();
+    expect(
+      screen.q.getByRole("checkbox", { name: /ship-log\.bin/ }).textContent,
+      "INHERITED_KIND_PLAIN",
+    ).toBe("ship-log.binFile · 18 KB");
+  });
+
   test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
     const { root } = setup({ summarize: false });
     void root;
