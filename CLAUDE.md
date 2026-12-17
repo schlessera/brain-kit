@@ -19,6 +19,8 @@ Repo-local skills live in `.agents/skills/` and are symlinked into
   brain-kit issue through implementation and merge, or a blocked handoff.
 - **`triage-issues`** — load it when preparing open brain-kit issues without
   `agent-ready` (resolving factual gaps, prompts, labels and epic membership).
+- **`decide-issues`** — load it when settling open `needs: decision` questions
+  with the maintainer interactively and recording the rulings on the issues.
 - **`test-health`** — load it for a recurring run auditing one batch of
   existing tests in depth.
 - **`test-health-push`** — load it for a dedicated full-suite `test-health`

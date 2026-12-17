@@ -253,6 +253,7 @@ In `.agents/skills/`, symlinked into `.claude/skills/`.
 | `gh-stack` | Creating or working in stacked branches/PRs, including rebasing, submitting and merging a stack. Apply the [project stack rules](docs/process/github.md#stacked-pull-requests) alongside it. |
 | `work-issue` | Taking one unassigned, highest-priority ready brain-kit issue through implementation and merge, or a blocked handoff. |
 | `triage-issues` | Preparing open brain-kit issues without `agent-ready`: resolve factual gaps, maintain prompts, and reconcile labels and epic membership. |
+| `decide-issues` | Settling open `needs: decision` questions with the maintainer interactively: options, pros, cons and a recommendation for each, then the rulings recorded on the issues and their labels updated. |
 | `test-health` | A recurring run that audits one batch of existing tests in depth, proves and lands the fixes, and records the metrics. |
 | `test-health-push` | One dedicated full pass of the suite: the `test-health` audit fanned out against an integration branch and landed as one pull request. |
 

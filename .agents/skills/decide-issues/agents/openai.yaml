@@ -1,0 +1,4 @@
+interface:
+  display_name: "Decide brain-kit issues"
+  short_description: "Settle open needs-decision questions with the maintainer"
+  default_prompt: "Use $decide-issues to take the maintainer through every open brain-kit issue labelled needs: decision, ask each open question interactively with its context, options, pros, cons and recommendation, record the rulings on the issues, and update the needs and agent-ready labels."
