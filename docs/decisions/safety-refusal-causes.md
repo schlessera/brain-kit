@@ -16,10 +16,13 @@ until it gave up, and nobody could tell from the text which cause it was.
 ## What was decided
 
 - Five causes (`SafetyAdmissionCause`, `packages/ui-sdk/src/server/admission-safety.ts`),
-  classified from the snapshot in one order: authority first, then the call's
-  own state, then recording (pending-only with a healthy own recorder, or
-  unavailable). Evidence and trust changes come last, from the fences that
-  compare snapshots.
+  classified from the snapshot in one order: authority first, then recording
+  (pending-only with a healthy own recorder, or unavailable), then the call's
+  own state. A call's own invalid state is named only when it is the sole
+  recording block (`AdmissionSafetySnapshot.callAdmissionValid`), so a pending
+  or lost recording keeps its cause; a retry as a new call then meets the
+  same recording state. Evidence and trust changes come last, from the
+  fences that compare snapshots.
 - Each text is fixed, says that nothing ran and names no state detail, because
   a model that may be prompt-injected reads it.
 - `STALE_SAFETY_ADMISSION` stays as the `authority_changed` text rather than a

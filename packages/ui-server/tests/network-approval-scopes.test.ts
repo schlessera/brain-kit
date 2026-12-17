@@ -1839,6 +1839,19 @@ test("a Network card revalidated on a turn whose recording gap became unreadable
     expect(card.request.networkCard!.revalidate(), "UNKNOWN_GAP_IS_RECORDING_UNAVAILABLE").toBe(
       SAFETY_ADMISSION_REFUSALS.recording_unavailable,
     );
+    // With the authority moved as well, the authority change is named first.
+    const real = t1.bridge.admissionSafety!;
+    t1.bridge.admissionSafety = {
+      ...real,
+      read: (excluded) => ({ ...real.read(excluded), authorityEpoch: "moved" }),
+    };
+    try {
+      expect(card.request.networkCard!.revalidate(), "GAP_AND_AUTHORITY_NAMES_AUTHORITY").toBe(
+        STALE_SAFETY_ADMISSION,
+      );
+    } finally {
+      t1.bridge.admissionSafety = real;
+    }
     h.db.exec("UPDATE safety_collections SET restricted_begin=0 WHERE turn_id='t-gap'");
   } finally {
     await t1.stop();
