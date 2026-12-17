@@ -10,21 +10,19 @@
  * and a matching `cron` root span in Activity.
  */
 import type { Database } from "bun:sqlite";
-import { existsSync } from "fs";
 
 import { createActivityStore } from "../activity/store.js";
-import { assertOperationalStateOutsideBrain } from "../brain/operational-state.js";
-import { openSharedUiDb } from "../db/client.js";
 import { brainCommandClass, type HostBoundary } from "../brain/host-boundary.js";
 import type { BrainModuleListPayload } from "./emit.js";
 import { startCronSpan } from "./activity.js";
 import { recordCronRun } from "./scheduler.js";
-
-/**
- * The job name the discovery outcome is recorded under. It has no `-`, so no
- * module job (always `<module>-<entry>`) can carry it.
- */
-export const MODULE_DISCOVERY_JOB_NAME = "modules";
+import {
+  MODULE_DISCOVERY_JOB_NAME,
+  messageOf,
+  oneLine,
+  writeCronRecord,
+  type CronRecordTarget,
+} from "./record.js";
 
 /**
  * Waits before the second and third attempts. Three attempts over about
@@ -53,18 +51,9 @@ interface DiscoveryOutcome {
   cause?: string;
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function tail(text: string, cap: number): string {
   const trimmed = text.trim();
   return trimmed.length <= cap ? trimmed : `…${trimmed.slice(-cap)}`;
-}
-
-/** Collapse a cause to one line, so it stays one stderr line and one cron_runs error. */
-function oneLine(text: string): string {
-  return text.replace(/\s*[\r\n]+\s*/g, " | ");
 }
 
 /**
@@ -205,48 +194,17 @@ function recordModuleDiscovery(db: Database, outcome: DiscoveryOutcome): void {
   store.rollupRun(runId);
 }
 
-interface PersistModuleDiscoveryOptions {
-  brainPath: string;
-  dbPath: string | undefined;
-  /**
-   * Whether any attempt qualified the native host. Only then may this create
-   * the UI database, as a job run does after the same qualification; an
-   * unqualified host records only into a database that already exists.
-   */
-  hostQualified: boolean;
-  /** The server's private-state layout (`privateStateLayout`, #4498), checked before anything is recorded. */
-  privateStatePaths?: readonly { setting: string; path: string }[];
+interface PersistModuleDiscoveryOptions extends CronRecordTarget {
   outcome: DiscoveryOutcome;
-  report: (line: string) => void;
 }
 
 /**
  * Record the outcome on the UI database the server shares, when there is one
- * this process may write: persistent, outside the brain, and either already
- * present or behind a qualified host. Returns whether it was recorded.
+ * this process may write ({@link writeCronRecord}). Returns whether it was
+ * recorded.
  */
 export function persistModuleDiscovery(options: PersistModuleDiscoveryOptions): boolean {
-  const { brainPath, dbPath, privateStatePaths, hostQualified, outcome, report } = options;
-  if (!dbPath || dbPath === ":memory:") return false;
-  let db: Database | undefined;
-  try {
-    assertOperationalStateOutsideBrain({
-      brainPath,
-      dbPath,
-      ...(privateStatePaths ? { privateStatePaths } : {}),
-    });
-    if (!hostQualified && !existsSync(dbPath)) return false;
-    db = openSharedUiDb(dbPath);
-    recordModuleDiscovery(db, outcome);
-    return true;
-  } catch (error) {
-    report(`module discovery outcome not recorded: ${oneLine(messageOf(error))}`);
-    return false;
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      /* Closing tracking cannot fail the crontab. */
-    }
-  }
+  return writeCronRecord(options, "module discovery outcome", (db) =>
+    recordModuleDiscovery(db, options.outcome),
+  );
 }
