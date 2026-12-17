@@ -99,6 +99,8 @@ afterEach(() => {
  * #5696 adds `CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off"` to every mode's flag
  * settings env: new sessions and nonpersistent runs pin the runtime's token
  * countdown off. Everything else stays byte-identical.
+ * #5705 adds the fixed optional-modules bullet to the end of the four
+ * interactive modes' append. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */
