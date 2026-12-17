@@ -323,6 +323,9 @@ describe("error signature (#5699)", () => {
     expect(errorSignature("x /srv/brain/checkpoints/7/a")).toBe("x <path>");
     expect(errorSignature("x /srv/brain/notes/a.md")).toBe("x /srv/brain/notes/a.md");
     expect(errorSignature(null)).toBeNull();
+    // Prefixed and letter-only hex ids are ids too (review of #6381).
+    expect(errorSignature("x 0xabc123de")).toBe(errorSignature("x 0xd4843def"));
+    expect(errorSignature("x deadbeef")).toBe(errorSignature("x feedface"));
   });
 
   test("a real change pushes once as failing differently; a second change inside a day does not", async () => {
@@ -443,6 +446,242 @@ describe("push cadence (#5699)", () => {
       run(db, store, "scrape", T0 + 7 * DAY);
       await tick(T0 + 7 * DAY + 60_000);
       expect(pushes).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("review findings on #6381 (#5699)", () => {
+  test("a job with cron history whose only run since success is still running raises nothing", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      run(db, store, "scrape", T0, { status: "success" });
+      await tick(T0 + 60_000);
+      // The process died: its row stays running and its span was closed interrupted.
+      run(db, store, "scrape", T0 + DAY, { status: "running", outcome: "interrupted" });
+      await tick(T0 + DAY + 60_000);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the daily limit on failing differently spans the job's items, not one item", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      const a = { error: "exit code 1; stderr tail: the bow will not bend" };
+      const b = { error: "exit code 2; stderr tail: the loom is unstrung" };
+      run(db, store, "scrape", T0, a);
+      await tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + HOUR, b);
+      await tick(T0 + HOUR + 60_000);
+      run(db, store, "scrape", T0 + 2 * HOUR, { status: "success" });
+      await tick(T0 + 2 * HOUR + 60_000);
+      run(db, store, "scrape", T0 + 3 * HOUR, a);
+      await tick(T0 + 3 * HOUR + 60_000);
+      run(db, store, "scrape", T0 + 4 * HOUR, b);
+      await tick(T0 + 4 * HOUR + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual([
+        "scrape failed",
+        "scrape is failing differently",
+        "scrape failed",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an upgrade replay does not raise a dismissed outage's coalesced run again", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      // The previous notifier: one intent for the first run, the second
+      // coalesced onto it inside the old quiet window, then dismissed.
+      const first = run(db, store, "scrape", T0);
+      store.rollupRun(first);
+      const second = run(db, store, "scrape", T0 + HOUR);
+      store.rollupRun(second);
+      db.query(
+        `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+         VALUES (?, 'failure', 'failure:scrape', 'scrape failed', 'Open to see the run.', 'sent', 1, ?, ?)`,
+      ).run(first, T0 + 60_000, T0 + 2 * HOUR);
+      const sql = readFileSync(
+        new URL("../migrations/128_notification_failure_items.sql", import.meta.url),
+        "utf8",
+      );
+      db.exec(sql.slice(sql.indexOf("-- Rows written before items existed")));
+      // First upgrade: no cursor yet, so every retained change replays.
+      await tick(T0 + 3 * HOUR);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a span-only job keeps its item when its earlier failure's detail was pruned", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      const fail = async (runId: string, at: number) => {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, {
+          outcome: "error",
+          reason: "push rejected",
+          endedAt: at + 1000,
+        });
+        await tick(at + 60_000);
+      };
+      await fail("ui-sync-1", T0);
+      const id = notifier.inbox()[0]!.id;
+      db.query("DELETE FROM activity_spans WHERE run_id = 'ui-sync-1'").run();
+      await fail("ui-sync-2", T0 + 9 * DAY);
+      expect(notifier.inbox().map((i) => i.id)).toEqual([id]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an orphaned run closed after a later success raises nothing", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      // The earlier run hangs; its row stays running and its span stays open.
+      db.query(
+        "INSERT INTO cron_runs (job_name, started_at, status) VALUES ('scrape', ?, 'running')",
+      ).run(T0);
+      store.startSpan({
+        spanId: "orphan:root",
+        runId: "orphan",
+        name: "cron scrape",
+        kind: "cron",
+        origin: "cron",
+        jobName: "scrape",
+        startedAt: T0,
+      });
+      run(db, store, "scrape", T0 + DAY, { status: "success" });
+      await tick(T0 + DAY + 60_000);
+      store.endSpan("orphan:root", { outcome: "interrupted", endedAt: T0 + DAY + HOUR });
+      await tick(T0 + DAY + 2 * HOUR);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a quiet failure does not postpone a failed delivery's retry", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      // The retry backoff reads the wall clock, so this test runs on it.
+      const start = Date.now() - 2 * HOUR;
+      run(db, store, "scrape", start);
+      await notifier.tick(start + 60_000);
+      const id = notifier.inbox()[0]!.id;
+      await notifier.markDelivered(id, "send_failed");
+      db.query("UPDATE notification_intents SET updated_at = ? WHERE id = ?").run(
+        Date.now() - 10 * 60_000,
+        id,
+      );
+      expect(notifier.pending().map((i) => i.id)).toEqual([id]);
+      run(db, store, "scrape", Date.now() - 60_000);
+      await notifier.tick(Date.now());
+      expect(notifier.pending().map((i) => i.id)).toEqual([id]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a delivery that settles after a newer push point leaves the newer push queued", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0, { error: "exit code 1; stderr tail: the bow will not bend" });
+      await notifier.tick(T0 + 60_000);
+      const inFlight = notifier.pending()[0]!;
+      run(db, store, "scrape", T0 + HOUR, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      await notifier.tick(T0 + HOUR + 60_000);
+      await notifier.markDelivered(inFlight.id, "sent", inFlight.pushCount);
+      expect(notifier.pending().map((i) => [i.id, i.title])).toEqual([
+        [inFlight.id, "scrape is failing differently"],
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a scheduled job's success leaves a compute failure of the same name alone", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      store.startSpan({
+        spanId: "compute-1",
+        runId: "compute-1",
+        name: "compute",
+        kind: "tool",
+        origin: "compute",
+        sessionId: "voyage",
+        jobName: "validate",
+        startedAt: T0,
+      });
+      store.endSpan("compute-1", { outcome: "error", endedAt: T0 + 1000 });
+      await tick(T0 + 60_000);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual(["compute-1"]);
+      run(db, store, "validate", T0 + HOUR, { status: "success" });
+      await tick(T0 + HOUR + 60_000);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual(["compute-1"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an item raised again is listed ahead of newer notices", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0, { error: "exit code 1; stderr tail: the bow will not bend" });
+      await notifier.tick(T0 + 60_000);
+      for (let i = 0; i < 50; i++) {
+        run(db, store, `job-${i}`, T0 + HOUR + i * 1000);
+        await notifier.tick(T0 + HOUR + i * 1000 + 500);
+      }
+      run(db, store, "scrape", T0 + 2 * HOUR, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      await notifier.tick(T0 + 2 * HOUR + 60_000);
+      expect(notifier.inbox(50)[0]!.tag).toBe("failure:scrape");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a span-only job's single failure says its count covers retained activity only", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      store.startSpan({
+        spanId: "ui-sync-1:root",
+        runId: "ui-sync-1",
+        name: "cron ui-sync",
+        kind: "cron",
+        origin: "cron",
+        jobName: "ui-sync",
+        startedAt: T0,
+      });
+      store.endSpan("ui-sync-1:root", {
+        outcome: "error",
+        reason: "push rejected",
+        endedAt: T0 + 1000,
+      });
+      await tick(T0 + 60_000);
+      expect(notifier.inbox()[0]!.body).toBe(
+        "Failed once. Counted from the last 7 days of activity. Open to see the run.",
+      );
     } finally {
       db.close();
     }
