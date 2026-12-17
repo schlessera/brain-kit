@@ -764,7 +764,8 @@ export async function handleChatMessage(
     ...(revision !== undefined ? { revision } : {}),
     ...(!sessionId && localExchanges?.length ? { localExchanges } : {}),
     ...(!sessionId && msg.handoffHooks ? { handoffHooks: msg.handoffHooks } : {}),
-    ...(!sessionId && msg.retried ? { retried: msg.retried } : {}),
+    // A Retry-on's first message, or a Retry of it (#5692).
+    ...((!sessionId || msg.isRetry) && msg.retried ? { retried: msg.retried } : {}),
     ...(work ? { work } : {}),
   });
   if (msg.historyOwnerId)

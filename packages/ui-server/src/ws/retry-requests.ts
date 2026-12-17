@@ -235,7 +235,9 @@ export function attachRetryRequest(
     !original ||
     last?.role !== "assistant" ||
     !last.failure ||
-    last.failure.message !== original.failureMessage
+    last.failure.message !== original.failureMessage ||
+    // A proven turn that is not the retained one is another failure with the same words (#5692).
+    (last.turnId !== undefined && last.turnId !== original.turnId)
   )
     return messages;
   return [

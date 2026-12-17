@@ -185,7 +185,10 @@ export const MessageBubble = memo(function MessageBubble({
             ? shellStartedAt !== null
               ? clockTime(shellStartedAt)
               : undefined
-            : clockTime(message.timestamp)
+            : // A retried message's time is when it was first sent, under it, and only when known (#5692).
+              isUser && message.retried
+              ? undefined
+              : clockTime(message.timestamp)
         }
         effort={
           isUser && message.thinkingLevel !== undefined

@@ -13,6 +13,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { withChatFiles } from "../src/attachments/context";
+import { attachRetryRequest } from "../src/ws/retry-requests";
 import { createPrincipal } from "../src/db/principals";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { httpContractApp } from "./helpers/http-contract-app";
@@ -855,6 +856,27 @@ test("Retry of a Retry-on destination's failed first turn replays its framed ima
   await until(() => h.starts.pi.length === 2);
   expect(h.starts.pi[1]!.prompt).toBe(h.starts.pi[0]!.prompt);
   expect(h.starts.pi[1]!.attachments).toEqual(h.starts.pi[0]!.attachments);
+  // The resent message is still the retried one, with its original send time, never a handoff card.
+  await until(
+    () =>
+      (
+        h.t.app.db
+          .query(
+            "SELECT COUNT(*) AS n FROM message_sources WHERE session_id = ? AND retried_offset IS NOT NULL",
+          )
+          .get(failed.sessionId) as { n: number }
+      ).n === 2,
+    "the Retry's message recorded as retried too",
+  );
+  const rows = h.t.app.db
+    .query(
+      "SELECT retried_offset, retried_sent_at FROM message_sources WHERE session_id = ? ORDER BY rowid",
+    )
+    .all(failed.sessionId);
+  expect(rows).toEqual([
+    { retried_offset: 0, retried_sent_at: source.sentAt! },
+    { retried_offset: 0, retried_sent_at: source.sentAt! },
+  ]);
 });
 
 test("a release whose write fails is tried again by itself, so the request is not lost", async () => {
@@ -935,4 +957,17 @@ test("a host that starts shutting down while the Retry-on is reserved gives the 
   } finally {
     delete (host as { closing?: boolean }).closing;
   }
+});
+
+test("a replayed failure of another proven turn never takes the retained request's handle, though its words match", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Brief me for the council." });
+  const failure = { errorClass: "rate_limit", status: 429, message: LIMIT.message };
+  const replay = (turnId: string) =>
+    attachRetryRequest(h.t.app.db, source.sessionId, [
+      { role: "user", content: "Brief me for the council.", toolCalls: [] },
+      { role: "assistant", content: "", toolCalls: [], failure, turnId },
+    ]).at(-1)!.retryOfTurnId;
+  expect(replay("turn-of-another-request")).toBeUndefined();
+  expect(replay(source.failedTurnId)).toBe(source.failedTurnId);
 });

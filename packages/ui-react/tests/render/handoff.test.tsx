@@ -26,6 +26,8 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnError } from "../../src/components/chat/turn-error.js";
 import { HandoffSheet } from "../../src/components/chat/handoff-sheet.js";
 import { HandoffCard, sentAtLabel } from "../../src/components/chat/handoff-links.js";
+import { retryLength } from "../../src/components/chat/handoff-sheet.js";
+import { clockTime } from "../../src/lib/format-time.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import { useChatStore } from "../../src/stores/chat-store.js";
@@ -1645,6 +1647,39 @@ describe("retry on another profile (#5692)", () => {
     expect(messages.at(-1)).toMatchObject({ failure: LIMIT, retryOfTurnId: "turn-failed" });
   });
 
+  test("a one-click retry answered while its chat was away is never sent again on return", async () => {
+    const { root, socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    // The chat is left; the host refuses meanwhile; the chat comes back.
+    cleanup();
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        requestId: sent.requestId,
+        message: "The chosen profile is no longer available. Choose another one.",
+      }),
+    );
+    render(
+      <BrainUiProvider root={root}>
+        <Page />
+      </BrainUiProvider>,
+    );
+    await flush();
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
+    expect(root.stores.handoff.getState().retryOutcome).toMatchObject({ kind: "refused" });
+    expect(root.stores.handoff.getState().sheet).toBeNull();
+  });
+
+  test("a long message this chat shows shortened is counted whole, and said to be sent in full", () => {
+    expect(retryLength("Telemachus spoke.")).toBe("17 characters");
+    expect(retryLength(`${"a".repeat(1000)}\n…[149000 chars elided]`)).toBe(
+      "150,000 characters, shortened here and sent in full",
+    );
+  });
+
   test("a refused one-click retry says why, and the next click is a new request", async () => {
     const { socket } = failedChat();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
@@ -1749,6 +1784,11 @@ describe("a retried first message (#5692)", () => {
     expect(document.querySelector("[data-retried-from]")!.textContent).toContain(
       `sent ${sentAtLabel(sentAt)}`,
     );
+  });
+
+  test("its header shows no time of its own: never the retry's or the reload's", () => {
+    renderMessage("Who sits on the council?", { offset: 0 });
+    expect(document.body.textContent).not.toContain(clockTime(0));
   });
 
   test("an image-only retried message still shows what it carried", () => {

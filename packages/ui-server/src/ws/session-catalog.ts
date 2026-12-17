@@ -445,6 +445,11 @@ export interface SessionCatalog {
    * Throws when unreadable.
    */
   carriedAttachments?(sessionId: string): { sourceSessionId: string; fileIds: string[] } | null;
+  /**
+   * A Retry-on destination's first message as its turn `turnId` recorded it (#5692): where the retried request
+   * starts and when it was first sent, so a Retry of that turn records the same. Null for any other message.
+   */
+  retriedMessage?(sessionId: string, turnId: string): { offset: number; sentAt?: number } | null;
   /** Mark such a destination as holding Google data from an unknown account. Settles false when not stored. */
   recordUnknownHandoff?(sessionId: string): Promise<boolean>;
   /** The destination already created for a handoff key, or null. */
@@ -1488,6 +1493,24 @@ export function createSessionCatalog(
       if (uncertain !== undefined)
         prints.push({ kind: "gap", key: "delivery_unknown", windows: null, recordedAt: uncertain });
       return { marks, prints };
+    },
+
+    retriedMessage(sessionId, turnId) {
+      const row = db()
+        .query(
+          "SELECT retried_offset, retried_sent_at FROM message_sources WHERE session_id = ? AND turn_id = ? AND retried_offset IS NOT NULL ORDER BY rowid LIMIT 1",
+        )
+        .get(sessionId, turnId) as {
+        retried_offset: number;
+        retried_sent_at: number | null;
+      } | null;
+      if (!row) return null;
+      return {
+        offset: row.retried_offset,
+        ...(typeof row.retried_sent_at === "number" && row.retried_sent_at > 0
+          ? { sentAt: row.retried_sent_at }
+          : {}),
+      };
     },
 
     carriedAttachments(sessionId) {

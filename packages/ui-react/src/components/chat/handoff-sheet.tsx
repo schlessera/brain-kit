@@ -117,6 +117,17 @@ export function HandoffSheet() {
 }
 
 /**
+ * How long the retried message is, as the host holds it (#5692). A long one this chat replayed shortened
+ * (`…[N chars elided]`) is counted whole and said to be shortened here: the host sends all of it.
+ */
+export function retryLength(text: string): string {
+  const cut = /\n…\[(\d+) chars elided\]$/.exec(text);
+  if (!cut) return `${text.length.toLocaleString()} characters`;
+  const whole = cut.index + Number(cut[1]);
+  return `${whole.toLocaleString()} characters, shortened here and sent in full`;
+}
+
+/**
  * One click on "Retry on <profile>" for a chat's first message (#5692): the
  * host's retained request is sent as it was, by reference, to a new linked
  * chat on that profile. Nothing to review, so nothing is drawn; the failure
@@ -148,6 +159,8 @@ function RetryOnSend({
     if (sent.current) return;
     sent.current = true;
     const store = root.stores.handoff.getState();
+    // Sent once per click: a remount while it is answered (or after) never sends it again (#5692).
+    if (store.phase.kind !== "review") return;
     // Checking an unanswered one only asks what became of its key: it never sends the request again.
     if (retry.checkOnly) {
       store.setPhase({ kind: "checking" });
@@ -965,7 +978,7 @@ function HandoffReview({
             <p className="text-[11px] text-muted-foreground">
               {[
                 retry.sentAt !== undefined ? `sent ${sentAtLabel(retry.sentAt)}` : null,
-                `${retry.text.length.toLocaleString()} characters`,
+                retryLength(retry.text),
                 retry.attachmentFiles?.length
                   ? `${retry.attachmentFiles.length} attached ${retry.attachmentFiles.length === 1 ? "file" : "files"}`
                   : null,

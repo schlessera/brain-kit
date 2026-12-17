@@ -190,6 +190,15 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         replayPrompt: reserved.prompt,
         isRetry: true,
+        // A Retry-on destination's first message stays one when retried (#5692).
+        ...(() => {
+          try {
+            const retried = catalog.retriedMessage?.(msg.sessionId, msg.failedTurnId);
+            return retried ? { retried } : {};
+          } catch {
+            return {};
+          }
+        })(),
         // The original's own send time, kept with it (#5692); absent when it was retained without one.
         ...(reserved.original?.sentAt !== undefined ? { sentAt: reserved.original.sentAt } : {}),
       });
