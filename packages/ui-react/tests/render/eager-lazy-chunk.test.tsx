@@ -28,6 +28,8 @@ import { LazyChunkBoundary } from "../../src/components/layout/lazy-chunk-bounda
 import { PolicyProposalReview } from "../../src/components/settings/policy-proposal-review.js";
 import { createMarkdownFallbackLoader } from "../../src/components/chat/use-markdown-highlight.js";
 import { useNow } from "../../src/hooks/use-now.js";
+import { useNotificationZoneRefresh } from "../../src/hooks/use-notification-zone.js";
+import { formatRelativeTime } from "../../src/lib/format-time.js";
 import { openApifySettings } from "../../src/lib/apify-focus.js";
 import type { LocalWork } from "../../src/lib/local-work.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
@@ -289,14 +291,14 @@ describe("eagerLazyChunk", () => {
       expect(view.container.textContent).not.toContain("raw-sender-secret");
       expect(view.container.querySelector('button[aria-label="Copy output"]')).toBeNull();
 
-      // Clicking Retry loads the heavy pack, registers Gmail, and renders safe visible-invisibles fallback.
+      // Browser `online` event automatically retries the heavy pack, registers Gmail, and renders safe visible-invisibles fallback.
       const retryBtn = Array.from(view.container.querySelectorAll('[role="button"], button')).find(
         (b) => b.textContent?.trim() === "Retry",
       );
       expect(retryBtn).toBeDefined();
       await act(async () => {
-        fireEvent.click(retryBtn!);
-        await new Promise((r) => setTimeout(r, 20));
+        window.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 25));
       });
       expect(view.container.querySelector('[role="alert"]')).toBeNull();
       expect(view.container.textContent).toContain("U+202E");
@@ -1714,6 +1716,79 @@ describe("eagerLazyChunk", () => {
       });
     } finally {
       root.dispose();
+    }
+  });
+
+  test("useNotificationZoneRefresh reports zone promptly on probe even when requestIdleCallback exists", async () => {
+    const zonePosts: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const parsed = new URL(String(url), "http://localhost/");
+        if (parsed.pathname === "/api/push/zone") {
+          zonePosts.push(parsed.pathname);
+          return Response.json({ ok: true });
+        }
+        return Response.json({});
+      },
+    });
+    const prevRic = Object.getOwnPropertyDescriptor(globalThis, "requestIdleCallback");
+    const prevCic = Object.getOwnPropertyDescriptor(globalThis, "cancelIdleCallback");
+    Object.defineProperty(globalThis, "requestIdleCallback", {
+      configurable: true,
+      writable: true,
+      value: () => 1,
+    });
+    Object.defineProperty(globalThis, "cancelIdleCallback", {
+      configurable: true,
+      writable: true,
+      value: () => {},
+    });
+    function ZoneProbe({ count }: { count: number }) {
+      useNotificationZoneRefresh(root.api, {
+        successfulProbeCount: count,
+        connected: true,
+        socketOpens: 1,
+      });
+      return null;
+    }
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <ZoneProbe count={1} />
+        </BrainUiProvider>,
+      );
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 25));
+      });
+      expect(zonePosts).toHaveLength(1);
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      if (prevRic) Object.defineProperty(globalThis, "requestIdleCallback", prevRic);
+      else Reflect.deleteProperty(globalThis, "requestIdleCallback");
+      if (prevCic) Object.defineProperty(globalThis, "cancelIdleCallback", prevCic);
+      else Reflect.deleteProperty(globalThis, "cancelIdleCallback");
+      root.dispose();
+    }
+  });
+
+  test("formatRelativeTime formats dates beyond a week with locale-aware Intl.DateTimeFormat", () => {
+    const prevDtf = Object.getOwnPropertyDescriptor(Intl, "DateTimeFormat");
+    const oldMs = Date.now() - 14 * 86_400_000;
+    try {
+      Object.defineProperty(Intl, "DateTimeFormat", {
+        configurable: true,
+        writable: true,
+        value: function MockDateTimeFormat() {
+          return { format: () => "12.07.2026" };
+        },
+      });
+      expect(formatRelativeTime(oldMs)).toBe("12.07.2026");
+    } finally {
+      if (prevDtf) Object.defineProperty(Intl, "DateTimeFormat", prevDtf);
     }
   });
 });

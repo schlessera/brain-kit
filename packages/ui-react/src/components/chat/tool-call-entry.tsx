@@ -192,9 +192,19 @@ function ToolCallEntryView({
     needsHeavyRenderer(toolCall.name) &&
     (resolved === null || resolved === GENERIC_RENDERER);
   useEffect(() => {
-    if (pendingHeavy && heavySnap.status === "loaded") {
+    if (!pendingHeavy) return;
+    if (heavySnap.status === "loaded") {
       void loadHeavyRenderers(root.renderers);
+      return;
     }
+    if (heavySnap.status !== "error" || typeof window === "undefined") return;
+    const retry = () => {
+      void loadHeavyRenderers(root.renderers);
+    };
+    window.addEventListener("online", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+    };
   }, [pendingHeavy, heavySnap.status, root.renderers]);
   const renderer: ToolRenderer = fallback
     ? fallbackRenderer(resolveQuietly(root.renderers, toolCall, backendId))

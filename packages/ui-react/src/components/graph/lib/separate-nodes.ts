@@ -206,7 +206,10 @@ export function separateNodes(
     const unitsPerPixel = Math.max(maxX - minX, maxY - minY, 1) / available;
     const invUnitsPerPixel = 1 / unitsPerPixel;
 
-    let maxAttractionStep = 0;
+    let gridMinX = minX;
+    let gridMaxX = maxX;
+    let gridMinY = minY;
+    let gridMaxY = maxY;
     if (pass < attractionPasses) {
       pullX.fill(0);
       pullY.fill(0);
@@ -235,21 +238,26 @@ export function separateNodes(
         const y = ys[i]!;
         // Average neighbor pulls so hubs cannot collapse the entire map;
         // a weak anchor retains the coarse structure of the source layout.
-        const stepX = pullX[i]! / degree + (anchorX[i]! - x) * anchorFactor;
-        const stepY = pullY[i]! / degree + (anchorY[i]! - y) * anchorFactor;
-        xs[i] = x + stepX;
-        ys[i] = y + stepY;
-        const step = Math.abs(stepX) + Math.abs(stepY);
-        if (step > maxAttractionStep) maxAttractionStep = step;
+        const nx = x + pullX[i]! / degree + (anchorX[i]! - x) * anchorFactor;
+        const ny = y + pullY[i]! / degree + (anchorY[i]! - y) * anchorFactor;
+        xs[i] = nx;
+        ys[i] = ny;
+        if (nx < gridMinX) gridMinX = nx;
+        else if (nx > gridMaxX) gridMaxX = nx;
+        if (ny < gridMinY) gridMinY = ny;
+        else if (ny > gridMaxY) gridMaxY = ny;
       }
     }
 
     const cellSize = (maxSize * 2 + maxGap) * unitsPerPixel;
     const invCellSize = 1 / cellSize;
     const stride = Math.ceil((maxY - minY) * invCellSize) + 3;
-    const gridW = Math.ceil((maxX - minX) * invCellSize) + 3;
-    const totalCells = (gridW + 2) * (stride + 2);
-    const useFlat = totalCells > 0 && totalCells <= MAX_FLAT_GRID;
+    const offsetX = Math.floor((gridMinX - minX) * invCellSize) - 2;
+    const offsetY = Math.floor((gridMinY - minY) * invCellSize) - 2;
+    const gridW = Math.floor((gridMaxX - minX) * invCellSize) - offsetX + 3;
+    const flatStride = Math.floor((gridMaxY - minY) * invCellSize) - offsetY + 3;
+    const totalCells = gridW * flatStride;
+    const useFlat = gridW > 0 && flatStride > 0 && totalCells > 0 && totalCells <= MAX_FLAT_GRID;
 
     let largestOverlap = 0;
 
@@ -261,58 +269,73 @@ export function separateNodes(
       }
       const head = flatHead;
       const tail = flatTail!;
-      const flatStride = stride + 2;
       let dirtyCount = 0;
+      let overflow: Map<string, number[]> | null = null;
+
+      const collide = (i: number, j: number, neigh: Set<number>, sizeI: number) => {
+        let x = xs[i]! - xs[j]!;
+        let y = ys[i]! - ys[j]!;
+        const clearance = neigh.has(j) ? linkedGap : gap;
+        const minimum = (sizeI + sizes[j]! + clearance + 0.05) * unitsPerPixel;
+        const squared = x * x + y * y;
+        if (squared >= minimum * minimum) return;
+        const distance = Math.sqrt(squared);
+        const overlap = (minimum - distance) * invUnitsPerPixel;
+        if (overlap > largestOverlap) largestOverlap = overlap;
+        if (distance < 1e-10) {
+          const angle = ((i * 137.508 + j * 37.1) * Math.PI) / 180;
+          x = Math.cos(angle);
+          y = Math.sin(angle);
+          const displacement = minimum * 0.5;
+          xs[i] = xs[i]! + x * displacement;
+          ys[i] = ys[i]! + y * displacement;
+          xs[j] = xs[j]! - x * displacement;
+          ys[j] = ys[j]! - y * displacement;
+        } else {
+          const displacement = (minimum - distance) / (2 * distance);
+          xs[i] = xs[i]! + x * displacement;
+          ys[i] = ys[i]! + y * displacement;
+          xs[j] = xs[j]! - x * displacement;
+          ys[j] = ys[j]! - y * displacement;
+        }
+      };
 
       for (let i = 0; i < n; i++) {
-        const cx = Math.floor((xs[i]! - minX) * invCellSize) + 1;
-        const cy = Math.floor((ys[i]! - minY) * invCellSize) + 1;
+        const rawCx = Math.floor((xs[i]! - minX) * invCellSize);
+        const rawCy = Math.floor((ys[i]! - minY) * invCellSize);
         const neigh = neighbors[i]!;
         const sizeI = sizes[i]!;
 
         for (let dx = -1; dx <= 1; dx++) {
-          const row = cx + dx;
-          if (row < 0 || row >= gridW + 2) continue;
+          const cellX = rawCx + dx;
+          const row = cellX - offsetX;
+          const rowInBounds = row >= 0 && row < gridW;
           const rowBase = row * flatStride;
           for (let dy = -1; dy <= 1; dy++) {
-            const col = cy + dy;
-            if (col < 0 || col >= flatStride) continue;
-            let j = head[rowBase + col]!;
-            while (j !== -1) {
-              let x = xs[i]! - xs[j]!;
-              let y = ys[i]! - ys[j]!;
-              const clearance = neigh.has(j) ? linkedGap : gap;
-              const minimum = (sizeI + sizes[j]! + clearance + 0.05) * unitsPerPixel;
-              const squared = x * x + y * y;
-              if (squared < minimum * minimum) {
-                const distance = Math.sqrt(squared);
-                const overlap = (minimum - distance) * invUnitsPerPixel;
-                if (overlap > largestOverlap) largestOverlap = overlap;
-                if (distance < 1e-10) {
-                  const angle = ((i * 137.508 + j * 37.1) * Math.PI) / 180;
-                  x = Math.cos(angle);
-                  y = Math.sin(angle);
-                  const displacement = minimum * 0.5;
-                  xs[i] = xs[i]! + x * displacement;
-                  ys[i] = ys[i]! + y * displacement;
-                  xs[j] = xs[j]! - x * displacement;
-                  ys[j] = ys[j]! - y * displacement;
-                } else {
-                  const displacement = (minimum - distance) / (2 * distance);
-                  xs[i] = xs[i]! + x * displacement;
-                  ys[i] = ys[i]! + y * displacement;
-                  xs[j] = xs[j]! - x * displacement;
-                  ys[j] = ys[j]! - y * displacement;
+            const cellY = rawCy + dy;
+            const col = cellY - offsetY;
+            if (rowInBounds && col >= 0 && col < flatStride) {
+              let j = head[rowBase + col]!;
+              while (j !== -1) {
+                collide(i, j, neigh, sizeI);
+                j = nextNode[j]!;
+              }
+            } else if (overflow !== null) {
+              const list = overflow.get(`${cellX},${cellY}`);
+              if (list) {
+                for (let k = 0; k < list.length; k++) {
+                  collide(i, list[k]!, neigh, sizeI);
                 }
               }
-              j = nextNode[j]!;
             }
           }
         }
 
-        const ncx = Math.floor((xs[i]! - minX) * invCellSize) + 1;
-        const ncy = Math.floor((ys[i]! - minY) * invCellSize) + 1;
-        if (ncx >= 0 && ncx < gridW + 2 && ncy >= 0 && ncy < flatStride) {
+        const rawNcx = Math.floor((xs[i]! - minX) * invCellSize);
+        const rawNcy = Math.floor((ys[i]! - minY) * invCellSize);
+        const ncx = rawNcx - offsetX;
+        const ncy = rawNcy - offsetY;
+        if (ncx >= 0 && ncx < gridW && ncy >= 0 && ncy < flatStride) {
           const key = ncx * flatStride + ncy;
           nextNode[i] = -1;
           if (head[key] === -1) {
@@ -323,6 +346,12 @@ export function separateNodes(
             nextNode[tail[key]!] = i;
             tail[key] = i;
           }
+        } else {
+          if (overflow === null) overflow = new Map();
+          const key = `${rawNcx},${rawNcy}`;
+          const list = overflow.get(key);
+          if (list) list.push(i);
+          else overflow.set(key, [i]);
         }
       }
 

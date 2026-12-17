@@ -89,8 +89,19 @@ function useLazyRenderers(
   }
   useEffect(() => {
     if (!needsHeavy || getLoadedHeavyModule()) return;
-    void loadHeavyRenderers(registry);
-  }, [needsHeavy, registry]);
+    if (heavySnap.status === "idle") {
+      void loadHeavyRenderers(registry);
+      return;
+    }
+    if (heavySnap.status !== "error" || typeof window === "undefined") return;
+    const retry = () => {
+      void loadHeavyRenderers(registry);
+    };
+    window.addEventListener("online", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+    };
+  }, [needsHeavy, heavySnap.status, registry]);
   // Bump the returned revision once heavy packs are registered on this active
   // view so memoized `ToolCallEntry` rows that first mounted while collapsed
   // re-resolve their renderer even when `heavyModule` was already cached.
