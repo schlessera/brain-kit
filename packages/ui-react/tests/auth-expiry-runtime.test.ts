@@ -26,6 +26,7 @@ import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { generateWav, AUDIO_FIXTURES } from "./browser/offline/audio-fixtures.ts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 // Warm auth expiry (#1018): real password routes, WebSocket revocation,
 // Chromium microphone and IndexedDB. A held transaction proves that capture
@@ -225,7 +226,7 @@ beforeAll(async () => {
     '<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Approaching Ithaca</name><trkseg><trkpt lat="0" lon="0"/><trkpt lat="0" lon="0.001"/></trkseg></trk></gpx>',
   );
   await writeFile(resolve(scratch, "microphone.wav"), generateWav(AUDIO_FIXTURES.note10s));
-  passwordHash = await Bun.password.hash(PASSWORD);
+  passwordHash = await testPasswordHash(PASSWORD);
   host = await hook.phase("host-start", () => startHost("ithaca.db"));
   browser = await hook.phase("chrome-launch", () =>
     launchTestBrowser(chromium, {

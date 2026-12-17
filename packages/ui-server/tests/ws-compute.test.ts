@@ -1,4 +1,5 @@
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 /**
@@ -83,7 +84,7 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
       {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
-        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
         COOKIE_SECRET: "odysseus-compute-cookie-secret-0123456789",
         BRAIN_UI_COMPUTE_KEYS: "boat=BOAT_CI_KEY",
       },

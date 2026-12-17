@@ -14,6 +14,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { createTestApp, type TestApp } from "./helpers/test-app.js";
 import { seedServingDb, writableTestConnection } from "./helpers/serving-seed.js";
+import { testPasswordHashSync } from "../../../tests/helpers/test-password";
 
 const SECRET = "intake-fixture-cookie-secret-0123456789";
 let fixture: TestApp;
@@ -31,7 +32,7 @@ beforeAll(async () => {
     env: {
       AUTH_MODE: "password",
       BRAIN_UI_INBOX_POKE_TOKEN_FILE: undefined,
-      BRAIN_UI_PASSWORD_HASH: Bun.password.hashSync("odysseus-fixture"),
+      BRAIN_UI_PASSWORD_HASH: testPasswordHashSync("odysseus-fixture"),
       COOKIE_SECRET: SECRET,
     },
     appOptions: {

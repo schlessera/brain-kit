@@ -361,14 +361,14 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
 
   const maxSnapshots =
     limits.maxOutgoingSnapshots ?? SESSION_DRAFT_LIMITS.maxOutgoingSnapshots ?? 10;
-  const selectDraft = db.prepare(
+  const selectDraft = db.query(
     "SELECT draft_id, session_id, revision, text, attachment_ids, file_ids, outgoing_snapshots, updated_at, deleted_at FROM session_drafts WHERE draft_id = ?",
   );
-  const selectAttachments = db.prepare(
+  const selectAttachments = db.query(
     "SELECT attachment_id, mime, name, bytes, size_bytes, attached FROM session_draft_attachments WHERE draft_id = ?",
   );
   /** What a save needs, from the covering index: never the image BLOBs. */
-  const selectAttachmentSizes = db.prepare(
+  const selectAttachmentSizes = db.query(
     "SELECT attachment_id, size_bytes, attached FROM session_draft_attachments WHERE draft_id = ?",
   );
 

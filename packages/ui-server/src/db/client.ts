@@ -100,7 +100,6 @@ interface MigrationEntry {
 
 interface MigrationBatch {
   readonly afterSplit: boolean;
-  readonly journal: boolean;
   readonly entries: MigrationEntry[];
 }
 
@@ -127,10 +126,13 @@ function loadMigrations(migrationsDir: string, files: readonly string[]): Loaded
     journal: file.endsWith(".journal.sql"),
     afterSplit: file.slice(0, JOURNAL_SPLIT_MIGRATION.length) > JOURNAL_SPLIT_MIGRATION,
   }));
-  // Batch contiguous runs of same-schema migrations in strict filename order so
-  // a failing journal migration can never leave later main migrations committed
-  // and migration logs stay in exact sorted order. If a pre-split journal
-  // migration exists, disable batching so the sequential loop handles it.
+  // Batch contiguous pre-split and post-split migrations in strict filename
+  // order so a failing journal migration rolls back the whole batch without
+  // leaving later main migrations committed, and migration logs stay in exact
+  // sorted order. Both `main` and `journal` share this connection, so one
+  // atomic post-split transaction preserves schema-isolation checks while
+  // avoiding 20+ alternating WAL fsyncs. If a pre-split journal migration
+  // exists, disable batching so the sequential loop handles it.
   const batches: MigrationBatch[] = [];
   for (const entry of entries) {
     if (!entry.afterSplit && entry.journal) {
@@ -138,10 +140,10 @@ function loadMigrations(migrationsDir: string, files: readonly string[]): Loaded
       break;
     }
     const last = batches.at(-1);
-    if (last && last.afterSplit === entry.afterSplit && last.journal === entry.journal) {
+    if (last && last.afterSplit === entry.afterSplit) {
       last.entries.push(entry);
     } else {
-      batches.push({ afterSplit: entry.afterSplit, journal: entry.journal, entries: [entry] });
+      batches.push({ afterSplit: entry.afterSplit, entries: [entry] });
     }
   }
   const loaded: LoadedMigrations = {
@@ -209,25 +211,24 @@ function runMigrations(database: Database, log?: Logger) {
           moved = true;
         }
         database.transaction(() => {
-          const insert = batch.journal ? insertJournal : insertMain;
           for (const entry of batch.entries) {
             log?.emit({
               severityText: "INFO",
               body: "applying migration",
               attributes: { file: entry.file },
             });
-            const uiSchema = batch.journal
+            const uiSchema = entry.journal
               ? (schemaVersion.get() as { schema_version: number }).schema_version
               : 0;
             database.exec(entry.sql);
             if (
-              batch.journal &&
+              entry.journal &&
               (schemaVersion.get() as { schema_version: number }).schema_version !== uiSchema
             )
               throw new Error(
                 `Journal migration ${entry.file} changed the UI database; create journal objects as journal.<name>.`,
               );
-            insert.run(entry.file, Date.now());
+            (entry.journal ? insertJournal : insertMain).run(entry.file, Date.now());
           }
         })();
       }

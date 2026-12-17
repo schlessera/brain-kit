@@ -36,6 +36,7 @@ import { createGitHubReferenceAccess } from "../src/brain/github-reference-acces
 import { createTrustGitHubIdentity } from "../src/brain/trust-github-identity.js";
 import { createPrincipal, revokePrincipal } from "../src/db/principals.js";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
@@ -385,7 +386,7 @@ test("real HTTP login/owner/CSRF boundary rejects ambient, agent, forged-card an
     secret = "fictional-cookie-secret-for-ithaca-tests";
   const config = resolveServerConfig({
     AUTH_MODE: "password",
-    BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(password),
+    BRAIN_UI_PASSWORD_HASH: await testPasswordHash(password),
     COOKIE_SECRET: secret,
   });
   const auth: AuthRuntime = { ...config.auth, host: "127.0.0.1" };
@@ -919,7 +920,7 @@ test("real HTTP GitHub Settings CRUD compares browser IDs with fresh host metada
     secret = "fictional-cookie-secret-for-ithaca-tests";
   const config = resolveServerConfig({
     AUTH_MODE: "password",
-    BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(password),
+    BRAIN_UI_PASSWORD_HASH: await testPasswordHash(password),
     COOKIE_SECRET: secret,
   });
   const auth: AuthRuntime = { ...config.auth, host: "127.0.0.1" };

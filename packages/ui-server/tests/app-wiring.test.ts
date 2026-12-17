@@ -28,6 +28,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { createUiDb } from "../src/db/client";
 import { createHealthRoutes } from "../src/routes/health";
 import { resolveAmbientPrincipal, resolvePrincipal } from "../src/db/principals";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 // Hermetic wiring test: boots the real app in a deployed-like config and asserts
 // the wiring that the three prod lockouts (auth-guard ordering, CORS, WS origin)
@@ -108,7 +109,7 @@ afterEach(closeOwnedApps);
 
 beforeAll(async () => {
   for (const key of ENV) saved[key] = process.env[key];
-  passwordHash = await Bun.password.hash(PASSWORD);
+  passwordHash = await testPasswordHash(PASSWORD);
   process.env.AUTH_MODE = "password";
   process.env.BRAIN_UI_PASSWORD_HASH = passwordHash;
   process.env.COOKIE_SECRET = "test-cookie-secret-0123456789abcdef";

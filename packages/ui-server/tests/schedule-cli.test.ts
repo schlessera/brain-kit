@@ -16,6 +16,7 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { PROMPT, SCOPE } from "./helpers/schedule-fixture.js";
 import { createTestApp, type TestApp } from "./helpers/test-app.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
+import { testPasswordHashSync } from "../../../tests/helpers/test-password";
 
 const SECRET = "schedule-cli-fixture-cookie-secret-0123";
 const CLI = join(import.meta.dir, "../../core/src/cli/brain.ts");
@@ -56,7 +57,7 @@ beforeAll(async () => {
   fixture = await createTestApp({
     env: {
       AUTH_MODE: "password",
-      BRAIN_UI_PASSWORD_HASH: Bun.password.hashSync("odysseus-fixture"),
+      BRAIN_UI_PASSWORD_HASH: testPasswordHashSync("odysseus-fixture"),
       COOKIE_SECRET: SECRET,
       BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS: "https://inference.example",
     },

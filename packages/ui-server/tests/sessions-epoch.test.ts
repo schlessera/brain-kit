@@ -17,6 +17,7 @@ import {
   type PasskeyContext,
 } from "../src/middleware/passkeys";
 import { ClientSet, type WSContext } from "../src/ws/clients";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const PASSWORD = "correct horse battery staple";
 const SECRET = "test-cookie-secret-0123456789abcdef";
@@ -35,7 +36,7 @@ function revokerFor(clients: ClientSet) {
 }
 
 beforeAll(async () => {
-  hash = await Bun.password.hash(PASSWORD);
+  hash = await testPasswordHash(PASSWORD);
   db = createUiDb(DB_PATH);
 });
 

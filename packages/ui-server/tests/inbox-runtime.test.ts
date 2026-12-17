@@ -27,6 +27,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const START = Date.UTC(2026, 9, 1);
 const worker = join(import.meta.dir, "fixtures/inbox-runtime-worker.ts");
@@ -425,7 +426,7 @@ async function boot(mode: string, tokenFile: string | null = join(dir, "poke.tok
         BRAIN_UI_DANGEROUSLY_DISABLE_AUTH: "1",
         TRUST_PROXY: "1",
         BRAIN_UI_PASSWORD_HASH:
-          mode === "password" ? await Bun.password.hash("fixture-password") : undefined,
+          mode === "password" ? await testPasswordHash("fixture-password") : undefined,
         COOKIE_SECRET: "fixture-cookie-secret-for-inbox-only",
         BRAIN_UI_INBOX_POKE_TOKEN_FILE: tokenFile ?? undefined,
       },

@@ -66,11 +66,18 @@ test("only hosted single-workspace pack, browser, and prepared unit builds opt i
       .some((command) => command.argv.includes("--jobs=2")),
   ).toBe(false);
   expect(await Bun.file(join(ROOT, "scripts/unit-workers.ts")).text()).not.toContain("--jobs=2");
-  // #5178 Q1+Q2: hosted 2-worker unit shards opt into one shared prepared overlay tree (--jobs=2 in unit-prepared-tree.ts).
-  const hostedUnit = categoryCommands("unit", plan, ROOT, "1/4", 2)[0]!;
-  expect(hostedUnit.argv.slice(1, 3), "HOSTED_UNIT_SHARDS_USE_PREPARED_TREE").toEqual([
+  // #5808 D3: hosted 3-worker unit shards opt into one shared prepared overlay tree (--jobs=2 in unit-prepared-tree.ts).
+  const hostedUnit = categoryCommands("unit", plan, ROOT, "1/4")[0]!;
+  expect(hostedUnit.argv.slice(1, 4), "HOSTED_UNIT_SHARDS_USE_PREPARED_TREE_3_WORKERS").toEqual([
     join(ROOT, "scripts/unit-workers.ts"),
     "--prepared-tree",
+    "--workers=3",
+  ]);
+  const twoWorkerUnit = categoryCommands("unit", plan, ROOT, "1/4", 2)[0]!;
+  expect(twoWorkerUnit.argv.slice(1, 4), "HOSTED_UNIT_SHARDS_ALLOW_2_WORKERS").toEqual([
+    join(ROOT, "scripts/unit-workers.ts"),
+    "--prepared-tree",
+    "--workers=2",
   ]);
   expect(await Bun.file(join(ROOT, "scripts/unit-prepared-tree.ts")).text()).toContain("jobs: 2");
   expect(await Bun.file(join(ROOT, "scripts/unit-queue-worker.ts")).text()).not.toContain(
@@ -374,7 +381,9 @@ test("hosted global commands retain the full local inventory and real offline na
   expect(categoryCommands("unit", plan, ROOT, "1/4", 1)[0]!.argv).not.toContain(
     join(ROOT, "scripts/unit-workers.ts"),
   );
-  expect(() => categoryCommands("unit", plan, ROOT, "1/4", 4)).toThrow("supports 1 or 2 workers");
+  expect(() => categoryCommands("unit", plan, ROOT, "1/4", 4)).toThrow(
+    "supports 1, 2 or 3 workers",
+  );
   expect(unit.argv.filter((arg) => arg.endsWith(".test.ts")).length).toBeGreaterThan(100);
   expect(categoryCommands("layout", plan, ROOT, "1/3").at(-1)!.argv.at(-1)).toBe("--shard=1/3");
 });
@@ -954,26 +963,33 @@ test("the completed unit inventory merges the ordinary and current-head Docker r
   mkdirSync(join(root, "tmp"));
   const files = ["tests/ordinary.test.ts", "scripts/tests/workspace-lease.test.ts"];
   const checkout = { sha: "a".repeat(40), tree: "b".repeat(40), parents: ["c".repeat(40)] };
-  const report = (file: string) => {
+  const report = (file: string, prefix = "") => {
     writeFileSync(
-      join(root, "tmp/unit-report.xml"),
+      join(root, `tmp/${prefix}unit-report.xml`),
       `<testsuites tests="1" failures="0" skipped="0" assertions="1" time="0.1"><testsuite name="${file}" file="${file}"><testcase name="real case"/></testsuite></testsuites>`,
     );
     writeFileSync(
-      join(root, "tmp/unit-timings.json"),
+      join(root, `tmp/${prefix}unit-timings.json`),
       JSON.stringify({ version: 1, files: { [file]: 100 } }),
     );
   };
   writeFileSync(
-    join(root, "tmp/proof-checkout.json"),
+    join(root, "tmp/docker-driver-proof-checkout.json"),
     JSON.stringify({ category: "unit", checkout, shard: "1/1", files }),
   );
-  report(files[1]!);
+  report(files[1]!, "docker-driver-");
   await completeUnitReport(root, files, checkout, "1/1", true);
   report(files[0]!);
   const merged = await completeUnitReport(root, files, checkout, "1/1", false);
   expect(merged.files, "MERGED_UNIT_INVENTORY_INCLUDES_DOCKER").toEqual([...files].sort());
   expect(merged.tests).toBe(2);
+});
+
+test("docker-driver unit commands write separate docker-driver-* reports so they can overlap unit workers", () => {
+  const plan = planChecks(["package.json"], workspaces(ROOT));
+  const dockerCmd = categoryCommands("unit", plan, ROOT, undefined, 3, true)[0]!;
+  expect(dockerCmd.argv).toContain("--reporter-outfile=tmp/docker-driver-unit-report.xml");
+  expect(dockerCmd.argv).toContain("--timings=tmp/docker-driver-unit-timings.json");
 });
 
 test("Chrome cold-start warm-up runs only on non-docker unit/determinism runs containing Chrome-driving tests (#5175)", () => {

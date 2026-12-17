@@ -19,6 +19,7 @@ import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/nat
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 // The work context kept on this device (#1014), end to end: the real app in
 // password mode, the public ConnectionGate and ChatPage, real Chrome and its
@@ -216,7 +217,7 @@ beforeAll(async () => {
     );
   }
   await writeFile(resolve(scratch, "shroud.png"), SHROUD);
-  passwordHash = await Bun.password.hash(PASSWORD);
+  passwordHash = await testPasswordHash(PASSWORD);
   host = await hook.phase("host-start", () => startHost("ithaca.db"));
   browser = await hook.phase("chrome-launch", () =>
     launchTestBrowser(chromium, {

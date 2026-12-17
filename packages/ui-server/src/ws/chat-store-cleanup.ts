@@ -45,7 +45,13 @@ const run = (
   values: readonly string[],
   ...before: (string | number)[]
 ) => {
-  if (values.length) db.prepare(sql.replace("(?)", `(${marks(values)})`)).run(...before, ...values);
+  if (!values.length) return;
+  const stmt = db.prepare(sql.replace("(?)", `(${marks(values)})`));
+  try {
+    stmt.run(...before, ...values);
+  } finally {
+    stmt.finalize();
+  }
 };
 
 /** Session projections that carry readable text, digests of it, or classified copies. */

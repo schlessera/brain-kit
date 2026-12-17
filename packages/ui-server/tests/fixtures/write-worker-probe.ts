@@ -15,11 +15,24 @@ const unfinalized: Statement[] = [];
  * holding the write lock: SQLite keeps a closed connection alive while a
  * statement on it is unfinalized, here until the thread exits (#4369).
  */
-export function setup(db: Database, options: { table: string; outliveClose?: boolean }) {
+export function setup(
+  db: Database,
+  options: { table: string; outliveClose?: boolean; throwOnClose?: boolean },
+) {
   db.exec(`CREATE TABLE IF NOT EXISTS ${options.table} (n INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL)`);
   const insert = (label: string) => db.query(`INSERT INTO ${options.table} (label) VALUES (?)`).run(label).changes;
   return {
-    close() { if (options.outliveClose) { unfinalized.push(db.prepare("SELECT 1")); db.exec("BEGIN IMMEDIATE"); } },
+    close() {
+      if (options.outliveClose) {
+        unfinalized.push(db.prepare("SELECT 1"));
+        db.exec("BEGIN IMMEDIATE");
+      }
+      if (options.throwOnClose) throw new Error("Odysseus channel close failed");
+    },
+    /** Leaks an unfinalized prepared statement without opening a transaction (#4369). */
+    leakStatement() {
+      unfinalized.push(db.prepare("SELECT 1"));
+    },
     gate(entered:Int32Array,release:Int32Array){enter(entered);if(Atomics.wait(release,0,0,watchdogMs(10000))==='timed-out')throw new Error('Odysseus gate watchdog expired');},
     log(label: string) { return db.transaction(() => insert(label)).immediate(); },
     /** Holds the commit for `ms`, as a slow fsync would; `entered` is set once it holds the write transaction. */

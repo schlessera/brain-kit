@@ -484,15 +484,90 @@ type Pending = {
   revive?: (error: WireError) => Error | undefined;
 };
 
+type PooledBunWorker = Worker & { ref(): void; unref(): void };
+type WorkerReply = MessageEvent<{ id: number; ok: boolean; value?: unknown; error?: WireError }>;
+
+interface WorkerSlot {
+  worker: PooledBunWorker;
+  exited: Promise<void>;
+  closed: boolean;
+  errored: boolean;
+  nextId: number;
+  moduleCount: number;
+  onMessage?: (event: WorkerReply) => void;
+  onError?: (event: ErrorEvent) => void;
+  onClose?: () => void;
+}
+
+/**
+ * Bounded pool of clean, already-loaded write-worker threads. Every pooled
+ * thread has closed its previous SQLite connection via `db.close(true)` with
+ * zero unfinalized statements and no open transaction or error state; any
+ * unclean close or error terminates its thread immediately instead (#4369).
+ */
+const IDLE_WORKER_POOL_MAX = 6;
+const idleWorkerPool: WorkerSlot[] = [];
+
+function removeIdleWorker(slot: WorkerSlot): void {
+  const index = idleWorkerPool.indexOf(slot);
+  if (index >= 0) idleWorkerPool.splice(index, 1);
+}
+
+function acquireWorkerSlot(preferWarm: boolean): WorkerSlot {
+  for (let i = idleWorkerPool.length - 1; i >= 0; i--) {
+    if (idleWorkerPool[i]!.closed || idleWorkerPool[i]!.errored) idleWorkerPool.splice(i, 1);
+  }
+  if (idleWorkerPool.length > 0) {
+    let bestIndex = 0;
+    for (let i = 1; i < idleWorkerPool.length; i++) {
+      const better = preferWarm
+        ? idleWorkerPool[i]!.moduleCount > idleWorkerPool[bestIndex]!.moduleCount
+        : idleWorkerPool[i]!.moduleCount < idleWorkerPool[bestIndex]!.moduleCount;
+      if (better) bestIndex = i;
+    }
+    return idleWorkerPool.splice(bestIndex, 1)[0]!;
+  }
+  const worker = new Worker(THREAD) as PooledBunWorker;
+  let resolveExited!: () => void;
+  const exited = new Promise<void>((resolve) => {
+    resolveExited = resolve;
+  });
+  const slot: WorkerSlot = {
+    worker,
+    exited,
+    closed: false,
+    errored: false,
+    nextId: 0,
+    moduleCount: 0,
+  };
+  worker.onmessage = (event: WorkerReply) => {
+    slot.onMessage?.(event);
+  };
+  worker.onerror = (event) => {
+    slot.errored = true;
+    event.preventDefault?.();
+    removeIdleWorker(slot);
+    if (slot.onError) slot.onError(event);
+    else worker.terminate();
+  };
+  worker.addEventListener("close", () => {
+    slot.closed = true;
+    removeIdleWorker(slot);
+    slot.onClose?.();
+    resolveExited();
+  });
+  return slot;
+}
+
 function workerWriter(path: string, attach: readonly AttachedDatabase[]): SqliteWriter {
-  const worker = new Worker(THREAD) as Worker & { ref(): void; unref(): void };
+  const slot = acquireWorkerSlot(attach.length > 0);
+  const { worker } = slot;
   const pending = new Map<number, Pending>();
   const observers = new Set<SettlementObserver>();
   const observed = (id: number, waiting: boolean) => {
     for (const observer of observers) observer(id, waiting);
   };
-  let next = 0,
-    channels = 0,
+  let channels = 0,
     closing: Promise<void> | undefined,
     exiting: number | undefined,
     stopped: Error | undefined;
@@ -510,9 +585,7 @@ function workerWriter(path: string, attach: readonly AttachedDatabase[]): Sqlite
     }
     reference();
   };
-  worker.onmessage = (
-    event: MessageEvent<{ id: number; ok: boolean; value?: unknown; error?: WireError }>,
-  ) => {
+  slot.onMessage = (event) => {
     const waiter = pending.get(event.data.id);
     if (!waiter) return;
     pending.delete(event.data.id);
@@ -521,20 +594,15 @@ function workerWriter(path: string, attach: readonly AttachedDatabase[]): Sqlite
     else waiter.reject(decodeError(event.data.error!, waiter.revive));
     reference();
   };
-  worker.onerror = (event) => {
-    event.preventDefault?.();
+  slot.onError = (event) => {
     stop(new SqliteWriterClosed(`The SQLite write worker failed: ${event.message}`));
   };
-  // Settles once the thread has exited, even before close() asks.
-  const exited = new Promise<void>((resolve) =>
-    worker.addEventListener("close", () => {
-      stop(new SqliteWriterClosed());
-      resolve();
-    }),
-  );
+  slot.onClose = () => {
+    stop(new SqliteWriterClosed());
+  };
   function send<T>(message: Record<string, unknown>, revive?: Pending["revive"]): Promise<T> {
     if (stopped) return Promise.reject(stopped);
-    const id = ++next;
+    const id = ++slot.nextId;
     const result = new Promise<T>((resolve, reject) =>
       pending.set(id, { resolve: resolve as (value: unknown) => void, reject, revive }),
     );
@@ -553,6 +621,7 @@ function workerWriter(path: string, attach: readonly AttachedDatabase[]): Sqlite
       revive?: WireErrorReviver,
     ): WriteChannel<P> {
       const channel = ++channels;
+      if (channels > slot.moduleCount) slot.moduleCount = channels;
       let open = true;
       const ready = send<void>({ kind: "register", channel, module: module.url, options }, revive);
       ready.catch(() => {});
@@ -575,15 +644,31 @@ function workerWriter(path: string, attach: readonly AttachedDatabase[]): Sqlite
     },
     close() {
       return (closing ??= (async () => {
-        await send({ kind: "close" }).catch(() => {});
+        const closedCleanly = await send<{ reusable?: boolean }>({ kind: "close" })
+          .then((reply) => reply?.reusable === true)
+          .catch(() => false);
         stop(new SqliteWriterClosed());
-        // A statement the thread never finalized keeps its connection, and any
-        // lock it holds, alive past the reply until the thread exits. Cleanup
-        // guards bound that wait like a pending request.
-        const exit = (exiting = ++next);
+        slot.onMessage = undefined;
+        slot.onError = undefined;
+        slot.onClose = undefined;
+        if (
+          closedCleanly &&
+          !slot.errored &&
+          !slot.closed &&
+          idleWorkerPool.length < IDLE_WORKER_POOL_MAX
+        ) {
+          worker.unref();
+          idleWorkerPool.push(slot);
+          return;
+        }
+        // A statement the thread never finalized, an open transaction, an
+        // error, or a full pool never returns to the pool: terminate the
+        // thread and wait for exit so no connection or lock survives (#4369).
+        // Cleanup guards bound that wait like a pending request.
+        const exit = (exiting = ++slot.nextId);
         observed(exit, true);
         worker.terminate();
-        await exited;
+        await slot.exited;
         exiting = undefined;
         observed(exit, false);
       })());

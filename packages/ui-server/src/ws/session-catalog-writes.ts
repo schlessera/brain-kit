@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { safetyCatalogCreated } from "../governance/safety-store.js";
 import { openDialogue, appendDialogue, bindDialogue, closeDialogue } from "./dialogue-storage.js";
 /**
@@ -34,7 +35,6 @@ import {
 } from "../activity/store.js";
 import { workerActivity, type ActivityWriteOptions } from "../activity/store-writes.js";
 import { createModelPricing } from "../pricing/model-pricing.js";
-import { resolveStandalonePricingConfig } from "../config/env.js";
 import {
   allocateClaudeTitleUsage,
   reconcileClaudeUsage,
@@ -45,7 +45,15 @@ import { saveMessageSource, saveEffectiveThinkingLevel } from "./message-sources
 import { markLocalExchangesDelivered, saveLocalExchange } from "./local-exchanges.js";
 import * as retries from "./retry-requests.js";
 import * as work from "./session-work.js";
-import { saveTurnFailure, type RecordedTurnFailure } from "./turn-failures.js";
+import { saveTurnFailure, type RecordedTurnFailure } from "./turn-failure-store.js";
+
+const requireSibling = createRequire(import.meta.url);
+function loadStandalonePricingConfig(): { brainPath: string; enabled: boolean; ttlMs: number } {
+  const { resolveStandalonePricingConfig } = requireSibling("../config/env.js") as {
+    resolveStandalonePricingConfig(): { brainPath: string; enabled: boolean; ttlMs: number };
+  };
+  return resolveStandalonePricingConfig();
+}
 
 import { saveConversationEpoch, saveConversationTask } from "./conversation-storage.js";
 import {
@@ -290,7 +298,7 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
         return { store, pricing: () => pricing };
       }
       let standalone: RollupPricing | undefined;
-      const fallback = () => (standalone ??= createModelPricing(resolveStandalonePricingConfig()));
+      const fallback = () => (standalone ??= createModelPricing(loadStandalonePricingConfig()));
       if (!options.activity) {
         const pricing = fallback();
         return { store: createActivityStore(db, { pricing }), pricing: () => pricing };

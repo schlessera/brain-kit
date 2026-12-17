@@ -13,6 +13,7 @@ import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/nat
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 import { artifactRecoveryCapture } from "./fixtures/artifact-recovery-capture.ts";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const executablePath = chromePath("artifact-recovery-runtime.test.ts");
 // Every test in this file drives Chrome; without one they all skip.
@@ -59,7 +60,7 @@ function pdf(): Uint8Array {
 
 beforeAll(async () => {
   if (!executablePath) return;
-  passwordHash = await Bun.password.hash(password);
+  passwordHash = await testPasswordHash(password);
   // The invocation owns fresh package output; client bundling stays fresh in the host.
   host = await startRuntimeHost({
     file: "artifact-recovery-runtime.test.ts",

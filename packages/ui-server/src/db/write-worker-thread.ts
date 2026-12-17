@@ -2,8 +2,15 @@
  * The write worker's thread (#2814): one write connection, opened at
  * `synchronous=FULL`, running registered procedures one at a time in the
  * order their calls arrived. Nothing here decides what is written.
+ *
+ * On clean close — zero unfinalized `db.prepare()` statements, no open
+ * transaction, no dirty/error state, and `db.close(true)` succeeding — the
+ * thread reports `{ reusable: true }` so the parent may keep it in a small
+ * bounded idle pool with its module graph already loaded. Any leaked statement,
+ * open transaction, close failure or unexpected error reports `{ reusable: false }`
+ * and the parent immediately terminates the thread and waits for exit (#4369).
  */
-import { Database } from "bun:sqlite";
+import { Database, type Statement } from "bun:sqlite";
 
 import { encodeError, type WriteModule, type WriteProcedures } from "./write-worker.js";
 import { installFullSyncGuard, type FullSyncGuard } from "./write-worker-guard.js";
@@ -12,9 +19,30 @@ declare const self: Worker;
 
 let db: Database | undefined;
 let guard: FullSyncGuard | undefined;
+let dirty = false;
+const preparedStatements = new Set<WeakRef<Statement>>();
 const channels = new Map<number, WriteProcedures | { failed: unknown }>();
 
+function isStatementFinalized(statement: Statement): boolean {
+  return (statement as Statement & { isFinalized?: boolean }).isFinalized === true;
+}
+
+function hasUnfinalizedStatements(): boolean {
+  for (const ref of preparedStatements) {
+    const statement = ref.deref();
+    if (!statement || isStatementFinalized(statement)) {
+      preparedStatements.delete(ref);
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function open(path: string, attach: { schema: string; path: string }[]): Database {
+  if (dirty || db) throw new Error("The SQLite write worker is not clean for reuse.");
+  preparedStatements.clear();
+  channels.clear();
   const connection = new Database(path, { readwrite: true, create: false });
   try {
     connection.exec("PRAGMA busy_timeout = 5000");
@@ -30,9 +58,22 @@ function open(path: string, attach: { schema: string; path: string }[]): Databas
     }
     connection.exec("PRAGMA foreign_keys = ON");
     guard = installFullSyncGuard(connection, schemas);
+    // Track every caller-owned `.prepare()` statement so a leaked unfinalized
+    // statement is always detected before close and never pooled (#4369).
+    const guardedPrepare = connection.prepare.bind(connection);
+    connection.prepare = ((...args: Parameters<Database["prepare"]>) => {
+      const statement = Reflect.apply(guardedPrepare, connection, args);
+      preparedStatements.add(new WeakRef(statement));
+      return statement;
+    }) as Database["prepare"];
   } catch (error) {
+    dirty = true;
     guard = undefined;
-    connection.close();
+    try {
+      connection.close();
+    } catch {
+      /* Parent terminates the thread on dirty close. */
+    }
     throw error;
   }
   return connection;
@@ -77,6 +118,7 @@ async function handle(
         const connection = db;
         channels.set(message.channel as number, setup(connection, message.options));
       } catch (error) {
+        dirty = true;
         channels.set(message.channel as number, { failed: error });
         throw error;
       }
@@ -101,38 +143,80 @@ async function handle(
       try {
         guard?.assertFull();
       } catch (error) {
+        dirty = true;
         if (!db!.inTransaction) guard?.restoreFull();
         throw error;
       }
-      if (failure) throw failure.error;
-      if (value instanceof Promise)
+      if (failure) {
+        if (db!.inTransaction) dirty = true;
+        throw failure.error;
+      }
+      if (value instanceof Promise) {
+        dirty = true;
         throw new Error(`Write procedure ${name} must complete synchronously.`);
-      if (db!.inTransaction) throw new Error(`Write procedure ${name} left a transaction open.`);
+      }
+      if (db!.inTransaction) {
+        dirty = true;
+        throw new Error(`Write procedure ${name} left a transaction open.`);
+      }
       return value;
     }
     case "release": {
       const procedures = channels.get(message.channel as number);
       channels.delete(message.channel as number);
-      if (procedures && !("failed" in procedures)) procedures.close?.();
+      if (procedures && !("failed" in procedures)) {
+        try {
+          procedures.close?.();
+        } catch (error) {
+          dirty = true;
+          throw error;
+        }
+      }
       return undefined;
     }
     case "idle":
       return undefined;
-    case "close":
+    case "close": {
+      let closeError = false;
       for (const procedures of channels.values())
         if (!("failed" in procedures)) {
           try {
             procedures.close?.();
           } catch {
-            /* Closing continues. */
+            closeError = true;
           }
         }
       channels.clear();
-      db?.close();
+      const connection = db;
+      const clean =
+        Boolean(connection) &&
+        !dirty &&
+        !closeError &&
+        !connection!.inTransaction &&
+        !hasUnfinalizedStatements();
+      let reusable = false;
+      if (clean && connection) {
+        try {
+          connection.close(true);
+          reusable = true;
+        } catch {
+          reusable = false;
+        }
+      } else if (connection) {
+        try {
+          connection.close();
+        } catch {
+          /* Parent terminates the thread to release any surviving handle (#4369). */
+        }
+      }
       db = undefined;
       guard = undefined;
-      return undefined;
+      preparedStatements.clear();
+      if (!reusable) dirty = true;
+      return { reusable };
+    }
     default:
+      dirty = true;
       throw new Error(`Unknown write worker message ${message.kind}.`);
   }
 }

@@ -16,6 +16,7 @@
  * Keyless and offline: the only origin is a loopback server.
  */
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, spyOn, test } from "bun:test";
@@ -244,7 +245,7 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
-        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(password),
+        BRAIN_UI_PASSWORD_HASH: await testPasswordHash(password),
         COOKIE_SECRET: "odysseus-governed-turn-cookie-0123456789",
       },
     ),

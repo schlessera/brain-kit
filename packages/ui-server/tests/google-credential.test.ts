@@ -13,6 +13,7 @@
  * MCP server the loopback fake from packages/common/tests/support.
  */
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { TRAINING_CONFIRMED } from "./fixtures/google-host-fixture.js";
@@ -2177,7 +2178,7 @@ describe("google and the host", () => {
           {
             BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
             AUTH_MODE: "password",
-            BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
+            BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
             COOKIE_SECRET: "odysseus-google-cookie-secret-0123456789",
           },
         ),

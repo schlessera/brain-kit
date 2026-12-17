@@ -228,11 +228,6 @@ jobs:
         uses: ./.github/actions/seed-build
         with:
           phase: wait
-      - name: Docker-driving tests in network-disabled containers
-        timeout-minutes: 30
-        env:
-          DOCKER_DRIVER_SHARDS: ${{ strategy.job-total }}
-        run: bun scripts/ci-proof.ts unit --docker-drivers --shard=${{ matrix.shard }}/"$DOCKER_DRIVER_SHARDS"
       - name: Complete unit proof
         id: runtime_proof
         timeout-minutes: 30

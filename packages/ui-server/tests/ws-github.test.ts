@@ -15,6 +15,7 @@
  * after the network preload; the tokens are synthetic sentinels.
  */
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, test } from "bun:test";
@@ -112,7 +113,7 @@ async function hostedTurn(
       {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
-        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
         COOKIE_SECRET: "odysseus-github-cookie-secret-0123456789",
       },
     ),

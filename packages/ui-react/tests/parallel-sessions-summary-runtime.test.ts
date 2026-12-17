@@ -584,8 +584,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
           await until(a.page, "p?.connected()");
           // The host hands the questions over again, but the running session
           // comes back only from this root's own stored set.
-          await until(a.page, "p.views().length >= 5 && p.views().every((v) => v.settled)");
-          await a.page.waitForTimeout(500);
+          await until(a.page, "p.views().length === 6 && p.views().every((v) => v.settled)");
           expect(
             (await states()).map((v) => v.sessionId).sort(),
             "the stored set brings every tracker back",
