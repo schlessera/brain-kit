@@ -572,6 +572,13 @@ export interface ChatState {
   longChatDismissals: Record<string, number>;
   /** A newer observation replaces an older one; none never erases one. */
   setContextSize(sessionId: string, observation: ContextSizeObservation | undefined): void;
+  /**
+   * The long-chat notice last announced to assistive technology, by session:
+   * `step:variant`. Kept in memory, so switching sessions or replaying history
+   * does not announce the same notice again (#5695).
+   */
+  longChatAnnouncements: Record<string, string>;
+  markLongChatAnnounced(sessionId: string, key: string): void;
   /** Either variant's dismissal holds the notice until the next step. */
   dismissLongChat(sessionId: string, step: number): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */

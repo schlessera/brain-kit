@@ -32,6 +32,8 @@ type StatusSliceSlice = Pick<
   | "longChatDismissals"
   | "setContextSize"
   | "dismissLongChat"
+  | "longChatAnnouncements"
+  | "markLongChatAnnounced"
   | "setRunState"
   | "setSessionBackend"
   | "composerInsert"
@@ -168,6 +170,10 @@ export function createStatusSlice(
       set({
         contextSizes: { ...get().contextSizes, [sessionId]: { observation, localObservedAt } },
       });
+    },
+    longChatAnnouncements: {},
+    markLongChatAnnounced(sessionId, key) {
+      set({ longChatAnnouncements: { ...get().longChatAnnouncements, [sessionId]: key } });
     },
     dismissLongChat(sessionId, step) {
       const prior = get().longChatDismissals[sessionId];

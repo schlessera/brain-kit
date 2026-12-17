@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
 /**
@@ -49,11 +50,28 @@ test("the composer notice slot never statically reaches the lazily loaded handof
   expect(reached).not.toContain("components/chat/handoff-sheet.tsx");
 });
 
-test("the graph walk sees the sheet when a module does import it statically", () => {
-  // The check could be red: chat-page lazy-loads the sheet, but the sheet's own
-  // entry module reaches itself and its static imports.
-  const graph = staticGraph(join(SRC, "components/chat/handoff-sheet.tsx"));
-  expect([...graph].map((file) => relative(SRC, file))).toContain(
-    "components/chat/handoff-sheet.tsx",
-  );
+test("the walk follows static import chains, and only those", () => {
+  // A fixture graph, so the check above could be red: entry reaches target
+  // through a static chain; a dynamic import and a type-only import do not count.
+  const dir = mkdtempSync(join(tmpdir(), "notice-chunk-"));
+  try {
+    const write = (name: string, body: string) => writeFileSync(join(dir, name), body);
+    write("entry.tsx", 'import { mid } from "./mid.js";\nexport const e = mid;\n');
+    write("mid.ts", 'import { target } from "./target.js";\nexport const mid = target;\n');
+    write("target.tsx", "export const target = 1;\n");
+    write("lazy.ts", 'export const load = () => import("./lazy-target.js");\n');
+    write("lazy-target.ts", "export const lazy = 1;\n");
+    write(
+      "typed.ts",
+      'import type { Only } from "./type-target.js";\nexport const t: Only | 1 = 1;\n',
+    );
+    write("type-target.ts", "export type Only = 2;\n");
+    const names = (entry: string) =>
+      [...staticGraph(join(dir, entry))].map((file) => relative(dir, file)).sort();
+    expect(names("entry.tsx")).toEqual(["entry.tsx", "mid.ts", "target.tsx"]);
+    expect(names("lazy.ts")).toEqual(["lazy.ts"]);
+    expect(names("typed.ts")).toEqual(["typed.ts"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

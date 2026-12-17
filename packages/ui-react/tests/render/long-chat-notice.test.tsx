@@ -161,6 +161,22 @@ test("a result that arrives between minute ticks reads as just now, not as a rec
   expect(notice()?.textContent).not.toContain("recorded");
 });
 
+test("a notice is announced once per session, step and variant, not again on return or replay", () => {
+  const OTHER = "ithaca-letters";
+  const { root } = mount(fresh(720_000));
+  const live = () => document.querySelector("[data-long-chat-announcement]")?.textContent ?? "";
+  expect(live()).toContain("re-reads about 720K tokens");
+  act(() => {
+    root.stores.chat.getState().setContextSize(OTHER, fresh(400_000));
+    root.stores.chat.setState({ activeSessionId: OTHER });
+  });
+  expect(live()).toContain("re-reads about 400K tokens");
+  act(() => root.stores.chat.setState({ activeSessionId: SESSION }));
+  expect(live(), "returning to an announced session is silent").toBe("");
+  act(() => root.stores.chat.getState().setContextSize(SESSION, fresh(730_000)));
+  expect(live(), "a replay at the same step and variant is silent").toBe("");
+});
+
 test("while a turn runs past the cache lifetime, the notice stays the size variant", () => {
   const { root, notice } = mount(fresh(720_000, { observedAt: Date.now() - 10 * MINUTE }));
   expect(notice()?.dataset.longChatNotice).toBe("idle");

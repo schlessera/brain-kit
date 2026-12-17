@@ -65,21 +65,28 @@ export function StateRoomNoticeInner({ onDismissFocus }: { onDismissFocus: () =>
     ? longChatCopy(longChat.observation, longChat.variant === "idle")
     : undefined;
   const savedState = longChat && warns && observation ? stateRoomCopy(observation) : undefined;
-  // Announced once per session, step and variant, never while voice is active.
-  const longChatKey = longChat
-    ? `${longChat.sessionId}:${longChat.step}:${longChat.variant}`
-    : undefined;
+  // Announced once per session, step and variant (recorded in the store, so
+  // switching sessions or replaying history does not repeat it), never while
+  // voice is active. The idle notice on open is announced: it is new.
+  const longChatSession = longChat?.sessionId;
+  const longChatKey = longChat ? `${longChat.step}:${longChat.variant}` : undefined;
   useEffect(() => {
     const node = longLive.current;
-    if (!longChatKey || !longChatMessage) {
+    if (!longChatSession || !longChatKey || !longChatMessage) {
       if (node) node.textContent = "";
       return;
     }
-    if (announcedLongChat.current === longChatKey) return;
-    announcedLongChat.current = longChatKey;
+    const chat = root.stores.chat.getState();
+    if (chat.longChatAnnouncements[longChatSession] === longChatKey) {
+      if (announcedLongChat.current !== `${longChatSession}:${longChatKey}` && node)
+        node.textContent = "";
+      return;
+    }
+    chat.markLongChatAnnounced(longChatSession, longChatKey);
+    announcedLongChat.current = `${longChatSession}:${longChatKey}`;
     if (node)
       node.textContent = voiceActive ? "" : [longChatMessage, savedState].filter(Boolean).join(" ");
-  }, [longChatKey, longChatMessage, savedState, voiceActive]);
+  }, [root, longChatSession, longChatKey, longChatMessage, savedState, voiceActive]);
 
   const openHandoff = (source: string) =>
     root.stores.handoff.getState().open(source, crypto.randomUUID(), { preferSourceProfile: true });
