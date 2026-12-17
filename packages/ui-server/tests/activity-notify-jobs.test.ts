@@ -1682,3 +1682,100 @@ describe("review round 7 on #6381 (#5699)", () => {
     }
   });
 });
+
+describe("review round 8 on #6381 (#5699)", () => {
+  test("a module job's row just before a UI sync is not the sync's own row", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      run(db, store, "ui-sync", T0 + HOUR - 30_000, { status: "success", span: false });
+      store.startSpan({
+        spanId: "ui-sync-1:root",
+        runId: "ui-sync-1",
+        name: "cron ui-sync",
+        kind: "cron",
+        origin: "cron",
+        jobName: "ui-sync",
+        startedAt: T0 + HOUR,
+      });
+      store.endSpan("ui-sync-1:root", {
+        outcome: "error",
+        reason: "push rejected",
+        endedAt: T0 + HOUR + 1000,
+      });
+      await tick(T0 + HOUR + 60_000);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual(["ui-sync-1"]);
+      expect(pushes).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a success from a run that started before the item's latest failure still ends its outage", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      await tick(T0 + 60_000);
+      notifier.acknowledgeAll();
+      // B starts and runs long; C starts after it and fails first.
+      db.query(
+        "INSERT INTO cron_runs (job_name, started_at, status) VALUES ('scrape', ?, 'running')",
+      ).run(T0 + DAY);
+      run(db, store, "scrape", T0 + 2 * DAY);
+      await tick(T0 + 2 * DAY + 60_000);
+      // B succeeds.
+      db.query(
+        "UPDATE cron_runs SET status = 'success' WHERE job_name = 'scrape' AND started_at = ?",
+      ).run(T0 + DAY);
+      store.startSpan({
+        spanId: "b:root",
+        runId: "b",
+        name: "cron scrape",
+        kind: "cron",
+        origin: "cron",
+        jobName: "scrape",
+        startedAt: T0 + DAY,
+      });
+      store.endSpan("b:root", { outcome: "success", endedAt: T0 + 2 * DAY + HOUR });
+      await tick(T0 + 2 * DAY + 2 * HOUR);
+      const before = pushes.length;
+      run(db, store, "scrape", T0 + 3 * DAY);
+      await tick(T0 + 3 * DAY + 60_000);
+      // C and D are a new outage after B's success: a new item, raised.
+      expect(notifier.inbox().map((i) => i.failures)).toEqual([2]);
+      expect(pushes.length).toBe(before + 1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an acknowledgement covers the runs already started when the owner gave it", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      run(db, store, "scrape", T0, { error: "exit code 1; stderr tail: the bow will not bend" });
+      await tick(T0 + 60_000);
+      // A changed failure is recorded, but the owner dismisses before the notifier sees it.
+      run(db, store, "scrape", T0 + HOUR, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      const read = notifier.inbox()[0]!;
+      expect(await notifier.acknowledge(read.id, read.version)).toBe(true);
+      await tick(T0 + HOUR + 60_000);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(1);
+      // A change in a run that starts after the dismissal still reopens it.
+      run(db, store, "scrape", T0 + 2 * DAY, {
+        error: "exit code 3; stderr tail: the suitors feast",
+      });
+      await tick(T0 + 2 * DAY + 60_000);
+      expect(pushes.map((p) => p.title).at(-1)).toBe("scrape is failing differently");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a timestamp with colons inside a temp path is part of the path", () => {
+    expect(errorSignature("cannot open /tmp/loom-2026-07-12T10:01:02Z/one")).toBe(
+      errorSignature("cannot open /tmp/loom-2026-07-12T11:03:04Z/two"),
+    );
+  });
+});
