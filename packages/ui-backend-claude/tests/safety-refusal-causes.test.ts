@@ -125,8 +125,9 @@ function wiring(read: () => AdmissionSafetySnapshot) {
       .filter((answer) => answer?.permissionDecision === "deny")
       .map((answer) => answer!.permissionDecisionReason);
   };
-  return { run, activity, refused };
+  return { run, activity, refused, hooks: hooks! };
 }
+const wiringWithHooks = (read: () => AdmissionSafetySnapshot) => wiring(read);
 
 const EDIT = {
   file_path: "/srv/odysseus-brain/notes/ithaca.md",
@@ -157,6 +158,30 @@ describe("Claude PreToolUse safety refusals name their cause (#5711)", () => {
       ]);
     });
   }
+
+  test("an admission whose hooks the runtime abandons is reported once (#5711)", async () => {
+    const { hooks, activity } = wiringWithHooks(() => STATES.recording_unavailable);
+    const matching = hooks
+      .PreToolUse!.filter((group) => !group.matcher || new RegExp(group.matcher).test("Edit"))
+      .map((group) => group.hooks[0]!);
+    const signals = matching.map(() => new AbortController());
+    const runs = matching.map((hook, index) =>
+      hook(
+        {
+          hook_event_name: "PreToolUse",
+          tool_name: "Edit",
+          tool_input: EDIT,
+          tool_use_id: "oar-abandoned",
+        } as never,
+        "oar-abandoned",
+        { signal: signals[index]!.signal },
+      ),
+    );
+    // The runtime abandons every hook before any returns.
+    for (const signal of signals) signal.abort();
+    await Promise.all(runs);
+    expect(activity, "ABANDONED_ADMISSION_REPORTED_ONCE").toHaveLength(1);
+  });
 
   test("an unreadable safety state refuses as recording unavailable", async () => {
     const { run } = wiring(() => {

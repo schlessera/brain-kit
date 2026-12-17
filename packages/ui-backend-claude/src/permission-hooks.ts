@@ -1808,6 +1808,8 @@ export function createPermissionWiring(
   // return holds nothing once the turn is over, and a late return of such a
   // hook keeps nothing.
   const firstDenials = options.firstDenials ?? new Map<string, FirstDenial>();
+  /** Admissions whose refusal was reported, for the turn (#5711). */
+  const reportedAdmissions = new Set<string>();
   // Claude runs matching hooks in parallel. Every hook, including a read
   // observation or rewrite that finishes last, must fence its own final wait.
   // Outward gates still recompute standing/per-use authority in their bodies.
@@ -1852,8 +1854,12 @@ export function createPermissionWiring(
           if (!counted) firstDenials.set(admission, held);
           if (held.reason === undefined) {
             held.reason = output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook";
-            // Once per admission, for its first deny (#5711).
-            reportSafetyRefusal(req.bridge, call.tool_use_id, held.reason);
+            // Once per admission, for its first deny (#5711). The entry above goes when the
+            // runtime abandons the admission's hooks, so the report is kept apart.
+            if (!reportedAdmissions.has(admission)) {
+              reportedAdmissions.add(admission);
+              reportSafetyRefusal(req.bridge, call.tool_use_id, held.reason);
+            }
           } else if (
             safetyAdmissionRefusalCause(output.hookSpecificOutput.permissionDecisionReason) !== null
           )

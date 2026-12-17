@@ -101,6 +101,23 @@ describe("safety admission causes (#5711)", () => {
     expect(safetyAdmissionRefusalCause(undefined)).toBeNull();
   });
 
+  test("the bridge's decision is read once", async () => {
+    let reads = 0;
+    const decision = {
+      get behavior() {
+        reads++;
+        return "deny" as const;
+      },
+      message: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    };
+    const answer = await requestToolPermission(
+      { admissionSafety: view(() => HEALTHY), requestPermission: async () => decision },
+      { toolUseId: "oar-3", toolName: "Bash", input: { command: "ls" } },
+    );
+    expect(answer.behavior).toBe("deny");
+    expect(reads, "DECISION_READ_ONCE").toBe(1);
+  });
+
   test("a host denial that already names its cause keeps it after approval revalidation", async () => {
     let current = HEALTHY;
     const decision = await requestToolPermission(

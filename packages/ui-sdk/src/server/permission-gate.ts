@@ -368,9 +368,11 @@ async function requestGuardedPermission(
     };
   }
   const decision = await bridge.requestPermission(guarded);
-  // A host denial that already names its safety cause keeps it (#5711).
+  // The decision is read once, here; the check below and the outcome returned
+  // use the same copy. A host denial that already names its safety cause keeps it (#5711).
+  const answer = snapshotEdit(request, decision, latestNetwork);
   const classified =
-    decision.behavior === "deny" && safetyAdmissionRefusalCause(decision.message) !== null;
+    answer.behavior === "deny" && safetyAdmissionRefusalCause(answer.message) !== null;
   try {
     if (bridge.admissionSafety && guarded.admissionSnapshot && !classified) {
       if (networkCard) {
@@ -397,7 +399,7 @@ async function requestGuardedPermission(
   } catch {
     return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_unavailable };
   }
-  return snapshotEdit(request, decision, latestNetwork);
+  return answer;
 }
 
 /**

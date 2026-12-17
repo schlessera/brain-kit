@@ -275,16 +275,42 @@ describe("a governance record attached to a safety refusal (#5711)", () => {
   });
 });
 
-test("the same refusal reported twice for one call is recorded once (#5711)", () => {
-  const turn = recorded("turn-twice");
+test("a reused call id's later refusal keeps its own cause record (#5711)", () => {
+  const turn = recorded("turn-reused");
   turn.recorder.observeFrame({ type: "tool_use_start", toolUseId: "e1", toolName: "Edit" });
-  for (let i = 0; i < 2; i++)
-    turn.recorder.observeActivity({
-      kind: "permission_denied",
-      toolUseId: "e1",
-      requestKind: "tool",
-      reason: SAFETY_ADMISSION_REFUSALS.call_invalid,
-    });
+  turn.recorder.observeActivity({
+    kind: "permission_denied",
+    toolUseId: "e1",
+    requestKind: "tool",
+    reason: SAFETY_ADMISSION_REFUSALS.recording_pending,
+  });
+  turn.recorder.observeActivity({
+    kind: "permission_denied",
+    toolUseId: "e1",
+    requestKind: "tool",
+    reason: SAFETY_ADMISSION_REFUSALS.call_invalid,
+  });
   turn.recorder.finish("success");
-  expect(turn.events("approval_decision"), "ONE_REFUSAL_RECORD_PER_CALL").toHaveLength(1);
+  expect(
+    turn.events("approval_decision").map((event) => event.safetyCause),
+    "REUSED_ID_REFUSAL_KEPT",
+  ).toEqual(["recording_pending", "call_invalid"]);
+});
+
+test("a backend refusal of a card the host already withdrew records no denial (#5711)", () => {
+  const turn = recorded("turn-withdrawn-then-refused");
+  turn.recorder.observeFrame({ type: "tool_use_start", toolUseId: "n1", toolName: "Bash" });
+  turn.recorder.onApprovalDecision("n1", "expire", "command", undefined, undefined, {
+    cause: "safety_changed",
+    reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+    outcome: "cancelled",
+  } as never);
+  turn.recorder.observeActivity({
+    kind: "permission_denied",
+    toolUseId: "n1",
+    requestKind: "command",
+    reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+  });
+  turn.recorder.finish("success");
+  expect(turn.events("approval_decision"), "WITHDRAWN_CARD_NOT_DENIED").toEqual([]);
 });
