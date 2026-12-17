@@ -110,28 +110,26 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     if (!sessionId || !message.retryOfTurnId || !asked) return;
     const store = root.stores.handoff.getState();
     const failedTurnId = message.retryOfTurnId;
+    // A chat's first message goes over as it was, in one click; any later one is reviewed first. So is one the host
+    // refused to send as it was (it may know of an earlier message this view does not show): the next click reviews.
+    const verbatim = asked.first && retryOutcome?.kind !== "refused";
     store.setRetryOutcome(null);
-    // A chat's first message goes over as it was, in one click; any later one is reviewed first.
-    store.open(
-      sessionId,
-      asked.first ? store.retryKey(failedTurnId, providerId) : mintHandoffId(),
-      {
-        retry: {
-          failedTurnId,
-          providerId,
-          verbatim: asked.first,
-          text: asked.ask.content,
-          ...(asked.ask.attachmentFiles?.length
-            ? { attachmentFiles: asked.ask.attachmentFiles }
-            : {}),
-          ...(asked.ask.files?.length ? { files: asked.ask.files } : {}),
-          ...(asked.ask.attachmentCount || asked.ask.attachments?.length
-            ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
-            : {}),
-          ...(message.retrySentAt !== undefined ? { sentAt: message.retrySentAt } : {}),
-        },
+    store.open(sessionId, verbatim ? store.retryKey(failedTurnId, providerId) : mintHandoffId(), {
+      retry: {
+        failedTurnId,
+        providerId,
+        verbatim,
+        text: asked.ask.content,
+        ...(asked.ask.attachmentFiles?.length
+          ? { attachmentFiles: asked.ask.attachmentFiles }
+          : {}),
+        ...(asked.ask.files?.length ? { files: asked.ask.files } : {}),
+        ...(asked.ask.attachmentCount || asked.ask.attachments?.length
+          ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
+          : {}),
+        ...(message.retrySentAt !== undefined ? { sentAt: message.retrySentAt } : {}),
       },
-    );
+    });
   }
   useEffect(() => {
     if (!message.failureLive) return;

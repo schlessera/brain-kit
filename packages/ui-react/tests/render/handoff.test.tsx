@@ -1681,7 +1681,7 @@ describe("retry on another profile (#5692)", () => {
     );
   });
 
-  test("a refused one-click retry says why, and the next click is a new request", async () => {
+  test("a refused one-click retry says why, and the next click opens the review", async () => {
     const { socket } = failedChat();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
@@ -1702,8 +1702,15 @@ describe("retry on another profile (#5692)", () => {
     ).toBeTruthy();
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
+    // Nothing is sent again blind: the owner reviews, and confirming sends under a new key.
+    expect(screen.q.getByRole("dialog", { name: "Retry on another profile" })).toBeTruthy();
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
+    act(() => textarea().focus());
+    typeInto(textarea(), "Asked: who called the council?");
+    fireEvent.click(start());
     const second = socket.frames().filter((f) => f.type === "chat_message")[1]!;
     expect(second.handoff.handoffId).not.toBe(first.handoff.handoffId);
+    expect(second.text).toBe("Asked: who called the council?");
   });
 
   test("a later message opens the review with the failed message below a draft that leaves it out", async () => {
