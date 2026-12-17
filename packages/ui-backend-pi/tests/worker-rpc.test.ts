@@ -867,3 +867,37 @@ test("a bash call's result carries the host note on the Network cards it raised,
   expect(recorded.at(-1), "PI_NOTE_RECORDED_WITH_RESULT").toBe(`Written island.png\n\n${note}`);
   expect(await run("quiet", []), "PI_NO_CARD_NO_NOTE").toEqual({ ok: true });
 });
+
+test("a host note after a failed bash result keeps its `[exit N]` line a line of its own (#5710)", async () => {
+  const { Agent } = await import("@earendil-works/pi-agent-core"),
+    { installPiToolSafety } = await import("../src/tool-safety.js");
+  const agent = new Agent({
+    streamFn: () => {
+      throw new Error("No inference in this hook test");
+    },
+  });
+  const note = "Host note: 1 Network approval card was raised while this and other commands ran.";
+  installPiToolSafety(
+    agent,
+    {
+      permission: async () => ({ behavior: "allow" }),
+      result: async () => note,
+      stop() {},
+    },
+    () => false,
+  );
+  const result = {
+    content: [{ type: "text" as const, text: "chromium: render failed\n[exit 7]" }],
+    details: { exitCode: 7 },
+  };
+  const answer = await agent.afterToolCall!({
+    toolCall: { id: "render", name: "bash" },
+    args: { command: "chromium --headless --screenshot island.html" },
+    result,
+    isError: false,
+  } as never);
+  // Text blocks reach Activity and the roadblock classifier joined with no separator.
+  const joined = answer!.content!.map((part) => (part as { text: string }).text).join("");
+  expect(joined, "PI_EXIT_LINE_STAYS_ITS_OWN_LINE").toMatch(/^\[exit 7\]\s*$/m);
+  expect(joined, "PI_NOTE_IS_ITS_OWN_PARAGRAPH").toEndWith(`[exit 7]\n\n${note}`);
+});

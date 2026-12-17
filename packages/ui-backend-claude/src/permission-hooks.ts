@@ -1647,10 +1647,15 @@ export function createPermissionWiring(
   // admission, never allowed. The runtime admits two calls under one id, and
   // runs a bare `allowedTools` entry or a rewrite hook's allow without asking,
   // so a deny of a second admission proves nothing about the first (#3812).
-  const refuse = async (toolUseId: string | undefined) => {
+  const refuse = async (toolUseId: string | undefined, toolName?: string, admission?: number) => {
     if (!toolUseId) return;
-    // A refused call never runs: its Network card window closes without a note (#5710).
-    req.bridge.shellNetwork?.discard(toolUseId);
+    // A refused shell admission never runs: its Network card window closes without a note (#5710).
+    // Without the admission's own number, the refusal is of the latest one the runtime made.
+    if (toolName === "Bash")
+      req.bridge.shellNetwork?.discard(
+        toolUseId,
+        admission ?? admissions.get(JSON.stringify([toolName, toolUseId])),
+      );
     await req.bridge.inputSafety?.refused?.(toolUseId, true).catch(() => {});
   };
   // The runtime dispatches every PreToolUse hook whose matcher takes the
@@ -1719,7 +1724,7 @@ export function createPermissionWiring(
       const result = await decideToolUse(toolName, input, opts);
       if (result?.behavior === "deny") {
         turnLock.releaseForTool(opts.toolUseID);
-        await refuse(opts.toolUseID);
+        await refuse(opts.toolUseID, toolName);
         return result;
       }
       if (result?.behavior === "allow") {
@@ -1759,7 +1764,7 @@ export function createPermissionWiring(
       return result;
     } catch (error) {
       turnLock.releaseForTool(opts.toolUseID);
-      await refuse(opts.toolUseID);
+      await refuse(opts.toolUseID, toolName);
       try {
         ctx.observe(outward(toolName, input), toolName, input, opts.toolUseID, "refused");
       } catch {
@@ -1810,19 +1815,12 @@ export function createPermissionWiring(
       const call = args[0].hook_event_name === "PreToolUse" ? args[0] : undefined;
       // A shell call's Network card window opens at its PreToolUse (#5710): every hook of one
       // admission opens the same one, and a second admission of the id is another call.
-      if (call?.tool_name === "Bash")
-        req.bridge.shellNetwork?.begin(
-          call.tool_use_id,
-          nextAdmission(call.tool_use_id, call.tool_name, seen),
-        );
+      const ordinal = call ? nextAdmission(call.tool_use_id, call.tool_name, seen) : undefined;
+      if (call?.tool_name === "Bash") req.bridge.shellNetwork?.begin(call.tool_use_id, ordinal);
       const done = call ? req.bridge.inputSafety?.trackHook?.(call.tool_use_id) : undefined;
       // The admission of the call this run of the hook belongs to (#6055).
       const admission = call
-        ? JSON.stringify([
-            call.tool_name,
-            call.tool_use_id,
-            nextAdmission(call.tool_use_id, call.tool_name, seen),
-          ])
+        ? JSON.stringify([call.tool_name, call.tool_use_id, ordinal])
         : undefined;
       // This run's part in its admission's entry ends once: when it returns, or when the runtime abandons it.
       let counted = false;
@@ -1860,7 +1858,7 @@ export function createPermissionWiring(
                 permissionDecisionReason: held.reason,
               },
             };
-          await refuse(call.tool_use_id);
+          await refuse(call.tool_use_id, call.tool_name, ordinal);
         }
         return output;
       } finally {
@@ -2106,10 +2104,15 @@ export function createPermissionWiring(
           // hooks) must still free a lock the PreToolUse hook took; our own
           // canUseTool deny releases up front.
           hooks: [
-            async (_hookInput, toolUseID) => {
+            async (hookInput, toolUseID) => {
               if (toolUseID) {
                 turnLock.releaseForTool(toolUseID);
-                req.bridge.shellNetwork?.discard(toolUseID);
+                // Only a shell call has a Network card window, and the denial is of its latest admission.
+                if ((hookInput as { tool_name?: unknown }).tool_name === "Bash")
+                  req.bridge.shellNetwork?.discard(
+                    toolUseID,
+                    admissions.get(JSON.stringify(["Bash", toolUseID])),
+                  );
               }
               return { continue: true };
             },

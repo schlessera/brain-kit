@@ -1187,8 +1187,8 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
     const denied = hooks!.PermissionDenied![0]!.hooks[0]!;
     const signal = new AbortController().signal;
     return {
-      deny: (id: string) =>
-        denied({ hook_event_name: "PermissionDenied", tool_name: "Bash" } as never, id, { signal }),
+      deny: (id: string, tool_name = "Bash") =>
+        denied({ hook_event_name: "PermissionDenied", tool_name } as never, id, { signal }),
       async start(id: string, command = "chromium --headless --screenshot island.html") {
         const answer = await pre(
           {
@@ -1333,6 +1333,29 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
         "127.0.0.2 (still pending)",
       );
       expect(await shell.finish("refused"), "REFUSED_CALL_HAS_NO_NOTE").toEqual({ continue: true });
+    } finally {
+      client.destroy();
+      island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a denial of another tool or of a second admission under a running Bash id keeps its window", async () => {
+    const h = await openHarness({ taintSources: ["web_fetch"] });
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("x") });
+    const client = connect(h.egress.socketPath);
+    client.on("error", () => {});
+    try {
+      const shell = claudeShell(h);
+      await shell.start("render");
+      // A Read reusing the id is refused: not the shell call's refusal.
+      await shell.deny("render", "Read");
+      client.write(`CONNECT ${island.url.host} HTTP/1.1\r\nHost: ${island.url.host}\r\n\r\n`);
+      await waitFor(() => h.cards().length === 1, "card");
+      expect(
+        JSON.stringify(await shell.finish("render")),
+        "OTHER_TOOL_DENIAL_KEEPS_WINDOW",
+      ).toContain("127.0.0.2 (still pending)");
     } finally {
       client.destroy();
       island.stop(true);

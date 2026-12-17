@@ -66,51 +66,53 @@ export function shellNetworkNote(
 }
 
 interface CardWindow {
-  /** The runtime's admissions of this id still running: more than one is an overlap. */
-  admissions: number[];
+  toolUseId: string;
+  admission: number;
   cards: Array<{ host: string; state: () => ShellNetworkCardState }>;
   overlapped: boolean;
 }
 
 /**
- * One turn's shell-call windows (#5710). A card counts toward a call when it
- * was raised while that call's window was open; when another shell call's
- * window was open at any time during it, the note only counts its cards. A
- * second admission of the same id while the first runs is another shell call,
- * so both get the count. A closed admission never reopens, so a late hook of a
- * refused call leaks nothing.
+ * One turn's shell-call windows (#5710), one per admission of a call: a card
+ * counts toward a call when it was raised while that admission's window was
+ * open, and when another shell call's window was open at any time during it,
+ * the note only counts its cards. A second admission of the same id while the
+ * first runs is another shell call. A closed admission never reopens, so a
+ * late hook of a refused call leaks nothing.
  */
 export function createShellNetworkWindows(): {
   bridge: NonNullable<BackendBridge["shellNetwork"]>;
   cardRaised(card: { host: string; state: () => ShellNetworkCardState }): void;
 } {
+  /** Open windows in the order they began. */
   const open = new Map<string, CardWindow>();
   const closed = new Set<string>();
   const key = (toolUseId: string, admission: number) => JSON.stringify([toolUseId, admission]);
-  /** Close one admission of `toolUseId`: the latest for a refusal, the earliest for a result. */
-  const close = (toolUseId: string, which: "latest" | "earliest") => {
-    const window = open.get(toolUseId);
+  const ofCall = (toolUseId: string) =>
+    [...open.values()].filter((window) => window.toolUseId === toolUseId);
+  const close = (window: CardWindow | undefined) => {
     if (!window) return undefined;
-    const admission = which === "latest" ? window.admissions.pop() : window.admissions.shift();
-    if (admission !== undefined) closed.add(key(toolUseId, admission));
-    if (window.admissions.length === 0) open.delete(toolUseId);
+    open.delete(key(window.toolUseId, window.admission));
+    closed.add(key(window.toolUseId, window.admission));
     return window;
   };
   return {
     bridge: {
       begin(toolUseId, admission = 1) {
-        if (closed.has(key(toolUseId, admission))) return;
-        const window = open.get(toolUseId);
-        if (window?.admissions.includes(admission)) return;
+        const id = key(toolUseId, admission);
+        if (closed.has(id) || open.has(id)) return;
         for (const other of open.values()) other.overlapped = true;
-        if (window) window.admissions.push(admission);
-        else open.set(toolUseId, { admissions: [admission], cards: [], overlapped: open.size > 0 });
+        open.set(id, { toolUseId, admission, cards: [], overlapped: open.size > 0 });
       },
-      discard(toolUseId) {
-        close(toolUseId, "latest");
+      discard(toolUseId, admission) {
+        // Without an admission, the refusal is of the latest one the runtime made.
+        close(
+          admission === undefined ? ofCall(toolUseId).at(-1) : open.get(key(toolUseId, admission)),
+        );
       },
       end(toolUseId) {
-        const window = close(toolUseId, "earliest");
+        // A result answers the earliest admission still running under its id.
+        const window = close(ofCall(toolUseId)[0]);
         if (!window) return null;
         return shellNetworkNote(
           window.cards.map((card) => ({ host: card.host, state: card.state() })),

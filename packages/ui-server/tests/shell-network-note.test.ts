@@ -76,6 +76,29 @@ describe("shell call windows (#5710)", () => {
     expect(windows.bridge.end("raft"), "CLOSED_ADMISSIONS_NEVER_REOPEN").toBeNull();
   });
 
+  test("each admission of one id counts only the cards raised while it ran", () => {
+    const windows = createShellNetworkWindows();
+    windows.bridge.begin("raft", 1);
+    windows.cardRaised(card("ithaca.example"));
+    windows.bridge.begin("raft", 2);
+    expect(windows.bridge.end("raft"), "FIRST_ADMISSION_COUNTS_ITS_CARD").toBe(
+      "Host note: 1 Network approval card was raised while this and other commands ran.",
+    );
+    expect(windows.bridge.end("raft"), "SECOND_ADMISSION_RAISED_NONE").toBeNull();
+  });
+
+  test("a refusal closes only the admission it names", () => {
+    const windows = createShellNetworkWindows();
+    windows.bridge.begin("raft", 1);
+    windows.bridge.begin("raft", 2);
+    windows.bridge.discard("raft", 2);
+    windows.bridge.discard("raft", 2);
+    windows.cardRaised(card("ithaca.example"));
+    expect(windows.bridge.end("raft"), "FIRST_ADMISSION_KEEPS_ITS_WINDOW").toBe(
+      "Host note: 1 Network approval card was raised while this and other commands ran.",
+    );
+  });
+
   test("a discarded call never reopens and never counts as an overlap", () => {
     const windows = createShellNetworkWindows();
     windows.bridge.begin("refused");

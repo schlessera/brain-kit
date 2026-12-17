@@ -460,17 +460,18 @@ export interface BackendBridge {
   requestPermission(req: PermissionRequest): Promise<PermissionDecision>;
   /**
    * @internal The Network cards one shell call raised while it ran (#5710).
-   * `begin` opens the call's window when the backend admits a shell call
-   * (`admission` counts the runtime's admissions of one id from 1; a second
-   * one while the first runs is another call), `discard` closes the latest
-   * admission without a note when the backend refuses it, and `end` closes the
-   * earliest when a result returns, answering the fixed host note to append
-   * to that result, or null when its window raised no card.
+   * `begin` opens one admission's window when the backend admits a shell
+   * call (`admission` counts the runtime's admissions of one id from 1; a
+   * second one while the first runs is another call), `discard` closes that
+   * admission's window (the latest when omitted) without a note when the
+   * backend refuses it, and `end` closes the earliest when a result returns,
+   * answering the fixed host note to append to that result, or null when its
+   * window raised no card.
    * The note never carries ids, receipts or display data. Never a grant.
    */
   shellNetwork?: {
     begin(toolUseId: string, admission?: number): void;
-    discard(toolUseId: string): void;
+    discard(toolUseId: string, admission?: number): void;
     end(toolUseId: string): string | null;
   };
   askUser?(requestId: string, questions: AskUserQuestion[]): Promise<AskUserResult>;
