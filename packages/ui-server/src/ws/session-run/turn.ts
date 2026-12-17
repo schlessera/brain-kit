@@ -21,7 +21,7 @@ import {
   UNCLASSIFIED_OUTCOME,
   type TurnOutcome,
 } from "./outcome.js";
-import { combinedNote, previousTurnNote, stopCause } from "../stop-note.js";
+import { stoppedTurnNote } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
@@ -400,25 +400,25 @@ function keepStopNote(run: TurnRun): void {
     const sessionId = turn.sessionId;
     // A turn stopped before it reached the backend is not the model's previous turn: an earlier note stays.
     if (!sessionId || turn.turnId !== turnId || !held.enteredBackend) return;
-    const recorded = stopCause(
-      stops,
-      turn.ownerCancelledTurnId === turnId,
-      run.abortController.signal.aborted ? run.abortController.signal.reason : undefined,
-    );
-    const text = previousTurnNote({
+    const text = stoppedTurnNote({
       ...abortFacts(run),
-      ownerCancelled: recorded.owner,
-      ...(recorded.stop ? { stop: recorded.stop } : {}),
+      stops,
+      ownerCancelled: turn.ownerCancelledTurnId === turnId,
+      abortReason: run.abortController.signal.aborted
+        ? run.abortController.signal.reason
+        : undefined,
       ledger,
     });
     if (!text) return;
-    // A turn that carried a still-pending earlier note and showed no answer may have stopped before or after its
-    // backend released that note: the next turn carries both accounts, so neither stop is lost or misattributed.
-    const earlier =
+    // A turn that carried a still-pending earlier note and showed no answer may or may not have delivered it: both go
+    // to the next turn, each under its own identity, and the backend's owned store skips the one it delivered.
+    const pending =
       offered && !ledger?.responded ? host.coordinator.peekStopNote(offered.sessionId) : undefined;
+    const earlier = pending?.id === offered?.id ? pending : undefined;
     host.coordinator.setStopNote(sessionId, {
       id: turnId,
-      text: earlier?.id === offered?.id && earlier ? combinedNote(earlier.text, text) : text,
+      text,
+      ...(earlier ? { earlier: { id: earlier.id, text: earlier.text } } : {}),
     });
   } catch {
     /* A note is advice to the model: losing it never fails the turn's teardown. */

@@ -1820,10 +1820,12 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
   `output`. A client that validates
   with `@schlessera/brain-ui-sdk/schemas` drops an unreadable value and keeps
   the result.
-- **The model's account** (0.46.0, #5690). After a host stop, an owner's
-  cancel or a host relay refusal, the chat's next turn carries one owned
-  new-tail line, `previousTurn: …`, worded by cause; replay strips it by
-  ownership ([the ruling](../decisions/host-stop-note.md)). No frame carries it.
+- **The model's account** (0.46.0, #5690, #6426). After a host stop (the
+  turn's time limit included), an owner's cancel or a host relay refusal, the
+  chat's next turn carries one owned new-tail line, `previousTurn: …`, worded
+  by cause, and an `earlierTurn: …` line for a still-pending earlier stop the
+  backend had not delivered; replay strips them by ownership
+  ([the ruling](../decisions/host-stop-note.md)). No frame carries them.
 - **Activity.** The turn's run ends `outcome: "error"` with a reason naming
   the cause (`Stopped by the host: …`) where it used to end `timeout`. A
   journal stop the turn's own journal raised keeps the journal's words on the

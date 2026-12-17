@@ -37,6 +37,11 @@ export interface TurnStopLedger {
 export interface StopNote {
   readonly id: string;
   readonly text: string;
+  /**
+   * The still-pending note of the stop before, when the turn that ended since showed no answer: that turn may or may
+   * not have delivered it, which only the backend's owned store knows, so it travels under its own identity.
+   */
+  readonly earlier?: { readonly id: string; readonly text: string };
 }
 
 /** How the previous turn ended, sampled once it has stopped. */
@@ -47,7 +52,7 @@ interface TurnEndFacts {
   readonly cancelled: boolean;
   /** The turn's abort signal fired. */
   readonly aborted: boolean;
-  /** The host's time limit ended it: not a host stop for this note. */
+  /** The host's time limit ended it first: a host stop, named as the time limit. */
   readonly timedOut: boolean;
   readonly hostStop: HostStopCause | undefined;
   /** A host stop the turn's own stops record (`TurnStops`) without a `HostStopCause`. */
@@ -128,7 +133,7 @@ function interruptedCalls(ledger: TurnStopLedger | undefined): string | undefine
 
 /**
  * The note the next turn carries, or undefined when the turn ended any other way: completed (an ask that deferred its
- * answer included), failed for another cause, or ended by the time limit. A host stop outranks a cancel that landed
+ * answer included) or failed for another cause. A host stop outranks a cancel that landed
  * while it unwound, as its outcome does (`cancelledFirst`, `packages/ui-server/src/ws/session-run/outcome.ts`). Its
  * disclaimer covers only what the host caused: the interrupted calls, and the error the relay's refusal showed.
  */
@@ -140,7 +145,8 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
   const noCredential =
     "No credential failed: an authentication error in that turn's last request came from the host's stop.";
   const join = (...parts: Array<string | undefined>) => parts.filter(Boolean).join(" ");
-  // The time limit fires only while nothing ended the turn (a cancel clears it), so it outranks a later cancel.
+  // `timedOut` is set only when the time limit came first (`keepStopNote`): the owner's cancel clears the limit, and a
+  // scope or budget stop that aborted the turn first keeps its own cause, so it outranks a later cancel.
   if (facts.ownerCancelled && !facts.hostStop && !facts.timedOut) return OWNER_CANCEL_NOTE;
   if (facts.hostStop) {
     const why = HOST_STOP_REASONS[facts.hostStop].replace(/^Stopped by the host: /, "");
@@ -174,17 +180,37 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
   return undefined;
 }
 
-const EARLIER = "Two turns ended early. The earlier one: ";
-const LATEST = " The latest one: ";
-
 /**
- * The note for a turn that ended early while an earlier stop's note still waited (#5690 review): the turn may or may
- * not have delivered that note before it ended, and the host cannot tell, so the next turn carries both accounts,
- * under the later turn's identity. Only the two latest stops are kept, so the note stays short.
+ * The note a stopped turn leaves, from the facts sampled once it stopped (`keepStopNote`,
+ * `packages/ui-server/src/ws/session-run/turn.ts`): its abort facts, its own stops, whether the owner pressed Stop,
+ * and the reason its signal aborted with. The time limit names the stop only when it came first: a scope or budget
+ * stop aborts with its own error and leaves the limit armed, so a limit that fired while it unwound does not relabel
+ * it.
  */
-export function combinedNote(earlier: string, latest: string): string {
-  const prior = earlier.startsWith(EARLIER)
-    ? earlier.slice(earlier.lastIndexOf(LATEST) + LATEST.length)
-    : earlier;
-  return `${EARLIER}${prior}${LATEST}${latest}`;
+export function stoppedTurnNote(input: {
+  readonly cancelled: boolean;
+  readonly aborted: boolean;
+  readonly timedOut: boolean;
+  readonly hostStop: HostStopCause | undefined;
+  readonly stops: { readonly scope?: string; readonly budget?: Error };
+  readonly ownerCancelled: boolean;
+  readonly abortReason: unknown;
+  readonly ledger: TurnStopLedger | undefined;
+}): string | undefined {
+  const { stops, abortReason } = input;
+  const recorded = stopCause(stops, input.ownerCancelled, abortReason);
+  const recordedFirst =
+    (stops.budget !== undefined && abortReason === stops.budget) ||
+    (stops.scope !== undefined &&
+      abortReason instanceof Error &&
+      abortReason.message === stops.scope);
+  return previousTurnNote({
+    cancelled: input.cancelled,
+    aborted: input.aborted,
+    timedOut: input.timedOut && !recordedFirst,
+    hostStop: input.hostStop,
+    ownerCancelled: recorded.owner,
+    ...(recorded.stop ? { stop: recorded.stop } : {}),
+    ledger: input.ledger,
+  });
 }

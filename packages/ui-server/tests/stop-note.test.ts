@@ -19,7 +19,12 @@ import { stopTurnForHost } from "../src/ws/host-stop";
 import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { OWNER_CANCEL_NOTE, previousTurnNote, stopCause } from "../src/ws/stop-note";
+import {
+  OWNER_CANCEL_NOTE,
+  previousTurnNote,
+  stopCause,
+  stoppedTurnNote,
+} from "../src/ws/stop-note";
 import { BudgetUnavailable } from "../src/brain/turn-budgets";
 import { SCOPE_STOPPED_BY_OWNER } from "../src/brain/turn-scope";
 import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
@@ -69,7 +74,12 @@ async function chat(endings: Ending[], turnTimeoutMs = 30_000) {
   });
   const store = createActivityStore(db);
   const frames: ServerMessage[] = [];
-  const requests: Array<{ hostNote?: string; noteId?: string; sessionId?: string }> = [];
+  const requests: Array<{
+    hostNote?: string;
+    noteId?: string;
+    earlier?: { id: string; text: string };
+    sessionId?: string;
+  }> = [];
   let host!: WsHost;
   const waitForStop = (signal: AbortSignal) =>
     signal.aborted
@@ -96,7 +106,11 @@ async function chat(endings: Ending[], turnTimeoutMs = 30_000) {
       const { bridge, signal } = request;
       requests.push({
         ...(request.hostNote !== undefined
-          ? { hostNote: request.hostNote.text, noteId: request.hostNote.id }
+          ? {
+              hostNote: request.hostNote.text,
+              noteId: request.hostNote.id,
+              ...(request.hostNote.earlier ? { earlier: request.hostNote.earlier } : {}),
+            }
           : {}),
         ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
       });
@@ -511,19 +525,20 @@ test("a turn cancelled while being admitted leaves the earlier stop's note in pl
 // note it carried stays, under the same identity, rather than being replaced by this turn's.
 // Review rounds 6 and 9 on #6403: the host cannot tell whether such a turn delivered the earlier note before it ended,
 // so the next turn carries both accounts, under the later turn's identity, and neither stop is lost or misattributed.
-test("a turn stopped before the model answered carries the earlier note and its own", async () => {
+test("a turn stopped before the model answered hands the earlier note on under its own identity, beside its own", async () => {
   const requests = await chat(["host_stop", "owner_cancel_silent", "completed", "completed"]);
   expect(requests[1]!.hostNote).toBe(HOST_STOP_NOTE);
-  expect(requests[2]!.hostNote, "BOTH_STOPS_NOTED").toBe(
-    `Two turns ended early. The earlier one: ${HOST_STOP_NOTE} The latest one: ${OWNER_CANCEL_NOTE}`,
-  );
-  expect(requests[2]!.noteId, "COMBINED_NOTE_HAS_ITS_OWN_IDENTITY").not.toBe(requests[1]!.noteId);
+  expect(requests[2], "BOTH_STOPS_HANDED_ON").toMatchObject({
+    hostNote: OWNER_CANCEL_NOTE,
+    earlier: { id: requests[1]!.noteId, text: HOST_STOP_NOTE },
+  });
+  expect(requests[2]!.noteId, "LATEST_NOTE_HAS_ITS_OWN_IDENTITY").not.toBe(requests[1]!.noteId);
   expect(requests[3]!.hostNote).toBeUndefined();
 });
-
 test("an owner cancel before the model answered, with no earlier note, still leaves the owner's note", async () => {
   const requests = await chat(["completed", "owner_cancel_silent", "completed"]);
   expect(requests[2]!.hostNote, "SILENT_OWNER_CANCEL_NOTED").toBe(OWNER_CANCEL_NOTE);
+  expect(requests[2]!.earlier).toBeUndefined();
 });
 
 // Review round 7 on #6403: a backend's marker reaches the client only in the host's reviewed words.
@@ -562,5 +577,38 @@ test("a time limit outranks a later owner cancel, and a refused request as it en
       ledger: { turnId: "t", calls: new Map(), refusal: null, refusalStatus: 499 },
     }),
     "TIME_LIMIT_OUTRANKS_LATE_CANCEL",
+  ).toBe(`The host stopped the previous turn because it reached its time limit. ${NO_CREDENTIAL}`);
+});
+
+// Review round 10 on #6403: a scope or budget stop leaves the time limit armed; a limit that fires while it unwinds
+// does not relabel it, while a limit that came first still names the stop.
+test("a time limit that fired after a scope or budget stop does not relabel it", () => {
+  const base = {
+    cancelled: true,
+    aborted: true,
+    timedOut: true,
+    hostStop: undefined,
+    ownerCancelled: false,
+    ledger: undefined,
+  };
+  const ownerScope = new Error(SCOPE_STOPPED_BY_OWNER);
+  expect(
+    stoppedTurnNote({ ...base, stops: { scope: SCOPE_STOPPED_BY_OWNER }, abortReason: ownerScope }),
+    "OWNER_SCOPE_STOP_OUTRANKS_LATE_LIMIT",
+  ).toBe(OWNER_CANCEL_NOTE);
+  const over = new Error("over");
+  expect(
+    stoppedTurnNote({ ...base, stops: { budget: over }, abortReason: over }),
+    "BUDGET_STOP_OUTRANKS_LATE_LIMIT",
+  ).toBe(
+    `The host stopped the previous turn because an inference budget limit was reached. ${NO_CREDENTIAL}`,
+  );
+  expect(
+    stoppedTurnNote({
+      ...base,
+      stops: {},
+      abortReason: new DOMException("The operation was aborted.", "AbortError"),
+    }),
+    "LIMIT_FIRST_NAMES_THE_STOP",
   ).toBe(`The host stopped the previous turn because it reached its time limit. ${NO_CREDENTIAL}`);
 });

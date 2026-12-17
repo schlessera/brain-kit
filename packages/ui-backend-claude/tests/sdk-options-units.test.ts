@@ -324,6 +324,21 @@ describe("assemblePromptContext", () => {
       ).toContain(`\npreviousTurn: ${note}\n[End host context]`);
       expect(turn(), "CLAUDE_UNACKNOWLEDGED_NOTE_RETRIED").toContain(`previousTurn: ${note}`);
       expect(turn(), "CLAUDE_NOTE_ONCE").not.toContain("previousTurn:");
+      // Review round 10: an earlier note offered again beside a later one is skipped once delivered.
+      const later = "The host stopped the previous turn.";
+      const both = turn({
+        hostNote: { id: "voyage-stop-2", text: later, earlier: { id: "voyage-stop", text: note } },
+      });
+      expect(both, "CLAUDE_DELIVERED_EARLIER_NOTE_SKIPPED").not.toContain(`earlierTurn:`);
+      expect(both, "CLAUDE_LATER_NOTE_DELIVERED").toContain(`previousTurn: ${later}`);
+      const fresh = turn({
+        hostNote: {
+          id: "voyage-stop-4",
+          text: later,
+          earlier: { id: "voyage-stop-3", text: note },
+        },
+      });
+      expect(fresh, "CLAUDE_UNDELIVERED_EARLIER_NOTE_CARRIED").toContain(`earlierTurn: ${note}`);
       expect(new Set(appends).size, "CLAUDE_APPEND_UNCHANGED_BY_NOTE").toBe(1);
       expect(appends[0]).not.toContain(note);
     } finally {
