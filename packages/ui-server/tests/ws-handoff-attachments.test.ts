@@ -146,7 +146,9 @@ async function harness() {
     const sessionId = starts.length > before ? `voyage-${sessions}` : null;
     expect(sessionId).not.toBeNull();
     // Catalog rows commit off the event loop: the source is counted once it is stored.
-    await until(() => t.app.db.query("SELECT 1 FROM sessions WHERE id = ?").get(sessionId) !== null);
+    await until(
+      () => t.app.db.query("SELECT 1 FROM sessions WHERE id = ?").get(sessionId) !== null,
+    );
     return { file, sessionId: sessionId! };
   }
 
@@ -339,9 +341,11 @@ test("a pruned or deleted original is refused by name, and nothing is created", 
   });
   const sessions = h.sessionCount();
   const handoffRows = () =>
-    (h.t.app.db.query("SELECT COUNT(*) AS n FROM sessions WHERE handoff_id IS NOT NULL").get() as {
-      n: number;
-    }).n;
+    (
+      h.t.app.db.query("SELECT COUNT(*) AS n FROM sessions WHERE handoff_id IS NOT NULL").get() as {
+        n: number;
+      }
+    ).n;
   const gone = await h.handoff({
     handoffId: "handoff-pruned",
     sourceSessionId: pruned.sessionId,

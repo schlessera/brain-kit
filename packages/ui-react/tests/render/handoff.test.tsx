@@ -613,7 +613,12 @@ describe("carrying the source's attachments (#5708)", () => {
       kind,
       reader,
     }) as NonNullable<ChatMessage["attachmentFiles"]>[number];
-  const voyage = file("11111111-1111-4111-8111-111111111111", "ithaca-voyage.docx", "archive", "none");
+  const voyage = file(
+    "11111111-1111-4111-8111-111111111111",
+    "ithaca-voyage.docx",
+    "archive",
+    "none",
+  );
   const permit = file("22222222-2222-4222-8222-222222222222", "aeolus-permit.pdf", "pdf", "pdf");
   // A kind and reader this client does not know yet, as a later host might report them.
   const chart = file("33333333-3333-4333-8333-333333333333", "star-chart.xyz", "document", "docx");
@@ -639,7 +644,11 @@ describe("carrying the source's attachments (#5708)", () => {
     open(root);
     await flush();
     const group = screen.q.getByRole("group", { name: "Attached files" });
-    expect(within(group).getAllByRole("checkbox").map((box) => box.textContent)).toEqual([
+    expect(
+      within(group)
+        .getAllByRole("checkbox")
+        .map((box) => box.textContent),
+    ).toEqual([
       "ithaca-voyage.docxArchive · 18 KB",
       "aeolus-permit.pdfPDF · 18 KB",
       "star-chart.xyzFile · 18 KB",

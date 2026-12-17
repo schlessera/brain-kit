@@ -34,7 +34,10 @@ function listed(names: readonly string[]): string {
 export async function resolveCarriedAttachments(input: {
   brainRoot: string | undefined;
   store:
-    | Pick<AwaitableDraftStore, "attachments" | "attachmentRef" | "attachmentUploadedBy" | "settled">
+    | Pick<
+        AwaitableDraftStore,
+        "attachments" | "attachmentRef" | "attachmentUploadedBy" | "settled"
+      >
     | undefined;
   refs: readonly ChatAttachmentReference[] | undefined;
   sourceSessionId: string;
@@ -65,7 +68,10 @@ export async function resolveCarriedAttachments(input: {
       rows.push(row);
     }
   } catch (error) {
-    if (error instanceof Error && error.message === "An attached file isn't part of the source chat.")
+    if (
+      error instanceof Error &&
+      error.message === "An attached file isn't part of the source chat."
+    )
       throw error;
     throw Error("The server couldn't check the attached files. Try again.");
   }

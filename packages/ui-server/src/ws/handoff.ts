@@ -338,7 +338,8 @@ export async function startHandoff(
           entry.sessionId = sessionId;
           // The destination's own message references, so its turns may read the originals it was sent, and a
           // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read.
-          if (attachmentFiles.length) carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles);
+          if (attachmentFiles.length)
+            carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles);
           // The key stays held until the link commits (#2850): until then a
           // retry finds this destination here rather than in the catalog.
           // The destination's later turns wait for the link and the source's

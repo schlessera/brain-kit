@@ -199,7 +199,11 @@ export interface DraftStore {
    * Give a handoff destination (#5708) a `message` reference to each original that a message of its source still
    * references and that is still stored, so its turns may read them. Returns the ids it referenced. Idempotent.
    */
-  carryAttachments(input: { sourceSessionId: string; sessionId: string; fileIds: string[] }): string[];
+  carryAttachments(input: {
+    sourceSessionId: string;
+    sessionId: string;
+    fileIds: string[];
+  }): string[];
   /** Record one `read_attachment` call (#3154): UI and internal data, never provider context. */
   recordAttachmentRead(read: import("../attachments/store.js").AttachmentReadRecord): {
     at: number;
