@@ -41,6 +41,8 @@ import {
   composeRetriedHandoffText,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
+  SHARE_MAX_FILES,
+  SHARE_MAX_TOTAL_BYTES,
   type ClientChatMessage,
   type ClientHandoffPrepare,
   type SessionHistoryMessage,
@@ -66,6 +68,8 @@ import { mayActOnSession, mayActOnTurn } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
 import type { RetainedRetry, ReservedRetry } from "./retry-requests.js";
 import { resolveChatFiles, withTrackFiles } from "../tracks/read.js";
+import { estimateDecodedBase64Bytes } from "./attachments.js";
+import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
 
 /** The Activity name of the summary run on the source session. */
 const HANDOFF_PREPARATION_RUN_NAME = "handoff preparation";
@@ -409,6 +413,25 @@ export async function startHandoff(
       attachmentFiles = attachmentFiles.map((file) =>
         framed.has(file.fileId) ? { ...file, inline: true } : file,
       );
+    // One message envelope, as a composer message has (#5692): the checked originals, the retained request's own,
+    // its track files and its frames that no original charges.
+    if (retained) {
+      const frames = (retained.request.attachments ?? []).filter((image) => !image.fileId);
+      const bytes =
+        (trackFiles ?? []).reduce((n, f) => n + f.bytes, 0) +
+        attachmentFiles.reduce((n, f) => n + f.bytes, 0) +
+        frames.reduce((n, f) => n + estimateDecodedBase64Bytes(f.data), 0);
+      if (
+        (trackFiles?.length ?? 0) + attachmentFiles.length + frames.length > SHARE_MAX_FILES ||
+        bytes > SHARE_MAX_TOTAL_BYTES
+      )
+        return refuse(
+          host,
+          ws,
+          msg,
+          "The attached files and the message's own are more than one message takes. Uncheck some.",
+        );
+    }
     // Where the source stood, so its forward marker keeps its place as the
     // source continues. Unreadable history is not a reason to refuse.
     let sourceTurns: number | null = null;
@@ -438,6 +461,14 @@ export async function startHandoff(
         ? { text: retained.request.text, offset: 0 }
         : composeRetriedHandoffText(handoffText, retained.request.text)
       : { text: handoffText, offset: 0 };
+    // A first message longer than any message may be could never be retained or retried itself.
+    if (composed.text.length > MAX_PROMPT_CHARS)
+      return refuse(
+        host,
+        ws,
+        msg,
+        "The handoff and the message together are longer than one message takes. Shorten the handoff.",
+      );
     if (retained) {
       // Consumed here, exactly once across Retry and Retry-on, with the handoff key as its request id.
       reserved = await catalog.reserveRetry!(

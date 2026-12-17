@@ -123,7 +123,17 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
           original.request.attachments ?? [],
         );
         // A handoff's first message carried its originals in their carried shape; its Retry replays that shape.
-        if (original.request.source === "handoff") attachmentFiles = attachmentFiles.map(asCarried);
+        // One with a frame went inline with it, as a Retry-on's retained image does (#5692), and keeps doing so.
+        if (original.request.source === "handoff") {
+          const framed = new Set(
+            (original.request.attachments ?? []).flatMap((image) =>
+              image.fileId ? [image.fileId] : [],
+            ),
+          );
+          attachmentFiles = attachmentFiles.map((file) =>
+            framed.has(file.fileId) ? file : asCarried(file),
+          );
+        }
         if (attachmentFiles.length && !includesAttachments(original.prompt, attachmentFiles)) {
           await refuse(
             "An attached original changed. Start a new message with the current file instead.",

@@ -177,6 +177,40 @@ async function harness() {
     return file;
   }
 
+  /** Upload `count` originals to one draft, saved with them all, to be sent from it. */
+  async function uploadMany(draftId: string, count: number, text: string) {
+    const files: AttachmentFile[] = [];
+    for (let i = 0; i < count; i++) {
+      const uploaded = await call(`/api/drafts/${draftId}/files`, {
+        method: "POST",
+        headers: {
+          "idempotency-key": `${draftId}-${i}`,
+          "content-type": "application/octet-stream",
+          "x-file-name": encodeURIComponent(`council-${i}.docx`),
+        },
+        body: VOYAGE_DOCX as BodyInit,
+      });
+      expect(uploaded.status).toBe(201);
+      files.push((await uploaded.json()) as AttachmentFile);
+    }
+    const saved = await call(`/api/drafts/${draftId}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "if-match": "0",
+        "idempotency-key": `${draftId}-save`,
+      },
+      body: JSON.stringify({
+        sessionId: null,
+        attachmentIds: [],
+        text,
+        fileIds: files.map((file) => file.fileId),
+      }),
+    });
+    expect(saved.status).toBe(200);
+    return files;
+  }
+
   /** The session a request named, once that session's result arrived after `seen`. */
   async function requestResult(seen: number, requestId: string) {
     let result: { sessionId: string; retryOfTurnId?: string; retrySentAt?: number } | undefined;
@@ -202,6 +236,8 @@ async function harness() {
     profile: "claude" | "pi";
     text: string;
     earlier?: string;
+    /** Originals the earlier message sent, from this draft. */
+    earlierFiles?: { draftId: string; files: AttachmentFile[] };
     image?: boolean;
     /** An image frame of a composer original, sent with it. */
     frame?: { mediaType: string; data: string; fileId: string };
@@ -215,6 +251,16 @@ async function harness() {
         text: input.earlier,
         providerId: input.profile,
         requestId: "earlier-send",
+        ...(input.earlierFiles
+          ? {
+              draftId: input.earlierFiles.draftId,
+              draftRef: { draftId: input.earlierFiles.draftId, revision: 1 },
+              attachmentRefs: input.earlierFiles.files.map((file) => ({
+                kind: "attachment",
+                fileId: file.fileId,
+              })),
+            }
+          : {}),
       });
       sessionId = (await requestResult(seen, "earlier-send")).sessionId;
     }
@@ -238,10 +284,12 @@ async function harness() {
     });
     const failed = await requestResult(seen, "failed-send");
     const after = Date.now();
-    // Its slot is free once the host says the session is idle: Retry refuses a busy one.
+    // Its slot is free once the host says the session is idle after the failure: Retry refuses a busy one. An
+    // earlier turn's idle can arrive late, so only one after the failed result counts.
+    const failedAt = frames.indexOf(failed as ServerMessage);
     await until(() =>
       frames
-        .slice(seen)
+        .slice(failedAt + 1)
         .some(
           (f) => f.type === "status" && f.status === "idle" && f.sessionId === failed.sessionId,
         ),
@@ -271,6 +319,8 @@ async function harness() {
     providerId: string;
     text?: string;
     references?: string[];
+    /** The source's originals the review kept checked. */
+    attachmentIds?: string[];
   }): Promise<ServerMessage> {
     const requestId = `${input.handoffId}-send`;
     const seen = frames.length;
@@ -285,6 +335,14 @@ async function harness() {
         handoffId: input.handoffId,
         sourceSessionId: input.sourceSessionId,
         references: input.references ?? [],
+        ...(input.attachmentIds
+          ? {
+              attachmentRefs: input.attachmentIds.map((fileId) => ({
+                kind: "attachment",
+                fileId,
+              })),
+            }
+          : {}),
         retryOfTurnId: input.failedTurnId,
       },
     });
@@ -349,6 +407,7 @@ async function harness() {
       { type: "server_hello" }
     >,
     script,
+    uploadMany,
     vanishPi: () => {
       roster.armed = true;
     },
@@ -708,4 +767,92 @@ test("Retry-on refuses the profile that failed: that is Retry", async () => {
   expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
   const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-same");
   expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+});
+
+test("a reviewed Retry-on refuses more than one message's envelope, and the request stays the source's", async () => {
+  const h = await harness();
+  const files = await h.uploadMany("draft-archive", 10, "The council's archive.");
+  const source = await h.failedChat({
+    profile: "claude",
+    earlier: "The council's archive.",
+    earlierFiles: { draftId: "draft-archive", files },
+    text: "And this harbour chart.",
+    image: true,
+  });
+  // Ten checked originals and the failed message's own frame: eleven, one more than a message takes.
+  const answer = await h.retryOn({
+    handoffId: "h-council-14",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+    text: "Asked about the archive.",
+    attachmentIds: files.map((file) => file.fileId),
+  });
+  expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+  const receipt = await h.retrySource(
+    source.sessionId,
+    source.failedTurnId,
+    "retry-after-envelope",
+  );
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+});
+
+test("a reviewed Retry-on whose first message would be longer than any message is refused before it is reserved", async () => {
+  const h = await harness();
+  const source = await h.failedChat({
+    profile: "claude",
+    earlier: "Who keeps the archive?",
+    text: "x".repeat(199_990),
+  });
+  const answer = await h.retryOn({
+    handoffId: "h-council-15",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+    text: "Asked: Who keeps the archive?",
+  });
+  expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-length");
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+});
+
+test("Retry of a Retry-on destination's failed first turn replays its framed image as it was sent", async () => {
+  const h = await harness();
+  const png = Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0));
+  const file = await h.upload("draft-chart", "chart.png", png, "Read this chart.");
+  const source = await h.failedChat({
+    profile: "claude",
+    text: "Read this chart.",
+    frame: { mediaType: "image/png", data: PIXEL, fileId: file.fileId },
+    file: { ...file, draftId: "draft-chart" },
+  });
+  // The destination's own first turn fails too.
+  h.script.failNext.add("pi");
+  const answer = await h.retryOn({
+    handoffId: "h-council-16",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  const failed = answer as { type: string; sessionId: string; retryOfTurnId?: string };
+  expect(failed.type, JSON.stringify(answer)).toBe("result");
+  expect(failed.retryOfTurnId).toBeDefined();
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+        .get(failed.sessionId) !== null,
+  );
+  await until(() =>
+    h.frames.some(
+      (f) => f.type === "status" && f.status === "idle" && f.sessionId === failed.sessionId,
+    ),
+  );
+  const receipt = await h.retrySource(failed.sessionId, failed.retryOfTurnId!, "retry-destination");
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+  await until(() => h.starts.pi.length === 2);
+  expect(h.starts.pi[1]!.prompt).toBe(h.starts.pi[0]!.prompt);
+  expect(h.starts.pi[1]!.attachments).toEqual(h.starts.pi[0]!.attachments);
 });
