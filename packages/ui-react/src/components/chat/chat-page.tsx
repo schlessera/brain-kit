@@ -44,8 +44,9 @@ import { useWebSocket } from "../../hooks/use-websocket.js";
 import { useTrackerSeen } from "../../hooks/use-tracker-seen.js";
 import { useMaskStore, type MaskRequest } from "../../stores/mask-store.js";
 import { useMarkupStore, type MarkupRequest } from "../../stores/markup-store.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
-import { ErrorBoundary } from "../layout/error-boundary.js";
+import { eagerLazyChunk, lazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
+import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
 import { MessageBubbleView } from "./message-bubble-view.js";
 import { ChatSlotsProvider } from "./chat-slots.js";
@@ -83,17 +84,20 @@ import { WelcomeState } from "./welcome-state.js";
 import { RestorationState } from "./restoration-state.js";
 import { DigestCardGate, type DigestCardBodyProps } from "../activity/digest-card-gate.js";
 
-const LazyDigestCardBodyInner = lazyChunk(() =>
+const LazyDigestCardBodyInner = eagerLazyChunk(() =>
   import("../activity/digest-card-body.js").then((m) => ({ default: m.DigestCardBody })),
 );
 
 function LazyDigestCardBody(props: DigestCardBodyProps) {
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyDigestCardBodyInner {...props} />
-      </Suspense>
-    </ErrorBoundary>
+    <LazyChunkBoundary
+      label="digest-card"
+      message="Couldn’t load briefing summary. Retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyDigestCardBodyInner {...props} />
+    </LazyChunkBoundary>
   );
 }
 import { LazyFilePanel, LazySettingsPanel } from "../layout/lazy-panels.js";
@@ -125,10 +129,6 @@ const LazyMarkupEditorHost = lazyChunk(() =>
 const LazySubagentView = lazyChunk(() =>
   import("./subagent-view.js").then((m) => ({ default: m.SubagentView })),
 );
-const LazyUnconfirmedSends = lazyChunk(() =>
-  import("./unconfirmed-sends.js").then((m) => ({ default: m.UnconfirmedSends })),
-);
-
 function UnconfirmedSendsGate() {
   const hasAny = useRootStore("drafts", (s) => {
     for (const k in s.sends) {
@@ -138,13 +138,7 @@ function UnconfirmedSendsGate() {
     return false;
   });
   if (!hasAny) return null;
-  return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyUnconfirmedSends />
-      </Suspense>
-    </ErrorBoundary>
-  );
+  return <UnconfirmedSends />;
 }
 const LazyStreamingPanel = lazyChunk(() =>
   import("../quick-actions/streaming-modal.js").then((m) => ({ default: m.StreamingPanel })),
@@ -164,22 +158,25 @@ const LazyHandoffSheet = lazyChunk(() =>
 const LazyChatApprovalStack = lazyChunk(() =>
   import("./approval-stack.js").then((m) => ({ default: m.ChatApprovalStack })),
 );
-const LazyGoogleReadAnsweredOrphans = lazyChunk(() =>
+const LazyGoogleReadAnsweredOrphans = eagerLazyChunk(() =>
   import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredOrphans })),
 );
-const LazyNetworkApprovalReceipts = lazyChunk(() =>
+const LazyNetworkApprovalReceipts = eagerLazyChunk(() =>
   import("./network-receipts.js").then((m) => ({ default: m.NetworkApprovalReceipts })),
 );
 
 function NetworkApprovalReceiptsGate() {
   const hasReceipts = useChatStore((s) => (activeChat(s).networkReceipts?.length ?? 0) > 0);
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!hasReceipts) return null;
   return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyNetworkApprovalReceipts />
-      </Suspense>
-    </ErrorBoundary>
+    <LazyChunkBoundary
+      label="network-receipts"
+      message="Couldn’t load network approval receipts. Retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyNetworkApprovalReceipts />
+    </LazyChunkBoundary>
   );
 }
 
@@ -207,13 +204,16 @@ function GoogleReadAnsweredOrphansGate() {
       (activeChat(s).googleReadAnswers?.length ?? 0) > 0 ||
       (activeChat(s).calendarReceipts?.length ?? 0) > 0,
   );
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!hasRecords) return null;
   return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyGoogleReadAnsweredOrphans />
-      </Suspense>
-    </ErrorBoundary>
+    <LazyChunkBoundary
+      label="google-read-answered"
+      message="Couldn’t load Google and Calendar approval receipts. Retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyGoogleReadAnsweredOrphans />
+    </LazyChunkBoundary>
   );
 }
 

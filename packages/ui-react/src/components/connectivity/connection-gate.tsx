@@ -15,7 +15,7 @@ import { formatBytes } from "../../lib/format-bytes.js";
 
 import { LoginScreen } from "./login-screen.js";
 import { LOCAL_CAPTURE_UNSUPPORTED, LocalCaptureScreen } from "./local-capture-screen.js";
-import { ErrorBoundary } from "../layout/error-boundary.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
 const AssociateRecordings = eagerLazyChunk(() =>
   import("../voice/associate-recordings.js").then((m) => ({ default: m.AssociateRecordings })),
@@ -265,17 +265,13 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
         </div>
         <LockedRecordingSize />
         {associationRoot === root && (
-          <ErrorBoundary
-            fallback={() => null}
-            onError={(error) =>
-              console.error(
-                "[associate-recordings] Failed to load recording association dialog.",
-                error,
-              )
-            }
+          <LazyChunkBoundary
+            label="associate-recordings"
+            message="Couldn’t load recording association dialog. Retry when back online."
+            onDismiss={() => setAssociationRoot(null)}
           >
             <AssociateRecordings onClose={() => setAssociationRoot(null)} />
-          </ErrorBoundary>
+          </LazyChunkBoundary>
         )}
       </>
     );

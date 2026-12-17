@@ -1,5 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
 
+const RESOURCE_RE =
+  /^(BUTTON|INPUT|SELECT|TEXTAREA|A|IMG|IMAGE|VIDEO|AUDIO|IFRAME|OBJECT|EMBED|SCRIPT|STYLE|LINK)$/i;
+const STRIP_ATTR_RE =
+  /^(id|name|role|tabindex|title|autofocus|contenteditable|href|src|srcset|on.*|aria-.*)$/i;
+
 /** One compositor sweep for the owning frame (#1126).
  *
  * Snapshot the committed loading layout, not a second React tree: the seeds,
@@ -20,16 +25,12 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
       }
       return scale;
     };
-    const resource =
-      /^(BUTTON|INPUT|SELECT|TEXTAREA|A|IMG|IMAGE|VIDEO|AUDIO|IFRAME|OBJECT|EMBED|SCRIPT|STYLE|LINK)$/i;
-    const stripAttr =
-      /^(id|name|role|tabindex|title|autofocus|contenteditable|href|src|srcset|on.*|aria-.*)$/i;
     const snapshot = (source: Element): Element | null => {
       if (source.classList.contains("bk-ghost-viewport")) return null;
       // Inertness does not suppress custom-element constructors. Never clone
       // those nodes (including customized built-ins), or SVG resource tags.
       if (
-        resource.test(source.tagName) ||
+        RESOURCE_RE.test(source.tagName) ||
         source.localName.includes("-") ||
         source.hasAttribute("is")
       ) {
@@ -41,7 +42,7 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
       }
       const copy = source.cloneNode(false) as HTMLElement;
       for (const a of [...copy.attributes]) {
-        if (stripAttr.test(a.name)) copy.removeAttribute(a.name);
+        if (STRIP_ATTR_RE.test(a.name)) copy.removeAttribute(a.name);
       }
       if (copy.classList.contains("bk-ghost")) {
         copy.classList.replace("bk-ghost", "bk-ghost-copy-glyph");
@@ -68,7 +69,7 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
     for (let i = 0; i < targets.length; i++) {
       targets[i]!.replaceChildren(i === targets.length - 1 ? layout : layout.cloneNode(true));
     }
-  }, [p.loading]);
+  });
   if (!p.loading && !p.arriving) return null;
   return (
     <div className="bk-ghost-viewport" aria-hidden="true" inert>

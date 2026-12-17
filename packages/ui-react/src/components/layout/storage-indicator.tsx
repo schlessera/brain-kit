@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
-import { ErrorBoundary } from "./error-boundary.js";
+import { LazyChunkBoundary } from "./lazy-chunk-boundary.js";
 
 const LazyStorageIndicatorInner = eagerLazyChunk(() =>
   import("./storage-indicator-inner.js").then((m) => ({ default: m.StorageIndicatorInner })),
@@ -44,13 +44,8 @@ export function StorageIndicator() {
   }, []);
   if (!ready) return null;
   return (
-    <ErrorBoundary
-      fallback={() => null}
-      onError={(error) =>
-        console.error("[storage-indicator] Failed to load storage indicator.", error)
-      }
-    >
+    <LazyChunkBoundary label="storage-indicator" silent>
       <LazyStorageIndicatorInner />
-    </ErrorBoundary>
+    </LazyChunkBoundary>
   );
 }

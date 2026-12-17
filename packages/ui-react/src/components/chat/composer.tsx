@@ -4,7 +4,6 @@ import { ConversationField } from "../voice/conversation-field.js";
 import { Button, Callout, InlineToast, VoiceNotice } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
-  Suspense,
   memo,
   useMemo,
   useState,
@@ -36,7 +35,7 @@ import { getShareStore } from "@schlessera/brain-ui-sdk/share-target";
 import { useShareStore } from "../../stores/share-store.js";
 import { accountPartition } from "../../lib/local-partitions-types.js";
 
-const LazyShareIntake = lazyChunk(() =>
+const LazyShareIntake = eagerLazyChunk(() =>
   import("./share-card.js").then((m) => ({ default: m.ShareIntake })),
 );
 
@@ -118,13 +117,16 @@ function ShareIntakeGate() {
       document.removeEventListener("visibilitychange", check);
     };
   }, [ready, account, root]);
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!ready) return null;
   return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyShareIntake />
-      </Suspense>
-    </ErrorBoundary>
+    <LazyChunkBoundary
+      label="share-intake"
+      message="Couldn’t load shared items for review. Nothing was sent — retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyShareIntake />
+    </LazyChunkBoundary>
   );
 }
 import { exactCommand, matchCommandEntries } from "./command-registry.js";
@@ -141,8 +143,10 @@ import {
   loadDiscovery,
   providerShortLabel,
 } from "../../voice/dictation-providers.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
-import { ErrorBoundary } from "../layout/error-boundary.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
+import { ConversationUnassigned } from "../voice/conversation-unassigned.js";
+import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
 import { CommandPalette } from "./command-palette.js";
 import { useLocalCapture, useLocalCaptureSupport } from "../../voice/use-local-capture.js";
 import { useVoiceStore } from "../../voice/voice-store.js";
@@ -214,16 +218,8 @@ const LOCAL_SAVE_FAILED = "Couldn't save your draft on this device.";
 /** Open other version opened a version that has no live chat (#4567). */
 const UNATTACHED_HINT = "Other version · not in a chat yet";
 
-const LazyConversationUnassigned = lazyChunk(() =>
-  import("../voice/conversation-unassigned.js").then((m) => ({
-    default: m.ConversationUnassigned,
-  })),
-);
-const LazyRecordingsTray = lazyChunk(() =>
+const LazyRecordingsTray = eagerLazyChunk(() =>
   import("../voice/recordings-tray.js").then((m) => ({ default: m.RecordingsTray })),
-);
-const LazyLocalRecordingSheet = lazyChunk(() =>
-  import("../voice/local-recording-sheet.js").then((m) => ({ default: m.LocalRecordingSheet })),
 );
 
 function ConversationUnassignedGate({ onReview }: { onReview: () => void }) {
@@ -233,13 +229,7 @@ function ConversationUnassignedGate({ onReview }: { onReview: () => void }) {
     (s) => s.unassigned.length > 0 || s.unassignedWork,
   );
   if (!active) return null;
-  return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyConversationUnassigned onReview={onReview} />
-      </Suspense>
-    </ErrorBoundary>
-  );
+  return <ConversationUnassigned onReview={onReview} />;
 }
 
 function RecordingsTrayGate({
@@ -250,13 +240,16 @@ function RecordingsTrayGate({
   onAccepted: () => void;
 }) {
   const root = useBrainUiRoot();
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!root.recordings) return null;
   return (
-    <ErrorBoundary fallback={() => null}>
-      <Suspense fallback={null}>
-        <LazyRecordingsTray composerRef={composerRef} onAccepted={onAccepted} />
-      </Suspense>
-    </ErrorBoundary>
+    <LazyChunkBoundary
+      label="recordings-tray"
+      message="Couldn’t load saved recordings. Retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyRecordingsTray composerRef={composerRef} onAccepted={onAccepted} />
+    </LazyChunkBoundary>
   );
 }
 
@@ -1843,9 +1836,7 @@ export const Composer = memo(function Composer({
                 />
                 {root.localCapture?.durable &&
                   (localPhase === "recording" || localPhase === "stopping") && (
-                    <Suspense fallback={null}>
-                      <LazyLocalRecordingSheet open onStop={stopLocal} onDiscard={discardLocal} />
-                    </Suspense>
+                    <LocalRecordingSheet open onStop={stopLocal} onDiscard={discardLocal} />
                   )}
               </>
             }

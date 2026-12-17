@@ -15,10 +15,14 @@ import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
 import { LAZY_CHAT_SLOTS } from "../../src/components/chat/chat-slots-lazy.js";
 import { loadHeavyRenderers } from "../../src/components/chat/renderers/heavy-loader.js";
+import { Placeholder } from "@schlessera/brain-ui-kit";
 import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
 import { DraftIndicator } from "../../src/components/chat/draft-indicator.js";
+import { createGoogleUnknownChangesPanel } from "../../src/components/chat/google-unknown-changes.js";
+import { createGoogleUnknownChangesInner } from "../../src/components/chat/google-unknown-changes-inner.js";
 import { TurnJournal } from "../../src/components/chat/turn-journal.js";
 import { createLazyDesktopPalette } from "../../src/components/layout/desktop-palette-lazy.js";
+import { LazyChunkBoundary } from "../../src/components/layout/lazy-chunk-boundary.js";
 import { PolicyProposalReview } from "../../src/components/settings/policy-proposal-review.js";
 import { useNow } from "../../src/hooks/use-now.js";
 import { BrainUiProvider } from "../../src/root-context.js";
@@ -728,5 +732,197 @@ describe("eagerLazyChunk", () => {
     } finally {
       root.dispose();
     }
+  });
+
+  test("LazyChunkBoundary renders fail-closed alert on chunk failure and recovers on Retry and online event", async () => {
+    const prevError = console.error;
+    console.error = () => {};
+    let attempts = 0;
+    const LazyRecoverable = eagerLazyChunk(async () => {
+      attempts++;
+      if (attempts <= 2) throw new TypeError("Failed to fetch dynamically imported module");
+      return {
+        default: () => <div data-recovered-boundary="">Loaded after reconnect</div>,
+      };
+    });
+    try {
+      const view = render(
+        <LazyChunkBoundary
+          label="test-gate"
+          message="Couldn’t load recovery controls. Retry when back online."
+        >
+          <LazyRecoverable />
+        </LazyChunkBoundary>,
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(1);
+      const alert = view.container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain("Couldn’t load recovery controls.");
+
+      // Manual Retry attempts again (2nd attempt still fails, keeping alert visible).
+      const retryBtn = Array.from(
+        view.container.querySelectorAll<HTMLElement>("[role='button']"),
+      ).find((el) => el.textContent?.trim() === "Retry")!;
+      expect(retryBtn).toBeDefined();
+      await act(async () => {
+        fireEvent.click(retryBtn);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(2);
+      expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
+
+      // Browser `online` event automatically resets the boundary and recovers cleanly.
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(attempts).toBe(3);
+      expect(view.container.querySelector('[role="alert"]')).toBeNull();
+      expect(view.container.querySelector("[data-recovered-boundary]")?.textContent).toBe(
+        "Loaded after reconnect",
+      );
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      console.error = prevError;
+    }
+  });
+
+  test("GoogleUnknownChangesPanel and inner Gmail view fail closed on chunk failure without hiding Calendar warnings", async () => {
+    const prevError = console.error;
+    console.error = () => {};
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(String(url), "http://localhost/").pathname;
+        if (path === "/api/google/status") {
+          return Response.json({ account: { state: "available" } });
+        }
+        if (path.endsWith("/google/inverses")) {
+          return Response.json({
+            inverses: [],
+            truncated: false,
+            unknown: {
+              count: 2,
+              changes: [
+                {
+                  inverseId: "cal-1",
+                  callId: "c-1",
+                  turnId: "t-1",
+                  operation: "calendar.event.create",
+                  cause: "write",
+                  expired: false,
+                  messageIds: [],
+                  draftIds: [],
+                  unnamedDraft: false,
+                  count: 1,
+                },
+                {
+                  inverseId: "gmail-1",
+                  callId: "c-2",
+                  turnId: "t-1",
+                  operation: "gmail.draft.send",
+                  cause: "write",
+                  expired: false,
+                  messageIds: ["m-1"],
+                  draftIds: [],
+                  unnamedDraft: false,
+                  count: 1,
+                },
+              ],
+            },
+          });
+        }
+        return Response.json({}, { status: 404 });
+      },
+    });
+    let innerAttempts = 0;
+    const TestInner = createGoogleUnknownChangesInner(async () => {
+      innerAttempts++;
+      if (innerAttempts === 1) throw new TypeError("Failed to fetch Gmail view chunk");
+      return {
+        default: ({ changes }) => (
+          <div data-gmail-unknown-recovered="">Gmail unknown: {changes.length}</div>
+        ),
+      };
+    });
+    let outerAttempts = 0;
+    const TestPanel = createGoogleUnknownChangesPanel(async () => {
+      outerAttempts++;
+      if (outerAttempts === 1) throw new TypeError("Failed to fetch unknown changes chunk");
+      return { default: TestInner };
+    });
+
+    root.stores.chat.getState().setActiveSession("sess-g1");
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <TestPanel />
+        </BrainUiProvider>,
+      );
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 15));
+      });
+      // Outer chunk failure must fail closed with a visible alert, never silently null.
+      expect(outerAttempts).toBe(1);
+      expect(
+        view.container.querySelector('[data-lazy-chunk-error="google-unknown-changes"]'),
+      ).not.toBeNull();
+      expect(view.container.textContent).toContain("Couldn’t check for unconfirmed Google changes");
+
+      // Reconnect (`online`) recovers outer chunk; inner Gmail chunk fails while Calendar stays visible.
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(outerAttempts).toBe(2);
+      expect(innerAttempts).toBe(1);
+      expect(view.container.querySelector("[data-calendar-unknown]")).not.toBeNull();
+      const gmailAlert = view.container.querySelector(
+        '[data-lazy-chunk-error="google-unknown-gmail"]',
+      );
+      expect(gmailAlert).not.toBeNull();
+      expect(gmailAlert?.textContent).toContain("1 Gmail change may have happened");
+
+      // Clicking Retry on the inner Gmail boundary recovers the Gmail view while keeping Calendar.
+      const retryBtn = Array.from(
+        gmailAlert!.querySelectorAll<HTMLElement>("[role='button']"),
+      ).find((el) => el.textContent?.trim() === "Retry")!;
+      await act(async () => {
+        fireEvent.click(retryBtn);
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(innerAttempts).toBe(2);
+      expect(view.container.querySelector("[data-calendar-unknown]")).not.toBeNull();
+      expect(view.container.querySelector("[data-gmail-unknown-recovered]")?.textContent).toBe(
+        "Gmail unknown: 1",
+      );
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      console.error = prevError;
+      root.dispose();
+    }
+  });
+
+  test("GhostBand re-snapshots .bk-ghost-copy layers when Placeholder lines change while loading remains true", () => {
+    const view = render(<Placeholder variant="loading" lines={2} />);
+    const copiesBefore = Array.from(view.container.querySelectorAll(".bk-ghost-copy"));
+    expect(copiesBefore).toHaveLength(3);
+    const initialGlyphs = copiesBefore[0]!.querySelectorAll(".bk-ghost-copy-glyph").length;
+    expect(initialGlyphs).toBe(2);
+
+    view.rerender(<Placeholder variant="loading" lines={5} />);
+    const copiesAfter = Array.from(view.container.querySelectorAll(".bk-ghost-copy"));
+    expect(copiesAfter).toHaveLength(3);
+    for (const copy of copiesAfter) {
+      expect(copy.querySelectorAll(".bk-ghost-copy-glyph")).toHaveLength(5);
+    }
+    view.unmount();
   });
 });
