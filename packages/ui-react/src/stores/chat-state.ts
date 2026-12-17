@@ -655,6 +655,11 @@ export interface ChatState {
    */
   backendIds: Record<string, string>;
   /**
+   * The profile each session runs on, as its own `session_info` named it (#5692). Unlike the provider store's
+   * `pinnedId`, it never belongs to another chat in view; absent until that frame arrives.
+   */
+  profileIds: Record<string, string>;
+  /**
    * Per-session note attached to a `queued` status — the host sends one once a
    * session's follow-up queue grows heavy. Cleared when the session leaves the
    * queued state, so a stale warning cannot outlive the queue it described.
@@ -916,6 +921,7 @@ export interface ChatState {
   setRunState: (sessionId: string, state: "streaming" | "queued" | "idle", note?: string) => void;
   /** Record which backend owns a session (idempotent). */
   setSessionBackend: (sessionId: string, backendId: string) => void;
+  setSessionProfile: (sessionId: string, profileId: string) => void;
 
   /**
    * Text waiting to be put into the composer: an answer suggestion the reader

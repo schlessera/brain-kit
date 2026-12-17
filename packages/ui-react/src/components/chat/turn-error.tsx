@@ -83,7 +83,8 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
   // Retry on another runnable profile (#5692), when the host keeps this request and says it can.
   const retryOnSupported = useHandoffStore((s) => s.retrySupported === true);
   const available = useProviderStore((s) => s.available);
-  const pinnedId = useProviderStore((s) => s.pinnedId);
+  // This chat's own profile, never another chat's pin: unknown rules out its whole backend instead.
+  const failedProfileId = useChatStore((s) => (sessionId ? s.profileIds[sessionId] : undefined));
   const connected = useConnectionStore((s) => s.wsStatus === "connected");
   const messages = useChatStore((s) => (sessionId ? s.buffers[sessionId]?.messages : undefined));
   const retryOnSheet = useHandoffStore((s) =>
@@ -110,7 +111,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     Boolean(message.retryOfTurnId) &&
     RETRY_ON_CLASSES.has(failure.errorClass) &&
     asked !== null
-      ? retryOnProfiles(available, pinnedId, backend)
+      ? retryOnProfiles(available, failedProfileId, backend)
       : [];
   const retryingOn = retryOnSheet?.verbatim ? retryOnSheet.providerId : null;
   function retryOnProfile(providerId: string) {

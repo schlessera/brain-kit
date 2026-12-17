@@ -1362,6 +1362,8 @@ describe("retry on another profile (#5692)", () => {
       retryText?: string;
       /** The failed message is a handoff's first message: a reviewed one, or a Retry-on's at this offset. */
       askHandoff?: { retriedOffset?: number };
+      /** The profile this chat's own session_info named; null leaves it unknown. Default `claude`. */
+      profile?: string | null;
     } = {},
   ) {
     const { root, socket } = setup();
@@ -1438,6 +1440,8 @@ describe("retry on another profile (#5692)", () => {
           failed,
         ]),
     );
+    if (opts.profile !== null)
+      act(() => root.stores.chat.getState().setSessionProfile("src", opts.profile ?? "claude"));
     render(
       <BrainUiProvider root={root}>
         <TurnError message={failed} latest />
@@ -1468,6 +1472,23 @@ describe("retry on another profile (#5692)", () => {
     ]);
     expect(labels.some((label) => label?.includes("Gemma"))).toBe(false);
     expect(labels.some((label) => label?.includes("Claude Opus"))).toBe(false);
+  });
+
+  test("the profile that failed is the chat's own, never another chat's pin left behind", () => {
+    // Another chat's pin is still in the picker: this chat's own profile decides.
+    const { root } = failedChat();
+    act(() => root.stores.provider.setState({ pinnedId: "sonnet-team" }));
+    expect(actionLabels().filter((label) => label?.startsWith("Retry on"))).toEqual([
+      "Retry on Codex",
+      "Retry on Claude Sonnet (team)",
+    ]);
+    cleanup();
+    // Before this chat's own profile is known, nothing on its backend is offered: never the one that failed.
+    const unknown = failedChat({ profile: null });
+    act(() => unknown.root.stores.provider.setState({ pinnedId: "codex" }));
+    expect(actionLabels().filter((label) => label?.startsWith("Retry on"))).toEqual([
+      "Retry on Codex",
+    ]);
   });
 
   test("with no other runnable profile, or a host that can't, the card is as it was", () => {

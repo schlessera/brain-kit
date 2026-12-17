@@ -300,6 +300,8 @@ function HandoffReview({
   const providers = useProviderStore((s) => s.available);
   const backends = useProviderStore((s) => s.backends);
   const pinnedId = useProviderStore((s) => s.pinnedId);
+  // The source's own profile (#5692): a Retry-on never offers it.
+  const sourceProfileId = useChatStore((s) => s.profileIds[sourceSessionId]);
   const sourceBackendId = useChatStore((s) => s.backendIds[sourceSessionId]);
   const source = useChatStore((s) => s.buffers[sourceSessionId]);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
@@ -313,13 +315,9 @@ function HandoffReview({
   const destinations = useMemo(
     () =>
       retry
-        ? retryOnProfiles(
-            providers,
-            activeSessionId === sourceSessionId ? pinnedId : null,
-            sourceBackendId,
-          )
+        ? retryOnProfiles(providers, sourceProfileId, sourceBackendId)
         : providers.filter((p) => p.backendId),
-    [providers, retry, activeSessionId, sourceSessionId, pinnedId, sourceBackendId],
+    [providers, retry, sourceProfileId, sourceBackendId],
   );
   const canSummarize = Boolean(
     sourceBackendId && backends[sourceBackendId]?.capabilities.autonomous,
