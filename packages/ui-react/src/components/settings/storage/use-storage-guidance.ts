@@ -197,7 +197,7 @@ function createEvidence(root: BrainUiRoot) {
   return {
     state,
     refresh,
-    subscribe(listener: () => void, history: boolean) {
+    subscribe(listener: () => void, history: boolean, forceRefresh = false) {
       const stop = state.subscribe(listener);
       users++;
       if (history) histories++;
@@ -219,12 +219,19 @@ function createEvidence(root: BrainUiRoot) {
         document.addEventListener("visibilitychange", foreground);
       }
       // Trigger a refresh for the first subscriber, any history-bearing view,
-      // or when no guidance is currently loaded and no read is in flight (e.g.
-      // a route tap-through re-checking authority after a refusal). A deferred
-      // guidance-only indicator attaching after an active subscriber has
-      // already loaded or started a read reuses that shared evidence instead of
-      // issuing a redundant read that can overlap a caller-driven refresh.
-      if (users === 1 || history || (!active && state.getState().guidance === null)) {
+      // an explicit authority re-check (e.g. `#/settings/storage` deep-link
+      // navigation), or when no clean guidance is loaded and no read is in
+      // flight. A deferred passive guidance-only indicator attaching while an
+      // active subscriber already has a clean read in flight or loaded reuses
+      // that shared evidence instead of issuing a redundant read that can
+      // overlap a caller-driven refresh.
+      const current = state.getState();
+      if (
+        forceRefresh ||
+        users === 1 ||
+        history ||
+        (!active && (current.guidance === null || current.error !== null))
+      ) {
         void refresh();
       }
       return () => {
@@ -268,7 +275,7 @@ export function watchStorageGuidance(
       root.authLock.state.getState().phase === "active" && value.epoch === root.authLock.epoch();
     onVisible(active ? value : empty(root.authLock.epoch()));
   };
-  const stopGuidance = shared.subscribe(check, false);
+  const stopGuidance = shared.subscribe(check, false, true);
   const stopAuth = root.authLock.state.subscribe(check);
   check();
   return () => {

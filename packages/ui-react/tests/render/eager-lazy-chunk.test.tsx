@@ -2,7 +2,7 @@ import { registerDom, unregisterDom } from "./dom.js";
 registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Component, StrictMode, useRef, useState, type ReactNode } from "react";
+import { Component, StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
 import type { MessageBlock, VoiceProvidersResponse } from "@schlessera/brain-ui-sdk/protocol";
@@ -1949,6 +1949,10 @@ describe("eagerLazyChunk", () => {
       syncView.container.querySelector('[data-classified-block="table"]')?.textContent,
     ).toContain("Aeaea");
     syncView.unmount();
+
+    // Production LAZY_CHAT_SLOTS.BlockCard exposes the readiness contract read by ClassifiedBlockSlot.
+    expect(typeof LAZY_CHAT_SLOTS.BlockCard.isLoaded).toBe("function");
+    expect(typeof LAZY_CHAT_SLOTS.BlockCard.subscribe).toBe("function");
   });
 
   test("useStorageGuidance reuses active or loaded evidence when a guidance-only subscriber mounts later", async () => {
@@ -1982,8 +1986,13 @@ describe("eagerLazyChunk", () => {
         return new Response(null, { status: 404 });
       },
     });
+    const observedPairs: Array<{ hasGuidance: boolean; hasHistory: boolean }> = [];
     function HistoryPane() {
       const value = useStorageGuidance(root, true);
+      observedPairs.push({
+        hasGuidance: value.guidance !== null,
+        hasHistory: value.history !== null,
+      });
       return <div data-pane-ready={value.guidance ? "yes" : "no"} />;
     }
     function HeaderIndicator() {
@@ -2019,6 +2028,9 @@ describe("eagerLazyChunk", () => {
       });
       expect(guidanceCalls).toBe(1);
       expect(historyCalls).toBe(1);
+      // Atomic commit: guidance and history arrive together with no torn guidance-only render.
+      expect(observedPairs.some((p) => p.hasGuidance && !p.hasHistory)).toBe(false);
+      expect(observedPairs.some((p) => p.hasGuidance && p.hasHistory)).toBe(true);
 
       // Remounting the indicator after evidence is already loaded also reuses it.
       view.rerender(<Host showIndicator={false} />);
@@ -2035,43 +2047,122 @@ describe("eagerLazyChunk", () => {
     }
   });
 
-  test("watchStorageGuidance re-checks authority after a 403 refusal", async () => {
+  test("watchStorageGuidance re-checks authority after 403, after transient 503 with stale guidance, and queues behind in-flight reads", async () => {
     let guidanceCalls = 0;
+    let mode: "ok" | "403" | "503" = "ok";
+    let holdCall: (() => void) | null = null;
     const root = createBrainUiRoot({
       storage: null,
       request: async (url) => {
         const pathname = new URL(String(url), "http://localhost/").pathname;
         if (pathname === "/api/storage/guidance") {
           guidanceCalls++;
-          return new Response(null, { status: 403 });
+          if (holdCall) {
+            await new Promise<void>((resolve) => {
+              const prev = holdCall;
+              holdCall = () => {
+                prev?.();
+                resolve();
+              };
+            });
+          }
+          if (mode === "403") return new Response(null, { status: 403 });
+          if (mode === "503") return new Response(null, { status: 503 });
+          return Response.json({
+            version: 1,
+            generatedAt: 1_783_814_400_000,
+            capacities: [],
+          });
         }
         return new Response(null, { status: 404 });
       },
     });
-    function Indicator() {
+    let latestRefresh!: () => Promise<void>;
+    const setRefresh = (fn: () => Promise<void>) => {
+      latestRefresh = fn;
+    };
+    function Indicator({ onRefresh }: { onRefresh: (fn: () => Promise<void>) => void }) {
       const value = useStorageGuidance(root, false);
-      return <div data-error={value.error ?? ""} />;
+      useEffect(() => {
+        onRefresh(value.refresh);
+      }, [onRefresh, value.refresh]);
+      return (
+        <div data-error={value.error ?? ""} data-has-guidance={value.guidance ? "yes" : "no"} />
+      );
     }
     try {
       const view = render(
         <BrainUiProvider root={root}>
-          <Indicator />
+          <Indicator onRefresh={setRefresh} />
         </BrainUiProvider>,
       );
       await waitFor(() => {
         expect(guidanceCalls).toBe(1);
-        expect(view.container.querySelector('[data-error="forbidden"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-has-guidance="yes"]')).not.toBeNull();
       });
-      let stop!: () => void;
+
+      // Transient 503 keeps stale guidance non-null while marking error="unavailable".
+      mode = "503";
       await act(async () => {
-        stop = watchStorageGuidance(root, () => {});
+        await latestRefresh();
+      });
+      expect(view.container.querySelector('[data-error="unavailable"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-has-guidance="yes"]')).not.toBeNull();
+
+      // Deep-link watchStorageGuidance must still refresh and clear the transient error.
+      mode = "ok";
+      let stopUnavailable!: () => void;
+      await act(async () => {
+        stopUnavailable = watchStorageGuidance(root, () => {});
         await Promise.resolve();
         await Promise.resolve();
       });
       await waitFor(() => {
-        expect(guidanceCalls).toBe(2);
+        expect(guidanceCalls).toBe(3);
+        expect(view.container.querySelector('[data-error=""]')).not.toBeNull();
       });
-      stop();
+      stopUnavailable();
+
+      // After a 403 refusal, watchStorageGuidance re-checks authority.
+      mode = "403";
+      await act(async () => {
+        await latestRefresh();
+      });
+      expect(view.container.querySelector('[data-error="forbidden"]')).not.toBeNull();
+
+      // Even if a read is already in flight when navigation fires, watchStorageGuidance queues behind it.
+      let releaseInFlight!: () => void;
+      holdCall = () => {};
+      const inFlight = new Promise<void>((resolve) => {
+        releaseInFlight = () => {
+          const trigger = holdCall;
+          holdCall = null;
+          trigger?.();
+          resolve();
+        };
+      });
+      let pendingRefresh!: Promise<void>;
+      act(() => {
+        pendingRefresh = latestRefresh();
+      });
+      await waitFor(() => {
+        expect(guidanceCalls).toBe(5);
+      });
+      mode = "ok";
+      let stopQueued!: () => void;
+      act(() => {
+        stopQueued = watchStorageGuidance(root, () => {});
+      });
+      await act(async () => {
+        releaseInFlight();
+        await inFlight;
+        await pendingRefresh;
+      });
+      await waitFor(() => {
+        expect(guidanceCalls).toBe(6);
+        expect(view.container.querySelector('[data-error=""]')).not.toBeNull();
+      });
+      stopQueued();
       view.unmount();
     } finally {
       root.dispose();
@@ -2162,7 +2253,9 @@ describe("eagerLazyChunk", () => {
     // Case B: unregistered provider awaits the parallel lazy import, registers clients, and starts.
     const rootCold = makeRoot();
     let startedCold = 0;
-    let resolveLoader!: (mod: { registerAsrClients: (r?: typeof rootCold) => void }) => void;
+    let resolveLoader:
+      | ((mod: { registerAsrClients: (r?: typeof rootCold) => void }) => void)
+      | null = null;
     const deferredLoader = () =>
       new Promise<{ registerAsrClients: (r?: typeof rootCold) => void }>((resolve) => {
         resolveLoader = resolve;
@@ -2172,18 +2265,20 @@ describe("eagerLazyChunk", () => {
         wrapper: ({ children }) => <BrainUiProvider root={rootCold}>{children}</BrainUiProvider>,
       });
       let startDone = false;
-      const startPromise = result.current.start().then(() => {
-        startDone = true;
+      let startPromise!: Promise<void>;
+      act(() => {
+        startPromise = result.current.start().then(() => {
+          startDone = true;
+        });
       });
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
+      await waitFor(() => {
+        expect(resolveLoader).not.toBeNull();
       });
       expect(startedCold).toBe(0);
       expect(startDone).toBe(false);
 
       await act(async () => {
-        resolveLoader({
+        resolveLoader!({
           registerAsrClients: (target) => {
             target?.asr.register("webspeech", () => ({
               start: async () => {
