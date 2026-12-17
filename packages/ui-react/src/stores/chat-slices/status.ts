@@ -34,6 +34,7 @@ type StatusSliceSlice = Pick<
   | "dismissLongChat"
   | "longChatAnnouncements"
   | "markLongChatAnnounced"
+  | "restoreLongChatDismissals"
   | "setRunState"
   | "setSessionBackend"
   | "composerInsert"
@@ -171,13 +172,18 @@ export function createStatusSlice(
         contextSizes: { ...get().contextSizes, [sessionId]: { observation, localObservedAt } },
       });
     },
+    restoreLongChatDismissals() {
+      set({ longChatDismissals: readLongChatDismissals() });
+    },
     longChatAnnouncements: {},
     markLongChatAnnounced(sessionId, key) {
       set({ longChatAnnouncements: { ...get().longChatAnnouncements, [sessionId]: key } });
     },
     dismissLongChat(sessionId, step) {
       const prior = get().longChatDismissals[sessionId];
-      const dismissals = { ...get().longChatDismissals };
+      // Merged over what is saved, so a map emptied in memory (a lock) never
+      // erases another session's saved dismissal.
+      const dismissals = { ...readLongChatDismissals(), ...get().longChatDismissals };
       // Re-inserted, so the newest dismissal is the last one storage drops.
       delete dismissals[sessionId];
       dismissals[sessionId] = Math.max(prior ?? 0, step);

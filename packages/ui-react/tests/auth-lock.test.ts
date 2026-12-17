@@ -47,6 +47,44 @@ test("a sign-in that ended and came back since the watch began still reads as en
   }
 });
 
+test("a warm unlock restores the saved long-chat dismissals; a write after a lock keeps the others (#5695)", async () => {
+  const items = new Map<string, string>();
+  const storage = {
+    get length() {
+      return items.size;
+    },
+    clear: () => items.clear(),
+    getItem: (key: string) => items.get(key) ?? null,
+    key: (index: number) => [...items.keys()][index] ?? null,
+    removeItem: (key: string) => void items.delete(key),
+    setItem: (key: string, value: string) => void items.set(key, String(value)),
+  } as Storage;
+  const root = createBrainUiRoot({ storage, storagePrefix: "auth-lock-long-chat" });
+  try {
+    work(root, async () => true);
+    root.stores.chat.getState().dismissLongChat("ithaca", 1);
+    root.stores.chat.getState().dismissLongChat("troy", 2);
+    await lock(root);
+    expect(root.stores.chat.getState().longChatDismissals, "LOCK_DROPS_FROM_MEMORY").toEqual({});
+    expect(await root.authLock.signedIn("odysseus-key")).toBe(true);
+    expect(root.stores.chat.getState().longChatDismissals, "UNLOCK_RESTORES").toEqual({
+      ithaca: 1,
+      troy: 2,
+    });
+    // Even with the map emptied in memory, a new dismissal keeps the saved ones.
+    root.stores.chat.setState({ longChatDismissals: {} });
+    root.stores.chat.getState().dismissLongChat("aeaea", 1);
+    root.stores.chat.getState().restoreLongChatDismissals();
+    expect(root.stores.chat.getState().longChatDismissals, "WRITE_KEEPS_OTHERS").toEqual({
+      ithaca: 1,
+      troy: 2,
+      aeaea: 1,
+    });
+  } finally {
+    root.dispose();
+  }
+});
+
 test("expiry during restoration invalidates completion and keeps context locked", async () => {
   const pending = deferred<boolean>();
   const root = createBrainUiRoot({ storage: null });

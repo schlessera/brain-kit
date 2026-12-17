@@ -581,6 +581,11 @@ export interface ChatState {
   markLongChatAnnounced(sessionId: string, key: string): void;
   /** Either variant's dismissal holds the notice until the next step. */
   dismissLongChat(sessionId: string, step: number): void;
+  /**
+   * Re-read the saved dismissals, after a warm unlock of the same account:
+   * locking drops them from memory, not from browser storage.
+   */
+  restoreLongChatDismissals(): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */
   scopeDecisionReceipts: Record<
     string,
