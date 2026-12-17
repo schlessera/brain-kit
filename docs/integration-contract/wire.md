@@ -1986,7 +1986,8 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   message's limits: its originals, the request's track files and its frames
   that no original charges together at most `SHARE_MAX_FILES` items and
   `SHARE_MAX_TOTAL_BYTES`, and its text at most `MAX_PROMPT_CHARS`, each refused
-  before anything is reserved. The host refuses the profile the source runs on,
+  before anything is reserved, as is a request with image frames for a backend
+  whose `capabilities.attachments` is false. The host refuses the profile the source runs on,
   which is Retry, and a request that is not the source's latest retained one
   or not the caller's. Every check runs before the request is reserved;
   reserving it uses `handoffId` as its retry request id and consumes it exactly
