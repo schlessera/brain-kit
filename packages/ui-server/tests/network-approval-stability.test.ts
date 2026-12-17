@@ -1303,7 +1303,7 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
       const count = {
         continue: true,
         hookSpecificOutput: {
-          hookEventName: "PostToolUse",
+          hookEventName: "PostToolUse" as const,
           additionalContext:
             "Host note: 1 Network approval card was raised while this and other commands ran.",
         },
