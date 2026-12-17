@@ -569,8 +569,9 @@ listed before its first run. `state` is:
   many there are.
 - `unchecked` when the schedule is outside the numeric five-field grammar,
   the zone is not an IANA name as written, or two crontab lines run the job name on
-  different schedules (`expression` then lists them, separated by `; `). It
-  is never missed and never on schedule.
+  different schedules (`expression` then lists them, separated by `; `), or
+  its own run history cannot be evaluated. It is never missed and never on
+  schedule.
 - `on_schedule` otherwise.
 
 A job with runs that is not in the record (disabled, removed or renamed) keeps
@@ -590,7 +591,8 @@ the record. The inbox and the push queue show it only while the current check
 still finds the job missed from the same first due time: a start, a new emit
 or a removal hides it at once, before the notifier resolves it, and while
 checking is unavailable none is shown or pushed; once the check confirms it
-again it comes back as it was, dismissal included. A missed spell that starts
+again it comes back as it was, dismissal included; dismissing all leaves it
+standing. A missed spell that starts
 at another first due time is a new item, so an earlier dismissal never hides
 it. `cronJobs` and `cronScheduleCheck` come from one evaluation of one
 database snapshot, and a new crontab emit is checked on the next notifier

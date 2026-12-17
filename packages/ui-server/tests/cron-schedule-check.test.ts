@@ -280,6 +280,22 @@ describe("missed scheduled jobs on /api/status", () => {
     }
   });
 
+  test("one job's unreadable history leaves that job unchecked and the others checked", () => {
+    const { db, scheduleAt } = setup();
+    emitted(
+      db,
+      [
+        ["sync", "0 2 * * *"],
+        ["validate", "0 3 * * *"],
+      ],
+      at(1, 0),
+    );
+    // A start time no date can hold.
+    ran(db, "sync", 9e15);
+    expect(scheduleAt("sync", at(10, 10))?.state).toBe("unchecked");
+    expect(scheduleAt("validate", at(10, 10))).toMatchObject({ state: "missed", missedCount: 10 });
+  });
+
   test("availability comes from the same evaluation as the job states", () => {
     const { db, cron, scheduleAt } = setup();
     // An emit time no date can hold: the evaluation throws.

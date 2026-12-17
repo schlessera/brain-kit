@@ -246,6 +246,51 @@ describe("a missed scheduled job's inbox item", () => {
     expect(pushes).toHaveLength(1);
   });
 
+  test("dismiss all leaves a missed item the inbox hides meanwhile", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await notifier.tick(at(9, 3));
+    db.query(
+      `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+       VALUES ('run-ithaca', 'completion', 'completion:ithaca', 'ithaca completed', 'Open to see the run.', 'suppressed', 0, ?, ?)`,
+    ).run(at(9, 3), at(9, 3));
+    // Stale: hidden while checking is unavailable.
+    ran(db, "modules", at(9, 3, 1));
+    expect(notifier.inbox().map((intent) => intent.tag)).toEqual(["completion:ithaca"]);
+    expect(await notifier.acknowledgeAll()).toBe(1);
+    expect(items(db, "argos-watch")).toMatchObject([{ acknowledged: 0, resolved_at: null }]);
+    // The record catches up: the outage is shown and pushed.
+    emitted(db, [["argos-watch", "0 2 * * *"]], at(1, 0));
+    db.query("UPDATE cron_runs SET started_at = ? WHERE job_name = 'modules'").run(
+      at(1, 0) - MINUTE,
+    );
+    await tick(at(9, 3, 2));
+    expect(notifier.inbox().map((intent) => intent.tag)).toEqual(["missed:argos-watch"]);
+    expect(pushes).toHaveLength(1);
+  });
+
+  test("a job whose own history cannot be read never hides another job's item", async () => {
+    const { db, notifier, tick } = setup();
+    emitted(
+      db,
+      [
+        ["argos-watch", "0 2 * * *"],
+        ["sync", "0 3 * * *"],
+      ],
+      at(1, 0),
+    );
+    await tick(at(3, 4));
+    expect(
+      notifier
+        .inbox()
+        .map((intent) => intent.tag)
+        .sort(),
+    ).toEqual(["missed:argos-watch", "missed:sync"]);
+    // A start time no date can hold: argos-watch cannot be evaluated.
+    ran(db, "argos-watch", 9e15);
+    await tick(at(4, 4));
+    expect(notifier.inbox().map((intent) => intent.tag)).toEqual(["missed:sync"]);
+  });
+
   test("an unreadable record never holds back other pushes", async () => {
     const { db, notifier, sender, pushes } = stalled();
     await notifier.tick(at(9, 3));

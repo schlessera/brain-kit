@@ -43,7 +43,7 @@ export type CronScheduleState =
       /** How many due times have passed since the baseline, the first one included. */
       missedCount: number;
     }
-  /** Its schedule or zone cannot be evaluated: never missed, never on schedule. */
+  /** Its schedule, zone or own history cannot be evaluated: never missed, never on schedule. */
   | { state: "unchecked" };
 
 /** One job of the emit record, with its evaluated state. */
@@ -177,6 +177,9 @@ export function checkCronSchedules(db: Database, now: number): CronScheduleCheck
   }>;
   if (rows.length === 0) return { available: false };
   const emittedAt = Math.max(...rows.map((row) => row.emitted_at));
+  // The record itself unreadable: the whole check is unknown.
+  if (Number.isNaN(new Date(emittedAt).getTime()))
+    throw new Error(`the emit record holds an invalid emit time ${emittedAt}`);
   const discovered = (
     db
       .query("SELECT MAX(started_at) AS at FROM cron_runs WHERE job_name = ?")
@@ -195,18 +198,27 @@ export function checkCronSchedules(db: Database, now: number): CronScheduleCheck
         name: row.job_name,
         schedule: schedules.join("; "),
         timeZone: row.time_zone,
-        check:
-          schedules.length > 1
-            ? { state: "unchecked" as const }
-            : checkJobSchedule(
-                row.schedule,
-                row.time_zone,
-                Math.max(row.emitted_at, row.last_start ?? -Infinity),
-                now,
-              ),
+        check: schedules.length > 1 ? { state: "unchecked" as const } : checkJob(row, now),
       };
     }),
   };
+}
+
+/** One job's state; a failure on its own history stays that job's. */
+function checkJob(
+  row: { schedule: string; time_zone: string; emitted_at: number; last_start: number | null },
+  now: number,
+): CronScheduleState {
+  try {
+    return checkJobSchedule(
+      row.schedule,
+      row.time_zone,
+      Math.max(row.emitted_at, row.last_start ?? -Infinity),
+      now,
+    );
+  } catch {
+    return { state: "unchecked" };
+  }
 }
 
 /**

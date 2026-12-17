@@ -1173,13 +1173,23 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     },
 
     acknowledgeAll() {
+      // Only what the inbox shows: a missed item it hides meanwhile (#5714)
+      // was never seen, so it is not dismissed with the rest.
+      const missed = db
+        .query(
+          `SELECT * FROM notification_intents
+           WHERE acknowledged = 0 AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
+        )
+        .all(MISSED_TAG) as IntentDbRow[];
+      const confirmed = confirmedMissed(missed);
+      const hidden = missed.filter((row) => !confirmed(row)).map((row) => row.id);
       const res = db
         .query(
           `UPDATE notification_intents SET acknowledged = 1, updated_at = ?,
              acknowledged_through = ${ACKNOWLEDGED_THROUGH}
-           WHERE acknowledged = 0`,
+           WHERE acknowledged = 0 AND id NOT IN (SELECT value FROM json_each(?))`,
         )
-        .run(Date.now());
+        .run(Date.now(), JSON.stringify(hidden));
       return res.changes;
     },
 
