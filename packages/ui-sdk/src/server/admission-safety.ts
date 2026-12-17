@@ -241,10 +241,11 @@ export function toolAdmissionSafety(
   try {
     return bridge.inputSafety.forAdmission(toolUseId, toolName, root);
   } catch (error) {
-    // A host refusal that already names its cause keeps it; any other host
-    // error text never reaches the model (#5711).
-    if (error instanceof Error && safetyAdmissionRefusalCause(error.message) !== null) throw error;
-    throw new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
+    // A host refusal that already names its cause keeps it, read once and thrown
+    // as the checked text; any other host error text never reaches the model (#5711).
+    const message = error instanceof Error ? error.message : undefined;
+    const cause = safetyAdmissionRefusalCause(message);
+    throw new Error(SAFETY_ADMISSION_REFUSALS[cause ?? "recording_unavailable"]);
   }
 }
 

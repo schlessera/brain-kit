@@ -335,3 +335,25 @@ test("a reused call id refused after its card was withdrawn keeps its own refusa
     "LATER_REFUSAL_AFTER_WITHDRAWAL_KEPT",
   ).toEqual(["call_invalid"]);
 });
+
+test("only the one report of a withdrawal is absorbed; a later refusal with the same cause is recorded (#5711)", () => {
+  const turn = recorded("turn-withdrawn-same-cause");
+  turn.recorder.observeFrame({ type: "tool_use_start", toolUseId: "n1", toolName: "Bash" });
+  turn.recorder.onApprovalDecision("n1", "expire", "command", undefined, undefined, {
+    cause: "safety_changed",
+    reason: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    outcome: "cancelled",
+  } as never);
+  for (let i = 0; i < 2; i++)
+    turn.recorder.observeActivity({
+      kind: "permission_denied",
+      toolUseId: "n1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    });
+  turn.recorder.finish("success");
+  expect(
+    turn.events("approval_decision").map((event) => event.safetyCause),
+    "SECOND_SAME_CAUSE_REFUSAL_KEPT",
+  ).toEqual(["recording_pending"]);
+});

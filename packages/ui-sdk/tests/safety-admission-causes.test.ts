@@ -10,6 +10,7 @@ import {
   safetyChangeCause,
   safetySnapshotCause,
   STALE_SAFETY_ADMISSION,
+  toolAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "../src/server/admission-safety.js";
@@ -99,6 +100,34 @@ describe("safety admission causes (#5711)", () => {
       expect(safetyAdmissionRefusalCause(text)).toBe(cause as never);
     expect(safetyAdmissionRefusalCause(` ${STALE_SAFETY_ADMISSION}`)).toBeNull();
     expect(safetyAdmissionRefusalCause(undefined)).toBeNull();
+  });
+
+  test("a host refusal's text is checked and thrown as the same fixed text", () => {
+    let reads = 0;
+    const shifty = new Error("unused");
+    Object.defineProperty(shifty, "message", {
+      get: () => (reads++ === 0 ? SAFETY_ADMISSION_REFUSALS.call_invalid : "raw host detail"),
+    });
+    let thrown: unknown;
+    try {
+      toolAdmissionSafety(
+        {
+          admissionSafety: view(() => HEALTHY),
+          inputSafety: {
+            forAdmission: () => {
+              throw shifty;
+            },
+          },
+        } as never,
+        "oar-4",
+        "Bash",
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as Error).message, "CHECKED_TEXT_IS_THROWN").toBe(
+      SAFETY_ADMISSION_REFUSALS.call_invalid,
+    );
   });
 
   test("the bridge's decision is read once", async () => {

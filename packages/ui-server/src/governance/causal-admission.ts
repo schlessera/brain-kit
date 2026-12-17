@@ -2,6 +2,7 @@
 import {
   retainSettledAdmission,
   SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusalCause,
 } from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafety } from "@schlessera/brain-ui-sdk/server";
 import type { Database } from "bun:sqlite";
@@ -250,18 +251,10 @@ export function createCausalAdmissionSafety(
           )
           .map((item) => item.id);
       };
-      // A wait that fails in any way refuses the waiting call with the fixed text, never
-      // the host's own error (#5711). A sample that fails ends the wait the same way.
-      let sampleFailed = false;
+      // A wait that fails refuses the waiting call with the fixed text, never the
+      // host's own error (#5711); which calls are refused is unchanged.
       const unavailable = () => new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
       const sample = () => {
-        try {
-          sampleOnce();
-        } catch {
-          sampleFailed = true;
-        }
-      };
-      const sampleOnce = () => {
         const session = options.sessionId(),
           turns = safetyScopeTurns(db, options.turnId, session),
           own = options.own();
@@ -276,37 +269,34 @@ export function createCausalAdmissionSafety(
             settled.add(item.occurrenceId);
         }
       };
+      // A notification's sample that fails only leaves its occurrences out of the
+      // settlement, which then retains nothing; it never refuses the call itself.
+      const notified = () => {
+        try {
+          sample();
+        } catch {
+          /* The wait goes on; the final read decides. */
+        }
+      };
       const listeners = safetyQueue(db).listeners;
       let subscribed = false;
       try {
-        const waits = (() => {
-          try {
-            return root.pendingRecording?.(before, signal, ownPending) ?? [];
-          } catch {
-            throw unavailable();
-          }
-        })()[Symbol.iterator]();
-        for (;;) {
-          let step: IteratorResult<Promise<void>>;
-          try {
-            step = waits.next();
-          } catch {
-            throw unavailable();
-          }
-          if (step.done) break;
+        // `for…of` closes the root's iterator on every exit, so its own cleanup runs.
+        for (const pending of root.pendingRecording?.(before, signal, ownPending) ?? []) {
           if (!subscribed) {
-            listeners.add(sample);
+            listeners.add(notified);
             subscribed = true;
           }
           sample();
-          if (sampleFailed) throw unavailable();
-          yield Promise.resolve(step.value).then(undefined, () => {
+          yield Promise.resolve(pending).then(undefined, () => {
             throw unavailable();
           });
-          if (sampleFailed) throw unavailable();
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : undefined;
+        throw safetyAdmissionRefusalCause(message) !== null ? new Error(message) : unavailable();
       } finally {
-        if (subscribed) listeners.delete(sample);
+        if (subscribed) listeners.delete(notified);
       }
       if (
         !signal?.aborted &&

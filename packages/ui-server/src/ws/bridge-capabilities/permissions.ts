@@ -147,9 +147,10 @@ export function createPermissions(
       return Promise.resolve({
         behavior: "deny",
         message:
-          error instanceof Error && safetyAdmissionRefusalCause(error.message) !== null
-            ? error.message
-            : SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+          SAFETY_ADMISSION_REFUSALS[
+            safetyAdmissionRefusalCause(error instanceof Error ? error.message : undefined) ??
+              "recording_unavailable"
+          ],
       });
     }
     const revalidate = (): string | null => {

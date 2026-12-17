@@ -27,6 +27,7 @@ import {
 
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
 import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence";
+import { safetyQueue } from "../src/governance/safety-queue";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { openSqliteWriter } from "../src/db/write-worker";
@@ -439,18 +440,24 @@ test("a causal view whose root wait rejects or throws refuses with the fixed tex
   const h = await host();
   try {
     const two = await followUp(h);
-    for (const failing of ["rejects", "throws", "calls"] as const) {
+    for (const failing of ["rejects", "throws", "calls", "factory"] as const) {
       const root = {
         ...two.safety,
         pendingRecording:
-          failing === "calls"
-            ? (): Iterable<Promise<void>> => {
-                throw new Error("Safety queue unreadable");
-              }
-            : function* () {
-                if (failing === "throws") throw new Error("Safety queue unreadable");
-                yield Promise.reject(new Error("Safety queue unreadable"));
-              },
+          failing === "factory"
+            ? (): Iterable<Promise<void>> => ({
+                [Symbol.iterator]() {
+                  throw new Error("Safety queue unreadable");
+                },
+              })
+            : failing === "calls"
+              ? (): Iterable<Promise<void>> => {
+                  throw new Error("Safety queue unreadable");
+                }
+              : function* () {
+                  if (failing === "throws") throw new Error("Safety queue unreadable");
+                  yield Promise.reject(new Error("Safety queue unreadable"));
+                },
       };
       const view = two.collector.forAdmission!(`wait-${failing}`, "Bash", root);
       let failure: unknown;
@@ -464,6 +471,82 @@ test("a causal view whose root wait rejects or throws refuses with the fixed tex
         `WAIT_${failing.toUpperCase()}_FIXED_TEXT`,
       ).toBe(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
     }
+  } finally {
+    await h.close();
+  }
+});
+
+test("a queue notification whose sample fails leaves the wait's outcome unchanged (#5711)", async () => {
+  const h = await host();
+  try {
+    const two = await followUp(h);
+    const view = two.collector.forAdmission!("notified", "Bash", two.safety);
+    const before = view.read();
+    const release = await holdSiblingEvidence(
+      h.writer,
+      h.writes,
+      "hall-2",
+      two.bindingId,
+      "ithaca",
+    );
+    const queue = safetyQueue(h.db);
+    const baseline = queue.listeners.size;
+    let failure: unknown;
+    try {
+      let notified = false;
+      for (const pending of view.pendingRecording!(before, undefined)) {
+        if (!notified) {
+          notified = true;
+          // One notification whose sample cannot read the queue.
+          const iterate = queue.pending[Symbol.iterator];
+          queue.pending[Symbol.iterator] = () => {
+            throw new Error("Safety queue unreadable");
+          };
+          try {
+            for (const listener of [...queue.listeners]) listener();
+          } finally {
+            queue.pending[Symbol.iterator] = iterate;
+          }
+          await release();
+        }
+        await pending;
+      }
+    } catch (error) {
+      failure = error;
+    }
+    expect((failure as Error | undefined)?.message, "NOTIFIED_SAMPLE_FAILURE_REFUSES_NOTHING").toBe(
+      undefined,
+    );
+    expect(queue.listeners.size, "WAIT_LISTENERS_REMOVED").toBe(baseline);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a consumer that stops waiting closes the root's wait and its listeners (#5711)", async () => {
+  const h = await host();
+  try {
+    const two = await followUp(h);
+    const view = two.collector.forAdmission!("stopped", "Bash", two.safety);
+    const before = view.read();
+    const release = await holdSiblingEvidence(
+      h.writer,
+      h.writes,
+      "hall-2",
+      two.bindingId,
+      "ithaca",
+    );
+    const queue = safetyQueue(h.db);
+    const baseline = queue.listeners.size;
+    let subscribed = 0;
+    for (const _pending of view.pendingRecording!(before, undefined)) {
+      subscribed = queue.listeners.size;
+      break;
+    }
+    const after = queue.listeners.size;
+    await release();
+    expect(subscribed, "WAIT_SUBSCRIBED").toBeGreaterThan(baseline);
+    expect(after, "STOPPED_WAIT_UNSUBSCRIBED").toBe(baseline);
   } finally {
     await h.close();
   }

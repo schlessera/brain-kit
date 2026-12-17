@@ -345,6 +345,8 @@ export function createTurnRecorder(
     }
     return call;
   };
+  /** Calls whose backend report of the host's own withdrawal was already absorbed (#5711). */
+  const withdrawalReported = new Set<string>();
   const traceDenial = (
     toolUseId: string,
     reason: string | null,
@@ -1127,9 +1129,15 @@ export function createTurnRecorder(
             // A safety admission refusal is one of the host's fixed texts, so
             // its cause is read from that exact text and nothing else (#5711).
             const safetyCause = safetyAdmissionRefusalCause(event.reason);
-            // The backend's report of a card the host already withdrew for this same
-            // refusal was nobody's denial (#5711); a later refusal under the id still counts.
-            if (calls.get(event.toolUseId)?.expired?.reason === event.reason) break;
+            // The backend's one report of a card the host already withdrew for this same
+            // refusal was nobody's denial (#5711); any later refusal under the id counts.
+            if (
+              calls.get(event.toolUseId)?.expired?.reason === event.reason &&
+              !withdrawalReported.has(event.toolUseId)
+            ) {
+              withdrawalReported.add(event.toolUseId);
+              break;
+            }
             traceDenial(event.toolUseId, event.reason ?? null, safetyCause);
             store.appendEvent(event.toolUseId, "approval_decision", {
               decision: "deny",
