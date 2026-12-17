@@ -29,11 +29,13 @@ retention never deletes an acknowledged item whose outage is still open.
 **The streak comes from `cron_runs`**, which is never pruned, so the count and
 age cover the whole outage. A `running` row the job has moved past died
 without finishing and counts as a failure; the job's latest row, while
-running, is in progress and counts as neither, so such a run changes neither
-the item nor the cadence. A job-named failure with no `cron_runs` history (ui-sync, the journal
+running, is in progress and counts as neither. Such a run changes the item
+only by the failures before it that nothing raised yet, such as processes that
+died one after another, each swept before the next began. A job-named failure with no `cron_runs` history (ui-sync, the journal
 scrub) keeps the span streak, and its item says it counts only the retained
 days of activity, even for a single failure. Pruned span detail never splits
-such an item or lowers its count; only a success resolves it. Only the job's own scheduled runs
+such an item or lowers its count; only a success resolves it, including one
+known only from the rollup that outlived its span. Only the job's own scheduled runs
 count: a compute job with the same name is neither its failure nor its
 recovery.
 
@@ -51,7 +53,8 @@ moment), so the cadence follows the job's schedule rather than when the
 notifier noticed. A daily job failing from day 0 pushes on days
 0, 2 and 9 of its first two weeks; an hourly one at hours 0, 2 and 170.
 
-**Acknowledgement** hides the item and holds back pushes until the next
+**Acknowledgement** names the version of the item the owner read: an item
+raised again since stays, with its newer push. It hides the item and holds back pushes until the next
 signature change or weekly reminder, which brings it back. The count and tail
 keep updating meanwhile.
 
@@ -89,9 +92,11 @@ before items wrote one intent per notice, and those stay plain intents. When a
 job next fails, its new item is built from `cron_runs` like any other and takes
 over from them. It supersedes a live notice of the job's scheduled runs (a run
 known by its rollup or retained root span). If the newest such notice was
-acknowledged, the outage stays dismissed: the item starts acknowledged and
-quiet, its weekly reminder counting from that notice, unless the error changed
-or the job succeeded since.
+acknowledged, the outage stays dismissed for every run that started before the
+dismissal: the item starts acknowledged and quiet, and its weekly reminder
+counts from the dismissal. A changed error after it reopens the outage as
+"failing differently", and counts toward the daily limit; a success since makes
+the notice history. A success also settles the job's live notices.
 The global creation rate cap is unchanged and applies when an item is created.
 A job that silently stops being scheduled is #5714.
 

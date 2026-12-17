@@ -4753,6 +4753,8 @@ export interface ActivityIntent {
   failures?: number;
   /** A scheduled job's failure item: its latest error tail, redacted and at most 500 characters. */
   lastError?: string;
+  /** A scheduled job's failure item: changes each time it is raised; acknowledging names it. */
+  version?: number;
 }
 
 // ============================================================

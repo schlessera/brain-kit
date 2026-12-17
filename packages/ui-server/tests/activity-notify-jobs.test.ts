@@ -1102,12 +1102,16 @@ describe("review round 4 on #6381 (#5699)", () => {
         error: "exit code 1; stderr tail: the bow will not bend",
       });
       store.rollupRun(first);
-      // Coalesced by the old notifier, with another error, before the dismissal.
+      // Coalesced by the old notifier before the dismissal: one with another
+      // error, and one more than a week after the notice.
       run(db, store, "scrape", T0 + HOUR, {
         error: "exit code 2; stderr tail: the loom is unstrung",
       });
-      notice(db, first, "scrape", 1, T0 + 60_000, T0 + 2 * HOUR);
-      await tick(T0 + 3 * HOUR);
+      run(db, store, "scrape", T0 + 8 * DAY, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      notice(db, first, "scrape", 1, T0 + 60_000, T0 + 9 * DAY);
+      await tick(T0 + 9 * DAY + HOUR);
       expect(notifier.inbox()).toHaveLength(0);
       expect(pushes).toHaveLength(0);
     } finally {
@@ -1126,6 +1130,21 @@ describe("review round 4 on #6381 (#5699)", () => {
       await notifier.tick(T0 + DAY + 60_000);
       expect(acknowledgedOf(db, id)).toBe(1);
       expect(notifier.inbox()).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a success recorded only in cron_runs settles the job's notices from before items", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      const first = run(db, store, "scrape", T0);
+      store.rollupRun(first);
+      const { id } = notice(db, first, "scrape", 0, T0 + 60_000);
+      await notifier.tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + DAY, { status: "success", span: false });
+      await notifier.tick(T0 + DAY + 60_000);
+      expect(acknowledgedOf(db, id)).toBe(1);
     } finally {
       db.close();
     }
@@ -1153,6 +1172,13 @@ describe("review round 4 on #6381 (#5699)", () => {
         error: "exit code 1; stderr tail: the bow will not bend",
       });
       store.rollupRun(first);
+      // Already past its third failure when it was dismissed; the old
+      // notifier coalesced the later two.
+      for (const hour of [1, 2])
+        run(db, store, "scrape", T0 + hour * HOUR, {
+          error: "exit code 1; stderr tail: the bow will not bend",
+          span: false,
+        });
       notice(db, first, "scrape", 1, T0 + 60_000);
       await tick(T0 + 60_000);
       run(db, store, "scrape", T0 + DAY, {

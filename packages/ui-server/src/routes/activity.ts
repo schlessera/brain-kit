@@ -187,9 +187,18 @@ export function createActivityRoutes(deps: {
     .post("/activity/inbox/:id/ack", ownerOnly, async (c) => {
       const id = Number(c.req.param("id"));
       if (!Number.isInteger(id) || id < 1) return c.json({ error: "Bad intent id" }, 400);
+      // The version the card was read at (#5699): a job item raised again
+      // since stays, and the client reads the inbox again.
+      const raw = c.req.query("version");
+      const version = raw === undefined ? undefined : Number(raw);
+      if (version !== undefined && (!Number.isSafeInteger(version) || version < 0))
+        return c.json({ error: "Bad intent version" }, 400);
       try {
-        const ok = (await notifier?.acknowledge(id)) ?? false;
-        return ok ? c.json({ ok: true }) : c.json({ error: "Unknown intent" }, 404);
+        const ok = (await notifier?.acknowledge(id, version)) ?? false;
+        if (ok) return c.json({ ok: true });
+        return version === undefined
+          ? c.json({ error: "Unknown intent" }, 404)
+          : c.json({ error: "Unknown intent, or raised again since it was read" }, 409);
       } catch (err) {
         return c.json({ error: err instanceof Error ? err.message : "Failed to acknowledge" }, 500);
       }
