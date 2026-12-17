@@ -2297,19 +2297,20 @@ export interface WorkerHostStatus {
    */
   governed?: GovernedStatus;
   /**
-   * Present while the latest maintenance launch skipped directories in the
-   * brain that the server's user cannot list or search (#5700). Each launch
-   * replaces it, and one that skips nothing removes it.
+   * Present while the latest maintenance attribute walk skipped directories
+   * in the brain that the server's user cannot list or search (#5700). Each
+   * walk replaces it, one that skips nothing removes it, and a launch that
+   * walks nothing leaves it unchanged.
    */
   unreadableSubtrees?: UnreadableSubtreesStatus;
 }
 
 /**
- * Directories below the brain root the latest maintenance launch skipped
- * while collecting Git attributes (#5700): the launch ran, and their
+ * Directories below the brain root the latest maintenance attribute walk
+ * skipped while collecting Git attributes (#5700): the launch ran, and their
  * `.gitattributes` files applied to nothing. `paths` holds at most 20, in
  * walk order, each brain-relative with the error that hid it; `more` counts
- * the rest. In memory: after a restart the next launch reports it again.
+ * the rest. In memory: after a restart the next walk reports it again.
  */
 export interface UnreadableSubtreesStatus {
   /** ISO time the launch's walk finished. */

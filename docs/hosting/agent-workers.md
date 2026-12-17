@@ -1189,12 +1189,14 @@ read as deleted. An unreadable brain root, or any other error, still refuses
 the launch.
 
 Each launch that skips a directory logs one `WARN` naming every skipped path
-and its error code. While the latest launch in the server process skipped any,
+and its error code. While the latest walk in the server process skipped any,
 `/api/status` carries them as `runtime.workerHost.unreadableSubtrees`
 ([contract](../integration-contract/http.md#unreadable-brain-subtrees-additive-5700))
 and the app shows a standing notice above the composer. Make the directories
-readable by the server's user; the next launch that skips nothing removes the
-entry.
+readable by the server's user; the next walk that skips nothing removes the
+entry. A launch that walks nothing (Git inputs collected privately under a
+separate worker identity) leaves the entry as the last walk found it. The cron
+process has no status of its own: its launches log the `WARN` only.
 
 ## Per-turn scope caps (#1670)
 

@@ -489,12 +489,12 @@ While the server runs as uid 0, `workerHost` also carries
 read root-owned files and connect to root-owned and abstract Unix sockets.
 The server is not refused for it
 ([contract](integration-contract/http.md#root-server-warning-additive-1638)).
-While the latest maintenance launch skipped directories in the brain that the
-server's user cannot read, `workerHost` also carries
+While the latest maintenance attribute walk skipped directories in the brain
+that the server's user cannot read, `workerHost` also carries
 `unreadableSubtrees: { checkedAt, paths, more }` (#5700): at most 20
 brain-relative `{ path, code }` entries and a count of the rest. The launch
 still ran; Git attributes inside those directories do not apply. The next
-launch that skips nothing removes it
+walk that skips nothing removes it
 ([contract](integration-contract/http.md#unreadable-brain-subtrees-additive-5700)).
 `workerHost.limits` (#1660) lists the resource limits every worker runs
 under: `enforced` entries `{ limit, source, value }` and `absent` entries

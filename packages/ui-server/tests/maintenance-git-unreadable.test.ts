@@ -20,8 +20,10 @@ import { installFakeBrain } from "./helpers/fake-brain-cli.js";
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
 import * as sdk from "@schlessera/brain-host-runtime/internal";
 import { nativeOutputFixture } from "../../host-runtime/tests/helpers/native-output-fixture.js";
-import { prepareMaintenanceGit } from "../src/brain/maintenance-git.js";
+import { prepareMaintenanceGit, unreadableSubtreesWarning } from "../src/brain/maintenance-git.js";
+import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { createTestApp } from "./helpers/test-app.js";
+import { lockPreparedOutput } from "./helpers/unreadable-view.js";
 import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
@@ -58,46 +60,68 @@ function populateBrain(brain: string, body?: string) {
   return brain;
 }
 
-/**
- * Lock `relative` in every prepared maintenance view while `locked()` holds:
- * the native checkpoint, and the stage over it, carry the live directory's
- * mode into what the walk and the worker read. The copied fixture's publish
- * inventories the whole tree, where the native one reads only the stage's
- * changes, so the mode is restored before publication and cleanup.
- */
+/** Lock `relative` in every prepared maintenance view while `locked()` holds (`lockPreparedOutput`). */
 function lockInPreparedViews(relative: string, locked: () => boolean, mode = 0) {
   const prepare = spyOn(output, "prepareNativeWorkerOutput").mockImplementation(
     async (brain, options) => {
       const prepared = await prepareFixtureNativeWorkerOutput(brain, options);
-      if (!locked()) return prepared;
-      const targets = [
-        join(prepared.view.root, relative),
-        join(prepared.output.source, relative),
-      ].filter((target) => fs.existsSync(target));
-      for (const target of targets) chmodSync(target, mode);
-      const unlock = () => {
-        for (const target of targets) chmodSync(target, 0o755);
-      };
-      return {
-        view: prepared.view,
-        output: prepared.output,
-        discardGit: () => prepared.discardGit(),
-        publish: async () => {
-          unlock();
-          await prepared.publish();
-        },
-        publishLocked: async (lock) => {
-          unlock();
-          await prepared.publishLocked(lock);
-        },
-        cleanup: async () => {
-          unlock();
-          await prepared.cleanup();
-        },
-      };
+      return locked() ? lockPreparedOutput(prepared, relative, mode) : prepared;
     },
   );
   cleanup.push(() => prepare.mockRestore());
+}
+
+/**
+ * `prepareMaintenanceGit` called directly over a prepared native output of
+ * `brain`, its Git launches answered as a worker would: only the attribute
+ * walk reads the tree. `lock` sets a directory's mode in the prepared view,
+ * as a native checkpoint carries it. Returns every report the walk made.
+ */
+async function directWalk(
+  make: (brain: string) => void,
+  lock?: { relative: string; mode: number },
+) {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-unreadable-walk-")),
+    brain = join(root, "brain");
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(brain);
+  make(brain);
+  const fixture = await nativeOutputFixture(root, brain);
+  const binary = Bun.which("git");
+  const worker = spyOn(sdk, "runMaintenanceWorker").mockImplementation(async (input) => ({
+    exitCode: 0,
+    stdout: input.command[0] === binary ? "" : "a".repeat(40) + "\n",
+    stderr: "",
+    killed: false,
+  }));
+  const reports: (readonly unknown[])[] = [];
+  try {
+    if (lock) chmodSync(join(fixture.output.view.root, lock.relative), lock.mode);
+    const result = await prepareMaintenanceGit(
+      {
+        brainPath: brain,
+        command: [process.execPath, "--version"],
+        env: {},
+        credentials: true,
+        readPaths: [],
+      },
+      {
+        ...fixture.output,
+        output: { ...fixture.output.output, target: "/tmp/brain-maintenance-output" },
+      },
+      undefined,
+      undefined,
+      (skipped) => reports.push(skipped),
+    ).then(
+      (spec) => ({ spec }),
+      (error: unknown) => ({ error }),
+    );
+    return { ...result, reports };
+  } finally {
+    if (lock) chmodSync(join(fixture.output.view.root, lock.relative), 0o755);
+    worker.mockRestore();
+    await fixture.close();
+  }
 }
 
 const program = `const fs=require("node:fs"),root=process.env.BRAIN_ROOT;
@@ -130,7 +154,7 @@ test.skipIf(asRoot)(
       })
       .then(
         (result) => result,
-        (error: unknown) => error,
+        (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
       );
     expect(
       version instanceof Error ? version.message : "",
@@ -231,53 +255,16 @@ test("the status names at most 20 skipped paths, counts the rest, and clears on 
 
 test.skipIf(asRoot)("the attribute walk itself still refuses an unreadable root", async () => {
   // The launch refuses an unreadable root earlier (its env-mask listing), so
-  // only a direct call reaches the walk: Git launches answer as a worker would.
-  const root = mkdtempSync(join(tmpdir(), "odysseus-unreadable-root-")),
-    brain = join(root, "brain");
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(brain, ".git"), { recursive: true });
-  writeFileSync(join(brain, ".git/config"), "");
-  const fixture = await nativeOutputFixture(root, brain);
-  const binary = Bun.which("git");
-  const worker = spyOn(sdk, "runMaintenanceWorker").mockImplementation(async (input) => ({
-    exitCode: 0,
-    stdout: input.command[0] === binary ? "" : "a".repeat(40) + "\n",
-    stderr: "",
-    killed: false,
-  }));
-  const skipped: unknown[] = [];
-  chmodSync(fixture.output.view.root, 0o300);
-  try {
-    await expect(
-      prepareMaintenanceGit(
-        {
-          brainPath: brain,
-          command: [process.execPath, "--version"],
-          env: {},
-          credentials: true,
-          readPaths: [],
-        },
-        {
-          ...fixture.output,
-          output: { ...fixture.output.output, target: "/tmp/brain-maintenance-output" },
-        },
-        undefined,
-        undefined,
-        (report) => skipped.push(...report),
-      ),
-      "UNREADABLE_ROOT_REFUSED_BY_WALK",
-    ).rejects.toThrow(/EACCES.*scandir/);
-    expect(skipped, "ROOT_NEVER_REPORTED_AS_SKIPPED").toEqual([]);
-  } finally {
-    chmodSync(fixture.output.view.root, 0o755);
-    worker.mockRestore();
-    await fixture.close();
-  }
+  // only a direct call reaches the walk.
+  const walked = await directWalk(populateBrain, { relative: ".", mode: 0o300 });
+  expect("error" in walked ? String(walked.error) : "", "UNREADABLE_ROOT_REFUSED_BY_WALK").toMatch(
+    /EACCES.*scandir/,
+  );
+  expect(walked.reports, "ROOT_NEVER_REPORTED_AS_SKIPPED").toEqual([]);
 });
 
 for (const code of ["ELOOP", "ENOENT"])
-  test(`a ${code} below the root still refuses the launch`, async () => {
-    const brain = brainFixture();
+  test(`a ${code} below the root still refuses the walk`, async () => {
     const list = fs.readdirSync;
     const listing = spyOn(fs, "readdirSync").mockImplementation(((path: any, ...rest: any[]) => {
       if (String(path).endsWith("/notes/voyage"))
@@ -285,17 +272,31 @@ for (const code of ["ELOOP", "ENOENT"])
       return Reflect.apply(list, fs, [path, ...rest]);
     }) as typeof fs.readdirSync);
     cleanup.push(() => listing.mockRestore());
-    const boundary = createFixtureHostBoundary({ brainPath: brain });
-    await expect(
-      boundary.run({
-        argv: [...brainCliCommand(brain), "--version"],
-        env: {},
-        credentials: false,
-        gate: "shared",
-        purpose: "Odysseus version probe",
-      }),
-    ).rejects.toThrow(code);
+    const walked = await directWalk(populateBrain);
+    expect("error" in walked ? String(walked.error) : "", `${code}_REFUSED_BY_WALK`).toContain(
+      `${code}: fixture`,
+    );
+    expect(walked.reports, `${code}_NEVER_REPORTED_AS_SKIPPED`).toEqual([]);
   });
+
+test("a launch whose walk never runs leaves the last report alone", async () => {
+  // Without Git metadata nothing is walked, so nothing is known about the tree.
+  const walked = await directWalk((brain) =>
+    writeFileSync(join(brain, "harbor.md"), "Odysseus at the harbor.\n"),
+  );
+  expect("spec" in walked ? walked.spec : walked.error).toBeUndefined();
+  expect(walked.reports, "NO_WALK_NO_REPORT").toEqual([]);
+});
+
+test.skipIf(asRoot)(
+  "a walk that skips a directory reports it, and a walk over a readable tree reports none",
+  async () => {
+    const locked = await directWalk(populateBrain, { relative: SEALED, mode: 0 });
+    expect(locked.reports, "WALK_REPORTS_SKIPPED").toEqual([[{ path: SEALED, code: "EACCES" }]]);
+    const readable = await directWalk(populateBrain);
+    expect(readable.reports, "READABLE_WALK_REPORTS_EMPTY").toEqual([[]]);
+  },
+);
 
 test.skipIf(asRoot)(
   "the scratch prune completes a pass over a brain with an unreadable directory",
@@ -354,6 +355,60 @@ test.skipIf(asRoot)(
       expect(await unreadable(), "READABLE_LAUNCH_CLEARS_STATUS").toBeUndefined();
     } finally {
       await t.teardown();
+    }
+  },
+);
+
+test.skipIf(asRoot)(
+  "a cron-process launch runs over an unreadable directory and logs the WARN on stderr",
+  async () => {
+    const brain = brainFixture();
+    const state = mkdtempSync(join(tmpdir(), "odysseus-unreadable-cron-"));
+    cleanup.push(() => rmSync(state, { recursive: true, force: true }));
+    const native = createNativeAppFixture(brain);
+    try {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          "--config=/dev/null",
+          "--no-env-file",
+          "--preload",
+          join(import.meta.dir, "fixtures/cron-unreadable-preload.ts"),
+          join(import.meta.dir, "../src/bin/brain-ui-cron.ts"),
+          "run",
+          "odysseus-version",
+          "--",
+          ...brainCliCommand(brain),
+          "--version",
+        ],
+        {
+          cwd: "/",
+          stdout: "pipe",
+          stderr: "pipe",
+          env: {
+            PATH: process.env.PATH ?? "/usr/bin:/bin",
+            BRAIN_PATH: brain,
+            DB_PATH: join(state, "brain-ui.db"),
+            ...native.env,
+            ODYSSEUS_LOCKED_DIRECTORY: SEALED,
+          },
+        },
+      );
+      const [code, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      expect(code, `${stdout}\n${stderr}`).toBe(0);
+      expect(stdout, "CRON_LAUNCH_RAN").toContain(MIN_BRAIN_CLI_VERSION);
+      expect(
+        stderr.split("\n").filter((line) => line.includes(`${SEALED} (EACCES)`)),
+        "CRON_LOGS_ONE_WARN",
+      ).toEqual([
+        `[brain-ui-cron] ${unreadableSubtreesWarning([{ path: SEALED, code: "EACCES" }])}`,
+      ]);
+    } finally {
+      await native.close();
     }
   },
 );

@@ -926,11 +926,14 @@ server's user cannot list or search (`EACCES` or `EPERM`) is skipped instead of
 failing the launch, and its subtree contributes no attributes: Git in the
 worker reads them only from the frozen attribute tree. The root itself, and
 any other error, still refuse the launch. Each launch in the server process
-replaces the entry with the subtrees it skipped: `paths` names at most 20, in
-walk order, as `{ path, code }` with `path` relative to the brain root and
-`code` `EACCES` or `EPERM`, and `more` counts the rest. `checkedAt` is the ISO
-time of that launch's walk. A launch that skips nothing removes the entry. It
-is held in memory only: after a restart the next launch reports it again.
+whose walk runs replaces the entry with the subtrees it skipped: `paths` names
+at most 20, in walk order, as `{ path, code }` with `path` relative to the
+brain root and `code` `EACCES` or `EPERM`, and `more` counts the rest.
+`checkedAt` is the ISO time of that walk. A walk that skips nothing removes the
+entry. A launch that walks nothing leaves it unchanged: one whose Git inputs
+are collected privately under a separate worker identity, or one for a brain
+without Git metadata. It is held in memory only: after a restart the next
+walk reports it again.
 Each launch that skips anything also logs one `WARN` naming every skipped
 path and its code; launches from the cron process log that `WARN` only. It
 appears on `GET /api/status` as `runtime.workerHost.unreadableSubtrees` and in

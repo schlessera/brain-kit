@@ -560,8 +560,8 @@ export interface HostBoundaryOptions {
   /** Launch-qualification diagnostics for this brain's layout (#4301); never a verdict another launch reads. */
   privateStateEvents?: (event: WorkerPrivateStateEvent) => void;
   /**
-   * Every maintenance launch's Git attribute walk reports the unreadable
-   * subtrees it skipped, `[]` when none (#5700). A diagnostic only.
+   * Every maintenance launch whose Git attribute walk runs reports the
+   * unreadable subtrees it skipped, `[]` when none (#5700). A diagnostic only.
    */
   unreadableSubtrees?: UnreadableSubtreesReport;
   /** The latest ordinary worker host probe the server recorded; absent, the boundary probes once itself. */

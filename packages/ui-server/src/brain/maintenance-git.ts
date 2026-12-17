@@ -183,10 +183,21 @@ export interface UnreadableSubtree {
 }
 
 /**
- * Called after every attribute walk with the subtrees it skipped, `[]` when
- * it skipped none, so a reader can replace what it holds.
+ * Called after every attribute walk that ran with the subtrees it skipped,
+ * `[]` when it skipped none, so a reader can replace what it holds. A launch
+ * that walks nothing (private Git inputs, or no Git metadata) never calls it.
  */
 export type UnreadableSubtreesReport = (skipped: readonly UnreadableSubtree[]) => void;
+
+/** The one WARN line a launch that skipped anything logs, in the server and in cron (#5700). */
+export function unreadableSubtreesWarning(skipped: readonly UnreadableSubtree[]): string {
+  return (
+    `maintenance skipped ${skipped.length} unreadable director${skipped.length === 1 ? "y" : "ies"} ` +
+    `in the brain while collecting Git attributes: ${skipped.map(({ path, code }) => `${path} (${code})`).join(", ")}. ` +
+    "Maintenance still runs, but .gitattributes files inside them are not applied. " +
+    "Make them readable by the server's user."
+  );
+}
 
 /** One WARN per launch that skipped anything, naming every path; then the report. */
 function reportUnreadableSubtrees(
@@ -197,11 +208,7 @@ function reportUnreadableSubtrees(
   if (skipped.length)
     log?.emit({
       severityText: "WARN",
-      body:
-        `maintenance skipped ${skipped.length} unreadable director${skipped.length === 1 ? "y" : "ies"} ` +
-        `in the brain while collecting Git attributes: ${skipped.map(({ path, code }) => `${path} (${code})`).join(", ")}. ` +
-        "Maintenance still runs, but .gitattributes files inside them are not applied. " +
-        "Make them readable by the server's user.",
+      body: unreadableSubtreesWarning(skipped),
       attributes: {
         "maintenance.unreadable_count": skipped.length,
         "maintenance.unreadable_paths": skipped.map(({ path }) => path).join(","),
@@ -229,11 +236,8 @@ export async function prepareMaintenanceGit(
       ? !privateInputs.repository
       : !lstatSync(metadata, { throwIfNoEntry: false })?.isDirectory() ||
         !existsSync(join(metadata, "config"))
-  ) {
-    // Nothing is walked without Git metadata, so this launch skipped nothing.
-    unreadable?.([]);
+  )
     return undefined;
-  }
   if (!binary) throw new Error("maintenance needs Git");
   // Every preparation and the final launch must restore this exact selected
   // executable before readonly runtime mounts make missing parents immutable.
@@ -324,8 +328,8 @@ export async function prepareMaintenanceGit(
   // Work-tree attribute bytes come from the private collection or the
   // immutable copy; `.git` and `node_modules` are never entered.
   const attributes = privateInputs ? privateInputs.attributes : [];
-  const skipped: UnreadableSubtree[] = [];
-  if (!privateInputs)
+  if (!privateInputs) {
+    const skipped: UnreadableSubtree[] = [];
     (function collect(path: string, prefix: string) {
       const children: [name: string, info: Stats][] = [];
       try {
@@ -349,7 +353,10 @@ export async function prepareMaintenanceGit(
         else if (info.isDirectory()) collect(child, `${prefix}${name}/`);
       }
     })(outputs.view.root, "");
-  reportUnreadableSubtrees(skipped, log, unreadable);
+    // Only a launch that walked replaces the report: one that walked nothing
+    // knows nothing about the tree and leaves what the last walk found (#5700).
+    reportUnreadableSubtrees(skipped, log, unreadable);
+  }
   // One launch writes every object through the frozen adapter. Its deadline
   // is the sum of the per-object launches it replaces (#2622).
   const directories = new Set(

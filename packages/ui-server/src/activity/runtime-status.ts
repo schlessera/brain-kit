@@ -155,9 +155,10 @@ export interface RuntimeStatus {
    */
   recordGoverned(status: GovernedStatus): void;
   /**
-   * The unreadable subtrees a maintenance launch skipped (#5700): replaces
-   * the entry, bounded to the first 20 paths and a count of the rest, and
-   * removes it when the launch skipped nothing. The launch logs the WARN.
+   * The unreadable subtrees a maintenance launch's attribute walk skipped
+   * (#5700): replaces the entry, bounded to the first 20 paths and a count of
+   * the rest, and removes it when the walk skipped nothing. The launch logs
+   * the WARN; a launch that walks nothing never calls this.
    */
   recordUnreadableSubtrees(skipped: readonly UnreadableSubtree[], at?: Date): void;
   snapshot(): RuntimeStatusSnapshot;
