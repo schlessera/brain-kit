@@ -4,7 +4,7 @@ import { useChatStore } from "../../stores/chat-store.js";
 import { useProviderStore } from "../../stores/provider-store.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { useWorkerHostStatus } from "../../hooks/use-worker-host.js";
-import { unavailableReasonCopy } from "./handoff-sheet.js";
+import { unavailableReasonCopy } from "../../lib/handoff.js";
 
 /**
  * What the two notices beside the composer read: the saved-state warning
