@@ -801,8 +801,9 @@ export function classifyRoadblocks(
     }
     if (target) {
       // The server's own record names the rule, so it outranks what the
-      // output text suggested.
-      target.cause = contribution.cause;
+      // output text suggested. A safety admission refusal already carries the
+      // host's own cause (#5711): the record attaches to it without replacing it.
+      if (!target.call?.denied?.safetyCause) target.cause = contribution.cause;
       target.eventIds.push(event.id);
       continue;
     }

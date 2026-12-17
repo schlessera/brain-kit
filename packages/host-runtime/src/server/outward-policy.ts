@@ -10,6 +10,7 @@ import {
   outwardAdmissionRefusal,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
+  readAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
@@ -124,7 +125,7 @@ export function prepareOutwardPlan(options: {
     : classifyOutwardCall(options.toolName, options.shellToolName, options.input);
   const tainted =
     classification.actions.length > 0 &&
-    (options.safety ? options.safety.read().restricted : options.taint?.() != null);
+    (options.safety ? readAdmissionSafety(options.safety)!.restricted : options.taint?.() != null);
   const rules = classification.actions.map((action) => {
     // Unknown preceding code can alter a named destination before the push.
     // A visible action still asks; opaque segments never borrow an allow rule.

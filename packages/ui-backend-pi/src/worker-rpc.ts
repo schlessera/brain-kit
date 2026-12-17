@@ -164,7 +164,11 @@ async function lock(
 
     live();
     const stale = revalidatePiAdmission(turnContext, msg.toolName, msg.toolCallId, input);
-    if (stale) throw new Error(stale);
+    if (stale) {
+      // Only a shell call's lock refusal refuses the call at the collector (below).
+      if (msg.toolName === "bash") reportSafetyRefusal(bridge, msg.toolCallId, stale);
+      throw new Error(stale);
+    }
     const lockId = randomUUID();
     releases.set(lockId, release);
     executed(msg).lock = true;
@@ -653,14 +657,24 @@ export function createPiWorkerRpcDispatcher(
           })
         : outcome.then(
             async (answer) => {
-              if ((answer as { behavior?: string } | null)?.behavior !== "allow")
+              const decision = answer as { behavior?: string; message?: unknown } | null;
+              if (decision?.behavior !== "allow") {
+                reportSafetyRefusal(context.turn.bridge, msg.toolCallId, decision?.message);
                 await permission.refused!(msg.toolCallId, true);
+              }
               return answer;
             },
             async (error) => {
               const denied = error instanceof DeniedBeforeLiveError;
-              if (denied) await permission.refused!(msg.toolCallId, true);
-              else await permission.refused!(msg.toolCallId);
+              if (denied) {
+                const cause = error.cause;
+                reportSafetyRefusal(
+                  context.turn.bridge,
+                  msg.toolCallId,
+                  cause instanceof Error ? cause.message : null,
+                );
+                await permission.refused!(msg.toolCallId, true);
+              } else await permission.refused!(msg.toolCallId);
               throw denied ? error.cause : error;
             },
           )

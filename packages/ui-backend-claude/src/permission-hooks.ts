@@ -505,7 +505,7 @@ export function createPermissionContext(
       const cached = outwardCache.get(command);
       if (cached) {
         // Always re-read live taint/safety synchronously before reusing any plan.
-        const tainted = safety ? safety.read().restricted : taint?.() != null;
+        const tainted = safety ? readAdmissionSafety(safety)!.restricted : taint?.() != null;
         if (!tainted && snapshotSource) {
           beforeSnapshot = readGitConfigSnapshot(snapshotSource);
           if (

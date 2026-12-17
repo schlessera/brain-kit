@@ -3587,7 +3587,21 @@ for (const seeded of [false, true])
             expect(
               await bridge.requestPermission({ ...request, admissionSnapshot: stale }),
               "STALE_ROOT_METADATA_CANNOT_SELECT_A_FRESH_BASELINE",
-            ).toMatchObject({ behavior: "deny" });
+            ).toMatchObject({
+              behavior: "deny",
+              message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+            });
+            // Caller metadata from another authority epoch names that cause (#5711).
+            expect(
+              await bridge.requestPermission({
+                ...request,
+                admissionSnapshot: { ...f.safety.read(), authorityEpoch: "99" },
+              }),
+              "OTHER_EPOCH_METADATA_IS_AN_AUTHORITY_CHANGE",
+            ).toMatchObject({
+              behavior: "deny",
+              message: SAFETY_ADMISSION_REFUSALS.authority_changed,
+            });
           }
           const hostSnapshot = f.safety.read();
           work = legacy

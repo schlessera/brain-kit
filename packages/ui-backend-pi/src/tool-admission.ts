@@ -6,6 +6,7 @@ import {
   type WorkerSessionTaint,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
+  readAdmissionSafety,
   SAFETY_ADMISSION_REFUSALS,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
@@ -100,7 +101,9 @@ export function preparePiOutwardPlan(
     };
   }
   // Always evaluate live taint/safety synchronously before consulting any cached remote target.
-  const tainted = options.safety ? options.safety.read().restricted : options.taint?.() != null;
+  const tainted = options.safety
+    ? readAdmissionSafety(options.safety)!.restricted
+    : options.taint?.() != null;
   const needsLookup =
     !classification.opaque &&
     !tainted &&

@@ -16,7 +16,8 @@ import {
 import { createPermissionGate } from "../src/permission-gate";
 import { DEFAULT_PI_ALLOWED_TOOLS } from "../src/tools";
 import { createTurnContext } from "../src/turn-context";
-import { revalidatePiAdmission } from "../src/tool-admission";
+import { preparePiOutwardPlan, revalidatePiAdmission } from "../src/tool-admission";
+import { prepareOutwardPlan } from "@schlessera/brain-host-runtime/internal";
 
 const HEALTHY: AdmissionSafetySnapshot = {
   evidenceRevision: "1",
@@ -125,6 +126,32 @@ describe("Pi tool admission safety refusals name their cause (#5711)", () => {
       block: true,
       reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
     });
+  });
+
+  test("outward planning turns an unreadable safety state into the fixed text", () => {
+    const broken = {
+      read: (): AdmissionSafetySnapshot => {
+        throw new Error("Invalid live safety revision");
+      },
+      subscribe: () => () => {},
+    };
+    const plan = (safety: typeof broken) => () =>
+      preparePiOutwardPlan(createTurnContext(), {
+        toolName: "bash",
+        input: { command: "git push origin main" },
+        safety,
+      });
+    expect(plan(broken), "PI_PLANNING_READ_IS_FIXED_TEXT").toThrow(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+    expect(() =>
+      prepareOutwardPlan({
+        toolName: "Bash",
+        shellToolName: "Bash",
+        input: { command: "git push origin main" },
+        safety: broken,
+      }),
+    ).toThrow(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
   });
 
   test("a call whose own admission record is gone is refused as an invalid call", () => {

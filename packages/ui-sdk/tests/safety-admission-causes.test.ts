@@ -1,0 +1,115 @@
+/** Which cause a safety admission refusal names, and in what order (#5711). */
+import { describe, expect, test } from "bun:test";
+
+import {
+  outwardAdmissionRefusal,
+  readAdmissionSafety,
+  SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusal,
+  safetyAdmissionRefusalCause,
+  safetyChangeCause,
+  safetySnapshotCause,
+  STALE_SAFETY_ADMISSION,
+  type AdmissionSafety,
+  type AdmissionSafetySnapshot,
+} from "../src/server/admission-safety.js";
+import { requestToolPermission } from "../src/server/permission-gate.js";
+
+const HEALTHY: AdmissionSafetySnapshot = {
+  evidenceRevision: "1",
+  trustRevision: "1",
+  authorityEpoch: "1",
+  scope: "ithaca",
+  policyHash: null,
+  restricted: false,
+  recordingAvailable: true,
+  recordingPending: false,
+  operationRecordingAvailable: true,
+  authorityCurrent: true,
+};
+const LOST = { ...HEALTHY, recordingAvailable: false, operationRecordingAvailable: false };
+
+const view = (read: () => AdmissionSafetySnapshot): AdmissionSafety => ({
+  read,
+  subscribe: () => () => {},
+});
+
+describe("safety admission causes (#5711)", () => {
+  test("authority outranks the call's own state, which outranks recording", () => {
+    expect(safetySnapshotCause({ ...LOST, authorityEpoch: "2" }, HEALTHY)).toBe(
+      "authority_changed",
+    );
+    expect(
+      safetySnapshotCause({ ...HEALTHY, recordingAvailable: false, callAdmissionValid: false }),
+    ).toBe("call_invalid");
+    expect(
+      safetySnapshotCause({ ...HEALTHY, recordingAvailable: false, recordingPending: true }),
+    ).toBe("recording_pending");
+    // A pending block whose own recorder failed is a loss, not a wait.
+    expect(
+      safetySnapshotCause({
+        ...LOST,
+        recordingPending: true,
+      }),
+    ).toBe("recording_unavailable");
+    expect(safetySnapshotCause(HEALTHY, HEALTHY)).toBeNull();
+  });
+
+  test("a change cause compares against the earlier snapshot first", () => {
+    expect(safetyChangeCause(HEALTHY, { ...LOST, authorityEpoch: "2" })).toBe("authority_changed");
+    expect(safetyChangeCause(HEALTHY, { ...HEALTHY, policyHash: "b".repeat(64) })).toBe(
+      "authority_changed",
+    );
+    expect(safetyChangeCause(HEALTHY, LOST)).toBe("recording_unavailable");
+    expect(safetyChangeCause(HEALTHY, { ...HEALTHY, trustRevision: "2" })).toBe("evidence_changed");
+    expect(safetyChangeCause(HEALTHY, HEALTHY)).toBeNull();
+  });
+
+  test("the helpers return the cause's fixed text, and an unreadable view refuses as unavailable", () => {
+    expect(safetyAdmissionRefusal(view(() => LOST))).toBe(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+    expect(
+      outwardAdmissionRefusal(
+        view(() => ({ ...HEALTHY, evidenceRevision: "2" })),
+        HEALTHY,
+      ),
+    ).toBe(SAFETY_ADMISSION_REFUSALS.evidence_changed);
+    const broken = view(() => {
+      throw new Error("Invalid live safety revision");
+    });
+    expect(safetyAdmissionRefusal(broken)).toBe(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
+    expect(outwardAdmissionRefusal(broken, HEALTHY)).toBe(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+    expect(() => readAdmissionSafety(broken)).toThrow(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+  });
+
+  test("only an exact fixed text names a cause; the old name is the authority text", () => {
+    expect(STALE_SAFETY_ADMISSION).toBe(SAFETY_ADMISSION_REFUSALS.authority_changed);
+    for (const [cause, text] of Object.entries(SAFETY_ADMISSION_REFUSALS))
+      expect(safetyAdmissionRefusalCause(text)).toBe(cause as never);
+    expect(safetyAdmissionRefusalCause(` ${STALE_SAFETY_ADMISSION}`)).toBeNull();
+    expect(safetyAdmissionRefusalCause(undefined)).toBeNull();
+  });
+
+  test("an approval whose authority moved while recording was lost refuses as authority_changed", async () => {
+    let current = HEALTHY;
+    const decision = await requestToolPermission(
+      {
+        admissionSafety: view(() => current),
+        requestPermission: async () => {
+          current = { ...LOST, authorityEpoch: "2" };
+          return { behavior: "allow" };
+        },
+      },
+      { toolUseId: "oar-1", toolName: "Bash", input: { command: "ls" } },
+    );
+    expect(decision, "POST_APPROVAL_AUTHORITY_FIRST").toEqual({
+      behavior: "deny",
+      message: SAFETY_ADMISSION_REFUSALS.authority_changed,
+    });
+  });
+});

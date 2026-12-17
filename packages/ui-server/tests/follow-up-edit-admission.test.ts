@@ -2,15 +2,23 @@
  * #5689: a follow-up turn that starts with an Edit of a file the previous turn
  * Read and then changed with a Bash `sed -i`, through the real safety writer,
  * collector, effective and causal admission views, and Claude's permission
- * wiring. The healthy Edit is admitted; the snapshot fields that decide it are
- * asserted directly.
+ * wiring, with the chat's native file observations kept across its turns as
+ * the Claude turn runner keeps them (`fileVersionsBySession`,
+ * `packages/ui-backend-claude/src/turn-runner.ts`).
+ *
+ * The Edit is refused, correctly, by the native file-version guard alone: the
+ * file changed after the agent's last Read. No hook answers with a safety
+ * admission text, so the runtime keeps the native reason whichever deny it
+ * keeps. After a fresh Read the Edit is admitted.
  */
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusalCause,
   type AdmissionSafetySnapshot,
   type BackendActivityEvent,
   type BackendBridge,
@@ -28,6 +36,9 @@ import { safetyCatalogCreated } from "../src/governance/safety-store";
 type Hooks = NonNullable<ReturnType<typeof createPermissionWiring>["hooks"]>;
 
 const LETTER = "The suitors feast in the hall.\n";
+/** `STALE_NATIVE_WRITE`, `packages/host-runtime/src/server/native-file-versions.ts`. */
+const STALE_NATIVE_WRITE =
+  "File changed since you read it; read it again before writing. Nothing was written.";
 
 async function host() {
   const root = mkdtempSync(join(tmpdir(), "odysseus-follow-up-edit-"));
@@ -43,6 +54,8 @@ async function host() {
     ttlSeconds: 3600,
   });
   const controller = new AbortController();
+  // One chat's native file observations, kept across its turns.
+  const fileVersions = new NativeFileVersions();
 
   /** One turn of the chat, wired as the ws host wires a governed Claude turn. */
   async function turn(
@@ -116,6 +129,7 @@ async function host() {
       allowedTools: ["Read", "Edit", "Bash"],
       confirmPatterns: [],
       brainPath: root,
+      fileVersions,
       turnLock: {
         acquireForTool: async () => {
           changes.onLock?.();
@@ -227,7 +241,11 @@ async function followUp(
   });
   const sed = { command: "sed -i 's/suitors/guests/' notes/ithaca.md" };
   expect(await pre(one.hooks, "Bash", sed, "sed-1"), "TURN1_SED_ADMITTED").toEqual([]);
-  writeFileSync(h.note, readFileSync(h.note, "utf8").replace("suitors", "guests"));
+  const ran = Bun.spawnSync(["sed", "-i", "s/suitors/guests/", "notes/ithaca.md"], { cwd: h.root });
+  expect(ran.exitCode, "TURN1_SED_RAN").toBe(0);
+  expect(readFileSync(h.note, "utf8"), "TURN1_SED_CHANGED_THE_NOTE").toBe(
+    "The guests feast in the hall.\n",
+  );
   await post(one.hooks, "Bash", sed, "sed-1", {
     stdout: "",
     stderr: "",
@@ -240,6 +258,17 @@ async function followUp(
 
 const EDIT = (note: string) => ({ file_path: note, old_string: "guests", new_string: "friends" });
 
+/** A fresh Read of the note in turn 2, as the native guard asks. */
+async function reread(h: Awaited<ReturnType<typeof host>>, two: { hooks: Hooks }, id: string) {
+  const read = { file_path: h.note };
+  expect(await pre(two.hooks, "Read", read, id), "TURN2_READ_ADMITTED").toEqual([]);
+  const content = readFileSync(h.note, "utf8");
+  await post(two.hooks, "Read", read, id, {
+    type: "text",
+    file: { filePath: h.note, content, numLines: 1, startLine: 1, totalLines: 1 },
+  });
+}
+
 /** The fields every stale-admission check reads. */
 const fields = (snapshot: AdmissionSafetySnapshot) => ({
   recordingAvailable: snapshot.recordingAvailable,
@@ -250,14 +279,21 @@ const fields = (snapshot: AdmissionSafetySnapshot) => ({
   restricted: snapshot.restricted,
 });
 
-test("a follow-up turn's first Edit of a file the previous turn changed with sed -i is admitted (#5689)", async () => {
+test("a follow-up turn's first Edit after sed -i is refused only by the native guard, and admitted after a fresh Read (#5689)", async () => {
   const h = await host();
   try {
     const two = await followUp(h);
     // The receipt: what the Edit's admission reads, taken before it runs.
     const root = fields(two.safety.read()),
       view = fields(two.view("edit-2", "Edit"));
-    expect(await pre(two.hooks, "Edit", EDIT(h.note), "edit-2"), "TURN2_EDIT_ADMITTED").toEqual([]);
+    const reasons = await pre(two.hooks, "Edit", EDIT(h.note), "edit-2");
+    // Every deny is the native guard's: none is a safety admission text, so the
+    // reason the runtime keeps names the real cause.
+    expect(reasons.length, "TURN2_EDIT_REFUSED").toBeGreaterThan(0);
+    expect(new Set(reasons), "TURN2_EDIT_REFUSED_ONLY_AS_STALE_NATIVE").toEqual(
+      new Set([STALE_NATIVE_WRITE]),
+    );
+    expect(reasons.filter((reason) => safetyAdmissionRefusalCause(reason) !== null)).toEqual([]);
     expect(root, "TURN2_ROOT_VIEW_HEALTHY").toEqual({
       recordingAvailable: true,
       recordingPending: false,
@@ -275,10 +311,9 @@ test("a follow-up turn's first Edit of a file the previous turn changed with sed
       restricted: false,
     });
     expect(two.activity.filter((event) => event.kind === "permission_denied")).toEqual([]);
-    // A retry of the same Edit as a new call is admitted too.
-    expect(await pre(two.hooks, "Edit", EDIT(h.note), "edit-3"), "TURN2_RETRY_ADMITTED").toEqual(
-      [],
-    );
+    // After a fresh Read, the same Edit as a new call is admitted.
+    await reread(h, two, "read-2");
+    expect(await pre(two.hooks, "Edit", EDIT(h.note), "edit-3"), "TURN2_EDIT_ADMITTED").toEqual([]);
   } finally {
     await h.close();
   }
@@ -289,6 +324,7 @@ test("the follow-up Edit still refuses on recording loss, an authority epoch cha
   const lost = await host();
   try {
     const two = await followUp(lost);
+    await reread(lost, two, "read-lost");
     await lost.writes.safetyFail("hall-2", new Error("Simulated recorder loss"));
     expect(await pre(two.hooks, "Edit", EDIT(lost.note), "edit-lost"), "LOSS_REFUSES").toContain(
       SAFETY_ADMISSION_REFUSALS.recording_unavailable,
@@ -301,6 +337,7 @@ test("the follow-up Edit still refuses on recording loss, an authority epoch cha
   const moved = await host();
   try {
     const two = await followUp(moved, { epoch: () => epoch, onLock: () => (epoch = "1") });
+    await reread(moved, two, "read-epoch");
     expect(await pre(two.hooks, "Edit", EDIT(moved.note), "edit-epoch"), "EPOCH_REFUSES").toContain(
       SAFETY_ADMISSION_REFUSALS.authority_changed,
     );
@@ -315,6 +352,7 @@ test("the follow-up Edit still refuses on recording loss, an authority epoch cha
       policyHash: () => policy,
       onLock: () => (policy = "b".repeat(64)),
     });
+    await reread(changed, two, "read-policy");
     expect(
       await pre(two.hooks, "Edit", EDIT(changed.note), "edit-policy"),
       "POLICY_REFUSES",

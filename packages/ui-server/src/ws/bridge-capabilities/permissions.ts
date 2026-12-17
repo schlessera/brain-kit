@@ -109,11 +109,13 @@ export function createPermissions(
           req.admissionSnapshot &&
           !sameSafetyAdmission(req.admissionSnapshot, snapshot)
         ) {
-          if (!hostSnapshot || !sameSafetyAdmission(req.admissionSnapshot, hostSnapshot))
-            return Promise.resolve({
-              behavior: "deny",
-              message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
-            });
+          if (!hostSnapshot || !sameSafetyAdmission(req.admissionSnapshot, hostSnapshot)) {
+            // The cause is what differs from the live host state (#5711).
+            const cause =
+              safetyChangeCause(req.admissionSnapshot, hostSnapshot ?? snapshot) ??
+              "evidence_changed";
+            return Promise.resolve({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS[cause] });
+          }
         }
       } else {
         if (snapshot && !sameAuthority(snapshot, before))

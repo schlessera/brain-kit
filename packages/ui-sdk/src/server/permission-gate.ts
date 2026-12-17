@@ -385,8 +385,8 @@ async function requestGuardedPermission(
         }
       } else {
         const current = bridge.admissionSafety.read();
-        const cause =
-          safetySnapshotCause(current) ?? safetyChangeCause(guarded.admissionSnapshot, current);
+        // Authority against the card's snapshot first, then recording, then any other change.
+        const cause = safetyChangeCause(guarded.admissionSnapshot, current);
         if (cause) return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS[cause] };
       }
     }

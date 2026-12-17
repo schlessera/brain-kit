@@ -12,6 +12,7 @@ import {
   bashLockKey,
   compileConfirmPatterns,
   DEFAULT_CONFIRM_BASH_PATTERNS,
+  SAFETY_ADMISSION_REFUSALS,
   type BackendBridge,
   type KeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
@@ -558,10 +559,29 @@ test("an allow the collector's last check refuses is denied, and its grant never
 test("a permission whose safety goes stale during the wait after its dispatch ticket is denied and leaves no grant", async () => {
   // The final admission validates again after the last pending wait (#4767).
   const { admissionSafety, inputSafety, log } = staleAfterTicket();
-  const { context, dispatch } = harness({}, { admissionSafety, inputSafety });
+  const reported: unknown[] = [];
+  const { context, dispatch } = harness(
+    {},
+    {
+      admissionSafety,
+      inputSafety,
+      activity: (event) => {
+        if (event.kind === "permission_denied") reported.push(event);
+      },
+    },
+  );
   const answer = await dispatch(
     rpc("permission", "read_file", { path: "notes/ithaca.md" }, "call-stale"),
   );
+  // The refusal is reported with its cause's text (#5711).
+  expect(reported, "PI_PERMIT_STALE_REFUSAL_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-stale",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.authority_changed,
+    },
+  ]);
   expect(answer, "PI_PERMIT_STALE_AFTER_WAIT_IS_DENIED").toMatchObject({
     behavior: "deny",
     message: expect.stringContaining("authority, scope or policy changed"),

@@ -14,7 +14,8 @@ import {
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createUiDb } from "../src/db/client.js";
-import { queryGovernanceEvents } from "../src/governance/events.js";
+import { queryGovernanceEvents, type GovernanceEvent } from "../src/governance/events.js";
+import { classifyRoadblocks, type TracedCall } from "../src/governance/roadblocks.js";
 import { relayRecordingRefusal } from "../src/ws/session-run/backend-entry.js";
 import { createActivity } from "../src/ws/bridge-capabilities/activity.js";
 
@@ -208,5 +209,68 @@ describe("a voice turn's posture outcome (#5711)", () => {
       outcome: "denied",
       reason: "voice_posture",
     });
+  });
+});
+
+describe("a governance record attached to a safety refusal (#5711)", () => {
+  const T0 = 1_797_000_000_000;
+  const refusedPush = (safetyCause?: SafetyAdmissionCause): TracedCall => ({
+    toolCallId: "push-1",
+    tool: "Bash",
+    input: { command: "git push origin main" },
+    startedAt: T0,
+    endedAt: T0 + 50,
+    output: null,
+    isError: false,
+    denied: safetyCause
+      ? { reason: SAFETY_ADMISSION_REFUSALS[safetyCause], safetyCause }
+      : { reason: "Push refused." },
+  });
+  const outward: GovernanceEvent = {
+    id: 3,
+    sessionId: null,
+    turnId: "t",
+    at: T0 + 10,
+    kind: "outward_action",
+    schemaVersion: 1,
+    actor: "interactive",
+    model: null,
+    profile: "governed",
+    payload: {
+      tool: "Bash",
+      input: "git push origin main",
+      inputTruncated: false,
+      action: "git_push",
+      target: null,
+      historyRewrite: false,
+      tainted: false,
+      decision: "refused",
+      rule: null,
+    },
+  } as GovernanceEvent;
+  const classify = (call: TracedCall) =>
+    classifyRoadblocks(
+      {
+        startedAt: T0,
+        endedAt: T0 + 1000,
+        calls: [call],
+        usage: [],
+        finalUsage: null,
+        outcomeDetail: null,
+      },
+      [outward],
+    );
+
+  test("keeps the safety cause and attaches the record", () => {
+    const [episode] = classify(refusedPush("evidence_changed"));
+    expect(episode?.signature, "SAFETY_CAUSE_SURVIVES_OUTWARD_RECORD").toEndWith(
+      "|permission_denied safety evidence_changed",
+    );
+    expect(episode?.eventIds).toEqual([3]);
+  });
+
+  test("any other denial still takes the record's cause", () => {
+    const [episode] = classify(refusedPush());
+    expect(episode?.signature).toEndWith("|permission_denied outward git_push refused");
   });
 });
