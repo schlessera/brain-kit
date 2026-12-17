@@ -390,6 +390,9 @@ function HandoffReview({
   const attachable = attachmentsSupported === true ? sourceFiles : [];
   // Until the host's hello says whether it carries them, starting would drop them unseen.
   const awaitingHost = attachmentsSupported === null && sourceFiles.length > 0;
+  // Nor before the snapshot lists them: a source still replaying would send none the owner reviewed. A history that
+  // never arrives is written by hand, as before (#5708).
+  const awaitingSource = attachmentsSupported !== false && !snapshot && !historyError;
   const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
   const left = attachable.filter((file) => unchecked.includes(file.fileId));
   const readable = references.filter((r) => r.state === "readable");
@@ -410,7 +413,9 @@ function HandoffReview({
               ? `carry at most ${ATTACHMENT_MAX_FILES} attached files`
               : awaitingHost
                 ? "waiting for the host"
-                : undefined));
+                : awaitingSource
+                  ? "loading this chat"
+                  : undefined));
 
   function start() {
     if (why || busy || !destination) return;

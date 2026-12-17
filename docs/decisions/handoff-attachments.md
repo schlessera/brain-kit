@@ -71,7 +71,9 @@ No bytes pass through the client.
   to such a host, because an older host would ignore the references and the
   destination would never see the files the sheet showed as carried. Until the
   current socket's hello arrives, including right after a reconnect, a source
-  with attachments can't be handed off, so none is dropped unseen.
+  with attachments can't be handed off, so none is dropped unseen. Nor can a
+  source whose history is still replaying, before the sheet has listed its
+  attachments for review.
 - **The handoff card shows them.** The destination's handoff card lists the
   carried files and says the chat knows what is in the card and the files
   attached to it.

@@ -765,6 +765,25 @@ describe("carrying the source's attachments (#5708)", () => {
     expect(sent.handoff.attachmentRefs).toHaveLength(3);
   });
 
+  test("a source still replaying can't be handed off before its attachments are listed", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    // Opened from Sessions: the source's history has not replayed yet.
+    act(() => root.stores.handoff.getState().open("src", "h-replaying-01", { awaitHistory: true }));
+    await flush();
+    typeInto(textarea(), "Odysseus is sailing home.");
+    expect(start().getAttribute("aria-disabled"), "AWAIT_SOURCE").toBe("true");
+    expect(screen.q.getByText(/loading this chat/)).toBeTruthy();
+    fireEvent.click(start());
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+  });
+
   test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
     const { root } = setup({ summarize: false });
     void root;
