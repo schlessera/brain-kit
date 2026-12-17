@@ -1241,7 +1241,11 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
         () => h.cards().length === 3,
         () => JSON.stringify(h.cards()),
       );
-      const withdrawn = h.cards()[2]!;
+      // The two in-window CONNECTs ask concurrently: find the withdrawn one's card by its host.
+      const withdrawn = h
+        .cards()
+        .slice(1)
+        .find((card) => String(card.input.host) === islands[1]!.url.hostname)!;
       clients[2]!.destroy();
       await waitFor(
         () => h.resolutions().some((r) => r.toolUseId === withdrawn.toolUseId),

@@ -766,7 +766,9 @@ export function createTurnRecorder(
                   : ""
                 : // A shell result's host Network note is not its command's output (#5710).
                   headAndTail(
-                    SHELL_TOOLS.has(traced.tool) ? withoutShellNetworkNote(msg.output) : msg.output,
+                    traced.tool === PI_SHELL_TOOL
+                      ? withoutShellNetworkNote(msg.output)
+                      : msg.output,
                   );
               traced.isError = msg.isError;
               traced.endedAt = Date.now();
@@ -1441,8 +1443,11 @@ function boundedInput(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-/** The shell tools whose results can carry a host Network note (#5710). */
-const SHELL_TOOLS = new Set(["Bash", "bash"]);
+/**
+ * The shell tool whose result text carries the host Network note (#5710): Pi appends it to
+ * the result, while Claude delivers its note apart from the tool's output.
+ */
+const PI_SHELL_TOOL = "bash";
 
 /** Enough of a result to classify it: errors print early, exit lines print last. */
 function headAndTail(text: string): string {

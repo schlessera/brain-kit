@@ -12,9 +12,9 @@ const TRAILING_NOTE =
   /\n\nHost note: (?:this command's network connections raised Network approval cards: [^\n]* A pending card stays on the owner's screen until it is answered or withdrawn\.|\d+ Network approval cards? (?:was|were) raised while this and other commands ran\.)$/;
 
 /**
- * A shell result as its command wrote it: without the host's Network note,
- * which a backend that has no separate channel for host notes (Pi) appends as
- * the result's last paragraph. Roadblock classification reads this, so a
+ * A Pi shell result as its command wrote it: without the host's Network note,
+ * which Pi, having no separate channel for host notes, appends as the result's
+ * last paragraph. Claude's note never reaches the tool's output. Roadblock classification reads this, so a
  * hostname never reads as the command's error code and the note never pushes
  * the command's own lines out of the classifier's window.
  */

@@ -874,6 +874,49 @@ describe("both backends, through the turn recorder", () => {
         "fs_denied",
       ],
     ] as const;
+    // Claude delivers its note apart from the output: a Bash result that ends in the same text is the command's own.
+    {
+      const { db, recorder, roadblocks } = recorded("note-claude");
+      const adapter = new StreamAdapter();
+      try {
+        for (const event of [
+          {
+            type: "assistant",
+            message: {
+              content: [
+                {
+                  type: "tool_use",
+                  id: "render",
+                  name: "Bash",
+                  input: { command: "chromium --headless --screenshot island.html" },
+                },
+              ],
+            },
+          },
+          {
+            type: "user",
+            message: {
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "render",
+                  content: `render failed\nExit code 7\n\n${note("eperm.example")}`,
+                  is_error: true,
+                },
+              ],
+            },
+          },
+        ])
+          for (const frame of adapter.adapt(event as never)) recorder.observeFrame(frame);
+        recorder.finish("success");
+        expect(
+          roadblocks().map((e) => (e.payload as { category: string }).category),
+          "CLAUDE_BASH_OUTPUT_IS_KEPT_WHOLE",
+        ).toEqual(["fs_denied"]);
+      } finally {
+        db.close();
+      }
+    }
     for (const [label, output, hostNote, category] of cases) {
       const { db, recorder, roadblocks } = recorded(`note-${label}`);
       try {
