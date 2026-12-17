@@ -72,6 +72,8 @@ function run(
     error?: string;
     span?: boolean;
     outcome?: "error" | "success" | "interrupted";
+    /** How long after its `cron_runs` row the wrapper opened the span. */
+    spanDelay?: number;
   } = {},
 ) {
   const status = options.status ?? "error";
@@ -89,7 +91,7 @@ function run(
     kind: "cron",
     origin: "cron",
     jobName: job,
-    startedAt: at,
+    startedAt: at + (options.spanDelay ?? 0),
   });
   const outcome = options.outcome ?? (status === "success" ? "success" : "error");
   store.endSpan(`${runId}:root`, {
@@ -264,6 +266,8 @@ describe("scheduled job failure items (#5699)", () => {
           T0 + 60_000,
         );
       }
+      // The dismissed job recovered before the upgrade.
+      run(db, store, "loom", T0 + 12 * HOUR, { status: "success", span: false });
       // A session's failure is no job's item.
       store.startSpan({
         spanId: "turn-old",
@@ -300,7 +304,7 @@ describe("scheduled job failure items (#5699)", () => {
       await tick(T0 + DAY + 60_000);
       const scrape = items(db, "scrape");
       expect(scrape.map((i) => [i.run_id, i.failures])).toEqual([[`cron-scrape-${T0 + DAY}`, 2]]);
-      // The dismissed one stays dismissed; its job's next failure is a new item.
+      // The dismissed one recovered since; its job's next failure is a new item.
       expect(items(db, "loom").map((i) => [i.acknowledged, i.resolved_at !== null])).toEqual([
         [1, true],
         [0, false],
@@ -775,6 +779,209 @@ describe("review findings on #6381 (#5699)", () => {
       run(db, store, "scrape", T0 + 8 * DAY);
       await tick(T0 + 8 * DAY + 60_000);
       expect(pushes).toHaveLength(2);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("review round 2 on #6381 (#5699)", () => {
+  const compute = (
+    store: ActivityStore,
+    runId: string,
+    job: string,
+    at: number,
+    outcome: "error" | "success",
+  ) => {
+    store.startSpan({
+      spanId: runId,
+      runId,
+      name: "compute",
+      kind: "tool",
+      origin: "compute",
+      sessionId: "voyage",
+      jobName: job,
+      startedAt: at,
+    });
+    store.endSpan(runId, { outcome, endedAt: at + 1000 });
+  };
+  const upgrade = (db: Db) => {
+    const sql = readFileSync(
+      new URL("../migrations/128_notification_failure_items.sql", import.meta.url),
+      "utf8",
+    );
+    db.exec(sql.slice(sql.indexOf("-- Rows written before items existed")));
+  };
+  const legacyRow = (db: Db, runId: string, job: string, acknowledged: number, at: number) =>
+    db
+      .query(
+        `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+         VALUES (?, 'failure', ?, ?, 'Open to see the run.', 'sent', ?, ?, ?) RETURNING id`,
+      )
+      .get(runId, `failure:${job}`, `${job} failed`, acknowledged, at, at) as { id: number };
+
+  test("a compute success named like the job is no recovery of it", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      compute(store, "compute-ok", "scrape", T0 + HOUR, "success");
+      await tick(T0 + HOUR + 60_000);
+      expect(notifier.inbox().map((i) => i.tag)).toEqual(["failure:scrape"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a span streak counts only the job's own scheduled runs", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      const sync = async (runId: string, at: number) => {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, {
+          outcome: "error",
+          reason: "push rejected",
+          endedAt: at + 1000,
+        });
+        await tick(at + 60_000);
+      };
+      await sync("ui-sync-1", T0);
+      compute(store, "compute-bad", "ui-sync", T0 + DAY, "error");
+      await tick(T0 + DAY + 60_000);
+      await sync("ui-sync-2", T0 + 2 * DAY);
+      expect(
+        notifier.inbox().find((i) => i.tag === "failure:ui-sync" && i.failures)!.failures,
+      ).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a run still in progress in cron_runs neither updates nor raises an acknowledged item", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0);
+      await tick(T0 + 60_000);
+      notifier.acknowledgeAll();
+      run(db, store, "scrape", T0 + 7 * DAY, { status: "running", outcome: "interrupted" });
+      await tick(T0 + 7 * DAY + 60_000);
+      expect(pushes).toHaveLength(1);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(items(db, "scrape").map((i) => i.run_id)).toEqual([first]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the cadence follows cron_runs starts, not the spans opened a moment later", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      const pushedOn: number[] = [];
+      for (let day = 0; day <= 14; day++) {
+        const before = pushes.length;
+        run(db, store, "scrape", T0 + day * DAY, {
+          spanDelay: day === 2 ? 10 : day === 9 ? 1 : 0,
+        });
+        await tick(T0 + day * DAY + 60_000);
+        if (pushes.length > before) pushedOn.push(day);
+      }
+      expect(pushedOn).toEqual([0, 2, 9]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an upgraded live item tells the next failure's changed error and keeps its push anchor", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      const old = run(db, store, "scrape", T0, {
+        error: "exit code 1; stderr tail: the bow will not bend",
+      });
+      store.rollupRun(old);
+      legacyRow(db, old, "scrape", 0, T0 + 60_000);
+      upgrade(db);
+      run(db, store, "scrape", T0 + HOUR, {
+        error: "exit code 2; stderr tail: the loom is unstrung",
+      });
+      await tick(T0 + HOUR + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape is failing differently"]);
+      // Its last push was the old notice: the weekly reminder counts from there.
+      expect(
+        db
+          .query("SELECT last_pushed_at FROM notification_intents WHERE run_id = ?")
+          .get(`cron-scrape-${T0 + HOUR}`),
+      ).toEqual({ last_pushed_at: T0 + HOUR });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an upgraded acknowledged item of a continuing outage stays quiet", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      const old = run(db, store, "scrape", T0);
+      store.rollupRun(old);
+      const { id } = legacyRow(db, old, "scrape", 1, T0 + 60_000);
+      upgrade(db);
+      run(db, store, "scrape", T0 + HOUR);
+      await tick(T0 + HOUR + 60_000);
+      expect(pushes).toHaveLength(0);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(items(db, "scrape").map((i) => [i.id, i.failures])).toEqual([[id, 2]]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a watched failure leaves a queued push as it was", async () => {
+    let watching = false;
+    const { db, store, notifier } = setup({ watched: () => watching });
+    try {
+      const first = run(db, store, "scrape", T0);
+      await notifier.tick(T0 + 60_000);
+      watching = true;
+      run(db, store, "scrape", T0 + HOUR);
+      await notifier.tick(T0 + HOUR + 60_000);
+      expect(notifier.pending().map((i) => [i.runId, i.body])).toEqual([
+        [first, "Open to see the run."],
+      ]);
+      // The item itself still counts the watched failure.
+      expect(items(db, "scrape").map((i) => i.failures)).toEqual([2]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a success recorded only in cron_runs still resolves the item", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      await notifier.tick(T0 + 60_000);
+      // The run succeeded, but its span never closed.
+      run(db, store, "scrape", T0 + DAY, { status: "success", span: false });
+      await notifier.tick(T0 + DAY + 60_000);
+      expect(notifier.inbox()).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("retention keeps an acknowledged item while its outage is open", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      await notifier.tick(T0 + 60_000);
+      notifier.acknowledgeAll();
+      db.query("UPDATE notification_intents SET updated_at = ?").run(Date.now() - 31 * DAY);
+      expect(await notifier.pruneAcknowledged(30 * DAY)).toBe(0);
+      expect(items(db, "scrape")).toHaveLength(1);
     } finally {
       db.close();
     }
