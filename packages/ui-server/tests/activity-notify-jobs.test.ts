@@ -747,6 +747,7 @@ describe("review findings on #6381 (#5699)", () => {
       };
       // Inside the job item's quiet window, and after it.
       await compute("compute-1", T0 + HOUR);
+      expect(notifier.inbox().map((i) => i.runId)).toContain("compute-1");
       await compute("compute-2", T0 + DAY);
       const inbox = notifier.inbox();
       expect(inbox.map((i) => i.id)).toContain(job);
