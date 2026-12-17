@@ -805,6 +805,49 @@ describe("the rule a Network card saves is exact (#5687)", () => {
     }
   });
 
+  test("an existing rule for the same selector refuses as a conflict; a full policy refuses as such, never as a conflict", async () => {
+    const policyWith = (count: number) => {
+      const rules = Array.from({ length: count }, (_, i) => ({
+        id: `odysseus-${i}`,
+        label: "Ithaca harbour",
+        selector: { kind: "tunnel_authority", host: `h${i}.ithaca.example`, port: 443 },
+        incomingContent: true,
+      }));
+      writeFileSync(
+        join(h.root, "context/policies/governance.md"),
+        `---\nschema_version: 1\ntaint: ${JSON.stringify({ trusted_sources: rules })}\n---\n`,
+      );
+    };
+    const refusal = (host: string) =>
+      h.rules
+        .prepare(h.principal.id, {
+          toolUseId: "card",
+          turnId: "turn",
+          destination: { transport: "connect", scheme: "connect", host, port: 443 },
+        })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+    const h = await openRuleHarness();
+    try {
+      // A source-only rule for the same tunnel: the owner changes that rule in Settings.
+      policyWith(1);
+      await h.settings.snapshot();
+      expect(await refusal("h0.ithaca.example"), "SAME_SELECTOR_IS_A_CONFLICT").toMatchObject({
+        code: "rule_conflict",
+      });
+      // At the rule limit, a new host is refused as a full policy.
+      policyWith(256);
+      await h.settings.snapshot();
+      expect(await refusal("pylos.example"), "FULL_POLICY_IS_NOT_A_CONFLICT").toMatchObject({
+        code: "rule_refused",
+      });
+    } finally {
+      await h.close();
+    }
+  });
+
   test("an internationalised host is reviewed as its punycode host:port; any other spelling is not offered", () => {
     expect(
       networkRuleSelector({

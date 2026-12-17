@@ -5126,7 +5126,8 @@ asking socket. `review` (`NetworkRuleReview`) carries the confirm's identity
 (`host:port`, punycode), the `selector` saved (`tunnel_authority` or
 `web_origin`, with `scheme` for the latter) and `expiresAt`. `refused.code` is
 `unknown` (no such card for this account), `unavailable`, `stale_revision`,
-`unauthorized`, `rule_conflict`, `provenance_unavailable`,
+`unauthorized`, `rule_conflict` (a rule for this exact selector exists),
+`rule_refused` (the policy cannot take another rule), `provenance_unavailable`,
 `enforcement_unavailable` or another Settings error code.
 
 A `tool_approval` carrying `networkRule` (`NetworkRuleConfirm`, a strict object)

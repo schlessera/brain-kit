@@ -32,6 +32,7 @@ const NETWORK_APPROVAL_ARMING_MS = 500;
 const RULE_REFUSALS: Readonly<Record<string, string>> = {
   unauthorized: "Only the owner, signed in with a password or passkey, can save a rule.",
   rule_conflict: "A rule for this host already exists. Change it in Settings → Security.",
+  rule_refused: "Settings cannot take another rule. Review your rules in Settings → Security.",
   stale_revision: "This request changed. Choose again.",
   unknown: "This request had already closed.",
 };

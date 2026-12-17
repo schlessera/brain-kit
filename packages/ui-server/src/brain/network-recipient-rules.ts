@@ -56,6 +56,19 @@ export function networkRuleSelector(destination: Destination) {
   return null;
 }
 
+/** Whether a saved selector is the exact one a Network card's rule would save. */
+function sameSelector(
+  saved: { kind: string; host?: string; port?: number; scheme?: string },
+  selector: NonNullable<ReturnType<typeof networkRuleSelector>>,
+): boolean {
+  return (
+    saved.kind === selector.kind &&
+    saved.host === selector.host &&
+    saved.port === selector.port &&
+    (selector.kind !== "web_origin" || saved.scheme === selector.scheme)
+  );
+}
+
 /** The canonical `host:port` a Network card's rule allows, or null when none can be saved. */
 export function networkRuleAuthority(destination: Destination): string | null {
   const selector = networkRuleSelector(destination);
@@ -91,6 +104,9 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
       if (policy.error) throw new TrustSettingsError("unavailable", 503);
       if (!policy.capabilities.originRules || !policy.capabilities.recipientRules)
         throw new TrustSettingsError("enforcement_unavailable");
+      // A rule for this exact selector already exists: change it in Settings instead.
+      if (policy.rules.some((rule) => sameSelector(rule.selector, selector)))
+        throw new TrustSettingsError("rule_conflict");
       let prepared: Awaited<ReturnType<TrustSettings["prepare"]>>;
       try {
         prepared = await settings.prepare(
@@ -116,8 +132,9 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
           { networkRule: { toolUseId: card.toolUseId, turnId: card.turnId, authority } },
         );
       } catch (error) {
-        // A rule for this exact selector already exists: change it in Settings instead.
-        if (error instanceof ZodError) throw new TrustSettingsError("rule_conflict");
+        // The policy cannot take this rule (its rule or byte limit): nothing names a cause
+        // the owner could act on from the card, so it is refused as such (#5687 review 2).
+        if (error instanceof ZodError) throw new TrustSettingsError("rule_refused");
         throw error;
       }
       return {
