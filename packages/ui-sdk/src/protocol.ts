@@ -87,7 +87,6 @@ export {
   longChatCopy,
   approximateTokens,
   longChatNotice,
-  type LongChatDismissal,
 } from "./long-chat.js";
 
 /** One host observation from actual resumed-state admission, never live free space. */

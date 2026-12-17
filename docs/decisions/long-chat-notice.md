@@ -54,11 +54,11 @@ admission is unchanged.
   `packages/ui-backend-claude/src/stream-adapter.ts`). A session that never
   reported one uses 5 minutes (`CACHE_LIFETIME_FALLBACK_MS`). The idle notice
   shows on open, before the user sends.
-- **Dismissal** (`Not now`) lasts for that session, across reloads, until the
-  next step. Dismissing the size notice leaves the idle notice free to show at
-  the same step, since an expired cache is new information. Dismissing the idle
-  notice dismisses both until the next step, so no second notice replaces it.
-  Dismissals live in browser storage, like the saved-state dismissal.
+- **Dismissal** (`Not now`) of either variant lasts for that session, across
+  reloads, until the next step. Dismissals live in browser storage, like the
+  saved-state dismissal.
+- **A running turn is never idle.** Its own requests keep the cache warm, so
+  while one runs the notice is at most the size variant.
 - **Copy states the token figure, never money.** Size: "This chat re-reads
   about 720K tokens with every message. A new conversation starts from about
   80K." Idle: "The provider's cache for this chat has expired, so the next

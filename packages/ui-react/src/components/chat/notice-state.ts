@@ -74,7 +74,11 @@ export function useLongChatState(now: number) {
   const sessionId = useChatStore((s) => s.activeSessionId);
   const observation = useChatStore((s) => (sessionId ? s.contextSizes[sessionId] : undefined));
   const dismissed = useChatStore((s) => (sessionId ? s.longChatDismissals[sessionId] : undefined));
-  const notice = longChatNotice(observation, dismissed, now);
+  // A running turn's own requests keep the cache warm: it is never idle.
+  const running = useChatStore((s) =>
+    sessionId ? (s.runStates[sessionId] ?? "idle") !== "idle" : false,
+  );
+  const notice = longChatNotice(observation, dismissed, now, running);
   return sessionId && observation && notice ? { sessionId, observation, ...notice } : null;
 }
 

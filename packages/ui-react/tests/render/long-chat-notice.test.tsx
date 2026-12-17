@@ -116,13 +116,32 @@ test("a dismissal survives a reload until the next step, and re-arms at + 200K a
   expect(mount(fresh(482_000), storage).notice()?.dataset.longChatNotice).toBe("size");
 });
 
-test("dismissing the idle notice also holds the size notice until the next step", () => {
+test("dismissing either variant holds both until the next step", () => {
   const storage = memoryStorage();
   const idle = mount(fresh(182_000, { observedAt: Date.now() - 10 * MINUTE }), storage);
   fireEvent.click(within(idle.notice()!).getByRole("button", { name: "Not now" }));
   expect(idle.notice()).toBeNull();
   cleanup();
   expect(mount(fresh(182_000), storage).notice()).toBeNull();
+  cleanup();
+
+  const size = mount(fresh(282_000), storage);
+  expect(size.notice()?.dataset.longChatNotice).toBe("size");
+  fireEvent.click(within(size.notice()!).getByRole("button", { name: "Not now" }));
+  cleanup();
+  expect(
+    mount(fresh(282_000, { observedAt: Date.now() - 10 * MINUTE }), storage).notice(),
+    "a size dismissal holds the idle notice at the same step",
+  ).toBeNull();
+});
+
+test("while a turn runs past the cache lifetime, the notice stays the size variant", () => {
+  const { root, notice } = mount(fresh(720_000, { observedAt: Date.now() - 10 * MINUTE }));
+  expect(notice()?.dataset.longChatNotice).toBe("idle");
+  act(() => root.stores.chat.getState().setRunState(SESSION, "streaming"));
+  expect(notice()?.dataset.longChatNotice).toBe("size");
+  act(() => root.stores.chat.getState().setRunState(SESSION, "idle"));
+  expect(notice()?.dataset.longChatNotice).toBe("idle");
 });
 
 test("with the saved-state warning also due, one notice shows: the long-chat one, mentioning saved state", () => {

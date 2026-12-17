@@ -48,28 +48,21 @@ export function longChatCopy(observation: ContextSizeObservation, idle: boolean)
     : `This chat re-reads about ${size} tokens with every message. ${start}`;
 }
 
-/** What a session's long-chat dismissals record: the step each variant was dismissed at. */
-export interface LongChatDismissal {
-  size?: number;
-  idle?: number;
-}
-
 /**
- * Whether the notice shows, and which variant: the idle one when the cache has
- * expired and it was not dismissed at this step, else the size one unless it
- * was. Unknown, or below the first step (a fresh chat at its own baseline),
- * shows nothing.
+ * Whether the notice shows, and which variant. Unknown, below the first step
+ * (a fresh chat at its own baseline) or dismissed at this step or later shows
+ * nothing: a dismissal of either variant lasts until the next step. Past the
+ * cache lifetime it is the idle variant, unless a turn is running, whose own
+ * requests keep the cache warm.
  */
 export function longChatNotice(
   observation: ContextSizeObservation | undefined,
-  dismissed: LongChatDismissal | undefined,
+  dismissedStep: number | undefined,
   now: number,
+  running = false,
 ): { step: number; variant: "size" | "idle" } | null {
   if (!observation) return null;
   const step = longChatStep(observation);
-  if (step < 1) return null;
-  if (longChatIdle(observation, now) && (dismissed?.idle ?? 0) < step)
-    return { step, variant: "idle" };
-  if ((dismissed?.size ?? 0) < step) return { step, variant: "size" };
-  return null;
+  if (step < 1 || (dismissedStep ?? 0) >= step) return null;
+  return { step, variant: !running && longChatIdle(observation, now) ? "idle" : "size" };
 }

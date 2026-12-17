@@ -33,11 +33,11 @@ describe("size trigger", () => {
   });
 
   test("a dismissal at the first step holds until baseline + 200K, and again until + 400K", () => {
-    const dismissed = { size: 1 };
+    const dismissed = 1;
     expect(longChatNotice(at(182_000), dismissed, T0)).toBeNull();
     expect(longChatNotice(at(281_999), dismissed, T0)).toBeNull();
     expect(longChatNotice(at(282_000), dismissed, T0)).toEqual({ step: 2, variant: "size" });
-    const again = { size: 2 };
+    const again = 2;
     expect(longChatNotice(at(481_999), again, T0)).toBeNull();
     expect(longChatNotice(at(482_000), again, T0)).toEqual({ step: 3, variant: "size" });
   });
@@ -71,14 +71,20 @@ describe("idle trigger", () => {
     expect(longChatNotice(at(181_999), undefined, T0 + 60 * MINUTE)).toBeNull();
   });
 
-  test("a size dismissal leaves the idle notice; an idle dismissal holds both until the next step", () => {
+  test("a dismissal of either variant holds the idle notice too, until the next step", () => {
     const later = T0 + 10 * MINUTE;
-    expect(longChatNotice(at(182_000), { size: 1 }, later)).toEqual({ step: 1, variant: "idle" });
-    expect(longChatNotice(at(182_000), { size: 1, idle: 1 }, later)).toBeNull();
-    expect(longChatNotice(at(282_000), { size: 1, idle: 1 }, later)).toEqual({
-      step: 2,
-      variant: "idle",
+    expect(longChatNotice(at(182_000), undefined, later)).toEqual({ step: 1, variant: "idle" });
+    expect(longChatNotice(at(182_000), 1, later)).toBeNull();
+    expect(longChatNotice(at(282_000), 1, later)).toEqual({ step: 2, variant: "idle" });
+  });
+
+  test("a running turn is never idle: its own requests keep the cache warm", () => {
+    const later = T0 + 10 * MINUTE;
+    expect(longChatNotice(at(182_000), undefined, later, true)).toEqual({
+      step: 1,
+      variant: "size",
     });
+    expect(longChatNotice(at(182_000), 1, later, true)).toBeNull();
   });
 });
 

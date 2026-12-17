@@ -548,14 +548,14 @@ export interface ChatState {
   /** Context-size observations by session (#5695); kept in memory only. */
   contextSizes: Record<string, ContextSizeObservation>;
   /**
-   * The step at which each long-chat variant was dismissed, by session
+   * The step at which the long-chat notice was last dismissed, by session
    * (#5695). Persisted, so a dismissal survives a reload until the next step.
    */
-  longChatDismissals: Record<string, { size?: number; idle?: number }>;
+  longChatDismissals: Record<string, number>;
   /** A newer observation replaces an older one; none never erases one. */
   setContextSize(sessionId: string, observation: ContextSizeObservation | undefined): void;
-  /** Dismissing the idle variant also dismisses the size variant at that step. */
-  dismissLongChat(sessionId: string, step: number, variant: "size" | "idle"): void;
+  /** Either variant's dismissal holds the notice until the next step. */
+  dismissLongChat(sessionId: string, step: number): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */
   scopeDecisionReceipts: Record<
     string,

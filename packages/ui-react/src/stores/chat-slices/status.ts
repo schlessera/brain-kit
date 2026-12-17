@@ -163,16 +163,12 @@ export function createStatusSlice(
       if (!observation || (current && current.observedAt >= observation.observedAt)) return;
       set({ contextSizes: { ...get().contextSizes, [sessionId]: observation } });
     },
-    dismissLongChat(sessionId, step, variant) {
+    dismissLongChat(sessionId, step) {
       const prior = get().longChatDismissals[sessionId];
       const dismissals = { ...get().longChatDismissals };
       // Re-inserted, so the newest dismissal is the last one storage drops.
       delete dismissals[sessionId];
-      dismissals[sessionId] = {
-        ...prior,
-        size: Math.max(prior?.size ?? 0, step),
-        ...(variant === "idle" ? { idle: Math.max(prior?.idle ?? 0, step) } : {}),
-      };
+      dismissals[sessionId] = Math.max(prior ?? 0, step);
       persistLongChatDismissals(dismissals);
       set({ longChatDismissals: dismissals });
     },

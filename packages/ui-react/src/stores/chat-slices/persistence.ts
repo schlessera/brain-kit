@@ -85,17 +85,13 @@ export function createChatPersistence(env: StoreEnvironment) {
     try {
       const parsed: unknown = JSON.parse(env.storage()?.getItem(LONG_CHAT_KEY) ?? "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      const step = (n: unknown): n is number =>
-        typeof n === "number" && Number.isSafeInteger(n) && n > 0;
       return Object.fromEntries(
         Object.entries(parsed)
           .slice(-LONG_CHAT_KEPT)
-          .flatMap(([sessionId, value]) => {
-            if (!value || typeof value !== "object" || Array.isArray(value)) return [];
-            const { size, idle } = value as { size?: unknown; idle?: unknown };
-            const kept = { ...(step(size) ? { size } : {}), ...(step(idle) ? { idle } : {}) };
-            return Object.keys(kept).length ? [[sessionId, kept]] : [];
-          }),
+          .filter(
+            (entry): entry is [string, number] =>
+              typeof entry[1] === "number" && Number.isSafeInteger(entry[1]) && entry[1] > 0,
+          ),
       );
     } catch {
       return {};

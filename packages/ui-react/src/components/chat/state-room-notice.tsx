@@ -103,7 +103,7 @@ export function StateRoomNotice({ onDismissFocus }: { onDismissFocus: () => void
           onContinue={() => openHandoff(longChat.sessionId)}
           onDismiss={() => {
             const chat = root.stores.chat.getState();
-            chat.dismissLongChat(longChat.sessionId, longChat.step, longChat.variant);
+            chat.dismissLongChat(longChat.sessionId, longChat.step);
             if (savedState && observation)
               chat.dismissStateRoom(longChat.sessionId, observation.allowanceBytes);
             onDismissFocus();
