@@ -1966,6 +1966,18 @@ describe("a request that failed again on Retry (#5692)", () => {
     expect(failedAsk(answered, answered[3]!.id)).toMatchObject({ first: false });
     const images = [message("user", ""), failed(), message("user", ""), failed()];
     expect(failedAsk(images, images[3]!.id)).toMatchObject({ first: false });
+    // A failed attempt that called a tool before its failure is still unanswered, judged per turn.
+    const toolThenFail = [
+      message("user", "Read the council plan."),
+      {
+        ...message("assistant", ""),
+        toolCalls: [{ id: "read-1", name: "read", input: {} }],
+      } as ChatMessage,
+      failed(),
+      message("user", "Read the council plan."),
+      failed(),
+    ];
+    expect(failedAsk(toolThenFail, toolThenFail[4]!.id)).toMatchObject({ first: true });
   });
 
   test("a merged row keeps its earlier part in the draft, and the request is what the host holds", () => {

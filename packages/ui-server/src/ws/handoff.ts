@@ -71,6 +71,29 @@ import { resolveChatFiles, withTrackFiles } from "../tracks/read.js";
 import { estimateDecodedBase64Bytes } from "./attachments.js";
 import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
 
+/**
+ * Whether every turn before the last user message went unanswered (#5692): each ended in a failure, or answered
+ * nothing. Judged per turn, since a backend may keep one turn's messages apart (a tool call, then the failure). The
+ * last turn is the request's own, which failed.
+ */
+function earlierTurnsUnanswered(messages: readonly SessionHistoryMessage[]): boolean {
+  const last = messages.map((message) => message.role).lastIndexOf("user");
+  let turn: SessionHistoryMessage[] = [];
+  const unanswered = (replies: readonly SessionHistoryMessage[]) =>
+    replies.some((message) => message.failure !== undefined) ||
+    replies.every((message) => !message.content.trim() && message.toolCalls.length === 0);
+  for (let index = 0; index < last; index++) {
+    const message = messages[index]!;
+    if (message.role !== "user") {
+      turn.push(message);
+      continue;
+    }
+    if (!unanswered(turn)) return false;
+    turn = [];
+  }
+  return unanswered(turn);
+}
+
 /** The Activity name of the summary run on the source session. */
 const HANDOFF_PREPARATION_RUN_NAME = "handoff preparation";
 /** Upper bound on one preparation run, independent of the turn timeout. */
@@ -475,12 +498,7 @@ export async function startHandoff(
         asks.length > 0 &&
         (retained.request.text.trim() !== "" || asks.length === 1) &&
         asks.every((message) => message.content === retained!.request.text) &&
-        prepared.every(
-          (message) =>
-            message.role === "user" ||
-            message.failure !== undefined ||
-            (!message.content.trim() && message.toolCalls.length === 0),
-        );
+        earlierTurnsUnanswered(prepared);
     } catch {
       /* the marker goes at the end */
     }

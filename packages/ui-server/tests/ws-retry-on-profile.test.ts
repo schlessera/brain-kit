@@ -59,7 +59,12 @@ async function harness(options: { piTakesImages?: boolean } = {}) {
   const histories = new Map<string, SessionHistoryMessage[]>();
   let sessions = 0;
   /** Which backend's next turn fails on the weekly limit, and which refuses before it names a session. */
-  const script = { failNext: new Set<string>(), throwNext: new Set<string>() };
+  const script = {
+    failNext: new Set<string>(),
+    throwNext: new Set<string>(),
+    /** Backends whose next failing turn calls a tool first, kept apart in the transcript as pi keeps it. */
+    toolFirst: new Set<string>(),
+  };
   const startTurn = (backendId: "claude" | "pi") => async (req: StartTurnRequest) => {
     starts[backendId].push(req);
     if (script.throwNext.delete(backendId)) throw new Error("The provider refused the connection.");
@@ -69,6 +74,12 @@ async function harness(options: { piTakesImages?: boolean } = {}) {
     history.push({ role: "user", content: req.prompt, toolCalls: [] });
     // A failed turn answers nothing; a successful one answers.
     const fails = script.failNext.delete(backendId);
+    if (fails && script.toolFirst.delete(backendId))
+      history.push({
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "read-1", name: "read", input: { path: "plans/council.md" } }],
+      });
     history.push({ role: "assistant", content: fails ? "" : "Done.", toolCalls: [] });
     histories.set(sessionId, history);
     if (fails) {
@@ -1260,4 +1271,18 @@ test("a resent reviewed handoff, which carries no retried marker, never falls ba
   expect(answer.type, JSON.stringify(answer)).toBe("error");
   expect(h.starts.claude).toHaveLength(claudeTurns);
   expect(h.starts.pi).toHaveLength(1);
+});
+
+test("a first message whose failed turn called a tool first is still the chat's first, and goes over in one click", async () => {
+  const h = await harness();
+  h.script.toolFirst.add("claude");
+  const source = await h.failedChat({ profile: "claude", text: "Read the council plan." });
+  const answer = await h.retryOn({
+    handoffId: "h-council-27",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  expect(h.starts.pi[0]!.prompt).toBe("Read the council plan.");
 });

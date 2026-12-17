@@ -232,14 +232,20 @@ export function failedAsk(
     // the host says is not exactly the request (`retryText`) merged an earlier message into it.
     const ask = messages[index]!;
     const earlier = messages.slice(0, index);
+    // Judged per turn, as the host judges it: a turn may keep a tool call apart from the failure that ended it.
+    const turns: ChatMessage[][] = [];
+    for (const message of earlier) {
+      if (message.role === "user") turns.push([]);
+      else turns.at(-1)?.push(message);
+    }
     const first =
       failure.retryText === undefined &&
       (ask.content.trim() !== "" || !earlier.some((message) => message.role === "user")) &&
-      earlier.every((message) =>
-        message.role === "user"
-          ? message.content === ask.content
-          : message.failure !== undefined ||
-            (!message.content.trim() && message.toolCalls.length === 0),
+      earlier.every((message) => message.role !== "user" || message.content === ask.content) &&
+      turns.every(
+        (replies) =>
+          replies.some((message) => message.failure !== undefined) ||
+          replies.every((message) => !message.content.trim() && message.toolCalls.length === 0),
       );
     return { ask, first };
   }
