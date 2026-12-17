@@ -275,7 +275,7 @@ test("a kept Markdown file is in the index after the write", async () => {
   const kept = await f.keepAs({ source: NOTES, destination: "deliverables/raft-notes.md" });
   expect(kept.body.indexed).toBe(true);
   const listed = await runCliInProcess(f.root, ["list", "--json"], cliEnv(f.root));
-  expect(listed.code).toBe(0);
+  expect(listed.code, "KEEP_MD_INDEX_READABLE").toBe(0);
   expect(listed.stdout, "KEEP_MD_IN_INDEX").toContain("deliverables/raft-notes.md");
   expect(listed.stdout, "KEEP_SCRATCH_NOT_IN_INDEX").not.toContain(
     'raft-notes.md","type":"scratch',
