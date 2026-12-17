@@ -19,10 +19,7 @@ export interface AuditedImport {
   runnerOwners: string[];
 }
 
-export function auditUnitConsumers(
-  root: string,
-  browserEntrypoints: readonly string[],
-): AuditedImport[] {
+function scanUnitConsumerRecords(root: string) {
   const listed = gitResult(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z");
   if (listed.code) throw new Error(listed.stderr);
   const tracked = new Set(listed.stdout.split("\0").filter(Boolean));
@@ -188,6 +185,14 @@ export function auditUnitConsumers(
         }
     return visited;
   };
+  return { tests, records, owners };
+}
+
+function finalizeAuditRecords(
+  scanned: ReturnType<typeof scanUnitConsumerRecords>,
+  browserEntrypoints: readonly string[],
+): AuditedImport[] {
+  const { tests, records, owners } = scanned;
   const runners = [
     ...browserEntrypoints,
     "packages/ui-kit/vitest.config.ts",
@@ -211,4 +216,20 @@ export function auditUnitConsumers(
       };
     })
     .sort((a, b) => `${a.importer}:${a.specifier}`.localeCompare(`${b.importer}:${b.specifier}`));
+}
+
+export function auditUnitConsumers(
+  root: string,
+  browserEntrypoints: readonly string[],
+): AuditedImport[] {
+  return finalizeAuditRecords(scanUnitConsumerRecords(root), browserEntrypoints);
+}
+
+/** Runs the synchronous repository census immediately while awaiting an in-flight browser inventory. */
+export async function auditUnitConsumersAsync(
+  root: string,
+  browserEntrypoints: Promise<readonly string[]>,
+): Promise<AuditedImport[]> {
+  const scanned = scanUnitConsumerRecords(root);
+  return finalizeAuditRecords(scanned, await browserEntrypoints);
 }

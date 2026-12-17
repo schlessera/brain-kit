@@ -72,8 +72,10 @@ function condition(outer: string | undefined, inner: string | undefined): string
 /**
  * `steps` with each local action step replaced by the action's steps. A
  * one-step action's step keeps the outer step's id, name, limit and
- * `continue-on-error`, which apply to it alone. Throws on an unknown action,
- * an undeclared input or a missing required one.
+ * `continue-on-error`, which apply to it alone; a multi-step action forwards
+ * an outer `id`, `timeout-minutes` and `continue-on-error` onto its final
+ * primary step so callers like `verify_plan` keep their checked limits and IDs.
+ * Throws on an unknown action, an undeclared input or a missing required one.
  */
 export function expandSteps(
   steps: readonly Step[],
@@ -102,10 +104,16 @@ export function expandSteps(
       const { if: _, ...rest } = filled;
       return effective === undefined ? rest : { ...rest, if: effective };
     });
-    if (inner.length === 1)
+    if (inner.length === 1) {
       for (const key of ["id", "name", "timeout-minutes", "continue-on-error"] as const) {
         if (step[key] !== undefined) inner[0]![key] = step[key];
       }
+    } else if (inner.length > 1) {
+      const primary = inner[inner.length - 1]!;
+      for (const key of ["id", "timeout-minutes", "continue-on-error"] as const) {
+        if (step[key] !== undefined) primary[key] = step[key];
+      }
+    }
     return inner;
   });
 }
