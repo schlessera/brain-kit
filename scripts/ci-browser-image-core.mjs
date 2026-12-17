@@ -19,6 +19,8 @@ const IMMUTABLE_PLAYWRIGHT_IMAGE = /^mcr\.microsoft\.com\/playwright@sha256:[a-f
  * `scripts/diagram-export-producer.mjs` without importing or executing them and
  * without needing `node_modules` installed yet. Full AST and installed-Playwright
  * verification still runs via `resolveBrowserPin` in `scripts/ci-browser-image.ts`.
+ * @param {string} root
+ * @returns {string}
  */
 export function readPinnedBrowserImage(root) {
   const runner = readFileSync(resolve(root, "scripts/visual.mjs"), "utf8");
@@ -41,6 +43,11 @@ export function readPinnedBrowserImage(root) {
   return image;
 }
 
+/**
+ * @param {string} image
+ * @param {number} [pullMs]
+ * @returns {Promise<void>}
+ */
 export async function prepareBrowserImage(image, pullMs = 120_000) {
   function installed() {
     const result = spawnSync(
