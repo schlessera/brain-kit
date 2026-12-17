@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openDatabase } from "../src/internal.js";
 import { isReadOnlyBrainMount, readOnlyBrainError } from "../src/cli/read-only.js";
+import { turnTempRule } from "@schlessera/brain-common/internal/worker-areas";
 let root: string | undefined;
 afterEach(() => {
   if (root) rmSync(root, { recursive: true, force: true });
@@ -27,6 +28,14 @@ test("only EROFS receives the hosted read-only error envelope", () => {
     error: { code: "read_only_brain", tool: "brain_add" },
   });
   expect(readOnlyBrainError("archive", { code: "EROFS" })?.error.tool).toBe("brain_archive");
+});
+
+test("the scratch-writer refusal repeats the note's turn-temp rule, a later answer included (#5707)", () => {
+  const message = readOnlyBrainError("render", { code: "EROFS" })!.error.message;
+  expect(message, "REFUSAL_REPEATS_TURN_TEMP_RULE").toContain(turnTempRule());
+  expect(message, "REFUSAL_SAYS_EARLIER_ANSWER_PATH_IS_GONE").toContain(
+    "Each answer is a new turn: nothing in turn temp survives into your next answer in this conversation, so a `/tmp` or `$BRAIN_WORKER_SCRATCH` path made earlier no longer exists. Recreate it, or put files a later answer needs in a persistent area.",
+  );
 });
 
 test("mount topology selects visible stacks and excludes hidden descendants independent of record order", () => {

@@ -3,7 +3,7 @@ import { until } from "../../../../tests/helpers/until.js";
 /** The caller confines the SDK, bundled CLI and every tool to loopback. */
 import { chmodSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { openDatabase } from "@schlessera/brain/internal";
@@ -15,7 +15,8 @@ import {
   restrictedReadPaths,
   startInferenceRelay,
 } from "@schlessera/brain-host-runtime/internal";
-import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import { createKeyedLock, sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
+import { envSnapshot } from "../../src/config/env.js";
 import { brainInventoryEntry, probeBrainBridgeInventory } from "../../src/brain-tool-forwarder.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { createClaudeBackend } from "../../src/backend.js";
@@ -97,7 +98,8 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
         scenario === "discovery"
           ? discoveryStep !== undefined
           : main &&
-            (TOOL_SCENARIOS.includes(scenario) || callsGmail(scenario)
+            // #5715: every promotion turn writes turn temp, so a later turn's leftovers show.
+            (TOOL_SCENARIOS.includes(scenario) || callsGmail(scenario) || scenario === "promotion"
               ? turnOpen
               : sequence++ === 0);
       if (main) turnOpen = false;
@@ -164,11 +166,11 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
                         }
                       : {
                           type: "tool_use",
-                          id: "toolu_odysseus",
+                          id: scenario === "promotion" ? `toolu_odysseus_${turnIndex}` : "toolu_odysseus",
                           name: scenario === "promotion" ? "Bash" : "Read",
                           input:
                             scenario === "promotion"
-                              ? { command: "printf 'Odysseus raft plan' > /tmp/raft.txt" }
+                              ? { command: `mkdir -p /tmp/${turnIndex === 0 ? "work" : "other"} && printf 'Odysseus raft plan' > /tmp/raft.txt` }
                               : { file_path: join(brain, "notes/raft.md") },
                         },
             ]
@@ -382,6 +384,17 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         await turn.finishWorker();
         view.cleanup();
       }
+    }
+    // #5715: Claude acknowledges a turn after its worker exits, so a once-per-chat fact
+    // queued again would show only on a fourth turn. The stored state shows it now.
+    if (scenario === "promotion") {
+      const env = envSnapshot();
+      const { dir, name } = sessionPromptContextLocation(
+        env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+        brain,
+        sessionId!,
+      );
+      capture.oncePending = JSON.parse(readFileSync(join(dir, name), "utf8")).oncePending ?? {};
     }
     return capture;
   } finally {

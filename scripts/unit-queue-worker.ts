@@ -1,5 +1,14 @@
 /** Dynamic in-runner work queue for explicit-file multi-worker unit runs (#5182). */
-import { chmodSync, closeSync, constants, openSync, rmSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
@@ -349,6 +358,11 @@ async function runUnitQueueWorker(
         results.some((result) => result.status === "rejected")
       ) {
         exitCode = cancelled ? 128 + (osConstants.signals[cancelled] ?? 0) : code || 1;
+        // The parent collects unit-report.xml even when a worker fails. Hand off
+        // the failing chunk before cleanup, without publishing aggregate timings.
+        if (!cancelled && code !== 0 && lstatSync(xmlPath, { throwIfNoEntry: false })?.isFile()) {
+          renameSync(xmlPath, join(workerRoot, "tmp/unit-report.xml"));
+        }
         return exitCode;
       }
       completedChunks.push({ argv: ["--reporter-outfile", xmlPath, "--timings", timingsPath] });

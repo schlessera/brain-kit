@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { installTestHome } from "../../../scripts/test-home.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
+import { TURN_TEMP_RULE } from "@schlessera/brain-common/internal/worker-areas";
 const root = resolve(import.meta.dir, "../../..");
 for (const snapshot of ["snapshot-on", "snapshot-off"])
   test(`resumed real Claude requests retain system and prior bytes with ${snapshot} while changed facts use owned new-tail context`, async () => {
@@ -44,8 +45,8 @@ for (const snapshot of ["snapshot-on", "snapshot-off"])
       const { requests, history, original } = JSON.parse(
         readFileSync(join(scratch, "requests.json"), "utf8"),
       );
-      expect(requests).toHaveLength(6);
-      const [first, second, third, fourth, noGrant, missing] = requests;
+      expect(requests).toHaveLength(8);
+      const [first, second, third, fourth, noGrant, missing, changedNote, afterNote] = requests;
       expect(JSON.stringify(second.system), "CLAUDE_SYSTEM_BYTES_STABLE").toBe(
         JSON.stringify(first.system),
       );
@@ -148,6 +149,20 @@ for (const snapshot of ["snapshot-on", "snapshot-off"])
         policyChange: false,
         inbox: { list: false, get: false, add: false, resolveAction: false, completeShare: false },
       });
+      // #5707: a session whose stored note predates the turn-temp sentence gets the new
+      // note once, on its next turn, in the new tail; the turn after carries no note.
+      const changedText = changedNote.messages.at(-1).content.at(-1).text;
+      expect(changedText.split(TURN_TEMP_RULE).length - 1, "CHANGED_NOTE_DELIVERED_ONCE").toBe(1);
+      expect(changedText, "CHANGED_NOTE_IS_THE_SANDBOX_FACT").toContain(
+        "\nsandbox: # Where files go",
+      );
+      expect(
+        contentBytes(changedNote.messages.slice(0, missing.messages.length)),
+        "CHANGED_NOTE_PRIOR_MESSAGES_UNCHANGED",
+      ).toBe(contentBytes(missing.messages));
+      expect(JSON.stringify(afterNote.messages.at(-1)), "CHANGED_NOTE_NOT_REPEATED").not.toContain(
+        "sandbox: ",
+      );
       expect(
         history.filter((entry: any) => entry.role === "user").map((entry: any) => entry.content),
         "CLAUDE_OWNED_REPLAY_USER_TEXT",

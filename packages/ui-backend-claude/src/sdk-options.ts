@@ -3,7 +3,12 @@ import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-for
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
 import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
 import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
-import { INFERENCE_PLACEHOLDER, WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
+import {
+  INFERENCE_PLACEHOLDER,
+  TURN_TEMP_LEFT_FACT,
+  turnTempLeftFact,
+  WORKER_EGRESS_DIR,
+} from "@schlessera/brain-host-runtime/internal";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
 import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
@@ -1017,7 +1022,16 @@ function assembleClaudeSdkTurn(
     // Files the answer links in turn temp are promoted into scratch and the
     // saved answer links the copies (#1655), each checked by the note rule first
     // (#6062); a turn that saves nothing has no answer to keep.
-    turnPromotion(req, (level, message) => log(level, message)),
+    // A chat learns once that turn temp from an earlier answer is gone (#5715).
+    turnPromotion(
+      req,
+      (level, message) => log(level, message),
+      context
+        ? (read) => {
+            context.queueOnce(TURN_TEMP_LEFT_FACT, () => turnTempLeftFact(read()));
+          }
+        : undefined,
+    ),
     {
       limits: stateLimits,
       turnTempLimits: bridgeReservation?.runtimeTemp ?? turnTempLimits,

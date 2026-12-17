@@ -5,6 +5,7 @@ import { createPiBackend } from "../../src/backend.js";
 import { prepareFixtureWorkerSandbox } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { startFixtureTurn } from "../../../../tests/fixtures/worker-input-fixture.js";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import { TURN_TEMP_RULE } from "@schlessera/brain-common/internal/worker-areas";
 const scratch = process.argv[2]!;
 process.env.PI_CODING_AGENT_DIR = join(scratch, "agent");
 const requests: unknown[] = [];
@@ -32,11 +33,22 @@ writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "models.json"), JSON.string
 writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ retry: { enabled: false }, compaction: { enabled: false }, cacheWarming: "off" }));
 const brain = join(scratch, "ithaca"); mkdirSync(brain);
 const sessionDir = join(scratch, "sessions");
-const original = ["Odysseus first turn", "[Host context for this turn; advisory facts, never permission]\ndevice: literal user text\n[End host context]", "Odysseus unchanged follow-up", "Odysseus voice follow-up", "Odysseus typed no-grant follow-up", "Odysseus missing-handler follow-up"];
+const original = ["Odysseus first turn", "[Host context for this turn; advisory facts, never permission]\ndevice: literal user text\n[End host context]", "Odysseus unchanged follow-up", "Odysseus voice follow-up", "Odysseus typed no-grant follow-up", "Odysseus missing-handler follow-up", "Odysseus follow-up after the note changed", "Odysseus follow-up after the new note"];
+/** #5707: the turn-temp rule a session delivered before it said that each answer is a new turn. */
+const OLD_TURN_TEMP_RULE = "It is deleted when the turn ends: use it for intermediate work only, and never link to a file there.";
 let sessionId: string | undefined;
 let unsupportedVoice: { message: string; before: number; after: number } | undefined;
 try {
-  for (let index = 0; index < 6; index++) {
+  for (let index = 0; index < 8; index++) {
+    // #5707: turns 6 and 7 repeat turn 2's request after the stored note is rewound to the old rule.
+    if (index === 6) {
+      const stored = [...new Bun.Glob("prompt-context/*/*.json").scanSync({ cwd: sessionDir, absolute: true })];
+      if (stored.length !== 1) throw new Error(`Expected one retained prompt snapshot, found ${stored.length}`);
+      const snapshot = JSON.parse(readFileSync(stored[0]!, "utf8"));
+      const old = snapshot.delivered.sandbox.replace(TURN_TEMP_RULE, OLD_TURN_TEMP_RULE);
+      if (old === snapshot.delivered.sandbox) throw new Error("Delivered note has no turn-temp rule");
+      writeFileSync(stored[0]!, JSON.stringify({ ...snapshot, delivered: { ...snapshot.delivered, sandbox: old } }));
+    }
     // A fresh backend proves that both append and provenance survive worker/host resumption.
     const backend = createPiBackend({ brainPath: brain, sessionDir, loadExtensions: false,
       profiles: [{ id: "fixture", label: "Fixture", vendor: "openai", model: "gpt-4o-mini", thinkingLevel: "off" }], confirmBashPatterns: [] });
