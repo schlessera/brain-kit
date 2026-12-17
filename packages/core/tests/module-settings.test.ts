@@ -443,6 +443,27 @@ test("read-only module settings skips git log without a saved migration target a
     const logged = existsSync(gitCallsFile) ? readFileSync(gitCallsFile, "utf8") : "";
     expect(logged).not.toContain("log -1");
 
+    // Module WITH migration.target and NO saved settings file still skips `git log`.
+    const unsavedMigratedRoot = fixture();
+    initializeGit(unsavedMigratedRoot);
+    const unsavedManifestPath = join(unsavedMigratedRoot, "modules/catalog/module.ts");
+    writeFileSync(
+      unsavedManifestPath,
+      readFileSync(unsavedManifestPath, "utf8").replace(
+        'name: "catalog",',
+        'name: "catalog", settings: { fields: [], migration: { label: "Move", target: "limit", plan: () => ({ values: { limit: 9 }, changes: [], details: {} }) } },',
+      ),
+    );
+    git(unsavedMigratedRoot, "add", "modules/catalog/module.ts");
+    git(unsavedMigratedRoot, "commit", "-m", "add migration declaration");
+    if (existsSync(gitCallsFile)) rmSync(gitCallsFile);
+
+    const unsavedMigratedBrain = await initContext({ root: unsavedMigratedRoot });
+    const unsavedSnapshot = getModuleSettings(unsavedMigratedBrain, "catalog");
+    expect(unsavedSnapshot.provenance.limit).toBe("brain-config");
+    const unsavedLogged = existsSync(gitCallsFile) ? readFileSync(gitCallsFile, "utf8") : "";
+    expect(unsavedLogged).not.toContain("log -1");
+
     // Module WITH migration.target and a saved settings file committed by migration still reports migrated provenance.
     const migratedRoot = fixture();
     initializeGit(migratedRoot);

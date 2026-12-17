@@ -18,11 +18,13 @@ export function AgentPolicyGroup({
   const cachedPolicy = active ? settingsTabCache(root).agentPolicy : null;
   const [loaded, setLoaded] = useState<{
     facts: AgentPolicyRead;
-    refreshKey: number;
+    refreshKey: number | null;
     root: object;
     epoch: number;
   } | null>(() =>
-    cachedPolicy ? { facts: cachedPolicy, refreshKey, root, epoch: root.authLock.epoch() } : null,
+    cachedPolicy
+      ? { facts: cachedPolicy, refreshKey: null, root, epoch: root.authLock.epoch() }
+      : null,
   );
   const [failure, setFailure] = useState<{ text: string; refreshKey: number } | null>(null);
   const [scope, setScope] = useState({ api, active, root, refreshKey });
@@ -38,7 +40,7 @@ export function AgentPolicyGroup({
     else if (scope.root !== root || scope.api !== api || !scope.active) {
       setLoaded(
         cachedPolicy
-          ? { facts: cachedPolicy, refreshKey, root, epoch: root.authLock.epoch() }
+          ? { facts: cachedPolicy, refreshKey: null, root, epoch: root.authLock.epoch() }
           : null,
       );
     }

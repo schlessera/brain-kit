@@ -10,7 +10,7 @@ import {
   readlinkSync,
   statSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { ConfiguredModule } from "@schlessera/brain-ui-sdk";
 import type { BrainClient } from "./client.js";
@@ -72,15 +72,46 @@ function readRegularFileBounded(path: string): ReadOutcome {
   }
 }
 
-function statToken(path: string): string {
+function statToken(path: string): string | null {
   try {
     const stat = statSync(path);
     return `${stat.dev}:${stat.ino}:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return "missing";
-    return "error";
+    return null;
   }
+}
+
+/**
+ * Verify every directory segment strictly inside `root` down to `targetDir`
+ * is a real directory and never a symlink. Failing any segment returns
+ * `"uncacheable"` so symlinked parent directories cannot escape `O_NOFOLLOW`.
+ */
+function verifyDirectoryChainNoSymlinks(
+  root: string,
+  targetDir: string,
+  options?: { allowMissing?: boolean },
+): "dir" | "missing" | "uncacheable" {
+  const resolvedRoot = resolve(root);
+  const resolvedTarget = resolve(targetDir);
+  if (!isWithin(resolvedRoot, resolvedTarget, { separator: sep })) return "uncacheable";
+  const rel = relative(resolvedRoot, resolvedTarget);
+  if (!rel) return "dir";
+  let cur = resolvedRoot;
+  for (const segment of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, segment);
+    let lst;
+    try {
+      lst = lstatSync(cur);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" && options?.allowMissing) return "missing";
+      return "uncacheable";
+    }
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return "uncacheable";
+  }
+  return "dir";
 }
 
 /**
@@ -97,7 +128,9 @@ function cliFingerprint(brainPath: string): string | null {
     const lst = lstatSync(packaged);
     if (lst.isSymbolicLink()) {
       const target = readlinkSync(packaged);
-      binToken = `link:${target}:${statToken(packaged)}`;
+      const targetStat = statToken(packaged);
+      if (targetStat === null || targetStat === "missing") return null;
+      binToken = `link:${target}:${targetStat}`;
     } else if (lst.isFile()) {
       const read = readRegularFileBounded(packaged);
       if (read.kind === "uncacheable") return null;
@@ -112,25 +145,34 @@ function cliFingerprint(brainPath: string): string | null {
     if (code !== "ENOENT" && code !== "ENOTDIR") return null;
   }
 
-  const fallback = readRegularFileBounded(join(brainPath, "scripts", "brain-cli.ts"));
-  if (fallback.kind === "uncacheable") return null;
-  const fallbackToken =
-    fallback.kind === "file"
-      ? `file:${createHash("sha256").update(fallback.content).digest("hex")}`
-      : "missing";
+  const scriptsState = verifyDirectoryChainNoSymlinks(brainPath, join(brainPath, "scripts"), {
+    allowMissing: true,
+  });
+  if (scriptsState === "uncacheable") return null;
+  let fallbackToken = "missing";
+  if (scriptsState === "dir") {
+    const fallback = readRegularFileBounded(join(brainPath, "scripts", "brain-cli.ts"));
+    if (fallback.kind === "uncacheable") return null;
+    if (fallback.kind === "file") {
+      fallbackToken = `file:${createHash("sha256").update(fallback.content).digest("hex")}`;
+    }
+  }
 
   return `${binToken}|${fallbackToken}`;
 }
 
 /**
- * True when TypeScript/JavaScript source contains a relative import/export or
- * dynamic import/require. Such files can pull in sibling source files we do
- * not walk, so we fail closed instead of serving stale metadata.
+ * True when TypeScript/JavaScript source contains a relative, template-literal,
+ * absolute, or computed import/export/require. Such files can pull in sibling
+ * source files we do not walk, so we fail closed instead of serving stale metadata.
  */
 function hasRelativeModuleImport(source: string): boolean {
   return (
-    /\b(?:import|export)\b[^;\n]*?['"]\.\.?\//.test(source) ||
-    /\b(?:import|require)\s*\(\s*['"]\.\.?\//.test(source)
+    /\bimport\s+['"]\.\.?(?:\/|['"])/.test(source) ||
+    /\bfrom\s*['"]\.\.?(?:\/|['"])/.test(source) ||
+    /\b(?:import|require(?:\.resolve)?|import\.meta\.resolve)\s*\(\s*(?:['"](?:\.\.?(?:\/|['"])|\/)|`|[^'"\s)])/.test(
+      source,
+    )
   );
 }
 
@@ -145,7 +187,7 @@ function hashLocalModuleDir(
 ): boolean {
   const root = resolve(brainPath);
   const dir = resolve(root, key);
-  if (!isWithin(root, dir, { separator: sep })) return false;
+  if (verifyDirectoryChainNoSymlinks(root, dir) !== "dir") return false;
   hash.update(`local:${key}\0`);
   for (const file of ["package.json", "module.ts", "module.js", "index.ts", "index.js"]) {
     const outcome = readRegularFileBounded(join(dir, file));
@@ -166,22 +208,53 @@ function hashLocalModuleDir(
   }
   // Module skill descriptions affect `contextTokens` in `brain module list`.
   const skillsDir = join(dir, "skills");
-  try {
-    const entries = readdirSync(skillsDir, { withFileTypes: true })
-      .map((entry) => entry.name)
-      .sort();
+  const skillsState = verifyDirectoryChainNoSymlinks(dir, skillsDir, { allowMissing: true });
+  if (skillsState === "uncacheable") return false;
+  if (skillsState === "dir") {
+    let entries;
+    try {
+      entries = readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+    } catch {
+      return false;
+    }
     for (const entry of entries) {
-      const skillFile = readRegularFileBounded(join(skillsDir, entry, "SKILL.md"));
+      if (entry.isSymbolicLink()) return false;
+      const entryPath = join(skillsDir, entry.name);
+      let lst;
+      try {
+        lst = lstatSync(entryPath);
+      } catch {
+        return false;
+      }
+      if (lst.isSymbolicLink()) return false;
+      if (!lst.isDirectory()) continue;
+      const skillFile = readRegularFileBounded(join(entryPath, "SKILL.md"));
       if (skillFile.kind === "uncacheable") return false;
-      hash.update(`skill:${entry}:`);
+      hash.update(`skill:${entry.name}:`);
       hash.update(skillFile.kind === "file" ? skillFile.content : "missing");
       hash.update("\0");
     }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") return false;
   }
   return true;
+}
+
+interface ExtraLocalKeys {
+  keys: readonly string[];
+  onlyForConfigTsHash?: string | null;
+}
+
+interface BaseHashResult {
+  hash: ReturnType<typeof createHash>;
+  hashedLocalKeys: Set<string>;
+  configTsHash: string;
+}
+
+interface FingerprintResult {
+  fp: string;
+  hashedLocalKeys: Set<string>;
+  configTsHash: string;
 }
 
 /**
@@ -189,10 +262,7 @@ function hashLocalModuleDir(
  * executable, installed module packages, and any local `./` modules.
  * Returns `null` (fail closed) whenever any input cannot be verified safely.
  */
-function buildBaseHash(
-  brainPath: string,
-  extraLocalKeys: readonly string[],
-): ReturnType<typeof createHash> | null {
+function buildBaseHash(brainPath: string, extraLocal?: ExtraLocalKeys): BaseHashResult | null {
   const hash = createHash("sha256");
 
   const configTs = readRegularFileBounded(join(brainPath, "brain.config.ts"));
@@ -200,6 +270,10 @@ function buildBaseHash(
   if (configTs.kind === "file" && hasRelativeModuleImport(configTs.content.toString("utf8"))) {
     return null;
   }
+  const configTsHash =
+    configTs.kind === "file"
+      ? createHash("sha256").update(configTs.content).digest("hex")
+      : "missing";
   hash.update("brain.config.ts:");
   hash.update(configTs.kind === "file" ? configTs.content : "missing");
   hash.update("\0");
@@ -221,12 +295,22 @@ function buildBaseHash(
   hash.update(`cli:${cli}\0`);
 
   for (const lockfile of ["bun.lock", "bun.lockb", "package-lock.json"]) {
-    hash.update(`${lockfile}:${statToken(join(brainPath, lockfile))}\0`);
+    const token = statToken(join(brainPath, lockfile));
+    if (token === null) return null;
+    hash.update(`${lockfile}:${token}\0`);
   }
-  hash.update(`scope:${statToken(join(brainPath, "node_modules", "@schlessera"))}\0`);
+  const scopeToken = statToken(join(brainPath, "node_modules", "@schlessera"));
+  if (scopeToken === null) return null;
+  hash.update(`scope:${scopeToken}\0`);
 
   const packageKeys = new Set<string>();
-  const localKeys = new Set<string>(extraLocalKeys.filter(isLocalModuleSpecifier));
+  const includeExtra =
+    extraLocal &&
+    (extraLocal.onlyForConfigTsHash === undefined ||
+      extraLocal.onlyForConfigTsHash === configTsHash);
+  const localKeys = new Set<string>(
+    includeExtra ? extraLocal.keys.filter(isLocalModuleSpecifier) : [],
+  );
 
   if (pkg.kind === "file") {
     try {
@@ -241,7 +325,7 @@ function buildBaseHash(
         }
       }
     } catch {
-      /* invalid package.json is still covered by its content hash */
+      return null;
     }
   }
   if (configJson.kind === "file") {
@@ -256,7 +340,7 @@ function buildBaseHash(
         }
       }
     } catch {
-      /* covered by configJson content hash */
+      return null;
     }
   }
 
@@ -264,14 +348,16 @@ function buildBaseHash(
   for (const key of [...packageKeys].sort()) {
     const pkgPath = resolve(nodeModulesRoot, key, "package.json");
     if (!isWithin(nodeModulesRoot, pkgPath, { separator: sep })) return null;
-    hash.update(`modpkg:${key}:${statToken(pkgPath)}\0`);
+    const token = statToken(pkgPath);
+    if (token === null) return null;
+    hash.update(`modpkg:${key}:${token}\0`);
   }
 
   for (const key of [...localKeys].sort()) {
     if (!hashLocalModuleDir(hash, brainPath, key)) return null;
   }
 
-  return hash;
+  return { hash, hashedLocalKeys: localKeys, configTsHash };
 }
 
 function hashGitHead(hash: ReturnType<typeof createHash>, brainPath: string): boolean {
@@ -317,23 +403,34 @@ function hashGitHead(hash: ReturnType<typeof createHash>, brainPath: string): bo
       const refRoot = commonDir;
       const refPath = resolve(refRoot, refName);
       if (!isWithin(refRoot, refPath, { separator: sep })) return false;
-      const refRead = readRegularFileBounded(refPath);
-      if (refRead.kind === "uncacheable") return false;
-      hash.update("git-ref:");
-      hash.update(refRead.kind === "file" ? refRead.content : "missing");
-      hash.update("\0");
+      const refDirState = verifyDirectoryChainNoSymlinks(refRoot, dirname(refPath), {
+        allowMissing: true,
+      });
+      if (refDirState === "uncacheable") return false;
+      if (refDirState === "missing") {
+        hash.update("git-ref:missing\0");
+      } else {
+        const refRead = readRegularFileBounded(refPath);
+        if (refRead.kind === "uncacheable") return false;
+        hash.update("git-ref:");
+        hash.update(refRead.kind === "file" ? refRead.content : "missing");
+        hash.update("\0");
+      }
     }
   }
-  hash.update(`git-packed:${statToken(join(commonDir, "packed-refs"))}\0`);
+  const packedToken = statToken(join(commonDir, "packed-refs"));
+  if (packedToken === null) return false;
+  hash.update(`git-packed:${packedToken}\0`);
   return true;
 }
 
 function computeListFingerprint(
   brainPath: string,
-  extraLocalKeys: readonly string[] = [],
-): string | null {
-  const hash = buildBaseHash(brainPath, extraLocalKeys);
-  if (!hash) return null;
+  extraLocal?: ExtraLocalKeys,
+): FingerprintResult | null {
+  const base = buildBaseHash(brainPath, extraLocal);
+  if (!base) return null;
+  const { hash, hashedLocalKeys, configTsHash } = base;
 
   // Hash all settings/*.json files because invalid saved settings change
   // module availability in `brain module list`.
@@ -357,16 +454,17 @@ function computeListFingerprint(
     hash.update("settings:missing\0");
   }
 
-  return hash.digest("hex");
+  return { fp: hash.digest("hex"), hashedLocalKeys, configTsHash };
 }
 
 function computeSettingsFingerprint(
   brainPath: string,
   name: string,
-  extraLocalKeys: readonly string[] = [],
-): string | null {
-  const hash = buildBaseHash(brainPath, extraLocalKeys);
-  if (!hash) return null;
+  extraLocal?: ExtraLocalKeys,
+): FingerprintResult | null {
+  const base = buildBaseHash(brainPath, extraLocal);
+  if (!base) return null;
+  const { hash, hashedLocalKeys, configTsHash } = base;
 
   const settingsDir = join(brainPath, "settings");
   try {
@@ -385,7 +483,7 @@ function computeSettingsFingerprint(
 
   // `getModuleSettings` checks git history for migration provenance.
   if (!hashGitHead(hash, brainPath)) return null;
-  return hash.digest("hex");
+  return { fp: hash.digest("hex"), hashedLocalKeys, configTsHash };
 }
 
 function abortError(signal: AbortSignal): unknown {
@@ -496,9 +594,25 @@ export function createModuleMetadataCache(
   let generation = 0;
   let cachedList: CacheEntry<ModuleListResult> | null = null;
   let inFlightList: InFlight<ModuleListResult> | null = null;
+  let knownConfigTsHash: string | null = null;
+  let knownLocalKeys = new Set<string>();
 
   const cachedSettings = new Map<string, CacheEntry<unknown>>();
   const inFlightSettings = new Map<string, InFlight<unknown>>();
+
+  function knownExtraLocal(): ExtraLocalKeys | undefined {
+    if (knownConfigTsHash === null || knownLocalKeys.size === 0) return undefined;
+    return { keys: [...knownLocalKeys], onlyForConfigTsHash: knownConfigTsHash };
+  }
+
+  function rememberLocalKeys(configTsHash: string, keys: readonly string[]) {
+    if (keys.length === 0) return;
+    if (knownConfigTsHash !== configTsHash) {
+      knownConfigTsHash = configTsHash;
+      knownLocalKeys = new Set();
+    }
+    for (const key of keys) knownLocalKeys.add(key);
+  }
 
   function invalidate(name?: string) {
     generation++;
@@ -510,6 +624,8 @@ export function createModuleMetadataCache(
     } else {
       cachedSettings.clear();
       inFlightSettings.clear();
+      knownConfigTsHash = null;
+      knownLocalKeys.clear();
     }
   }
 
@@ -520,22 +636,23 @@ export function createModuleMetadataCache(
     }
 
     if (cachedList && now() - cachedList.at < ttlMs) {
-      const checkFp = computeListFingerprint(brainPath, cachedList.localKeys);
-      if (checkFp !== null && checkFp === cachedList.fp) {
+      const check = computeListFingerprint(brainPath, { keys: cachedList.localKeys });
+      if (check !== null && check.fp === cachedList.fp) {
         return Promise.resolve(structuredClone(cachedList.value));
       }
       cachedList = null;
     }
 
-    const baseFp = computeListFingerprint(brainPath);
-    if (baseFp === null) {
+    const preExtra = knownExtraLocal();
+    const base = computeListFingerprint(brainPath, preExtra);
+    if (base === null) {
       return brain.modules({ signal: opts?.signal });
     }
 
     if (
       inFlightList &&
       inFlightList.generation === generation &&
-      inFlightList.fp === baseFp &&
+      inFlightList.fp === base.fp &&
       !inFlightList.controller.signal.aborted
     ) {
       const activeFlight = inFlightList;
@@ -547,7 +664,7 @@ export function createModuleMetadataCache(
     const controller = new AbortController();
     const startedGeneration = generation;
     const flight: InFlight<ModuleListResult> = {
-      fp: baseFp,
+      fp: base.fp,
       generation: startedGeneration,
       controller,
       waiters: new Set(),
@@ -555,13 +672,19 @@ export function createModuleMetadataCache(
         .modules({ signal: controller.signal })
         .then((value) => {
           if (startedGeneration === generation) {
-            const postBaseFp = computeListFingerprint(brainPath);
-            if (postBaseFp !== null && postBaseFp === baseFp) {
-              const localKeys = localKeysFromList(value);
-              const fullFp =
-                localKeys.length === 0 ? postBaseFp : computeListFingerprint(brainPath, localKeys);
-              if (fullFp !== null) {
-                cachedList = { fp: fullFp, at: now(), localKeys, value: structuredClone(value) };
+            const localKeys = localKeysFromList(value);
+            rememberLocalKeys(base.configTsHash, localKeys);
+            // Fail closed if any discovered local module was not already hashed
+            // before the CLI started, since a mid-flight edit could not be detected.
+            if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
+              const post = computeListFingerprint(brainPath, preExtra);
+              if (post !== null && post.fp === base.fp) {
+                cachedList = {
+                  fp: post.fp,
+                  at: now(),
+                  localKeys: [...post.hashedLocalKeys].sort(),
+                  value: structuredClone(value),
+                };
               }
             }
           }
@@ -587,15 +710,16 @@ export function createModuleMetadataCache(
 
     const cached = cachedSettings.get(name);
     if (cached && now() - cached.at < ttlMs) {
-      const checkFp = computeSettingsFingerprint(brainPath, name, cached.localKeys);
-      if (checkFp !== null && checkFp === cached.fp) {
+      const check = computeSettingsFingerprint(brainPath, name, { keys: cached.localKeys });
+      if (check !== null && check.fp === cached.fp) {
         return Promise.resolve(structuredClone(cached.value));
       }
       cachedSettings.delete(name);
     }
 
-    const baseFp = computeSettingsFingerprint(brainPath, name);
-    if (baseFp === null) {
+    const preExtra = knownExtraLocal();
+    const base = computeSettingsFingerprint(brainPath, name, preExtra);
+    if (base === null) {
       return brain.moduleSettings(name, "get");
     }
 
@@ -603,7 +727,7 @@ export function createModuleMetadataCache(
     if (
       existing &&
       existing.generation === generation &&
-      existing.fp === baseFp &&
+      existing.fp === base.fp &&
       !existing.controller.signal.aborted
     ) {
       return waitWithSignal(existing, opts?.signal, () => {
@@ -614,7 +738,7 @@ export function createModuleMetadataCache(
     const controller = new AbortController();
     const startedGeneration = generation;
     const flight: InFlight<unknown> = {
-      fp: baseFp,
+      fp: base.fp,
       generation: startedGeneration,
       controller,
       waiters: new Set(),
@@ -622,18 +746,16 @@ export function createModuleMetadataCache(
         .moduleSettings(name, "get")
         .then((value) => {
           if (startedGeneration === generation && isCacheableSettingsResult(value)) {
-            const postBaseFp = computeSettingsFingerprint(brainPath, name);
-            if (postBaseFp !== null && postBaseFp === baseFp) {
-              const localKeys = localKeysFromSettings(value);
-              const fullFp =
-                localKeys.length === 0
-                  ? postBaseFp
-                  : computeSettingsFingerprint(brainPath, name, localKeys);
-              if (fullFp !== null) {
+            const localKeys = localKeysFromSettings(value);
+            rememberLocalKeys(base.configTsHash, localKeys);
+            // Fail closed if the module's local directory was not hashed pre-flight.
+            if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
+              const post = computeSettingsFingerprint(brainPath, name, preExtra);
+              if (post !== null && post.fp === base.fp) {
                 cachedSettings.set(name, {
-                  fp: fullFp,
+                  fp: post.fp,
                   at: now(),
-                  localKeys,
+                  localKeys: [...post.hashedLocalKeys].sort(),
                   value: structuredClone(value),
                 });
               }

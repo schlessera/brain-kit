@@ -15,6 +15,8 @@ import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
 import { VoiceTab } from "../../src/components/settings/voice-tab.js";
 import { ModelsTab } from "../../src/components/settings/models-tab.js";
 import { SkillsTab } from "../../src/components/settings/skills-tab.js";
+import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-group.js";
+import { PersonaSettings } from "../../src/components/settings/persona-settings.js";
 import {
   changeControlledInput,
   deferred,
@@ -488,6 +490,203 @@ describe("settings loading and modules optimization", () => {
       expect(view.queryByText("Voyages")).toBeNull();
     } finally {
       pendingSecond.resolve(Response.json({ enabled: [], available: [] }));
+      view.unmount();
+      rootA.dispose();
+      rootB.dispose();
+    }
+  });
+
+  test("AgentPolicyGroup labels cached policy facts as Last read version while refreshing and only Enforcing version after response", async () => {
+    const oldHash = "a".repeat(64);
+    const newHash = "b".repeat(64);
+    const secondRead = deferred<Response>();
+    let policyCalls = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        if (new URL(url, "https://ithaca.example").pathname === "/api/agent-policy") {
+          policyCalls++;
+          if (policyCalls === 1) {
+            return Response.json({
+              path: "policy.yaml",
+              source: "file",
+              hash: oldHash,
+              errors: [],
+              warnings: [],
+              profiles: { interactive: "standard", voice: "standard" },
+              protectedPaths: [],
+              workerLimits: null,
+            });
+          }
+          return secondRead.promise;
+        }
+        return Response.json({});
+      },
+    });
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <AgentPolicyGroup active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(view.container.textContent).toContain(`Enforcing version: ${oldHash}`);
+
+      // Deactivating and reactivating seeds from cache, but MUST NOT claim Enforcing version
+      // while the live /api/agent-policy read is still in flight.
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <AgentPolicyGroup active={false} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <AgentPolicyGroup active />
+        </BrainUiProvider>,
+      );
+      expect(view.container.textContent).toContain(`Last read version: ${oldHash}`);
+      expect(view.container.textContent).toContain("Refreshing enforcing policy…");
+      expect(view.container.textContent).not.toContain(`Enforcing version: ${oldHash}`);
+
+      secondRead.resolve(
+        Response.json({
+          path: "policy.yaml",
+          source: "file",
+          hash: newHash,
+          errors: [],
+          warnings: [],
+          profiles: { interactive: "standard", voice: "standard" },
+          protectedPaths: [],
+          workerLimits: null,
+        }),
+      );
+      await act(flushPromises);
+      expect(view.container.textContent).toContain(`Enforcing version: ${newHash}`);
+      expect(view.container.textContent).not.toContain("Refreshing enforcing policy…");
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("PersonaSettings clears failed load banner across root switches and reactivation when cache exists", async () => {
+    let failRootA = false;
+    const pendingRootBRefresh = deferred<Response>();
+    let rootBPersonaCalls = 0;
+
+    const voicePayload = {
+      defaultProvider: null,
+      revision: 1,
+      persona: { value: "standard", revision: 1 },
+      livePersona: {
+        selected: "standard",
+        selectedMissing: false,
+        selectedInvalid: false,
+        persona: {
+          id: "standard",
+          name: "Standard",
+          voices: {},
+          instructionBytes: 0,
+          revision: "1",
+          builtIn: true,
+        },
+        personaRef: { id: "standard", revision: "1" },
+        providers: {},
+      },
+    };
+    const personaListPayload = (name: string) => ({
+      personas: [
+        {
+          id: "standard",
+          name,
+          voices: {},
+          instructionBytes: 0,
+          revision: "1",
+          builtIn: true,
+        },
+      ],
+    });
+
+    const rootA = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (failRootA) return Response.json({ error: "unavailable" }, { status: 503 });
+        if (path === "/api/voice/personas") return Response.json(personaListPayload("Mentor"));
+        if (path === "/api/settings/voice") return Response.json(voicePayload);
+        return Response.json({});
+      },
+    });
+    const rootB = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/voice/personas") {
+          rootBPersonaCalls++;
+          if (rootBPersonaCalls === 1) return Response.json(personaListPayload("Telemachus"));
+          return pendingRootBRefresh.promise;
+        }
+        if (path === "/api/settings/voice") return Response.json(voicePayload);
+        return Response.json({});
+      },
+    });
+
+    // Warm rootB cache first, then switch to rootA and cause a refresh failure.
+    const view = render(
+      <BrainUiProvider root={rootB}>
+        <PersonaSettings active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(view.getByText("Telemachus")).toBeTruthy();
+
+      // Load rootA successfully once so rootA also has cached personas, then fail a reactivation.
+      view.rerender(
+        <BrainUiProvider root={rootA}>
+          <PersonaSettings active />
+        </BrainUiProvider>,
+      );
+      await act(flushPromises);
+      expect(view.getByText("Mentor")).toBeTruthy();
+
+      failRootA = true;
+      view.rerender(
+        <BrainUiProvider root={rootA}>
+          <PersonaSettings active={false} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={rootA}>
+          <PersonaSettings active />
+        </BrainUiProvider>,
+      );
+      await act(flushPromises);
+      expect(view.container.textContent).toContain("Couldn't check the personas just now.");
+
+      // Switching from failed rootA to cached rootB must clear rootA's failure banner immediately.
+      view.rerender(
+        <BrainUiProvider root={rootB}>
+          <PersonaSettings active />
+        </BrainUiProvider>,
+      );
+      expect(view.getByText("Telemachus")).toBeTruthy();
+      expect(view.container.textContent).not.toContain("Couldn't check the personas just now.");
+      expect(view.container.textContent).not.toContain("Couldn't load the personas.");
+
+      // Reactivating rootA after a prior refresh failure also clears the stale failure banner while refreshing.
+      failRootA = false;
+      view.rerender(
+        <BrainUiProvider root={rootA}>
+          <PersonaSettings active />
+        </BrainUiProvider>,
+      );
+      expect(view.container.textContent).not.toContain("Couldn't check the personas just now.");
+      await act(flushPromises);
+      expect(view.getByText("Mentor")).toBeTruthy();
+    } finally {
+      pendingRootBRefresh.resolve(Response.json(personaListPayload("Telemachus")));
       view.unmount();
       rootA.dispose();
       rootB.dispose();

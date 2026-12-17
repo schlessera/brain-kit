@@ -100,7 +100,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
     () => cachedPersonas?.status ?? null,
   );
   const [load, setLoad] = useState<"idle" | "loading" | "failed" | "forbidden">(() =>
-    active && cachedPersonas === null ? "loading" : "idle",
+    active ? "loading" : "idle",
   );
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
@@ -171,12 +171,16 @@ export function PersonaSettings({ active }: { active: boolean }) {
     loadScope.pushed !== pushed
   ) {
     setLoadScope({ active, api, root, pushed });
-    if (loadScope.root !== root || loadScope.api !== api) {
+    if (loadScope.root !== root || loadScope.api !== api || loadScope.active !== active) {
       setPersonas(cachedPersonas?.personas ?? null);
       setSelection(cachedPersonas?.selection ?? null);
       setStatus(cachedPersonas?.status ?? null);
-    }
-    if (active && cachedPersonas === null && (load === "idle" || load === "failed")) {
+      if (loadScope.root !== root || loadScope.api !== api) {
+        setNotice("");
+        setFailure("");
+      }
+      setLoad(active ? "loading" : "idle");
+    } else if (active && (load === "idle" || load === "failed")) {
       setLoad("loading");
     }
   }

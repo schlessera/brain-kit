@@ -566,6 +566,7 @@ export function createBrainRoutes(deps: BrainRoutesDeps): Hono<AppEnv> {
               failure = `Sync failed (exit ${exitCode}): ${opened.message}`;
             }
 
+            deps.onBrainChanged?.();
             await send({
               type: "done",
               success: exitCode === 0,
