@@ -139,23 +139,32 @@ export function pixelPng(opts: {
   interlace?: boolean;
 }): Uint8Array {
   const filters = opts.filters ?? [0];
-  const out: number[] = [];
+  // Use the supplied scanlines, even for deliberately inconsistent headers.
+  const out = new Uint8Array(opts.rows.reduce((n, row) => n + 1 + row.length, 0));
+  let at = 0;
   opts.rows.forEach((row, y) => {
     const prev = y > 0 ? opts.rows[y - 1] : new Uint8Array(row.length);
     const filter = filters[y % filters.length];
-    out.push(filter);
+    out[at++] = filter;
+    if (filter === 0) {
+      out.set(row, at);
+      at += row.length;
+      return;
+    }
     for (let x = 0; x < row.length; x++) {
       const a = x >= opts.bpp ? row[x - opts.bpp] : 0;
       const b = prev[x];
       const c = x >= opts.bpp ? prev[x - opts.bpp] : 0;
-      const p = a + b - c;
-      const pa = Math.abs(p - a),
-        pb = Math.abs(p - b),
-        pc = Math.abs(p - c);
-      const predictor = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][
-        filter
-      ];
-      out.push((row[x] - predictor) & 255);
+      if (filter === 1) out[at++] = row[x] - a;
+      else if (filter === 2) out[at++] = row[x] - b;
+      else if (filter === 3) out[at++] = row[x] - ((a + b) >> 1);
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a),
+          pb = Math.abs(p - b),
+          pc = Math.abs(p - c);
+        out[at++] = row[x] - (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+      } else at++; // Invalid filter fixture, leave a zero byte as before.
     }
   });
   return new Uint8Array([
@@ -178,7 +187,7 @@ export function pixelPng(opts: {
     ]),
     ...(opts.plte ? chunk("PLTE", opts.plte) : []),
     ...(opts.trns ? chunk("tRNS", opts.trns) : []),
-    ...chunk("IDAT", [...deflateSync(new Uint8Array(out))]),
+    ...chunk("IDAT", [...deflateSync(out)]),
     ...chunk("IEND", []),
   ]);
 }
