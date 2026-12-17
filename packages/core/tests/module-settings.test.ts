@@ -443,6 +443,19 @@ test("read-only module settings skips git log without a saved migration target a
     const logged = existsSync(gitCallsFile) ? readFileSync(gitCallsFile, "utf8") : "";
     expect(logged).not.toContain("log -1");
 
+    // Module WITHOUT migration.target and WITH a saved settings file still skips `git log`.
+    mkdirSync(join(root, "settings"), { recursive: true });
+    writeFileSync(join(root, "settings/catalog.json"), JSON.stringify({ limit: 8 }));
+    git(root, "add", "settings/catalog.json");
+    git(root, "commit", "-m", "save catalog settings");
+    if (existsSync(gitCallsFile)) rmSync(gitCallsFile);
+
+    const savedBrain = await initContext({ root });
+    const savedSnapshot = getModuleSettings(savedBrain, "catalog");
+    expect(savedSnapshot.provenance.limit).toBe("saved");
+    const savedLogged = existsSync(gitCallsFile) ? readFileSync(gitCallsFile, "utf8") : "";
+    expect(savedLogged).not.toContain("log -1");
+
     // Module WITH migration.target and NO saved settings file still skips `git log`.
     const unsavedMigratedRoot = fixture();
     initializeGit(unsavedMigratedRoot);

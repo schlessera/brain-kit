@@ -179,13 +179,22 @@ function hasRelativeModuleImport(source: string): boolean {
 }
 
 /**
- * Extract static string-literal `skills: "..."` paths declared in a local
- * module source file. Returns `null` (fail closed) if a `skills:` property uses
- * a dynamic expression we cannot resolve safely.
+ * Extract static string-literal `skills` paths declared in a local module
+ * source file. Returns `null` (fail closed) for shorthand (`{ skills }`),
+ * computed keys (`{ ["skills"]: ... }`), getter/assignment forms, or any
+ * non-literal `skills:` expression we cannot resolve safely.
  */
 function extractDeclaredSkillDirs(source: string): string[] | null {
+  if (
+    /[{,]\s*\[[^\]\r\n]+\]\s*:/.test(source) ||
+    /[{,]\s*skills\s*[,}]/.test(source) ||
+    /\bget\s+(?:['"]skills['"]|skills)\s*\(/.test(source) ||
+    /(?:\.skills|\[\s*['"`]skills['"`]\s*\])\s*=/.test(source)
+  ) {
+    return null;
+  }
   const dirs: string[] = [];
-  const pattern = /\bskills\s*:\s*/g;
+  const pattern = /(?:(['"])skills\1|\bskills\b)\s*:\s*/g;
   for (let match = pattern.exec(source); match !== null; match = pattern.exec(source)) {
     const rest = source.slice(match.index + match[0].length);
     const literal = /^(['"])([^'"\r\n]+)\1/.exec(rest);
@@ -724,6 +733,8 @@ export function createModuleMetadataCache(
   function rememberLocalKeys(configTsHash: string, keys: readonly string[]) {
     if (knownConfigTsHash !== configTsHash) {
       knownConfigTsHash = configTsHash;
+      knownListConfigTsHash = null;
+      knownSettingsConfigTsHash.clear();
       knownLocalKeys = new Set();
     }
     for (const key of keys) knownLocalKeys.add(key);
@@ -767,7 +778,8 @@ export function createModuleMetadataCache(
     }
 
     const canCoalesce =
-      base.configTsHash === "missing" || knownListConfigTsHash === base.configTsHash;
+      base.configTsHash === "missing" ||
+      (knownConfigTsHash === base.configTsHash && knownListConfigTsHash === base.configTsHash);
     if (
       canCoalesce &&
       inFlightList &&
@@ -855,8 +867,9 @@ export function createModuleMetadataCache(
 
     const canCoalesce =
       base.configTsHash === "missing" ||
-      knownListConfigTsHash === base.configTsHash ||
-      knownSettingsConfigTsHash.get(name) === base.configTsHash;
+      (knownConfigTsHash === base.configTsHash &&
+        (knownListConfigTsHash === base.configTsHash ||
+          knownSettingsConfigTsHash.get(name) === base.configTsHash));
     const existing = inFlightSettings.get(name);
     if (
       canCoalesce &&

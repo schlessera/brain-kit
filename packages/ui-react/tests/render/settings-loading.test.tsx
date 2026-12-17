@@ -20,7 +20,10 @@ import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-gro
 import { PersonaSettings } from "../../src/components/settings/persona-settings.js";
 import { PasskeyTab } from "../../src/components/settings/passkey-tab.js";
 import { PiAccountsSection } from "../../src/components/settings/pi-accounts.js";
-import { settingsTabCache } from "../../src/components/settings/settings-cache.js";
+import {
+  settingsTabCache,
+  writeSettingsTabCache,
+} from "../../src/components/settings/settings-cache.js";
 import {
   changeControlledInput,
   deferred,
@@ -791,6 +794,12 @@ describe("settings loading and modules optimization", () => {
         return Response.json({});
       },
     });
+    root.localWork = {
+      snapshotNow: async () => {},
+      lock() {},
+      resume: async () => true,
+      dispose() {},
+    } as LocalWork;
     root.stores.connection.getState().setVpnStatus("connected", "odysseus");
 
     const view = render(
@@ -805,7 +814,10 @@ describe("settings loading and modules optimization", () => {
       expect(settingsTabCache(root).passkeys).toBeNull();
       expect(settingsTabCache(root).piProviders).toBeNull();
 
-      // Trigger a second fetch, then expire authLock while in flight: AbortError must not repopulate cache.
+      // Trigger a second fetch at epoch 0, expire authLock, then re-sign in so phase === "active"
+      // on a new epoch BEFORE the old-epoch requests settle (throwing AbortError("Account context changed")).
+      // Reading settingsTabCache(root) while active verifies the real bucket.tabs (not EMPTY_TAB_CACHE).
+      const oldEpoch = root.authLock.epoch();
       view.rerender(
         <BrainUiProvider root={root}>
           <PasskeyTab active={false} />
@@ -819,12 +831,18 @@ describe("settings loading and modules optimization", () => {
         </BrainUiProvider>,
       );
       await act(async () => {
-        await root.authLock.expire("signed out", true);
+        await root.authLock.expire("signed out", false);
+        root.authLock.dropContext();
+        expect(await root.authLock.signedIn("odysseus")).toBe(true);
+        expect(root.authLock.state.getState().phase).toBe("active");
         pendingPasskeys.resolve(Response.json({ credentials: [] }));
         pendingPi.resolve(Response.json({ providers: [] }));
         await flushPromises();
       });
-      expect(root.authLock.state.getState().phase).toBe("locked");
+      // Old-epoch writes via writeSettingsTabCache must also be ignored while active on the new epoch.
+      writeSettingsTabCache(root, oldEpoch, "passkeys", { credentials: [], passkeyMode: false });
+      writeSettingsTabCache(root, oldEpoch, "piProviders", []);
+      expect(root.authLock.state.getState().phase).toBe("active");
       expect(settingsTabCache(root).passkeys).toBeNull();
       expect(settingsTabCache(root).piProviders).toBeNull();
     } finally {
@@ -881,6 +899,64 @@ describe("settings loading and modules optimization", () => {
       await expect(oldCall).rejects.toThrow("Account context changed");
     } finally {
       firstList.resolve(Response.json({ enabled: [], available: [] }));
+      root.dispose();
+    }
+  });
+
+  test("persona mutations clear in-flight /api/settings/voice coalescing so post-mutation refresh gets fresh state", async () => {
+    const staleVoice = deferred<Response>();
+    let voiceReads = 0;
+    const voicePayload = (selectedMissing: boolean) => ({
+      defaultProvider: null,
+      revision: selectedMissing ? 2 : 1,
+      persona: { value: "mentor", revision: 1 },
+      livePersona: {
+        selected: "mentor",
+        selectedMissing,
+        selectedInvalid: false,
+        persona: {
+          id: "standard",
+          name: "Standard",
+          voices: {},
+          instructionBytes: 0,
+          revision: "1",
+          builtIn: true,
+        },
+        personaRef: { id: "standard", revision: "1" },
+        providers: {},
+      },
+    });
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/settings/voice") {
+          voiceReads++;
+          if (voiceReads === 1) return staleVoice.promise;
+          return Response.json(voicePayload(true));
+        }
+        if (path.startsWith("/api/voice/personas") && init?.method === "DELETE") {
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({});
+      },
+    });
+    try {
+      const preDeleteRead = root.api.voiceSettings();
+      expect(voiceReads).toBe(1);
+
+      await root.api.deleteLivePersona("mentor", "1");
+
+      // Refresh after delete MUST start a new /api/settings/voice request instead of coalescing
+      // onto the stale pre-delete flight.
+      const postDeleteRead = await root.api.voiceSettings();
+      expect(voiceReads).toBe(2);
+      expect(postDeleteRead.livePersona.selectedMissing).toBe(true);
+
+      staleVoice.resolve(Response.json(voicePayload(false)));
+      expect((await preDeleteRead).livePersona.selectedMissing).toBe(false);
+    } finally {
+      staleVoice.resolve(Response.json(voicePayload(false)));
       root.dispose();
     }
   });

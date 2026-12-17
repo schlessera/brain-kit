@@ -1084,6 +1084,8 @@ export function createBrainApi(
           defaultProvider: update.defaultProvider,
           revision: update.revision,
         }),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
       });
     },
     /** Live-conversation personas (#3617): Standard first, then by name. Never instruction text. */
@@ -1092,19 +1094,35 @@ export function createBrainApi(
     /** One persona with its plain-text instructions. */
     livePersona: (id: string) =>
       fetchJson<LivePersona>(`/voice/personas/${encodeURIComponent(id)}`, { cache: "no-store" }),
-    createLivePersona: (request: LivePersonaCreateRequest) =>
-      fetchJson<LivePersona>("/voice/personas", { method: "POST", body: JSON.stringify(request) }),
+    createLivePersona: (request: LivePersonaCreateRequest) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<LivePersona>("/voice/personas", {
+        method: "POST",
+        body: JSON.stringify(request),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
+    },
     /** 409 `PERSONA_CHANGED` when `baseRevision` is no longer the file's revision. */
-    updateLivePersona: (id: string, request: LivePersonaUpdateRequest) =>
-      fetchJson<LivePersona>(`/voice/personas/${encodeURIComponent(id)}`, {
+    updateLivePersona: (id: string, request: LivePersonaUpdateRequest) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<LivePersona>(`/voice/personas/${encodeURIComponent(id)}`, {
         method: "PUT",
         body: JSON.stringify(request),
-      }),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
+    },
     deleteLivePersona: async (id: string, baseRevision: string) => {
-      await fetchResponse(
-        `/voice/personas/${encodeURIComponent(id)}?baseRevision=${encodeURIComponent(baseRevision)}`,
-        { method: "DELETE" },
-      );
+      voiceSettingsInFlight = null;
+      try {
+        await fetchResponse(
+          `/voice/personas/${encodeURIComponent(id)}?baseRevision=${encodeURIComponent(baseRevision)}`,
+          { method: "DELETE" },
+        );
+      } finally {
+        voiceSettingsInFlight = null;
+      }
     },
     voiceSettings: () => sharedVoiceSettings(),
     /** 409 `LIVE_PERSONA_CHANGED` when the selection's revision moved on. */
@@ -1113,6 +1131,8 @@ export function createBrainApi(
       return fetchJson<VoiceSettingsResponse>("/settings/voice", {
         method: "PUT",
         body: JSON.stringify({ persona: { value, revision } }),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
       });
     },
 
@@ -1235,6 +1255,8 @@ export function createBrainApi(
         method: "PUT",
         headers: { "If-Match": revision },
         body: JSON.stringify({ values }),
+      }).finally(() => {
+        clearModuleInFlight(name);
       });
     },
     moduleMigrationPreview: (name: string) =>
@@ -1248,6 +1270,8 @@ export function createBrainApi(
         method: "POST",
         headers: { "If-Match": revision },
         body: "{}",
+      }).finally(() => {
+        clearModuleInFlight(name);
       });
     },
     moduleState: (name: string, state: "active" | "dormant") => {
@@ -1260,6 +1284,8 @@ export function createBrainApi(
       }>(`/modules/${encodeURIComponent(name)}/state`, {
         method: "POST",
         body: JSON.stringify({ state }),
+      }).finally(() => {
+        clearModuleInFlight(name);
       });
     },
     moduleAction: (name: string, id: string) => {
@@ -1270,64 +1296,97 @@ export function createBrainApi(
           method: "POST",
           body: "{}",
         },
-      );
+      ).finally(() => {
+        clearModuleInFlight(name);
+      });
     },
 
     /** One skill's SKILL.md and file list (builtins read-only). */
     skillGet: (name: string) => fetchJson<SkillDetail>(`/skills/${encodeURIComponent(name)}`),
 
     /** Create a custom skill; runs `brain skills sync` server-side. */
-    skillCreate: (name: string, content: string) =>
-      fetchJson<{ skill: SkillEntry; warning?: string }>("/skills", {
+    skillCreate: (name: string, content: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ skill: SkillEntry; warning?: string }>("/skills", {
         method: "POST",
         body: JSON.stringify({ name, content }),
-      }),
+      }).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Replace a custom skill's SKILL.md. */
-    skillUpdate: (name: string, content: string) =>
-      fetchJson<{ skill: SkillEntry; warning?: string }>(`/skills/${encodeURIComponent(name)}`, {
-        method: "PUT",
-        body: JSON.stringify({ content }),
-      }),
+    skillUpdate: (name: string, content: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ skill: SkillEntry; warning?: string }>(
+        `/skills/${encodeURIComponent(name)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ content }),
+        },
+      ).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Enable/disable a custom skill (applies to every backend at once). */
-    skillSetEnabled: (name: string, enabled: boolean) =>
-      fetchJson<{ skill: SkillEntry; warning?: string }>(
+    skillSetEnabled: (name: string, enabled: boolean) => {
+      modulesListInFlight = null;
+      return fetchJson<{ skill: SkillEntry; warning?: string }>(
         `/skills/${encodeURIComponent(name)}/enabled`,
         { method: "POST", body: JSON.stringify({ enabled }) },
-      ),
+      ).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Delete a custom skill permanently. */
-    skillRemove: (name: string) =>
-      fetchJson<{ ok: boolean; warning?: string }>(`/skills/${encodeURIComponent(name)}`, {
+    skillRemove: (name: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ ok: boolean; warning?: string }>(`/skills/${encodeURIComponent(name)}`, {
         method: "DELETE",
-      }),
+      }).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Install skill(s) from an uploaded ZIP archive. */
     skillInstallZip: async (file: File, overwrite: boolean) => {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("overwrite", overwrite ? "true" : "false");
-      // Raw fetch: the browser must set the multipart boundary itself.
-      const res = await request(`${getBase()}/skills/install/zip`, {
-        method: "POST",
-        body: form,
-      });
-      const body = (await res.json().catch(() => null)) as {
-        outcomes?: SkillInstallOutcome[];
-        warning?: string;
-        error?: string;
-      } | null;
-      if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
-      return body as { outcomes: SkillInstallOutcome[]; warning?: string };
+      modulesListInFlight = null;
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("overwrite", overwrite ? "true" : "false");
+        // Raw fetch: the browser must set the multipart boundary itself.
+        const res = await request(`${getBase()}/skills/install/zip`, {
+          method: "POST",
+          body: form,
+        });
+        const body = (await res.json().catch(() => null)) as {
+          outcomes?: SkillInstallOutcome[];
+          warning?: string;
+          error?: string;
+        } | null;
+        if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
+        return body as { outcomes: SkillInstallOutcome[]; warning?: string };
+      } finally {
+        modulesListInFlight = null;
+      }
     },
 
     /** Install skill(s) from a GitHub repository (owner/repo or URL). */
-    skillInstallGitHub: (source: string, overwrite: boolean, ref?: string) =>
-      fetchJson<{ outcomes: SkillInstallOutcome[]; warning?: string }>("/skills/install/github", {
-        method: "POST",
-        body: JSON.stringify({ source, overwrite, ...(ref ? { ref } : {}) }),
-      }),
+    skillInstallGitHub: (source: string, overwrite: boolean, ref?: string) => {
+      modulesListInFlight = null;
+      return fetchJson<{ outcomes: SkillInstallOutcome[]; warning?: string }>(
+        "/skills/install/github",
+        {
+          method: "POST",
+          body: JSON.stringify({ source, overwrite, ...(ref ? { ref } : {}) }),
+        },
+      ).finally(() => {
+        modulesListInFlight = null;
+      });
+    },
 
     /** Tools remembered as "always allow" (auto-approved without a card). */
     toolPermissions: () => fetchJson<{ tools: string[] }>("/tool-permissions"),

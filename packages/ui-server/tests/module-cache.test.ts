@@ -593,6 +593,52 @@ describe("createModuleMetadataCache", () => {
       const [r1, r2] = await Promise.all([caller1, caller2]);
       expect(r1.enabled[0]!.description).toBe("v1-stale");
       expect(r2.enabled[0]!.description).toBe("v2-fresh");
+
+      // Reverting brain.config.ts (H1 -> H2 -> H1) must also disallow stale coalescing
+      // until H1's local modules are rediscovered.
+      const h1Config = 'export default { modules: { "./modules/harbor": {} } };\n';
+      const h2Config = "export default { modules: {} };\n";
+      let nextCalls = 0;
+      const revertGate1 = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const revertGate2 = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const revertBrain: Pick<BrainClient, "modules" | "moduleSettings"> = {
+        modules: async () => {
+          nextCalls++;
+          if (nextCalls === 1) {
+            return {
+              enabled: [{ ...sampleModule, key: "./modules/harbor", description: "h1-init" }],
+              available: [],
+            };
+          }
+          if (nextCalls === 2) return { enabled: [], available: [] };
+          return nextCalls === 3 ? revertGate1.promise : revertGate2.promise;
+        },
+      };
+      const revertCache = createModuleMetadataCache(revertBrain, brainPath);
+      writeFileSync(join(brainPath, "brain.config.ts"), h1Config);
+      await revertCache.list(); // discovers H1
+      writeFileSync(join(brainPath, "brain.config.ts"), h2Config);
+      await revertCache.list(); // transitions H1 -> H2 (clears knownLocalKeys & knownListConfigTsHash)
+      writeFileSync(join(brainPath, "brain.config.ts"), h1Config);
+      const revCaller1 = revertCache.list();
+      expect(nextCalls).toBe(3);
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "module.ts"),
+        'export default { name: "harbor", v: 3 };\n',
+      );
+      const revCaller2 = revertCache.list();
+      expect(nextCalls).toBe(4);
+      revertGate1.resolve({
+        enabled: [{ ...sampleModule, key: "./modules/harbor", description: "h1-stale" }],
+        available: [],
+      });
+      revertGate2.resolve({
+        enabled: [{ ...sampleModule, key: "./modules/harbor", description: "h1-fresh" }],
+        available: [],
+      });
+      const [rev1, rev2] = await Promise.all([revCaller1, revCaller2]);
+      expect(rev1.enabled[0]!.description).toBe("h1-stale");
+      expect(rev2.enabled[0]!.description).toBe("h1-fresh");
     } finally {
       rmSync(brainPath, { recursive: true, force: true });
     }
@@ -664,23 +710,44 @@ describe("createModuleMetadataCache", () => {
       expect((await cache.list()).enabled[0]!.description).toBe("tokens-5");
       expect(listCalls).toBe(5);
 
-      // Dynamic `skills:` expression in a local module fails closed (never cached).
+      // Quoted `"skills": "prompts"` is hashed and invalidates on edit too.
       writeFileSync(
         join(brainPath, "modules", "harbor", "module.ts"),
-        'const dir = "prompts";\nexport default { name: "harbor", skills: dir };\n',
+        'export default { name: "harbor", "skills": "prompts" };\n',
+      );
+      const beforeQuoted = listCalls;
+      await cache.list();
+      await cache.list();
+      expect(listCalls).toBe(beforeQuoted + 1);
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "prompts", "landfall", "SKILL.md"),
+        "---\ndescription: harbor v3\n---\n",
       );
       await cache.list();
-      await cache.list();
-      expect(listCalls).toBe(7);
+      expect(listCalls).toBe(beforeQuoted + 2);
+
+      // Dynamic, shorthand (`{ skills }`), and computed (`{ ["skills"]: ... }`) `skills` declarations fail closed.
+      for (const source of [
+        'const dir = "prompts";\nexport default { name: "harbor", skills: dir };\n',
+        'const skills = "prompts";\nexport default { name: "harbor", skills };\n',
+        'export default { name: "harbor", ["skills"]: "prompts" };\n',
+      ]) {
+        writeFileSync(join(brainPath, "modules", "harbor", "module.ts"), source);
+        const before = listCalls;
+        await cache.list();
+        await cache.list();
+        expect(listCalls).toBe(before + 2);
+      }
 
       // Restore cacheable config and prove createSkillRoutes mutation invalidates moduleCache.
       writeFileSync(
         join(brainPath, "brain.config.json"),
         JSON.stringify({ modules: { "@schlessera/brain-module-voyages": {} } }),
       );
-      expect((await cache.list()).enabled[0]!.description).toBe("tokens-8");
-      expect((await cache.list()).enabled[0]!.description).toBe("tokens-8");
-      expect(listCalls).toBe(8);
+      const beforeRestore = listCalls;
+      expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 1}`);
+      expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 1}`);
+      expect(listCalls).toBe(beforeRestore + 1);
 
       const skillRoutes = createSkillRoutes({
         brainPath,
@@ -696,8 +763,8 @@ describe("createModuleMetadataCache", () => {
         }),
       });
       expect(createSkill.status).toBe(201);
-      expect((await cache.list()).enabled[0]!.description).toBe("tokens-9");
-      expect(listCalls).toBe(9);
+      expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 2}`);
+      expect(listCalls).toBe(beforeRestore + 2);
     } finally {
       rmSync(brainPath, { recursive: true, force: true });
       rmSync(pkgSkillDir, { recursive: true, force: true });
