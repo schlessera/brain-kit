@@ -42,7 +42,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function harness() {
+async function harness(options: { defaultBackend?: "claude" | "fixture" } = {}) {
   const starts: StartTurnRequest[] = [];
   const reads: Array<{ sessionId: string; result: AttachmentReadResult }> = [];
   let sessions = 0;
@@ -59,8 +59,22 @@ async function harness() {
   // `claude` is offered the host's attachment reader; `fixture` is not.
   const claude = makeFakeBackend({ id: "claude", getHistory: async () => [], startTurn });
   const fixture = makeFakeBackend({ id: "fixture", getHistory: async () => [], startTurn });
+  // `vanish` drops the `claude` profile from the roster once the handoff has checked it, as a profile removed in
+  // Settings between that check and routing would.
+  const roster = { armed: false, hidden: false };
+  const base = createStaticBackendRegistry([claude, fixture], options.defaultBackend ?? "claude");
+  const registry: typeof base = {
+    ...base,
+    listAllProviders: async (o) =>
+      (await base.listAllProviders(o)).filter((p) => !(roster.hidden && p.id === "claude")),
+    getBackendForProfile: async (id) => {
+      const backend = await base.getBackendForProfile(id);
+      if (roster.armed && id === "claude") roster.hidden = true;
+      return backend;
+    },
+  };
   const t = await httpContractApp({
-    registry: createStaticBackendRegistry([claude, fixture], "claude"),
+    registry,
     env: {
       AUTH_MODE: "password",
       BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
@@ -212,6 +226,10 @@ async function harness() {
 
   return {
     t,
+    vanishClaudeAfterCheck: () => {
+      roster.armed = true;
+    },
+    send: (frame: Record<string, unknown>) => ws.send(JSON.stringify(frame)),
     owner,
     starts,
     reads,
@@ -451,4 +469,65 @@ test("a composer's own attachments, files and exchanges still never ride on a ha
     });
   }
   expect(h.sessionCount()).toBe(sessions);
+});
+
+test("the host says it carries handoff attachments", async () => {
+  const h = await harness();
+  expect(h.frames.find((f) => f.type === "server_hello")).toMatchObject({
+    capabilities: { composerFiles: true, handoffAttachments: true },
+  });
+});
+
+test("a profile gone between the check and routing admits the originals again on the fallback, and refuses", async () => {
+  const h = await harness({ defaultBackend: "fixture" });
+  const source = await h.sourceChat("draft-permit", "ithaca-permit.pdf", ithacaPermitPdf());
+  const sessions = h.sessionCount();
+  const startCount = h.starts.length;
+  h.vanishClaudeAfterCheck();
+  const answer = await h.handoff({
+    handoffId: "handoff-vanished",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer, "FALLBACK_READMITTED").toMatchObject({
+    type: "error",
+    message: "fixture can't read ithaca-permit.pdf. Uncheck it or choose another profile.",
+  });
+  expect(h.starts.length).toBe(startCount);
+  expect(h.sessionCount()).toBe(sessions);
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
+});
+
+test("a failed destination reference write is retried before the destination's next turn", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const drafts = h.t.app.wsHost.drafts!;
+  const write = drafts.carryAttachments.bind(drafts);
+  let failures = 1;
+  drafts.carryAttachments = (input) => {
+    if (failures-- > 0) throw new Error("write channel unavailable");
+    return write(input);
+  };
+  const answer = await h.handoff({
+    handoffId: "handoff-retried-carry",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  // The first turn ran restricted: its read of the original was refused.
+  expect(h.reads.at(-1)).toMatchObject({ sessionId: "voyage-2", result: { outcome: "refused" } });
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
+  const results = h.frames.filter((f) => f.type === "result").length;
+  h.send({
+    type: "chat_message",
+    sessionId: "voyage-2",
+    text: "Which harbour comes first?",
+    requestId: "voyage-2-follow-up",
+  });
+  await until(() => h.frames.filter((f) => f.type === "result").length > results);
+  expect(h.frames.findLast((f) => f.type === "result")).toMatchObject({ sessionId: "voyage-2" });
+  expect(h.messageRefs(source.file.fileId), "CARRY_RETRIED").toEqual([
+    source.sessionId,
+    "voyage-2",
+  ]);
 });

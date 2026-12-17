@@ -59,7 +59,7 @@ import {
   requireWorkerHostRecorded,
   requireWorkerHostRecordedForTurn,
 } from "../agent/worker-host.js";
-import { handoffProvenance, refuseUnlinkedHandoff, writeHandoffLink } from "./handoff-links.js";
+import { handoffProvenance, recordHandoffLink, refuseUnlinkedHandoff } from "./handoff-links.js";
 import { mayActOnSession, mayActOnTurn } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
 
@@ -140,31 +140,46 @@ function refuse(
   });
 }
 
-/** Reference the carried originals from the destination; a failure is logged, and its turns are refused the read. */
+/**
+ * Reference the carried originals from the destination (#5708). Settles true once the write committed, false when it
+ * failed; never rejects. An original the write could no longer reference (its source deleted and the file collected
+ * since) leaves only that file's reads refused, and is logged.
+ */
 function carryAttachments(
   host: WsHost,
   sourceSessionId: string,
   sessionId: string,
   files: readonly MessageAttachment[],
-): void {
+): Promise<boolean> {
   const fileIds = files.map((file) => file.fileId);
-  const unbound = (carried: readonly string[] | null) => {
-    if (carried && carried.length === fileIds.length) return;
+  const report = (body: string, count: number) =>
     host.log.emit({
       severityText: "WARN",
-      body: "handoff attachments not referenced by the destination; its turns can't read them",
-      attributes: {
-        "session.id": sessionId,
-        "attachment.count": fileIds.length - (carried?.length ?? 0),
-      },
+      body,
+      attributes: { "session.id": sessionId, "attachment.count": count },
     });
+  const settle = (carried: readonly string[]) => {
+    if (carried.length < fileIds.length)
+      report(
+        "handoff attachments no longer stored; the destination's turns can't read them",
+        fileIds.length - carried.length,
+      );
+    return true;
+  };
+  const failed = () => {
+    report(
+      "handoff attachments not referenced by the destination; its later turns retry it first",
+      fileIds.length,
+    );
+    return false;
   };
   try {
-    const carried = host.drafts?.carryAttachments({ sourceSessionId, sessionId, fileIds });
-    if (carried instanceof Promise) void carried.then(unbound, () => unbound(null));
-    else unbound(carried ?? null);
+    if (!host.drafts) return Promise.resolve(failed());
+    return Promise.resolve(
+      host.drafts.carryAttachments({ sourceSessionId, sessionId, fileIds }),
+    ).then(settle, failed);
   } catch {
-    unbound(null);
+    return Promise.resolve(failed());
   }
 }
 
@@ -337,9 +352,11 @@ export async function startHandoff(
         onNamed: (sessionId) => {
           entry.sessionId = sessionId;
           // The destination's own message references, so its turns may read the originals it was sent, and a
-          // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read.
-          if (attachmentFiles.length)
-            carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles);
+          // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read, and
+          // part of the link: a later turn is refused until both are written, and retries both first.
+          const carry = attachmentFiles.length
+            ? () => carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles)
+            : undefined;
           // The key stays held until the link commits (#2850): until then a
           // retry finds this destination here rather than in the catalog.
           // The destination's later turns wait for the link and the source's
@@ -359,7 +376,8 @@ export async function startHandoff(
           const link: HandoffLink = {
             ...written,
             onRecorded,
-            recorded: writeHandoffLink(host, sessionId, written),
+            ...(carry ? { carry } : {}),
+            recorded: recordHandoffLink(host, sessionId, written, carry),
           };
           coordinator.holdHandoffLink(sessionId, link);
           void link.recorded.then((stored) => {

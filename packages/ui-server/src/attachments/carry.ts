@@ -20,6 +20,23 @@ function listed(names: readonly string[]): string {
 }
 
 /**
+ * Why a destination on `backendId` can't admit these carried originals, or
+ * null when it can. An original with a reader reaches the agent through
+ * `read_attachment`, which a backend never offered it can't call. Checked
+ * when the handoff is verified and again on the backend routing resolves,
+ * which may differ when the chosen profile is gone by then.
+ */
+export function carriedAdmissionRefusal(
+  backendId: string,
+  files: readonly { name: string; reader: string }[],
+): string | null {
+  if (backendReadsAttachments(backendId)) return null;
+  const unreadable = files.filter((file) => file.reader !== "none");
+  if (!unreadable.length) return null;
+  return `${backendId} can't read ${listed(unreadable.map((file) => file.name))}. Uncheck ${unreadable.length === 1 ? "it" : "them"} or choose another profile.`;
+}
+
+/**
  * Resolve the source chat's originals a handoff carries (#5708,
  * docs/decisions/handoff-attachments.md). The client names ids only; each must
  * be referenced by a message of the source session, uploaded by the requesting
@@ -94,14 +111,11 @@ export async function resolveCarriedAttachments(input: {
     );
   if (rows.reduce((sum, row) => sum + row.bytes, 0) > ATTACHMENT_MAX_TOTAL_BYTES)
     throw Error("The attached files are larger than one message takes. Uncheck some.");
-  // An original with a reader reaches the agent through `read_attachment`; a destination never offered it can't read it.
-  if (!backendReadsAttachments(destinationBackendId)) {
-    const unreadable = rows.filter((row) => row.reader !== "none");
-    if (unreadable.length)
-      throw Error(
-        `${destinationBackendId} can't read ${listed(unreadable.map(shown))}. Uncheck ${unreadable.length === 1 ? "it" : "them"} or choose another profile.`,
-      );
-  }
+  const refused = carriedAdmissionRefusal(
+    destinationBackendId,
+    rows.map((row) => ({ name: shown(row), reader: row.reader })),
+  );
+  if (refused) throw Error(refused);
   // No image frame travels with a carried original: the agent has its path, as for an image past the frame budget.
   return rows.map((row) => ({
     ...toAttachmentFile(row),

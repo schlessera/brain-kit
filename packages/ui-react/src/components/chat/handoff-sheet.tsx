@@ -381,9 +381,11 @@ function HandoffReview({
     setOrigin("user");
   }
 
+  // Only a host that carries them is offered them: an older one would ignore the references (#5708).
+  const attachmentsSupported = useHandoffStore((s) => s.attachmentsSupported);
   const attachable = useMemo(
-    () => (snapshot ? sourceAttachments(snapshot.messages) : []),
-    [snapshot],
+    () => (snapshot && attachmentsSupported ? sourceAttachments(snapshot.messages) : []),
+    [snapshot, attachmentsSupported],
   );
   const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
   const left = attachable.filter((file) => unchecked.includes(file.fileId));

@@ -75,6 +75,9 @@ export interface HandoffState {
   forward: Record<string, HandoffLink[]>;
   /** Source by destination session: the destination's handoff card link. */
   from: Record<string, HandoffLink>;
+  /** `server_hello.capabilities.handoffAttachments` (#5708): the host carries the source's attachments. */
+  attachmentsSupported: boolean;
+  setAttachmentsSupported(supported: boolean): void;
 
   open(
     sourceSessionId: string,
@@ -107,6 +110,8 @@ export function createHandoffStore(_env?: StoreEnvironment) {
     created: null,
     forward: {},
     from: {},
+    attachmentsSupported: false,
+    setAttachmentsSupported: (attachmentsSupported) => set({ attachmentsSupported }),
 
     open: (sourceSessionId, handoffId, options) =>
       set({

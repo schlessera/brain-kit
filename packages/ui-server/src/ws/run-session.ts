@@ -14,6 +14,7 @@ import type { WSContext } from "./clients.js";
 import { withSessionId, withTurnScope } from "./frames.js";
 import { HOST_STOP_REASONS, hostStopOf } from "./host-stop.js";
 import { withLocalContext } from "./local-exchanges.js";
+import { carriedAdmissionRefusal } from "../attachments/carry.js";
 import { acceptDraft } from "./drafts.js";
 import { acceptRequest } from "./recovery.js";
 import type { AuthorizationContext, HostWork, QueuedFollowUp, RunningTurn } from "./turns.js";
@@ -152,6 +153,18 @@ async function runRetainedSession(
       initial.sessionId,
       initial.providerId,
     );
+    // A handoff's carried originals were admitted for the profile it named; routing falls back to another backend
+    // when that profile is gone by now, which admits them again or refuses before any session exists (#5708).
+    if (initial.handoffHooks && initial.attachmentFiles?.length) {
+      const refused = carriedAdmissionRefusal(
+        target.backend.id,
+        initial.attachmentFiles.map((file) => ({
+          name: file.incomingName || file.name,
+          reader: file.reader,
+        })),
+      );
+      if (refused) throw new Error(refused);
+    }
     // A resume's stored speed is read here, where a failed read is a routing
     // failure that settles every queued follow-up (#4310, round 3 F9).
     if (initial.sessionId)

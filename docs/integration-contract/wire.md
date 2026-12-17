@@ -1892,6 +1892,7 @@ HANDOFF_MAX_CHARS = 4000            HANDOFF_MAX_REFERENCES = 8
 HANDOFF_DRAFT_MESSAGES = 6          HANDOFF_REFERENCES_HEADING = "References:"
 chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
                          attachmentRefs?: ChatAttachmentReference[] }   // ≤ 10, #5708
+server_hello.capabilities.handoffAttachments?: true                       // #5708
 client → { type: "handoff_prepare", handoffId, sourceSessionId, turns }
 client → { type: "handoff_prepare_cancel", handoffId }
 client → { type: "handoff_status", handoffId }
@@ -1933,8 +1934,19 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   same `attachmentFiles` on its replayed message, with `kind`, `reader` and
   `mediaType` from the stored record, never re-detected. Once the destination
   is named, it holds its own message reference to each original, so its turns
-  may read them. A repeated `handoffId` attaches nothing again. A host without
-  `capabilities.composerFiles` refuses any `attachmentRefs`.
+  may read them. That reference is written with the destination's handoff
+  link: the destination's later turns are refused until both are written, and
+  each retries both first. The admission is repeated on the backend routing
+  resolves, which differs from the named profile's when that profile is gone
+  by then; a refusal there is an `error` frame with code `BACKEND_ERROR`, before
+  any session exists. A repeated `handoffId` attaches nothing again.
+  `server_hello.capabilities.handoffAttachments` says the host honors
+  `attachmentRefs`; a host without it ignores them, so a client lists and sends
+  the source's attachments only when it is present.
+- **Attachment kinds and readers stay open** (#5708). A client parses any
+  lowercase token (`^[a-z][a-z0-9-]{0,31}$`) as `AttachmentFile.kind` and
+  `.reader` and keeps it unchanged, so a value a newer host adds reaches it
+  instead of dropping the message's whole `attachmentFiles` list.
 - **Idempotency.** `handoffId` is a unique key on the destination. A repeated
   key whose destination exists answers `handoff_receipt` `created` with that
   `sessionId`; one whose creation is still in flight answers `pending`.

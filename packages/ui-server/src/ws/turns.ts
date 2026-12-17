@@ -488,6 +488,11 @@ export interface HandoffLink {
   readonly recorded: Promise<boolean>;
   /** Called once a write recorded it. */
   readonly onRecorded?: () => void;
+  /**
+   * References the originals the handoff carried from the destination (#5708); part of every write of the link.
+   * Settles true once written; never rejects. Absent when nothing was carried, and after a restart.
+   */
+  readonly carry?: () => Promise<boolean>;
 }
 
 /** A running handoff preparation summary (#61). */

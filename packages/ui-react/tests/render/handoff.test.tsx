@@ -14,6 +14,7 @@ const screen = {
   },
 };
 
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnError } from "../../src/components/chat/turn-error.js";
@@ -624,23 +625,54 @@ describe("carrying the source's attachments (#5708)", () => {
   const chart = file("33333333-3333-4333-8333-333333333333", "star-chart.xyz", "document", "docx");
   const scratch = file("44444444-4444-4444-8444-444444444444", "scratch-notes.txt", "text", "text");
 
-  function withAttachments(root: BrainUiRoot) {
+  /**
+   * A host that carries attachments says so, then replays the source through
+   * the real frame parser: a kind and reader this client does not know arrive
+   * unchanged.
+   */
+  function withAttachments(socket: FakeSocket, capable = true) {
     act(() =>
-      root.stores.chat.getState().setMessages("src", [
-        { ...message("user", "Plan the return to Ithaca."), attachmentFiles: [voyage, permit] },
-        // An assistant output naming a file is never offered.
-        { ...message("assistant", "Here is a draft route."), attachmentFiles: [scratch] },
-        // The same original sent again is listed once.
-        { ...message("user", "And the star chart."), attachmentFiles: [chart, voyage] },
-        message("assistant", "Noted."),
-      ]),
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: capable ? { handoffAttachments: true } : {},
+      }),
+    );
+    const entry = (role: "user" | "assistant", content: string, files?: unknown[]) => ({
+      role,
+      content,
+      toolCalls: [],
+      ...(files ? { attachmentFiles: files } : {}),
+    });
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          entry("user", "Plan the return to Ithaca.", [voyage, permit]),
+          // An assistant output naming a file is never offered.
+          entry("assistant", "Here is a draft route.", [scratch]),
+          // The same original sent again is listed once.
+          entry("user", "And the star chart.", [chart, voyage]),
+          entry("assistant", "Noted."),
+        ],
+      }),
+    );
+    // As the host's resume does: history, then the session's status.
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
     );
   }
   const boxes = () => screen.q.getAllByRole("checkbox");
 
   test("lists only the user's attachments, all checked, and sends the checked ones by id alone", async () => {
     const { root, socket } = setup({ summarize: false });
-    withAttachments(root);
+    withAttachments(socket);
     open(root);
     await flush();
     const group = screen.q.getByRole("group", { name: "Attached files" });
@@ -672,7 +704,7 @@ describe("carrying the source's attachments (#5708)", () => {
 
   test("nothing is carried once every attachment is unchecked, and a chat without any lists none", async () => {
     const { root, socket } = setup({ summarize: false });
-    withAttachments(root);
+    withAttachments(socket);
     open(root);
     await flush();
     for (const box of boxes()) fireEvent.click(box);
@@ -686,9 +718,21 @@ describe("carrying the source's attachments (#5708)", () => {
     expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
   });
 
+  test("a host that does not say it carries attachments is offered none, and sent none", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket, false);
+    open(root);
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toBeUndefined();
+    expect(root.stores.handoff.getState().pendingSend!.attachmentFiles).toBeUndefined();
+  });
+
   test("the host's refusal of a carried file shows on the sheet, and the review is kept", async () => {
     const { root, socket } = setup({ summarize: false });
-    withAttachments(root);
+    withAttachments(socket);
     open(root);
     await flush();
     fireEvent.click(start());

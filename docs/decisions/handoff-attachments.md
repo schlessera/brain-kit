@@ -51,7 +51,24 @@ No bytes pass through the client.
   the host writes a `message` reference from it to each carried original
   (`carryAttachments`, `packages/ui-server/src/drafts/store.ts`). Its turns may
   then read them, and deleting the source no longer starts their collection
-  clock.
+  clock. The write is part of the destination's handoff link
+  (`recordHandoffLink`, `packages/ui-server/src/ws/handoff-links.ts`). If it
+  fails, the destination's first turn runs restricted: its reads of those
+  files are refused. Each later turn is refused until both writes are recorded,
+  and retries both first, as an unrecorded link already is.
+- **Routing admits them again.** Routing falls back to another backend when the
+  named profile is gone by the time the destination starts. The admission is
+  repeated on the backend routing resolves (`carriedAdmissionRefusal`,
+  `packages/ui-server/src/attachments/carry.ts`), and a refusal still comes
+  before any session exists.
+- **Only a host that says so is offered them.** `server_hello` advertises
+  `handoffAttachments`. A client lists and sends the source's attachments only
+  to such a host, because an older host would ignore the references and the
+  destination would never see the files the sheet showed as carried.
+- **Kinds and readers stay open.** A client keeps any lowercase token it
+  receives as an original's kind or reader, instead of dropping the message's
+  whole list. A value a later reader adds then reaches the sheet, and the sheet
+  shows it as a plain file.
 - **Idempotency follows `handoffId`.** A repeated key returns the existing
   destination and attaches nothing again.
 
