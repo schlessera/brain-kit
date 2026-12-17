@@ -69,6 +69,18 @@ function firstParagraph(text: string): string {
   return (end >= 0 ? trimmed.slice(0, end) : trimmed).trim();
 }
 
+/** A cut ending at `end`, moved back off the middle of a surrogate pair. */
+function cutEnd(text: string, end: number): number {
+  const code = text.charCodeAt(end - 1);
+  return code >= 0xd800 && code <= 0xdbff ? end - 1 : end;
+}
+
+/** A cut starting at `start`, moved forward off the middle of a surrogate pair. */
+function cutStart(text: string, start: number): number {
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff ? start + 1 : start;
+}
+
 /** Marks where the draft cut a message: after a kept front, before a kept end. */
 const CUT_AFTER = " … [cut]";
 const CUT_BEFORE = "[cut] … ";
@@ -165,8 +177,8 @@ export function deterministicDraft(messages: readonly ChatMessage[]): string {
       kept.set(
         index,
         index === newest
-          ? prefix + marker + text.slice(-room).trimStart()
-          : prefix + text.slice(0, room).trimEnd() + marker,
+          ? prefix + marker + text.slice(cutStart(text, text.length - room)).trimStart()
+          : prefix + text.slice(0, cutEnd(text, room)).trimEnd() + marker,
       );
     }
     left = 0;

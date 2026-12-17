@@ -229,6 +229,25 @@ describe("the deterministic fallback draft (R1/R2)", () => {
     expect(draft.startsWith("Asked: Polyphemus counts his sheep.")).toBe(true);
     expect(draft).toContain("… [cut]\n\nAnswer: Read the log.");
   });
+
+  test("a cut never splits a character outside the BMP", () => {
+    const wave = "\u{1F30A}";
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    // Either parity of the text before the cut puts one boundary inside a pair.
+    for (const pad of ["", "a"]) {
+      const front = deterministicDraft([
+        msg("user", pad + wave.repeat(3000)),
+        msg("assistant", "Ithaca."),
+      ]);
+      const end = deterministicDraft([msg("assistant", wave.repeat(3000) + pad)]);
+      for (const draft of [front, end]) {
+        expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+        expect(draft).not.toMatch(loneSurrogate);
+      }
+      expect(front).toContain(`${wave} … [cut]`);
+      expect(end.startsWith(`Answer: [cut] … ${wave}`)).toBe(true);
+    }
+  });
 });
 
 describe("suggested references", () => {
