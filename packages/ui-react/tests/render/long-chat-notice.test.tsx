@@ -146,6 +146,21 @@ test("the idle check reads the host's age of the observation, not the device's c
   expect(ahead.notice()?.dataset.longChatNotice).toBe("idle");
 });
 
+test("a result that arrives between minute ticks reads as just now, not as a recorded date", async () => {
+  const { root, notice } = mount(fresh(720_000, { observedAt: Date.now() - 30_000, ageMs: 0 }));
+  expect(notice()?.textContent).toContain("As of the last turn · less than a minute ago");
+  // The notice is mounted, so its minute clock is now older than the next result.
+  await new Promise((done) => setTimeout(done, 20));
+  act(() =>
+    root.stores.chat
+      .getState()
+      .setContextSize(SESSION, { ...fresh(740_000), observedAt: Date.now(), ageMs: 0 }),
+  );
+  expect(notice()?.textContent).toContain("re-reads about 740K tokens");
+  expect(notice()?.textContent).toContain("As of the last turn · less than a minute ago");
+  expect(notice()?.textContent).not.toContain("recorded");
+});
+
 test("while a turn runs past the cache lifetime, the notice stays the size variant", () => {
   const { root, notice } = mount(fresh(720_000, { observedAt: Date.now() - 10 * MINUTE }));
   expect(notice()?.dataset.longChatNotice).toBe("idle");

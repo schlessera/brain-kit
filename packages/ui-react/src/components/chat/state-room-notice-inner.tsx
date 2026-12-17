@@ -98,7 +98,12 @@ export function StateRoomNoticeInner({ onDismissFocus }: { onDismissFocus: () =>
           variant={longChat.variant}
           message={longChatMessage}
           savedState={savedState}
-          age={`As of the last turn · ${observationAge(longChat.observation.observedAt, now)}`}
+          // On this device's clock already: one later than the minute clock is
+          // a result that arrived since its last tick, not a skewed host.
+          age={`As of the last turn · ${observationAge(
+            longChat.observation.observedAt,
+            Math.max(now, longChat.observation.observedAt),
+          )}`}
           blockedReason={why}
           onContinue={() => openHandoff(longChat.sessionId)}
           onDismiss={() => {
