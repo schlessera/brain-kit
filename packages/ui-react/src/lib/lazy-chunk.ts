@@ -3,6 +3,7 @@ import {
   lazy,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type LazyExoticComponent,
   type ReactNode,
@@ -42,18 +43,36 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
   fallback?: () => ReactNode,
 ): T & { preload(): void } {
   let loaded: T | null = null;
-  let loadError: StaleChunkError | null = null;
-  let promise: Promise<void> | null = null;
+  let promise: Promise<T> | null = null;
+  const listeners = new Set<() => void>();
 
-  function ensure(): Promise<void> {
-    if (loaded || loadError) return Promise.resolve();
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getSnapshot(): T | null {
+    return loaded;
+  }
+
+  function notify(): void {
+    for (const listener of listeners) listener();
+  }
+
+  function ensure(): Promise<T> {
+    if (loaded) return Promise.resolve(loaded);
     if (!promise) {
       promise = load().then(
         (mod) => {
           loaded = mod.default;
+          notify();
+          return loaded;
         },
         (error: unknown) => {
-          loadError = new StaleChunkError(error);
+          promise = null;
+          throw new StaleChunkError(error);
         },
       );
     }
@@ -61,24 +80,30 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
   }
 
   const Wrapper = ((props: Record<string, unknown>) => {
-    const [, setTick] = useState(0);
+    const resolved = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const [mountError, setMountError] = useState<StaleChunkError | null>(null);
     useEffect(() => {
-      if (loaded || loadError) return;
+      if (resolved) return;
       let live = true;
-      void ensure().then(() => {
-        if (live) setTick((n) => n + 1);
-      });
+      ensure().then(
+        () => {},
+        (error: unknown) => {
+          if (live) {
+            setMountError(error instanceof StaleChunkError ? error : new StaleChunkError(error));
+          }
+        },
+      );
       return () => {
         live = false;
       };
-    }, []);
-    if (loadError) throw loadError;
-    if (loaded) return createElement(loaded, props);
+    }, [resolved]);
+    if (mountError) throw mountError;
+    if (resolved) return createElement(resolved, props);
     return fallback ? fallback() : null;
   }) as unknown as T & { preload(): void };
 
   Wrapper.preload = () => {
-    void ensure();
+    void ensure().catch(() => {});
   };
   return Wrapper;
 }

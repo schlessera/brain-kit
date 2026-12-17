@@ -2,6 +2,7 @@ import { Suspense, useEffect, useState } from "react";
 import { googleJournalTrigger } from "../../lib/google-journal-trigger.js";
 import { useGoogleOwner } from "../../lib/google-owner.js";
 import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { ErrorBoundary } from "../layout/error-boundary.js";
 import { useChatStore } from "../../stores/chat-store.js";
 
 const LazyGoogleUnknownChangesInner = lazyChunk(() =>
@@ -50,8 +51,10 @@ export function GoogleUnknownChangesPanel() {
   }, [active, ready, immediate]);
   if (!active || (!ready && !immediate)) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyGoogleUnknownChangesInner sessionId={sessionId!} writes={writes} />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyGoogleUnknownChangesInner sessionId={sessionId!} writes={writes} />
+      </Suspense>
+    </ErrorBoundary>
   );
 }

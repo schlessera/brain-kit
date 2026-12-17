@@ -244,6 +244,19 @@ describe("renderFastMarkdown", () => {
       "> quote\n| a | b |\n| - | - |\n| 1 | 2 |",
       "- item\n| a | b |\n| - | - |\n| 1 | 2 |",
       "a | b\n- | -\n1 | 2",
+      // List item with pipe followed by delimiter-shaped line
+      "- a | b\n--- | ---",
+      "1. a | b\n--- | ---",
+      "> - a | b\n> --- | ---",
+      // 1-column GFM tables omitting `|` on header line
+      "a\n|---|\nb",
+      "a\n|---",
+      "intro\na\n|---|\nb",
+      "> a\n> |---|\n> b",
+      // ASCII control characters in unbracketed destinations (CommonMark §6.3) and NUL (§2.3)
+      "[click](https://example.com/a\u001fb)",
+      "![img](foo\u001fbar.png)",
+      "null\u0000byte",
       // Unicode punctuation before _, overlapping **/*, unmatched **/* or ~~/~, uppercase/1-char-TLD/underscored GFM autolinks, multi-line code spans
       "“_foo_”",
       "—_foo_—",

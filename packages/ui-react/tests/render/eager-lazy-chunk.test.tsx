@@ -301,4 +301,51 @@ describe("eagerLazyChunk", () => {
       root.dispose();
     }
   });
+
+  test("failed speculative preload does not poison later mount retry", async () => {
+    let attempts = 0;
+    const Lazy = eagerLazyChunk<(p: { text: string }) => ReactNode>(async () => {
+      attempts++;
+      if (attempts === 1) throw new TypeError("offline during hover preload");
+      return {
+        default: ({ text }: { text: string }) => <span data-recovered="">{text}</span>,
+      };
+    });
+
+    Lazy.preload();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(attempts).toBe(1);
+
+    const view = render(<Lazy text="back online" />);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(attempts).toBe(2);
+    expect(view.container.querySelector("[data-recovered]")?.textContent).toBe("back online");
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  test("preload settling between render and passive effect still renders via useSyncExternalStore", async () => {
+    let resolveLoad!: (mod: { default: () => ReactNode }) => void;
+    const Lazy = eagerLazyChunk(
+      () =>
+        new Promise<{ default: () => ReactNode }>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    Lazy.preload();
+    // Resolve synchronously inside a sibling layout/render microtask before passive useEffect runs.
+    const view = render(<Lazy />);
+    await act(async () => {
+      resolveLoad({ default: () => <div data-settled="">ready</div> });
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector("[data-settled]")?.textContent).toBe("ready");
+    await act(async () => {
+      view.unmount();
+    });
+  });
 });

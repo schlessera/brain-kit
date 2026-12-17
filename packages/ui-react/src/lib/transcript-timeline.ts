@@ -1129,9 +1129,12 @@ export function createTranscriptTimeline(
       // Fast-path for plain streaming text deltas: when no voice inputs exist
       // and only the last non-split message object changed in-place, reuse the
       // entire prior entry prefix verbatim instead of re-projecting all turns.
+      const hasDialogueRecords =
+        sessionId !== null && (v.dialogue[sessionId]?.records.length ?? 0) > 0;
       if (
         old &&
         !dirty.has(sessionId) &&
+        !hasDialogueRecords &&
         !speaking &&
         !old.speaking &&
         !owner &&
@@ -1139,7 +1142,8 @@ export function createTranscriptTimeline(
         inputs === NO_VOICE &&
         old.voice === NO_VOICE &&
         buffers.length === 1 &&
-        old.buffers.length === 1
+        old.buffers.length === 1 &&
+        buffers[0]?.isStreaming === old.buffers[0]?.isStreaming
       ) {
         const prevMsgs = old.buffers[0]?.messages;
         const currMsgs = buffers[0]?.messages;
@@ -1165,6 +1169,11 @@ export function createTranscriptTimeline(
             prevLast.source === currLast.source &&
             prevLast.turnId === currLast.turnId &&
             prevLast.streamTurnId === currLast.streamTurnId &&
+            prevLast.isStreaming === currLast.isStreaming &&
+            !prevLast.failure &&
+            !currLast.failure &&
+            !prevLast.runtimeNotice &&
+            !currLast.runtimeNotice &&
             prevLast.toolCalls.length === 0 &&
             currLast.toolCalls.length === 0 &&
             !split.has(currLast.id)

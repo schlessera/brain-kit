@@ -17,7 +17,7 @@ type MarkdownComponents = NonNullable<React.ComponentProps<typeof Markdown>["com
  * faster than `micromark` + `unified`.
  */
 
-const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|[\t\f\v]/;
+const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|[\u0000\t\f\v]/;
 // Only actual HTML character references (`&amp;`, `&#39;`, `&#x27;`) require
 // react-markdown decoding; plain ampersands like `Hull & Rigging` stay fast.
 const HTML_ENTITY_RE = /&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/;
@@ -246,11 +246,11 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
         }
         if (pDepth === 0) {
           const destRaw = trimAscii(text.slice(j + 1, k - 1));
-          // Delegate empty, titled, angle-bracket, escaped, entity-encoded, or
-          // non-allowlisted-protocol destinations to react-markdown.
+          // Delegate empty, control-char, titled, angle-bracket, escaped,
+          // entity-encoded, or non-allowlisted-protocol destinations to react-markdown.
           if (
             destRaw.length === 0 ||
-            /[\s"'<>\\]/.test(destRaw) ||
+            /[\u0000-\u001f\u007f\s"'<>\\]/.test(destRaw) ||
             HTML_ENTITY_RE.test(destRaw) ||
             hasUnsafeProtocol(destRaw)
           )
@@ -413,12 +413,11 @@ function isParagraphInterruptingBlockStart(lines: string[], idx: number): boolea
   if (HR_RE.test(trimAscii(unindented))) return true;
   if (/^[-*+][ ]+\S/.test(unindented)) return true;
   if (/^1[.)][ ]+\S/.test(unindented)) return true;
-  if (
-    unindented.includes("|") &&
-    idx + 1 < lines.length &&
-    parseTableAlignments(lines[idx + 1]!) !== null
-  ) {
-    return true;
+  if (idx + 1 < lines.length) {
+    const aligns = parseTableAlignments(lines[idx + 1]!);
+    if (aligns !== null && splitTableRow(unindented).length === aligns.length) {
+      return true;
+    }
   }
   return false;
 }
@@ -541,87 +540,8 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       continue;
     }
 
-    // GFM Pipe Table
-    if (line.includes("|") && i + 1 < count) {
-      const sepLine = lines[i + 1]!;
-      const aligns = parseTableAlignments(sepLine);
-      if (aligns !== null) {
-        if (sepLine.startsWith(" ") || UNSUPPORTED_LINE_RE.test(sepLine) || line.includes("\\")) {
-          return null;
-        }
-        const headerCells = splitTableRow(line);
-        if (headerCells.length !== aligns.length) return null;
-        const thNodes: React.ReactNode[] = [];
-        for (let c = 0; c < headerCells.length; c++) {
-          const cellChildren = headerCells[c] ? parseInline(headerCells[c]!, components) : [];
-          if (!cellChildren) return null;
-          const align = aligns[c];
-          thNodes.push(
-            createTag(
-              components,
-              "th",
-              align ? { style: { textAlign: align } } : null,
-              cellChildren.length === 1 ? cellChildren[0] : cellChildren,
-              c,
-            ),
-          );
-        }
-        i += 2;
-        const bodyRows: React.ReactNode[] = [];
-        let rowKey = 0;
-        while (i < count && !isBlankLine(lines[i]!) && lines[i]!.includes("|")) {
-          const rowLine = lines[i]!;
-          if (
-            FENCE_ANY_OPEN_RE.test(rowLine) ||
-            ATX_HEADING_RE.test(rowLine) ||
-            rowLine.startsWith(">") ||
-            HR_RE.test(trimAscii(rowLine)) ||
-            UL_ITEM_RE.test(rowLine) ||
-            OL_ITEM_RE.test(rowLine)
-          ) {
-            break;
-          }
-          if (
-            rowLine.startsWith(" ") ||
-            UNSUPPORTED_LINE_RE.test(rowLine) ||
-            rowLine.includes("\\")
-          ) {
-            return null;
-          }
-          const rowCells = splitTableRow(rowLine);
-          const tdNodes: React.ReactNode[] = [];
-          for (let c = 0; c < aligns.length; c++) {
-            const rawCell = rowCells[c] ?? "";
-            const cellChildren = rawCell ? parseInline(rawCell, components) : [];
-            if (!cellChildren) return null;
-            const align = aligns[c];
-            tdNodes.push(
-              createTag(
-                components,
-                "td",
-                align ? { style: { textAlign: align } } : null,
-                cellChildren.length === 1 ? cellChildren[0] : cellChildren,
-                c,
-              ),
-            );
-          }
-          bodyRows.push(React.createElement("tr", { key: rowKey++ }, tdNodes));
-          i++;
-        }
-        // Tight non-blank line immediately after pipe rows (GFM §4.10 continuation
-        // without `|` or tightly-abutted block): delegate to react-markdown.
-        if (i < count && !isBlankLine(lines[i]!)) return null;
-        const tableChildren = [
-          React.createElement("thead", { key: "h" }, React.createElement("tr", null, thNodes)),
-          ...(bodyRows.length > 0 ? [React.createElement("tbody", { key: "b" }, bodyRows)] : []),
-        ];
-        if (nodes.length > 0) nodes.push("\n");
-        nodes.push(createTag(components, "table", null, tableChildren, key++));
-        continue;
-      }
-    }
-
-    // Unordered or Ordered List (flat items; nested/indented lists fall back to react-markdown)
+    // Unordered or Ordered List (checked before GFM tables so `- a | b\n--- | ---`
+    // is never misparsed as a table; nested/indented lists fall back to react-markdown).
     const ulMatch = UL_ITEM_RE.exec(line);
     const olMatch = ulMatch ? null : OL_ITEM_RE.exec(line);
     if (ulMatch || olMatch) {
@@ -732,6 +652,92 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         ),
       );
       continue;
+    }
+
+    // GFM Pipe Table (also delegates 1-column tables whose header line lacks `|` to react-markdown)
+    if (i + 1 < count) {
+      const sepLine = lines[i + 1]!;
+      const aligns = parseTableAlignments(sepLine);
+      if (aligns !== null) {
+        const headerCells = splitTableRow(line);
+        if (headerCells.length === aligns.length) {
+          if (
+            !line.includes("|") ||
+            sepLine.startsWith(" ") ||
+            UNSUPPORTED_LINE_RE.test(sepLine) ||
+            line.includes("\\")
+          ) {
+            return null;
+          }
+          const thNodes: React.ReactNode[] = [];
+          for (let c = 0; c < headerCells.length; c++) {
+            const cellChildren = headerCells[c] ? parseInline(headerCells[c]!, components) : [];
+            if (!cellChildren) return null;
+            const align = aligns[c];
+            thNodes.push(
+              createTag(
+                components,
+                "th",
+                align ? { style: { textAlign: align } } : null,
+                cellChildren.length === 1 ? cellChildren[0] : cellChildren,
+                c,
+              ),
+            );
+          }
+          i += 2;
+          const bodyRows: React.ReactNode[] = [];
+          let rowKey = 0;
+          while (i < count && !isBlankLine(lines[i]!) && lines[i]!.includes("|")) {
+            const rowLine = lines[i]!;
+            if (
+              FENCE_ANY_OPEN_RE.test(rowLine) ||
+              ATX_HEADING_RE.test(rowLine) ||
+              rowLine.startsWith(">") ||
+              HR_RE.test(trimAscii(rowLine)) ||
+              UL_ITEM_RE.test(rowLine) ||
+              OL_ITEM_RE.test(rowLine)
+            ) {
+              break;
+            }
+            if (
+              rowLine.startsWith(" ") ||
+              UNSUPPORTED_LINE_RE.test(rowLine) ||
+              rowLine.includes("\\")
+            ) {
+              return null;
+            }
+            const rowCells = splitTableRow(rowLine);
+            const tdNodes: React.ReactNode[] = [];
+            for (let c = 0; c < aligns.length; c++) {
+              const rawCell = rowCells[c] ?? "";
+              const cellChildren = rawCell ? parseInline(rawCell, components) : [];
+              if (!cellChildren) return null;
+              const align = aligns[c];
+              tdNodes.push(
+                createTag(
+                  components,
+                  "td",
+                  align ? { style: { textAlign: align } } : null,
+                  cellChildren.length === 1 ? cellChildren[0] : cellChildren,
+                  c,
+                ),
+              );
+            }
+            bodyRows.push(React.createElement("tr", { key: rowKey++ }, tdNodes));
+            i++;
+          }
+          // Tight non-blank line immediately after pipe rows (GFM §4.10 continuation
+          // without `|` or tightly-abutted block): delegate to react-markdown.
+          if (i < count && !isBlankLine(lines[i]!)) return null;
+          const tableChildren = [
+            React.createElement("thead", { key: "h" }, React.createElement("tr", null, thNodes)),
+            ...(bodyRows.length > 0 ? [React.createElement("tbody", { key: "b" }, bodyRows)] : []),
+          ];
+          if (nodes.length > 0) nodes.push("\n");
+          nodes.push(createTag(components, "table", null, tableChildren, key++));
+          continue;
+        }
+      }
     }
 
     // Paragraph (contiguous non-blank, non-block-start lines)

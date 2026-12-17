@@ -2038,3 +2038,45 @@ for (const missingFirst of [true, false])
       }
     },
   );
+
+test("streaming plain assistant message that fails or gains runtimeNotice in-place marks entry.terminal", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const chat = root.stores.chat.getState();
+    chat.setActiveSession("voyage");
+    chat.addUserMessage("voyage", "Chart the strait");
+    chat.startAssistantMessage("voyage", "turn-fail");
+    chat.appendText("voyage", "Checking currents…");
+
+    const before = transcriptTimelineFor(root.stores.chat).state.getState().entries.at(-1);
+    expect(before?.kind).toBe("message");
+    expect(before?.kind === "message" && before.terminal).toBeUndefined();
+
+    // Update the streaming message in-place with a turn failure (zero tool calls).
+    root.stores.chat.setState((state) => {
+      const buf = state.buffers.voyage!;
+      const msgs = buf.messages.slice();
+      const last = msgs[msgs.length - 1]!;
+      msgs[msgs.length - 1] = {
+        ...last,
+        failure: {
+          code: "provider_error",
+          message: "Upstream closed.",
+          recoverable: true,
+        } as unknown as NonNullable<typeof last.failure>,
+      };
+      return {
+        buffers: {
+          ...state.buffers,
+          voyage: { ...buf, messages: msgs },
+        },
+      };
+    });
+
+    const afterFailure = transcriptTimelineFor(root.stores.chat).state.getState().entries.at(-1);
+    expect(afterFailure?.kind).toBe("message");
+    expect(afterFailure?.kind === "message" && afterFailure.terminal).toBe(true);
+  } finally {
+    root.dispose();
+  }
+});

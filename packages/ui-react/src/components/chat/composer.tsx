@@ -120,9 +120,11 @@ function ShareIntakeGate() {
   }, [ready, account, root]);
   if (!ready) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyShareIntake />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyShareIntake />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 import { exactCommand, matchCommandEntries } from "./command-registry.js";
@@ -140,6 +142,7 @@ import {
   providerShortLabel,
 } from "../../voice/dictation-providers.js";
 import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { ErrorBoundary } from "../layout/error-boundary.js";
 import { CommandPalette } from "./command-palette.js";
 import { useLocalCapture, useLocalCaptureSupport } from "../../voice/use-local-capture.js";
 import { useVoiceStore } from "../../voice/voice-store.js";
@@ -231,9 +234,11 @@ function ConversationUnassignedGate({ onReview }: { onReview: () => void }) {
   );
   if (!active) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyConversationUnassigned onReview={onReview} />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyConversationUnassigned onReview={onReview} />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -247,9 +252,11 @@ function RecordingsTrayGate({
   const root = useBrainUiRoot();
   if (!root.recordings) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyRecordingsTray composerRef={composerRef} onAccepted={onAccepted} />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyRecordingsTray composerRef={composerRef} onAccepted={onAccepted} />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
