@@ -4,11 +4,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
+import { inflateSync } from "node:zlib";
 import { join } from "path";
 import { buildTaxonomy } from "@schlessera/brain/module";
 
 import { imageCommand } from "../src/cli";
 import { configSchema } from "../src/module";
+import { pngChunks } from "../src/png";
 import { jpeg, png, rgbaMask, webp } from "./image-bytes";
 
 const SUNBURST = "gpt-image-2.6-sunburst";
@@ -29,8 +31,6 @@ const saved = {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "brain-image-cli-"));
   mkdirSync(join(root, "photos"));
-  writeFileSync(join(root, "photos", "house.png"), new Uint8Array([1, 2, 3]));
-  writeFileSync(join(root, "photos", "mask.png"), new Uint8Array([4, 5, 6]));
   process.env.OPENAI_API_KEY = "placeholder-never-sent";
   delete process.env.GEMINI_API_KEY;
   out = [];
@@ -59,10 +59,18 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const run = (argv: string[], config: Record<string, unknown> = {}) =>
+function writeHouse() {
+  writeFileSync(join(root, "photos", "house.png"), new Uint8Array([1, 2, 3]));
+}
+
+function writeMask() {
+  writeFileSync(join(root, "photos", "mask.png"), new Uint8Array([4, 5, 6]));
+}
+
+const run = (argv: string[], config: Record<string, unknown> = {}, json = true) =>
   imageCommand.run(argv, {
     root,
-    json: true,
+    json,
     config: configSchema.parse(config),
     taxonomy: buildTaxonomy({}),
   } as never);
@@ -71,12 +79,80 @@ const run = (argv: string[], config: Record<string, unknown> = {}) =>
 const report = () => JSON.parse(out[out.length - 1]);
 const sentJson = () => JSON.parse(calls[0].init.body as string);
 
+const human = (argv: string[]) => run(argv, {}, false);
+const readOutput = (name: string) => readFileSync(join(root, name), "utf8");
+
+describe("brain image — command arguments", () => {
+  test("a missing value names its flag and never consumes the next option", async () => {
+    for (const flags of [["--ref"], ["--model", "--dry-run"], ["--out", "--transparent"]]) {
+      out = [];
+      expect(await run(["Ithaca", ...flags])).toBe(1);
+      expect(out).toEqual([`${flags[0]} requires a value`]);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  test("blank prompts show usage without sending a request", async () => {
+    for (const argv of [[], ["   ", "--dry-run"]]) {
+      out = [];
+      expect(await run(argv)).toBe(1);
+      expect(out).toEqual(['Usage: brain image "<prompt>" [flags] — see `brain image --help`']);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  test("positional words survive interleaved flags and only six enter the filename", async () => {
+    expect(
+      await run(["  The ship", "--text-in-image", "of Ithaca,", "--json", "at dawn again!  "], {
+        imagesDir: "voyage",
+      }),
+    ).toBe(0);
+    expect(sentJson().prompt).toBe("The ship of Ithaca, at dawn again!");
+    expect(report().output).toMatch(/^voyage\/the-ship-of-ithaca-at-dawn-\d{4}-\d{2}-\d{2}\.png$/);
+    expect(readOutput(report().output)).toBe("fake-png-bytes");
+    expect(await run(["!!!", "--dry-run"])).toBe(0);
+    expect(report().output).toMatch(/^assets\/images\/image-\d{4}-\d{2}-\d{2}\.png$/);
+    expect(existsSync(join(root, "assets"))).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a missing reference, mask or markup names the input before sending", async () => {
+    for (const flag of ["--ref", "--mask", "--markup"]) {
+      out = [];
+      expect(await run(["Ithaca", flag, "photos/missing.png"])).toBe(1);
+      expect(out).toEqual(["No such file: photos/missing.png"]);
+    }
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("brain image — default and explicit model", () => {
   test("with only an OpenAI key, an unpinned request sends Sunburst and reports Sunburst", async () => {
     expect(await run(["a heat pump", "--out", "a.png"])).toBe(0);
     expect(calls).toHaveLength(1);
-    expect(sentJson().model).toBe(SUNBURST);
-    expect(report()).toMatchObject({ model: SUNBURST, provider: "openai", costUsd: null });
+    expect(calls[0].url).toEndWith("/images/generations");
+    expect(calls[0].init.method).toBe("POST");
+    expect(sentJson()).toEqual({
+      model: SUNBURST,
+      prompt: "a heat pump",
+      quality: "max",
+      complexity: "high",
+    });
+    expect(report()).toEqual({
+      output: "a.png",
+      outputs: ["a.png"],
+      model: SUNBURST,
+      provider: "openai",
+      costUsd: null,
+      costIsEstimate: true,
+      bytes: 14,
+      reason: expect.stringContaining("default image model"),
+      note: null,
+      renamed: null,
+      interactionId: null,
+      grounding: null,
+    });
+    expect(readOutput("a.png")).toBe("fake-png-bytes");
   });
 
   test("--model Flare with transparency, webp and max quality reaches the payload unchanged", async () => {
@@ -103,6 +179,8 @@ describe("brain image — default and explicit model", () => {
   });
 
   test("a masked, transparent edit goes to Sunburst over multipart with background and xhigh", async () => {
+    writeHouse();
+    writeMask();
     const code = await run([
       "replace the sky",
       "--ref",
@@ -122,6 +200,20 @@ describe("brain image — default and explicit model", () => {
     expect(form.get("background")).toBe("transparent");
     expect(form.get("quality")).toBe("xhigh");
     expect(form.get("mask")).toBeInstanceOf(Blob);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe("POST");
+    expect(form.get("prompt")).toBe("replace the sky");
+    expect(form.get("output_format")).toBe("png");
+    expect(form.getAll("image[]")).toHaveLength(1);
+    for (const [field, name, bytes] of [
+      ["image[]", "house.png", [1, 2, 3]],
+      ["mask", "mask.png", [4, 5, 6]],
+    ] as const) {
+      const file = form.get(field) as File;
+      expect(file.name).toBe(name);
+      expect(file.type).toBe("image/png");
+      expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([...bytes]);
+    }
   });
 
   test("a configured Flare preference holds for a transparent request", async () => {
@@ -161,16 +253,20 @@ describe("brain image — refused before the provider is called", () => {
   test("an unknown quality", async () => {
     expect(await run(["x", "--quality", "ultra"])).toBe(1);
     expect(calls).toHaveLength(0);
-    expect(out.join("\n")).toContain("xhigh");
+    expect(out).toEqual([
+      '--quality must be one of low, medium, high, xhigh, max, auto (got "ultra")',
+    ]);
   });
 
   test("an unknown format", async () => {
     expect(await run(["x", "--format", "tiff"])).toBe(1);
+    expect(out).toEqual(['--format must be one of png, jpeg, webp, gif, svg (got "tiff")']);
     expect(calls).toHaveLength(0);
   });
 
   test("an off-grid custom size", async () => {
     expect(await run(["x", "--size", "1234x768"])).toBe(1);
+    expect(out[0]).toContain("No available model takes an exact 1234x768");
     expect(calls).toHaveLength(0);
   });
 
@@ -199,16 +295,51 @@ describe("brain image — what it reports without spending", () => {
     expect(await run(["x", "--dry-run", "--transparent"])).toBe(0);
     expect(calls).toHaveLength(0);
     const r = report();
-    expect(Object.keys(r).sort()).toEqual([
-      "estimatedCostUsd",
-      "grounding",
-      "model",
-      "output",
-      "provider",
-      "reason",
-      "status",
-    ]);
-    expect(r).toMatchObject({ status: "dry-run", model: SUNBURST, estimatedCostUsd: null });
+    expect(r).toEqual({
+      status: "dry-run",
+      model: SUNBURST,
+      provider: "openai",
+      estimatedCostUsd: null,
+      grounding: null,
+      output: expect.stringMatching(/^assets\/images\/x-\d{4}-\d{2}-\d{2}\.png$/),
+      reason: expect.stringContaining(`${SUNBURST} does, on png or webp`),
+    });
+    expect(existsSync(join(root, "assets"))).toBe(false);
+  });
+
+  test("human estimates explain known, unpriced and special formats without writing", async () => {
+    for (const [flags, price] of [
+      [["--aspect", "1:1"], "~$0.211"],
+      [[], "cost unknown — pass --size or --aspect (and a quality other than auto) to price it"],
+      [["--format", "gif"], "cost unknown — OpenAI publishes no per-frame token count for GIF"],
+      [["--format", "svg"], "cost unknown — SVG authoring is billed at a rate not published here"],
+    ] as const) {
+      out = [];
+      expect(await human(["Ithaca", "--out", "plan", "--dry-run", ...flags])).toBe(0);
+      expect(out).toEqual([
+        expect.stringContaining(`Would use openai/${SUNBURST} — the default image model`),
+        `Would write plan (${price})`,
+      ]);
+    }
+    expect(calls).toHaveLength(0);
+    expect(existsSync(join(root, "plan"))).toBe(false);
+  });
+
+  test("the human model list shows prices or explains an empty list", async () => {
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    expect(await human(["models"])).toBe(0);
+    expect(out).toContainEqual(
+      expect.stringMatching(
+        /^gpt-image-2\.6-sunburst\s+cost unknown\/image\s+OpenAI's most capable image model/,
+      ),
+    );
+    expect(out).toContainEqual(expect.stringMatching(/^gemini-nano-banana-3\s+~\$0\.034\/image/));
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    out = [];
+    expect(await human(["models"])).toBe(0);
+    expect(out).toEqual(["No image models available — set OPENAI_API_KEY or GEMINI_API_KEY."]);
+    expect(calls).toHaveLength(0);
   });
 
   test("a dry run with a stated quality and size is priced by the 2.5 calculator", async () => {
@@ -244,7 +375,13 @@ describe("brain image — what it reports without spending", () => {
       "gpt-image-2.5-sunburst",
       "gpt-image-2.5-flare",
     ]);
-    for (const r of rows) expect(r.approxCostUsd1K).toBeNull();
+    for (const r of rows)
+      expect(r).toMatchObject({
+        provider: "openai",
+        approxCostUsd1K: null,
+        summary: expect.stringMatching(/\S/),
+      });
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -310,6 +447,7 @@ describe("brain image — GPT Image 2.6 defaults (#3782)", () => {
   });
 
   test("an unpinned edit carries the same defaults over multipart", async () => {
+    writeHouse();
     expect(await run(["repaint the door", "--ref", "photos/house.png", "--out", "e.png"])).toBe(0);
     expect(calls[0].url).toEndWith("/images/edits");
     const form = calls[0].init.body as FormData;
@@ -363,7 +501,7 @@ describe("brain image — GPT Image 2.6 defaults (#3782)", () => {
   test("an unknown complexity refuses before routing", async () => {
     expect(await run(["x", "--complexity", "max"])).toBe(1);
     expect(calls).toHaveLength(0);
-    expect(out.join("\n")).toContain("low, medium, high");
+    expect(out).toEqual(['--complexity must be one of low, medium, high (got "max")']);
   });
 
   test("a dry run prices the defaulted max quality", async () => {
@@ -431,6 +569,25 @@ describe("brain image — the default quality falls back a tier (#3984)", () => 
     );
     // 20 text tokens at $5/M plus 2000 output tokens at $30/M.
     expect(r.costUsd).toBeCloseTo(0.0601, 10);
+  });
+
+  test("human fallback output names both rejected tiers and the saved image", async () => {
+    rejectQuality(2);
+    expect(await human(["Ithaca", "--out", "harbour.png"])).toBe(0);
+    expect(calls.map((c) => JSON.parse(c.init.body as string))).toEqual(
+      ["max", "xhigh", "high"].map((quality) => ({
+        model: SUNBURST,
+        prompt: "Ithaca",
+        quality,
+        complexity: "high",
+      })),
+    );
+    expect(out).toEqual([
+      `Wrote harbour.png via openai/${SUNBURST} (~$0.060)`,
+      expect.stringContaining("default image model"),
+      "  model said: OpenAI rejected the default quality max, then xhigh; generated at high",
+    ]);
+    expect(readOutput("harbour.png")).toBe("fake-png-bytes");
   });
 
   test("a fallback without usage leaves the cost unknown", async () => {
@@ -509,6 +666,7 @@ describe("brain image — animated GIF on GPT Image 2.6 (#3783)", () => {
   });
 
   test("a GIF edit with --ref carries the same fields over multipart", async () => {
+    writeHouse();
     expect(
       await run([
         "make the door swing",
@@ -534,10 +692,37 @@ describe("brain image — animated GIF on GPT Image 2.6 (#3783)", () => {
     expect(form.get("complexity")).toBe("high");
   });
 
+  test("GIF accepts both inclusive frame and duration limits", async () => {
+    for (const [frames, duration] of [
+      [2, 2000],
+      [16, 20],
+    ]) {
+      calls = [];
+      expect(
+        await run([
+          "Ithaca",
+          "--format",
+          "gif",
+          "--frames",
+          String(frames),
+          "--frame-duration",
+          String(duration),
+          "--out",
+          "ship.gif",
+        ]),
+      ).toBe(0);
+      expect(calls).toHaveLength(1);
+      expect(sentJson()).toMatchObject({ frame_count: frames, frame_duration_ms: duration });
+      expect(readOutput("ship.gif")).toBe("fake-png-bytes");
+    }
+  });
+
   const outOfRange: [string, string[], string][] = [
     ["--frames 1", ["--frames", "1"], "2 to 16"],
     ["--frames 17", ["--frames", "17"], "2 to 16"],
     ["--frames 4.5", ["--frames", "4.5"], "2 to 16"],
+    ["--frames 2e0", ["--frames", "2e0"], "2 to 16"],
+    ["--frame-duration 19", ["--frame-duration", "19"], "20 to 2000"],
     ["--frame-duration 10", ["--frame-duration", "10"], "20 to 2000"],
     ["--frame-duration 2001", ["--frame-duration", "2001"], "20 to 2000"],
   ];
@@ -545,7 +730,7 @@ describe("brain image — animated GIF on GPT Image 2.6 (#3783)", () => {
     test(`${label} refuses with zero requests and names the range`, async () => {
       expect(await run(["x", "--format", "gif", ...flags])).toBe(1);
       expect(calls, "IMAGE_GIF_FRAME_RANGE").toHaveLength(0);
-      expect(out.join("\n")).toContain(range);
+      expect(out).toEqual([`${flags[0]} must be a whole number from ${range} (got "${flags[1]}")`]);
     });
   }
 
@@ -556,11 +741,13 @@ describe("brain image — animated GIF on GPT Image 2.6 (#3783)", () => {
     test(`${flags[0]} without --format gif refuses with zero requests`, async () => {
       expect(await run(["x", ...flags])).toBe(1);
       expect(calls).toHaveLength(0);
-      expect(out.join("\n")).toContain("--format gif");
+      expect(out).toEqual([`${flags[0]} applies to animated GIFs only; add --format gif`]);
     });
   }
 
   test("GIF with --mask refuses before any request", async () => {
+    writeHouse();
+    writeMask();
     expect(
       await run(["x", "--format", "gif", "--ref", "photos/house.png", "--mask", "photos/mask.png"]),
     ).toBe(1);
@@ -609,6 +796,8 @@ describe("brain image — animated GIF on GPT Image 2.6 (#3783)", () => {
       );
     }) as typeof fetch;
     expect(await run(["x", "--format", "gif", "--out", "x.gif"])).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(existsSync(join(root, "x.gif"))).toBe(false);
     const said = out.join("\n");
     expect(said, "IMAGE_GIF_ACCESS_HINT").toContain("GIF preview access");
     expect(said).not.toContain("worth retrying");
@@ -667,6 +856,8 @@ describe("brain image — static SVG on GPT Image 2.6 (#3784)", () => {
   ];
   for (const [label, flags] of refused) {
     test(`SVG with ${label} refuses before any request`, async () => {
+      if (flags.includes("--ref")) writeHouse();
+      if (flags.includes("--mask")) writeMask();
       expect(await run(["x", "--format", "svg", ...flags])).toBe(1);
       expect(calls, "IMAGE_SVG_REFUSED").toHaveLength(0);
       expect(out.join("\n")).toMatch(/SVG/);
@@ -755,7 +946,7 @@ describe("brain image — markup-guided edits (#3785)", () => {
   const edit = (...flags: string[]) => run(["circle the ship", ...flags, "--out", "edit.png"]);
 
   test("--ref with --markup posts a markup part to /images/edits on the default model, with no mask", async () => {
-    put("ithaca.png", png(1024, 768));
+    put("ithaca.png", png(1024, 768, { colorType: 2 }));
     put("notes.png", png(1024, 768));
     expect(await edit("--ref", "photos/ithaca.png", "--markup", "photos/notes.png")).toBe(0);
     expect(calls).toHaveLength(1);
@@ -769,6 +960,10 @@ describe("brain image — markup-guided edits (#3785)", () => {
     expect(form.get("mask")).toBeNull();
     expect(form.getAll("image[]")).toHaveLength(1);
     expect(report().reason).toMatch(/markup/);
+    const base = form.get("image[]") as File;
+    expect(base.name).toBe("ithaca.png");
+    const sentBase: Uint8Array = new Uint8Array(await base.arrayBuffer());
+    expect(sentBase).toEqual(png(1024, 768, { colorType: 2 }));
   });
 
   test("a GPT Image 2.5 model takes markup too", async () => {
@@ -854,6 +1049,7 @@ describe("brain image — markup-guided edits (#3785)", () => {
   ];
   for (const [label, setup, flags, said] of refused) {
     test(`markup with ${label} refuses before any request`, async () => {
+      if (flags.includes("--mask")) writeMask();
       setup();
       expect(await edit(...flags)).toBe(1);
       expect(calls, "IMAGE_MARKUP_REFUSED").toHaveLength(0);
@@ -1021,11 +1217,13 @@ const layeredAnswer = (svg: string) => ({
 
 describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
   const NB3 = "gemini-nano-banana-3";
-  const MASK = rgbaMask(512, 512, (x) => x < 64);
+  // Only the conversion cases need a mixed mask with all five row filters.
+  let maskBytes: Uint8Array | undefined;
+  const mixed = () => (maskBytes ??= rgbaMask(512, 512, (x) => x < 64));
+
   beforeEach(() => {
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
     writeFileSync(join(root, "photos", "ithaca.png"), png(512, 512));
-    writeFileSync(join(root, "photos", "ithaca-mask.png"), MASK);
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(url), init: init ?? {} });
       const body = String(url).endsWith("/interactions")
@@ -1056,10 +1254,25 @@ describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
     ]);
 
   test("with both keys, --ref and --mask go to Nano Banana 3 with the base_image and mask annotations", async () => {
+    writeFileSync(join(root, "photos", "ithaca-mask.png"), mixed());
     expect(await masked()).toBe(0);
     expect(calls[0].url).toEndWith("/interactions");
     const body = sentJson();
     expect(body.model, "IMAGE_MASK_NB3").toBe(NB3);
+    expect(body.input).toHaveLength(3);
+    expect(body.input[0].data).toBe(Buffer.from(png(512, 512)).toString("base64"));
+    expect(body.input[2]).toEqual({ type: "text", text: "a red sun" });
+    const mask = Buffer.from(body.input[1].data, "base64");
+    expect([mask.readUInt32BE(16), mask.readUInt32BE(20), mask[24], mask[25]]).toEqual([
+      512, 512, 8, 0,
+    ]);
+    const compressed = pngChunks(mask)
+      .filter((c) => c.type === "IDAT")
+      .map((c) => c.data);
+    // Each unfiltered scanline starts with 0. Only the first 64 pixels are editable.
+    const expected = Buffer.alloc(513 * 512);
+    for (let y = 0; y < 512; y++) expected.fill(255, 513 * y + 1, 513 * y + 65);
+    expect(inflateSync(Buffer.concat(compressed)).equals(expected)).toBe(true);
     expect(body.input[0].annotations).toEqual([
       { type: "image_metadata", reference_type: "base_image" },
     ]);
@@ -1070,11 +1283,13 @@ describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
   });
 
   test("pinned to GPT Image 2.6 Sunburst, the mask is sent unconverted, as before", async () => {
+    const mask = mixed();
+    writeFileSync(join(root, "photos", "ithaca-mask.png"), mask);
     expect(await masked("--model", SUNBURST)).toBe(0);
     expect(calls[0].url).toEndWith("/images/edits");
     const sent = (calls[0].init.body as FormData).get("mask") as Blob;
     const sentMask: Uint8Array = new Uint8Array(await sent.arrayBuffer());
-    expect(sentMask, "IMAGE_MASK_OPENAI_UNCONVERTED").toEqual(MASK);
+    expect(sentMask, "IMAGE_MASK_OPENAI_UNCONVERTED").toEqual(mask);
   });
 
   const refusals: [string, () => void, RegExp][] = [
@@ -1127,7 +1342,7 @@ describe("brain image — markup on Nano Banana 3 (#5787)", () => {
   const NB3 = "gemini-nano-banana-3";
   beforeEach(() => {
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
-    writeFileSync(join(root, "photos", "ithaca.png"), png(64, 64));
+    writeFileSync(join(root, "photos", "ithaca.png"), png(64, 64, { colorType: 2 }));
     writeFileSync(join(root, "photos", "notes.png"), png(64, 64));
     writeFileSync(join(root, "photos", "crew.png"), png(32, 32, { colorType: 2 }));
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -1167,7 +1382,7 @@ describe("brain image — markup on Nano Banana 3 (#5787)", () => {
       parts.map((p) => p.type),
       "IMAGE_MARKUP_ORDER",
     ).toEqual(["image", "image", "text", "image"]);
-    expect(parts[0].data).toBe(Buffer.from(png(64, 64)).toString("base64"));
+    expect(parts[0].data).toBe(Buffer.from(png(64, 64, { colorType: 2 })).toString("base64"));
     expect(parts[1].data).toBe(Buffer.from(png(64, 64)).toString("base64"));
     expect(parts[2].text).toStartWith("Image 2 is a transparent annotation layer");
     expect(parts[2].text).toEndWith("recolour the circled sun blue");
@@ -1221,20 +1436,83 @@ describe("brain image upscale (#5785)", () => {
     }) as typeof fetch;
   });
 
+  test("fourteen inputs are accepted, a fifteenth is refused before loading", async () => {
+    const names = Array.from({ length: 14 }, (_, i) => `photos/ship-${i}`);
+    const args = names.flatMap((stem) => ["--ref", stem + ".png"]);
+    for (const stem of names) writeFileSync(join(root, stem + ".png"), png(512, 512));
+    expect(await run(["upscale", ...args, "--dry-run"])).toBe(0);
+    expect(report().outputs).toEqual(names.map((stem) => stem + "-2k.png"));
+    expect(report().estimatedCostUsd).toBeCloseTo(0.72912, 10);
+    out = [];
+    expect(await run(["upscale", ...args, "--ref", "missing.png"])).toBe(1);
+    expect(out).toEqual(["brain image upscale takes 1 to 14 --ref images; got 15."]);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("every upscale input is checked before paying, including the last", async () => {
+    const args = ["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/last.png"];
+    expect(await run(args)).toBe(1);
+    expect(out).toEqual(["No such file: photos/last.png"]);
+    writeFileSync(join(root, "photos/last.png"), png(15, 100));
+    // A real request also has a provider check. A dry run must catch this on its own.
+    for (const flags of [["--dry-run"], []]) {
+      out = [];
+      expect(await run([...args, ...flags])).toBe(1);
+      expect(out).toEqual(["last.png is 15x100; upscale takes 16 to 16,384 px a side."]);
+    }
+    expect(calls).toHaveLength(0);
+    expect(existsSync(join(root, "photos/ithaca-2k.png"))).toBe(false);
+  });
+
+  test("human upscale preview and write agree on tier, price and normalized name", async () => {
+    const args = ["upscale", "--ref", join(root, "photos/ithaca.png"), "--resolution", "4K"];
+    expect(await human([...args, "--dry-run"])).toBe(0);
+    expect(out).toEqual([
+      `Would upscale with ${NB3} to 4K — upscale: only ${NB3} upscales`,
+      "Would write photos/ithaca-4k.png (at most ~$0.115)",
+    ]);
+    expect(calls).toHaveLength(0);
+    expect(existsSync(join(root, "photos/ithaca-4k.png"))).toBe(false);
+    out = [];
+    expect(await human(args)).toBe(0);
+    expect(out).toEqual([
+      `Wrote photos/ithaca-4k.png via gemini/${NB3} (~$0.115)`,
+      `  upscale: only ${NB3} upscales`,
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(readOutput("photos/ithaca-4k.png")).toBe("upscaled-0");
+  });
+
   test("one --ref to 4K sends one image block, the upscale task and 4K, and writes it beside the image", async () => {
     expect(await run(["upscale", "--ref", "photos/ithaca.png", "--resolution", "4K"])).toBe(0);
     expect(calls).toHaveLength(1);
     const body = sentJson();
-    expect(body, "IMAGE_UPSCALE_REQUEST").toMatchObject({
+    expect(calls[0].url).toEndWith("/v1beta/interactions");
+    expect(calls[0].init.method).toBe("POST");
+    expect(body, "IMAGE_UPSCALE_REQUEST").toEqual({
+      input: [
+        {
+          type: "image",
+          mime_type: "image/png",
+          data: Buffer.from(png(1024, 1024)).toString("base64"),
+        },
+      ],
+      store: false,
       model: NB3,
       generation_config: { image_config: { task: "upscale" } },
       response_format: { type: "image", mime_type: "image/png", image_size: "4K" },
     });
-    expect(body.input.map((p: { type: string }) => p.type)).toEqual(["image"]);
-    expect(report(), "IMAGE_UPSCALE_OUTPUT").toMatchObject({
+    expect(report(), "IMAGE_UPSCALE_OUTPUT").toEqual({
       output: "photos/ithaca-4k.png",
       outputs: ["photos/ithaca-4k.png"],
       model: NB3,
+      provider: "gemini",
+      costUsd: 0.11508,
+      costIsEstimate: true,
+      bytes: 10,
+      reason: `upscale: only ${NB3} upscales`,
+      note: null,
+      renamed: null,
     });
     expect(readFileSync(join(root, "photos", "ithaca-4k.png"), "utf8")).toBe("upscaled-0");
   });
@@ -1252,12 +1530,32 @@ describe("brain image upscale (#5785)", () => {
         "photos/crew.png",
       ]),
     ).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(sentJson().input).toEqual([
+      {
+        type: "image",
+        mime_type: "image/png",
+        data: Buffer.from(png(1024, 1024)).toString("base64"),
+      },
+      {
+        type: "image",
+        mime_type: "image/jpeg",
+        data: Buffer.from(jpeg(800, 600)).toString("base64"),
+      },
+      {
+        type: "image",
+        mime_type: "image/png",
+        data: Buffer.from(png(512, 512)).toString("base64"),
+      },
+    ]);
+    expect(sentJson().response_format.image_size).toBe("2K");
+    expect(report()).toMatchObject({ output: "photos/ithaca-2k.png", costUsd: 0.15624 });
     expect(report().outputs, "IMAGE_UPSCALE_ORDER").toEqual([
       "photos/ithaca-2k.png",
       "photos/loom-2k.png",
       "photos/crew-2k.png",
     ]);
-    expect(readFileSync(join(root, "photos", "crew-2k.png"), "utf8")).toBe("upscaled-2");
+    expect(report().outputs.map(readOutput)).toEqual(["upscaled-0", "upscaled-1", "upscaled-2"]);
   });
 
   test("two inputs that would write one file are refused before any request", async () => {
@@ -1279,26 +1577,37 @@ describe("brain image upscale (#5785)", () => {
       await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/crew.png", "--dry-run"]),
     ).toBe(0);
     expect(calls).toHaveLength(0);
-    expect(report(), "IMAGE_UPSCALE_DRY_RUN").toMatchObject({
+    expect(report(), "IMAGE_UPSCALE_DRY_RUN").toEqual({
+      provider: "gemini",
+      reason: `upscale: only ${NB3} upscales`,
+      estimatedCostUsd: 0.10416,
       status: "dry-run",
       model: NB3,
       outputs: ["photos/ithaca-2k.png", "photos/crew-2k.png"],
     });
-    expect(report().estimatedCostUsd).toBeCloseTo((2 * (1120 * 1.5 + 1680 * 30)) / 1e6, 10);
+    for (const file of report().outputs) expect(existsSync(join(root, file))).toBe(false);
   });
 
   test("--out names the one output; --scratch writes a draft", async () => {
     expect(await run(["upscale", "--ref", "photos/ithaca.png", "--out", "big/ithaca.png"])).toBe(0);
     expect(report().output).toBe("big/ithaca.png");
+    expect(readOutput("big/ithaca.png")).toBe("upscaled-0");
     // Scratch must be gitignored before anything is written into it (#310).
-    Bun.spawnSync(["git", "-C", root, "init", "-q"]);
+    expect(Bun.spawnSync(["git", "-C", root, "init", "-q"]).exitCode).toBe(0);
     writeFileSync(join(root, ".gitignore"), ".brain/scratch/\n");
     expect(await run(["upscale", "--ref", "photos/ithaca.png", "--scratch"])).toBe(0);
-    expect(report().output).toStartWith(".brain/scratch/");
-    expect(report().output).toEndWith(".png");
+    expect(report().output).toMatch(/^\.brain\/scratch\/ithaca-2k-\d{8}T\d{9}Z-[0-9a-f]{6}\.png$/);
+    expect(readOutput(report().output)).toBe("upscaled-0");
+    expect(calls).toHaveLength(2);
   });
 
   const refusals: [string, () => void, string[], RegExp][] = [
+    [
+      "--out with --scratch",
+      () => {},
+      ["--ref", "photos/ithaca.png", "--out", "ship.png", "--scratch"],
+      /--out and --scratch are exclusive/,
+    ],
     ["a prompt", () => {}, ["make it sharper", "--ref", "photos/ithaca.png"], /takes no prompt/],
     [
       "a 1K input to 8K",
@@ -1347,10 +1656,7 @@ describe("brain image upscale (#5785)", () => {
   for (const [label, arrange, args, why] of refusals) {
     test(`${label} is refused before any request`, async () => {
       arrange();
-      const [first, ...rest] = args;
-      const argv =
-        first && !first.startsWith("--") ? ["upscale", first, ...rest] : ["upscale", ...args];
-      expect(await run(argv)).toBe(1);
+      expect(await run(["upscale", ...args])).toBe(1);
       expect(calls, `IMAGE_UPSCALE_REFUSED_${label}`).toHaveLength(0);
       expect(out.join("\n")).toMatch(why);
     });
@@ -1364,6 +1670,8 @@ describe("brain image upscale (#5785)", () => {
     expect(out.join("\n"), "IMAGE_UPSCALE_COUNT_MISMATCH").toMatch(
       /1 images for 2 inputs; nothing was written/,
     );
+    expect(calls).toHaveLength(1);
+    expect(existsSync(join(root, "photos", "crew-2k.png"))).toBe(false);
     expect(existsSync(join(root, "photos", "ithaca-2k.png"))).toBe(false);
   });
 });
@@ -1398,6 +1706,18 @@ describe("brain image — --keep and --continue (#5788)", () => {
     expect(report().interactionId, "IMAGE_NO_ID").toBeNull();
   });
 
+  test("keeping a continuation reports the new interaction and the next command", async () => {
+    expect(
+      await human(["Ithaca", "--continue", "v1_previous", "--keep", "--out", "ship.png"]),
+    ).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(sentJson()).toMatchObject({ store: true, previous_interaction_id: "v1_previous" });
+    expect(out.at(-1)).toBe(
+      "  kept at Google as interaction v1_ithaca-turn-1: continue it with --continue v1_ithaca-turn-1",
+    );
+    expect(readOutput("ship.png")).toBe("fake-png-bytes");
+  });
+
   test("--continue abc sends previous_interaction_id abc", async () => {
     expect(await run(["now at dusk", "--continue", "abc", "--out", "c.png"])).toBe(0);
     expect(sentJson().previous_interaction_id, "IMAGE_CONTINUE_SENT").toBe("abc");
@@ -1421,9 +1741,9 @@ describe("brain image — --keep and --continue (#5788)", () => {
 
 const SUGGESTIONS_HTML =
   '<style>.chip { display: inline-block; }</style><div class="container">' +
-  '<a class="chip" href="https://www.google.com/search?q=Athens+weather&amp;client=app">Athens weather</a>' +
+  '<a class="chip" href="https://www.google.com/search?q=Athens+weather&amp;client=app">Athens <b>weath</b>er</a>' +
   '<a class="chip" href="https://www.google.com/search?q=Athens+forecast">Athens <b>forecast</b></a></div>';
-const groundedAnswer = (counted = true) => ({
+const groundedAnswer = (count: number | null) => ({
   steps: [
     {
       type: "google_search_call",
@@ -1433,20 +1753,50 @@ const groundedAnswer = (counted = true) => ({
     { type: "google_search_result", result: [{ search_suggestions: SUGGESTIONS_HTML }] },
     { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
   ],
-  usage: counted ? { grounding_tool_count: [{ type: "google_search", count: 3 }] } : {},
+  usage: count === null ? {} : { grounding_tool_count: [{ type: "google_search", count }] },
 });
 
 describe("brain image — --search (#5789)", () => {
-  let counted = true;
+  let count: number | null;
   beforeEach(() => {
-    counted = true;
+    count = 3;
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(url), init: init ?? {} });
-      return new Response(JSON.stringify(groundedAnswer(counted)), {
+      return new Response(JSON.stringify(groundedAnswer(count)), {
         headers: { "Content-Type": "application/json" },
       });
     }) as typeof fetch;
+  });
+
+  test("human search reports preserve suggestions and distinguish one, many and unknown", async () => {
+    for (const [searches, price] of [
+      [1, " + up to $0.014 for 1 search"],
+      [3, " + up to $0.042 for 3 searches"],
+      [null, ", excluding Google Search grounding"],
+    ] as const) {
+      count = searches;
+      out = [];
+      expect(await human(["Ithaca", "--search", "--out", "weather.png"])).toBe(0);
+      expect(out).toEqual([
+        `Wrote weather.png via gemini/gemini-nano-banana-3 (~$0.034${price})`,
+        expect.stringContaining("default image model"),
+        "  Google Search: Athens weather — https://www.google.com/search?q=Athens+weather&client=app",
+        "  Google Search: Athens forecast — https://www.google.com/search?q=Athens+forecast",
+      ]);
+    }
+    expect(calls).toHaveLength(3);
+  });
+
+  test("zero reported searches cost zero and a dry run excludes future searches", async () => {
+    count = 0;
+    expect(await run(["Ithaca", "--search", "--out", "ship.png"])).toBe(0);
+    expect(report().grounding).toMatchObject({ searches: 0, costUsd: { min: 0, max: 0 } });
+    out = [];
+    expect(await human(["Ithaca", "--search", "--dry-run", "--out", "later.png"])).toBe(0);
+    expect(out[1]).toBe("Would write later.png (~$0.034, excluding Google Search grounding)");
+    expect(calls).toHaveLength(1);
+    expect(existsSync(join(root, "later.png"))).toBe(false);
   });
 
   test("--search on Nano Banana 3 sends the tool and reports the searches as a cost range", async () => {
@@ -1457,6 +1807,7 @@ describe("brain image — --search (#5789)", () => {
     const r = report();
     expect(r.grounding, "IMAGE_GROUNDING_REPORT").toMatchObject({
       queries: ["Athens weather", "Athens forecast"],
+      suggestionsHtml: [SUGGESTIONS_HTML],
       searches: 3,
       costUsd: { min: 0 },
       suggestions: [{ query: "Athens weather" }, { query: "Athens forecast" }],
@@ -1465,7 +1816,7 @@ describe("brain image — --search (#5789)", () => {
   });
 
   test("an unreported search count leaves the grounding cost unknown, never zero", async () => {
-    counted = false;
+    count = null;
     expect(await run(["x", "--search", "--out", "w.png"])).toBe(0);
     expect(report().grounding, "IMAGE_GROUNDING_UNKNOWN").toMatchObject({
       searches: null,
@@ -1567,11 +1918,18 @@ describe("brain image — layered SVG on Nano Banana 3 (#5784)", () => {
       renamed: null,
     });
     const svg = readFileSync(join(root, "badge.svg"), "utf8");
-    expect(svg).toContain("data:font/woff2;base64,");
     expect(svg).toContain('<g id="layer-title">');
+    expect(svg).toContain(`data:font/woff2;base64,${LAYERED_FONT}`);
+    expect(readOutput("badge-2.png")).toBe("fake-png-bytes");
+    expect(sent.map((c) => new URL(c.url).hostname).sort()).toEqual([
+      "fonts.googleapis.com",
+      "fonts.gstatic.com",
+      "generativelanguage.googleapis.com",
+    ]);
   });
 
   test("an SVG from a reference image goes to Nano Banana 3 and sends the image", async () => {
+    writeHouse();
     const sent = serveLayered(layeredAnswer(LAYERED_SVG()));
     expect(
       await run(["layer this", "--format", "svg", "--ref", "photos/house.png", "--out", "h.svg"]),
@@ -1603,6 +1961,7 @@ describe("brain image — layered SVG on Nano Banana 3 (#5784)", () => {
     expect(await run(["x", "--format", "svg", "--model", SUNBURST, "--out", "s.svg"])).toBe(0);
     expect(calls[0].url, "IMAGE_SVG_SUNBURST_UNCHANGED").toEndWith("/images/generations");
     expect(sentJson()).toMatchObject({ model: SUNBURST, output_format: "svg" });
+    writeHouse();
     expect(
       await run(["x", "--format", "svg", "--model", SUNBURST, "--ref", "photos/house.png"]),
     ).toBe(1);
@@ -1691,7 +2050,41 @@ describe("brain image — every image an interaction returns (#5782)", () => {
       },
     ],
   });
-  const read = (rel: string) => readFileSync(join(root, rel), "utf8");
+
+  test("format correction applies separately to the first image and each sibling", async () => {
+    answer = images(["first", "image/webp"], ["next", "image/jpeg"], ["last", "image/png"]);
+    expect(await run(["Ithaca", "--out", "photos/loom.v2.png"])).toBe(0);
+    const r = report();
+    expect(r.output).toBe("photos/loom.v2.webp");
+    expect(r.renamed).toBe("photos/loom.v2.png → photos/loom.v2.webp (model returned webp)");
+    expect(r.bytes).toBe(5);
+    expect(r.outputs).toEqual([
+      "photos/loom.v2.webp",
+      "photos/loom.v2-2.jpeg",
+      "photos/loom.v2-3.png",
+    ]);
+    expect(r.outputs.map(readOutput)).toEqual(["first", "next", "last"]);
+    expect(existsSync(join(root, "photos/loom.v2.png"))).toBe(false);
+  });
+
+  test("a JPG suffix already describes JPEG bytes without renaming", async () => {
+    answer = images(["sails", "image/jpeg"]);
+    expect(await run(["Ithaca", "--out", "sails.JPG"])).toBe(0);
+    expect(report()).toMatchObject({ output: "sails.JPG", outputs: ["sails.JPG"], renamed: null });
+    expect(readOutput("sails.JPG")).toBe("sails");
+  });
+
+  test("human output lists the written paths and explains a corrected name", async () => {
+    answer = images(["one", "image/png"], ["two", "image/webp"]);
+    expect(await human(["Ithaca", "--out", "layers.jpg"])).toBe(0);
+    expect(out).toEqual([
+      "Wrote layers.png, layers-2.webp via gemini/gemini-nano-banana-3",
+      expect.stringContaining("default image model"),
+      "  renamed: layers.jpg → layers.png (model returned png)",
+    ]);
+    expect(readOutput("layers.png")).toBe("one");
+    expect(readOutput("layers-2.webp")).toBe("two");
+  });
 
   test("three images are written in order as siblings, and outputs lists all three", async () => {
     answer = images(["one", "image/png"], ["two", "image/png"], ["three", "image/png"]);
@@ -1699,7 +2092,7 @@ describe("brain image — every image an interaction returns (#5782)", () => {
     const r = report();
     expect(r.outputs, "IMAGE_MULTI_OUTPUTS").toEqual(["loom.png", "loom-2.png", "loom-3.png"]);
     expect(r.output).toBe("loom.png");
-    expect(r.outputs.map(read), "IMAGE_MULTI_ORDER").toEqual(["one", "two", "three"]);
+    expect(r.outputs.map(readOutput), "IMAGE_MULTI_ORDER").toEqual(["one", "two", "three"]);
     // The thought step's draft is never written.
     expect(existsSync(join(root, "loom-4.png")), "IMAGE_MULTI_NO_THOUGHT").toBe(false);
     // No usage reported: the cost is unknown, not three per-image prices.
@@ -1710,8 +2103,8 @@ describe("brain image — every image an interaction returns (#5782)", () => {
     answer = images([SVG_DOC, "image/svg+xml"], ["preview", "image/png"]);
     expect(await run(["the Ithaca crest", "--out", "crest.svg"])).toBe(0);
     expect(report().outputs, "IMAGE_MULTI_EXTENSIONS").toEqual(["crest.svg", "crest-2.png"]);
-    expect(read("crest.svg")).toBe(SVG_DOC);
-    expect(read("crest-2.png")).toBe("preview");
+    expect(readOutput("crest.svg")).toBe(SVG_DOC);
+    expect(readOutput("crest-2.png")).toBe("preview");
   });
 
   test("a single image keeps its name, its outputs and its per-image price", async () => {
