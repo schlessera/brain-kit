@@ -199,6 +199,17 @@ describe("a missed scheduled job's inbox item", () => {
     ]);
   });
 
+  test("a job re-emitted with a schedule that cannot be checked resolves its item and its queued push", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await notifier.tick(at(9, 3));
+    expect(notifier.pending()).toHaveLength(1);
+    emitted(db, [["argos-watch", "5/10 * * * *"]], at(9, 3, 20));
+    await tick(at(9, 3, 30));
+    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 30) }]);
+    expect(notifier.inbox()).toEqual([]);
+    expect(pushes).toEqual([]);
+  });
+
   test("without an emit record nothing is raised, and an open item is left as it is", async () => {
     const { db, pushes, tick } = stalled();
     await tick(at(9, 3));

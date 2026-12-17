@@ -16,13 +16,13 @@ import { brainCommandClass, type HostBoundary } from "../brain/host-boundary.js"
 import type { BrainModuleListPayload } from "./emit.js";
 import { startCronSpan } from "./activity.js";
 import { recordCronRun } from "./scheduler.js";
-import { messageOf, oneLine, writeCronRecord, type CronRecordTarget } from "./record.js";
-
-/**
- * The job name the discovery outcome is recorded under. It has no `-`, so no
- * module job (always `<module>-<entry>`) can carry it.
- */
-export const MODULE_DISCOVERY_JOB_NAME = "modules";
+import {
+  MODULE_DISCOVERY_JOB_NAME,
+  messageOf,
+  oneLine,
+  writeCronRecord,
+  type CronRecordTarget,
+} from "./record.js";
 
 /**
  * Waits before the second and third attempts. Three attempts over about

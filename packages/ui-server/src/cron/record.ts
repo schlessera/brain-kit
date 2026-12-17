@@ -9,6 +9,13 @@ import { existsSync } from "fs";
 import { assertOperationalStateOutsideBrain } from "../brain/operational-state.js";
 import { openSharedUiDb } from "../db/client.js";
 
+/**
+ * The job name the discovery outcome is recorded under. It has no `-`, so no
+ * module job (always `<module>-<entry>`) can carry it. Its run also marks each
+ * crontab emit, which the schedule check compares its record with.
+ */
+export const MODULE_DISCOVERY_JOB_NAME = "modules";
+
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

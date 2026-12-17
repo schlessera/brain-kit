@@ -24,7 +24,7 @@ import {
   parseCron,
 } from "../schedules/time.js";
 import type { EmittedCronJob } from "./emit.js";
-import { writeCronRecord, type CronRecordTarget } from "./record.js";
+import { MODULE_DISCOVERY_JOB_NAME, writeCronRecord, type CronRecordTarget } from "./record.js";
 
 /** A due time counts only once it is this old: a run may start a little late. */
 const MISSED_GRACE_MS = 60 * 60 * 1000;
@@ -77,7 +77,7 @@ function recordExpectedJobs(
   db.transaction(() => {
     db.query("DELETE FROM cron_expected_jobs").run();
     const insert = db.query(
-      "INSERT OR REPLACE INTO cron_expected_jobs (job_name, schedule, time_zone, emitted_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO cron_expected_jobs (job_name, schedule, time_zone, emitted_at) VALUES (?, ?, ?, ?)",
     );
     for (const job of jobs) insert.run(job.name, job.schedule, timeZone, emittedAt);
   }).immediate();
@@ -129,13 +129,23 @@ function checkJobSchedule(
   };
 }
 
-/** Every expected job's state at `now`, from the emit record and `cron_runs`. */
+/**
+ * Every expected job's state at `now`, from the emit record and `cron_runs`.
+ *
+ * Unavailable without a record, and with a stale one: each crontab emit
+ * records its module discovery outcome just before this record, so a
+ * discovery run newer than the record means the latest emit could not
+ * replace it, and the jobs cron now runs are unknown.
+ *
+ * Two crontab lines under one job name run the same wrapper job on two
+ * schedules; its runs cannot be told apart, so the job is unchecked.
+ */
 export function checkCronSchedules(db: Database, now: number): CronScheduleCheck {
   const rows = db
     .query(
       `SELECT e.job_name, e.schedule, e.time_zone, e.emitted_at,
               (SELECT MAX(started_at) FROM cron_runs WHERE job_name = e.job_name) AS last_start
-       FROM cron_expected_jobs e ORDER BY e.job_name`,
+       FROM cron_expected_jobs e ORDER BY e.job_name, e.rowid`,
     )
     .all() as Array<{
     job_name: string;
@@ -145,20 +155,36 @@ export function checkCronSchedules(db: Database, now: number): CronScheduleCheck
     last_start: number | null;
   }>;
   if (rows.length === 0) return { available: false };
+  const emittedAt = Math.max(...rows.map((row) => row.emitted_at));
+  const discovered = (
+    db
+      .query("SELECT MAX(started_at) AS at FROM cron_runs WHERE job_name = ?")
+      .get(MODULE_DISCOVERY_JOB_NAME) as { at: number | null }
+  ).at;
+  if (discovered !== null && discovered > emittedAt) return { available: false };
+  const byName = new Map<string, typeof rows>();
+  for (const row of rows) byName.set(row.job_name, [...(byName.get(row.job_name) ?? []), row]);
   return {
     available: true,
-    emittedAt: Math.max(...rows.map((row) => row.emitted_at)),
-    jobs: rows.map((row) => ({
-      name: row.job_name,
-      schedule: row.schedule,
-      timeZone: row.time_zone,
-      check: checkJobSchedule(
-        row.schedule,
-        row.time_zone,
-        Math.max(row.emitted_at, row.last_start ?? -Infinity),
-        now,
-      ),
-    })),
+    emittedAt,
+    jobs: [...byName.values()].map((lines) => {
+      const row = lines[0]!;
+      const schedules = [...new Set(lines.map((line) => line.schedule))];
+      return {
+        name: row.job_name,
+        schedule: schedules.join("; "),
+        timeZone: row.time_zone,
+        check:
+          schedules.length > 1
+            ? { state: "unchecked" as const }
+            : checkJobSchedule(
+                row.schedule,
+                row.time_zone,
+                Math.max(row.emitted_at, row.last_start ?? -Infinity),
+                now,
+              ),
+      };
+    }),
   };
 }
 
@@ -178,6 +204,13 @@ export function persistExpectedJobs(
     const cause = uncheckableSchedule(job.schedule, timeZone);
     if (cause !== null)
       target.report(`schedule of ${job.name} cannot be checked for missed runs: ${cause}`);
+  }
+  for (const name of new Set(jobs.map((job) => job.name))) {
+    const schedules = new Set(jobs.filter((job) => job.name === name).map((job) => job.schedule));
+    if (schedules.size > 1)
+      target.report(
+        `schedule of ${name} cannot be checked for missed runs: ${schedules.size} crontab lines run it on different schedules`,
+      );
   }
   return writeCronRecord(target, "expected cron jobs", (db) =>
     recordExpectedJobs(db, jobs, timeZone, options.emittedAt ?? Date.now()),

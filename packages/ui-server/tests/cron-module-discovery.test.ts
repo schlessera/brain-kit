@@ -11,12 +11,12 @@ import { createCronScheduler } from "../src/cron/scheduler.js";
 import { emitCrontab, type BrainModuleListPayload } from "../src/cron/emit.js";
 import {
   discoverModules,
-  MODULE_DISCOVERY_JOB_NAME,
   MODULE_DISCOVERY_RETRY_DELAYS_MS,
   persistModuleDiscovery,
   readModuleList,
   type DiscoveryAttempt,
 } from "../src/cron/module-discovery.js";
+import { MODULE_DISCOVERY_JOB_NAME } from "../src/cron/record.js";
 
 const MODULES: BrainModuleListPayload = {
   enabled: [

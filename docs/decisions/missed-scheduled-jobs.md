@@ -7,11 +7,10 @@ run happens and fails.
 
 ## Why
 
-On a self-hosted instance one module's scheduled job recorded no `cron_runs`
-row for about three weeks, then resumed and failed every day. Nothing reported
-the gap: a job that does not run leaves no span, no run row and no failure, so
-it looks the same as a job that is not configured. The cause was never found.
-This check notices such a gap, whatever its cause.
+A job the container crontab does not start leaves no span, no `cron_runs` row
+and no failure, so it looks the same as a job that is not configured, and
+nothing reported such a gap however long it lasted. This check notices it,
+whatever its cause.
 
 ## What is chosen
 
@@ -43,10 +42,13 @@ irregular schedules need no special case (`checkJobSchedule`,
 `packages/ui-server/src/cron/schedule-check.ts`).
 
 **Unknowns stay unknown.** Without a record, checking is reported unavailable
-and no job is missed: never "on schedule". A schedule or zone the parser
-rejects leaves that job unchecked, reported once when the crontab is emitted.
-A job with runs that is not in the record is listed as before and never
-missed.
+and no job is missed: never "on schedule". So with a stale one: each emit
+records its module discovery outcome just before the job set, so a discovery
+run newer than the record means the latest emit could not replace it. A
+schedule or zone the parser rejects leaves that job unchecked, and so do two
+crontab lines that run one job name on different schedules, whose runs cannot
+be told apart; both are reported once when the crontab is emitted. A job with
+runs that is not in the record is listed as before and never missed.
 
 **Status, inbox and push.** `/api/status` reports each recorded job's state on
 every read ([contract](../integration-contract/http.md#missed-scheduled-jobs-additive-0460-5714)).
@@ -58,7 +60,8 @@ time unless acknowledged, then weekly, all counted in due times. An
 acknowledgement covers every due time the item had counted. The push carries
 the job, the count and the age, never error text (#3354). The item clears as
 soon as the job starts again, checked on every notifier tick, and when the job
-is on schedule again after a restart or no longer in the record (`jobMissed`,
+is no longer missed after a restart, can no longer be checked, or is no longer
+in the record (`jobMissed`,
 `packages/ui-server/src/activity/notify.ts`).
 
 ## Rejected

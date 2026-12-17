@@ -707,8 +707,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   /**
    * Missed scheduled jobs (#5714): one item per job, under `missed:<job>`,
    * raised and updated from the schedule check and resolved once the job is
-   * no longer missed. Without an emit record nothing is known: nothing is
-   * raised and nothing resolved. An unchecked job's item stays as it is.
+   * no longer missed. Without a current emit record nothing is known:
+   * nothing is raised and nothing resolved.
    */
   function missedJobs(now: number): void {
     const check = checkCronSchedules(db, now);
@@ -723,9 +723,10 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       .all(MISSED_TAG) as IntentDbRow[];
     for (const item of open) {
       const job = expected.get(item.tag.slice(MISSED_TAG.length));
-      // Not expected any more (disabled, removed, renamed), or on schedule
-      // again: a start, or a restart whose emit time moved its baseline.
-      if (!job || job.check.state === "on_schedule") {
+      // Not expected any more (disabled, removed, renamed), or no longer
+      // missed: a start, a restart whose emit time moved its baseline, or a
+      // schedule that can no longer be checked. Status then says which.
+      if (!job || job.check.state !== "missed") {
         db.query(
           "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
         ).run(now, now, item.id);

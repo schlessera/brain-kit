@@ -95,14 +95,11 @@ export function createCronScheduler(deps: { db: Database; now?: () => number }):
 
   return {
     getScheduleCheck() {
-      try {
-        const row = db.query("SELECT MAX(emitted_at) AS at FROM cron_expected_jobs").get() as {
-          at: number | null;
-        };
-        return { available: row.at !== null, emittedAt: row.at };
-      } catch {
-        return { available: false, emittedAt: null };
-      }
+      // The same evaluation the job states come from, so the two never disagree.
+      const check = scheduleCheck();
+      return check.available
+        ? { available: true, emittedAt: check.emittedAt }
+        : { available: false, emittedAt: null };
     },
     getCronStatus() {
       // Every job name that ever recorded a run: module jobs and the

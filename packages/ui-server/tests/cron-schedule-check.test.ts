@@ -224,6 +224,53 @@ describe("missed scheduled jobs on /api/status", () => {
     expect(scheduleAt("sync", at(20, 10))?.state).toBe("unchecked");
   });
 
+  test("a record the latest emit could not replace is stale: checking is unavailable", () => {
+    const { db, cron, scheduleAt } = setup();
+    emitted(db, [["ithaca-scrape", "0 2 * * *"]], at(1, 0));
+    ran(db, "modules", at(1, 0) - MINUTE);
+    expect(scheduleAt("ithaca-scrape", at(10, 10))?.state).toBe("missed");
+    // A restart on the 9th recorded its module discovery, but not its job set.
+    ran(db, "modules", at(9, 0));
+    expect(scheduleAt("ithaca-scrape", at(10, 10))).toBeUndefined();
+    expect(cron.getScheduleCheck()).toEqual({ available: false, emittedAt: null });
+  });
+
+  test("two crontab lines running one job name on different schedules leave it unchecked", () => {
+    const { db, scheduleAt } = setup();
+    emitted(
+      db,
+      [
+        ["ithaca-scrape", "0 2 * * *"],
+        ["ithaca-scrape", "0 3 1 * *"],
+      ],
+      at(1, 0),
+    );
+    ran(db, "ithaca-scrape", at(5, 2));
+    expect(scheduleAt("ithaca-scrape", at(10, 10))).toEqual({
+      expression: "0 2 * * *; 0 3 1 * *",
+      timeZone: "UTC",
+      state: "unchecked",
+    });
+    // The same schedule twice is still one schedule.
+    emitted(
+      db,
+      [
+        ["ithaca-scrape", "0 2 * * *"],
+        ["ithaca-scrape", "0 2 * * *"],
+      ],
+      at(1, 0),
+    );
+    expect(scheduleAt("ithaca-scrape", at(10, 10))?.state).toBe("missed");
+  });
+
+  test("availability comes from the same evaluation as the job states", () => {
+    const { db, cron, scheduleAt } = setup();
+    // An emit time no date can hold: the evaluation throws.
+    emitted(db, [["sync", "0 2 * * *"]], 9e15);
+    expect(scheduleAt("sync", at(20, 10))).toBeUndefined();
+    expect(cron.getScheduleCheck()).toEqual({ available: false, emittedAt: null });
+  });
+
   test("a schedule check that cannot be read leaves the rest of the status standing, unavailable", () => {
     const { db, cron, scheduleAt } = setup();
     ran(db, "sync", at(1, 2));
@@ -355,6 +402,23 @@ describe("the emit record", () => {
     ).toBe(false);
     expect(existsSync(inside)).toBe(false);
     expect(lines[0]).toStartWith("expected cron jobs not recorded: ");
+  });
+
+  test("two lines under one name are both recorded, and reported once at emit", () => {
+    const lines: string[] = [];
+    const where = target("duplicate", lines);
+    persistExpectedJobs(
+      where,
+      [
+        { name: "ithaca-scrape", schedule: "0 2 * * *" },
+        { name: "ithaca-scrape", schedule: "0 3 1 * *" },
+      ],
+      { timeZone: "UTC", emittedAt: at(1, 0) },
+    );
+    expect(lines).toEqual([
+      "schedule of ithaca-scrape cannot be checked for missed runs: 2 crontab lines run it on different schedules",
+    ]);
+    expect(record(where.dbPath)).toHaveLength(2);
   });
 
   test("the zone defaults to the one this process resolves", () => {

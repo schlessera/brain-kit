@@ -551,7 +551,9 @@ too, once per emit.
 Authenticated `GET /api/status` gains `cronScheduleCheck: { available,
 emittedAt }`, typed as `SystemStatus.cronScheduleCheck`. `available` is false
 until that record exists, and then no job carries a schedule state: checking is
-unavailable, which never means the jobs are on schedule. Each `cronJobs[]`
+unavailable, which never means the jobs are on schedule. A record older than
+the latest emit's module discovery run (the emit could not replace it) is
+treated the same way. Each `cronJobs[]`
 entry of a recorded job gains `schedule: { expression, timeZone, state,
 firstMissedAt?, missedCount? }` (`CronJobSchedule`), and a recorded job is
 listed before its first run. `state` is:
@@ -562,8 +564,10 @@ listed before its first run. `state` is:
   the emit time, so due times that passed while the container was down never
   count. `firstMissedAt` is the first such due time and `missedCount` how
   many there are.
-- `unchecked` when the schedule is outside the numeric five-field grammar or
-  the zone is not an IANA name. It is never missed and never on schedule.
+- `unchecked` when the schedule is outside the numeric five-field grammar,
+  the zone is not an IANA name, or two crontab lines run the job name on
+  different schedules (`expression` then lists them, separated by `; `). It
+  is never missed and never on schedule.
 - `on_schedule` otherwise.
 
 A job with runs that is not in the record (disabled, removed or renamed) keeps
@@ -578,7 +582,8 @@ created, at the third missed due time unless acknowledged, then weekly, all
 counted in due times. Its body names the job, its schedule and zone, the first
 missed due time and the count; its push names only the job, the count and the
 age, never error text. It clears as soon as the job starts again, and when the
-job is no longer missed after a restart or no longer in the record. The check
+job is no longer missed after a restart, becomes unchecked, or is no longer in
+the record. The check
 runs on every status read and every 15 minutes on the server's notifier tick
 ([decision](../decisions/missed-scheduled-jobs.md)).
 

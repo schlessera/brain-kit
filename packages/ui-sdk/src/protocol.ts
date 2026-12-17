@@ -2152,15 +2152,18 @@ export interface CronJobStatus {
 
 /** An expected job's schedule and whether it is being kept (#5714). */
 export interface CronJobSchedule {
-  /** The five-field schedule its crontab line carries. */
+  /**
+   * The five-field schedule its crontab line carries; when two lines run the
+   * job on different schedules, both, separated by `; ` (and `unchecked`).
+   */
   expression: string;
   /** The IANA zone cron evaluates it in. */
   timeZone: string;
   /**
    * `missed`: two or more due times at least an hour old have passed since
    * the later of its last start and the emit time, with no run started.
-   * `unchecked`: its schedule or zone cannot be evaluated; never missed and
-   * never on schedule.
+   * `unchecked`: its schedule or zone cannot be evaluated, or two crontab
+   * lines run it on different schedules; never missed and never on schedule.
    */
   state: "on_schedule" | "missed" | "unchecked";
   /** When `missed`: the first due time with no run started. */
