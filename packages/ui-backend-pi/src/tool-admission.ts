@@ -6,7 +6,7 @@ import {
   type WorkerSessionTaint,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
-  STALE_SAFETY_ADMISSION,
+  SAFETY_ADMISSION_REFUSALS,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
   type BackendBridge,
@@ -248,7 +248,8 @@ export function revalidatePiAdmission(
   const state = admissions.get(turn),
     admitted = state?.calls.get(key(tool, id));
   if (state?.bridge !== turn.bridge || !admitted || admitted.input !== JSON.stringify(input))
-    return turn.bridge?.admissionSafety ? STALE_SAFETY_ADMISSION : null;
+    // This call's own admission record is gone or no longer matches (#5711).
+    return turn.bridge?.admissionSafety ? SAFETY_ADMISSION_REFUSALS.call_invalid : null;
   const plan = preparePiOutwardPlan(turn, {
     toolName: tool,
     input,

@@ -51,7 +51,11 @@ import {
 
 import { BRAIN_UPDATE_TOOL, lockKeyForTool, MUTATING_TOOL_MATCHER } from "./tool-policy.js";
 import { nativeWriteOutsideBrain, resolvePlanReadPaths } from "./note-rule-reach.js";
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/server";
+import {
+  readAdmissionSafety,
+  reportSafetyRefusal,
+  safetyAdmissionRefusalCause,
+} from "@schlessera/brain-ui-sdk/server";
 import type { TurnLockBinding } from "./turn-lock.js";
 import { createAgentHook, createRtkHook } from "./input-rewrite-hooks.js";
 import type { BackendLogFn } from "./options.js";
@@ -796,7 +800,7 @@ export function enforcementHookFor(ctx: PermissionContext): HookCallback {
       hookInput.hook_event_name === "PreToolUse"
         ? toolAdmissionSafety(req.bridge, hookInput.tool_use_id, hookInput.tool_name)
         : req.bridge.admissionSafety;
-    const snapshot = safety?.read();
+    const snapshot = readAdmissionSafety(safety);
     if (hookInput.hook_event_name === "PreToolUse") {
       const unavailable = toolAvailabilityRefusal(req, hookInput.tool_name);
       if (unavailable)
@@ -946,7 +950,7 @@ export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canU
     const safety = shown
       ? cached.safety
       : toolAdmissionSafety(req.bridge, opts.toolUseID, toolName);
-    let snapshot = shown ? cached.snapshot : safety?.read();
+    let snapshot = shown ? cached.snapshot : readAdmissionSafety(safety);
     if (!shown) {
       let waited = false;
       for (const pending of safety?.pendingRecording?.(snapshot, signal) ?? []) {
@@ -958,7 +962,7 @@ export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canU
       if (waited || (snapshot && !snapshot.recordingAvailable)) {
         const refusal = safetyAdmissionRefusal(safety, snapshot);
         if (refusal) return { behavior: "deny", message: refusal };
-        snapshot = safety?.read();
+        snapshot = readAdmissionSafety(safety);
       }
     }
     const outwardPlan = outward(toolName, input, safety);
@@ -1214,7 +1218,7 @@ export function mutatingHookFor(ctx: PermissionContext): HookCallback {
     // must not hold the write lock against every other session that whole time.
     const safety = toolAdmissionSafety(req.bridge, hookInput.tool_use_id, hookInput.tool_name);
     const outwardPlan = outward(hookInput.tool_name, hookInput.tool_input, safety);
-    const snapshot = safety?.read();
+    const snapshot = readAdmissionSafety(safety);
     if (outwardPlan.voiceRefusal) {
       observe(
         outwardPlan,
@@ -1470,7 +1474,7 @@ function createRewriteHooks(ctx: PermissionContext, options: PermissionWiringOpt
         args[0].hook_event_name === "PreToolUse"
           ? toolAdmissionSafety(req.bridge, args[0].tool_use_id, toolName)
           : req.bridge.admissionSafety;
-      const snapshot = safety?.read();
+      const snapshot = readAdmissionSafety(safety);
       const output = await hook(...args);
       for (const pending of safety?.pendingRecording?.(snapshot, req.signal) ?? []) await pending;
       const admissionRefusal = safetyAdmissionRefusal(safety, snapshot);
@@ -1691,7 +1695,7 @@ export function createPermissionWiring(
       const safety = shown
         ? cached.safety
         : toolAdmissionSafety(req.bridge, opts.toolUseID, toolName);
-      let before = shown ? cached.snapshot : safety?.read();
+      let before = shown ? cached.snapshot : readAdmissionSafety(safety);
       if (shown) {
         // Only pending sibling recordings awaited here may settle under O2; an
         // occurrence that already committed before canUseTool began is an
@@ -1710,12 +1714,13 @@ export function createPermissionWiring(
         if (waited || (before && !before.recordingAvailable)) {
           const refusal = safetyAdmissionRefusal(safety, before);
           if (refusal) throw new Error(refusal);
-          before = safety?.read();
+          before = readAdmissionSafety(safety);
         }
       }
       const result = await decideToolUse(toolName, input, opts);
       if (result?.behavior === "deny") {
         turnLock.releaseForTool(opts.toolUseID);
+        reportSafetyRefusal(req.bridge, opts.toolUseID, result.message);
         await refuse(opts.toolUseID);
         return result;
       }
@@ -1756,6 +1761,11 @@ export function createPermissionWiring(
       return result;
     } catch (error) {
       turnLock.releaseForTool(opts.toolUseID);
+      reportSafetyRefusal(
+        req.bridge,
+        opts.toolUseID,
+        error instanceof Error ? error.message : null,
+      );
       await refuse(opts.toolUseID);
       try {
         ctx.observe(outward(toolName, input), toolName, input, opts.toolUseID, "refused");
@@ -1840,9 +1850,13 @@ export function createPermissionWiring(
           const held = firstDenials.get(admission) ?? { returned: 0 };
           // An abandoned run's late deny starts no entry: nothing would ever release it.
           if (!counted) firstDenials.set(admission, held);
-          if (held.reason === undefined)
+          if (held.reason === undefined) {
             held.reason = output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook";
-          else if (output.hookSpecificOutput.permissionDecisionReason === STALE_SAFETY_ADMISSION)
+            // Once per admission, for its first deny (#5711).
+            reportSafetyRefusal(req.bridge, call.tool_use_id, held.reason);
+          } else if (
+            safetyAdmissionRefusalCause(output.hookSpecificOutput.permissionDecisionReason) !== null
+          )
             output = {
               ...output,
               hookSpecificOutput: {
@@ -1873,7 +1887,7 @@ export function createPermissionWiring(
           ? toolAdmissionSafety(req.bridge, args[0].tool_use_id, args[0].tool_name)
           : req.bridge.admissionSafety;
       const signal = AbortSignal.any([req.signal, args[2].signal]);
-      snapshot = safety?.read();
+      snapshot = readAdmissionSafety(safety);
       let waited = false;
       for (const pending of safety?.pendingRecording?.(snapshot, signal) ?? []) {
         waited = true;
@@ -1883,7 +1897,7 @@ export function createPermissionWiring(
         const refusal = safetyAdmissionRefusal(safety, snapshot);
         if (refusal || signal.aborted)
           throw new Error(refusal ?? "Turn cancelled before tool admission.");
-        snapshot = safety?.read();
+        snapshot = readAdmissionSafety(safety);
       }
 
       output = await hook(...args);

@@ -21,10 +21,12 @@ import { changedPrefix, validFirstRequest, validPrefix } from "./cache-diagnosti
  * producer and retain a restrictive host failure instead of dropping input.
  */
 import { hostStopFromOutcomeDetail, type HostStopCause } from "@schlessera/brain-ui-sdk/protocol";
-import type {
-  BackendActivityEvent,
-  ServerMessage,
-  TurnUsage,
+import {
+  safetyAdmissionRefusalCause,
+  type BackendActivityEvent,
+  type SafetyAdmissionCause,
+  type ServerMessage,
+  type TurnUsage,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
@@ -343,10 +345,14 @@ export function createTurnRecorder(
     }
     return call;
   };
-  const traceDenial = (toolUseId: string, reason: string | null) => {
+  const traceDenial = (
+    toolUseId: string,
+    reason: string | null,
+    safetyCause: SafetyAdmissionCause | null = null,
+  ) => {
     const call = calls.get(toolUseId);
     if (!call || call.denied || call.expired || call.output !== null) return;
-    call.denied = { reason };
+    call.denied = safetyCause ? { reason, safetyCause } : { reason };
     call.endedAt = Date.now();
   };
   const traceExpiry = (toolUseId: string, cause: string, reason: string) => {
@@ -1118,10 +1124,14 @@ export function createTurnRecorder(
             // is a write-once no-op and the span reads as denied rather than
             // as a call that failed. The request never reached the host, so
             // there is no principal and no approval_decision event.
-            traceDenial(event.toolUseId, event.reason ?? null);
+            // A safety admission refusal is one of the host's fixed texts, so
+            // its cause is read from that exact text and nothing else (#5711).
+            const safetyCause = safetyAdmissionRefusalCause(event.reason);
+            traceDenial(event.toolUseId, event.reason ?? null, safetyCause);
             store.appendEvent(event.toolUseId, "approval_decision", {
               decision: "deny",
               requestKind: event.requestKind,
+              ...(safetyCause ? { safetyCause } : {}),
             });
             store.endSpan(event.toolUseId, {
               outcome: "denied",
@@ -1241,6 +1251,9 @@ export function createTurnRecorder(
           const cause = expiry?.cause ?? "turn_ended";
           const reason = clip(expiry?.reason || "Approval expired", 500);
           const outcome = expiry?.outcome ?? "cancelled";
+          // A withdrawal for a safety admission refusal names its cause, read
+          // from the host's exact fixed text (#5711).
+          const safetyCause = safetyAdmissionRefusalCause(expiry?.reason);
           // Automatic settlement has no responding principal: record an expiry
           // event and close the span with the truthful cause (#1763). Write-once
           // endSpan prevents a later backend error frame from overwriting it.
@@ -1248,6 +1261,7 @@ export function createTurnRecorder(
             requestKind,
             cause,
             reason,
+            ...(safetyCause ? { safetyCause } : {}),
           });
           traceExpiry(toolUseId, cause, reason);
           store.endSpan(toolUseId, { outcome, reason });

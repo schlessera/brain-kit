@@ -205,6 +205,9 @@ export function createCausalAdmissionSafety(
       restricted,
       evidenceRevision: revision.toString(),
       recordingAvailable: state.recordingAvailable && own.valid,
+      // Names this call's own state as the cause only when it is the sole
+      // recording block, so a recorder's own loss keeps its cause (#5711).
+      callAdmissionValid: own.valid || !state.recordingAvailable,
     };
     if (key !== undefined)
       cached = {

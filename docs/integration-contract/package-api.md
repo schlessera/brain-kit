@@ -2064,12 +2064,33 @@ that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
 
-**Additive (0.46.0, #6028): the stale-admission refusal text.**
-`STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
-the reason a tool call gets when safety or authority changed before its
-admission, is on `@schlessera/brain-ui-sdk/server`, because both shipped
-backends now compare against it. Its `/internal` copy stays for the host
-server and host runtime.
+**Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
+safety admission fence refuses with one fixed text per cause, because each
+cause needs a different response. `SafetyAdmissionCause` is
+`recording_pending` (evidence was still being recorded when the wait ran out;
+retrying is safe), `recording_unavailable` (recording is unavailable or lost,
+or the safety state could not be read; stop and tell the user),
+`authority_changed` (the turn's authority epoch, scope or policy changed, or
+its authority ended), `call_invalid` (this call's own admission state is
+invalid; retry as a new call) or `evidence_changed` (new evidence or a trust
+change since the call was checked; a fresh call needs a fresh decision).
+`SAFETY_ADMISSION_REFUSALS` maps each cause to its text, which says that
+nothing ran and names no host, path or revision, and
+`safetyAdmissionRefusalCause` returns the cause whose text a reason is
+exactly, or null. `STALE_SAFETY_ADMISSION` is kept as the `authority_changed`
+text; before #5711 it was the one text for every cause, so a caller that
+compares against it to detect any safety refusal uses
+`safetyAdmissionRefusalCause` instead. `readAdmissionSafety` reads an
+admission view and turns a read that throws into the `recording_unavailable`
+refusal, as `toolAdmissionSafety` does for a view the host cannot create, so no
+host error text reaches the model. `reportSafetyRefusal` reports a backend's
+safety refusal as a `permission_denied` activity event with its exact text,
+once per refused admission, so the host's refusal record carries its cause.
+`AdmissionSafetySnapshot.callAdmissionValid` is false only when a call's own
+admission state is the sole recording block. All are on
+`@schlessera/brain-ui-sdk/server` (`packages/ui-sdk/src/server/admission-safety.ts`);
+the `/internal` copies stay for the host server and host runtime. Which calls
+are admitted or refused is unchanged.
 
 **Additive (0.45.0, #5256): cache-free frontmatter parsing for modules.**
 `@schlessera/brain/module` exports `parseFrontmatter` with
@@ -3641,7 +3662,9 @@ and reaches the model as a denial. `noGrantSurface` is valid only with
 `enforceAllowedTools: true`; otherwise the turn rejects before execution. In a
 valid no-grant turn, both tool grants and command confirmations are denied
 promptly without an unanswered bridge request, with a named tool error and
-`permission_denied` activity evidence.
+`permission_denied` activity evidence. A backend also reports each safety
+admission refusal as `permission_denied` (`reportSafetyRefusal`, #5711); the
+host does not count such a report as a voice-posture refusal.
 
 `StartTurnRequest.posture: "voice"` (additive, #957) follows the same rule: a
 conforming backend runs the turn on its declared voice allowlist or rejects it
@@ -7897,7 +7920,7 @@ Pi tool admissions wait up to two seconds and check the settled evidence and
 current authority before proceeding. The paid-provider host checks recording
 both before and after budget admission. Managed acquisition checks it at entry,
 after metadata and Git waits, and before publishing the result. A reservation
-still pending at the deadline retains the stale-safety refusal. The internal optional
+still pending at the deadline refuses as `recording_pending`. The internal optional
 AdmissionSafetySnapshot.operationRecordingAvailable distinguishes the two;
 legacy snapshots without that detail retain conservative unavailable behavior.
 

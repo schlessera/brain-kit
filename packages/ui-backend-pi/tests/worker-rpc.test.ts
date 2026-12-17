@@ -564,7 +564,7 @@ test("a permission whose safety goes stale during the wait after its dispatch ti
   );
   expect(answer, "PI_PERMIT_STALE_AFTER_WAIT_IS_DENIED").toMatchObject({
     behavior: "deny",
-    message: expect.stringContaining("Safety or authority changed"),
+    message: expect.stringContaining("authority, scope or policy changed"),
   });
   expect(context.grants.has("call-stale"), "PI_PERMIT_STALE_AFTER_WAIT_LEAVES_NO_GRANT").toBe(
     false,
@@ -594,7 +594,7 @@ test("a final bash admission whose safety goes stale during the wait after its d
   await expect(
     dispatch(rpc("admission", "bash", input, "call-stale")),
     "PI_ADMISSION_STALE_AFTER_WAIT_REJECTS",
-  ).rejects.toThrow("Safety or authority changed");
+  ).rejects.toThrow("authority, scope or policy changed");
   expect(log, "PI_ADMISSION_STALE_AFTER_WAIT_IS_REFUSED").toEqual([
     "prepare call-stale",
     "stale",

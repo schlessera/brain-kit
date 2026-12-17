@@ -34,7 +34,11 @@ import {
 import { decidePiToolPermission } from "./permission-gate.js";
 import { pendingPiAdmission, revalidatePiAdmission, forgetPiAdmission } from "./tool-admission.js";
 import { workspaceWriteRefusal } from "@schlessera/brain-host-runtime";
-import { safetyAdmissionRefusal } from "@schlessera/brain-ui-sdk/server";
+import {
+  readAdmissionSafety,
+  reportSafetyRefusal,
+  safetyAdmissionRefusal,
+} from "@schlessera/brain-ui-sdk/server";
 
 import { syncPiAuth } from "./session-storage.js";
 import type { TurnContext } from "./turn-context.js";
@@ -205,7 +209,7 @@ async function fileObservation(
     throw new Error("Native file observation has no matching granted operation");
   }
   const safety = context.turn.bridge?.admissionSafety,
-    before = safety?.read();
+    before = readAdmissionSafety(safety);
   const observed = observeFile(input.path);
   if (!observed) throw new Error("Native file observation is outside the worker file view");
   if (phase === "read_start")
@@ -276,7 +280,7 @@ async function permission(
   if (application && bridge.applyBrain) {
     // Exact application authorization belongs to the server route.
     const safety = bridge.admissionSafety,
-      before = safety?.read();
+      before = readAdmissionSafety(safety);
     await bridge.inputSafety?.begin(msg.toolCallId, msg.toolName, msg.input);
     live();
     return permit(msg, bridge, context, { behavior: "allow" }, () =>
@@ -550,6 +554,7 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
       return { ok: true };
     } catch (error) {
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
+      reportSafetyRefusal(bridge, msg.toolCallId, error instanceof Error ? error.message : null);
       await bridge.inputSafety?.refused?.(msg.toolCallId, true);
       throw error;
     }

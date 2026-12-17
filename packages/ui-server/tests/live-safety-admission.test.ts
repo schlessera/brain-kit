@@ -57,7 +57,10 @@ import { HOST_STOP_REASONS } from "../src/ws/host-stop";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import {
+  SAFETY_ADMISSION_REFUSALS,
+  STALE_SAFETY_ADMISSION,
+} from "@schlessera/brain-ui-sdk/internal";
 import { requestToolPermission } from "@schlessera/brain-ui-sdk/server";
 import { NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
 import { handleToolApproval, handleToolDenial } from "../src/ws/handlers/tool-permission";
@@ -577,7 +580,7 @@ for (const mode of ["in-process-lock", "rpc-lock", "rpc-final"] as const)
         expect(existsSync(marker), "LIVE_PI_POST_GATE_WAITS_REVALIDATE_BEFORE_PROCESS_EFFECT").toBe(
           false,
         );
-        expect(String(refused)).toContain("Safety or authority changed");
+        expect(String(refused)).toContain(SAFETY_ADMISSION_REFUSALS.evidence_changed);
         expect(
           f.db.query("SELECT COUNT(*) n FROM safety_obligations").get(),
           "STALE_UNUSED_BASH_TICKET_IS_NOT_A_LOST_RESULT",
@@ -2657,7 +2660,7 @@ for (const legacy of [false, true])
       await f.add("during_final_rpc_queue");
       gate.resolve();
       expect(String(await pending), "RPC_QUEUE_CANNOT_AUTHORIZE_STALE_DISPATCH").toContain(
-        "Safety or authority changed",
+        SAFETY_ADMISSION_REFUSALS.evidence_changed,
       );
       expect(
         f.db.query("SELECT COUNT(*) n FROM safety_obligations").get(),
@@ -3784,9 +3787,15 @@ for (const invalidation of ["evidence", "trust", "authority"] as const)
       }
 
       const decision = await work;
+      // Each invalidation withdraws the card with its own cause (#5711).
       expect(decision, "INVALIDATED_CARD_DOES_NOT_DISPATCH").toEqual({
         behavior: "deny",
-        message: STALE_SAFETY_ADMISSION,
+        message:
+          invalidation === "evidence"
+            ? SAFETY_ADMISSION_REFUSALS.recording_pending
+            : invalidation === "trust"
+              ? SAFETY_ADMISSION_REFUSALS.evidence_changed
+              : STALE_SAFETY_ADMISSION,
       });
       expect(host.coordinator.claimApproval(id)).toBeUndefined();
       expect(host.coordinator.resolvedApprovals.get(id)).toMatchObject({
@@ -3939,7 +3948,10 @@ test("host policy card opened after pending recording settles records root revis
     expect(rootAtCardCreation.evidenceRevision).not.toBe(preSettlementRoot.evidenceRevision);
 
     f.remove();
-    expect(await work).toEqual({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+    expect(await work).toEqual({
+      behavior: "deny",
+      message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+    });
 
     const events = queryGovernanceEvents(f.db, {
       sessionId: "ithaca",

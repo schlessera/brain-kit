@@ -1,9 +1,11 @@
 import type { BackendBridge, PermissionDecision, PermissionRequest } from "./backend.js";
 import {
+  type AdmissionSafetySnapshot,
+  SAFETY_ADMISSION_REFUSALS,
   sameAuthority,
-  sameSafetyAdmission,
+  safetyChangeCause,
+  safetySnapshotCause,
   safetySnapshotRefusal,
-  STALE_SAFETY_ADMISSION,
 } from "./admission-safety.js";
 import {
   ARCHIVING_UPDATE_REASON,
@@ -300,6 +302,15 @@ export function requestToolPermission(
   return requestGuardedPermission(bridge, request);
 }
 
+/** A Network card's fence refuses only for authority or non-pending recording loss. */
+function networkCardRefusal(now: AdmissionSafetySnapshot, before: AdmissionSafetySnapshot): string {
+  return SAFETY_ADMISSION_REFUSALS[
+    safetySnapshotCause(now, before) === "authority_changed"
+      ? "authority_changed"
+      : "recording_unavailable"
+  ];
+}
+
 async function requestGuardedPermission(
   bridge: Pick<BackendBridge, "requestPermission" | "admissionSafety">,
   request: PermissionRequest,
@@ -321,15 +332,22 @@ async function requestGuardedPermission(
             (!snapshot.recordingPending || snapshot.operationRecordingAvailable === false)) ||
           !sameAuthority(snapshot, before)
         ) {
-          return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+          return Promise.resolve({
+            behavior: "deny",
+            message: networkCardRefusal(snapshot, before),
+          });
         }
-      } else if (safetySnapshotRefusal(snapshot, before)) {
-        return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+      } else {
+        const refusal = safetySnapshotRefusal(snapshot, before);
+        if (refusal) return Promise.resolve({ behavior: "deny", message: refusal });
       }
       guarded = { ...request, admissionSnapshot: snapshot };
     }
   } catch {
-    return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+    return Promise.resolve({
+      behavior: "deny",
+      message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    });
   }
   let latestNetwork = request.network;
   if (networkCard) {
@@ -360,19 +378,20 @@ async function requestGuardedPermission(
             (!current.recordingPending || current.operationRecordingAvailable === false)) ||
           !sameAuthority(current, guarded.admissionSnapshot)
         ) {
-          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+          return {
+            behavior: "deny",
+            message: networkCardRefusal(current, guarded.admissionSnapshot),
+          };
         }
       } else {
         const current = bridge.admissionSafety.read();
-        if (
-          safetySnapshotRefusal(current) ||
-          !sameSafetyAdmission(guarded.admissionSnapshot, current)
-        )
-          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+        const cause =
+          safetySnapshotCause(current) ?? safetyChangeCause(guarded.admissionSnapshot, current);
+        if (cause) return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS[cause] };
       }
     }
   } catch {
-    return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+    return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_unavailable };
   }
   return snapshotEdit(request, decision, latestNetwork);
 }

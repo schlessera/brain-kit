@@ -5,6 +5,8 @@ import {
 import type { ApprovalChannel } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge, PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import {
+  SAFETY_ADMISSION_REFUSALS,
+  safetyChangeCause,
   sameAuthority,
   sameSafetyAdmission,
   STALE_SAFETY_ADMISSION,
@@ -108,55 +110,64 @@ export function createPermissions(
           !sameSafetyAdmission(req.admissionSnapshot, snapshot)
         ) {
           if (!hostSnapshot || !sameSafetyAdmission(req.admissionSnapshot, hostSnapshot))
-            return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+            return Promise.resolve({
+              behavior: "deny",
+              message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+            });
         }
       } else {
+        if (snapshot && !sameAuthority(snapshot, before))
+          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
         if (
           snapshot &&
-          (!sameAuthority(snapshot, before) ||
-            (!snapshot.recordingAvailable && !snapshot.recordingPending) ||
+          ((!snapshot.recordingAvailable && !snapshot.recordingPending) ||
             snapshot.operationRecordingAvailable === false)
         ) {
-          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+          return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_unavailable };
         }
         hostSnapshot = snapshot;
       }
-      if (
-        snapshot &&
-        (!hostSnapshot ||
-          !sameAuthority(hostSnapshot, snapshot) ||
-          hostSnapshot.trustRevision !== snapshot.trustRevision)
-      )
+      if (snapshot && (!hostSnapshot || !sameAuthority(hostSnapshot, snapshot)))
         return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+      if (snapshot && hostSnapshot && hostSnapshot.trustRevision !== snapshot.trustRevision)
+        return Promise.resolve({
+          behavior: "deny",
+          message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+        });
     } catch {
-      return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+      return Promise.resolve({
+        behavior: "deny",
+        message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+      });
     }
     const revalidate = (): string | null => {
       if (
-        !calendarCardCurrent(req, turn.sessionId) ||
         ctx.signal.aborted ||
         ((safety || ctx.backendId === "claude" || ctx.backendId === "pi") && !ctx.current())
       )
         return STALE_SAFETY_ADMISSION;
+      // A Calendar card whose event changed since it was raised needs a fresh decision.
+      if (!calendarCardCurrent(req, turn.sessionId))
+        return SAFETY_ADMISSION_REFUSALS.evidence_changed;
       if (networkCard) {
         try {
           return networkCard.revalidate();
         } catch {
-          return STALE_SAFETY_ADMISSION;
+          return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
         }
       }
       try {
-        if (
-          safetyAdmissionRefusal(safety, snapshot) ||
-          (safety && snapshot && !sameSafetyAdmission(snapshot, safety.read()))
-        )
-          return STALE_SAFETY_ADMISSION;
+        const refusal = safetyAdmissionRefusal(safety, snapshot);
+        if (refusal) return refusal;
+        const cause = safety && snapshot ? safetyChangeCause(snapshot, safety.read()) : null;
+        if (cause) return SAFETY_ADMISSION_REFUSALS[cause];
       } catch {
-        return STALE_SAFETY_ADMISSION;
+        return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       }
       return null;
     };
-    if (revalidate()) return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+    const refused = revalidate();
+    if (refused) return Promise.resolve({ behavior: "deny", message: refused });
     if (snapshot) req = { ...req, admissionSnapshot: snapshot };
     // A native permission checkpoint delegates this particular operation to
     // the host validator. Invalid input never raises a generic approval card.
@@ -407,7 +418,10 @@ export function createPermissions(
           try {
             action = networkCard.evaluateChange();
           } catch {
-            action = { action: "withdraw", reason: STALE_SAFETY_ADMISSION };
+            action = {
+              action: "withdraw",
+              reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+            };
           }
           if (action === "noop") return;
           if (action.action === "update") {
@@ -440,10 +454,11 @@ export function createPermissions(
           );
           return;
         }
-        if (!revalidate()) return;
+        const withdrawn = revalidate();
+        if (!withdrawn) return;
         coordinator.expireApproval(
           req.toolUseId,
-          STALE_SAFETY_ADMISSION,
+          withdrawn,
           "safety_changed",
           (p) => p.turn === turn && p.request === req,
         );

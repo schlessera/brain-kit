@@ -9,7 +9,11 @@ import type {
   EffectiveGovernancePolicy,
   TrustMatch,
 } from "@schlessera/brain-common/internal/governance-policy";
-import { sameAuthority, STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import {
+  SAFETY_ADMISSION_REFUSALS,
+  sameAuthority,
+  STALE_SAFETY_ADMISSION,
+} from "@schlessera/brain-ui-sdk/internal";
 import {
   startEgressProxy,
   canonicalEgressHost,
@@ -781,7 +785,7 @@ export async function prepareTurnEgress(options: {
         !now.recordingAvailable &&
         (!now.recordingPending || now.operationRecordingAvailable === false)
       ) {
-        return STALE_SAFETY_ADMISSION;
+        return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       }
       if (initialSafety && !sameAuthority(now, initialSafety)) return STALE_SAFETY_ADMISSION;
       if (!now.authorityCurrent) return STALE_SAFETY_ADMISSION;
@@ -834,12 +838,14 @@ export async function prepareTurnEgress(options: {
         if (signal.aborted) return "The network request stopped waiting.";
         const refusal = checkRecordingAndAuthority();
         if (refusal) return refusal;
+        // A card whose evidence moved on is withdrawn as `evidence_changed` (#5711).
         if (expectedRevision !== undefined && expectedRevision !== currentRev)
-          return STALE_SAFETY_ADMISSION;
+          return SAFETY_ADMISSION_REFUSALS.evidence_changed;
         const liveClasses = readClasses();
-        if (liveClasses.some((cls) => !currentClasses.includes(cls))) return STALE_SAFETY_ADMISSION;
+        if (liveClasses.some((cls) => !currentClasses.includes(cls)))
+          return SAFETY_ADMISSION_REFUSALS.evidence_changed;
         const liveRev = computeCardRevision(destination, currentProjection(), liveClasses);
-        if (liveRev !== currentRev) return STALE_SAFETY_ADMISSION;
+        if (liveRev !== currentRev) return SAFETY_ADMISSION_REFUSALS.evidence_changed;
         return null;
       },
       onGrantedByGrant(_scope, grantedClasses) {
@@ -855,7 +861,11 @@ export async function prepareTurnEgress(options: {
           };
         }
         if (stillClaimed && !stillClaimed()) {
-          return { ok: false, cause: "safety_changed", reason: STALE_SAFETY_ADMISSION };
+          return {
+            ok: false,
+            cause: "safety_changed",
+            reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+          };
         }
         const approvedRev = currentRev;
         const approvedClasses = [...currentClasses];
@@ -891,7 +901,11 @@ export async function prepareTurnEgress(options: {
         // Origin or session grant: persist as host-owned `network_grant` off the event loop (#3595).
         // Standing grants require complete coverage; refuse if coverage is degraded or legacy.
         if (currentProjection().coverage.state !== "complete") {
-          return { ok: false, cause: "safety_changed", reason: STALE_SAFETY_ADMISSION };
+          return {
+            ok: false,
+            cause: "safety_changed",
+            reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+          };
         }
         const sid = options.sessionId();
         if (!sid || !db.query("SELECT 1 FROM sessions WHERE id=?").get(sid)) {
@@ -995,7 +1009,11 @@ export async function prepareTurnEgress(options: {
         }
         if (stillClaimed && !stillClaimed()) {
           await compensateRevoke();
-          return { ok: false, cause: "safety_changed", reason: STALE_SAFETY_ADMISSION };
+          return {
+            ok: false,
+            cause: "safety_changed",
+            reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+          };
         }
         const postRefusal = networkCard.revalidate(approvedRev);
         const liveClasses = readClasses();
@@ -1004,7 +1022,7 @@ export async function prepareTurnEgress(options: {
           return {
             ok: false,
             cause: "safety_changed",
-            reason: postRefusal ?? STALE_SAFETY_ADMISSION,
+            reason: postRefusal ?? SAFETY_ADMISSION_REFUSALS.evidence_changed,
           };
         }
         const liveGeneration = sessionHistoryGeneration(db, options.turnId, sid);

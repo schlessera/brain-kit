@@ -1,0 +1,212 @@
+/**
+ * The host's refusal record names the cause of a safety admission refusal
+ * (#5711): the Activity `approval_decision` and `approval_expired` events
+ * carry `safetyCause`, and the roadblock signature attributes it. The relays'
+ * `safety_changed` refusal uses the same per-cause message.
+ */
+import { describe, expect, test } from "bun:test";
+import {
+  SAFETY_ADMISSION_REFUSALS,
+  type AdmissionSafetySnapshot,
+  type SafetyAdmissionCause,
+} from "@schlessera/brain-ui-sdk/server";
+
+import { createTurnRecorder } from "../src/activity/recorder.js";
+import { createActivityStore } from "../src/activity/store.js";
+import { createUiDb } from "../src/db/client.js";
+import { queryGovernanceEvents } from "../src/governance/events.js";
+import { relayRecordingRefusal } from "../src/ws/session-run/backend-entry.js";
+import { createActivity } from "../src/ws/bridge-capabilities/activity.js";
+
+function recorded(turnId: string) {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db, { writer: "test" });
+  const recorder = createTurnRecorder({ store, governanceDb: db }, { turnId, sessionId: null });
+  return {
+    store,
+    recorder,
+    events: (eventType: string) =>
+      (store.snapshotRun(turnId)?.events ?? [])
+        .filter((event) => event.eventType === eventType)
+        .map((event) => event.payload as Record<string, unknown>),
+    roadblocks: () =>
+      queryGovernanceEvents(db, { turnId, kinds: ["roadblock"], limit: 50 }).map(
+        (event) => event.payload as { signature: string; category: string },
+      ),
+  };
+}
+
+/** A refused Edit, then a successful one: the refusal is the episode's first failure. */
+function refuseThenEdit(turn: ReturnType<typeof recorded>, reason: string) {
+  const { recorder } = turn;
+  const input = { file_path: "notes/ithaca.md", old_string: "suitors", new_string: "guests" };
+  recorder.observeFrame({ type: "tool_use_start", toolUseId: "e1", toolName: "Edit" });
+  recorder.observeFrame({ type: "tool_use_complete", toolUseId: "e1", toolName: "Edit", input });
+  recorder.observeActivity({
+    kind: "permission_denied",
+    toolUseId: "e1",
+    requestKind: "tool",
+    reason,
+  });
+  recorder.observeFrame({ type: "tool_result", toolUseId: "e1", output: reason, isError: true });
+  recorder.observeFrame({ type: "tool_use_start", toolUseId: "e2", toolName: "Edit" });
+  recorder.observeFrame({ type: "tool_use_complete", toolUseId: "e2", toolName: "Edit", input });
+  recorder.observeFrame({ type: "tool_result", toolUseId: "e2", output: "ok", isError: false });
+  recorder.finish("success");
+}
+
+describe("the host refusal record carries the safety cause (#5711)", () => {
+  for (const cause of Object.keys(SAFETY_ADMISSION_REFUSALS) as SafetyAdmissionCause[]) {
+    test(`${cause} is recorded on the denial and attributed by the roadblock`, () => {
+      const turn = recorded(`turn-${cause}`);
+      refuseThenEdit(turn, SAFETY_ADMISSION_REFUSALS[cause]);
+      expect(turn.store.getSpan("e1")?.outcome, `${cause}_SPAN_DENIED`).toBe("denied");
+      expect(turn.events("approval_decision"), `${cause}_DECISION_CARRIES_CAUSE`).toEqual([
+        { decision: "deny", requestKind: "tool", safetyCause: cause },
+      ]);
+      const [roadblock, ...rest] = turn.roadblocks();
+      expect(rest).toEqual([]);
+      expect(roadblock?.category).toBe("permission_denied");
+      expect(roadblock?.signature, `${cause}_ROADBLOCK_ATTRIBUTES_CAUSE`).toEndWith(
+        `|permission_denied safety ${cause}`,
+      );
+    });
+  }
+
+  test("any other denial reason records no cause", () => {
+    for (const reason of [
+      "This turn has no way to ask anyone for permission.",
+      // Text that only quotes a fixed message attributes nothing.
+      `Hook said: ${SAFETY_ADMISSION_REFUSALS.authority_changed}`,
+    ]) {
+      const turn = recorded("turn-other");
+      refuseThenEdit(turn, reason);
+      expect(turn.events("approval_decision")).toEqual([{ decision: "deny", requestKind: "tool" }]);
+      expect(turn.roadblocks()[0]?.signature).toEndWith("|permission_denied denied");
+    }
+  });
+
+  test("a card withdrawn for a safety cause records it on its expiry", () => {
+    const turn = recorded("turn-withdrawn");
+    turn.recorder.observeFrame({ type: "tool_use_start", toolUseId: "n1", toolName: "Bash" });
+    turn.recorder.onApprovalDecision("n1", "expire", "command", undefined, undefined, {
+      cause: "safety_changed",
+      reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+      outcome: "cancelled",
+    } as never);
+    turn.recorder.finish("success");
+    expect(turn.events("approval_expired")).toEqual([
+      {
+        requestKind: "command",
+        cause: "safety_changed",
+        reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+        safetyCause: "evidence_changed",
+      },
+    ]);
+  });
+});
+
+describe("the relays' safety_changed refusal uses the cause message (#5711)", () => {
+  const HEALTHY: AdmissionSafetySnapshot = {
+    evidenceRevision: "1",
+    trustRevision: "1",
+    authorityEpoch: "1",
+    scope: "ithaca",
+    policyHash: null,
+    restricted: false,
+    recordingAvailable: true,
+    recordingPending: false,
+    operationRecordingAvailable: true,
+    authorityCurrent: true,
+  };
+  const current = () => true;
+
+  test("each cause it can see refuses with its own message", () => {
+    expect(
+      relayRecordingRefusal({ ...HEALTHY, authorityEpoch: "2" }, HEALTHY, current),
+      "RELAY_AUTHORITY",
+    ).toEqual({
+      allowed: false,
+      cause: "safety_changed",
+      message: SAFETY_ADMISSION_REFUSALS.authority_changed,
+    });
+    expect(
+      relayRecordingRefusal(
+        { ...HEALTHY, recordingAvailable: false, recordingPending: true },
+        HEALTHY,
+        current,
+      ),
+      "RELAY_PENDING",
+    ).toEqual({
+      allowed: false,
+      cause: "safety_changed",
+      message: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    });
+    expect(
+      relayRecordingRefusal({ ...HEALTHY, recordingAvailable: false }, HEALTHY, current),
+      "RELAY_SHARED_RECORDER_LOST",
+    ).toEqual({
+      allowed: false,
+      cause: "safety_changed",
+      message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    });
+  });
+
+  test("this turn's own recording loss stays egress_unavailable, and health admits", () => {
+    expect(
+      relayRecordingRefusal(
+        { ...HEALTHY, recordingAvailable: false, operationRecordingAvailable: false },
+        HEALTHY,
+        current,
+      ),
+    ).toEqual({
+      allowed: false,
+      cause: "egress_unavailable",
+      message: "Input recording is unavailable; the turn was stopped.",
+    });
+    expect(relayRecordingRefusal(HEALTHY, HEALTHY, current)).toBeNull();
+    expect(relayRecordingRefusal(HEALTHY, HEALTHY, () => false)?.cause).toBe("egress_unavailable");
+  });
+});
+
+describe("a voice turn's posture outcome (#5711)", () => {
+  test("a safety admission refusal is not published as the voice posture's denial", () => {
+    const outcomes = new Map<string, unknown>();
+    const activity = createActivity(
+      {
+        host: {
+          coordinator: {
+            resolvedApprovals: outcomes,
+            recordApprovalOutcome: (id: string, record: unknown) => outcomes.set(id, record),
+          },
+          catalog: undefined,
+        },
+        turn: { turnId: "voyage", sessionId: "ithaca" },
+        turnId: "voyage",
+        principalId: "odysseus",
+        signal: new AbortController().signal,
+        work: { posture: "voice" },
+        principalIsAuthorized: () => true,
+      } as never,
+      {} as never,
+      {},
+    ).activity;
+    activity({
+      kind: "permission_denied",
+      toolUseId: "safety",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    });
+    activity({
+      kind: "permission_denied",
+      toolUseId: "posture",
+      requestKind: "tool",
+      reason: "This turn has no way to ask anyone for permission.",
+    });
+    expect(outcomes.get("safety"), "SAFETY_REFUSAL_IS_NOT_A_POSTURE_DENIAL").toBeUndefined();
+    expect(outcomes.get("posture"), "POSTURE_REFUSAL_STILL_PUBLISHES").toMatchObject({
+      outcome: "denied",
+      reason: "voice_posture",
+    });
+  });
+});
