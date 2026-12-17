@@ -1762,7 +1762,7 @@ guarantee, but its authority, refusals and write path are pinned by
 - `destination` is a repo-relative brain path. It is refused with 422 when it
   leaves the brain (`destination_outside_brain`), is malformed
   (`destination_invalid`), lies under `.brain/`, `.brain-index/` or
-  `.brain-cache/` (`destination_brain_internal`), or under `.git/`, a root
+  `.brain-cache/` (`destination_brain_internal`), or under any `.git` folder at any depth (the brain's own or a nested checkout's, which the change journal does not record), a root
   `.env*` name, any `PROTECTED_TIER_A` or `PROTECTED_TIER_B` entry or the
   policy's `protect` entries (`destination_protected`, compared without
   case; the `protect` entries come from the policy reader turns are admitted

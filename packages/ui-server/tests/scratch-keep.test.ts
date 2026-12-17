@@ -433,6 +433,11 @@ const protectedCases = [
   ...[...PROTECTED_TIER_A, ...PROTECTED_TIER_B].flatMap((entry) => [entry, `${entry}/raft.md`]),
   ".git/objects/raft.md",
   ".git/HEAD",
+  // A nested repository's internals too (the journal records nothing under any `.git`).
+  "workspaces/argo/.git/config",
+  "deliverables/.git/config",
+  "deliverables/.git/HEAD",
+  "deliverables/.GIT/hooks/post-checkout",
   ".env",
   ".env.local",
   ".ENV.production",
@@ -557,6 +562,14 @@ test("a journal that fails after the copy is in place answers kept, with an inco
     "incomplete",
   ]);
   expect(readFileSync(join(f.root, "deliverables/raft-brief.html"), "utf8")).toBe(BRIEF_HTML);
+});
+
+test("a file name of 255 bytes is kept: the private copy's name does not grow with it", async () => {
+  const f = await setup();
+  const name = `${"r".repeat(250)}.html`;
+  const r = await f.keepAs({ source: BRIEF, destination: `deliverables/${name}` });
+  expect(r.status, "KEEP_LONG_NAME").toBe(201);
+  expect(readFileSync(join(f.root, "deliverables", name), "utf8")).toBe(BRIEF_HTML);
 });
 
 test("replace does not turn a folder into a file", async () => {

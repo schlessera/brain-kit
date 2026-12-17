@@ -180,8 +180,10 @@ function destinationRefusal(
   if (parts === null) return "destination_invalid";
   if ([".brain", INDEX_DIR, CACHE_DIR].some((dir) => under(destination, dir)))
     return "destination_brain_internal";
+  // Any repository's internals, the brain's own or a nested checkout's: a `.git` folder holds
+  // configuration that runs code, and the change journal records nothing under one.
   if (
-    under(destination, ".git") ||
+    parts.some((part) => part.toLowerCase() === ".git") ||
     isEnvName(parts[0]!.toLowerCase()) ||
     [...PROTECTED_TIER_A, ...PROTECTED_TIER_B, ...protect].some((entry) =>
       under(destination, entry),
@@ -406,7 +408,8 @@ export function createScratchKeep(options: ScratchKeepOptions) {
         destination.open.push(openSync(at(dir, part), DIRECTORY));
       }
       const dir = destination.open[destination.open.length - 1]!;
-      temporary = `.${destination.name}.${randomUUID()}.keep`;
+      // The private name never embeds the file's own: any name the destination accepts fits beside it.
+      temporary = `.keep-${randomUUID()}`;
       const fd = openSync(
         at(dir, temporary),
         constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
