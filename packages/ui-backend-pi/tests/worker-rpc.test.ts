@@ -824,9 +824,8 @@ test.each([
 );
 
 test("a bash call's result carries the host note on the Network cards it raised, and records it (#5710)", async () => {
-  const { createShellNetworkWindows } = await import(
-    "../../ui-server/src/ws/bridge-capabilities/shell-network.js"
-  );
+  const { createShellNetworkWindows } =
+    await import("../../ui-server/src/ws/bridge-capabilities/shell-network.js");
   const windows = createShellNetworkWindows();
   const recorded: string[] = [];
   const { dispatch } = harness(

@@ -86,14 +86,19 @@ describe("the note's wording (#5710)", () => {
     expect(shellNoteHost("ithaca example\n"), "NO_RAW_CONTROL_OR_SPACE").not.toMatch(/[\s]/);
     const hosts = Array.from({ length: SHELL_NOTE_MAX_HOSTS + 3 }, (_, i) => `isle-${i}.example`);
     const note = shellNetworkNote(
-      [...hosts.map((host) => ({ host, state: "pending" as const })), { host: long, state: "withdrawn" }],
+      [
+        ...hosts.map((host) => ({ host, state: "pending" as const })),
+        { host: long, state: "withdrawn" },
+      ],
       false,
     )!;
     expect(note, "CAP_AND_N_MORE").toContain(", and 4 more.");
     expect(note.match(/\(still pending\)|\(withdrawn\)/g), "AT_MOST_CAP_HOSTS").toHaveLength(
       SHELL_NOTE_MAX_HOSTS,
     );
-    expect(note, "LONG_HOST_SHOWN_CUT").toContain(`${"a".repeat(SHELL_NOTE_MAX_HOST_CHARS - 3)}...`);
+    expect(note, "LONG_HOST_SHOWN_CUT").toContain(
+      `${"a".repeat(SHELL_NOTE_MAX_HOST_CHARS - 3)}...`,
+    );
     expect(note.length, "NOTE_BOUNDED").toBeLessThan(
       200 + SHELL_NOTE_MAX_HOSTS * (SHELL_NOTE_MAX_HOST_CHARS + 20),
     );

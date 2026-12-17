@@ -1075,7 +1075,10 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
       const ready = new TextDecoder().decode((await reader.read()).value);
       childPid = Number(/^ready (\d+)/.exec(ready)?.[1]);
       expect(childPid, "CHILD_STARTED").toBeGreaterThan(0);
-      await waitFor(() => h.cards().length === 4, () => JSON.stringify(h.cards()));
+      await waitFor(
+        () => h.cards().length === 4,
+        () => JSON.stringify(h.cards()),
+      );
       const byHost = new Map(h.cards().map((card) => [String(card.input.host), card]));
       const parentCards = parentIslands.map((island) => byHost.get(island.url.hostname)!);
       const childCard = byHost.get(childIsland!.url.hostname)!;
@@ -1105,14 +1108,18 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
 
       process.kill(childPid, "SIGKILL");
       const killedAt = performance.now();
-      await waitFor(() => sentAt.has(childCard.toolUseId), () => JSON.stringify(h.resolutions()));
+      await waitFor(
+        () => sentAt.has(childCard.toolUseId),
+        () => JSON.stringify(h.resolutions()),
+      );
       expect(
         h.resolutions().find((r) => r.toolUseId === childCard.toolUseId),
         "CHILD_CARD_EXPIRES_OPERATION_CANCELLED",
       ).toMatchObject({ outcome: "expired", expiryCause: "operation_cancelled" });
-      expect(sentAt.get(childCard.toolUseId)! - killedAt, "CHILD_CARD_EXPIRY_BOUND_MS").toBeLessThan(
-        1_000,
-      );
+      expect(
+        sentAt.get(childCard.toolUseId)! - killedAt,
+        "CHILD_CARD_EXPIRY_BOUND_MS",
+      ).toBeLessThan(1_000);
       childPid = undefined;
     } finally {
       if (childPid) process.kill(childPid, "SIGKILL");
@@ -1196,7 +1203,10 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
       await shell.start("render");
       clients.push(connectTo(h.egress.socketPath, islands[0]!.url.host));
       clients.push(connectTo(h.egress.socketPath, islands[1]!.url.host));
-      await waitFor(() => h.cards().length === 3, () => JSON.stringify(h.cards()));
+      await waitFor(
+        () => h.cards().length === 3,
+        () => JSON.stringify(h.cards()),
+      );
       const withdrawn = h.cards()[2]!;
       clients[2]!.destroy();
       await waitFor(
@@ -1263,7 +1273,10 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
       await shell.start("second");
       clients.push(connectTo(h.egress.socketPath, island.url.host));
       clients.push(connectTo(h.egress.socketPath, island.url.host));
-      await waitFor(() => h.cards().length === 2, () => JSON.stringify(h.cards()));
+      await waitFor(
+        () => h.cards().length === 2,
+        () => JSON.stringify(h.cards()),
+      );
       for (const id of ["first", "second"])
         expect(await shell.finish(id), `OVERLAP_COUNT_ONLY_${id}`).toEqual({
           continue: true,
