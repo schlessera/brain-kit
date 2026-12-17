@@ -21,14 +21,18 @@ push a day and still did not act:
 `notification_intents` is updated in place on every failing run: the run it
 opens, the failure count, when the streak began and the latest error tail. Its
 next success resolves it, acknowledged or not. The next failure after that
-starts a new item.
+starts a new item. A failing run that started before a later success (an
+orphan closed late) raises nothing: the job has recovered since.
 
 **The streak comes from `cron_runs`**, which is never pruned, so the count and
 age cover the whole outage. A `running` row the job has moved past died
 without finishing and counts as a failure; the job's latest row, while
-running, is in progress and counts as neither. A job-named failure with no
-`cron_runs` history (ui-sync, the journal scrub) keeps the span streak, and its
-item says it counts only the retained days of activity.
+running, is in progress and counts as neither, so a job with `cron_runs`
+history whose only run since its last success is still running raises
+nothing. A job-named failure with no `cron_runs` history (ui-sync, the journal
+scrub) keeps the span streak, and its item says it counts only the retained
+days of activity, even for a single failure. Pruned span detail never splits
+such an item; only a success resolves it.
 
 **The cadence.** A failing job pushes:
 
@@ -36,8 +40,8 @@ item says it counts only the retained days of activity.
 | --- | --- |
 | First failure | The item is created. |
 | Third consecutive failure | Not while the item is acknowledged. |
-| Error signature changes | Titled `<job> is failing differently`; at most one per job per 24 hours. Further changes inside that window update the item only. |
-| Weekly reminder | The first failing run at least 7 days after the run that last pushed, of any kind (or after the first failure, if none pushed). |
+| Error signature changes | Titled `<job> is failing differently`; at most one per job per 24 hours, across the job's items. Further changes inside that window update the item only. |
+| Weekly reminder | The first failing run at least 7 days after the run that last pushed for the job, of any kind and on any of its items (or after the item's first failure, if the job never pushed). |
 
 Times are run start times, so the cadence follows the job's schedule rather
 than when the notifier noticed. A daily job failing from day 0 pushes on days
@@ -51,7 +55,8 @@ keep updating meanwhile.
 but is no push, and does not move the weekly anchor.
 
 **The error signature** is the first line of the redacted error, with ISO
-timestamps, UUIDs, hex ids and digit runs of four or more replaced by
+timestamps, UUIDs, hex ids (`0x…`, mixed digits and letters, or eight or more
+hex letters) and digit runs of four or more replaced by
 placeholders, a path through `/tmp`, a turn's temp area or a checkpoint
 replaced by one placeholder, and whitespace collapsed. Exit codes and other
 short numbers stay, so `exit code 1` and `exit code 128` differ.
@@ -63,9 +68,17 @@ bounded to its last 500 characters. It is served only on the owner-only
 minimal (#3354): title and body name the job, an outcome word, and the
 count and age, never error text.
 
+**Delivery.** An item raised again is queued like a new one and lists in the
+inbox by its latest push. A delivery still in flight when the item is raised
+again settles without overwriting the newer push, and updating an item never
+postpones the retry of a failed delivery.
+
 ## Scope
 
-Sessions, compute jobs and one-off runs keep the tag's 12-hour quiet window.
+Sessions, compute jobs and one-off runs keep the tag's 12-hour quiet window. A
+compute job named like a scheduled job shares its tag text, but neither path
+touches the other's rows. On upgrade, a failure intent whose run was a cron
+run becomes its job's item.
 The global creation rate cap is unchanged and applies when an item is created.
 A job that silently stops being scheduled is #5714.
 

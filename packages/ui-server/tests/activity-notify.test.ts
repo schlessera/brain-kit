@@ -157,7 +157,9 @@ describe("activity notifier", () => {
       notifier.tick(day1 + 60_000);
       const first = notifier.inbox();
       expect(first).toHaveLength(1);
-      expect(first[0]!.body).toBe("Open to see the run.");
+      expect(first[0]!.body).toBe(
+        "Failed once. Counted from the last 7 days of activity. Open to see the run.",
+      );
       // Delivered by push, never acknowledged in Activity.
       notifier.markDelivered(first[0]!.id, "sent");
 
@@ -189,7 +191,9 @@ describe("activity notifier", () => {
       failCron(store, "after-ok", "sync", day1 + 3 * DAY);
       notifier.tick(day1 + 3 * DAY + 60_000);
       expect(notifier.inbox()[0]!.runId).toBe("after-ok");
-      expect(notifier.inbox()[0]!.body).toBe("Open to see the run.");
+      expect(notifier.inbox()[0]!.body).toBe(
+        "Failed once. Counted from the last 7 days of activity. Open to see the run.",
+      );
       expect(notifier.inbox()).toHaveLength(1);
     } finally {
       db.close();

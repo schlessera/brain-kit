@@ -20,8 +20,15 @@ ALTER TABLE notification_intents ADD COLUMN last_changed_at INTEGER;
 ALTER TABLE notification_intents ADD COLUMN push_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE notification_intents ADD COLUMN resolved_at INTEGER;
 
--- Rows written before items existed: an acknowledged or superseded failure
--- is settled history. A live one stays its job's open item; the notifier
--- reads its missing item columns from created_at and a count of one.
+-- Rows written before items existed. A scheduled job's failure (its run's
+-- rollup is a cron run) becomes that job's item, covering every run up to its
+-- last update, so a replayed cursor never raises a run it already coalesced.
+-- Other failures (sessions, compute jobs) stay plain intents. An acknowledged
+-- or superseded failure is settled history; a live one stays its job's open
+-- item, read as a count of one until its next failure.
+UPDATE notification_intents
+  SET first_failed_at = created_at, last_failed_at = updated_at
+  WHERE kind = 'failure'
+    AND run_id IN (SELECT run_id FROM activity_run_rollups WHERE origin = 'cron');
 UPDATE notification_intents SET resolved_at = updated_at
   WHERE kind = 'failure' AND acknowledged = 1;

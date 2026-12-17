@@ -55,8 +55,8 @@ export function setup(db: Database) {
       }
       return records.splice(0);
     },
-    markDelivered: (id: number, status: "sent" | "send_failed") =>
-      notifier.markDelivered(id, status),
+    markDelivered: (id: number, status: "sent" | "send_failed", pushCount?: number) =>
+      notifier.markDelivered(id, status, pushCount),
     acknowledge: (id: number) => notifier.acknowledge(id),
     acknowledgeAll: () => notifier.acknowledgeAll(),
     pruneAcknowledged: (olderThanMs: number) => notifier.pruneAcknowledged(olderThanMs),
@@ -121,7 +121,7 @@ export function createOffloopNotifier(
     },
     inbox: (limit) => reads.inbox(limit),
     pending: (limit) => reads.pending(limit),
-    markDelivered: (id, status) => call("markDelivered", id, status),
+    markDelivered: (id, status, pushCount) => call("markDelivered", id, status, pushCount),
     acknowledge: (id) => call("acknowledge", id),
     acknowledgeAll: () => call("acknowledgeAll"),
     pruneAcknowledged: (olderThanMs) => call("pruneAcknowledged", olderThanMs),

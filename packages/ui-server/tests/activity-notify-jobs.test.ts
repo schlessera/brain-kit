@@ -243,22 +243,57 @@ describe("scheduled job failure items (#5699)", () => {
   test("an upgrade keeps a live pre-item failure as the job's item and settles acknowledged ones", async () => {
     const { db, store, notifier, pushes, tick } = setup();
     try {
-      // Intents the previous notifier wrote: one live and delivered, one dismissed.
+      // Runs the previous notifier saw, and the intents it wrote for them:
+      // one live and delivered, one dismissed.
       const legacy = db.query(
         `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
          VALUES (?, 'failure', ?, ?, 'Open to see the run.', 'sent', ?, ?, ?)`,
       );
-      legacy.run("cron-scrape-old", "failure:scrape", "scrape failed", 0, T0 + 60_000, T0 + 60_000);
-      legacy.run("cron-loom-old", "failure:loom", "loom failed", 1, T0 + 60_000, T0 + 60_000);
-      // The migration's own upgrade statement, as it ran on those rows.
+      for (const [job, acknowledged] of [
+        ["scrape", 0],
+        ["loom", 1],
+      ] as const) {
+        const runId = run(db, store, job, T0);
+        store.rollupRun(runId);
+        legacy.run(
+          runId,
+          `failure:${job}`,
+          `${job} failed`,
+          acknowledged,
+          T0 + 60_000,
+          T0 + 60_000,
+        );
+      }
+      // A session's failure is no job's item.
+      store.startSpan({
+        spanId: "turn-old",
+        runId: "turn-old",
+        name: "invoke_agent",
+        kind: "turn",
+        origin: "session",
+        sessionId: "voyage",
+        startedAt: T0,
+      });
+      store.endSpan("turn-old", { outcome: "error", endedAt: T0 + 1000 });
+      store.rollupRun("turn-old");
+      legacy.run("turn-old", "failure:voyage", "invoke_agent failed", 0, T0 + 60_000, T0 + 60_000);
+      // The migration's own upgrade statements, as they ran on those rows.
       const sql = readFileSync(
         new URL("../migrations/128_notification_failure_items.sql", import.meta.url),
         "utf8",
       );
       db.exec(sql.slice(sql.indexOf("-- Rows written before items existed")));
-      db.query(
-        "INSERT INTO cron_runs (job_name, started_at, status, error_message) VALUES ('scrape', ?, 'error', 'x'), ('loom', ?, 'error', 'x')",
-      ).run(T0, T0);
+      expect(
+        db
+          .query(
+            "SELECT tag, first_failed_at IS NOT NULL AS item FROM notification_intents ORDER BY id",
+          )
+          .all(),
+      ).toEqual([
+        { tag: "failure:scrape", item: 1 },
+        { tag: "failure:loom", item: 1 },
+        { tag: "failure:voyage", item: 0 },
+      ]);
 
       run(db, store, "scrape", T0 + DAY);
       run(db, store, "loom", T0 + DAY);
@@ -272,7 +307,9 @@ describe("scheduled job failure items (#5699)", () => {
       ]);
       // Only the new item pushed: the live one was already delivered.
       expect(pushes.map((p) => p.title)).toEqual(["loom failed"]);
-      expect(notifier.inbox()).toHaveLength(2);
+      expect(notifier.inbox()).toHaveLength(3);
+      // The session's intent exposes no item fields.
+      expect(notifier.inbox().find((i) => i.tag === "failure:voyage")!.failures).toBeUndefined();
     } finally {
       db.close();
     }
@@ -570,8 +607,9 @@ describe("review findings on #6381 (#5699)", () => {
       await tick(T0 + DAY + 60_000);
       store.endSpan("orphan:root", { outcome: "interrupted", endedAt: T0 + DAY + HOUR });
       await tick(T0 + DAY + 2 * HOUR);
-      expect(notifier.inbox()).toHaveLength(0);
-      expect(pushes).toHaveLength(0);
+      // The watchdog flagged the hung run as stuck; that notice is not the failure.
+      expect(notifier.inbox().filter((i) => i.kind === "failure")).toHaveLength(0);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape is taking unusually long"]);
     } finally {
       db.close();
     }
@@ -682,6 +720,60 @@ describe("review findings on #6381 (#5699)", () => {
       expect(notifier.inbox()[0]!.body).toBe(
         "Failed once. Counted from the last 7 days of activity. Open to see the run.",
       );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a compute failure named like a job neither coalesces onto nor dismisses the job's item", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      run(db, store, "validate", T0);
+      await tick(T0 + 60_000);
+      const job = notifier.inbox()[0]!.id;
+      const compute = async (runId: string, at: number) => {
+        store.startSpan({
+          spanId: runId,
+          runId,
+          name: "compute",
+          kind: "tool",
+          origin: "compute",
+          sessionId: "voyage",
+          jobName: "validate",
+          startedAt: at,
+        });
+        store.endSpan(runId, { outcome: "error", endedAt: at + 1000 });
+        await tick(at + 60_000);
+      };
+      // Inside the job item's quiet window, and after it.
+      await compute("compute-1", T0 + HOUR);
+      await compute("compute-2", T0 + DAY);
+      const inbox = notifier.inbox();
+      expect(inbox.map((i) => i.id)).toContain(job);
+      expect(inbox.map((i) => i.runId)).toContain("compute-2");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the weekly reminder counts from the job's last push, across its items", async () => {
+    let watching = false;
+    const { db, store, pushes, tick } = setup({ watched: () => watching });
+    try {
+      run(db, store, "scrape", T0);
+      await tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + DAY, { status: "success" });
+      await tick(T0 + DAY + 60_000);
+      // The next outage starts while the owner watches: its item never pushed.
+      watching = true;
+      run(db, store, "scrape", T0 + 3 * DAY);
+      await tick(T0 + 3 * DAY + 60_000);
+      watching = false;
+      expect(pushes).toHaveLength(1);
+      // A week after the job's last push, though five days into this item.
+      run(db, store, "scrape", T0 + 8 * DAY);
+      await tick(T0 + 8 * DAY + 60_000);
+      expect(pushes).toHaveLength(2);
     } finally {
       db.close();
     }

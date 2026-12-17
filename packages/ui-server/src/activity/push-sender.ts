@@ -336,7 +336,11 @@ export function createPushSender(
           ...touched.map((endpoint) => Promise.resolve().then(() => writes.touch(endpoint, at))),
           ...dead.map((endpoint) => Promise.resolve().then(() => writes.drop(endpoint))),
         ]);
-        await notifier.markDelivered(intent.id, delivered > 0 ? "sent" : "send_failed");
+        await notifier.markDelivered(
+          intent.id,
+          delivered > 0 ? "sent" : "send_failed",
+          intent.pushCount,
+        );
         if (delivered === 0) {
           // Every device failed — the all-devices signal (invalid VAPID after
           // a restore, typically). Loud, because it is silent on every phone.
