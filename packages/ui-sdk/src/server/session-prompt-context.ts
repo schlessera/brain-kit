@@ -33,6 +33,8 @@ interface OwnedTurn {
   original: string;
   wireDigest: string;
   facts?: SessionPromptFacts;
+  /** The once-per-chat facts this turn carried; its first acknowledgement latches them (#5715). */
+  once?: SessionPromptFacts;
   providerId?: string;
 }
 /**
@@ -48,12 +50,18 @@ interface Snapshot {
   calendarInvitations?: true;
   calendarFreeBusyGuidance?: true;
   delivered: SessionPromptFacts;
+  /** Once-per-chat facts queued for the next turn and not yet acknowledged (#5715). */
+  oncePending?: SessionPromptFacts;
+  /** Keys of once-per-chat facts already delivered: never queued again in this chat. */
+  onceDelivered?: string[];
   turns: Record<string, OwnedTurn>;
   [carried: string]: unknown;
 }
 const OWN_KEYS = new Set([
   "append",
   "delivered",
+  "oncePending",
+  "onceDelivered",
   "turns",
   "calendarTools",
   "calendarWrites",
@@ -185,6 +193,27 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       }
       return state.append;
     },
+    /**
+     * Queues a once-per-chat fact (#5715): the next prepared turn carries it
+     * after the changed facts, and once a turn that carried it is acknowledged
+     * it is never queued again in this chat. It never enters `delivered`, so
+     * its absence from a later turn says nothing. `value` runs only when the
+     * fact could still be queued; undefined queues nothing. Whether it queued.
+     */
+    queueOnce(key: string, value: () => string | undefined): boolean {
+      const state = read();
+      // Own keys only: a key such as `constructor` is no queued fact.
+      if (
+        state.onceDelivered?.includes(key) ||
+        (state.oncePending !== undefined && Object.hasOwn(state.oncePending, key))
+      )
+        return false;
+      const text = value();
+      if (text === undefined) return false;
+      state.oncePending = { ...state.oncePending, [key]: text };
+      write(state);
+      return true;
+    },
     prepare(original: string, facts: SessionPromptFacts): { id: string; text: string } {
       const state = read();
       const changed = Object.entries(facts).filter(
@@ -194,12 +223,20 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
         if (!(key in facts))
           changed.push([key, "No current host notice; the previous notice no longer applies."]);
       }
+      // A queued fact rides every turn until one carrying it is acknowledged.
+      const once = Object.entries(state.oncePending ?? {});
+      changed.push(...once);
       const id = randomUUID();
       const text = changed.length
         ? `${original}${HOST_CONTEXT_OPEN}${changed.map(([key, value]) => `${key}: ${value}`).join("\n")}${HOST_CONTEXT_CLOSE}`
         : original;
       // Store ownership before releasing bytes. A failed/withheld send does not advance delivered facts.
-      state.turns[id] = { original, wireDigest: digest(text), facts };
+      state.turns[id] = {
+        original,
+        wireDigest: digest(text),
+        facts,
+        ...(once.length ? { once: Object.fromEntries(once) } : {}),
+      };
       write(state);
       return { id, text };
     },
@@ -213,6 +250,15 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       if (turn.facts) {
         state.delivered = { ...turn.facts };
         delete turn.facts;
+      }
+      if (turn.once) {
+        const latched = new Set(state.onceDelivered);
+        for (const key of Object.keys(turn.once)) {
+          latched.add(key);
+          if (state.oncePending) delete state.oncePending[key];
+        }
+        state.onceDelivered = [...latched];
+        delete turn.once;
       }
       write(state);
     },

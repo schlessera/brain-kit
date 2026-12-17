@@ -145,6 +145,12 @@ export interface TurnRecorder {
   readonly runId: string;
   observeFrame(msg: ServerMessage): void;
   observeActivity(event: BackendActivityEvent): void;
+  /**
+   * The host Network note a shell call's result was given (#5710). Pi appends it
+   * to the result's text, so roadblock classification removes exactly this
+   * note, and only from the end of that call's result.
+   */
+  shellNoteAppended?(toolUseId: string, note: string): void;
   /** Successful server checkpoint followed by a normal backend unwind. */
   recordAutonomousStop(): void;
   /** Record that this turn's principal was revoked while work kept running. */
@@ -236,6 +242,8 @@ export function createTurnRecorder(
     inherits?: readonly string[];
   },
 ): TurnRecorder {
+  /** The host Network note each shell call's result was given (#5710). */
+  const shellNotes = new Map<string, string>();
   const { onWrite: wrote, log, runtime } = deps;
   const runId = turn.turnId;
   const rootSpanId = `${runId}:turn`;
@@ -495,6 +503,9 @@ export function createTurnRecorder(
   }
 
   return {
+    shellNoteAppended(toolUseId, note) {
+      if (!finished) shellNotes.set(toolUseId, note);
+    },
     settled: () => writes.settled(),
     setMainModel(model) {
       if (!finished) mainModel = model;
@@ -763,7 +774,10 @@ export function createTurnRecorder(
                 ? msg.isError
                   ? GOOGLE_CHAT_SUBAGENT_ERROR_REASON
                   : ""
-                : headAndTail(msg.output);
+                : // A shell result's host Network note is not its command's output (#5710).
+                  headAndTail(
+                    withoutShellNote(traced.tool, shellNotes.get(msg.toolUseId), msg.output),
+                  );
               traced.isError = msg.isError;
               traced.endedAt = Date.now();
             }
@@ -1435,6 +1449,19 @@ function boundedInput(input: Record<string, unknown>): Record<string, unknown> {
             : text;
   }
   return out;
+}
+
+/**
+ * A shell result as its command wrote it (#5710): without the host Network note
+ * the host gave this call, which Pi appends as the result's last paragraph.
+ * Claude delivers its note apart from the tool's output, so its `Bash` result
+ * is never cut, and text the command printed itself is never removed.
+ */
+function withoutShellNote(tool: string, note: string | undefined, output: string): string {
+  const appended = note === undefined ? undefined : `\n\n${note}`;
+  return tool === "bash" && appended && output.endsWith(appended)
+    ? output.slice(0, -appended.length)
+    : output;
 }
 
 /** Enough of a result to classify it: errors print early, exit lines print last. */

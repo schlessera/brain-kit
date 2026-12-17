@@ -458,6 +458,22 @@ export interface BackendBridge {
   /** Synchronous server checkpoint before a no-grant denial; never an approval promise. */
   checkpointPermission?(req: PermissionRequest): void;
   requestPermission(req: PermissionRequest): Promise<PermissionDecision>;
+  /**
+   * @internal The Network cards one shell call raised while it ran (#5710).
+   * `begin` opens one admission's window when the backend admits a shell
+   * call (`admission` counts the runtime's admissions of one id from 1; a
+   * second one while the first runs is another call), `discard` closes that
+   * admission's window (the latest when omitted) without a note when the
+   * backend refuses it, and `end` closes the earliest when a result returns,
+   * answering the fixed host note to append to that result, or null when its
+   * window raised no card.
+   * The note never carries ids, receipts or display data. Never a grant.
+   */
+  shellNetwork?: {
+    begin(toolUseId: string, admission?: number): void;
+    discard(toolUseId: string, admission?: number): void;
+    end(toolUseId: string): string | null;
+  };
   askUser?(requestId: string, questions: AskUserQuestion[]): Promise<AskUserResult>;
   /**
    * Ask the user to place every item of a list on one scale, in one card.
@@ -1025,7 +1041,11 @@ export interface StartTurnRequest {
    * model can size its work to the cap instead of discovering it mid-flight.
    */
   turnBudgetMs?: number;
-  /** Host remaining turn list-price budget; Claude uses its SDK backstop. */
+  /**
+   * A turn list-price budget for Claude's SDK backstop. The brain-kit host does
+   * not set it: the runtime then shows the model a USD-budget reminder on
+   * every request (#5696). The host's own mid-turn block is the USD stop.
+   */
   maxBudgetUsd?: number;
   bridge: BackendBridge;
   /**

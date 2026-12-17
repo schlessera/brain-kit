@@ -2113,7 +2113,8 @@ describe("turn budget in the current tail", () => {
 
 mockWorkerHostForSdkStream();
 
-test("the admitted remaining USD budget reaches Claude's SDK backstop and its stop reports host control", async () => {
+// #5696: the brain-kit host no longer sets it; an explicit value still reaches the SDK.
+test("an explicit USD budget reaches Claude's SDK backstop and its stop reports host control", async () => {
   let captured: number | undefined;
   const events: import("@schlessera/brain-ui-sdk/server").BackendActivityEvent[] = [];
   async function* stream(options: Options): AsyncGenerator<unknown> {

@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
+
 import { catalogMissing, inputFor, readCatalog } from "../src/google/mcp/tools.js";
 import { outputs } from "../src/google/mcp/codecs.js";
 import {
   calendarEscalations,
+  calendarDay,
+  calendarRange,
+  sameCalendarTime,
+  readableEventPage,
   classifyGoogleCall,
   structuredCalendar,
   structuredCalendarEvent,
@@ -308,6 +313,9 @@ test("calendar structured projections omit raw ids, guests, titles and page toke
 });
 
 test("calendar slot projection accepts both time shapes and strips extra fields even without omittedAttendees", () => {
+  expect(() =>
+    structuredCalendarSuggestions({ timeSlots: [{ start: guest, end, duration_minutes: 60 }] }),
+  ).toThrow();
   for (const slot of [
     { start: { dateTime: start }, end: { dateTime: end } },
     { startTime: start, endTime: end, durationMinutes: 60 },
@@ -315,9 +323,7 @@ test("calendar slot projection accepts both time shapes and strips extra fields 
     const result = outputs.suggest_time.parse({
       timeSlots: [{ ...slot, title: "Raft", email: guest }],
     });
-    expect(() =>
-      structuredCalendarSuggestions({ timeSlots: [{ start: guest, end, duration_minutes: 60 }] }),
-    ).toThrow();
+    expect(result.timeSlots).toEqual([{ start, end, duration_minutes: 60 }]);
     const extra = { ...result.timeSlots[0]!, title: "Raft", email: guest };
     expect(structuredCalendarSuggestions({ ...result, timeSlots: [extra] })).toEqual({
       slots: [{ start, end, duration_minutes: 60 }],
@@ -898,7 +904,7 @@ test("shared Calendar reads return an empty agenda and complete busy coverage wi
     expect(await agenda()).toMatchObject({ kind: "events", events: [{ event }] });
     expect(fake.calls).toEqual(["list_events", "list_events", "list_events"]);
   } finally {
-    fake.stop();
+    await fake.stop();
   }
 });
 
@@ -1159,7 +1165,7 @@ test("calendar MCP writes pin the service, explicit notification level, complete
       "create_event",
     ]);
   } finally {
-    fake.stop();
+    await fake.stop();
   }
 });
 
@@ -1237,7 +1243,7 @@ test("calendar event snapshots preserve every top-level key through the MCP enve
     };
     expect(await read(), "CALENDAR_ALL_KEYS").not.toEqual(await read());
   } finally {
-    fake.stop();
+    await fake.stop();
   }
 });
 test("calendar event snapshots refuse numbers that lose precision", async () => {
@@ -1272,7 +1278,7 @@ test("calendar event snapshots refuse numbers that lose precision", async () => 
       });
     expect(await read()).toMatchObject({ ok: true });
   } finally {
-    fake.stop();
+    await fake.stop();
   }
 });
 
@@ -1335,4 +1341,545 @@ test("calendar invitation catalog accepts only a compatible email object inline 
     }
     expect(supports(ref, ref)).toBe(false);
   }
+});
+
+test("Calendar reads keep target-specific arguments and enforce page, query and free/busy limits", () => {
+  const page = { limit: 25, cursor: "gc_AAAAAAAAAAAAAAAAAAAAAA", view: "content" } as const;
+  const calendar = "cal_AAAAAAAAAAAAAAAAAAAAAA";
+  const range = { target: "freebusy", start, end, view: "structured" } as const;
+  const attendees = Array.from({ length: 50 }, (_, i) => `crew${i}@example.com`);
+  const calendars = Array.from(
+    { length: 25 },
+    (_, i) => `cal_AAAAAAAAAAAAAAAAAAAA${String(i).padStart(2, "0")}`,
+  );
+  const query = "λ".repeat(5120);
+  for (const [operation, input] of [
+    ["calendar.calendars.list", { target: "calendars", ...page }],
+    ["calendar.events.list", { target: "events", calendar, start, end, ...page, limit: 1 }],
+    ["calendar.events.search", { target: "search", query, ...page }],
+    ["calendar.events.get", { target: "event", calendar, event, view: "content" }],
+    ["calendar.freebusy", { ...range, calendars }],
+    ["calendar.freebusy", { ...range, attendees, duration_minutes: 1440 }],
+    ["calendar.freebusy", { ...range, attendees: attendees.slice(0, 1), duration_minutes: 1 }],
+  ] as const) {
+    expect(parseGoogleToolCall(read, structuredClone(input)), operation).toEqual({
+      ok: true,
+      call: { tool: read, operation, input },
+    });
+  }
+  for (const input of [
+    { target: "calendars", limit: 0 },
+    { target: "calendars", limit: 26 },
+    { target: "calendars", limit: 1.5 },
+    { target: "calendars", cursor: "raw" },
+    { target: "calendars", calendar },
+    { target: "events", calendar, start },
+    { target: "events", start, end },
+    { target: "search", query: " " },
+    { target: "search", query: query + "a" },
+    { target: "event", calendar, event, limit: 1 },
+    { ...range, calendars: [] },
+    { ...range, calendars: [...calendars, "primary"] },
+    { ...range, calendars, duration_minutes: 1 },
+    { ...range, attendees: [] },
+    { ...range, attendees: [...attendees, guest] },
+    { ...range, attendees: [guest], duration_minutes: 0 },
+    { ...range, attendees: [guest], duration_minutes: 1441 },
+  ]) {
+    expect(parseGoogleToolCall(read, input)).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input", reason: "schema" },
+    });
+  }
+});
+
+test("Calendar writes preserve explicit changes, recurrence and notification choices at their limits", () => {
+  const existing = { calendar: "primary", event, scope: "series" } as const;
+  const noGuests: string[] = [];
+  const update = { ...existing, action: "update", notification: "none" } as const;
+  const reply = {
+    ...existing,
+    response: "tentative",
+    notification: "external_only",
+    comment: "a".repeat(1024),
+  } as const;
+  const respond = "brain_google_calendar_respond";
+  const full = {
+    ...create,
+    title: "a".repeat(1024),
+    description: "a".repeat(24000),
+    location: "b".repeat(1024),
+    visibility: "private",
+    notification: "all",
+    action: "create",
+  } as const;
+  for (const [operation, input] of [
+    ["calendar.event.create", full],
+    ["calendar.event.update", { ...update, attendees: noGuests }],
+    ["calendar.event.update", { ...update, description: "" }],
+    ["calendar.event.update", { ...update, location: "" }],
+    ["calendar.event.update", { ...update, visibility: "default" }],
+    ["calendar.event.update", { ...update, start, end }],
+    ["calendar.event.delete", { ...existing, scope: "following", action: "delete" }],
+  ] as const) {
+    expect(parseGoogleToolCall(write, structuredClone(input)), operation).toEqual({
+      ok: true,
+      call: { tool: write, operation, input },
+    });
+  }
+  expect(parseGoogleToolCall(respond, structuredClone(reply))).toEqual({
+    ok: true,
+    call: { tool: respond, operation: "calendar.event.respond", input: reply },
+  });
+  for (const input of [
+    { ...full, title: full.title + "a" },
+    { ...full, description: full.description + "a" },
+    { ...full, location: full.location + "a" },
+    { ...create, title: " " },
+    { ...create, title: undefined },
+    { ...create, event },
+    { ...create, scope: "instance" },
+    { ...create, notification: "default" },
+    { ...create, visibility: "friends" },
+    update,
+    { ...update, start },
+    { ...update, end },
+    { ...update, title: "Raft", event: undefined },
+  ])
+    expect(parseGoogleToolCall(write, input)).toMatchObject({
+      ok: false,
+      error: { reason: "schema" },
+    });
+  for (const input of [
+    { ...reply, comment: reply.comment + "a" },
+    { ...reply, response: "needsAction" },
+    { ...reply, event: undefined },
+  ])
+    expect(parseGoogleToolCall(respond, input)).toMatchObject({
+      ok: false,
+      error: { reason: "schema" },
+    });
+});
+
+test("Calendar day boundaries follow local midnight across offset changes and year rollover", () => {
+  for (const [now, zone, date, tomorrow, from, to] of [
+    [
+      "2026-03-29T12:00:00Z",
+      "Europe/Athens",
+      "2026-03-29",
+      "2026-03-30",
+      "2026-03-28T22:00:00Z",
+      "2026-03-29T21:00:00Z",
+    ],
+    [
+      "2026-10-25T12:00:00Z",
+      "Europe/Athens",
+      "2026-10-25",
+      "2026-10-26",
+      "2026-10-24T21:00:00Z",
+      "2026-10-25T22:00:00Z",
+    ],
+    [
+      "2026-12-31T18:15:00Z",
+      "Asia/Kathmandu",
+      "2027-01-01",
+      "2027-01-02",
+      "2026-12-31T18:15:00Z",
+      "2027-01-01T18:15:00Z",
+    ],
+    [
+      "2026-07-12T02:00:00Z",
+      "America/St_Johns",
+      "2026-07-11",
+      "2026-07-12",
+      "2026-07-11T02:30:00Z",
+      "2026-07-12T02:30:00Z",
+    ],
+    // In Santiago the clock jumps from 23:59 to 01:00, skipping midnight.
+    [
+      "2024-09-08T12:00:00Z",
+      "America/Santiago",
+      "2024-09-08",
+      "2024-09-09",
+      "2024-09-08T04:00:00Z",
+      "2024-09-09T03:00:00Z",
+    ],
+  ] as const)
+    expect(calendarDay(Date.parse(now), zone), zone).toEqual({
+      date,
+      tomorrow,
+      start: from,
+      end: to,
+    });
+});
+
+test("Calendar comparisons preserve nanoseconds and distinguish dates from instants", () => {
+  const instant = "2026-07-12T07:00:00.1Z";
+  const same = "2026-07-12T10:00:00.100000000+03:00";
+  const later = "2026-07-12T10:00:00.100000001+03:00";
+  expect(sameCalendarTime(instant, same)).toBe(true);
+  expect(sameCalendarTime(instant, later)).toBe(false);
+  expect(sameCalendarTime("2026-07-12", "2026-07-12")).toBe(true);
+  expect(sameCalendarTime("2026-07-12", "2026-07-12T00:00:00Z")).toBe(false);
+  expect(sameCalendarTime("2026-07-12T00:00:00Z", "2026-07-12")).toBe(false);
+  expect(sameCalendarTime(start, "2026-07-12T07:00:00.0000000000Z")).toBe(false);
+  expect(calendarRange(instant, later)).toBe(true);
+  expect(calendarRange(instant, same)).toBe(false);
+  expect(calendarRange(later, instant)).toBe(false);
+});
+
+test("Calendar busy coverage distinguishes read access, availability and touching intervals", () => {
+  const row = outputs.get_event.parse(raw);
+  const intervals = [{ start, end, all_day: false }];
+  for (const accessRole of [
+    "reader",
+    "writerWithoutPrivateAccess",
+    "writer",
+    "owner",
+    "freeBusyReader",
+    "none",
+    undefined,
+  ]) {
+    const page = { events: [row], accessRole };
+    expect(calendarBusyIntervals(page), accessRole).toEqual({
+      intervals,
+      complete: accessRole !== undefined && accessRole !== "none",
+    });
+    expect(readableEventPage(page)).toBe(accessRole !== "freeBusyReader" && accessRole !== "none");
+  }
+  expect(readableEventPage({ events: [] })).toBe(false);
+  for (const [availability, transparency] of [
+    ["AVAILABILITY_UNSPECIFIED", "transparent"],
+    ["AVAILABILITY_BUSY", "transparent"],
+    [undefined, "opaque"],
+    [undefined, undefined],
+  ] as const) {
+    expect(
+      calendarBusyIntervals({
+        events: [{ ...row, availability, transparency }],
+        accessRole: "reader",
+      }),
+    ).toEqual({ intervals, complete: true });
+  }
+  const boundary = "2026-07-12T07:00:00Z";
+  const before = "2026-07-12T06:00:00Z";
+  const page = { events: [row], accessRole: "owner" };
+  expect(calendarBusyIntervals(page, { start: before, end: boundary })).toEqual({
+    intervals: [],
+    complete: false,
+  });
+  expect(calendarBusyIntervals(page, { start: end, end: "2026-07-12T09:00:00Z" })).toEqual({
+    intervals: [],
+    complete: false,
+  });
+  expect(
+    calendarBusyIntervals(page, { start: before, end: "2026-07-12T07:00:00.000000001Z" }),
+  ).toEqual({ intervals, complete: true });
+});
+
+test("Calendar event projection distinguishes missing fields, empty guests and recurring copies", () => {
+  const minimal = {
+    calendar: "primary",
+    event,
+    status: null,
+    availability: "busy",
+    organizer: false,
+    response: null,
+    attendee_count: null,
+    recurring: false,
+  } as const;
+  const project = (fields: Record<string, unknown>) =>
+    structuredCalendarEvent(
+      outputs.get_event.parse({ id: "raft", ...fields }),
+      "primary",
+      event,
+      guest,
+    );
+  expect(project({})).toEqual(minimal);
+  expect(project({ availability: "AVAILABILITY_FREE", transparency: "opaque" })).toEqual({
+    ...minimal,
+    availability: "free",
+  });
+  expect(
+    project({
+      status: "unknown",
+      availability: "unknown",
+      attendees: [],
+      recurringEventId: "series",
+    }),
+  ).toEqual({
+    ...minimal,
+    availability: null,
+    attendee_count: 0,
+    recurring: true,
+  });
+  expect(
+    project({
+      start: { date: "2026-07-12" },
+      end: { date: "2026-07-13" },
+      status: "tentative",
+      transparency: "transparent",
+      recurrence: ["RRULE:FREQ=DAILY"],
+      organizer: { email: guest },
+      attendees: [
+        { email: "odysseus@example.com", self: true, responseStatus: "declined" },
+        { email: guest, responseStatus: "needsAction" },
+      ],
+    }),
+  ).toEqual({
+    ...minimal,
+    start: "2026-07-12",
+    end: "2026-07-13",
+    all_day: true,
+    recurring: true,
+    status: "tentative",
+    availability: "free",
+    organizer: true,
+    response: "needsAction",
+    attendee_count: 2,
+  });
+});
+
+const secondary = "cal_BBBBBBBBBBBBBBBBBBBBBB";
+const cursor = "gc_CCCCCCCCCCCCCCCCCCCCCC";
+const sharedId = "ithaca@example.com";
+// These cases test the read projection. Feed the real client JSON-RPC
+// responses in memory. The transport tests above own loopback coverage.
+function calendarReader(tool: string, pages: unknown[]) {
+  const requests: unknown[] = [];
+  const refreshed: string[][] = [];
+  const ctx: Parameters<typeof executeCalendarRead>[1] = {
+    client: createGoogleMcpClient({
+      account: guest,
+      server: "calendar",
+      fetch: async (_url, init) => {
+        const { id, method, params } = JSON.parse(String(init.body));
+        if (method === "tools/list")
+          return Response.json({
+            jsonrpc: "2.0",
+            id,
+            result: { tools: calendarCatalog().filter((entry) => entry.name === tool) },
+          });
+        requests.push([params.name, params.arguments]);
+        if (method !== "tools/call" || params.name !== tool || !pages.length)
+          throw Error("Unexpected Calendar request");
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: { structuredContent: pages.shift(), content: [] },
+        });
+      },
+      accessToken: () => "loom",
+      onInvalidToken: () => true,
+    }),
+    account: guest,
+    lookup: (handle) =>
+      handle === secondary
+        ? { calendarId: sharedId, eventId: null }
+        : handle === event
+          ? { calendarId: sharedId, eventId: "raft" }
+          : null,
+    mint: (id, row) => {
+      if (row) {
+        expect([id, row.id]).toEqual(["primary", "raft"]);
+        return event;
+      }
+      expect(id).toBe(sharedId);
+      return secondary;
+    },
+    refresh: (handle, id, row) => {
+      refreshed.push([handle, id, row.id]);
+    },
+    calendar: (handle) => handle,
+    chars: (value) => JSON.stringify(value).length,
+    cursor: (token) => (token === "more" ? cursor : null),
+  };
+  return { ctx, refreshed, requests };
+}
+
+test("Calendar list translates primary and shared IDs and fits text without splitting a surrogate pair", async () => {
+  const text = "a".repeat(1023);
+  const description = "b".repeat(24000);
+  const calendar = {
+    id: sharedId,
+    summary: text + "\u{1f6a2}",
+    description,
+    timeZone: "Europe/Athens",
+  };
+  const calendars = [{ id: guest }, calendar];
+  const ids = [{ id: guest }, { id: sharedId }];
+  const reader = calendarReader("list_calendars", [
+    { calendars, nextPageToken: "more" },
+    { calendars: [calendar, { ...calendar, id: "primary" }] },
+    { calendars: ids, nextPageToken: "unknown" },
+    { calendars: ids },
+  ]);
+  const input = { target: "calendars", view: "content", limit: 2 } as const;
+  expect(await executeCalendarRead(input, { ...reader.ctx, pageToken: "previous" })).toEqual({
+    kind: "calendars",
+    view: "content",
+    next_cursor: cursor,
+    calendars: [
+      {
+        calendar: "primary",
+        untrusted: { title: null, description: null, time_zone: null, truncated: false },
+      },
+      {
+        calendar: secondary,
+        untrusted: { title: text, description, time_zone: "Europe/Athens", truncated: true },
+      },
+    ],
+  });
+  expect(reader.requests).toEqual([["list_calendars", { pageSize: 2, pageToken: "previous" }]]);
+  const untrusted = {
+    title: "a".repeat(512),
+    description: "b".repeat(12000),
+    time_zone: "Europe/Athens",
+    truncated: true,
+  };
+  expect(await executeCalendarRead(input, reader.ctx)).toEqual({
+    kind: "calendars",
+    view: "content",
+    next_cursor: null,
+    calendars: [
+      { calendar: secondary, untrusted },
+      { calendar: "primary", untrusted },
+    ],
+  });
+  for (const limit of [2, 1])
+    expect(await executeCalendarRead({ target: "calendars", limit }, reader.ctx)).toMatchObject({
+      code: "too_large",
+      reason: "result_too_large",
+    });
+});
+
+test("Calendar search keeps the query and cursor, and maps event content to the matching handle", async () => {
+  const organizer = { displayName: "Penelope", email: "penelope@example.com" };
+  const item = { ...raw, description: "Check the sails", location: "Ithaca", organizer };
+  const page = { events: [item], nextPageToken: "more" };
+  const reader = calendarReader("search_events", [page, page, { events: [item, item] }]);
+  const input = { target: "search", query: "raft", limit: 1 } as const;
+  expect(
+    await executeCalendarRead(
+      { ...input, view: "content" },
+      { ...reader.ctx, pageToken: "previous" },
+    ),
+  ).toEqual({
+    kind: "event_search",
+    view: "content",
+    next_cursor: cursor,
+    events: [
+      {
+        calendar: "primary",
+        event,
+        start,
+        end,
+        all_day: false,
+        recurring: false,
+        availability: "busy",
+        organizer: false,
+        status: "confirmed",
+        response: "tentative",
+        attendee_count: 1,
+        untrusted: {
+          title: "Raft inspection",
+          description: "Check the sails",
+          location: "Ithaca",
+          organizer: { name: "Penelope", email: organizer.email },
+          attendees: [{ email: guest, name: null }],
+          truncated: false,
+        },
+      },
+    ],
+  });
+  expect(reader.requests).toEqual([
+    ["search_events", { query: "raft", pageToken: "previous", pageSize: 1 }],
+  ]);
+  for (const ctx of [{ ...reader.ctx, cursor: () => null }, reader.ctx])
+    expect(await executeCalendarRead(input, ctx)).toMatchObject({
+      code: "too_large",
+      reason: "result_too_large",
+    });
+});
+
+test("Calendar get binds the event to its calendar and refreshes only the matching snapshot", async () => {
+  const reader = calendarReader("get_event", [{ ...raw, id: "mast" }, raw]);
+  const input = { target: "event", calendar: secondary, event } as const;
+  for (const fields of [
+    { calendar: "primary" },
+    { event: secondary },
+    { calendar: "cal_CCCCCCCCCCCCCCCCCCCCCC" },
+  ]) {
+    expect(await executeCalendarRead({ ...input, ...fields }, reader.ctx)).toMatchObject({
+      code: "not_found",
+      reason: null,
+    });
+  }
+  expect(await executeCalendarRead(input, reader.ctx)).toMatchObject({
+    code: "transport_incompatible",
+    reason: "result_id",
+  });
+  const request = ["get_event", { calendarId: sharedId, eventId: "raft" }];
+  expect(reader.requests).toEqual([request]);
+  expect(reader.refreshed).toEqual([]);
+  expect(await executeCalendarRead(input, reader.ctx)).toEqual({
+    kind: "event",
+    view: "structured",
+    event: {
+      calendar: secondary,
+      event,
+      start,
+      end,
+      all_day: false,
+      recurring: false,
+      availability: "busy",
+      organizer: false,
+      status: "confirmed",
+      response: "tentative",
+      attendee_count: 1,
+    },
+  });
+  expect(reader.requests).toEqual([request, request]);
+  expect(reader.refreshed).toEqual([[event, sharedId, "raft"]]);
+});
+
+test("Calendar suggestions validate even the hidden tail before limiting the page", async () => {
+  const slot = { startTime: start, endTime: end };
+  const full = Array.from({ length: 25 }, () => slot);
+  const reader = calendarReader("suggest_time", [
+    { timeSlots: full, omittedAttendees: [] },
+    { timeSlots: [...full, slot], omittedAttendees: [guest] },
+    ...[
+      { startTime: "2026-07-12T09:00:00+03:00", endTime: start },
+      { startTime: end, endTime: "2026-07-12T12:00:00+03:00" },
+      { startTime: start, endTime: "2026-07-12T10:59:00+03:00" },
+    ].map((last) => ({ timeSlots: [...full, last] })),
+  ]);
+  const input = {
+    target: "freebusy" as const,
+    attendees: [guest],
+    start,
+    end,
+    duration_minutes: 60,
+  };
+  const run = () => executeCalendarRead(input, reader.ctx);
+  const slots = full.map(() => ({ start, end, duration_minutes: 60 }));
+  for (const truncated of [false, true])
+    expect(await run()).toEqual({
+      kind: "suggestions",
+      view: "structured",
+      slots,
+      omitted_count: truncated ? 1 : 0,
+      truncated,
+    });
+  const request = [
+    "suggest_time",
+    { attendeeEmails: [guest], startTime: start, endTime: end, durationMinutes: 60 },
+  ];
+  expect(reader.requests).toEqual([request, request]);
+  for (let i = 0; i < 3; i++)
+    expect(await run()).toMatchObject({
+      code: "transport_incompatible",
+      reason: "unexpected_shape",
+    });
 });

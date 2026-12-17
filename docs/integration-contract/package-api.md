@@ -2064,6 +2064,17 @@ that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
 
+**Additive (0.46.0, #5715): once-per-chat facts.** The store
+`sessionPromptContext` returns gains `queueOnce(key, value)`. It queues a fact
+for the next prepared turn unless that key is already queued or was delivered
+in this chat; `value` runs only then, and returning undefined queues nothing.
+`prepare` adds a queued fact after the changed facts until a turn carrying it
+is acknowledged, which latches the key for the rest of the chat. The fact never
+enters the delivered facts, so a later turn without it adds no withdrawal line.
+Both shipped backends use it to say once that turn temp from an earlier answer
+is gone (`turnTempLeftFact`,
+`packages/host-runtime/src/server/worker-turn-temp-leftovers.ts`).
+
 **Additive (0.46.0, #6028): the stale-admission refusal text.**
 `STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
 the reason a tool call gets when safety or authority changed before its
@@ -3145,6 +3156,17 @@ retained-conversation pins. The mask fallback supplies the mask it just wrote;
 its adapter-specific reported path is unchanged. An omitted argument adds no
 producer pins, and the hook retains its non-rejecting behavior. This additive
 optional parameter does not change the server-owned `applyImageMask` route.
+
+`BackendBridge.shellNetwork?` is an optional `@internal` host member (additive,
+0.46.0, #5710) with `begin(toolUseId, admission?)`, `discard(toolUseId,
+admission?)` and `end(toolUseId): string | null`. A backend calls `begin` when
+it admits a shell call (`admission` counts the runtime's admissions of one id
+from 1), `discard` when it refuses that admission (the latest when omitted),
+and `end` when the call's result returns, which closes the earliest admission
+still open under the id: a result or a runtime denial carries only the id; `end` answers the fixed note on the Network cards that call raised
+([wording and attribution](http.md#tainted-destinations-ask-additive-3430)),
+which the backend appends to that result, or null. A backend that omits the
+calls, or a host without the member, adds no note.
 
 | Interface | Imported from |
 |-----------|---------------|
@@ -6199,8 +6221,9 @@ facts. No new extension seam or editor is introduced.
 `BackendActivityEvent.usage` reports cumulative completed-response usage for
 ordinary interactive/voice turns; the existing autonomous variants retain
 their Queue semantics. `budget_backstop` reports Claude's SDK budget stop.
-`StartTurnRequest.maxBudgetUsd` passes the host's remaining turn limit to that
-SDK. `ServerUsage`, `TurnBudgetReceipt`, `BudgetObservation` and `BudgetScope`
+`StartTurnRequest.maxBudgetUsd` sets that SDK stop. The Claude backend forwards
+it when set; the brain-kit host no longer sets it, because the runtime then
+shows the model a USD-budget reminder on every request (#5696). `ServerUsage`, `TurnBudgetReceipt`, `BudgetObservation` and `BudgetScope`
 are the additive public wire types. `TurnJournalSummary.budget` shares the
 existing receipt; its list-price cost never changes the effective billing cost.
 `TurnFailure.budgetScope` supports the reviewed conversation handoff and UTC

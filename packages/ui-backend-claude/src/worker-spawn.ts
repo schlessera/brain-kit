@@ -30,6 +30,8 @@ import {
   WORKER_STATE,
   type LaunchedWorker,
   type TurnTempPromotionRecord,
+  turnTempLeftovers,
+  type TurnTempLeftovers,
   type WorkerHostQualificationHandoff,
   type WorkerLimitReport,
   type WorkerLimitsPlan,
@@ -69,6 +71,12 @@ export interface WorkerPromotion {
   report(records: TurnTempPromotionRecord[]): void;
   log(level: "warn", message: string): void;
   /**
+   * Handed, once per worker after it exited and before its turn temp is
+   * closed, a reader of what the turn left there (#5715). Absent where nothing
+   * records it.
+   */
+  leftovers?(read: () => TurnTempLeftovers): void;
+  /**
    * The host's Google note rule, asked about each linked file before it is
    * copied into the brain (#6062 review F1, `promotionNoteGate`). Absent where
    * no Google host runs.
@@ -87,11 +95,13 @@ export function turnPromotion(
     "autonomous" | "turnId" | "bridge"
   >,
   log: (level: "warn", message: string) => void,
+  leftovers?: WorkerPromotion["leftovers"],
 ): WorkerPromotion | undefined {
   if (req.autonomous) return undefined;
   const rule = req.bridge.googleNoteRule;
   return {
     turnId: req.turnId,
+    ...(leftovers ? { leftovers } : {}),
     report: (records) => {
       for (const record of records) {
         try {
@@ -105,6 +115,13 @@ export function turnPromotion(
     ...(rule ? { noteRule: (write) => rule.call(req.bridge, write) } : {}),
   };
 }
+
+/**
+ * The names the Claude runtime makes for itself in its temp folder: its
+ * per-user directory, its daemon and proxy sockets, and a shell's
+ * working-directory file. Never what the agent left there (#5715).
+ */
+const CLAUDE_RUNTIME_TEMP = /^(?:claude-\d+|cc-daemon-\d+|cc-socks(?:-\d+)?|claude-[0-9a-f]+-cwd)$/;
 
 /** What the runtime prints when a write to its full tmpfs fails. */
 const NO_SPACE = /ENOSPC|no space left on device/i;
@@ -557,6 +574,22 @@ export function createWorkerSpawn(
         } finally {
           if (promoter?.records.length) promotion!.report(promoter.records);
         }
+        // What the turn left in turn temp, read before the descriptor is closed (#5715).
+        if (turnTemp && promotion?.leftovers && sandbox && !restricted)
+          try {
+            promotion.leftovers(() =>
+              turnTempLeftovers({
+                tmp: turnTemp.root,
+                exclude: [WORKER_STATE, ...(tmpMounts ?? [])],
+                runtime: CLAUDE_RUNTIME_TEMP,
+              }),
+            );
+          } catch (error) {
+            promotion.log(
+              "warn",
+              `What this turn left in turn temp could not be recorded (${error instanceof Error ? error.name : typeof error}).`,
+            );
+          }
         if (code !== 0 && !killed && tail.trim())
           console.error(`Claude worker exited ${code}: ${tail.trim()}`);
         emitExit(code);

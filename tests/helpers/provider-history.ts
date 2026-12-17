@@ -23,6 +23,8 @@ export interface HistoryCapture {
   calls?: unknown[];
   /** Digests of the tool roster a backend assembled for each turn, where the client may replay an earlier one. */
   rosters?: (string | null)[];
+  /** #5715: the once-per-chat facts still queued in the session's prompt context after its last turn. */
+  oncePending?: Record<string, string>;
   /** #5550: the origin of the capture server the turns' inference relay forwards to, exactly as it listens. */
   receiver?: string;
   /** #5268: what each Google card named, what the Google host reported and the MCP tools it called, in order. */
@@ -226,18 +228,33 @@ export function sameProviderRequests(
     identical(messages(exchange), messages(after[index]!), `${label} messages ${index}`);
   });
 }
-export function noInternalNotes(capture: HistoryCapture): void {
+/**
+ * Rule 4: budgets stay internal. Both brain-kit's own retired notes (#2051) and
+ * what the Claude runtime injects on its own (#5696): the `budget_usd` reminder
+ * `maxBudgetUsd` turns on, and the `total_tokens` countdown, in the system
+ * prompt or as a reminder attachment. Every exchange is checked, auxiliary and
+ * subagent requests included.
+ */
+const INTERNAL_NOTES: ReadonlyArray<[RegExp, string]> = [
+  [
+    /Host inference capabilities|list-price usage limits|unpriced token stop/,
+    "internal budget note in provider request (#2051)",
+  ],
+  [/USD budget:/, "runtime budget reminder in provider request (#5696)"],
+  [/<total_tokens>/, "runtime token countdown in provider request (#5696)"],
+];
+/** `runtimeCountdown` exempts only the countdown of a Claude session created before its pin. */
+export function noInternalNotes(
+  capture: HistoryCapture,
+  { runtimeCountdown = false }: { runtimeCountdown?: boolean } = {},
+): void {
   for (const exchange of capture.exchanges) {
     const raw = bytes(body(exchange));
-    const match = /Host inference capabilities|list-price usage limits|unpriced token stop/.exec(
-      raw,
-    );
-    if (match)
-      compareBytes(
-        raw.slice(0, match.index),
-        raw,
-        "internal budget note in provider request (#2051)",
-      );
+    for (const [pattern, label] of INTERNAL_NOTES) {
+      if (runtimeCountdown && pattern.source === "<total_tokens>") continue;
+      const match = pattern.exec(raw);
+      if (match) compareBytes(raw.slice(0, match.index), raw, label);
+    }
   }
 }
 

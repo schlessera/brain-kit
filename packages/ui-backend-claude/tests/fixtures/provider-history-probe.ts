@@ -1,9 +1,10 @@
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { until } from "../../../../tests/helpers/until.js";
 /** The caller confines the SDK, bundled CLI and every tool to loopback. */
+import { createHash } from "node:crypto";
 import { chmodSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { openDatabase } from "@schlessera/brain/internal";
@@ -15,7 +16,12 @@ import {
   restrictedReadPaths,
   startInferenceRelay,
 } from "@schlessera/brain-host-runtime/internal";
-import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import {
+  createKeyedLock,
+  sessionPromptContext,
+  sessionPromptContextLocation,
+} from "@schlessera/brain-ui-sdk/server";
+import { envSnapshot } from "../../src/config/env.js";
 import { brainInventoryEntry, probeBrainBridgeInventory } from "../../src/brain-tool-forwarder.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { createClaudeBackend } from "../../src/backend.js";
@@ -35,6 +41,7 @@ import {
 } from "../../../../tests/fixtures/provider-history-brain.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
 import {
+  SUBAGENT_PROMPT,
   GMAIL_CALLS,
   GMAIL_SCENARIOS,
   RETAINED_GMAIL_SCENARIO,
@@ -74,6 +81,43 @@ const RETAINED_BRIEF = "Retained brief from before the host Gmail tools: GitHub 
 /** The exact prior Gmail guidance is retained while new sessions get read approval guidance. */
 const RETAINED_READ_BRIEF = "- **Gmail goes through the host tools.** This worker holds no Google\n  credential, so `gog`, `curl` and WebFetch cannot act as the user on Google.\n  Search and read mail with `mcp__brain-ui__brain_google_gmail_search` and `mcp__brain-ui__brain_google_gmail_read`; ask for\n  view structured when ids, labels and dates are enough to act on, which keeps\n  this session untainted, and content only to read what was written. Change\n  mail only with `mcp__brain-ui__brain_google_gmail_modify`, `mcp__brain-ui__brain_google_gmail_trash`, `mcp__brain-ui__brain_google_gmail_draft` and\n  `mcp__brain-ui__brain_google_gmail_send`. If these tools answer unavailable or policy_denied, tell the\n  user what they said and stop.";
 
+/**
+ * #5696: what the release before the token-reminder pin left for a session it
+ * created: no pin in the environment or the flag settings, and a retained
+ * selection without the field, under that release's digest.
+ */
+function asPreReminderSession(brain: string, turn: ReturnType<typeof createClaudeSdkTurn>) {
+  // The new-session tests hold that the current release sets these.
+  delete turn.options.env?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER;
+  delete (turn.options.settings as { env?: Record<string, string> }).env
+    ?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER;
+  const env = envSnapshot();
+  sessionPromptContext(
+    env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+    brain,
+    turn.options.sessionId!,
+  ).retained(["claudeRequestShape"], ({ claudeRequestShape }) => {
+    const earlier = { ...(claudeRequestShape as Record<string, unknown>) };
+    delete earlier.totalTokensReminder;
+    const { version, disallowedTools, toolSearch, brainBridge } = earlier;
+    return {
+      claudeRequestShape: {
+        ...earlier,
+        selectionDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              version,
+              disallowedTools,
+              toolSearch,
+              ...(brainBridge ? { brainBridge } : {}),
+            }),
+          )
+          .digest("hex"),
+      },
+    };
+  });
+}
+
 /** Scenarios whose turns call Gmail as the shared Gmail scenarios do. */
 const callsGmail = (scenario: string) =>
   GMAIL_SCENARIOS.includes(scenario) || scenario === RETAINED_GMAIL_SCENARIO;
@@ -91,13 +135,21 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
       if (path !== "/v1/messages") return Response.json({});
       const raw = await request.text(),
         body = JSON.parse(raw);
-      const main = body.tools?.some((tool: any) => tool.name === "Read") === true;
+      // #5696: a subagent's requests open with the prompt its Agent call gave it.
+      const subagent =
+        scenario === "subagent" && JSON.stringify(body.messages?.[0]).includes(SUBAGENT_PROMPT);
+      const main =
+        !subagent &&
+        (scenario === "handoff" || body.tools?.some((tool: any) => tool.name === "Read") === true);
       const discoveryStep = scenario === "discovery" && main ? discoveryQueue.shift() : undefined;
       const tool =
-        scenario === "discovery"
+        scenario === "handoff"
+          ? false
+          : scenario === "discovery"
           ? discoveryStep !== undefined
           : main &&
-            (TOOL_SCENARIOS.includes(scenario) || callsGmail(scenario)
+            // #5715: every promotion turn writes turn temp, so a later turn's leftovers show.
+            (TOOL_SCENARIOS.includes(scenario) || callsGmail(scenario) || scenario === "promotion"
               ? turnOpen
               : sequence++ === 0);
       if (main) turnOpen = false;
@@ -121,7 +173,18 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
             ]
         : tool
           ? [
-              scenario === "compute"
+              scenario === "subagent"
+                ? {
+                    type: "tool_use",
+                    id: "toolu_odysseus_agent",
+                    name: "Agent",
+                    input: {
+                      description: "Count the suitors",
+                      prompt: SUBAGENT_PROMPT,
+                      subagent_type: "general-purpose",
+                    },
+                  }
+                : scenario === "compute"
                 ? {
                     type: "tool_use",
                     id: `toolu_odysseus_${turnIndex}`,
@@ -164,18 +227,20 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
                         }
                       : {
                           type: "tool_use",
-                          id: "toolu_odysseus",
+                          id: scenario === "promotion" ? `toolu_odysseus_${turnIndex}` : "toolu_odysseus",
                           name: scenario === "promotion" ? "Bash" : "Read",
                           input:
                             scenario === "promotion"
-                              ? { command: "printf 'Odysseus raft plan' > /tmp/raft.txt" }
+                              ? { command: `mkdir -p /tmp/${turnIndex === 0 ? "work" : "other"} && printf 'Odysseus raft plan' > /tmp/raft.txt` }
                               : { file_path: join(brain, "notes/raft.md") },
                         },
             ]
           : [
               {
                 type: "text",
-                text: !main
+                text: subagent
+                  ? "Penelope counts one hundred and eight suitors."
+                  : !main
                   ? JSON.stringify({ title: "Odysseus checks the mast" })
                   : scenario === "promotion"
                     ? "[Raft plan](/tmp/raft.txt)"
@@ -356,11 +421,12 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
           }),
         },
         abortController: controller,
-        allowedTools: ["Read", "Bash"],
+        allowedTools: ["Read", "Bash", ...(scenario === "subagent" ? ["Agent"] : [])],
         confirmPatterns: [],
         turnLock: { acquire: () => undefined, release: () => undefined } as never,
         log() {},
       });
+      if (scenario === "legacy_reminder" && turnIndex === 0) asPreReminderSession(brain, turn);
       capture.appends.push(turn.options.systemPrompt);
       const timer = setTimeout(() => controller.abort(), watchdogMs(30_000));
       try {
@@ -383,8 +449,99 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         view.cleanup();
       }
     }
+    // #5715: Claude acknowledges a turn after its worker exits, so a once-per-chat fact
+    // queued again would show only on a fourth turn. The stored state shows it now.
+    if (scenario === "promotion") {
+      const env = envSnapshot();
+      const { dir, name } = sessionPromptContextLocation(
+        env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+        brain,
+        sessionId!,
+      );
+      capture.oncePending = JSON.parse(readFileSync(join(dir, name), "utf8")).oncePending ?? {};
+    }
     return capture;
   } finally {
+    server.stop();
+  }
+}
+
+/**
+ * #5696: a handoff summary is a nonpersistent autonomous run without restricted
+ * containment. One real run through its worker, as handoff preparation starts it.
+ */
+async function runHandoffScenario(): Promise<HistoryCapture> {
+  const brain = fixtureBrain(scratch, "handoff");
+  const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [] };
+  const server = createScenarioServer("handoff", brain, capture);
+  const home = join(scratch, "home-handoff");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const controller = new AbortController();
+  const view = createFixtureWorkerStartupView(brain);
+  const timer = setTimeout(() => controller.abort(), watchdogMs(30_000));
+  let turn: ReturnType<typeof createClaudeSdkTurn> | undefined;
+  try {
+    server.beginTurn(0);
+    turn = createClaudeSdkTurn({
+      backend: { brainPath: brain },
+      req: {
+        prompt: "Summarize Odysseus's voyage for the next chat.",
+        signal: controller.signal,
+        turnId: "odysseus-handoff",
+        enforceAllowedTools: true,
+        noGrantSurface: true,
+        workerStartupView: view,
+        workerSandbox: prepareFixtureWorkerSandbox(brain, { profile: "strict", areas: [] }),
+        autonomous: {
+          origin: "autonomous",
+          persistence: "none",
+          allowedTools: [],
+          systemPromptAppend: "Odysseus handoff summary brief.",
+        },
+        bridge: {
+          emit() {},
+          checkpointPermission() {},
+          async requestPermission() {
+            return { behavior: "deny" as const, message: "A handoff summary uses no tools." };
+          },
+        },
+      },
+      profile: {
+        id: "fixture",
+        label: "Fixture",
+        model: PRODUCTION_MODEL,
+        billing: "api",
+        requiredEnvKeys: [],
+        buildEnv: () => ({
+          HOME: home,
+          CLAUDE_CONFIG_DIR: join(home, ".claude"),
+          ANTHROPIC_BASE_URL: server.origin,
+          ANTHROPIC_API_KEY: "offline-odysseus",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        }),
+      },
+      abortController: controller,
+      allowedTools: [],
+      confirmPatterns: [],
+      turnLock: { acquire: () => undefined, release: () => undefined } as never,
+      log() {},
+    });
+    capture.appends.push(turn.options.systemPrompt);
+    capture.qualification = { persistSession: turn.options.persistSession ?? null };
+    let success = false;
+    for await (const message of query({ prompt: turn.prompt, options: turn.options }))
+      if (message.type === "result") {
+        if (message.subtype !== "success") throw new Error(JSON.stringify(message));
+        capture.sessions.push(message.session_id);
+        success = true;
+      }
+    if (!success) throw new Error("Missing successful SDK handoff result");
+    return capture;
+  } finally {
+    clearTimeout(timer);
+    await turn?.finishWorker();
+    view.cleanup();
     server.stop();
   }
 }
@@ -754,11 +911,14 @@ const STANDARD_SCENARIOS = [
   "safety",
   "retained",
   "retained_read",
+  "legacy_reminder",
+  "subagent",
 ] as const;
 
 const ALL_SCENARIOS = [
   ...STANDARD_SCENARIOS,
   "budget",
+  "handoff",
   ...GMAIL_SCENARIOS,
   RETAINED_GMAIL_SCENARIO,
   "discovery",
@@ -777,6 +937,8 @@ if (process.argv[3] === "--shard") {
         shardCaptures[scenario] =
           scenario === "budget"
             ? await runBudgetScenario()
+            : scenario === "handoff"
+              ? await runHandoffScenario()
             : scenario === "discovery"
               ? await runDiscoveryScenario()
               : await runStandardScenario(scenario);
@@ -794,7 +956,7 @@ if (process.argv[3] === "--shard") {
   const workers = Math.min(6, Math.max(2, availableParallelism()), ALL_SCENARIOS.length);
   const buckets: string[][] = Array.from({ length: workers }, () => []);
   // Place heavier scenarios (discovery, budget, gmail) first so buckets finish evenly.
-  const ordered = ["discovery", "budget", "gmail", ...STANDARD_SCENARIOS];
+  const ordered = ["discovery", "budget", "gmail", "handoff", ...STANDARD_SCENARIOS];
   ordered.forEach((name, index) => buckets[index % workers]!.push(name));
   const shardOutputs = buckets.map((_, index) => join(scratch, `requests-shard-${index}.json`));
   await Promise.all(

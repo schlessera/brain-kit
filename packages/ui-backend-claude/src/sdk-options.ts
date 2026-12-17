@@ -3,7 +3,12 @@ import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-for
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
 import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
 import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
-import { INFERENCE_PLACEHOLDER, WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
+import {
+  INFERENCE_PLACEHOLDER,
+  TURN_TEMP_LEFT_FACT,
+  turnTempLeftFact,
+  WORKER_EGRESS_DIR,
+} from "@schlessera/brain-host-runtime/internal";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
 import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
@@ -584,6 +589,15 @@ export function computeToolRoster(
   };
 }
 
+/**
+ * The runtime's per-session token countdown, off (#5696). The environment
+ * variable outranks the `totalTokensReminder` setting and the remote flag that
+ * otherwise defaults it on.
+ */
+const TOKEN_REMINDER_OFF: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off",
+});
+
 /** The environment a turn's subprocesses run with, and the provider keys its worker keeps. */
 export function turnChildEnvironment(
   options: Pick<ClaudeSdkTurnOptions, "turnEnvironment" | "hostInference" | "profile">,
@@ -1017,7 +1031,16 @@ function assembleClaudeSdkTurn(
     // Files the answer links in turn temp are promoted into scratch and the
     // saved answer links the copies (#1655), each checked by the note rule first
     // (#6062); a turn that saves nothing has no answer to keep.
-    turnPromotion(req, (level, message) => log(level, message)),
+    // A chat learns once that turn temp from an earlier answer is gone (#5715).
+    turnPromotion(
+      req,
+      (level, message) => log(level, message),
+      context
+        ? (read) => {
+            context.queueOnce(TURN_TEMP_LEFT_FACT, () => turnTempLeftFact(read()));
+          }
+        : undefined,
+    ),
     {
       limits: stateLimits,
       turnTempLimits: bridgeReservation?.runtimeTemp ?? turnTempLimits,
@@ -1098,6 +1121,13 @@ function assembleClaudeSdkTurn(
       if (inferenceEnv) inferenceEnv.ENABLE_TOOL_SEARCH = selectionPin;
     }
   }
+  // #5696: the runtime's `<total_tokens>` countdown is budget text brain-kit never
+  // meant the model to see, restated in the system prompt and after every user
+  // prompt and tool-result batch. A run that persists nothing and every session
+  // created since carry the pin for their whole life; an older session keeps the
+  // system prompt it was created with.
+  const tokenReminderOff = Boolean(req.autonomous) || retained?.totalTokensReminder === "off";
+  if (tokenReminderOff) Object.assign(childEnv, TOKEN_REMINDER_OFF);
   // A drawn block counts as the turn's visible output (#6030).
   withShowBlockTerminal(childEnv);
   sdkOptions.env = childEnv;
@@ -1129,6 +1159,16 @@ function assembleClaudeSdkTurn(
       },
     };
   }
+  // A flag setting outranks a project setting's env, which the runtime would
+  // otherwise apply over the process environment.
+  if (tokenReminderOff)
+    sdkOptions.settings = {
+      ...(sdkOptions.settings as object),
+      env: {
+        ...(sdkOptions.settings as { env?: Record<string, string> }).env,
+        ...TOKEN_REMINDER_OFF,
+      },
+    };
   if (!req.autonomous) reportPromptPrefix(req, sdkOptions, assembledTools);
 
   // The selected relay origin makes the CLI coalesce custom system blocks.
