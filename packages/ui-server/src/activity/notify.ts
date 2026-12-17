@@ -306,6 +306,12 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           `SELECT 1 FROM activity_spans WHERE job_name = ? AND origin = 'cron'
                AND parent_span_id IS NULL AND outcome = 'success' AND started_at > ? LIMIT 1`,
         )
+        .get(jobName, at) ||
+      db
+        .query(
+          `SELECT 1 FROM activity_run_rollups WHERE job_name = ? AND origin = 'cron'
+               AND outcome = 'success' AND started_at > ? LIMIT 1`,
+        )
         .get(jobName, at),
     );
   }
@@ -347,7 +353,6 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     const failedTitle = `${span.jobName} ${
       span.outcome === "interrupted" ? "was interrupted" : "failed"
     }`;
-    const body = streakBody(streak, at);
     const open = db
       .query(
         `SELECT * FROM notification_intents
@@ -358,59 +363,65 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     // An open item older than this streak missed the success between them.
     // A span streak can start late because older detail was pruned, so only
     // the `cron_runs` streak, which keeps every run, can tell.
-    if (
-      open &&
+    const restarted =
+      open !== null &&
       !streak.limited &&
-      streak.firstFailedAt > (open.last_failed_at ?? open.created_at)
-    ) {
+      streak.firstFailedAt > (open.last_failed_at ?? open.created_at);
+    if (open && restarted) {
       db.query(
         "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
       ).run(now, now, open.id);
-    } else if (open) {
+    }
+    // The job's cadence state, across its items: a success between them
+    // resets neither the daily limit on "failing differently" nor the weekly
+    // anchor.
+    const job = db
+      .query(
+        `SELECT MAX(last_changed_at) AS changed, MAX(last_pushed_at) AS pushed
+         FROM notification_intents
+         WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NOT NULL`,
+      )
+      .get(tag) as { changed: number | null; pushed: number | null };
+    const changeAllowed = (changed: boolean) =>
+      changed && (job.changed === null || at - job.changed >= JOB_CHANGE_QUIET_MS);
+    if (open && !restarted) {
+      // Within one item a span count only grows: retention may prune the
+      // failures it already counted, never the item's own record of them.
+      const merged = streak.limited
+        ? {
+            ...streak,
+            failures: (open.failures ?? 1) + 1,
+            firstFailedAt: Math.min(open.first_failed_at ?? at, streak.firstFailedAt),
+          }
+        : streak;
+      const body = streakBody(merged, at);
       const acknowledged = open.acknowledged === 1;
-      // An item from before items existed has no signature yet: the job's
-      // previous failing run says what it was.
       const before = open.signature ?? previousSignature;
-      const changed = before !== null && signature !== null && signature !== before;
-      // The daily limit on "failing differently" and the weekly anchor are
-      // the job's, across its items: a success between them resets neither.
-      const job = db
-        .query(
-          `SELECT MAX(last_changed_at) AS changed, MAX(last_pushed_at) AS pushed
-           FROM notification_intents
-           WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NOT NULL`,
-        )
-        .get(tag) as { changed: number | null; pushed: number | null };
-      const lastChange = job.changed;
-      const changePush = changed && (lastChange === null || at - lastChange >= JOB_CHANGE_QUIET_MS);
+      const changePush = changeAllowed(
+        before !== null && signature !== null && signature !== before,
+      );
       const anchor = job.pushed ?? open.first_failed_at ?? open.created_at;
       const reminder = at - anchor >= JOB_REMINDER_MS;
       const escalation =
         !acknowledged &&
         (open.failures ?? 1) < JOB_ESCALATE_AT &&
-        streak.failures >= JOB_ESCALATE_AT;
+        merged.failures >= JOB_ESCALATE_AT;
       // A failure the owner watched happen updates the item, but is no push.
       const push = !watched && (changePush || reminder || escalation);
-      // A watched failure leaves a push still queued as it was: the run it
-      // opens and the count it says stay the ones that earned it.
-      const keepQueued = watched ? 1 : 0;
+      // The inbox always opens the latest failure; a queued push keeps the
+      // run and words that earned it (push_run_id, push_body).
       db.query(
         `UPDATE notification_intents SET
-           run_id = CASE WHEN ? AND status IN ('pending', 'send_failed') THEN run_id ELSE ? END,
-           span_id = CASE WHEN ? AND status IN ('pending', 'send_failed') THEN span_id ELSE ? END,
-           body = CASE WHEN ? AND status IN ('pending', 'send_failed') THEN body ELSE ? END,
-           first_failed_at = ?, failures = ?, last_failed_at = ?, signature = ?, last_error = ?,
+           run_id = ?, span_id = ?, body = ?, first_failed_at = ?, failures = ?,
+           last_failed_at = ?, signature = ?, last_error = ?,
            updated_at = CASE WHEN status = 'send_failed' THEN updated_at ELSE ? END
          WHERE id = ?`,
       ).run(
-        keepQueued,
         span.runId,
-        keepQueued,
         span.spanId,
-        keepQueued,
         body,
-        streak.firstFailedAt,
-        streak.failures,
+        merged.firstFailedAt,
+        merged.failures,
         at,
         signature,
         lastError,
@@ -421,11 +432,14 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         db.query(
           `UPDATE notification_intents SET
              title = ?, status = 'pending', send_attempts = 0, acknowledged = 0,
+             push_run_id = ?, push_body = ?,
              last_pushed_at = ?, push_count = push_count + 1,
              last_changed_at = CASE WHEN ? THEN ? ELSE last_changed_at END
            WHERE id = ?`,
         ).run(
           changePush ? `${span.jobName} is failing differently` : failedTitle,
+          span.runId,
+          body,
           at,
           changePush ? 1 : 0,
           at,
@@ -443,15 +457,36 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       }
       return;
     }
+    const body = streakBody(streak, at);
+    // A new item takes over from the notices the notifier wrote before items
+    // existed (one per notice): it supersedes a live one, and an outage the
+    // owner already dismissed stays dismissed unless its error changed or the
+    // job recovered since. Once the job has recovered, they no longer matter.
+    const notice = legacyNotice(tag);
+    if (notice) {
+      db.query(
+        `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
+         WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NULL AND acknowledged = 0
+           AND ${LEGACY_CRON_RUN}`,
+      ).run(now, tag);
+    }
+    const quiet =
+      notice !== null &&
+      notice.acknowledged === 1 &&
+      !recoveredSince(span.jobName, notice.created_at) &&
+      !changeAllowed(
+        previousSignature !== null && signature !== null && signature !== previousSignature,
+      );
     const recent = db
       .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
       .get(now - 60 * 60 * 1000) as { n: number };
-    const push = !watched && recent.n < MAX_INTENTS_PER_HOUR;
+    const push = !watched && !quiet && recent.n < MAX_INTENTS_PER_HOUR;
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
-          first_failed_at, failures, last_failed_at, signature, last_error, last_pushed_at, push_count)
-       VALUES (?, ?, 'failure', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          first_failed_at, failures, last_failed_at, signature, last_error, last_pushed_at,
+          push_count, push_run_id, push_body)
+       VALUES (?, ?, 'failure', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       span.runId,
       span.spanId,
@@ -459,6 +494,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       failedTitle,
       body,
       push ? "pending" : "suppressed",
+      quiet ? 1 : 0,
       now,
       now,
       streak.firstFailedAt,
@@ -466,8 +502,11 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       at,
       signature,
       lastError,
-      push ? at : null,
+      // A dismissed outage's last notice anchors its weekly reminder.
+      push ? at : quiet ? notice!.created_at : null,
       push ? 1 : 0,
+      push ? span.runId : null,
+      push ? body : null,
     );
     log?.emit({
       severityText: "INFO",
@@ -478,6 +517,21 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         status: push ? "pending" : "suppressed",
       },
     });
+  }
+
+  /**
+   * The newest failure notice the notifier wrote for this job before items
+   * existed, from one of its scheduled runs; a compute job with the same name
+   * wrote its own.
+   */
+  function legacyNotice(tag: string): { acknowledged: number; created_at: number } | null {
+    return db
+      .query(
+        `SELECT acknowledged, created_at FROM notification_intents
+         WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NULL AND ${LEGACY_CRON_RUN}
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(tag) as { acknowledged: number; created_at: number } | null;
   }
 
   /** A scheduled job's success resolves its open failure item, acknowledged or not. */
@@ -663,7 +717,13 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
              ORDER BY created_at LIMIT ?`,
           )
           .all(MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS, limit) as IntentDbRow[]
-      ).map((r) => ({ ...rowToIntent(r), pushCount: r.push_count }));
+      ).map((r) => ({
+        ...rowToIntent(r),
+        // A job item delivers what its push point earned (#5699).
+        runId: r.push_run_id ?? r.run_id,
+        body: r.push_body ?? r.body,
+        pushCount: r.push_count,
+      }));
     },
 
     markDelivered(id, status, pushCount) {
@@ -706,6 +766,10 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     },
   };
 }
+
+/** A pre-item failure intent's run was a scheduled run, by its rollup or its retained root span. */
+const LEGACY_CRON_RUN = `(run_id IN (SELECT run_id FROM activity_run_rollups WHERE origin = 'cron')
+  OR run_id IN (SELECT run_id FROM activity_spans WHERE parent_span_id IS NULL AND origin = 'cron'))`;
 
 /** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
 interface JobStreak {
@@ -766,7 +830,7 @@ export function errorSignature(error: string | null): string | null {
     .replace(ABSOLUTE_PATH, (path) => (TEMP_SEGMENT.test(path) ? "<path>" : path))
     .replace(UUID, "<id>")
     .replace(HEX_ID, "<id>")
-    .replace(/\d{4,}/g, "<n>")
+    .replace(/\d{4,}(?:[.,]\d+)?/g, "<n>")
     .replace(/\s+/g, " ");
 }
 
@@ -801,6 +865,8 @@ interface IntentDbRow {
   last_changed_at: number | null;
   push_count: number;
   resolved_at: number | null;
+  push_run_id: string | null;
+  push_body: string | null;
 }
 
 function rowToIntent(r: IntentDbRow): NotificationIntent {

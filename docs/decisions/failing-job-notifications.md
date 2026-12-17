@@ -33,7 +33,7 @@ running, is in progress and counts as neither, so such a run changes neither
 the item nor the cadence. A job-named failure with no `cron_runs` history (ui-sync, the journal
 scrub) keeps the span streak, and its item says it counts only the retained
 days of activity, even for a single failure. Pruned span detail never splits
-such an item; only a success resolves it. Only the job's own scheduled runs
+such an item or lowers its count; only a success resolves it. Only the job's own scheduled runs
 count: a compute job with the same name is neither its failure nor its
 recovery.
 
@@ -56,12 +56,11 @@ signature change or weekly reminder, which brings it back. The count and tail
 keep updating meanwhile.
 
 **A watched failure** (the owner was looking at the run live) updates the item
-but is no push, does not move the weekly anchor, and leaves a push still
-queued from an earlier failure as it was.
+but is no push and does not move the weekly anchor.
 
 **The error signature** is the first line of the redacted error, with ISO
 timestamps, UUIDs, hex ids (`0x…`, mixed digits and letters, or eight or more
-hex letters) and digit runs of four or more replaced by
+hex letters) and digit runs of four or more (with any fraction) replaced by
 placeholders, a path through `/tmp`, a turn's temp area or a checkpoint
 replaced by one placeholder, and whitespace collapsed. Exit codes and other
 short numbers stay, so `exit code 1` and `exit code 128` differ.
@@ -73,8 +72,9 @@ bounded to its last 500 characters. It is served only on the owner-only
 minimal (#3354): title and body name the job, an outcome word, and the
 count and age, never error text.
 
-**Delivery.** An item raised again is queued like a new one and lists in the
-inbox by its latest push. A delivery still in flight when the item is raised
+**Delivery.** A push delivers the run and words of the push point that earned
+it, while the inbox always shows the item's latest run. An item raised again
+is queued like a new one and lists in the inbox by its latest push. A delivery still in flight when the item is raised
 again settles without overwriting the newer push, and updating an item never
 postpones the retry of a failed delivery.
 
@@ -82,11 +82,16 @@ postpones the retry of a failed delivery.
 
 Sessions, compute jobs and one-off runs keep the tag's 12-hour quiet window. A
 compute job named like a scheduled job shares its tag text, but neither path
-touches the other's rows. On upgrade, a failure intent whose run was a cron
-run becomes its job's item: its notice was its last push, its count is read
-from `cron_runs`, and its previous error from the run before the next one. An
-acknowledged one stays acknowledged while its outage continues; one that was
-superseded or whose job succeeded since is settled.
+touches the other's rows.
+
+**Notices from before items.** The migration converts nothing: the notifier
+before items wrote one intent per notice, and those stay plain intents. When a
+job next fails, its new item is built from `cron_runs` like any other and takes
+over from them. It supersedes a live notice of the job's scheduled runs (a run
+known by its rollup or retained root span). If the newest such notice was
+acknowledged, the outage stays dismissed: the item starts acknowledged and
+quiet, its weekly reminder counting from that notice, unless the error changed
+or the job succeeded since.
 The global creation rate cap is unchanged and applies when an item is created.
 A job that silently stops being scheduled is #5714.
 
