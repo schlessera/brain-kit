@@ -186,10 +186,14 @@ results are incomplete.
 Notification detection persists its cursor with inbox entries in the UI
 SQLite database. After restart it replays retained activity changes in batches,
 including failures recorded while the server was offline. Existing notifications
-are deduplicated, including acknowledged entries. A job that keeps failing
-notifies again after a 12-hour quiet window, whether or not its last
-notification was acknowledged, and the repeat says how many runs in a row have
-failed. Keep the UI database on its persisted volume to retain this progress.
+are deduplicated, including acknowledged entries. A scheduled job that keeps
+failing has one inbox entry, updated on every run with the failure count since
+its last success and the latest error tail, and cleared by its next success. It
+pushes on its first failure, at its third, when its error changes (at most once
+a day) and then weekly; acknowledging it holds the third-failure push back
+([the cadence](../decisions/failing-job-notifications.md)). The push names the
+job and the count, never the error. Keep the UI database on its persisted
+volume to retain this progress.
 
 Share cleanup refuses staging paths that traverse symlinks, including links to
 other directories inside the brain. Accessing the brain root itself through a

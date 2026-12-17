@@ -60,7 +60,7 @@ import { RollupCards } from "./activity-rollups.js";
 import { ApifyActivity } from "./apify-activity.js";
 import { LiveRow, RunRow } from "./activity-run-list.js";
 import { RunDetail, RunTraceSteps } from "./activity-run-detail.js";
-import { IntentCard } from "./activity-views.js";
+import { IntentCard, intentWhen } from "./activity-views.js";
 import { focusAfterDecision, isEditableTarget, singleKey } from "../../lib/single-key.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { PushToggle } from "./push-toggle.js";
@@ -1186,7 +1186,7 @@ export function ActivityPage() {
                               <div key={intent.id} data-intent-card="">
                                 <IntentCard
                                   intent={intent}
-                                  when={formatRelativeTime(intent.createdAt)}
+                                  when={formatRelativeTime(intentWhen(intent))}
                                   keyHint={printKeys}
                                   onOpen={() => {
                                     void acknowledgeIntent(intent.id);

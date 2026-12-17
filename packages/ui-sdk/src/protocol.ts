@@ -4768,6 +4768,16 @@ export interface ActivityIntent {
   status: "pending" | "sent" | "send_failed" | "suppressed";
   acknowledged: boolean;
   createdAt: number;
+  /** A scheduled job's failure item: start of the streak's first failing run. */
+  firstFailedAt?: number;
+  /** A scheduled job's failure item: how many of its runs failed in a row. */
+  failures?: number;
+  /** A scheduled job's failure item: its latest error tail, redacted and at most 500 characters. */
+  lastError?: string;
+  /** A scheduled job's failure item: changes each time it is raised; acknowledging names it. */
+  version?: number;
+  /** A scheduled job's failure item: when its latest failing run started. */
+  lastFailedAt?: number;
 }
 
 // ============================================================
