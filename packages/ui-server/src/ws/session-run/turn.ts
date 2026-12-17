@@ -398,7 +398,8 @@ function keepStopNote(run: TurnRun): void {
     if (offered && ledger?.responded)
       host.coordinator.settleStopNote(offered.sessionId, offered.id);
     const sessionId = turn.sessionId;
-    if (!sessionId || turn.turnId !== turnId) return;
+    // A turn stopped before it reached the backend is not the model's previous turn: an earlier note stays.
+    if (!sessionId || turn.turnId !== turnId || !held.enteredBackend) return;
     const recorded = stopCause(
       stops,
       turn.ownerCancelledTurnId === turnId,

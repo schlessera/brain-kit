@@ -53,7 +53,8 @@ correction was a standing line in the system append that says a tool error is "u
 
    A host stop outranks a cancel that landed while it unwound, as the turn's outcome does. Between the owner's cancel
    and a scope or budget stop, the one whose error aborted the turn first keeps its cause (`stopCause`). A turn that ends any other
-   way, a deferred ask's included (#5691), and a turn the time limit ended, leave no note.
+   way, a deferred ask's included (#5691), a turn the time limit ended, and a turn stopped before it reached the
+   backend, leave no note; a pending earlier note stays.
 
 ## How the note is carried
 
@@ -83,4 +84,5 @@ correction was a standing line in the system append that says a tool error is "u
   [#6405](https://github.com/schlessera/brain-kit/issues/6405) tracks keeping it durable.
 - Pi ignores `hostNote`, and Pi's provider relay admission still records an ended turn's lost authority as
   `safety_changed`. Both are tracked in [#6401](https://github.com/schlessera/brain-kit/issues/6401).
-- The turn time limit is not covered: its own account (#3356) already names it on the turn.
+- A turn the time limit ended leaves no note: the #4565 vocabulary this ruling uses keeps the time limit apart from a
+  host stop. [#6426](https://github.com/schlessera/brain-kit/issues/6426) tracks a note for it.

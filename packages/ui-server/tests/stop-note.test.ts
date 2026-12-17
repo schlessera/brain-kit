@@ -46,10 +46,14 @@ type Ending =
   | "rejected"
   | "quiet_failure"
   | "denied_then_stop"
-  | "denied_no_result";
+  | "denied_no_result"
+  /** Not a backend ending: the owner cancels this turn while it is still being admitted. */
+  | "cancel_admitting";
 
 /** A chat whose turns end, one by one, as `endings` says, recording what each turn request carried. */
 async function chat(endings: Ending[]) {
+  const backendEndings = endings.filter((ending) => ending !== "cancel_admitting");
+  const seenTurnIds = new Set<string>();
   const root = mkdtempSync(join(tmpdir(), "odysseus-stop-note-")),
     db = createUiDb(join(root, "ui.db"));
   const principal = createPrincipal(db, {
@@ -89,7 +93,8 @@ async function chat(endings: Ending[]) {
           : {}),
         ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
       });
-      const ending = endings[requests.length - 1]!;
+      seenTurnIds.add(request.turnId!);
+      const ending = backendEndings[requests.length - 1]!;
       // A backend that fails to start before it took the request's note.
       if (ending === "rejected") throw new Error("fixture backend startup failure");
       bridge.emit({
@@ -220,13 +225,29 @@ async function chat(endings: Ending[]) {
     () => host.close(),
   );
   host.clients.add({ send() {} }, principal.id);
-  for (let index = 0; index < endings.length; index++)
-    await runSession(host, {
+  for (let index = 0; index < endings.length; index++) {
+    const run = runSession(host, {
       authorization: testAuthorization(principal.id),
       text: `Order ${index + 1}`,
       attachments: [],
       ...(index > 0 ? { sessionId: SESSION } : {}),
     });
+    if (endings[index] === "cancel_admitting") {
+      const reached = requests.length;
+      const deadline = Date.now() + watchdogMs(10_000);
+      let turn = host.coordinator.bySession.get(SESSION);
+      while (!turn || seenTurnIds.has(turn.turnId)) {
+        if (Date.now() > deadline) throw new Error("the admitting turn never appeared");
+        await new Promise((resolve) => setImmediate(resolve));
+        turn = host.coordinator.bySession.get(SESSION);
+      }
+      // The owner's Stop, as the cancel handler sends it, before the backend was entered.
+      host.coordinator.recordCancellation(turn, principal.id);
+      host.coordinator.cancelTurn(turn, "Cancelled by user");
+      await run;
+      expect(requests.length, "CANCELLED_TURN_NEVER_REACHED_BACKEND").toBe(reached);
+    } else await run;
+  }
   return requests;
 }
 
@@ -431,4 +452,13 @@ test("the stop that aborted the turn first keeps its cause", () => {
     ),
     "SCOPE_ABORT_FIRST_IS_HOSTS",
   ).toEqual({ owner: false, stop: "scope" });
+});
+
+// Review round 5 on #6403: a turn stopped before it reached the backend is not the model's previous turn, so the
+// earlier stop's note stays for the next turn that does.
+test("a turn cancelled while being admitted leaves the earlier stop's note in place", async () => {
+  const requests = await chat(["host_stop", "cancel_admitting", "completed", "completed"]);
+  expect(requests, "ADMITTING_CANCEL_NEVER_REACHED_BACKEND").toHaveLength(3);
+  expect(requests[1]!.hostNote, "EARLIER_NOTE_SURVIVES_ADMITTING_CANCEL").toBe(HOST_STOP_NOTE);
+  expect(requests[2]!.hostNote).toBeUndefined();
 });
