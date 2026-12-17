@@ -25,7 +25,7 @@ import type { ClaudeCapturedExchange, ClaudeProviderHistorySummary } from "./cla
  * - previously sent tool definitions preserve exact bytes and relative order,
  * - newly added tools are limited to valid referenced deferred discoveries,
  * - system prompt and earlier messages preserve the documented append-only prefix,
- * - raw wire encoding changes only on single-text-block system breakpoint carriers (#4324),
+ * - raw wire encoding changes only on single-text-block breakpoint carriers (#4324, #5696),
  * - at least one consecutive exchange pair is verified,
  * - no internal host notes enter the provider-facing conversation.
  */
@@ -56,7 +56,7 @@ export function verifyClaudeProviderHistory(
       identical(system(prev), system(next), `${label}: system`);
       history(prev, next);
       // #4324: raw wire bytes of earlier messages may only differ on breakpoint
-      // placement or a system single-text-block carrier dropping to plain string.
+      // placement or a single-text-block carrier dropping to plain string.
       const prevSent = sentMessages(prev);
       const nextSent = sentMessages(next);
       for (let i = 0; i < prevSent.length; i++) {
@@ -68,7 +68,7 @@ export function verifyClaudeProviderHistory(
           bytes(withoutMessageCacheControls([resent]))
         )
           continue;
-        expect(sent.role, `${label}: ONLY_A_SYSTEM_MESSAGE_CHANGES_ENCODING`).toBe("system");
+        // Any role's breakpoint carrier: with no runtime reminder after it, the user's prompt (#5696).
         expect(sent.content, `${label}: CARRIER_IS_SINGLE_TEXT_BLOCK`).toEqual([
           { type: "text", text: expect.any(String), cache_control: expect.anything() },
         ]);

@@ -1,4 +1,7 @@
-import { withoutMessageCacheControls } from "../../../tests/helpers/provider-history.js";
+import {
+  canonicalMessageContent,
+  withoutMessageCacheControls,
+} from "../../../tests/helpers/provider-history.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,7 +60,10 @@ for (const snapshot of ["snapshot-on", "snapshot-off"])
         JSON.stringify(first.system),
       );
       // #2053 permits native cache breakpoint movement; preserve every other byte.
-      const contentBytes = (value: any[]) => JSON.stringify(withoutMessageCacheControls(value));
+      // #4324's equivalence: a string is one text block. With no runtime reminder
+      // after it (#5696), the user's prompt carries the moving breakpoint.
+      const contentBytes = (value: any[]) =>
+        JSON.stringify(withoutMessageCacheControls(canonicalMessageContent(value)));
       expect(
         contentBytes(second.messages.slice(0, first.messages.length)),
         "CLAUDE_PRIOR_MESSAGES_UNCHANGED",

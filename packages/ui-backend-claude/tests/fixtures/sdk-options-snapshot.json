@@ -150,7 +150,8 @@
         "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
         "ANTHROPIC_UNIX_SOCKET": "",
-        "ENABLE_TOOL_SEARCH": "false"
+        "ENABLE_TOOL_SEARCH": "false",
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
       },
       "includeGitInstructions": false
     },
@@ -372,7 +373,8 @@
         "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
         "ANTHROPIC_UNIX_SOCKET": "",
-        "ENABLE_TOOL_SEARCH": "false"
+        "ENABLE_TOOL_SEARCH": "false",
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
       },
       "includeGitInstructions": false
     },
@@ -573,7 +575,8 @@
         "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
         "ANTHROPIC_UNIX_SOCKET": "",
-        "ENABLE_TOOL_SEARCH": "false"
+        "ENABLE_TOOL_SEARCH": "false",
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
       },
       "includeGitInstructions": false
     },
@@ -807,7 +810,8 @@
         "CLAUDE_CODE_OAUTH_TOKEN": "brain-inference-relay-placeholder",
         "ANTHROPIC_BASE_URL": "http://localhost",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-        "ENABLE_TOOL_SEARCH": "false"
+        "ENABLE_TOOL_SEARCH": "false",
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
       },
       "skipWebFetchPreflight": true,
       "includeGitInstructions": false
@@ -964,7 +968,8 @@
         "CLAUDE_CODE_USE_MANTLE": "",
         "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
-        "ANTHROPIC_UNIX_SOCKET": ""
+        "ANTHROPIC_UNIX_SOCKET": "",
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
       },
       "includeGitInstructions": false
     },
@@ -1062,7 +1067,8 @@
         "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
         "ANTHROPIC_UNIX_SOCKET": "/run/brain-inference/relay.sock",
-        "ANTHROPIC_BASE_URL": "http://localhost"
+        "ANTHROPIC_BASE_URL": "http://localhost",
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
       }
     },
     "strictMcpConfig": true,

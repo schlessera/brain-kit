@@ -1051,7 +1051,11 @@ export interface StartTurnRequest {
    * model can size its work to the cap instead of discovering it mid-flight.
    */
   turnBudgetMs?: number;
-  /** Host remaining turn list-price budget; Claude uses its SDK backstop. */
+  /**
+   * A turn list-price budget for Claude's SDK backstop. The brain-kit host does
+   * not set it: the runtime then shows the model a USD-budget reminder on
+   * every request (#5696). The host's own mid-turn block is the USD stop.
+   */
   maxBudgetUsd?: number;
   bridge: BackendBridge;
   /**
