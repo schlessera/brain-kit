@@ -18,7 +18,7 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
   // The host's own receipt time, before attachments resolve (#5713).
   const sentAt = Date.now();
   if (msg.handoff) {
-    await startHandoff(host, ws, { ...msg, handoff: msg.handoff }, connection);
+    await startHandoff(host, ws, { ...msg, handoff: msg.handoff, sentAt }, connection);
     return;
   }
   const attachmentResult = validateAttachments(msg.attachments);

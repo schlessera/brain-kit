@@ -52,11 +52,11 @@ and is never added to an earlier one or to the system prompt, which rule 2 keeps
 | Origin | Line |
 | --- | --- |
 | Typed or dictated message | By the rule |
-| Voice turn | By the rule |
+| Voice turn | By the rule, from the time the host admitted the request; one that waited behind a running turn takes the delayed form |
 | Handoff destination's first message | Yes: it is a chat's first message |
 | Retry of a failed turn | The delayed form with the stored original time; none when no time was stored |
 | Queued follow-up | The delayed form |
-| Follow-up injected into a running turn | None: it reaches the model at once, inside a turn already under way |
+| Follow-up injected into a running turn | None: it reaches the model at once, inside a turn already under way ([#6393](https://github.com/schlessera/brain-kit/issues/6393) asks whether it should) |
 | Scheduled or autonomous turn | None: no user sent it, and it has no prompt context |
 | `ask_user` answer message (#5691) | By the rule, as any user message |
 

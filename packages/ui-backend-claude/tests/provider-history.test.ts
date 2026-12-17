@@ -195,6 +195,19 @@ test("Claude requests contain no internal budget notes at the backend boundary",
 test("Claude hosted requests contain no internal budget notes (#2051)", () => {
   noInternalNotes(captures.budget!);
 });
+// #5713: the hosted fixture receives each turn an hour after the last, so each
+// opening request's new tail carries its send time while every earlier
+// message keeps its bytes (the ordinary history guard above).
+test("Claude hosted turns carry their send time in the new tail (#5713)", () => {
+  const turns = [...new Set(main(captures.budget!).map((exchange) => exchange.turn))];
+  expect(turns.length, "HOSTED_TURNS").toBeGreaterThan(1);
+  for (const turn of turns) {
+    const opening = main(captures.budget!).find((exchange) => exchange.turn === turn)!;
+    expect(JSON.stringify(newest(opening)), `SEND_TIME_IN_NEW_TAIL ${turn}`).toMatch(
+      /sent: 2026-07-1\d \d\d:\d\d [+-]\d\d:\d\d/,
+    );
+  }
+});
 test("Claude system stays identical across repository changes on local resume (#2046)", () => {
   for (const [a, b] of pairs(captures.repository!))
     identical(system(a), system(b), "system repository");
