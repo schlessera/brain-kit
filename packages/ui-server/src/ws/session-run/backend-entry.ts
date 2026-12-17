@@ -847,6 +847,19 @@ export async function prepareRelayedEgress(
         egress,
         allowRanges,
         secret: (name) => secrets.store.relaySecret(name),
+        // Every refusal, admitted or not, is kept in the host log with its cause: a name, never a value.
+        refused: (refusal) =>
+          host.log?.emit({
+            severityText: "WARN",
+            body: `secret relay refused a request: ${refusal.reason}`,
+            attributes: {
+              "secret.reason": refusal.reason,
+              "secret.status": refusal.status,
+              ...(refusal.cause ? { "secret.cause": refusal.cause } : {}),
+              ...(refusal.name ? { "secret.name": refusal.name } : {}),
+              "turn.id": turn.turnId,
+            },
+          }),
       });
       linkSync(held.secretRelay.socketPath, join(egress.dir, SECRET_RELAY_SOCKET_NAME));
     } catch {

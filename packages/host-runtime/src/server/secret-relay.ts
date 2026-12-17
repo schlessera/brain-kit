@@ -139,6 +139,8 @@ export interface SecretRelayRefusal {
     | "upstream_unreachable"
     | "upstream_redirected"
     | "response_too_large";
+  /** The turn proxy's cause for an egress refusal (`outward_not_approved`, `taint_allowlist`, ...). */
+  cause?: string;
 }
 
 export interface SecretRelayOptions {
@@ -327,7 +329,7 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
       egress?: EgressRefusal,
     ): Response => {
       done();
-      report({ name, status, reason });
+      report({ name, status, reason, ...(egress?.cause ? { cause: egress.cause } : {}) });
       return refusal(status, egress?.cause ?? reason, egress?.message ?? message);
     };
     if (!SECRET_RELAY_METHODS.includes(request.method))

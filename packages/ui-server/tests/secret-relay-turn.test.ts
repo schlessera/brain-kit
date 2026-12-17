@@ -53,9 +53,15 @@ async function prepared(origin: "interactive" | "voice", withStore: boolean) {
   const ledger = createTurnBudgets(store, { resolve: () => null });
   await ledger.begin("turn-ithaca", "session-ithaca", policy);
   const lookups: string[] = [];
+  const logs: Array<{
+    severityText?: string;
+    body?: unknown;
+    attributes?: Record<string, unknown>;
+  }> = [];
   const run = {
     host: {
       brainPath: brain,
+      log: { emit: (record: (typeof logs)[number]) => logs.push(record) },
       coordinator: { handoffLinks: new Map() },
       catalog: { unlinkedHandoff: () => false },
       activity: { governanceDb: store, governance: () => {} },
@@ -94,6 +100,7 @@ async function prepared(origin: "interactive" | "voice", withStore: boolean) {
   return {
     run,
     lookups,
+    logs,
     linked: lstatSync(join(egress.dir, SECRET_RELAY_SOCKET_NAME), { throwIfNoEntry: false }),
     async stop() {
       await Promise.all([run.held.providerRelay?.stop(), run.held.secretRelay?.stop()]);
@@ -137,6 +144,17 @@ describe("a turn's secret relay", () => {
       expect(answer.status).toBe(403);
       expect(JSON.parse(answer.body).error.reason).toBe("secret_unavailable");
       expect(t.lookups, "RELAY_READS_HOST_STORE").toEqual(["ITHACA_HARBOUR"]);
+      // A refusal before admission is kept in the host log with its cause, naming no value.
+      expect(t.logs, "PRE_ADMISSION_REFUSAL_LOGGED").toEqual([
+        expect.objectContaining({
+          severityText: "WARN",
+          attributes: expect.objectContaining({
+            "secret.reason": "secret_unavailable",
+            "secret.name": "ITHACA_HARBOUR",
+            "turn.id": "turn-ithaca",
+          }),
+        }),
+      ]);
     } finally {
       await t.stop();
     }
@@ -161,6 +179,10 @@ describe("a turn's secret relay", () => {
         input: { host: "127.0.0.1", port: 9, method: "GET", secret: "ITHACA_KEY" },
       });
       expect(JSON.stringify(cards), "OUTWARD_CARD_HOLDS_NO_VALUE").not.toContain(SENTINEL);
+      expect(JSON.stringify(t.logs), "REFUSAL_LOG_HOLDS_NO_VALUE").not.toContain(SENTINEL);
+      expect(t.logs.map((record) => record.attributes?.["secret.cause"])).toContain(
+        "outward_not_approved",
+      );
     } finally {
       await t.stop();
     }
