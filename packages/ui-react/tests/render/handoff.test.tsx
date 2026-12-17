@@ -1569,8 +1569,10 @@ describe("retry on another profile (#5692)", () => {
       }),
     );
     await flush();
-    expect(root.stores.chat.getState().buffers.src!.messages).toHaveLength(before);
-    expect(screen.q.getByRole("button", { name: "Retry on Codex" })).toBeTruthy();
+    const messages = root.stores.chat.getState().buffers.src!.messages;
+    expect(messages).toHaveLength(before);
+    // The source's failure keeps its own class and its Retry handle: the refusal was the new chat's.
+    expect(messages.at(-1)).toMatchObject({ failure: LIMIT, retryOfTurnId: "turn-failed" });
   });
 
   test("a refused one-click retry says why, and the next click is a new request", async () => {
