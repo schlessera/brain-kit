@@ -13,6 +13,7 @@ import {
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
+  HANDOFF_RETRY_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -193,6 +194,10 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           ...(host.attachmentLimits ? { [ATTACHMENT_READS_CAPABILITY]: true } : {}),
           // chat_message.handoff.attachmentRefs is honored (#5708).
           ...(host.attachmentLimits ? { [HANDOFF_ATTACHMENTS_CAPABILITY]: true } : {}),
+          // chat_message.handoff.retryOfTurnId is honored (#5692).
+          ...(host.catalog.peekRetry && host.catalog.reserveRetry && host.catalog.releaseRetry
+            ? { [HANDOFF_RETRY_CAPABILITY]: true }
+            : {}),
           // GET /api/sessions/:id/recovery answers, and replays carry
           // host-proven turn ids (#964).
           ...(supportsSessionRecovery(host) ? { [SESSION_RECOVERY_CAPABILITY]: true } : {}),

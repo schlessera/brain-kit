@@ -528,6 +528,8 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
     // Terminal history is authoritative even when the drawn text is longer.
     failure: m.failure ?? base.failure,
     retryOfTurnId: m.failure ? m.retryOfTurnId : base.retryOfTurnId,
+    retrySentAt: m.failure ? m.retrySentAt : base.retrySentAt,
+    retryText: m.failure ? m.retryText : base.retryText,
     failureLive: m.failure ? undefined : base.failureLive,
     files: m.files ?? base.files,
     attachmentFiles: m.attachmentFiles ?? base.attachmentFiles,

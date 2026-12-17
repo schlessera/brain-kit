@@ -192,6 +192,7 @@ export async function runSlotTurn(
       ...(current.thinkingLevel !== undefined ? { thinkingLevel: current.thinkingLevel } : {}),
       ...(current.requestId ? { requestId: current.requestId } : {}),
     };
+    turn.retrySentAt = current.sentAt;
     turn.isManualRetry = slot.initial.isRetry === true && turn.turnId === slot.firstTurnId;
     run = {
       slot,

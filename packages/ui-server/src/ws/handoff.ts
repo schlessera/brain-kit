@@ -38,11 +38,16 @@
 import { stat } from "node:fs/promises";
 import {
   composeHandoffText,
+  composeRetriedHandoffText,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
+  HANDOFF_RETRY_NOT_FIRST,
+  SHARE_MAX_FILES,
+  SHARE_MAX_TOTAL_BYTES,
   type ClientChatMessage,
   type ClientHandoffPrepare,
   type SessionHistoryMessage,
+  type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
@@ -62,6 +67,33 @@ import {
 import { handoffProvenance, refuseUnlinkedHandoff, writeHandoffLink } from "./handoff-links.js";
 import { mayActOnSession, mayActOnTurn } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
+import type { RetainedRetry, ReservedRetry } from "./retry-requests.js";
+import { resolveChatFiles, withTrackFiles } from "../tracks/read.js";
+import { estimateDecodedBase64Bytes } from "./attachments.js";
+import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
+
+/**
+ * Whether every turn before the last user message went unanswered (#5692): each ended in a failure, or answered
+ * nothing. Judged per turn, since a backend may keep one turn's messages apart (a tool call, then the failure). The
+ * last turn is the request's own, which failed.
+ */
+function earlierTurnsUnanswered(messages: readonly SessionHistoryMessage[]): boolean {
+  const last = messages.map((message) => message.role).lastIndexOf("user");
+  let turn: SessionHistoryMessage[] = [];
+  const unanswered = (replies: readonly SessionHistoryMessage[]) =>
+    replies.some((message) => message.failure !== undefined) ||
+    replies.every((message) => !message.content.trim() && message.toolCalls.length === 0);
+  for (let index = 0; index < last; index++) {
+    const message = messages[index]!;
+    if (message.role !== "user") {
+      turn.push(message);
+      continue;
+    }
+    if (!unanswered(turn)) return false;
+    turn = [];
+  }
+  return unanswered(turn);
+}
 
 /** The Activity name of the summary run on the source session. */
 const HANDOFF_PREPARATION_RUN_NAME = "handoff preparation";
@@ -71,6 +103,11 @@ const HANDOFF_PREPARATION_TIMEOUT_MS = 120_000;
 const HANDOFF_TRANSCRIPT_BUDGET_CHARS = 40_000;
 /** What a handoff from a chat this server does not have for the caller is told (#5931). */
 const UNKNOWN_SOURCE = "The source chat isn't known to this server.";
+/** How often a refused Retry-on's release is written before it is given up, and the pause between tries (#5692). */
+const RELEASE_RETRY_ATTEMPTS = 3;
+const RELEASE_RETRY_DELAY_MS = 1_000;
+/** A Retry-on whose retained request is gone or was consumed: `reserveRetry`'s own refusal (#5692). */
+const RETRY_UNAVAILABLE = "The original request is unavailable or is no longer the latest turn.";
 
 /**
  * Whether a handoff key's handoff is the caller's (#5939): its destination's, once one is named, else the account of
@@ -218,8 +255,24 @@ export async function startHandoff(
       "A handoff carries only its reviewed text, references and the source chat's attached files.",
     );
   }
-  if (!msg.text.trim())
+  // Retry on another profile (#5692): the source's retained failed request rides along by reference. With no
+  // reviewed text it is sent alone, verbatim, which only a chat's first message may be.
+  const retryOf = handoff.retryOfTurnId;
+  const verbatim = retryOf !== undefined && !msg.text.trim();
+  if (!msg.text.trim() && !verbatim)
     return refuse(host, ws, msg, "The handoff is empty. Write what the new chat should know.");
+  if (verbatim && (handoff.references.length || handoff.attachmentRefs?.length))
+    return refuse(
+      host,
+      ws,
+      msg,
+      "A retried message is sent as it was. Review it to add references or files.",
+    );
+  if (
+    retryOf !== undefined &&
+    (!catalog.peekRetry || !catalog.reserveRetry || !catalog.releaseRetry)
+  )
+    return refuse(host, ws, msg, "This server can't retry a message on another profile.");
   if (msg.text.length > HANDOFF_MAX_CHARS)
     return refuse(host, ws, msg, `Shorten the handoff to ${HANDOFF_MAX_CHARS} characters.`);
   if (!catalog.recordHandoff || !catalog.findHandoff)
@@ -267,6 +320,35 @@ export async function startHandoff(
   let handedOver = false;
   let recorded = false;
   let settled = false;
+  /** The retained request this Retry-on consumed (#5692); given back if no destination comes of it. */
+  let reserved: ReservedRetry | undefined;
+  const releaseReservation = () => {
+    const original = reserved?.original;
+    if (!original || entry.sessionId) return;
+    reserved = undefined;
+    // The only copy is the one in hand: a write that fails is tried again by itself, a few times, before the
+    // request is given up and why is logged. Retry is then unavailable; the message can still be sent again.
+    const attempt = (left: number): void => {
+      void Promise.resolve(
+        catalog.releaseRetry?.(handoff.sourceSessionId, handoff.handoffId, original),
+      ).catch((error: unknown) => {
+        if (left > 0) {
+          setTimeout(() => attempt(left - 1), RELEASE_RETRY_DELAY_MS);
+          return;
+        }
+        host.log.emit({
+          severityText: "ERROR",
+          body: "retry-on reservation not released; the source's Retry stays unavailable",
+          attributes: {
+            "session.id": handoff.sourceSessionId,
+            "handoff.id": handoff.handoffId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      });
+    };
+    attempt(RELEASE_RETRY_ATTEMPTS - 1);
+  };
   const release = () => {
     // Fail closed: a destination that exists but whose link could not be
     // stored keeps its key here, so a retry still finds it rather than
@@ -301,6 +383,44 @@ export async function startHandoff(
         `Not readable by ${backend.id}: ${blocked.map((reference) => reference.path).join(", ")}. Remove it and try again.`,
       );
     }
+    // The retained failed request a Retry-on carries (#5692), read as Retry reads it: its own turn, its own
+    // principal. It is reserved only once everything below has been checked, and nothing reads it from the client.
+    let retained: RetainedRetry | null = null;
+    let trackFiles: SharedFileMeta[] | undefined;
+    if (retryOf !== undefined) {
+      await catalog.settled?.();
+      if (destination.id === catalog.getStoredProviderId(handoff.sourceSessionId))
+        return refuse(host, ws, msg, "Use Retry to send it again on the same profile.");
+      retained = catalog.peekRetry!(handoff.sourceSessionId);
+      if (!retained || retained.turnId !== retryOf || retained.principalId !== principalId)
+        return refuse(host, ws, msg, RETRY_UNAVAILABLE);
+      if (retained.request.files?.length) {
+        try {
+          trackFiles = await resolveChatFiles(host.brainPath, retained.request.files);
+        } catch {
+          return refuse(
+            host,
+            ws,
+            msg,
+            "An original file is unavailable. Attach it again in a new message.",
+          );
+        }
+        if (trackFiles.length && !retained.prompt.includes(withTrackFiles("", trackFiles)))
+          return refuse(
+            host,
+            ws,
+            msg,
+            "An original track changed. Start a new message with the current file instead.",
+          );
+      }
+    }
+    // The source's checked originals and the retained request's own, each once.
+    const carriedRefs = [
+      ...(handoff.attachmentRefs ?? []),
+      ...(retained?.request.attachmentRefs ?? []).filter(
+        (ref) => !handoff.attachmentRefs?.some((own) => own.fileId === ref.fileId),
+      ),
+    ];
     // The source's originals, checked against the source and this principal, then admitted as the destination
     // would admit a composer attachment. Nothing is created when one fails.
     let attachmentFiles: MessageAttachment[];
@@ -308,7 +428,7 @@ export async function startHandoff(
       attachmentFiles = await resolveCarriedAttachments({
         brainRoot: host.brainPath,
         store: host.attachmentLimits ? (host.drafts ?? undefined) : undefined,
-        refs: handoff.attachmentRefs,
+        refs: carriedRefs,
         sourceSessionId: handoff.sourceSessionId,
         principalId,
         destinationBackendId: backend.id,
@@ -322,37 +442,167 @@ export async function startHandoff(
         error instanceof Error ? error.message : "The attached files couldn't be checked.",
       );
     }
+    // A retained request's image originals went with their frames: they keep doing so (#5692), and only the rest
+    // travel frameless as carried originals do.
+    const framed = new Set(
+      (retained?.request.attachments ?? []).flatMap((image) =>
+        image.fileId ? [image.fileId] : [],
+      ),
+    );
+    if (framed.size)
+      attachmentFiles = attachmentFiles.map((file) =>
+        framed.has(file.fileId) ? { ...file, inline: true } : file,
+      );
+    // Image frames go only to a backend that takes them: it would drop them after the request was consumed.
+    if (retained?.request.attachments?.length && !backend.capabilities.attachments)
+      return refuse(
+        host,
+        ws,
+        msg,
+        `${backend.id} can't take this message's images. Choose another profile.`,
+      );
+    // One message envelope, as a composer message has (#5692): the checked originals, the retained request's own,
+    // its track files and its frames that no original charges.
+    if (retained) {
+      const frames = (retained.request.attachments ?? []).filter((image) => !image.fileId);
+      const bytes =
+        (trackFiles ?? []).reduce((n, f) => n + f.bytes, 0) +
+        attachmentFiles.reduce((n, f) => n + f.bytes, 0) +
+        frames.reduce((n, f) => n + estimateDecodedBase64Bytes(f.data), 0);
+      if (
+        (trackFiles?.length ?? 0) + attachmentFiles.length + frames.length > SHARE_MAX_FILES ||
+        bytes > SHARE_MAX_TOTAL_BYTES
+      )
+        return refuse(
+          host,
+          ws,
+          msg,
+          "The attached files and the message's own are more than one message takes. Uncheck some.",
+        );
+    }
     // Where the source stood, so its forward marker keeps its place as the
     // source continues. Unreadable history is not a reason to refuse.
     let sourceTurns: number | null = null;
+    /** Every user message the source replays is the retained request, or a Retry of it. */
+    let onlyRequest = false;
     try {
       const sourceBackend = await host.registry.getBackendForSession(sourceBackendId);
       const history = await sourceBackend.getHistory(handoff.sourceSessionId);
       await host.historySettled();
-      sourceTurns = host
-        .prepareHistory(handoff.sourceSessionId, history)
-        .filter((message) => message.role === "user").length;
+      const prepared = host.prepareHistory(handoff.sourceSessionId, history);
+      const asks = prepared.filter((message) => message.role === "user");
+      sourceTurns = asks.length;
+      // The same request every time, and never answered: an answered turn makes even the same words a new request.
+      // An empty text (images only) is no identity, so it is proven only once.
+      onlyRequest =
+        retained !== null &&
+        asks.length > 0 &&
+        (retained.request.text.trim() !== "" || asks.length === 1) &&
+        asks.every((message) => message.content === retained!.request.text) &&
+        earlierTurnsUnanswered(prepared);
     } catch {
       /* the marker goes at the end */
     }
+    // Only a chat's first message goes over verbatim: any later one needs the earlier chat's context reviewed. Proven
+    // by content, never by a count: a transcript may merge consecutive messages into one row, and the host's own
+    // record of what was sent must hold nothing else either.
+    let recordedOther = true;
+    try {
+      recordedOther = retained
+        ? (catalog.recordsOtherText?.(handoff.sourceSessionId, retained.request.text) ?? true)
+        : true;
+    } catch {
+      /* unreadable: not proven first */
+    }
+    if (verbatim && (!onlyRequest || recordedOther))
+      return refuse(host, ws, msg, HANDOFF_RETRY_NOT_FIRST);
     if (!connection.authorization.valid) return;
+    // The text the destination's first message carries: the reviewed handoff, then the retained request after it.
+    const handoffText = composeHandoffText(msg.text, references);
+    // A first message that was itself a handoff (a chained Retry-on) keeps its shape: a reviewed handoff stays a card,
+    // and a Retry-on's first message keeps where its own request starts. Only the user's own text is a plain message.
+    // A reviewed handoff's offset is its whole text: no request of the user's follows it, so it renders as its card,
+    // and its send time is still recorded with it.
+    let chainedOffset = 0;
+    if (verbatim && retained?.request.source === "handoff") {
+      let chained: { offset: number } | null;
+      try {
+        chained = catalog.retriedMessage?.(handoff.sourceSessionId, retained.turnId) ?? null;
+      } catch {
+        return refuse(host, ws, msg, "The server couldn't check the original message. Try again.");
+      }
+      chainedOffset = chained ? chained.offset : retained.request.text.length;
+    }
+    const composed = retained
+      ? verbatim
+        ? { text: retained.request.text, offset: chainedOffset }
+        : composeRetriedHandoffText(handoffText, retained.request.text)
+      : { text: handoffText, offset: 0 };
+    // A first message longer than any message may be could never be retained or retried itself.
+    if (composed.text.length > MAX_PROMPT_CHARS)
+      return refuse(
+        host,
+        ws,
+        msg,
+        "The handoff and the message together are longer than one message takes. Shorten the handoff.",
+      );
+    if (retained) {
+      // Consumed here, exactly once across Retry and Retry-on, with the handoff key as its request id.
+      reserved = await catalog.reserveRetry!(
+        handoff.sourceSessionId,
+        retained.turnId,
+        handoff.handoffId,
+        principalId,
+        retained.prompt,
+      );
+      if (reserved.receipt.state !== "accepted" || !reserved.original) {
+        const message = reserved.receipt.message ?? RETRY_UNAVAILABLE;
+        reserved = undefined;
+        return refuse(host, ws, msg, message);
+      }
+      if (!connection.authorization.valid) {
+        releaseReservation();
+        return;
+      }
+    }
+    // A host that began shutting down while the reservation committed starts no turn and runs no settle hook: the
+    // request is given back here. Nothing is awaited from here to the turn's start, so this is the last word.
+    if (reserved && host.closing) {
+      releaseReservation();
+      return refuse(host, ws, msg, "The server is shutting down. Try again once it is back.");
+    }
     // What the destination inherits, read now: every write of its link records this, never the source's rows later.
     const inherited = handoffProvenance(host, handoff.sourceSessionId);
     handedOver = true;
+    const sentAt = retained ? retained.sentAt : msg.sentAt;
     await handleChatMessage(host, ws, {
       authorization: connection.authorization,
-      text: composeHandoffText(msg.text, references),
-      attachments: [],
+      text: composed.text,
+      // The retained image frames go as they were sent; their originals then travel with them (`inline`).
+      attachments: retained?.request.attachments ?? [],
+      ...(trackFiles?.length ? { files: trackFiles } : {}),
       ...(attachmentFiles.length ? { attachmentFiles } : {}),
+      ...(retained
+        ? {
+            // Delivered late: the destination's turn is a retry of the original (#5713), never stamped now.
+            isRetry: true,
+            retried: {
+              offset: composed.offset,
+              ...(retained.sentAt !== undefined ? { sentAt: retained.sentAt } : {}),
+            },
+          }
+        : {}),
       providerId: destination.id,
       // The destination is a new conversation: it takes the requested speed (#4310).
       ...(msg.outputSpeed ? { outputSpeed: msg.outputSpeed } : {}),
       source: "handoff",
       ...(msg.client ? { client: msg.client } : {}),
-      ...(msg.sentAt !== undefined ? { sentAt: msg.sentAt } : {}),
+      ...(sentAt !== undefined ? { sentAt } : {}),
       ...(msg.requestId ? { requestId: msg.requestId } : {}),
       ...(msg.draftId ? { draftId: msg.draftId } : {}),
-      ...(msg.thinkingLevel !== undefined ? { thinkingLevel: msg.thinkingLevel } : {}),
+      ...((msg.thinkingLevel ?? retained?.request.thinkingLevel) !== undefined
+        ? { thinkingLevel: msg.thinkingLevel ?? retained?.request.thinkingLevel }
+        : {}),
       handoffHooks: {
         sourceSessionId: handoff.sourceSessionId,
         onNamed: (sessionId) => {
@@ -402,11 +652,14 @@ export async function startHandoff(
         },
         onSettled: () => {
           settled = true;
+          // Refused before a destination existed: the source's Retry, or another Retry-on, still works (#5692).
+          releaseReservation();
           release();
         },
       },
     });
   } catch (err) {
+    releaseReservation();
     if (!handedOver)
       refuse(
         host,

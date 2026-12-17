@@ -3,7 +3,7 @@ import type { ApprovalHandler } from "./google-read-approval.js";
 import { ConversationTaskContext } from "../voice/conversation-outputs.js";
 import type { TranscriptRange } from "../../lib/transcript-timeline.js";
 import { IconButton } from "@schlessera/brain-ui-kit";
-import { HandoffCard } from "./handoff-links.js";
+import { HandoffCard, RetriedFrom, splitRetried } from "./handoff-links.js";
 import type { AskUserAnnotation, AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
 import { Suspense, memo, useEffect, useMemo, useRef, useState } from "react";
@@ -208,11 +208,21 @@ export const MessageBubbleView = memo(function MessageBubbleView({
       {message.turnShell ? (
         <TurnShellHeader message={message} who={who} effort={effort} tone={tone} />
       ) : (
-        <TurnHeader who={who} when={clockTime(message.timestamp)} effort={effort} tone={tone} />
+        <TurnHeader
+          who={who}
+          when={
+            // A retried message's time is when it was first sent, under it, and only when known (#5692).
+            isUser && message.retried ? undefined : clockTime(message.timestamp)
+          }
+          effort={effort}
+          tone={tone}
+        />
       )}
 
       {/* Content */}
-      {isUser && message.source === "handoff" ? (
+      {isUser && message.retried ? (
+        <RetriedTurn message={message} />
+      ) : isUser && message.source === "handoff" ? (
         <HandoffCard
           content={message.content}
           files={
@@ -274,6 +284,54 @@ export const MessageBubbleView = memo(function MessageBubbleView({
     </div>
   );
 });
+
+/**
+ * A Retry-on destination's first message (#5692): the user's own message,
+ * retried from another chat, never a handoff card. A reviewed one has the
+ * handoff card above it for the summary it was sent with.
+ */
+function RetriedTurn({ message }: { message: ChatMessage }) {
+  const { handoff, request } = splitRetried(message.content, message.retried!.offset);
+  const sentAt = message.retried!.sentAt;
+  // A reviewed handoff resent as it was (a chained Retry-on): its card, as it was, with where and when it came from.
+  if (handoff !== null && !request)
+    return (
+      <div className="flex w-full flex-col">
+        <HandoffCard
+          content={handoff}
+          {...(message.attachmentFiles?.length
+            ? { files: <SentFiles files={message.attachmentFiles} /> }
+            : {})}
+        />
+        <RetriedFrom {...(sentAt !== undefined ? { sentAt } : {})} />
+      </div>
+    );
+  return (
+    <div className="flex w-full flex-col gap-3">
+      {handoff !== null ? (
+        <HandoffCard
+          content={handoff}
+          note="This chat only knows what is in this card and the message below."
+        />
+      ) : null}
+      <div className="flex flex-col">
+        <UserTurn spoken={false}>
+          <UserAttachments message={message} />
+          {!!message.files?.length && <SentTrackFiles files={message.files} />}
+          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
+          {request ? (
+            <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">
+              {linkifyPaths(request)}
+            </div>
+          ) : null}
+        </UserTurn>
+        <RetriedFrom
+          {...(message.retried!.sentAt !== undefined ? { sentAt: message.retried!.sentAt } : {})}
+        />
+      </div>
+    </div>
+  );
+}
 
 /**
  * User-message image attachments. Live messages render real thumbnails from

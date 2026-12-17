@@ -5,6 +5,9 @@ import {
 import type { ApprovalChannel } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge, PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import {
+  SAFETY_ADMISSION_REFUSALS,
+  safetyChangeCause,
+  safetySnapshotCause,
   sameAuthority,
   sameSafetyAdmission,
   STALE_SAFETY_ADMISSION,
@@ -12,6 +15,7 @@ import {
 import {
   toolAdmissionSafety,
   safetyAdmissionRefusal,
+  safetyAdmissionRefusalCause,
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
 
@@ -110,56 +114,76 @@ export function createPermissions(
           req.admissionSnapshot &&
           !sameSafetyAdmission(req.admissionSnapshot, snapshot)
         ) {
-          if (!hostSnapshot || !sameSafetyAdmission(req.admissionSnapshot, hostSnapshot))
-            return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+          if (!hostSnapshot || !sameSafetyAdmission(req.admissionSnapshot, hostSnapshot)) {
+            // The cause is what differs from the live host state (#5711): authority
+            // first, then the call's own causal view, then any other change.
+            const live = hostSnapshot ?? snapshot;
+            const cause =
+              (sameAuthority(live, req.admissionSnapshot) ? null : "authority_changed") ??
+              safetySnapshotCause(snapshot) ??
+              safetyChangeCause(req.admissionSnapshot, live) ??
+              "evidence_changed";
+            return Promise.resolve({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS[cause] });
+          }
         }
       } else {
+        if (snapshot && !sameAuthority(snapshot, before))
+          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
         if (
           snapshot &&
-          (!sameAuthority(snapshot, before) ||
-            (!snapshot.recordingAvailable && !snapshot.recordingPending) ||
+          ((!snapshot.recordingAvailable && !snapshot.recordingPending) ||
             snapshot.operationRecordingAvailable === false)
         ) {
-          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+          return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_unavailable };
         }
         hostSnapshot = snapshot;
       }
-      if (
-        snapshot &&
-        (!hostSnapshot ||
-          !sameAuthority(hostSnapshot, snapshot) ||
-          hostSnapshot.trustRevision !== snapshot.trustRevision)
-      )
+      if (snapshot && (!hostSnapshot || !sameAuthority(hostSnapshot, snapshot)))
         return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
-    } catch {
-      return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+      if (snapshot && hostSnapshot && hostSnapshot.trustRevision !== snapshot.trustRevision)
+        return Promise.resolve({
+          behavior: "deny",
+          message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+        });
+    } catch (error) {
+      // A refusal that already names its cause (a reused id: `call_invalid`) keeps it (#5711).
+      return Promise.resolve({
+        behavior: "deny",
+        message:
+          SAFETY_ADMISSION_REFUSALS[
+            safetyAdmissionRefusalCause(error instanceof Error ? error.message : undefined) ??
+              "recording_unavailable"
+          ],
+      });
     }
     const revalidate = (): string | null => {
       if (
-        !calendarCardCurrent(req, turn.sessionId) ||
         ctx.signal.aborted ||
         ((safety || ctx.backendId === "claude" || ctx.backendId === "pi") && !ctx.current())
       )
         return STALE_SAFETY_ADMISSION;
+      // A Calendar card whose event changed since it was raised needs a fresh decision.
+      if (!calendarCardCurrent(req, turn.sessionId))
+        return SAFETY_ADMISSION_REFUSALS.evidence_changed;
       if (networkCard) {
         try {
           return networkCard.revalidate();
         } catch {
-          return STALE_SAFETY_ADMISSION;
+          return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
         }
       }
       try {
-        if (
-          safetyAdmissionRefusal(safety, snapshot) ||
-          (safety && snapshot && !sameSafetyAdmission(snapshot, safety.read()))
-        )
-          return STALE_SAFETY_ADMISSION;
+        const refusal = safetyAdmissionRefusal(safety, snapshot);
+        if (refusal) return refusal;
+        const cause = safety && snapshot ? safetyChangeCause(snapshot, safety.read()) : null;
+        if (cause) return SAFETY_ADMISSION_REFUSALS[cause];
       } catch {
-        return STALE_SAFETY_ADMISSION;
+        return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       }
       return null;
     };
-    if (revalidate()) return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+    const refused = revalidate();
+    if (refused) return Promise.resolve({ behavior: "deny", message: refused });
     if (snapshot) req = { ...req, admissionSnapshot: snapshot };
     // A native permission checkpoint delegates this particular operation to
     // the host validator. Invalid input never raises a generic approval card.
@@ -319,6 +343,8 @@ export function createPermissions(
         }
         const writes = host.activity?.governanceWrites;
         const sessionId = approvalSession(req, turn);
+        // A Network card has no tool span to carry it, so the durable record names the cause (#5711).
+        const safetyCause = cause === "safety_changed" ? safetyAdmissionRefusalCause(reason) : null;
         // Coordinator ownership has already been removed from both waiting
         // and in-flight answers. Retain exactly one terminal fact before
         // publishing the outcome or settling the backend wait.
@@ -338,6 +364,7 @@ export function createPermissions(
                     trustRevision: hostSnapshot.trustRevision,
                     authorityEpoch: hostSnapshot.authorityEpoch,
                     reason: cause,
+                    ...(safetyCause ? { safetyCause } : {}),
                   },
                 }),
               )
@@ -414,7 +441,10 @@ export function createPermissions(
           try {
             action = networkCard.evaluateChange();
           } catch {
-            action = { action: "withdraw", reason: STALE_SAFETY_ADMISSION };
+            action = {
+              action: "withdraw",
+              reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+            };
           }
           if (action === "noop") return;
           if (action.action === "update") {
@@ -447,10 +477,11 @@ export function createPermissions(
           );
           return;
         }
-        if (!revalidate()) return;
+        const withdrawn = revalidate();
+        if (!withdrawn) return;
         coordinator.expireApproval(
           req.toolUseId,
-          STALE_SAFETY_ADMISSION,
+          withdrawn,
           "safety_changed",
           (p) => p.turn === turn && p.request === req,
         );
@@ -587,8 +618,12 @@ export function createPermissions(
     },
     requestPermission: (req) => {
       if (coordinator.drainedReason(turn, turnId) !== undefined) return requestPermission(req);
+      // A chat whose session binding failed cannot record this call (#5711).
       if (ctx.sessionBinding.failed)
-        return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+        return Promise.resolve({
+          behavior: "deny",
+          message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+        });
       if (!ctx.sessionBinding.pending) return requestPermission(req);
       // One bounded identity wait, before capturing any approval snapshot.
       // Actual permission/health/authority checks remain in the continuation.
@@ -598,8 +633,27 @@ export function createPermissions(
         ctx.signal,
         Date.now() + STORAGE_SETTLEMENT_MS,
       ).then((settled) => {
-        if (!settled || ctx.sessionBinding.failed || (ctx.sessionBinding.pending && ctx.current()))
-          return { behavior: "deny" as const, message: STALE_SAFETY_ADMISSION };
+        // A binding still pending at the deadline of a current turn may yet settle; a failed one
+        // cannot record; a turn no longer current lost its authority (#5711).
+        if (ctx.sessionBinding.failed)
+          return {
+            behavior: "deny" as const,
+            message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+          };
+        if (ctx.sessionBinding.pending && ctx.current())
+          return {
+            behavior: "deny" as const,
+            message: SAFETY_ADMISSION_REFUSALS.recording_pending,
+          };
+        // The wait ran out (a binding that settled only after its deadline included):
+        // a turn still current waited on recording, one no longer current lost its authority.
+        if (!settled)
+          return {
+            behavior: "deny" as const,
+            message: ctx.current()
+              ? SAFETY_ADMISSION_REFUSALS.recording_pending
+              : STALE_SAFETY_ADMISSION,
+          };
         return requestPermission(req);
       });
     },

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import type { SafetyAdmissionCause } from "@schlessera/brain-ui-sdk/server";
 
 import { isGoogleActivityTool } from "../activity/google-spans.js";
 import {
@@ -46,8 +47,9 @@ export interface TracedCall {
   /** Result text (a capped head and tail are enough), or null without a result. */
   output: string | null;
   isError: boolean;
-  /** A denial by the user or by a permission hook, with its reason. */
-  denied: { reason: string | null } | null;
+  /** A denial by the user or by a permission hook, with its reason and, for a
+   * safety admission refusal, its cause (#5711). */
+  denied: { reason: string | null; safetyCause?: SafetyAdmissionCause } | null;
   /** Automatic expiry of a pending approval (timeout, cancellation, host stop, withdrawal). */
   expired?: { cause: string; reason: string } | null;
   /** A Google host tool call by either of its frames' names (#5537): its output is never read. */
@@ -533,7 +535,11 @@ function deniedArea(output: string): string | null {
 /** Why a finished call failed, or null when it did not. */
 function failureCause(call: TracedCall): Cause | null {
   if (call.expired) return null;
-  if (call.denied) return { category: "permission_denied", detail: "denied" };
+  if (call.denied)
+    return {
+      category: "permission_denied",
+      detail: call.denied.safetyCause ? `safety ${call.denied.safetyCause}` : "denied",
+    };
   if (call.output === null) return null;
   // A Google tool's output is Google content (#5537): it names no area and no
   // cause, so the roadblock's detail and signature hold none of its text.
@@ -795,8 +801,9 @@ export function classifyRoadblocks(
     }
     if (target) {
       // The server's own record names the rule, so it outranks what the
-      // output text suggested.
-      target.cause = contribution.cause;
+      // output text suggested. A safety admission refusal already carries the
+      // host's own cause (#5711): the record attaches to it without replacing it.
+      if (!target.call?.denied?.safetyCause) target.cause = contribution.cause;
       target.eventIds.push(event.id);
       continue;
     }

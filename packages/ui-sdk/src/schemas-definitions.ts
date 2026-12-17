@@ -512,6 +512,7 @@ export const handoffRequestSchema = /* @__PURE__ */ lazySchema(() =>
       )
       .max(10)
       .optional(),
+    retryOfTurnId: id.optional(),
   }),
 ) satisfies z.ZodType<HandoffRequest>;
 
@@ -2110,6 +2111,15 @@ const historyMessageSchema = /* @__PURE__ */ lazySchema(() =>
     failure: deferredOptional(() => turnFailureSchema, true),
     runtimeNotice: deferredOptional(() => runtimeNoticeSchema, true),
     retryOfTurnId: id.optional().catch(undefined),
+    retrySentAt: z.number().int().nonnegative().optional().catch(undefined),
+    retryText: z.string().max(MAX_PROMPT_CHARS).optional().catch(undefined),
+    retried: z
+      .looseObject({
+        offset: z.number().int().nonnegative(),
+        sentAt: z.number().int().nonnegative().optional().catch(undefined),
+      })
+      .optional()
+      .catch(undefined),
     turnId: id.optional().catch(undefined),
     journal: deferredOptional(() => turnJournalSummarySchema, true),
   }),
@@ -2503,6 +2513,7 @@ export const serverResultSchema = /* @__PURE__ */ lazySchema(() =>
     outcomeDetail: z.string().max(200).optional(),
     failure: turnFailureSchema.optional().catch(undefined),
     retryOfTurnId: id.optional().catch(undefined),
+    retrySentAt: z.number().int().nonnegative().optional().catch(undefined),
     stateRoom: stateRoomObservationSchema.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<ServerResultMessage>;
@@ -2950,6 +2961,13 @@ export const serverRetryReceiptSchema = /* @__PURE__ */ lazySchema(() =>
     attachmentCount: z.number().int().min(0).optional(),
     source: optionalMessageSource,
     thinkingLevel: thinkingLevelSchema.optional().catch(undefined),
+    retried: z
+      .looseObject({
+        offset: z.number().int().nonnegative(),
+        sentAt: z.number().int().nonnegative().optional().catch(undefined),
+      })
+      .optional()
+      .catch(undefined),
   }),
 ) satisfies z.ZodType<ServerRetryReceipt>;
 
