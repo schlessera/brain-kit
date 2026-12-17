@@ -250,7 +250,18 @@ export function createCausalAdmissionSafety(
           )
           .map((item) => item.id);
       };
+      // A wait that fails in any way refuses the waiting call with the fixed text, never
+      // the host's own error (#5711). A sample that fails ends the wait the same way.
+      let sampleFailed = false;
+      const unavailable = () => new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
       const sample = () => {
+        try {
+          sampleOnce();
+        } catch {
+          sampleFailed = true;
+        }
+      };
+      const sampleOnce = () => {
         const session = options.sessionId(),
           turns = safetyScopeTurns(db, options.turnId, session),
           own = options.own();
@@ -268,13 +279,31 @@ export function createCausalAdmissionSafety(
       const listeners = safetyQueue(db).listeners;
       let subscribed = false;
       try {
-        for (const pending of root.pendingRecording?.(before, signal, ownPending) ?? []) {
+        const waits = (() => {
+          try {
+            return root.pendingRecording?.(before, signal, ownPending) ?? [];
+          } catch {
+            throw unavailable();
+          }
+        })()[Symbol.iterator]();
+        for (;;) {
+          let step: IteratorResult<Promise<void>>;
+          try {
+            step = waits.next();
+          } catch {
+            throw unavailable();
+          }
+          if (step.done) break;
           if (!subscribed) {
             listeners.add(sample);
             subscribed = true;
           }
           sample();
-          yield pending;
+          if (sampleFailed) throw unavailable();
+          yield Promise.resolve(step.value).then(undefined, () => {
+            throw unavailable();
+          });
+          if (sampleFailed) throw unavailable();
         }
       } finally {
         if (subscribed) listeners.delete(sample);

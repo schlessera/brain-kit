@@ -17,7 +17,7 @@ import { createPermissionGate } from "../src/permission-gate";
 import { DEFAULT_PI_ALLOWED_TOOLS } from "../src/tools";
 import { createTurnContext } from "../src/turn-context";
 import { preparePiOutwardPlan, revalidatePiAdmission } from "../src/tool-admission";
-import { prepareOutwardPlan } from "@schlessera/brain-host-runtime/internal";
+import { commitOutwardPlan, prepareOutwardPlan } from "@schlessera/brain-host-runtime/internal";
 
 const HEALTHY: AdmissionSafetySnapshot = {
   evidenceRevision: "1",
@@ -152,6 +152,28 @@ describe("Pi tool admission safety refusals name their cause (#5711)", () => {
         safety: broken,
       }),
     ).toThrow(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
+  });
+
+  test("an outward commit names the call's own invalid view before a restricted root's evidence (#5711)", () => {
+    const view = (snapshot: AdmissionSafetySnapshot) => ({
+      read: () => snapshot,
+      subscribe: () => () => {},
+    });
+    const plan = prepareOutwardPlan({
+      toolName: "Bash",
+      shellToolName: "Bash",
+      input: { command: "git push origin main" },
+    });
+    expect(plan.classification.actions.length, "PLAN_IS_OUTWARD").toBeGreaterThan(0);
+    expect(
+      commitOutwardPlan(plan, {
+        bridge: { admissionSafety: view({ ...HEALTHY, restricted: true }) } as never,
+        safety: view({ ...HEALTHY, recordingAvailable: false, callAdmissionValid: false }),
+        before: HEALTHY,
+        approved: false,
+      }),
+      "OUTWARD_OWN_STATE_FIRST",
+    ).toBe(SAFETY_ADMISSION_REFUSALS.call_invalid);
   });
 
   test("a call whose own admission record is gone is refused as an invalid call", () => {

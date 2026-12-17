@@ -434,3 +434,37 @@ test("a view that becomes unreadable while a sibling's evidence settles refuses 
     await h.close();
   }
 });
+
+test("a causal view whose root wait rejects or throws refuses with the fixed text (#5711)", async () => {
+  const h = await host();
+  try {
+    const two = await followUp(h);
+    for (const failing of ["rejects", "throws", "calls"] as const) {
+      const root = {
+        ...two.safety,
+        pendingRecording:
+          failing === "calls"
+            ? (): Iterable<Promise<void>> => {
+                throw new Error("Safety queue unreadable");
+              }
+            : function* () {
+                if (failing === "throws") throw new Error("Safety queue unreadable");
+                yield Promise.reject(new Error("Safety queue unreadable"));
+              },
+      };
+      const view = two.collector.forAdmission!(`wait-${failing}`, "Bash", root);
+      let failure: unknown;
+      try {
+        for (const pending of view.pendingRecording!(view.read(), undefined)) await pending;
+      } catch (error) {
+        failure = error;
+      }
+      expect(
+        (failure as Error | undefined)?.message,
+        `WAIT_${failing.toUpperCase()}_FIXED_TEXT`,
+      ).toBe(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
+    }
+  } finally {
+    await h.close();
+  }
+});

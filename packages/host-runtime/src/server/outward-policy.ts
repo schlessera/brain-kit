@@ -198,7 +198,9 @@ export function commitOutwardPlan(
     // standing rule still sees the full, unexcluded recording/taint state.
     if (!options.approved && options.bridge?.admissionSafety) {
       const full = options.bridge.admissionSafety.read();
-      const refusal = safetySnapshotRefusal(full, options.before);
+      // Authority and recording first, then the call's own view, then new evidence (#5711).
+      const refusal =
+        safetySnapshotRefusal(full, options.before) ?? safetySnapshotRefusal(now, options.before);
       if (refusal) return refusal;
       if (full.restricted && plan.classification.actions.length)
         return SAFETY_ADMISSION_REFUSALS.evidence_changed;

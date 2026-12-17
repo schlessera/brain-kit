@@ -314,3 +314,24 @@ test("a backend refusal of a card the host already withdrew records no denial (#
   turn.recorder.finish("success");
   expect(turn.events("approval_decision"), "WITHDRAWN_CARD_NOT_DENIED").toEqual([]);
 });
+
+test("a reused call id refused after its card was withdrawn keeps its own refusal record (#5711)", () => {
+  const turn = recorded("turn-withdrawn-then-reused");
+  turn.recorder.observeFrame({ type: "tool_use_start", toolUseId: "n1", toolName: "Bash" });
+  turn.recorder.onApprovalDecision("n1", "expire", "command", undefined, undefined, {
+    cause: "safety_changed",
+    reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+    outcome: "cancelled",
+  } as never);
+  turn.recorder.observeActivity({
+    kind: "permission_denied",
+    toolUseId: "n1",
+    requestKind: "tool",
+    reason: SAFETY_ADMISSION_REFUSALS.call_invalid,
+  });
+  turn.recorder.finish("success");
+  expect(
+    turn.events("approval_decision").map((event) => event.safetyCause),
+    "LATER_REFUSAL_AFTER_WITHDRAWAL_KEPT",
+  ).toEqual(["call_invalid"]);
+});

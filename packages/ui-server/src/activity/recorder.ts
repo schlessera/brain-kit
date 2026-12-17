@@ -1127,8 +1127,9 @@ export function createTurnRecorder(
             // A safety admission refusal is one of the host's fixed texts, so
             // its cause is read from that exact text and nothing else (#5711).
             const safetyCause = safetyAdmissionRefusalCause(event.reason);
-            // A card the host already withdrew was nobody's denial (#5711).
-            if (calls.get(event.toolUseId)?.expired) break;
+            // The backend's report of a card the host already withdrew for this same
+            // refusal was nobody's denial (#5711); a later refusal under the id still counts.
+            if (calls.get(event.toolUseId)?.expired?.reason === event.reason) break;
             traceDenial(event.toolUseId, event.reason ?? null, safetyCause);
             store.appendEvent(event.toolUseId, "approval_decision", {
               decision: "deny",
