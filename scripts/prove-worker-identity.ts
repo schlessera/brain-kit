@@ -169,13 +169,16 @@ export function validateFaultScriptsBatch(
 ): void {
   if (!scripts.length) return;
   const program = `import ast, json, sys
-for entry in json.loads(sys.argv[1]):
+for entry in json.load(sys.stdin):
     try:
-        ast.parse(open(entry["path"]).read(), filename=entry["name"])
+        with open(entry["path"], encoding="utf-8") as handle:
+            ast.parse(handle.read(), filename=entry["name"])
     except SyntaxError as error:
         print(f"Invalid fault fixture {entry['name']}: {error}", file=sys.stderr)
         sys.exit(1)`;
-  const parsed = Bun.spawnSync(["python3", "-I", "-S", "-c", program, JSON.stringify(scripts)], {
+  const payload = JSON.stringify(scripts.map(({ name, path }) => ({ name, path })));
+  const parsed = Bun.spawnSync(["python3", "-I", "-S", "-c", program], {
+    stdin: new TextEncoder().encode(payload),
     stdout: "pipe",
     stderr: "pipe",
   });

@@ -71,6 +71,7 @@ describe("native host matrix sharding", () => {
       "/usr/local/bin/bun",
     );
     expect(defaultArgs).toContain("--device-cgroup-rule=b 7:1790 rwm");
+    expect(defaultArgs).toContain("--env=BRAIN_WORKSPACE_ACCESS=read");
     expect(defaultArgs.some((arg) => arg.startsWith("--env=BRAIN_NATIVE_PROOF_LOOP_MINOR="))).toBe(
       false,
     );
@@ -216,14 +217,22 @@ describe("worker identity parallel build and sharded container helpers", () => {
     expect(readFileSync(brokenLog, "utf8")).toContain("undeclared_symbol");
   });
 
-  test("validates Python fault scripts in one batch and names the offending script on syntax error", () => {
+  test("validates Python fault scripts in one batch via stdin (ignoring large extra fields) and names the offending script on syntax error", () => {
     const dir = mkdtempSync(join(tmpdir(), "brain-identity-ast-"));
     temps.push(dir);
     const first = join(dir, "good.py");
     const second = join(dir, "bad.py");
     writeFileSync(first, "x = 1 + 2\n");
     writeFileSync(second, "def broken(:\n");
-    expect(() => validateFaultScriptsBatch([{ name: "good", path: first }])).not.toThrow();
+    // Mirrors the live caller passing `{ name, path, script, binary }` whose combined
+    // script bodies exceed Linux MAX_ARG_STRLEN (128 KiB) if serialized into argv.
+    const oversizedCallerEntries = Array.from({ length: 12 }, (_, index) => ({
+      name: `good-${index}`,
+      path: first,
+      script: "x = 1\n".repeat(4000),
+      binary: join(dir, `bin-${index}`),
+    }));
+    expect(() => validateFaultScriptsBatch(oversizedCallerEntries)).not.toThrow();
     expect(() =>
       validateFaultScriptsBatch([
         { name: "good", path: first },

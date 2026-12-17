@@ -136,6 +136,9 @@ export function nativeHostDockerArgs(
     !observationTiming
       ? ["--env=BRAIN_NATIVE_PROOF_MEDIA_FLOW=1"]
       : []),
+    // /repo is mounted read-only; concurrent native-host containers take a shared
+    // workspace lease instead of mutually excluding each other on output.lock.
+    "--env=BRAIN_WORKSPACE_ACCESS=read",
     "--cap-drop=ALL",
     ...(uid === "0" ? ["--cap-add=SETFCAP"] : []),
     ...["SYS_ADMIN", "MKNOD", "DAC_OVERRIDE", "FOWNER", "KILL", "CHOWN", "SETUID", "SETGID"].map(
