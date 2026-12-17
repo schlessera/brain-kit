@@ -48,7 +48,7 @@ function gate(read: () => AdmissionSafetySnapshot) {
   const turn = createTurnContext();
   turn.bridge = {
     emit: () => {},
-    activity: (event) => {
+    activity: (event: BackendActivityEvent) => {
       // Only refusals: Pi also reports each call's outward classification.
       if (event.kind === "permission_denied") activity.push(event);
     },

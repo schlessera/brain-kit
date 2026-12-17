@@ -190,7 +190,7 @@ describe("a voice turn's posture outcome (#5711)", () => {
       } as never,
       {} as never,
       {},
-    ).activity;
+    ).activity!;
     activity({
       kind: "permission_denied",
       toolUseId: "safety",
