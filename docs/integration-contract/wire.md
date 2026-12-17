@@ -1884,7 +1884,10 @@ retry then has no send time and never takes its own time as one. A retained
 request is consumed exactly once across Retry and Retry on another profile
 (below, "Session handoff"): once either is accepted, the other is refused
 with the receipt message "The original request is unavailable or is no
-longer the latest turn."
+longer the latest turn." A replayed failure whose host-proven `turnId` is not
+the retained request's turn gets no handle, though its words match. A Retry
+of a Retry-on destination's first turn records `retried` on the resent
+message as the first one had it.
 
 <a id="cross-backend-handoff-additive-61"></a>
 
