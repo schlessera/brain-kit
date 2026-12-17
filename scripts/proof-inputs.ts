@@ -83,7 +83,7 @@ export function normalizeInventory(value: unknown, root?: string): Spec[] {
     );
   if (new Set(specs.map((s) => `${s.project}::${s.file}`)).size !== specs.length)
     throw new Error("Duplicate browser discovery");
-  if (JSON.stringify(specs).length > 60000)
+  if (JSON.stringify(specs).length > 120000)
     throw new Error("Unbounded browser discovery inventory");
   return specs;
 }
