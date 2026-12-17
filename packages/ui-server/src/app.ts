@@ -42,6 +42,9 @@ import { createStorageSampling } from "./storage/sampling.js";
 import storagePackage from "../package.json" with { type: "json" };
 import { createStorageRemoval } from "./storage/removal.js";
 import { createStorageRemovalRoutes } from "./routes/storage-removal.js";
+import { createScratchKeepRoutes } from "./routes/scratch-keep.js";
+import { createScratchKeep } from "./brain/scratch-keep.js";
+import { createGovernancePolicyReader } from "./brain/governance-policy.js";
 import { createStorageMaintenance } from "./storage/maintenance.js";
 import { createStorageMaintenanceRoutes } from "./routes/storage-maintenance.js";
 import { createStorageCoordinator } from "./storage/coordinator.js";
@@ -3121,6 +3124,24 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       );
       await hygieneReview.recover();
     }
+    // Keep in brain (#5704): an owner copy of one scratch file, journaled in this
+    // same journal under the same writer gate as the media review effects.
+    const keepPolicy = createGovernancePolicyReader(config.brainPath);
+    app.route(
+      "/api",
+      createScratchKeepRoutes({
+        keep: createScratchKeep({
+          brainPath: config.brainPath,
+          journal,
+          gate: hostExecution.gate()!,
+          lock: host.workerLock,
+          protect: () => keepPolicy.load().policy.protect,
+          index: () => brain.index(requeueWhenBusy({ lock: host.workerLock })),
+        }),
+        hostOwner: googleOwner,
+        log: observability.logger("files"),
+      }),
+    );
     app.route("/api", createTurnRevertRoutes(reverts, ownsSession));
     // Only where server_hello advertises it: elsewhere the route is absent,
     // which a client reads as a host too old to answer (#964).
