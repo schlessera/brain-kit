@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import type { MessageRole } from "../types.js";
 
 /**

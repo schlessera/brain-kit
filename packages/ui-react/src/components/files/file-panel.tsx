@@ -37,7 +37,7 @@ import {
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart, openModal } from "../../lib/destination-start.js";
 import { STALE_AFTER_DAYS, ageInDays, formatAge } from "./staleness.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { forgetFileEntry, hasFileEntry, takeFileEntryTarget } from "../../lib/file-entry-focus.js";
 
@@ -54,8 +54,10 @@ const PANES_QUERY = "(min-width: 900px)";
  * they carry the markdown, HTML, image and PDF viewers, none of which the chat
  * surface needs to have on hand.
  */
-const FileTree = lazyChunk(() => import("./file-tree.js").then((m) => ({ default: m.FileTree })));
-const FileViewer = lazyChunk(() =>
+const FileTree = eagerLazyChunk(() =>
+  import("./file-tree.js").then((m) => ({ default: m.FileTree })),
+);
+const FileViewer = eagerLazyChunk(() =>
   import("./file-viewer.js").then((m) => ({ default: m.FileViewer })),
 );
 

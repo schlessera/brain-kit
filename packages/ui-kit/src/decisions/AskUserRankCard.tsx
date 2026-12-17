@@ -13,7 +13,7 @@ import { DecisionRowText } from "./DecisionRow.js";
 import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 export interface AskUserRankSubmission {
   order: string[];

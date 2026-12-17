@@ -106,3 +106,37 @@ test("linked pairs form tighter groups than equally spaced unrelated nodes", () 
     separated,
   );
 });
+
+test("handles empty/single-node edge cases and dense 120-node clusters via the flat spatial grid", () => {
+  expect(separateNodes([], 700, 600)).toEqual([]);
+  const single = [{ id: "ithaca", x: 1, y: 2, size: 5 }];
+  expect(separateNodes(single, 700, 600)).toEqual(single);
+  expect(separateNodes(single, 50, 50)).toEqual(single);
+
+  const dense = Array.from({ length: 120 }, (_, i) => ({
+    id: `island-${i}`,
+    x: (i % 12) * 0.15,
+    y: Math.floor(i / 12) * 0.15,
+    size: 5,
+    community: i % 4,
+  }));
+  const first = separateNodes(dense, 900, 700, 1);
+  const second = separateNodes(dense, 900, 700, 1);
+  expect(first).toEqual(second);
+
+  const span = Math.max(
+    Math.max(...first.map((n) => n.x)) - Math.min(...first.map((n) => n.x)),
+    Math.max(...first.map((n) => n.y)) - Math.min(...first.map((n) => n.y)),
+    0.001,
+  );
+  let minGap = Infinity;
+  for (let i = 0; i < first.length; i++) {
+    for (let j = 0; j < i; j++) {
+      const a = first[i]!;
+      const b = first[j]!;
+      const gap = (Math.hypot(a.x - b.x, a.y - b.y) * 620) / span - a.size - b.size;
+      if (gap < minGap) minGap = gap;
+    }
+  }
+  expect(minGap).toBeGreaterThan(0.5);
+});

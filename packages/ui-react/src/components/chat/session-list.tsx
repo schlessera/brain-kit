@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useId,
   useLayoutEffect,
@@ -6,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
 import { Button, IconButton, Callout, Label, ListRow, Placeholder } from "@schlessera/brain-ui-kit";
 import type { IconName, Tone } from "@schlessera/brain-ui-kit";
@@ -122,7 +124,14 @@ export interface SessionListProps {
 const ITEM =
   '[data-session-item] > [role="button"], [data-session-item] [data-session-main] > [role="button"]';
 
-export function SessionList(p: SessionListProps) {
+const OFFSCREEN_SESSION_ROW_STYLE: CSSProperties = {
+  contentVisibility: "auto",
+  containIntrinsicSize: "auto 52px",
+};
+
+const EAGER_SESSION_ROWS = 12;
+
+export const SessionList = memo(function SessionList(p: SessionListProps) {
   const working = p.working ?? [];
   const tracked = new Set(working.map((w) => w.id));
   const groups = p.groups
@@ -130,6 +139,12 @@ export function SessionList(p: SessionListProps) {
     .filter((g) => g.sessions.length > 0);
   const drafts = p.drafts ?? [];
   const empty = groups.length === 0 && working.length === 0 && drafts.length === 0;
+  const groupOffsets: number[] = [];
+  let runningRowOffset = working.length + drafts.length;
+  for (const g of groups) {
+    groupOffsets.push(runningRowOffset);
+    runningRowOffset += g.sessions.length;
+  }
   const ids = [
     ...working.map((w) => w.id),
     ...drafts.map((d) => d.id),
@@ -290,82 +305,90 @@ export function SessionList(p: SessionListProps) {
             icon="chat"
           />
         ) : (
-          groups.map((group) => (
-            <section key={group.label} className="flex flex-col gap-1.5">
-              <div className="px-1 pt-2">
-                <Label text={group.label} />
-              </div>
-              {group.sessions.map((session) => {
-                const tone: Tone | undefined =
-                  session.run === "streaming"
-                    ? "amber"
-                    : session.run === "queued"
-                      ? session.note
-                        ? "red"
-                        : "amber"
-                      : undefined;
-                const subtitle = [
-                  session.from ? `from: ${session.from}` : null,
-                  session.when,
-                  session.cost,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
-                const value =
-                  session.run === "streaming"
-                    ? "running"
-                    : session.run === "queued"
-                      ? "queued"
-                      : session.unseen
-                        ? "unseen"
-                        : session.draft !== undefined
-                          ? `draft · ${session.draft}`
-                          : undefined;
-                return (
-                  <span
-                    key={session.id}
-                    title={session.note}
-                    className="flex items-stretch gap-1"
-                    data-session-row=""
-                    data-session-item=""
-                    data-session={session.id}
-                  >
-                    <span className="flex min-w-0 flex-1" data-session-main="">
-                      <ListRow
-                        variant="card"
-                        icon="chat"
-                        iconTone={session.id === p.currentSessionId ? "teal" : "neutral"}
-                        title={session.title || "Untitled"}
-                        subtitle={subtitle}
-                        {...(session.draft !== undefined
-                          ? { name: `${session.title || "Untitled"}, has a draft. Open session.` }
-                          : {})}
-                        value={value}
-                        valueTone={tone ?? (session.unseen ? "teal" : undefined)}
-                        selected={session.id === p.currentSessionId}
-                        tabStop={session.id === tabStop}
-                        onFocus={() => setStop(session.id)}
-                        onClick={() => p.onResume(session.id)}
-                      />
+          groups.map((group, groupIdx) => {
+            const baseOffset = groupOffsets[groupIdx] ?? 0;
+            return (
+              <section key={group.label} className="flex flex-col gap-1.5">
+                <div className="px-1 pt-2">
+                  <Label text={group.label} />
+                </div>
+                {group.sessions.map((session, sessionIdx) => {
+                  const isSelected = session.id === p.currentSessionId;
+                  const isTabStop = session.id === tabStop;
+                  const deferRow =
+                    baseOffset + sessionIdx >= EAGER_SESSION_ROWS && !isSelected && !isTabStop;
+                  const tone: Tone | undefined =
+                    session.run === "streaming"
+                      ? "amber"
+                      : session.run === "queued"
+                        ? session.note
+                          ? "red"
+                          : "amber"
+                        : undefined;
+                  const subtitle = [
+                    session.from ? `from: ${session.from}` : null,
+                    session.when,
+                    session.cost,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const value =
+                    session.run === "streaming"
+                      ? "running"
+                      : session.run === "queued"
+                        ? "queued"
+                        : session.unseen
+                          ? "unseen"
+                          : session.draft !== undefined
+                            ? `draft · ${session.draft}`
+                            : undefined;
+                  return (
+                    <span
+                      key={session.id}
+                      title={session.note}
+                      style={deferRow ? OFFSCREEN_SESSION_ROW_STYLE : undefined}
+                      className="flex items-stretch gap-1"
+                      data-session-row=""
+                      data-session-item=""
+                      data-session={session.id}
+                    >
+                      <span className="flex min-w-0 flex-1" data-session-main="">
+                        <ListRow
+                          variant="card"
+                          icon="chat"
+                          iconTone={session.id === p.currentSessionId ? "teal" : "neutral"}
+                          title={session.title || "Untitled"}
+                          subtitle={subtitle}
+                          {...(session.draft !== undefined
+                            ? { name: `${session.title || "Untitled"}, has a draft. Open session.` }
+                            : {})}
+                          value={value}
+                          valueTone={tone ?? (session.unseen ? "teal" : undefined)}
+                          selected={session.id === p.currentSessionId}
+                          tabStop={session.id === tabStop}
+                          onFocus={() => setStop(session.id)}
+                          onClick={() => p.onResume(session.id)}
+                        />
+                      </span>
+                      {session.handoff && p.onHandoff ? (
+                        <SessionOverflow
+                          title={session.title || "Untitled"}
+                          why={session.handoff.why}
+                          tabStop={session.id === tabStop}
+                          onHandoff={() => p.onHandoff!(session.id)}
+                        />
+                      ) : null}
                     </span>
-                    {session.handoff && p.onHandoff ? (
-                      <SessionOverflow
-                        title={session.title || "Untitled"}
-                        why={session.handoff.why}
-                        tabStop={session.id === tabStop}
-                        onHandoff={() => p.onHandoff!(session.id)}
-                      />
-                    ) : null}
-                  </span>
-                );
-              })}
-            </section>
-          ))
+                  );
+                })}
+              </section>
+            );
+          })
         )}
       </div>
     </div>
   );
-}
+});
 
 /**
  * A session row's overflow (#61 §1): its one action is Continue on another
@@ -384,16 +407,58 @@ function SessionOverflow({
   onHandoff: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const menuId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  if (!open) {
+    return (
+      <span className="relative flex">
+        <IconButton
+          ref={trigger}
+          size="md"
+          name={`More for ${title}`}
+          icon="more"
+          haspopup="menu"
+          expanded={false}
+          tabIndex={tabStop ? 0 : -1}
+          onClick={() => setOpen(true)}
+        />
+      </span>
+    );
+  }
+  return (
+    <SessionOverflowOpen
+      title={title}
+      why={why}
+      trigger={trigger}
+      onClose={(refocus) => {
+        setOpen(false);
+        if (refocus) trigger.current?.focus();
+      }}
+      onHandoff={() => {
+        setOpen(false);
+        onHandoff();
+      }}
+    />
+  );
+}
+
+function SessionOverflowOpen({
+  title,
+  why,
+  trigger,
+  onClose,
+  onHandoff,
+}: {
+  title: string;
+  why?: string;
+  trigger: RefObject<HTMLButtonElement | null>;
+  onClose: (refocus: boolean) => void;
+  onHandoff: () => void;
+}) {
+  const menuId = useId();
   const item = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (open) item.current?.focus();
-  }, [open]);
-  function close() {
-    setOpen(false);
-    trigger.current?.focus();
-  }
+    item.current?.focus();
+  }, []);
   return (
     <span className="relative flex">
       <IconButton
@@ -402,55 +467,50 @@ function SessionOverflow({
         name={`More for ${title}`}
         icon="more"
         haspopup="menu"
-        expanded={open}
-        controls={open ? menuId : undefined}
-        tabIndex={tabStop || open ? 0 : -1}
-        onClick={() => setOpen((v) => !v)}
+        expanded
+        controls={menuId}
+        tabIndex={0}
+        onClick={() => onClose(false)}
       />
-      {open ? (
-        <div
-          id={menuId}
-          role="menu"
-          aria-label={`Actions for ${title}`}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Escape" || e.key === "Tab") {
-              e.preventDefault();
-              close();
-            }
+      <div
+        id={menuId}
+        role="menu"
+        aria-label={`Actions for ${title}`}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape" || e.key === "Tab") {
+            e.preventDefault();
+            onClose(true);
+          }
+        }}
+        onBlur={(e) => {
+          if (
+            !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+            e.relatedTarget !== trigger.current
+          )
+            onClose(false);
+        }}
+        className="bk-focus-clip absolute right-0 top-full z-popover mt-1 w-64 overflow-hidden rounded-xl border border-border bg-surface-raised shadow-2xl"
+      >
+        <button
+          // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
+          ref={item}
+          type="button"
+          role="menuitem"
+          aria-disabled={why ? true : undefined}
+          onClick={() => {
+            if (why) return;
+            onHandoff();
           }}
-          onBlur={(e) => {
-            if (
-              !e.currentTarget.contains(e.relatedTarget as Node | null) &&
-              e.relatedTarget !== trigger.current
-            )
-              setOpen(false);
-          }}
-          className="bk-focus-clip absolute right-0 top-full z-popover mt-1 w-64 overflow-hidden rounded-xl border border-border bg-surface-raised shadow-2xl"
+          className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
+          style={
+            { "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties
+          }
         >
-          <button
-            // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
-            ref={item}
-            type="button"
-            role="menuitem"
-            aria-disabled={why ? true : undefined}
-            onClick={() => {
-              if (why) return;
-              setOpen(false);
-              onHandoff();
-            }}
-            className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
-            style={
-              { "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties
-            }
-          >
-            <span>Continue on another backend…</span>
-            {why ? (
-              <span className="font-mono text-[11px] text-muted-foreground">{why}</span>
-            ) : null}
-          </button>
-        </div>
-      ) : null}
+          <span>Continue on another backend…</span>
+          {why ? <span className="font-mono text-[11px] text-muted-foreground">{why}</span> : null}
+        </button>
+      </div>
     </span>
   );
 }

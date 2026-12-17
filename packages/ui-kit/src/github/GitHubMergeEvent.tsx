@@ -1,5 +1,5 @@
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { Field, type GitHubPerson } from "./shared.js";
 
 /**

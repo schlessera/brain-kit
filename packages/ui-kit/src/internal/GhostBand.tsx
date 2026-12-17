@@ -13,11 +13,19 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
   useLayoutEffect(() => {
     if (!p.loading || !track.current) return;
     const frame = track.current.parentElement!.parentElement!;
-    const scale = frame.offsetWidth ? frame.getBoundingClientRect().width / frame.offsetWidth : 1;
+    let scale: number | null = null;
+    const getScale = () => {
+      if (scale === null) {
+        scale = frame.offsetWidth ? frame.getBoundingClientRect().width / frame.offsetWidth : 1;
+      }
+      return scale;
+    };
+    const resource =
+      /^(BUTTON|INPUT|SELECT|TEXTAREA|A|IMG|IMAGE|VIDEO|AUDIO|IFRAME|OBJECT|EMBED|SCRIPT|STYLE|LINK)$/i;
+    const stripAttr =
+      /^(id|name|role|tabindex|title|autofocus|contenteditable|href|src|srcset|on.*|aria-.*)$/i;
     const snapshot = (source: Element): Element | null => {
       if (source.classList.contains("bk-ghost-viewport")) return null;
-      const resource =
-        /^(BUTTON|INPUT|SELECT|TEXTAREA|A|IMG|IMAGE|VIDEO|AUDIO|IFRAME|OBJECT|EMBED|SCRIPT|STYLE|LINK)$/i;
       // Inertness does not suppress custom-element constructors. Never clone
       // those nodes (including customized built-ins), or SVG resource tags.
       if (
@@ -27,17 +35,13 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
       ) {
         const box = frame.ownerDocument.createElement("span");
         const rect = source.getBoundingClientRect();
-        box.style.cssText = `display:inline-block;width:${rect.width / scale}px;height:${rect.height / scale}px;flex:none;visibility:hidden`;
+        const s = getScale();
+        box.style.cssText = `display:inline-block;width:${rect.width / s}px;height:${rect.height / s}px;flex:none;visibility:hidden`;
         return box;
       }
       const copy = source.cloneNode(false) as HTMLElement;
       for (const a of [...copy.attributes]) {
-        if (
-          /^(id|name|role|tabindex|title|autofocus|contenteditable|href|src|srcset|on.*|aria-.*)$/i.test(
-            a.name,
-          )
-        )
-          copy.removeAttribute(a.name);
+        if (stripAttr.test(a.name)) copy.removeAttribute(a.name);
       }
       if (copy.classList.contains("bk-ghost")) {
         copy.classList.replace("bk-ghost", "bk-ghost-copy-glyph");
@@ -60,10 +64,11 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
     layout.style.border = "none";
     layout.style.width = "100%";
     layout.style.margin = "0";
-    for (const target of track.current.querySelectorAll(".bk-ghost-copy")) {
-      target.replaceChildren(layout.cloneNode(true));
+    const targets = track.current.querySelectorAll(".bk-ghost-copy");
+    for (let i = 0; i < targets.length; i++) {
+      targets[i]!.replaceChildren(i === targets.length - 1 ? layout : layout.cloneNode(true));
     }
-  });
+  }, [p.loading]);
   if (!p.loading && !p.arriving) return null;
   return (
     <div className="bk-ghost-viewport" aria-hidden="true" inert>

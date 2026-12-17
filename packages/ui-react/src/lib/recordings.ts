@@ -146,10 +146,8 @@ type Index = Omit<Recording, "partition">;
 const indexKey = (id: string) => `${INDEX}${id}`;
 const chunkPrefix = (id: string) => `${CHUNKS}${id}:`;
 const chunkKey = (id: string, n: number) => `${chunkPrefix(id)}${n.toString().padStart(8, "0")}`;
-export function recordingTime(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, "0")}`;
-}
+import { recordingTime } from "./recording-time.js";
+export { recordingTime };
 export const PROVIDER_MISMATCH =
   "This retry must use the service the failed attempt used, and that service wasn\u0027t chosen. Nothing was sent. The recording is kept.";
 export const RECORDING_UNAVAILABLE = "This recording is no longer available on this device.";

@@ -1,7 +1,7 @@
 import type { CSSProperties, KeyboardEvent } from "react";
 
 import { warnOnce } from "../internal/dev.js";
-import { accent, color, token } from "../tokens.js";
+import { accent, color, token } from "../var-tokens.js";
 import type { ToggleTone } from "../types.js";
 
 /**

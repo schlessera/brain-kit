@@ -9,21 +9,7 @@ import {
 } from "../../lib/google-undo.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { googleCalendarApprovalProps } from "./google-calendar-approval.js";
-
-export function calendarOperation(operation: string) {
-  switch (operation) {
-    case "calendar.event.create":
-      return "Calendar event creation";
-    case "calendar.event.update":
-      return "Calendar event edit";
-    case "calendar.event.delete":
-      return "Calendar event deletion";
-    case "calendar.event.respond":
-      return "Calendar RSVP";
-    default:
-      return "Calendar change";
-  }
-}
+import { calendarOperation } from "../../lib/calendar-operation.js";
 
 /** The outward receipt records permission only. The matching host record,
  * including its outcome, determines whether a separate review is possible. */

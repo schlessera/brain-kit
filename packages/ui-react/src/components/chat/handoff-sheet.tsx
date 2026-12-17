@@ -21,8 +21,11 @@ import {
   deterministicDraft,
   snapshotSource,
   suggestedReferences,
+  unavailableReasonCopy,
   type HandoffSnapshot,
 } from "../../lib/handoff.js";
+
+export { unavailableReasonCopy };
 import { detectClientEnvironment } from "../../lib/client-environment.js";
 import { cn } from "../../lib/utils.js";
 
@@ -39,15 +42,6 @@ interface Reference {
   state: ReferenceState;
 }
 type Origin = "deterministic" | "model" | "user" | "none";
-
-/**
- * The client's copy for a closed unavailability reason (#1044). The host
- * sends only the enum; a reason this client does not know yet reads as a
- * generic one rather than leaking through.
- */
-export function unavailableReasonCopy(reason: string): string {
-  return reason === "needs-credentials" ? "needs credentials" : "can't run now";
-}
 
 /** Where a choice of destination profile stands. */
 function destinationWhy(

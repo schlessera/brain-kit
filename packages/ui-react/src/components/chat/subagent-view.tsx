@@ -1,7 +1,6 @@
 import { useMemo, useState, type Ref } from "react";
 import { IconButton } from "@schlessera/brain-ui-kit";
 import { ArrowLeft, Bot, ChevronRight } from "../icons.js";
-import { motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
 import { isFailureOutcome } from "@schlessera/brain-ui-sdk/protocol";
 import type { ActivitySpan, ActivitySpanEvent } from "@schlessera/brain-ui-sdk/protocol";
@@ -173,7 +172,7 @@ function SpanRow({ span, onOpen }: { span: ActivitySpan; onOpen?: () => void }) 
       ? formatDuration(span.endedAt - (span.waitUntil ?? span.startedAt))
       : null;
   return (
-    <motion.div initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }}>
+    <div className="bk-enter-row">
       <div
         className={cn(
           "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs",
@@ -199,7 +198,7 @@ function SpanRow({ span, onOpen }: { span: ActivitySpan; onOpen?: () => void }) 
         )}
       </div>
       {expanded && <SpanPayload spanId={span.spanId} />}
-    </motion.div>
+    </div>
   );
 }
 

@@ -1,4 +1,12 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import {
+  createElement,
+  lazy,
+  useEffect,
+  useState,
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactNode,
+} from "react";
 
 /**
  * A lazy chunk that could not be downloaded. After a deploy, the chunk names
@@ -22,6 +30,62 @@ export function lazyChunk<T extends ComponentType<any>>(
       throw new StaleChunkError(error);
     }),
   );
+}
+
+/**
+ * Code-split component loader with `StaleChunkError` handling that reveals on
+ * the next frame after the chunk resolves rather than waiting through React's
+ * Suspense fallback throttle when a panel or view first opens.
+ */
+export function eagerLazyChunk<T extends ComponentType<any>>(
+  load: () => Promise<{ default: T }>,
+  fallback?: () => ReactNode,
+): T & { preload(): void } {
+  let loaded: T | null = null;
+  let loadError: StaleChunkError | null = null;
+  let promise: Promise<void> | null = null;
+
+  function ensure(): Promise<void> {
+    if (loaded || loadError) return Promise.resolve();
+    if (!promise) {
+      promise = load().then(
+        (mod) => {
+          loaded = mod.default;
+        },
+        (error: unknown) => {
+          loadError = new StaleChunkError(error);
+        },
+      );
+    }
+    return promise;
+  }
+
+  function EagerPending(props: Record<string, unknown>) {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+      let live = true;
+      void ensure().then(() => {
+        if (live) setTick((n) => n + 1);
+      });
+      return () => {
+        live = false;
+      };
+    }, []);
+    if (loadError) throw loadError;
+    if (loaded) return createElement(loaded, props);
+    return fallback ? fallback() : null;
+  }
+
+  const Wrapper = ((props: Record<string, unknown>) => {
+    if (loadError) throw loadError;
+    if (loaded) return createElement(loaded, props);
+    return createElement(EagerPending, props);
+  }) as unknown as T & { preload(): void };
+
+  Wrapper.preload = () => {
+    void ensure();
+  };
+  return Wrapper;
 }
 
 // What browsers and bundlers say when a dynamic import fails, for failures

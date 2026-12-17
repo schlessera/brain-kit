@@ -56,6 +56,7 @@ function tick() {
 export function useNow(intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (intervalMs <= 0) return;
     const t = Date.now();
     listeners.set(setNow, { intervalMs, next: nextBeat(intervalMs, t), shown: t });
     schedule();

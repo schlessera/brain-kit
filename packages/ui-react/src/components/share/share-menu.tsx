@@ -50,6 +50,8 @@ interface ShareMenuProps {
   title?: string;
   /** When provided, override the default icon button with a custom trigger. */
   className?: string;
+  /** Open the menu immediately on first mount (used by lazy trigger handoffs). */
+  defaultOpen?: boolean;
   /**
    * Optional render-prop for a custom trigger. Receives the click handler plus
    * the status icon, so a custom trigger keeps the busy/done/error feedback
@@ -94,11 +96,17 @@ function CustomTrigger({
   return renderTrigger({ onClick, busy, status, icon });
 }
 
-export function ShareMenu({ options, title = "Share", className, renderTrigger }: ShareMenuProps) {
+export function ShareMenu({
+  options,
+  title = "Share",
+  className,
+  defaultOpen = false,
+  renderTrigger,
+}: ShareMenuProps) {
   const root = useBrainUiRoot();
   const lifetime = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);

@@ -648,7 +648,7 @@ signatures (every public export and the types it is made of)
         reason?: string;
         at: number;
     }
-  PartitionId (packages/ui-react/src/lib/local-partitions.ts)
+  PartitionId (packages/ui-react/src/lib/local-partitions-types.ts)
     export type PartitionId = `account:${string}` | "unassigned";
   PendingNetworkApproval (packages/ui-react/src/stores/chat-state.ts)
     export interface PendingNetworkApproval {

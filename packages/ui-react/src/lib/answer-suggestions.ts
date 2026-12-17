@@ -9,10 +9,11 @@
  * closing row the live one did.
  */
 
-import { SHOW_BLOCK_CONTRACT, parseToolPayload, type Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/client";
 import type { VoiceMode } from "@schlessera/brain-ui-sdk/protocol";
 
 import type { ChatMessage } from "../stores/chat-state.js";
+import { parseShowBlockPayload } from "./show-block-payload.js";
 import { isShowBlockTool } from "./tool-names.js";
 
 type SuggestionsBlock = Extract<Block, { kind: "suggestions" }>;
@@ -49,7 +50,7 @@ export function suggestionsOf(message: ChatMessage): SuggestionsBlock | null {
     if (part.kind !== "tool") continue;
     const tool = message.toolCalls[part.toolIndex];
     if (!tool || !isShowBlockTool(tool.name)) continue;
-    const payload = parseToolPayload(SHOW_BLOCK_CONTRACT, tool.output);
+    const payload = parseShowBlockPayload(tool.output);
     if (payload?.block.kind === "suggestions") found = payload.block;
   }
   return found;

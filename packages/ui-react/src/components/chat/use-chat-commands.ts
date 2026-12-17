@@ -2,12 +2,7 @@ import { CLIENT_RELEASE, softwareDetails, type SoftwareInput } from "../../lib/s
 import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useCallback } from "react";
-import {
-  composeStatsAnswer,
-  type Fetched,
-  type StatsSection,
-} from "../../lib/stats/compose-stats.js";
-import { statsContextText } from "../../lib/stats/context-text.js";
+import type { Fetched, StatsSection } from "../../lib/stats/compose-stats.js";
 
 /**
  * Slash-command dispatch, shared by the composer's palette and the welcome
@@ -97,12 +92,15 @@ export async function runStats(root: BrainUiRoot, sessionId: string | null): Pro
     },
   ]);
   try {
-    const [corpus, runtime, status, history] = await Promise.all([
-      settle(root.api.brainStats(), (v) => typeof v.health === "object" && v.health !== null),
-      settle(root.api.activityStats(), (v) => typeof v.window === "object" && v.window !== null),
-      settle(root.api.status(), () => true),
-      settle(root.api.brainStatsHistory(), (v) => Array.isArray(v.dates)),
-    ]);
+    const [corpus, runtime, status, history, { composeStatsAnswer }, { statsContextText }] =
+      await Promise.all([
+        settle(root.api.brainStats(), (v) => typeof v.health === "object" && v.health !== null),
+        settle(root.api.activityStats(), (v) => typeof v.window === "object" && v.window !== null),
+        settle(root.api.status(), () => true),
+        settle(root.api.brainStatsHistory(), (v) => Array.isArray(v.dates)),
+        import("../../lib/stats/compose-stats.js"),
+        import("../../lib/stats/context-text.js"),
+      ]);
     if (!current()) return;
     const server: SoftwareInput["server"] = status.ok
       ? {
@@ -115,7 +113,7 @@ export async function runStats(root: BrainUiRoot, sessionId: string | null): Pro
       : status;
     const sections = composeStatsAnswer({ corpus, runtime, history, software: { client, server } });
     root.stores.chat.getState().setStatsAnswer(sessionId, sections);
-    keepStatsExchange(root, sessionId, sections);
+    keepStatsExchange(root, sessionId, sections, statsContextText(sections));
   } catch (err) {
     if (!current()) return;
     // A figure the composer could not read: say so rather than leave a
@@ -136,6 +134,7 @@ function keepStatsExchange(
   root: BrainUiRoot,
   sessionId: string | null,
   sections: StatsSection[],
+  context: string,
 ): void {
   const chat = root.stores.chat.getState();
   const exchange = {
@@ -143,7 +142,7 @@ function keepStatsExchange(
     command: "stats",
     prompt: "Stats",
     answer: sections,
-    context: statsContextText(sections),
+    context,
   };
   if (sessionId === null) {
     chat.setLocalExchange(null, { ...exchange, saved: "draft" });

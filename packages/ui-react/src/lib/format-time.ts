@@ -21,5 +21,6 @@ export function formatRelativeTime(ms: number): string {
   if (hours < 24) return future ? `in ${hours}h` : `${hours}h ago`;
   const days = future ? Math.ceil(distance / 86_400_000) : Math.floor(distance / 86_400_000);
   if (days < 7) return future ? `in ${days}d` : `${days}d ago`;
-  return new Date(ms).toLocaleDateString();
+  const date = new Date(ms);
+  return `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
 }

@@ -13,18 +13,28 @@ import {
 } from "../../voice/conversation-client.js";
 import {
   ConversationCoverageNotice,
+  ConversationEndDividerRow,
   ConversationOutput,
-  ConversationRecognitionRow,
   ConversationPermissionOutcomes,
+  ConversationRecognitionRow,
   ConversationTaskContext,
-  conversationEndLabel,
 } from "../voice/conversation-outputs.js";
 import { replyToToolApproval, type GoogleReadChoice } from "../../lib/tool-approval.js";
 import type { AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
-import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
+import {
+  Suspense,
+  memo,
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { TranscriptReadingScope } from "@schlessera/brain-ui-kit/internal";
-import { Button, ConversationEndDivider } from "@schlessera/brain-ui-kit";
+import { Button } from "@schlessera/brain-ui-kit";
 import { useChatStore, activeChat, restorationOf, type ToolCall } from "../../stores/chat-store.js";
 import type { AskUserAnnotation } from "@schlessera/brain-ui-sdk/protocol";
 import type { AnswerPayload } from "../../lib/answer-delivery/types.js";
@@ -32,42 +42,61 @@ import { useActivityStore, spanForTool } from "../../stores/activity-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useWebSocket } from "../../hooks/use-websocket.js";
 import { useTrackerSeen } from "../../hooks/use-tracker-seen.js";
-import { MaskEditor } from "../images/mask-editor.js";
-import { MarkupEditorHost } from "../images/markup-editor.js";
+import { useMaskStore, type MaskRequest } from "../../stores/mask-store.js";
+import { useMarkupStore, type MarkupRequest } from "../../stores/markup-store.js";
+import { lazyChunk } from "../../lib/lazy-chunk.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
-import { MessageBubble } from "./message-bubble.js";
+import { MessageBubbleView } from "./message-bubble-view.js";
+import { ChatSlotsProvider } from "./chat-slots.js";
+import { LAZY_CHAT_SLOTS } from "./chat-slots-lazy.js";
+import { ChatPolicyDisc } from "./chat-policy-disc.js";
 import {
-  ChatPolicyControl,
   ChatPolicyProvider,
   ChatProfileSlotProvider,
   useChatPolicyController,
   type ChatProfileSlot,
-} from "./chat-policy.js";
-import { ChatApprovalStack } from "./approval-stack.js";
-import { NetworkApprovalReceipts } from "./network-receipts.js";
+} from "./chat-policy-state.js";
 import { NetworkGrantsBar } from "./network-grants-bar.js";
-import { GoogleReadAnsweredOrphans, GoogleReadGrantsPanel } from "./google-read-answered.js";
+const POLICY_DISC_STYLE = { position: "absolute", left: 16, top: 10, zIndex: 10 } as const;
+const DISC_ROW_STYLE = { position: "absolute", right: 16, top: 10, zIndex: 10 } as const;
+const SCROLL_BTN_STYLE = {
+  position: "absolute",
+  bottom: 10,
+  left: "50%",
+  transform: "translateX(-50%)",
+} as const;
+
+import { GoogleReadGrantsPanel } from "./google-read-grants-panel.js";
+
+const LazyMaskEditor = lazyChunk(() =>
+  import("../images/mask-editor.js").then((m) => ({ default: m.MaskEditor })),
+);
+
 import { GoogleUnknownChangesPanel } from "./google-unknown-changes.js";
 import { useWorkRestore } from "../../hooks/use-local-work.js";
-import { messageFingerprint } from "../../lib/local-work.js";
+import { messageFingerprint } from "../../lib/message-fingerprint.js";
 
 /** How long a restored transcript position is held against late layout (#1014). */
 const RESTORE_HOLD_MS = 1_500;
 import { WelcomeState } from "./welcome-state.js";
 import { RestorationState } from "./restoration-state.js";
-import { SessionDrawer } from "./session-drawer.js";
-import { SubagentView } from "./subagent-view.js";
-import { DigestCard } from "../activity/digest-card.js";
-import { SettingsPanel } from "../settings/settings-panel.js";
-import { StreamingPanel } from "../quick-actions/streaming-modal.js";
-import { WhatsupPanel } from "../quick-actions/whatsup-modal.js";
-import { SearchPanel } from "../quick-actions/search-modal.js";
-import { AddPanel } from "../quick-actions/add-modal.js";
-import { FilePanel } from "../files/file-panel.js";
+import { DigestCardGate, type DigestCardBodyProps } from "../activity/digest-card-gate.js";
+
+const LazyDigestCardBodyInner = lazyChunk(() =>
+  import("../activity/digest-card-body.js").then((m) => ({ default: m.DigestCardBody })),
+);
+
+function LazyDigestCardBody(props: DigestCardBodyProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyDigestCardBodyInner {...props} />
+    </Suspense>
+  );
+}
+import { LazyFilePanel, LazySettingsPanel } from "../layout/lazy-panels.js";
 import { Composer, type ComposerHandle } from "./composer.js";
 import { ChatComposerRow } from "./composer-row.js";
 import { sendReask } from "./reask-send.js";
-import { HandoffSheet } from "./handoff-sheet.js";
 import { StateRoomNotice } from "./state-room-notice.js";
 import { HandoffMarker } from "./handoff-links.js";
 import { useHandoffStore, type HandoffLink } from "../../stores/handoff-store.js";
@@ -76,17 +105,231 @@ import type { ChatMessage } from "../../stores/chat-state.js";
 import { useChatCommands } from "./use-chat-commands.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
-import { Overlay, DiscButton, DiscRow } from "@schlessera/brain-ui-kit";
+import { DiscButton, DiscRow, Overlay } from "@schlessera/brain-ui-kit";
 import { useRootStore } from "../../root-context.js";
 import { SessionsPane } from "./sessions-pane.js";
-import { UnconfirmedSends } from "./unconfirmed-sends.js";
-import { OutgoingSnapshots } from "./outgoing-snapshots.js";
 import { trackerLabel, useWorkingSessions } from "../../hooks/use-working-sessions.js";
 import { announcementText } from "../../lib/tracker-announcer.js";
 import type { TrackerState } from "../../lib/trackers.js";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { FIRST_CONTROL, focusFirst, openModal } from "../../lib/destination-start.js";
 import { primeClientEnvironment, READING_COLUMN_ATTR } from "../../lib/client-environment.js";
+const LazyMarkupEditorHost = lazyChunk(() =>
+  import("../images/markup-editor.js").then((m) => ({ default: m.MarkupEditorHost })),
+);
+const LazySubagentView = lazyChunk(() =>
+  import("./subagent-view.js").then((m) => ({ default: m.SubagentView })),
+);
+const LazyOutgoingSnapshots = lazyChunk(() =>
+  import("./outgoing-snapshots.js").then((m) => ({ default: m.OutgoingSnapshots })),
+);
+const LazyUnconfirmedSends = lazyChunk(() =>
+  import("./unconfirmed-sends.js").then((m) => ({ default: m.UnconfirmedSends })),
+);
+
+function OutgoingSnapshotsGate() {
+  const hasAny = useRootStore("drafts", (s) => {
+    if (!s.snapshotsOn) return false;
+    for (const k in s.drafts) {
+      const snaps = s.drafts[k]?.snapshots;
+      if (snaps && snaps.length > 0) return true;
+    }
+    return false;
+  });
+  if (!hasAny) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyOutgoingSnapshots />
+    </Suspense>
+  );
+}
+
+function UnconfirmedSendsGate() {
+  const hasAny = useRootStore("drafts", (s) => {
+    for (const k in s.sends) {
+      const send = s.sends[k];
+      if (send && send.state === "unconfirmed" && !send.snapshotId) return true;
+    }
+    return false;
+  });
+  if (!hasAny) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyUnconfirmedSends />
+    </Suspense>
+  );
+}
+const LazySessionDrawer = lazyChunk(() =>
+  import("./session-drawer.js").then((m) => ({ default: m.SessionDrawer })),
+);
+const LazyStreamingPanel = lazyChunk(() =>
+  import("../quick-actions/streaming-modal.js").then((m) => ({ default: m.StreamingPanel })),
+);
+const LazyWhatsupPanel = lazyChunk(() =>
+  import("../quick-actions/whatsup-modal.js").then((m) => ({ default: m.WhatsupPanel })),
+);
+const LazySearchPanel = lazyChunk(() =>
+  import("../quick-actions/search-modal.js").then((m) => ({ default: m.SearchPanel })),
+);
+const LazyAddPanel = lazyChunk(() =>
+  import("../quick-actions/add-modal.js").then((m) => ({ default: m.AddPanel })),
+);
+const LazyHandoffSheet = lazyChunk(() =>
+  import("./handoff-sheet.js").then((m) => ({ default: m.HandoffSheet })),
+);
+const LazyChatApprovalStack = lazyChunk(() =>
+  import("./approval-stack.js").then((m) => ({ default: m.ChatApprovalStack })),
+);
+const LazyGoogleReadAnsweredOrphans = lazyChunk(() =>
+  import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredOrphans })),
+);
+const LazyNetworkApprovalReceipts = lazyChunk(() =>
+  import("./network-receipts.js").then((m) => ({ default: m.NetworkApprovalReceipts })),
+);
+
+function NetworkApprovalReceiptsGate() {
+  const hasReceipts = useChatStore((s) => (activeChat(s).networkReceipts?.length ?? 0) > 0);
+  if (!hasReceipts) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyNetworkApprovalReceipts />
+    </Suspense>
+  );
+}
+
+function ChatApprovalStackGate({
+  send,
+}: {
+  send: (
+    message: Parameters<typeof Composer>[0]["send"] extends (m: infer M) => unknown ? M : never,
+  ) => boolean;
+}) {
+  const hasPending = useChatStore((s) =>
+    (activeChat(s).networkApprovals ?? []).some((item) => !item.readOnly),
+  );
+  if (!hasPending) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyChatApprovalStack send={send} />
+    </Suspense>
+  );
+}
+
+function GoogleReadAnsweredOrphansGate() {
+  const hasRecords = useChatStore(
+    (s) =>
+      (activeChat(s).googleReadAnswers?.length ?? 0) > 0 ||
+      (activeChat(s).calendarReceipts?.length ?? 0) > 0,
+  );
+  if (!hasRecords) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyGoogleReadAnsweredOrphans />
+    </Suspense>
+  );
+}
+
+function MountOnOpen({ open, children }: { open: boolean; children: ReactNode }) {
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return <Suspense fallback={null}>{children}</Suspense>;
+}
+
+const ChatSettingsPanelHost = memo(function ChatSettingsPanelHost() {
+  const open = useUIStore((s) => s.settingsPanelOpen);
+  const setOpen = useUIStore((s) => s.setSettingsPanelOpen);
+  const onClose = useCallback(() => setOpen(false), [setOpen]);
+  return <LazySettingsPanel open={open} onClose={onClose} />;
+});
+
+const ChatFilePanelHost = memo(function ChatFilePanelHost() {
+  const open = useUIStore((s) => s.filePanelOpen);
+  const setOpen = useUIStore((s) => s.setFilePanelOpen);
+  const onClose = useCallback(() => setOpen(false), [setOpen]);
+  return <LazyFilePanel open={open} onClose={onClose} />;
+});
+
+const ChatQuickActionPanels = memo(function ChatQuickActionPanels() {
+  const syncPanelOpen = useUIStore((s) => s.syncPanelOpen);
+  const setSyncPanelOpen = useUIStore((s) => s.setSyncPanelOpen);
+  const whatsupPanelOpen = useUIStore((s) => s.whatsupPanelOpen);
+  const setWhatsupPanelOpen = useUIStore((s) => s.setWhatsupPanelOpen);
+  const searchPanelOpen = useUIStore((s) => s.searchPanelOpen);
+  const setSearchPanelOpen = useUIStore((s) => s.setSearchPanelOpen);
+  const addPanelOpen = useUIStore((s) => s.addPanelOpen);
+  const setAddPanelOpen = useUIStore((s) => s.setAddPanelOpen);
+  const closeSyncPanel = useCallback(() => setSyncPanelOpen(false), [setSyncPanelOpen]);
+  const closeWhatsupPanel = useCallback(() => setWhatsupPanelOpen(false), [setWhatsupPanelOpen]);
+  const closeSearchPanel = useCallback(() => setSearchPanelOpen(false), [setSearchPanelOpen]);
+  const closeAddPanel = useCallback(() => setAddPanelOpen(false), [setAddPanelOpen]);
+  return (
+    <>
+      <MountOnOpen open={syncPanelOpen}>
+        <LazyStreamingPanel
+          open={syncPanelOpen}
+          onClose={closeSyncPanel}
+          title="Brain Sync"
+          endpoint="/api/brain/sync"
+        />
+      </MountOnOpen>
+      <MountOnOpen open={whatsupPanelOpen}>
+        <LazyWhatsupPanel open={whatsupPanelOpen} onClose={closeWhatsupPanel} />
+      </MountOnOpen>
+      <MountOnOpen open={searchPanelOpen}>
+        <LazySearchPanel open={searchPanelOpen} onClose={closeSearchPanel} />
+      </MountOnOpen>
+      <MountOnOpen open={addPanelOpen}>
+        <LazyAddPanel open={addPanelOpen} onClose={closeAddPanel} />
+      </MountOnOpen>
+    </>
+  );
+});
+
+const ChatAuxPanels = memo(function ChatAuxPanels() {
+  return (
+    <>
+      <ChatSettingsPanelHost />
+      <ChatQuickActionPanels />
+      <ChatFilePanelHost />
+    </>
+  );
+});
+
+function MaskEditorGate(props: {
+  onSubmit: (request: MaskRequest, maskPngBase64: string) => boolean;
+  onCancel: (request: MaskRequest, message: string) => boolean;
+}) {
+  const active = useMaskStore((s) => s.request !== null);
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyMaskEditor {...props} />
+    </Suspense>
+  );
+}
+
+function MarkupEditorGate(props: {
+  onDecline: (request: MarkupRequest, message: string) => boolean;
+}) {
+  const active = useMarkupStore((s) => s.request !== null);
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyMarkupEditorHost {...props} />
+    </Suspense>
+  );
+}
+
+function HandoffSheetGate() {
+  const active = useHandoffStore((s) => s.sheet !== null);
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyHandoffSheet />
+    </Suspense>
+  );
+}
 
 /**
  * How much of a long transcript is rendered at once, and how much more each
@@ -405,18 +648,6 @@ export function ChatPage() {
   useLayoutEffect(() => {
     if (subagentId) subagentBack.current?.focus();
   }, [subagentId]);
-  const syncPanelOpen = useUIStore((s) => s.syncPanelOpen);
-  const setSyncPanelOpen = useUIStore((s) => s.setSyncPanelOpen);
-  const whatsupPanelOpen = useUIStore((s) => s.whatsupPanelOpen);
-  const setWhatsupPanelOpen = useUIStore((s) => s.setWhatsupPanelOpen);
-  const searchPanelOpen = useUIStore((s) => s.searchPanelOpen);
-  const setSearchPanelOpen = useUIStore((s) => s.setSearchPanelOpen);
-  const addPanelOpen = useUIStore((s) => s.addPanelOpen);
-  const setAddPanelOpen = useUIStore((s) => s.setAddPanelOpen);
-  const filePanelOpen = useUIStore((s) => s.filePanelOpen);
-  const setFilePanelOpen = useUIStore((s) => s.setFilePanelOpen);
-  const settingsPanelOpen = useUIStore((s) => s.settingsPanelOpen);
-  const setSettingsPanelOpen = useUIStore((s) => s.setSettingsPanelOpen);
 
   const runCommand = useChatCommands();
   // The phone Search disc is drawn only below `tablet:` (480px), where no
@@ -776,7 +1007,19 @@ export function ChatPage() {
     trackScroll,
   ]);
 
-  // Auto-scroll on new content when tailing is active
+  // Last assistant message index per turn id, avoiding an O(N²) forward scan per row.
+  const lastAssistantByTurn = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i]!;
+      if (m.role !== "assistant") continue;
+      const tid = m.turnId ?? m.streamTurnId;
+      if (tid) map.set(tid, i);
+    }
+    return map;
+  }, [messages]);
+
+  // Auto-scroll on new content when tailing is active.
   useEffect(() => {
     const el = scrollRef.current;
     if (el && autoScrollRef.current) {
@@ -1261,100 +1504,108 @@ export function ChatPage() {
     [],
   );
 
+  // Hoist Google read-answer check once per chat instead of subscribing in every assistant row.
+  const hasGoogleReadAnswers = useChatStore(
+    (s) =>
+      (activeChat(s).googleReadAnswers?.length ?? 0) > 0 ||
+      (activeChat(s).calendarReceipts?.length ?? 0) > 0,
+  );
+  const closeSessionPanel = useCallback(() => setSessionPanelOpen(false), [setSessionPanelOpen]);
+  const focusComposerEnd = useCallback(() => {
+    composerRef.current?.focusEnd();
+  }, []);
+
   return (
-    <ChatPolicyProvider value={policy}>
-      <ChatProfileSlotProvider value={profileContext}>
-        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Mask editor: modal, mounted here because it answers over the socket
+    <ChatSlotsProvider value={LAZY_CHAT_SLOTS}>
+      <ChatPolicyProvider value={policy}>
+        <ChatProfileSlotProvider value={profileContext}>
+          <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+            {/* Mask editor: modal, mounted here because it answers over the socket
           this page owns. Renders nothing unless the agent has asked. Each
           reply names the request's own turn; the editor closes only when the
           reply went out. */}
-          <MaskEditor
-            onSubmit={(request, maskPng) =>
-              send({
-                type: "mask_response",
-                requestId: request.requestId,
-                maskPng,
-                ...(request.turnId ? { turnId: request.turnId } : {}),
-              })
-            }
-            onCancel={(request, message) =>
-              send({
-                type: "mask_error",
-                requestId: request.requestId,
-                code: "cancelled",
-                message,
-                ...(request.turnId ? { turnId: request.turnId } : {}),
-              })
-            }
-          />
-          {/* Markup editor (#3975): the layer is uploaded, a decline goes over the socket. */}
-          <MarkupEditorHost
-            onDecline={(request, message) =>
-              send({
-                type: "markup_error",
-                requestId: request.requestId,
-                code: "cancelled",
-                message,
-                ...(request.turnId ? { turnId: request.turnId } : {}),
-              })
-            }
-          />
+            <MaskEditorGate
+              onSubmit={(request, maskPng) =>
+                send({
+                  type: "mask_response",
+                  requestId: request.requestId,
+                  maskPng,
+                  ...(request.turnId ? { turnId: request.turnId } : {}),
+                })
+              }
+              onCancel={(request, message) =>
+                send({
+                  type: "mask_error",
+                  requestId: request.requestId,
+                  code: "cancelled",
+                  message,
+                  ...(request.turnId ? { turnId: request.turnId } : {}),
+                })
+              }
+            />
+            {/* Markup editor (#3975): the layer is uploaded, a decline goes over the socket. */}
+            <MarkupEditorGate
+              onDecline={(request, message) =>
+                send({
+                  type: "markup_error",
+                  requestId: request.requestId,
+                  code: "cancelled",
+                  message,
+                  ...(request.turnId ? { turnId: request.turnId } : {}),
+                })
+              }
+            />
 
-          {/* Subagent drill-in: an overlay stack — chat is the residence, the
+            {/* Subagent drill-in: an overlay stack — chat is the residence, the
           drill-in opens over it and backs out level by level. */}
-          <Overlay
-            open={subagentStack.length > 0}
-            variant="fullscreen"
-            label={subagentName ?? "Subagent"}
-            onClose={popSubagentView}
-            initialFocus={subagentBack}
-          >
-            {subagentId && (
-              <SubagentView
-                spanId={subagentId}
-                backRef={subagentBack}
-                onApproval={handleToolApproval}
-              />
+            {subagentStack.length > 0 && (
+              <Overlay
+                open={subagentStack.length > 0}
+                variant="fullscreen"
+                label={subagentName ?? "Subagent"}
+                onClose={popSubagentView}
+                initialFocus={subagentBack}
+              >
+                {subagentId && (
+                  <Suspense fallback={null}>
+                    <LazySubagentView
+                      spanId={subagentId}
+                      backRef={subagentBack}
+                      onApproval={handleToolApproval}
+                    />
+                  </Suspense>
+                )}
+              </Overlay>
             )}
-          </Overlay>
 
-          {/* Panels */}
-          <SessionDrawer
-            open={sessionPanelOpen && !wide}
-            returnFocus={!wide}
-            onClose={() => setSessionPanelOpen(false)}
-            onResume={handleSessionResume}
-            onOpenTracker={openTracker}
-          />
-          <TrackerAnnouncer />
-          <SettingsPanel open={settingsPanelOpen} onClose={() => setSettingsPanelOpen(false)} />
-          <StreamingPanel
-            open={syncPanelOpen}
-            onClose={() => setSyncPanelOpen(false)}
-            title="Brain Sync"
-            endpoint="/api/brain/sync"
-          />
-          <WhatsupPanel open={whatsupPanelOpen} onClose={() => setWhatsupPanelOpen(false)} />
-          <SearchPanel open={searchPanelOpen} onClose={() => setSearchPanelOpen(false)} />
-          <AddPanel open={addPanelOpen} onClose={() => setAddPanelOpen(false)} />
-          <FilePanel open={filePanelOpen} onClose={() => setFilePanelOpen(false)} />
-
-          {/* From 1280 the Sessions pane sits beside the transcript, first in
-          DOM order so Tab goes rail → pane → transcript → composer (D52 §8). */}
-          <div className="flex flex-1 overflow-hidden">
-            {wide && (
-              <SessionsPane
-                empty={!hasMessages}
+            {/* Panels */}
+            <MountOnOpen open={sessionPanelOpen && !wide}>
+              <LazySessionDrawer
+                open={sessionPanelOpen && !wide}
+                returnFocus={!wide}
+                onClose={closeSessionPanel}
                 onResume={handleSessionResume}
                 onOpenTracker={openTracker}
               />
-            )}
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              {/* Message area. A size container, so the transcript can tell whether
+            </MountOnOpen>
+            <TrackerAnnouncer />
+            <ChatAuxPanels />
+
+            {/* From 1280 the Sessions pane sits beside the transcript, first in
+          DOM order so Tab goes rail → pane → transcript → composer (D52 §8). */}
+            <div className="flex flex-1 overflow-hidden">
+              {wide && (
+                <SessionsPane
+                  empty={!hasMessages}
+                  onResume={handleSessionResume}
+                  onOpenTracker={openTracker}
+                />
+              )}
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                {/* Message area. A size container, so the transcript can tell whether
               its reading column clears the New chat disc (below). */}
-              <div ref={areaRef} className="@container relative flex-1 overflow-hidden">
-                {/* New chat is the Chat header's primary action (D37): a tab is a
+                <div ref={areaRef} className="@container relative flex-1 overflow-hidden">
+                  {/* New chat is the Chat header's primary action (D37): a tab is a
                 place and starting a chat is an act, so it is neither a rail row
                 nor a bar slot. It only appears once there is a conversation to
                 leave. Drawn over the transcript rather than in a row above it, so
@@ -1375,307 +1626,296 @@ export function ChatPage() {
 
                 From 1280 neither is drawn: the Sessions pane's New conversation
                 is New chat there, and the rail carries Search (D52 §1). */}
-                {hasMessages && !wide && (
-                  <DiscRow
-                    label="Chat actions"
-                    style={{ position: "absolute", right: 16, top: 10, zIndex: 10 }}
-                  >
-                    {phone && (
+                  {hasMessages && !wide && (
+                    <DiscRow label="Chat actions" style={DISC_ROW_STYLE}>
+                      {phone && (
+                        <DiscButton
+                          name="Search the brain"
+                          icon="search"
+                          tone="mute"
+                          label="Search"
+                          onClick={() => runCommand("search")}
+                        />
+                      )}
                       <DiscButton
-                        name="Search the brain"
-                        icon="search"
-                        tone="mute"
-                        label="Search"
-                        onClick={() => runCommand("search")}
+                        name="New chat"
+                        icon="compose"
+                        tone="ink"
+                        label="New chat"
+                        onClick={clearMessages}
                       />
-                    )}
-                    <DiscButton
-                      name="New chat"
-                      icon="compose"
-                      tone="ink"
-                      label="New chat"
-                      onClick={clearMessages}
-                    />
-                  </DiscRow>
-                )}
-                {/* The chat policy disc (D59): top-left of the transcript at every
+                    </DiscRow>
+                  )}
+                  {/* The chat policy disc (D59): top-left of the transcript at every
                 width and in every state, in the right-hand discs' vertical band.
                 Its label expands rightward, clear of them. */}
-                <ChatPolicyControl
-                  controller={policy}
-                  phone={phone}
-                  onNewChat={clearMessages}
-                  canShow={canShowTurn}
-                  onShow={revealInput}
-                  style={{ position: "absolute", left: 16, top: 10, zIndex: 10 }}
-                />
-                {!hasMessages && !hasVoicePermission && restoring ? (
-                  <div className="h-full overflow-y-auto pt-14">
-                    <div className="px-4 md:px-6">
-                      <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
-                        <OutgoingSnapshots />
-                        <UnconfirmedSends />
-                      </div>
-                    </div>
-                    <RestorationState onNewChat={clearMessages} />
-                  </div>
-                ) : !hasMessages && !hasVoicePermission ? (
-                  <div ref={welcomeRef} className="h-full overflow-y-auto" data-welcome="">
-                    {/* Clears the chat policy disc above it. */}
-                    <div className="px-4 pt-14 md:px-6">
-                      <DigestCard />
-                    </div>
-                    {/* A tracked session whose history came back empty can still be acknowledged. */}
-                    {unlinked && <MarkAsSeen onMark={markSeen} />}
-                    <div className="px-4 md:px-6">
-                      <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
-                        <OutgoingSnapshots />
-                        <UnconfirmedSends />
-                      </div>
-                    </div>
-                    <WelcomeState onAction={runCommand} briefingWhy={briefingWhy} />
-                  </div>
-                ) : (
-                  // The top padding keeps the resting first message's text below the
-                  // New chat target (54px down; a message pads its own 16px). From
-                  // 888px the 768px column is centred clear of the target's 60px, so
-                  // the padding goes. It scrolls away with the content either way.
-                  <div
-                    ref={scrollRef}
-                    className="h-full overflow-y-auto px-4 pt-10 md:px-6 @min-[888px]:pt-0"
-                  >
-                    {/* Tagged so the client-environment probe reports the width text
-                    actually renders into, not the whole window. */}
-                    <div
-                      ref={columnRef}
-                      tabIndex={-1}
-                      {...{ [READING_COLUMN_ATTR]: "" }}
-                      // A reveal trigger scrolled to the top edge stops below the
-                      // discs' band, not under the chat policy disc at the top-left
-                      // (D59). Only these: a margin on every control would move
-                      // the destination press's scroll off the latest turn.
-                      className="mx-auto max-w-3xl [&_[data-transcript-trigger]]:scroll-mt-14"
-                    >
-                      {dialogueNotice && (
-                        <p role="status" className="py-3 text-sm">
-                          {dialogueNotice}
-                        </p>
-                      )}
-                      <NetworkGrantsBar />
-                      <GoogleReadGrantsPanel />
-                      <GoogleUnknownChangesPanel />
-                      {dialoguePage?.coverage === "legacy" && (
-                        <p className="py-3 text-sm">Earlier spoken dialogue was not saved.</p>
-                      )}
-                      {(hiddenCount > 0 || earlierCursor) && (
-                        <div className="flex justify-center pt-6 pb-3 @min-[888px]:pt-3">
-                          <Button
-                            tone="ghost"
-                            size="sm"
-                            icon="expand"
-                            block={false}
-                            reach
-                            label={
-                              hiddenCount > 0
-                                ? `Show ${Math.min(hiddenCount, WINDOW_STEP)} earlier message${
-                                    hiddenCount === 1 ? "" : "s"
-                                  } · ${hiddenCount} hidden`
-                                : "Show earlier messages"
-                            }
-                            onClick={showEarlier}
-                          />
+                  <ChatPolicyDisc
+                    controller={policy}
+                    phone={phone}
+                    onNewChat={clearMessages}
+                    canShow={canShowTurn}
+                    onShow={revealInput}
+                    style={POLICY_DISC_STYLE}
+                  />
+                  {!hasMessages && !hasVoicePermission && restoring ? (
+                    <div className="h-full overflow-y-auto pt-14">
+                      <div className="px-4 md:px-6">
+                        <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
+                          <OutgoingSnapshotsGate />
+                          <UnconfirmedSendsGate />
                         </div>
-                      )}
-                      <TranscriptReadingScope onRead={beginReading} returnFocus={readingFallback}>
-                        {visibleEntries.map((entry) => {
-                          if (entry.kind === "history-notice")
-                            return (
-                              <p key={entry.key} className="py-3 text-sm">
-                                {entry.label}
-                              </p>
-                            );
-                          if (entry.kind === "voice-coverage")
-                            return (
-                              <div
-                                key={entry.key}
-                                data-arrival-key={entry.key}
-                                tabIndex={-1}
-                                className="py-3"
-                              >
-                                <ConversationCoverageNotice
-                                  conversationId={entry.conversationId}
-                                  coverage={entry.coverage}
+                      </div>
+                      <RestorationState onNewChat={clearMessages} />
+                    </div>
+                  ) : !hasMessages && !hasVoicePermission ? (
+                    <div ref={welcomeRef} className="h-full overflow-y-auto" data-welcome="">
+                      {/* Clears the chat policy disc above it. */}
+                      <div className="px-4 pt-14 md:px-6">
+                        <DigestCardGate Body={LazyDigestCardBody} />
+                      </div>
+                      {/* A tracked session whose history came back empty can still be acknowledged. */}
+                      {unlinked && <MarkAsSeen onMark={markSeen} />}
+                      <div className="px-4 md:px-6">
+                        <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
+                          <OutgoingSnapshotsGate />
+                          <UnconfirmedSendsGate />
+                        </div>
+                      </div>
+                      <WelcomeState onAction={runCommand} briefingWhy={briefingWhy} />
+                    </div>
+                  ) : (
+                    // The top padding keeps the resting first message's text below the
+                    // New chat target (54px down; a message pads its own 16px). From
+                    // 888px the 768px column is centred clear of the target's 60px, so
+                    // the padding goes. It scrolls away with the content either way.
+                    <div
+                      ref={scrollRef}
+                      className="h-full overflow-y-auto px-4 pt-10 md:px-6 @min-[888px]:pt-0"
+                    >
+                      {/* Tagged so the client-environment probe reports the width text
+                    actually renders into, not the whole window. */}
+                      <div
+                        ref={columnRef}
+                        tabIndex={-1}
+                        {...{ [READING_COLUMN_ATTR]: "" }}
+                        // A reveal trigger scrolled to the top edge stops below the
+                        // discs' band, not under the chat policy disc at the top-left
+                        // (D59). Only these: a margin on every control would move
+                        // the destination press's scroll off the latest turn.
+                        className="mx-auto max-w-3xl [&_[data-transcript-trigger]]:scroll-mt-14"
+                      >
+                        {dialogueNotice && (
+                          <p role="status" className="py-3 text-sm">
+                            {dialogueNotice}
+                          </p>
+                        )}
+                        <NetworkGrantsBar />
+                        <GoogleReadGrantsPanel />
+                        <GoogleUnknownChangesPanel />
+                        {dialoguePage?.coverage === "legacy" && (
+                          <p className="py-3 text-sm">Earlier spoken dialogue was not saved.</p>
+                        )}
+                        {(hiddenCount > 0 || earlierCursor) && (
+                          <div className="flex justify-center pt-6 pb-3 @min-[888px]:pt-3">
+                            <Button
+                              tone="ghost"
+                              size="sm"
+                              icon="expand"
+                              block={false}
+                              reach
+                              label={
+                                hiddenCount > 0
+                                  ? `Show ${Math.min(hiddenCount, WINDOW_STEP)} earlier message${
+                                      hiddenCount === 1 ? "" : "s"
+                                    } · ${hiddenCount} hidden`
+                                  : "Show earlier messages"
+                              }
+                              onClick={showEarlier}
+                            />
+                          </div>
+                        )}
+                        <TranscriptReadingScope onRead={beginReading} returnFocus={readingFallback}>
+                          {visibleEntries.map((entry) => {
+                            if (entry.kind === "history-notice")
+                              return (
+                                <p key={entry.key} className="py-3 text-sm">
+                                  {entry.label}
+                                </p>
+                              );
+                            if (entry.kind === "voice-coverage")
+                              return (
+                                <div
+                                  key={entry.key}
+                                  data-arrival-key={entry.key}
+                                  tabIndex={-1}
+                                  className="py-3"
+                                >
+                                  <ConversationCoverageNotice
+                                    conversationId={entry.conversationId}
+                                    coverage={entry.coverage}
+                                  />
+                                </div>
+                              );
+                            if (entry.kind === "speech")
+                              return (
+                                <ConversationOutput
+                                  key={entry.key}
+                                  arrivalKey={entry.key}
+                                  output={entry.output}
+                                  restored={entry.restored}
+                                  cutOff={entry.cutOff}
                                 />
-                              </div>
-                            );
-                          if (entry.kind === "speech")
-                            return (
-                              <ConversationOutput
-                                key={entry.key}
-                                arrivalKey={entry.key}
-                                output={entry.output}
-                                restored={entry.restored}
-                                cutOff={entry.cutOff}
-                              />
-                            );
-                          if (entry.kind === "voice-boundary")
-                            return entry.label === "Voice ended" ? (
-                              <div
-                                key={entry.key}
-                                data-arrival-key={entry.key}
-                                tabIndex={-1}
-                                className="py-3"
-                              >
-                                <ConversationEndDivider
-                                  label={conversationEndLabel(entry.durationMs)}
-                                />
-                              </div>
-                            ) : (
-                              <p
-                                key={entry.key}
-                                data-arrival-key={entry.key}
-                                tabIndex={-1}
-                                className="py-3 text-xs text-muted-foreground"
-                              >
-                                {entry.label}
-                              </p>
-                            );
-                          if (entry.kind === "recognition") {
+                              );
+                            if (entry.kind === "voice-boundary")
+                              return entry.label === "Voice ended" ? (
+                                <div
+                                  key={entry.key}
+                                  data-arrival-key={entry.key}
+                                  tabIndex={-1}
+                                  className="py-3"
+                                >
+                                  <ConversationEndDividerRow durationMs={entry.durationMs} />
+                                </div>
+                              ) : (
+                                <p
+                                  key={entry.key}
+                                  data-arrival-key={entry.key}
+                                  tabIndex={-1}
+                                  className="py-3 text-xs text-muted-foreground"
+                                >
+                                  {entry.label}
+                                </p>
+                              );
+                            if (entry.kind === "recognition") {
+                              return (
+                                <div key={entry.key} data-arrival-key={entry.key} tabIndex={-1}>
+                                  <ConversationRecognitionRow
+                                    fragments={entry.fragments}
+                                    introduction={recognitionIntroductions.has(entry.key)}
+                                  />
+                                </div>
+                              );
+                            }
+                            if (entry.section === "tool-start")
+                              return (
+                                <p
+                                  key={entry.key}
+                                  data-arrival-key={entry.key}
+                                  className="py-2 text-sm text-muted-foreground"
+                                >
+                                  Started {entry.message.toolCalls[entry.toolIndex!]!.name}
+                                </p>
+                              );
+                            const primary =
+                              entry.section === "whole" || entry.section === "progress";
+                            const msg = transcriptMessage(entry);
+                            const index = entry.index;
                             return (
                               <div key={entry.key} data-arrival-key={entry.key} tabIndex={-1}>
-                                <ConversationRecognitionRow
-                                  fragments={entry.fragments}
-                                  introduction={recognitionIntroductions.has(entry.key)}
+                                <MessageBubbleView
+                                  slots={LAZY_CHAT_SLOTS}
+                                  message={msg}
+                                  skipEntrance={scrolledUp}
+                                  {...(msg.source === "voice-context"
+                                    ? { taskSessionId: sessionId, onRevealTask: revealRequest }
+                                    : {})}
+                                  arrival={transcriptRange(entry)}
+                                  journalVisible={
+                                    primary &&
+                                    (!(msg.turnId ?? msg.streamTurnId) ||
+                                      lastAssistantByTurn.get((msg.turnId ?? msg.streamTurnId)!) ===
+                                        index)
+                                  }
+                                  onToolApproval={handleToolApproval}
+                                  onAskUserSubmit={handleAskUserSubmit}
+                                  onAskUserCancel={handleAskUserCancel}
+                                  onAskUserReask={handleAskUserReask}
+                                  onAskUserListSubmit={handleAskUserListSubmit}
+                                  onAskUserRankSubmit={handleAskUserRankSubmit}
+                                  onAskUserFormSubmit={handleAskUserFormSubmit}
+                                  latestTurn={
+                                    (primary || !!entry.terminal) &&
+                                    entry.message === messages[messages.length - 1]
+                                  }
+                                  closing={
+                                    entry === closingEntry &&
+                                    (entry.section === "whole" || entry.section === "answer")
+                                  }
+                                  anchor={primary ? String(index) : undefined}
+                                  sessionId={sessionId}
+                                  hasGoogleReadAnswers={hasGoogleReadAnswers}
                                 />
+                                {/* Tool and progress projections lack the original answer identity. */}
+                                {entry === closingEntry &&
+                                  (entry.section === "tool" || entry.section === "progress") && (
+                                    <AnswerSuggestions message={entry.message} />
+                                  )}
+                                {entry.section === "answer" && (
+                                  <ConversationTaskContext
+                                    message={entry.message}
+                                    sessionId={sessionId}
+                                    result
+                                    onReveal={revealRequest}
+                                  />
+                                )}
+                                {/* Where this conversation was continued elsewhere (#61). */}
+                                {forward.length > 0 &&
+                                  forward
+                                    .filter(
+                                      (link) =>
+                                        primary && markerAfter(link, messages) === index + 1,
+                                    )
+                                    .map((link) => (
+                                      <HandoffMarker
+                                        key={link.sessionId}
+                                        sessionId={link.sessionId}
+                                        backendId={link.backendId}
+                                        title={link.title}
+                                      />
+                                    ))}
                               </div>
                             );
-                          }
-                          if (entry.section === "tool-start")
-                            return (
-                              <p
-                                key={entry.key}
-                                data-arrival-key={entry.key}
-                                className="py-2 text-sm text-muted-foreground"
-                              >
-                                Started {entry.message.toolCalls[entry.toolIndex!]!.name}
-                              </p>
-                            );
-                          const primary = entry.section === "whole" || entry.section === "progress";
-                          const msg = transcriptMessage(entry);
-                          const index = entry.index;
-                          return (
-                            <div key={entry.key} data-arrival-key={entry.key} tabIndex={-1}>
-                              <MessageBubble
-                                message={msg}
-                                skipEntrance={scrolledUp}
-                                {...(msg.source === "voice-context"
-                                  ? { taskSessionId: sessionId, onRevealTask: revealRequest }
-                                  : {})}
-                                arrival={transcriptRange(entry)}
-                                journalVisible={
-                                  primary &&
-                                  (!(msg.turnId ?? msg.streamTurnId) ||
-                                    !messages
-                                      .slice(index + 1)
-                                      .some(
-                                        (later) =>
-                                          later.role === "assistant" &&
-                                          (later.turnId ?? later.streamTurnId) ===
-                                            (msg.turnId ?? msg.streamTurnId),
-                                      ))
-                                }
-                                onToolApproval={handleToolApproval}
-                                onAskUserSubmit={handleAskUserSubmit}
-                                onAskUserCancel={handleAskUserCancel}
-                                onAskUserReask={handleAskUserReask}
-                                onAskUserListSubmit={handleAskUserListSubmit}
-                                onAskUserRankSubmit={handleAskUserRankSubmit}
-                                onAskUserFormSubmit={handleAskUserFormSubmit}
-                                latestTurn={
-                                  (primary || !!entry.terminal) &&
-                                  entry.message === messages[messages.length - 1]
-                                }
-                                closing={
-                                  entry === closingEntry &&
-                                  (entry.section === "whole" || entry.section === "answer")
-                                }
-                                anchor={primary ? String(index) : undefined}
-                              />
-                              {/* Tool and progress projections lack the original answer identity. */}
-                              {entry === closingEntry &&
-                                (entry.section === "tool" || entry.section === "progress") && (
-                                  <AnswerSuggestions message={entry.message} />
-                                )}
-                              {entry.section === "answer" && (
-                                <ConversationTaskContext
-                                  message={entry.message}
-                                  sessionId={sessionId}
-                                  result
-                                  onReveal={revealRequest}
-                                />
-                              )}
-                              {/* Where this conversation was continued elsewhere (#61). */}
-                              {forward
-                                .filter(
-                                  (link) => primary && markerAfter(link, messages) === index + 1,
-                                )
-                                .map((link) => (
-                                  <HandoffMarker
-                                    key={link.sessionId}
-                                    sessionId={link.sessionId}
-                                    backendId={link.backendId}
-                                    title={link.title}
-                                  />
-                                ))}
-                            </div>
-                          );
-                        })}
-                      </TranscriptReadingScope>
-                      <ConversationPermissionOutcomes sessionId={sessionId} />
-                      <NetworkApprovalReceipts />
-                      <GoogleReadAnsweredOrphans />
-                      {unlinked && <MarkAsSeen onMark={markSeen} />}
-                      {/* Live frames drawn before the history arrived (#1328). */}
-                      {restoring && <RestorationState onNewChat={clearMessages} />}
-                      {/* A send the host never confirmed, held where it was sent (D52 §5). */}
-                      <OutgoingSnapshots />
-                      <UnconfirmedSends />
+                          })}
+                        </TranscriptReadingScope>
+                        {hasVoicePermission && (
+                          <ConversationPermissionOutcomes sessionId={sessionId} />
+                        )}
+                        <NetworkApprovalReceiptsGate />
+                        <GoogleReadAnsweredOrphansGate />
+                        {unlinked && <MarkAsSeen onMark={markSeen} />}
+                        {/* Live frames drawn before the history arrived (#1328). */}
+                        {restoring && <RestorationState onNewChat={clearMessages} />}
+                        {/* A send the host never confirmed, held where it was sent (D52 §5). */}
+                        <OutgoingSnapshotsGate />
+                        <UnconfirmedSendsGate />
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {/* The paint stays 16px above the area's bottom (D52 §3); its 44px
+                  {/* The paint stays 16px above the area's bottom (D52 §3); its 44px
                 box reaches 6px past it on every side. */}
-                {showScrollButton && (
-                  <DiscButton
-                    name="Scroll to latest"
-                    icon="latest"
-                    anchor="center"
-                    onClick={scrollToBottom}
-                    style={{
-                      position: "absolute",
-                      bottom: 10,
-                      left: "50%",
-                      transform: "translateX(-50%)",
-                    }}
-                  />
-                )}
-              </div>
+                  {showScrollButton && (
+                    <DiscButton
+                      name="Scroll to latest"
+                      icon="latest"
+                      anchor="center"
+                      onClick={scrollToBottom}
+                      style={SCROLL_BTN_STYLE}
+                    />
+                  )}
+                </div>
 
-              <HandoffSheet />
-              <ChatComposerRow wide={wide} onOpenTracker={openTracker} />
-              <StateRoomNotice
-                onDismissFocus={() => {
-                  composerRef.current?.focusEnd();
-                }}
-              />
-              <ChatApprovalStack send={send} />
-              <Composer send={send} handle={composerRef} />
+                <HandoffSheetGate />
+                <ChatComposerRow wide={wide} onOpenTracker={openTracker} />
+                <StateRoomNotice onDismissFocus={focusComposerEnd} />
+                <ChatApprovalStackGate send={send} />
+                <Composer send={send} handle={composerRef} />
+              </div>
             </div>
           </div>
-        </div>
-      </ChatProfileSlotProvider>
-    </ChatPolicyProvider>
+        </ChatProfileSlotProvider>
+      </ChatPolicyProvider>
+    </ChatSlotsProvider>
   );
 }
 

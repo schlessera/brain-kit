@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { Field, GitHubLink, META, type GitHubPerson } from "./shared.js";
 
 /**

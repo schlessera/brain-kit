@@ -28,7 +28,7 @@ import {
 } from "../../stores/inbox-store.js";
 import { singleKey } from "../../lib/single-key.js";
 import { useUIStore } from "../../stores/ui-store.js";
-import { formatRelativeTime } from "../chat/tool-views.js";
+import { formatRelativeTime } from "../../lib/format-time.js";
 import {
   DISMISS_REASONS,
   effectSummary,

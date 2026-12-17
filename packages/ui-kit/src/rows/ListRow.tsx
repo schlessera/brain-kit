@@ -3,7 +3,7 @@ import { useId, type CSSProperties, type KeyboardEvent } from "react";
 import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Toggle } from "../primitives/Toggle.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ListRowVariant, Tone, ToggleTone } from "../types.js";
 
 /**

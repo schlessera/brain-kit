@@ -8,8 +8,7 @@ import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
 import { RecordingItem } from "../voice/recordings-tray.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 
-export const LOCAL_CAPTURE_UNSUPPORTED =
-  "This browser can't save recordings on the device. You can type a note and send it when you're back online.";
+export { LOCAL_CAPTURE_UNSUPPORTED } from "./local-capture-copy.js";
 
 /** Shell-only capture. Account content is never opened, even after the probe recovers. */
 export function LocalCaptureScreen({

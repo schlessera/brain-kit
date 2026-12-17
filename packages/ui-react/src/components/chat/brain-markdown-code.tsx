@@ -2,47 +2,107 @@ import React from "react";
 import { CodeBlock } from "@schlessera/brain-ui-kit";
 import { CopyButton } from "./copy-button.js";
 import { ContentRendererView } from "../content-renderer.js";
+import { useHighlightedCode } from "./use-markdown-highlight.js";
+
+const LANG_RE = /(?:^|\s)language-([^\s]+)/;
 
 /** Concatenate all text descendants of a React node tree. */
 function extractText(node: React.ReactNode): string {
   if (typeof node === "string") return node;
   if (typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (Array.isArray(node)) {
+    let out = "";
+    for (let i = 0; i < node.length; i++) out += extractText(node[i]);
+    return out;
+  }
   if (React.isValidElement(node)) {
     return extractText((node.props as { children?: React.ReactNode }).children);
   }
   return "";
 }
 
-export function MarkdownPre({ children, ...props }: React.ComponentPropsWithoutRef<"pre">) {
+function inspectCodeChild(children: React.ReactNode): {
+  language?: string;
+  source: string;
+  alreadyHighlighted: boolean;
+  codeElement: React.ReactElement<{ className?: string; children?: React.ReactNode }> | null;
+} {
+  if (React.isValidElement(children)) {
+    const code = children.props as { className?: string; children?: React.ReactNode };
+    const language = code.className?.match(LANG_RE)?.[1];
+    const alreadyHighlighted = Boolean(code.className?.includes("hljs"));
+    return {
+      language,
+      source: extractText(code.children).replace(/\n$/, ""),
+      alreadyHighlighted,
+      codeElement: children as React.ReactElement<{
+        className?: string;
+        children?: React.ReactNode;
+      }>,
+    };
+  }
+  let language: string | undefined;
+  let alreadyHighlighted = false;
+  let codeChildren: React.ReactNode = children;
   for (const child of React.Children.toArray(children)) {
     if (!React.isValidElement(child)) continue;
     const code = child.props as { className?: string; children?: React.ReactNode };
-    const language = code.className?.match(/(?:^|\s)language-([^\s]+)/)?.[1];
-    if (language)
-      return (
-        <ContentRendererView
-          language={language}
-          source={extractText(code.children).replace(/\n$/, "")}
-          fallback={<CodePre {...props}>{children}</CodePre>}
-        />
-      );
-  }
-  return <CodePre {...props}>{children}</CodePre>;
-}
-
-function CodePre({ children }: React.ComponentPropsWithoutRef<"pre">) {
-  const source = extractText(children).replace(/\n$/, "");
-  let language: string | undefined;
-  for (const child of React.Children.toArray(children)) {
-    if (!React.isValidElement(child)) continue;
-    const props = child.props as { className?: string };
-    const match = props.className?.match(/(?:^|\s)language-([^\s]+)/);
+    const match = code.className?.match(LANG_RE);
     if (match) {
       language = match[1];
+      alreadyHighlighted = Boolean(code.className?.includes("hljs"));
+      codeChildren = code.children;
       break;
     }
   }
+  return {
+    language,
+    source: extractText(codeChildren).replace(/\n$/, ""),
+    alreadyHighlighted,
+    codeElement: null,
+  };
+}
+
+export function MarkdownPre({ children }: React.ComponentPropsWithoutRef<"pre">) {
+  const { language, source, alreadyHighlighted, codeElement } = inspectCodeChild(children);
+  const fallback = (
+    <CodePre
+      source={source}
+      language={language}
+      alreadyHighlighted={alreadyHighlighted}
+      codeElement={codeElement}
+    >
+      {children}
+    </CodePre>
+  );
+  if (language) {
+    return <ContentRendererView language={language} source={source} fallback={fallback} />;
+  }
+  return fallback;
+}
+
+function CodePre({
+  children,
+  source,
+  language,
+  alreadyHighlighted,
+  codeElement,
+}: {
+  children?: React.ReactNode;
+  source: string;
+  language?: string;
+  alreadyHighlighted: boolean;
+  codeElement: React.ReactElement<{ className?: string; children?: React.ReactNode }> | null;
+}) {
+  const highlighted = useHighlightedCode(
+    language,
+    source,
+    !alreadyHighlighted && codeElement !== null,
+  );
+  const renderedChildren =
+    highlighted && codeElement
+      ? React.cloneElement(codeElement, { className: highlighted.className }, highlighted.nodes)
+      : children;
   return (
     <div data-chat-code className="my-3">
       <CodeBlock
@@ -55,7 +115,7 @@ function CodePre({ children }: React.ComponentPropsWithoutRef<"pre">) {
           </span>
         }
       >
-        {children}
+        {renderedChildren}
       </CodeBlock>
     </div>
   );

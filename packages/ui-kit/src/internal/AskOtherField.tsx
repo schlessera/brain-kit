@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { color, font, token } from "../tokens.js";
+import { color, font, token } from "../var-tokens.js";
 
 /** Cards supply controlled drafts so pointer submission and Enter read the
  * same current text, and leaving a section cannot lose its answer. */

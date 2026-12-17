@@ -1,7 +1,7 @@
 import { useBrainUiRoot } from "../../root-context.js";
 import { useState, useEffect, useRef } from "react";
 import { SlidePanel } from "../layout/slide-panel.js";
-import { linkifyPaths } from "../chat/brain-markdown.js";
+import { linkifyPaths } from "../chat/brain-markdown-links.js";
 import { StreamingOutput, type StreamState } from "./streaming-output.js";
 import {
   isSyncPolicyReviewFrame,

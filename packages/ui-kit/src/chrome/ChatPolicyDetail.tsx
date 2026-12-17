@@ -4,7 +4,7 @@ import { Icon, type IconName } from "../primitives/Icon.js";
 import { TextButton } from "../primitives/TextButton.js";
 import { Toggle } from "../primitives/Toggle.js";
 import { UntrustedText } from "../evidence/UntrustedText.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { Mark, type PolicyMarkKind } from "./ChatPolicyOverview.js";
 
 /**

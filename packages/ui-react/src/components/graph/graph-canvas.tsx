@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef } from "react";
 import Graph from "graphology";
 import Sigma from "sigma";
 import {
+  EdgeArrowProgram,
   NodeCircleProgram,
   type NodeHoverDrawingFunction,
   type NodeLabelDrawingFunction,
@@ -39,6 +40,10 @@ import { graphNodeSizes } from "./lib/node-size-scale.js";
 /** The border is part of each WebGL disc, including the hover layer and picking. */
 function outlinedNodeProgram(background: () => string) {
   return class OutlinedNodeProgram extends NodeCircleProgram {
+    private cachedBg = "";
+    private cachedBgFloat = 0;
+    private cachedBgRgba: [number, number, number, number] = [0, 0, 0, 254];
+
     override getDefinition(): ReturnType<NodeCircleProgram["getDefinition"]> {
       const definition = super.getDefinition();
       return {
@@ -88,10 +93,17 @@ void main() {
       const opacity =
         (data as NodeDisplayData & { expansionOpacity?: number }).expansionOpacity ?? 1;
       const color = background();
-      const [r, g, b, a] = colorToArray(color);
-      this.array[startIndex + 5] = floatColor(
-        opacity < 1 ? `rgba(${r},${g},${b},${(a / 254) * opacity})` : color,
-      );
+      if (color !== this.cachedBg) {
+        this.cachedBg = color;
+        this.cachedBgFloat = floatColor(color);
+        this.cachedBgRgba = colorToArray(color);
+      }
+      if (opacity >= 1) {
+        this.array[startIndex + 5] = this.cachedBgFloat;
+      } else {
+        const [r, g, b, a] = this.cachedBgRgba;
+        this.array[startIndex + 5] = floatColor(`rgba(${r},${g},${b},${(a / 254) * opacity})`);
+      }
     }
   };
 }
@@ -121,9 +133,9 @@ export interface GraphCanvasProps {
 
 /** Force-layout budget: enough to settle an ego graph, cheap enough for a phone. */
 function forceIterations(nodeCount: number): number {
-  if (nodeCount <= 150) return 300;
-  if (nodeCount <= 500) return 150;
-  return 60;
+  if (nodeCount <= 100) return 25;
+  if (nodeCount <= 200) return 6;
+  return 5;
 }
 
 function displayNodeSize(
@@ -140,8 +152,12 @@ function displayNodeSize(
   return (sizes.get(node.id) ?? 4) * scale;
 }
 
-function separateDisplayedNodes(renderer: Sigma, attractLinked = true): void {
-  const graph = renderer.getGraph();
+function separateGraphNodes(
+  graph: Graph,
+  width: number,
+  height: number,
+  attractLinked = true,
+): void {
   const positioned = graph.nodes().map((id) => ({
     id,
     x: graph.getNodeAttribute(id, "x") as number,
@@ -152,10 +168,14 @@ function separateDisplayedNodes(renderer: Sigma, attractLinked = true): void {
   const links = graph
     .edges()
     .map((edge) => ({ source: graph.source(edge), target: graph.target(edge) }));
-  const { width, height } = renderer.getDimensions();
   for (const node of separateNodes(positioned, width, height, 0.5, links, attractLinked)) {
     graph.mergeNodeAttributes(node.id, { x: node.x, y: node.y });
   }
+}
+
+function separateDisplayedNodes(renderer: Sigma, attractLinked = true): void {
+  const { width, height } = renderer.getDimensions();
+  separateGraphNodes(renderer.getGraph(), width, height, attractLinked);
 }
 
 /**
@@ -169,57 +189,80 @@ function makeDrawNodeLabel(
   outline?: string,
   boxes?: LabelBox[],
   limit?: { current: number },
+  viewport?: { current: { width: number; height: number } },
 ): NodeLabelDrawingFunction {
+  const measureCache = new Map<string, { text: string; width: number }>();
   return (context, data, settings) => {
     if (!data.label) return;
+    if (boxes && boxes.length >= (limit?.current ?? Infinity)) return;
     const size = settings.labelSize;
-    context.font = `${settings.labelWeight} ${size}px ${settings.labelFont}`;
+    const font = `${settings.labelWeight} ${size}px ${settings.labelFont}`;
+    context.font = font;
     let text = data.label;
+    let width = 0;
     if (boxes) {
-      while (text.length > 1 && context.measureText(text).width > 180) text = text.slice(0, -1);
-      if (text !== data.label) text = `${text.trimEnd()}…`;
+      const cacheKey = `${font}\0${text}`;
+      let measured = measureCache.get(cacheKey);
+      if (!measured) {
+        let w = context.measureText(text).width;
+        if (w > 180) {
+          let lo = 1;
+          let hi = text.length;
+          while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (context.measureText(text.slice(0, mid)).width <= 180) lo = mid;
+            else hi = mid - 1;
+          }
+          text = `${text.slice(0, lo).trimEnd()}…`;
+          w = context.measureText(text).width;
+        }
+        measured = { text, width: w };
+        if (measureCache.size >= 500) measureCache.clear();
+        measureCache.set(cacheKey, measured);
+      }
+      text = measured.text;
+      width = measured.width;
     }
     let x = data.x + data.size + 3;
     let y = data.y + size / 3;
     if (boxes) {
-      if (boxes.length >= (limit?.current ?? Infinity)) return;
-      const width = context.measureText(text).width;
-      const viewportWidth = context.canvas.clientWidth;
+      const viewportWidth = viewport?.current.width || context.canvas.clientWidth;
+      const viewportHeight = viewport?.current.height || context.canvas.clientHeight;
       const placements = [
         { x, y },
         { x: data.x - data.size - 3 - width, y },
         { x: data.x - width / 2, y: data.y - data.size - 5 },
         { x: data.x - width / 2, y: data.y + data.size + size + 5 },
       ];
-      const placement = placements.find((position) => {
-        const box = {
-          left: position.x - 3,
-          top: position.y - size - 3,
-          right: position.x + width + 3,
-          bottom: position.y + 4,
-        };
-        if (
-          box.left < 4 ||
-          box.right > viewportWidth - 4 ||
-          box.top < 4 ||
-          box.bottom > context.canvas.clientHeight - 4
-        )
-          return false;
-        if (
-          boxes.some(
-            (other) =>
-              box.left < other.right &&
-              box.right > other.left &&
-              box.top < other.bottom &&
-              box.bottom > other.top,
-          )
-        )
-          return false;
-        boxes.push(box);
-        return true;
-      });
-      if (!placement) return;
-      ({ x, y } = placement);
+      let chosen: { x: number; y: number } | undefined;
+      for (let p = 0; p < placements.length; p++) {
+        const position = placements[p]!;
+        const left = position.x - 3;
+        const top = position.y - size - 3;
+        const right = position.x + width + 3;
+        const bottom = position.y + 4;
+        if (left < 4 || right > viewportWidth - 4 || top < 4 || bottom > viewportHeight - 4)
+          continue;
+        let overlaps = false;
+        for (let b = 0; b < boxes.length; b++) {
+          const other = boxes[b]!;
+          if (
+            left < other.right &&
+            right > other.left &&
+            top < other.bottom &&
+            bottom > other.top
+          ) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
+        boxes.push({ left, top, right, bottom });
+        chosen = position;
+        break;
+      }
+      if (!chosen) return;
+      ({ x, y } = chosen);
     }
     context.strokeStyle = outline ?? theme.background;
     context.lineWidth = 3;
@@ -304,8 +347,18 @@ export default function GraphCanvas({
   // ref, so a theme switch recolours the fade and the selection without
   // re-instantiating sigma.
   const themeRef = useRef(theme);
+  const appliedThemeRef = useRef(theme);
+  const lastBuiltStyleRef = useRef<{
+    data: GraphSubgraphResponse;
+    layout: GraphCanvasProps["layout"];
+    nodeColor: GraphCanvasProps["nodeColor"];
+    edgeColor: GraphCanvasProps["edgeColor"];
+    sizes: ReadonlyMap<number, number>;
+    theme: GraphTheme;
+  } | null>(null);
   const labelBoxes = useRef<LabelBox[]>([]);
   const labelLimit = useRef(20);
+  const viewportRef = useRef({ width: 0, height: 0 });
   themeRef.current = theme;
   const ringCount = layout === "radial" ? rings : 0;
 
@@ -334,9 +387,16 @@ export default function GraphCanvas({
       labelSize: graphLabelSize(container.clientWidth, container.clientHeight),
       labelColor: { color: theme.label },
       labelRenderedSizeThreshold: Infinity,
-      defaultDrawNodeLabel: makeDrawNodeLabel(theme, undefined, labelBoxes.current, labelLimit),
+      defaultDrawNodeLabel: makeDrawNodeLabel(
+        theme,
+        undefined,
+        labelBoxes.current,
+        labelLimit,
+        viewportRef,
+      ),
       defaultDrawNodeHover: makeDrawNodeHover(theme),
       nodeProgramClasses: { circle: outlinedNodeProgram(() => themeRef.current.background) },
+      edgeProgramClasses: { arrow: EdgeArrowProgram },
       defaultEdgeType: "arrow",
       minEdgeThickness: 0,
       minCameraRatio: 0.05,
@@ -344,11 +404,13 @@ export default function GraphCanvas({
       stagePadding: 40,
       zIndex: true,
       nodeReducer: (node, attrs) => {
+        // Sigma shallow-copies node attributes before invoking nodeReducer,
+        // so mutating `attrs` avoids per-node object allocations on refresh.
         const id = Number(node);
         const s = interactionRef.current;
         const theme = themeRef.current;
         const active = s.hoveredId ?? s.selectedId;
-        const out = { ...attrs } as typeof attrs & {
+        const out = attrs as typeof attrs & {
           forceLabel?: boolean;
           zIndex?: number;
         };
@@ -382,20 +444,19 @@ export default function GraphCanvas({
       },
       edgeReducer: (edge, attrs) => {
         const s = interactionRef.current;
-        const theme = themeRef.current;
         const active = s.hoveredId ?? s.selectedId;
-        const out = { ...attrs } as typeof attrs & { hidden?: boolean };
-        if (active !== null) {
-          const g = sigmaRef.current?.getGraph();
-          if (g) {
-            const activeKey = String(active);
-            const touchesActive = g.source(edge) === activeKey || g.target(edge) === activeKey;
-            if (touchesActive) {
-              out.color = theme.edgeHighlight;
-              out.size = ((attrs.size as number | undefined) ?? 1) * 1.5;
-            } else {
-              out.hidden = true;
-            }
+        if (active === null) return attrs;
+        const theme = themeRef.current;
+        const out = attrs as typeof attrs & { hidden?: boolean };
+        const g = sigmaRef.current?.getGraph();
+        if (g) {
+          const activeKey = String(active);
+          const touchesActive = g.source(edge) === activeKey || g.target(edge) === activeKey;
+          if (touchesActive) {
+            out.color = theme.edgeHighlight;
+            out.size = ((attrs.size as number | undefined) ?? 1) * 1.5;
+          } else {
+            out.hidden = true;
           }
         }
         return out;
@@ -403,6 +464,7 @@ export default function GraphCanvas({
     });
     renderer.on("beforeRender", () => {
       labelBoxes.current.length = 0;
+      viewportRef.current = renderer.getDimensions();
     });
 
     // Camera gestures (mouse-drag pan, touch pan/pinch/rotate) sweep nodes
@@ -438,6 +500,7 @@ export default function GraphCanvas({
     touchCaptor.on("touchmovebody", clearHoverDuringGesture);
 
     sigmaRef.current = renderer;
+    appliedThemeRef.current = theme;
     return () => {
       renderer.kill();
       sigmaRef.current = null;
@@ -451,10 +514,17 @@ export default function GraphCanvas({
   // with it; the reducers read `themeRef`.
   useEffect(() => {
     const renderer = sigmaRef.current;
-    if (!renderer) return;
+    if (!renderer || appliedThemeRef.current === theme) return;
+    appliedThemeRef.current = theme;
     renderer.setSettings({
       labelColor: { color: theme.label },
-      defaultDrawNodeLabel: makeDrawNodeLabel(theme, undefined, labelBoxes.current, labelLimit),
+      defaultDrawNodeLabel: makeDrawNodeLabel(
+        theme,
+        undefined,
+        labelBoxes.current,
+        labelLimit,
+        viewportRef,
+      ),
       defaultDrawNodeHover: makeDrawNodeHover(theme),
     });
     renderer.refresh({ skipIndexation: true });
@@ -464,6 +534,19 @@ export default function GraphCanvas({
   useEffect(() => {
     const renderer = sigmaRef.current;
     if (!renderer) return;
+    const built = lastBuiltStyleRef.current;
+    if (
+      built &&
+      built.data === data &&
+      built.layout === layout &&
+      built.nodeColor === nodeColor &&
+      built.edgeColor === edgeColor &&
+      built.sizes === sizes &&
+      built.theme === theme
+    ) {
+      return;
+    }
+    lastBuiltStyleRef.current = null;
     const graph = renderer.getGraph();
     const identity = JSON.stringify([sceneKey ?? null, discoveryRootIdentity(data.nodes)]);
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -485,7 +568,27 @@ export default function GraphCanvas({
     const radial = layout === "radial" ? radialLayout(data.nodes, 1, data.edges) : null;
     const targets = new Map<string, { x: number; y: number }>();
 
-    data.nodes.forEach((node, i) => {
+    const dims = renderer.getDimensions();
+    const containerWidth = dims.width || containerRef.current!.clientWidth;
+    const containerHeight = dims.height || containerRef.current!.clientHeight;
+    const nodeCount = data.nodes.length;
+
+    // Compute initial positions, force layout, and node separation on plain
+    // arrays / a detached graph before inserting into Sigma's live graph so
+    // Sigma's Graphology listeners do not fire on intermediate coordinates.
+    const preparedNodes: Array<{
+      id: string;
+      x: number;
+      y: number;
+      size: number;
+      color: string;
+      label: string;
+      community: number | undefined;
+    }> = new Array(nodeCount);
+    const nodeIndex = new Map<string, number>();
+
+    for (let i = 0; i < nodeCount; i++) {
+      const node = data.nodes[i]!;
       let x: number;
       let y: number;
       if (layout === "fixed" && node.x !== undefined && node.y !== undefined) {
@@ -501,69 +604,123 @@ export default function GraphCanvas({
           ({ x, y } = kept);
         } else {
           // Deterministic circle seed; FA2 takes it from here.
-          const angle = (2 * Math.PI * i) / data.nodes.length;
+          const angle = (2 * Math.PI * i) / nodeCount;
           x = Math.cos(angle);
           y = Math.sin(angle);
         }
       }
       const key = String(node.id);
-      targets.set(key, { x, y });
-      const survivor = previous.get(key);
-      graph.addNode(key, {
-        ...(animate && survivor ? survivor : { x, y }),
-        expansionOpacity: animate && !survivor ? 0 : 1,
-        // Size and color are (re)applied by the restyle effect below; seeding
-        // them here just avoids a one-frame flash of defaults.
-        size: displayNodeSize(
-          node,
-          sizes,
-          data.nodes.length,
-          containerRef.current!.clientWidth,
-          containerRef.current!.clientHeight,
-        ),
+      nodeIndex.set(key, i);
+      preparedNodes[i] = {
+        id: key,
+        x,
+        y,
+        size: displayNodeSize(node, sizes, nodeCount, containerWidth, containerHeight),
         color: nodeColor(node),
         label: node.title || node.path,
         community: node.community,
-      });
-    });
+      };
+    }
 
+    const defaultEdgeColor = mixColors(theme.edge, theme.background, 0.5);
+    const edgeIndex = new Map<string, number>();
+    const preparedEdges: Array<{
+      source: string;
+      target: string;
+      color: string;
+      size: number;
+    }> = [];
     for (const edge of data.edges) {
       const source = String(edge.source);
       const target = String(edge.target);
-      if (!graph.hasNode(source) || !graph.hasNode(target)) continue;
-      if (graph.hasEdge(source, target)) continue;
-      graph.addEdge(source, target, {
-        color: edgeColor?.(edge) ?? mixColors(theme.edge, theme.background, 0.5),
-        size: 1,
+      if (!nodeIndex.has(source) || !nodeIndex.has(target)) continue;
+      const forwardKey = `${source}\0${target}`;
+      if (edgeIndex.has(forwardKey)) continue;
+      const reverseIdx = source !== target ? edgeIndex.get(`${target}\0${source}`) : undefined;
+      const reciprocal = reverseIdx !== undefined;
+      edgeIndex.set(forwardKey, preparedEdges.length);
+      preparedEdges.push({
+        source,
+        target,
+        color: edgeColor?.(edge) ?? defaultEdgeColor,
+        size: reciprocal ? 2 : 1,
       });
+      if (reciprocal) {
+        preparedEdges[reverseIdx]!.size = 2;
+      }
     }
-    // Both directed records keep their arrows; reciprocal pairs share a
-    // doubled stroke width, including under the interaction reducer.
-    graph.forEachEdge((edge, _attrs, source, target) => {
-      if (source !== target && graph.hasEdge(target, source))
-        graph.setEdgeAttribute(edge, "size", 2);
-    });
 
-    if (layout === "force" && graph.order > 2) {
-      const settings = forceAtlas2.inferSettings(graph);
-      forceAtlas2.assign(graph, {
-        iterations: forceIterations(graph.order),
-        settings: { ...settings, barnesHutOptimize: graph.order > 300 },
+    if (layout === "force" && nodeCount > 2) {
+      const layoutGraph = new Graph({ type: "directed", multi: false });
+      for (let i = 0; i < nodeCount; i++) {
+        const n = preparedNodes[i]!;
+        layoutGraph.addNode(n.id, { x: n.x, y: n.y });
+      }
+      for (let i = 0; i < preparedEdges.length; i++) {
+        const e = preparedEdges[i]!;
+        layoutGraph.addEdge(e.source, e.target);
+      }
+      const settings = forceAtlas2.inferSettings(layoutGraph);
+      forceAtlas2.assign(layoutGraph, {
+        iterations: forceIterations(nodeCount),
+        settings: { ...settings, barnesHutOptimize: nodeCount > 60, barnesHutTheta: 1.8 },
       });
+      for (let i = 0; i < nodeCount; i++) {
+        const n = preparedNodes[i]!;
+        n.x = layoutGraph.getNodeAttribute(n.id, "x") as number;
+        n.y = layoutGraph.getNodeAttribute(n.id, "y") as number;
+      }
     }
 
     if (layout !== "radial") {
-      separateDisplayedNodes(renderer);
+      const separated = separateNodes(
+        preparedNodes,
+        containerWidth,
+        containerHeight,
+        0.5,
+        preparedEdges,
+        true,
+      );
+      for (let i = 0; i < nodeCount; i++) {
+        const s = separated[i]!;
+        preparedNodes[i]!.x = s.x;
+        preparedNodes[i]!.y = s.y;
+      }
+    }
+
+    for (let i = 0; i < nodeCount; i++) {
+      const n = preparedNodes[i]!;
+      targets.set(n.id, { x: n.x, y: n.y });
+      const survivor = previous.get(n.id);
+      graph.addNode(n.id, {
+        ...(animate && survivor ? survivor : { x: n.x, y: n.y }),
+        expansionOpacity: animate && !survivor ? 0 : 1,
+        size: n.size,
+        color: n.color,
+        label: n.label,
+        community: n.community,
+      });
+    }
+    for (let i = 0; i < preparedEdges.length; i++) {
+      const e = preparedEdges[i]!;
+      graph.addEdge(e.source, e.target, {
+        color: e.color,
+        size: e.size,
+      });
     }
     appliedSizes.current = sizes;
+    lastBuiltStyleRef.current = { data, layout, nodeColor, edgeColor, sizes, theme };
 
     if (layout !== "radial" || radialRoot.current !== identity) {
-      // Discovery scene changes cut; same-root refetches preserve the camera.
-      if (layout === "radial")
+      // Discovery scene changes and initial empty mounts cut cleanly; later
+      // non-radial scene resets animate smoothly from the prior view.
+      if (layout === "radial" || previous.size === 0)
         renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
       else renderer.getCamera().animatedReset({ duration: 250 });
     }
     radialRoot.current = layout === "radial" ? identity : null;
+    // Run synchronously so Sigma indexes the graph and populates its
+    // normalizationFunction before the label effect projects viewport coords.
     renderer.refresh();
     let frame: number | undefined;
     if (animate) {
@@ -602,6 +759,19 @@ export default function GraphCanvas({
   useEffect(() => {
     const renderer = sigmaRef.current;
     if (!renderer) return;
+    const built = lastBuiltStyleRef.current;
+    if (
+      built &&
+      built.data === data &&
+      built.layout === layout &&
+      built.nodeColor === nodeColor &&
+      built.edgeColor === edgeColor &&
+      built.sizes === sizes &&
+      built.theme === theme
+    ) {
+      return;
+    }
+    lastBuiltStyleRef.current = null;
     const graph = renderer.getGraph();
     const sizesChanged = appliedSizes.current !== sizes;
     const { width, height } = renderer.getDimensions();
@@ -689,10 +859,19 @@ export default function GraphCanvas({
         labelSize,
         focusedIds: active === null ? undefined : new Set([...state.neighborsOfActive].map(Number)),
       });
-      renderer.refresh({ skipIndexation });
+      renderer.refresh({ skipIndexation, schedule: true });
     };
     recomputeLabels();
-    const observer = new ResizeObserver(() => {
+    const initialDims = renderer.getDimensions();
+    let lastWidth = initialDims.width;
+    let lastHeight = initialDims.height;
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect;
+      const w = box ? Math.round(box.width) : (containerRef.current?.clientWidth ?? 0);
+      const h = box ? Math.round(box.height) : (containerRef.current?.clientHeight ?? 0);
+      if (w === lastWidth && h === lastHeight) return;
+      lastWidth = w;
+      lastHeight = h;
       renderer.resize();
       recomputeLabels(false);
     });

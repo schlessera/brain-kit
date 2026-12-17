@@ -118,18 +118,6 @@ const LOCAL_WRITE_DELAY_MS = 250;
 /** The longest a change waits while changes keep coming. */
 const LOCAL_WRITE_MAX_DELAY_MS = 2_000;
 
-/**
- * What a transcript message says, in short: a replay rebuilds messages with
- * new ids, so the anchor is a place in the transcript checked against this,
- * and a place that now holds another message is looked for by it.
- */
-export function messageFingerprint(m: { role: string; content: string }): string {
-  let h = 5381;
-  const text = m.content.slice(0, 400);
-  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
-  return `${m.role}:${text.length}:${h.toString(36)}`;
-}
-
 /** The composer's field, by the attribute the kit gives it; else an element's own id. */
 function stableFocusId(el: Element | null): string | null {
   if (!el || el === document.body) return null;
@@ -379,6 +367,9 @@ interface LocalWorkOptions {
   onAccountSwitch?: () => void;
   /** @internal Resume the conversation selected by a cold tab's own context. */
   onSessionRestore?: (sessionId: string) => void;
+  /** @internal Pre-created stores shared with a lazy facade before module load. */
+  status?: StoreApi<LocalWorkStatus>;
+  restore?: StoreApi<WorkRestore>;
 }
 
 const memoryWriteLocks = new Map<string, Promise<void>>();
@@ -453,13 +444,16 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           claim();
         })
       : Promise.resolve();
-  const status = createStore<LocalWorkStatus>(() => ({ failed: false, pending: false }));
-  const restore = createStore<WorkRestore>(() => ({
-    selection: null,
-    focusId: null,
-    scroll: null,
-    uploads: [],
-  }));
+  const status =
+    options.status ?? createStore<LocalWorkStatus>(() => ({ failed: false, pending: false }));
+  const restore =
+    options.restore ??
+    createStore<WorkRestore>(() => ({
+      selection: null,
+      focusId: null,
+      scroll: null,
+      uploads: [],
+    }));
   const probes = new Set<WorkProbe>();
   /** The account this page restored for and writes to; another account is never written. */
   let bound: string | null = null;

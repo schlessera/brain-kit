@@ -1,0 +1,19 @@
+import type { ToolCall } from "../../stores/chat-store.js";
+
+function str(v: unknown): string | null {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+/** File a tool writes to — used for the "N files touched" group summary. */
+export function getTouchedFile(tool: ToolCall): string | null {
+  if (tool.name === "Edit" || tool.name === "Write") {
+    return str(tool.input?.file_path);
+  }
+  if (tool.name === "NotebookEdit") {
+    return str(tool.input?.notebook_path);
+  }
+  if (tool.name === "edit" || tool.name === "write") {
+    return str(tool.input?.path);
+  }
+  return null;
+}

@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { StatusDot } from "../primitives/StatusDot.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ScreenHeaderVariant, SubtitleTone, Tone } from "../types.js";
 
 /**

@@ -4,7 +4,7 @@ import { Icon, IconButton } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
 import { activeChat, useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import { entryEvidence, type SafetyEvidence } from "../../lib/safety-evidence.js";
-import { unresolvedInput, useChatPolicyPanel } from "./chat-policy.js";
+import { unresolvedInput, useChatPolicyPanel } from "./chat-policy-state.js";
 import { turnToolIndex } from "./turn-tool-index.js";
 
 /**

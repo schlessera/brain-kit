@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { useId, useState } from "react";
 
 import { classifyLink, refusalSentence, type LinkRefusal } from "../links.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 /**

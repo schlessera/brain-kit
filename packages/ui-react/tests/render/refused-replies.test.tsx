@@ -296,6 +296,7 @@ describe("mask editor (#5421)", () => {
         code: "cancelled",
         message: "probe",
       });
+      await p.view.findByRole("button", { name: "Use this area" });
       paint(p.view);
       fireEvent.click(p.view.getByRole("button", { name: "Use this area" }));
       expect(p.frames("mask_response"), "the mask names its request's turn").toEqual([
@@ -344,6 +345,7 @@ describe("mask editor (#5421)", () => {
     const p = await page();
     try {
       p.deliver(MASK_REQUEST);
+      await p.view.findByRole("button", { name: "Use this area" });
       paint(p.view);
       fireEvent.click(p.view.getByRole("button", { name: "Use this area" }));
       expect(p.frames("mask_response"), "no mask went out").toEqual([]);

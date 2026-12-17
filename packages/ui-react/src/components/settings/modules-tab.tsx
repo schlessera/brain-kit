@@ -4,8 +4,12 @@ import { Button, Callout, Disclosure, ScreenHeader, Surface } from "@schlessera/
 import type { ModuleSettingsSnapshot } from "@schlessera/brain-ui-sdk";
 import { useBrainUiRoot } from "../../root-context.js";
 import { ApiRequestError } from "../../lib/api-client.js";
-import { SettingsFields } from "./module-settings-fields.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { PANE_GRID, Prose, WIDE_CONTENT } from "./prose.js";
+
+const LazySettingsFields = eagerLazyChunk(() =>
+  import("./module-settings-fields.js").then((m) => ({ default: m.SettingsFields })),
+);
 import {
   changedSettingsPaths,
   replaceAt,
@@ -538,7 +542,7 @@ export function ModulesTab({
             {session.preview && (
               <section aria-label="Migration preview" className="space-y-3">
                 <h3 className="text-sm font-semibold">Preview from {session.preview.source}</h3>
-                <SettingsFields
+                <LazySettingsFields
                   disabled
                   snapshot={{
                     ...snapshot,
@@ -598,7 +602,7 @@ export function ModulesTab({
                 </div>
               </section>
             )}
-            <SettingsFields snapshot={snapshot} session={session} store={store} />
+            <LazySettingsFields snapshot={snapshot} session={session} store={store} />
             <section aria-label="Module state" className="space-y-3 border-t border-border pt-4">
               <h3 className="text-sm font-semibold">Workflow state</h3>
               <p className="text-xs text-muted-foreground">

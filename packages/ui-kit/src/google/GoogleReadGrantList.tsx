@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
 import { Meter } from "../primitives/Meter.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { box, head, note, type GoogleReadOperation } from "./GoogleReadApprovalCard.js";
 import { GRANT_WORDS } from "./GoogleReadAnsweredLine.js";
 import {

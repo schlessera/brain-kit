@@ -314,6 +314,7 @@ import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
 import type { KeytermSettings } from "./voice/keyterm-builder.js";
 import { createObservability, type Observability } from "./observability/index.js";
 import { isSameOriginRequest, originPolicy } from "./middleware/origin.js";
+import { compressMiddleware } from "./middleware/compress.js";
 import type { AppEnv } from "./app-env.js";
 
 import { createNativeBrainLeaseManager } from "./brain/native-brain-leases.js";
@@ -2378,16 +2379,22 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // supplies its own frame-ancestors directive. The one exception is a
     // successful interactive HTML preview (#1084): it carries the sandboxing
     // CSP with `frame-ancestors 'self'`, so the file viewer may frame it.
+    // Compressible HTTP responses >= 1 KiB are gzip-encoded here once headers
+    // are in place so WebSocket upgrades stay bypassed and the route inventory
+    // stays unchanged.
+    const compress = compressMiddleware();
     app.use("*", async (c, next) => {
       if (c.req.path === "/ws" && isWebSocketUpgradeAttempt(c.req.raw)) return next();
-      await next();
-      const sandboxedPreview =
-        c.req.path === HTML_PREVIEW_PATH &&
-        c.res.headers.get("Content-Security-Policy") === HTML_PREVIEW_CSP;
-      c.header("X-Frame-Options", sandboxedPreview ? "SAMEORIGIN" : "DENY");
-      if (!c.res.headers.has("Content-Security-Policy")) {
-        c.header("Content-Security-Policy", "frame-ancestors 'none'");
-      }
+      await compress(c, async () => {
+        await next();
+        const sandboxedPreview =
+          c.req.path === HTML_PREVIEW_PATH &&
+          c.res.headers.get("Content-Security-Policy") === HTML_PREVIEW_CSP;
+        c.header("X-Frame-Options", sandboxedPreview ? "SAMEORIGIN" : "DENY");
+        if (!c.res.headers.has("Content-Security-Policy")) {
+          c.header("Content-Security-Policy", "frame-ancestors 'none'");
+        }
+      });
     });
 
     // Every answer on a route whose documentation promises `private, no-store`

@@ -1,4 +1,4 @@
-import { accent, token } from "../tokens.js";
+import { accent, token } from "../var-tokens.js";
 
 /**
  * The voice surface's one colour language (#3692), shared by dictation and

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { GitHubComment, type GitHubCommentProps } from "./GitHubComment.js";
 import { GitHubMergeEvent, type GitHubMergeEventProps } from "./GitHubMergeEvent.js";
 import { GitHubReview, type GitHubReviewProps } from "./GitHubReview.js";

@@ -1,0 +1,81 @@
+import { registerDom, unregisterDom } from "./dom.js";
+registerDom();
+
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { Component, type ReactNode } from "react";
+import { act, cleanup, render } from "@testing-library/react";
+import { eagerLazyChunk, isStaleChunk, StaleChunkError } from "../../src/lib/lazy-chunk.js";
+
+afterEach(cleanup);
+afterAll(unregisterDom);
+
+class CatchBoundary extends Component<
+  { onError: (error: unknown) => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    this.props.onError(error);
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+describe("eagerLazyChunk", () => {
+  test("loads without Suspense, deduplicates preload, and renders resolved component", async () => {
+    let calls = 0;
+    let resolveLoad!: (mod: { default: (p: { label: string }) => ReactNode }) => void;
+    const Lazy = eagerLazyChunk<(p: { label: string }) => ReactNode>(
+      () => {
+        calls++;
+        return new Promise((resolve) => {
+          resolveLoad = resolve;
+        });
+      },
+      () => <span data-pending="">loading</span>,
+    );
+
+    Lazy.preload();
+    Lazy.preload();
+    expect(calls).toBe(1);
+
+    const view = render(<Lazy label="Ithaca" />);
+    expect(view.container.querySelector("[data-pending]")).not.toBeNull();
+    expect(calls).toBe(1);
+
+    await act(async () => {
+      resolveLoad({ default: ({ label }) => <div data-loaded="">{label}</div> });
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector("[data-loaded]")?.textContent).toBe("Ithaca");
+    view.unmount();
+
+    // Subsequent mounts render synchronously once loaded.
+    const second = render(<Lazy label="Ogygia" />);
+    expect(second.container.querySelector("[data-loaded]")?.textContent).toBe("Ogygia");
+    second.unmount();
+  });
+
+  test("wraps rejected dynamic imports in StaleChunkError", async () => {
+    let caught: unknown;
+    const Lazy = eagerLazyChunk(() =>
+      Promise.reject(new TypeError("Failed to fetch dynamically imported module")),
+    );
+    const view = render(
+      <CatchBoundary onError={(err) => (caught = err)}>
+        <Lazy />
+      </CatchBoundary>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(caught).toBeInstanceOf(StaleChunkError);
+    expect(isStaleChunk(caught)).toBe(true);
+    view.unmount();
+  });
+});

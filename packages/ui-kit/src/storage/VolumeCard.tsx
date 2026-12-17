@@ -3,7 +3,7 @@ import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { edgeFor, focusEdge, focusSibling } from "../internal/roving.js";
-import { color, font, token } from "../tokens.js";
+import { color, font, token } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 import { CapacityGauge, type CapacityLevel } from "./CapacityGauge.js";
 import type { CapacityFigures, CapacityThresholds } from "./capacity-geometry.js";

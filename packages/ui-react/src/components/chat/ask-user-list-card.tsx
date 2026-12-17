@@ -29,31 +29,14 @@ import { useUIStore } from "../../stores/ui-store.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
 import { DISMISSED_NOTE, WITHHELD_ANSWER_META } from "./ask-user-card.js";
 import type { RecordHead } from "./answer-text.js";
+import { listReaskMessage } from "./reask-text.js";
+
+export { listReaskMessage };
 
 /** "you answered 7 · 3m ago", or without the time when none is known. */
 function listAnsweredMeta(count: number, total: number, answeredAt: number | undefined): string {
   const what = count === total ? `you answered ${count}` : `you answered ${count} of ${total}`;
   return answeredAt === undefined ? what : `${what} · ${formatRelativeTime(answeredAt)}`;
-}
-
-/**
- * The composer message a reopened list sends: the prompt, then one line per
- * item that got an answer (and any note), then the ones left open.
- */
-export function listReaskMessage(
-  list: Pick<AskUserListSpec, "prompt" | "items">,
-  answers: Record<string, string>,
-  notes: Record<string, string> = {},
-): string {
-  const lines = [`Answering “${list.prompt}”:`];
-  const skipped: string[] = [];
-  for (const item of list.items) {
-    const note = notes[item.id] ? ` (${notes[item.id]})` : "";
-    if (Object.hasOwn(answers, item.id)) lines.push(`- ${item.label}: ${answers[item.id]}${note}`);
-    else skipped.push(`${item.label}${note}`);
-  }
-  if (skipped.length) lines.push(`Skipped: ${skipped.join(", ")}`);
-  return lines.join("\n");
 }
 
 export function AskUserListExchangeCard({

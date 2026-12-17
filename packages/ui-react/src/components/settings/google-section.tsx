@@ -2,10 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Button,
   Callout,
-  GoogleDisconnectFlow,
-  GooglePolicyControls,
   GoogleSettingsSection,
-  GoogleTrainingConfirmations,
   ListRow,
   type GoogleDisconnectAnswer,
   type GoogleDisconnectChoice,
@@ -14,6 +11,20 @@ import {
   type GooglePolicyEdit,
   type GooglePolicyField,
 } from "@schlessera/brain-ui-kit";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+
+const LazyGoogleDisconnectFlow = eagerLazyChunk(() =>
+  import("./google-lazy-views.js").then((m) => ({ default: m.GoogleDisconnectFlow })),
+);
+const LazyGooglePolicyControls = eagerLazyChunk(() =>
+  import("./google-lazy-views.js").then((m) => ({ default: m.GooglePolicyControls })),
+);
+const LazyGoogleTrainingConfirmations = eagerLazyChunk(() =>
+  import("./google-lazy-views.js").then((m) => ({ default: m.GoogleTrainingConfirmations })),
+);
+const LazyPolicyProposalReview = eagerLazyChunk(() =>
+  import("./policy-proposal-review.js").then((m) => ({ default: m.PolicyProposalReview })),
+);
 import type {
   GoogleEndpointRead,
   GooglePolicyProposalRead,
@@ -42,7 +53,6 @@ import {
   previewView,
 } from "../../lib/google-settings.js";
 import { GoogleApprovalsSection } from "./google-approvals.js";
-import { PolicyProposalReview } from "./policy-proposal-review.js";
 
 /** Not this owner's to see, or a server without Google settings: no section. */
 const HIDE = [401, 403, 404];
@@ -540,7 +550,7 @@ export function GoogleSection({
         </div>
       );
     return (
-      <PolicyProposalReview
+      <LazyPolicyProposalReview
         marker="google"
         review={pending.proposal.review}
         deciding={pending.phase === "deciding"}
@@ -699,7 +709,7 @@ export function GoogleSection({
     : null;
   /** The confirmations and their Withdraw; `giving` adds the voice confirmation, which restricted never offers. */
   const trainingList = (giving: boolean) => (
-    <GoogleTrainingConfirmations
+    <LazyGoogleTrainingConfirmations
       state={training.state}
       confirmations={confirmationViews(training.rows, now)}
       busy={training.busy}
@@ -732,7 +742,7 @@ export function GoogleSection({
         onRetry={() => void load()}
         disconnect={
           flow ? (
-            <GoogleDisconnectFlow
+            <LazyGoogleDisconnectFlow
               state={flow.state}
               preview={flow.preview}
               answer={flow.answer}
@@ -756,7 +766,7 @@ export function GoogleSection({
       >
         {read && (
           <>
-            <GooglePolicyControls
+            <LazyGooglePolicyControls
               policy={policyView(read.policy)}
               // Held, in place, while Google is off: Settings never writes the first `google` block (#6014).
               editable={read.policy.valid && !off}

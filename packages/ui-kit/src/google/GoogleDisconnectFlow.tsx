@@ -12,7 +12,7 @@ import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
 import { Toggle } from "../primitives/Toggle.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import {
   HOME_PURGE,
   TOKEN_FILE,

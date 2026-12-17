@@ -156,3 +156,12 @@ export function markerPosition(
 export function mintHandoffId(): string {
   return `h-${crypto.randomUUID()}`;
 }
+
+/**
+ * The client's copy for a closed unavailability reason (#1044). The host
+ * sends only the enum; a reason this client does not know yet reads as a
+ * generic one rather than leaking through.
+ */
+export function unavailableReasonCopy(reason: string): string {
+  return reason === "needs-credentials" ? "needs credentials" : "can't run now";
+}

@@ -1,5 +1,5 @@
 import { Button } from "../primitives/Button.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { selectionCopy } from "./storage-copy.js";
 
 export interface StorageSelectionBarProps {

@@ -30,6 +30,11 @@ function parseShareAttrs(raw: string): { format: ShareBlockFormat; title?: strin
 export function shareBlockRanges(
   input: string,
 ): Array<{ segment: Segment; start: number; end: number }> {
+  if (!input.includes("<")) {
+    return input.length > 0
+      ? [{ segment: { kind: "text", text: input }, start: 0, end: input.length }]
+      : [];
+  }
   const out: Array<{ segment: Segment; start: number; end: number }> = [];
   let last = 0;
   let m: RegExpExecArray | null;

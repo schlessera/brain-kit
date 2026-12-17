@@ -12,7 +12,6 @@ import { useBrainUiRoot } from "../../root-context.js";
 import type { BrainUiRoot } from "../../root.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { WIDE_CONTENT } from "./prose.js";
-import { StorageDialogs } from "./storage/storage-dialogs.js";
 import { useStorageGuidance } from "./storage/use-storage-guidance.js";
 import { useStorage } from "./storage/use-storage.js";
 import {
@@ -25,9 +24,11 @@ import { appUsage, storageBanner, storageStatusLine } from "./storage/storage-pa
 import { StorageAlertsRow } from "./storage/storage-alerts.js";
 import { StorageHistorySection } from "./storage/storage-history-section.js";
 import { StorageBreakdown } from "./storage/storage-breakdown.js";
-import { LastRemoval, StorageLargeFiles } from "./storage/storage-large-files.js";
+import { LastRemoval } from "./storage/storage-last-removal.js";
 import { StorageFreeUp } from "./storage/storage-free-up.js";
 import { StorageAbout } from "./storage/storage-about.js";
+import { StorageDialogs } from "./storage/storage-dialogs.js";
+import { StorageLargeFiles } from "./storage/storage-large-files.js";
 /** One key per root, so a new root remounts the session. */
 const rootKeys = new WeakMap<BrainUiRoot, string>();
 function keyOf(root: BrainUiRoot): string {
@@ -497,7 +498,9 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
           guidance={guidance.guidance}
         />
       </div>
-      <StorageDialogs view={view} root={root} phone={phone} returnFocus={returning} />
+      {(view.inspected !== null || view.reviewOpen) && (
+        <StorageDialogs view={view} root={root} phone={phone} returnFocus={returning} />
+      )}
     </div>
   );
 }

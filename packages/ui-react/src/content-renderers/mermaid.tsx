@@ -1,8 +1,5 @@
 import { lazy } from "react";
 import type { ContentRendererPack } from "@schlessera/brain-ui-sdk/client";
-import { renderMermaidSvg } from "../lib/mermaid.js";
-import { staticMermaidSvg } from "../lib/mermaid-svg.js";
-import { mermaidThemeVariables } from "../lib/mermaid-theme.js";
 
 const MermaidContent = lazy(() =>
   import("./mermaid-content.js").then((module) => ({ default: module.MermaidContent })),
@@ -19,6 +16,12 @@ export const mermaidContentPack: ContentRendererPack = {
       async toStatic(source, { theme }) {
         if (typeof document === "undefined")
           throw Error("Mermaid static rendering requires a browser.");
+        const [{ renderMermaidSvg }, { staticMermaidSvg }, { mermaidThemeVariables }] =
+          await Promise.all([
+            import("../lib/mermaid.js"),
+            import("../lib/mermaid-svg.js"),
+            import("../lib/mermaid-theme.js"),
+          ]);
         const svg = await renderMermaidSvg(source, theme);
         if (!svg) throw Error("This diagram cannot be rendered yet.");
         const ground = String(mermaidThemeVariables(theme).background);

@@ -4907,7 +4907,7 @@ signatures (every public export and the types it is made of)
         }, z.core.$strip>, z.ZodString]>>;
         visibleNodes: z.ZodArray<z.ZodString>;
     }, z.core.$loose>;
-  ASK_USER_FORM_TOOL_NAME (packages/ui-sdk/src/tool-contracts/form.ts)
+  ASK_USER_FORM_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const ASK_USER_FORM_TOOL_NAME: "ask_user_form";
   ASK_USER_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const ASK_USER_INPUT_SCHEMA: z.ZodObject<{
@@ -4966,7 +4966,7 @@ signatures (every public export and the types it is made of)
         notes: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
         skipped: z.ZodArray<z.ZodString>;
     }, z.core.$loose>;
-  ASK_USER_LIST_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  ASK_USER_LIST_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const ASK_USER_LIST_TOOL_NAME: "ask_user_list";
   ASK_USER_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const ASK_USER_PAYLOAD_SCHEMA: z.ZodObject<{
@@ -5018,9 +5018,9 @@ signatures (every public export and the types it is made of)
         order: z.ZodArray<z.ZodString>;
         unchanged: z.ZodBoolean;
     }, z.core.$loose>;
-  ASK_USER_RANK_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  ASK_USER_RANK_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const ASK_USER_RANK_TOOL_NAME: "ask_user_rank";
-  ASK_USER_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  ASK_USER_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const ASK_USER_TOOL_NAME: "ask_user";
   ATTACHMENT_DIR (packages/ui-sdk/src/protocol.ts)
     const ATTACHMENT_DIR: ".brain-ui/attachments";
@@ -5936,7 +5936,7 @@ signatures (every public export and the types it is made of)
         containment?: "restricted";
     }
   BBox (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  BLOCK_SCHEMA (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  BLOCK_SCHEMA (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     const BLOCK_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
         columns: z.ZodArray<z.ZodObject<{
             label: z.ZodString;
@@ -7725,9 +7725,9 @@ signatures (every public export and the types it is made of)
     }
   BillingMode (packages/ui-sdk/src/protocol.ts)
     export type BillingMode = "subscription" | "api";
-  Block (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  Block (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type Block = z.infer<typeof BLOCK_SCHEMA>;
-  BlockKind (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  BlockKind (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type BlockKind = Block["kind"];
   BrainApplicationInput (packages/ui-sdk/src/server/brain-application.ts)
     export type BrainApplicationInput = z.infer<typeof brainApplicationInput>;
@@ -7855,7 +7855,7 @@ signatures (every public export and the types it is made of)
     }
   BudgetScope (packages/ui-sdk/src/turn-budgets.ts)
     export type BudgetScope = "turn" | "session" | "day";
-  CALENDAR_CHANGE_FIELDS (packages/ui-sdk/src/tool-contracts/google.ts)
+  CALENDAR_CHANGE_FIELDS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const CALENDAR_CHANGE_FIELDS: z.ZodObject<{
         description: z.ZodString;
         end: z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>;
@@ -8213,7 +8213,7 @@ signatures (every public export and the types it is made of)
             series: "series";
         }>;
     }, z.core.$strict>;
-  CALENDAR_TOOL_NAMES (packages/common/src/google/calendar.ts)
+  CALENDAR_TOOL_NAMES (packages/common/src/google/calendar-constants.ts)
     const CALENDAR_TOOL_NAMES: Readonly<{
         readonly event: "brain_google_calendar_event";
         readonly read: "brain_google_calendar_read";
@@ -8411,7 +8411,7 @@ signatures (every public export and the types it is made of)
     export type CalendarReadPayload = z.infer<typeof CALENDAR_READ_PAYLOAD_SCHEMA>;
   CalendarRoster (packages/ui-sdk/src/tool-contracts/google.ts)
     export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations";
-  CalendarToolName (packages/common/src/google/calendar.ts)
+  CalendarToolName (packages/common/src/google/calendar-constants.ts)
     export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
   ChatAttachmentReference (packages/ui-sdk/src/protocol.ts)
     export interface ChatAttachmentReference {
@@ -9624,7 +9624,7 @@ signatures (every public export and the types it is made of)
     const GET_CURRENT_LOCATION_INPUT_SCHEMA: z.ZodObject<{
         highAccuracy: z.ZodOptional<z.ZodBoolean>;
     }, z.core.$strip>;
-  GET_CURRENT_LOCATION_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  GET_CURRENT_LOCATION_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const GET_CURRENT_LOCATION_TOOL_NAME: "get_current_location";
   GET_SEARCH_CONTENT_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/web.ts)
     const GET_SEARCH_CONTENT_INPUT_SCHEMA: z.ZodObject<{
@@ -10660,7 +10660,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   GITHUB_READ_TOOL_CONTRACTS (packages/ui-sdk/src/tool-contracts/github.ts)
     const GITHUB_READ_TOOL_CONTRACTS: readonly ToolContract<GithubReadToolName>[];
-  GITHUB_READ_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/github.ts)
+  GITHUB_READ_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/github-names.ts)
     const GITHUB_READ_TOOL_NAMES: readonly GithubReadToolName[];
   GITHUB_REPO_PATTERN (packages/ui-sdk/src/tool-contracts/github.ts)
     const GITHUB_REPO_PATTERN: RegExp;
@@ -11240,14 +11240,14 @@ signatures (every public export and the types it is made of)
         number: z.ZodNumber;
         repository: z.ZodString;
     }, z.core.$strict>>];
-  GITHUB_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/github.ts)
+  GITHUB_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/github-names.ts)
     const GITHUB_TOOL_NAMES: {
         readonly comment: "brain_github_issue_comment";
         readonly create: "brain_github_issue_create";
         readonly read: "brain_github_issue_read";
         readonly search: "brain_github_issue_search";
     };
-  GITHUB_TOOL_NAME_LIST (packages/ui-sdk/src/tool-contracts/github.ts)
+  GITHUB_TOOL_NAME_LIST (packages/ui-sdk/src/tool-contracts/github-names.ts)
     const GITHUB_TOOL_NAME_LIST: readonly GithubToolName[];
   GITHUB_USER_SCHEMA (packages/ui-sdk/src/tool-contracts/github.ts)
     const GITHUB_USER_SCHEMA: z.ZodObject<{
@@ -11453,7 +11453,7 @@ signatures (every public export and the types it is made of)
         }>]>;
         name: z.ZodNullable<z.ZodString>;
     }, z.core.$strict>;
-  GMAIL_LIMITS (packages/common/src/google/catalog.ts)
+  GMAIL_LIMITS (packages/common/src/google/gmail-constants.ts)
     const GMAIL_LIMITS: Readonly<{
         attachmentNameChars: 255;
         draftBodyChars: 32768;
@@ -12298,7 +12298,7 @@ signatures (every public export and the types it is made of)
         thread_id: z.ZodString;
         unread: z.ZodNullable<z.ZodBoolean>;
     }, z.core.$strict>;
-  GMAIL_TOOL_NAMES (packages/common/src/google/catalog.ts)
+  GMAIL_TOOL_NAMES (packages/common/src/google/gmail-constants.ts)
     const GMAIL_TOOL_NAMES: Readonly<{
         readonly draft: "brain_google_gmail_draft";
         readonly modify: "brain_google_gmail_modify";
@@ -12317,7 +12317,7 @@ signatures (every public export and the types it is made of)
         message_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
         thread_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
     }, z.core.$strict>;
-  GMAIL_UNDO_UNAVAILABLE_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GMAIL_UNDO_UNAVAILABLE_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GMAIL_UNDO_UNAVAILABLE_SCHEMA: z.ZodObject<{
         fields: z.ZodArray<z.ZodEnum<{
             bcc: "bcc";
@@ -12356,9 +12356,9 @@ signatures (every public export and the types it is made of)
     const GMAIL_WRITE_TOOL_NAMES: readonly GmailWriteToolName[];
   GOOGLE_ADDRESS_REFUSALS (packages/common/src/google/address.ts)
     const GOOGLE_ADDRESS_REFUSALS: readonly ["empty", "too_long", "control_character", "group_syntax", "comment", "quoted_local_part", "domain_literal", "invalid_local_part", "invalid_domain", "invalid_display_name", "malformed"];
-  GOOGLE_APPROVAL_CARD_BYTES (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_APPROVAL_CARD_BYTES (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_APPROVAL_CARD_BYTES: 256000;
-  GOOGLE_APPROVAL_MESSAGE_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_APPROVAL_MESSAGE_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_APPROVAL_MESSAGE_SCHEMA: z.ZodObject<{
         bcc: z.ZodArray<z.ZodObject<{
             address: z.ZodString;
@@ -12397,7 +12397,7 @@ signatures (every public export and the types it is made of)
             local: z.ZodString;
         }, z.core.$strict>>;
     }, z.core.$strict>;
-  GOOGLE_CALENDAR_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_CALENDAR_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_CALENDAR_ANSWERED_SCHEMA: z.ZodObject<{
         at: z.ZodInt;
         choice: z.ZodLiteral<"ALLOW_ONCE">;
@@ -12423,7 +12423,7 @@ signatures (every public export and the types it is made of)
         }>;
         turnId: z.ZodString;
     }, z.core.$strict>;
-  GOOGLE_CALENDAR_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_CALENDAR_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_CALENDAR_APPROVAL_SCHEMA: z.ZodObject<{
         effect: z.ZodLiteral<"irreversible">;
         entities: z.ZodArray<z.ZodString>;
@@ -12552,7 +12552,7 @@ signatures (every public export and the types it is made of)
         message: z.ZodString;
         reason: z.ZodNullable<z.ZodString>;
     }, z.core.$strict>;
-  GOOGLE_MAIL_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_MAIL_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_MAIL_APPROVAL_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
         effect: z.ZodEnum<{
             irreversible: "irreversible";
@@ -12779,13 +12779,13 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>;
         tainted: z.ZodBoolean;
     }, z.core.$strict>], "operation">;
-  GOOGLE_NOTE_BODY_ALLOW (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_BODY_ALLOW (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_BODY_ALLOW: "WRITE_ONCE";
-  GOOGLE_NOTE_BODY_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_BODY_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_BODY_ANSWER_SCHEMA: z.ZodObject<{
         choice: z.ZodLiteral<"WRITE_ONCE">;
     }, z.core.$strict>;
-  GOOGLE_NOTE_BODY_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_BODY_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_BODY_SCHEMA: z.ZodObject<{
         check: z.ZodEnum<{
             copy: "copy";
@@ -12804,32 +12804,32 @@ signatures (every public export and the types it is made of)
         request: z.ZodLiteral<"note_body">;
         words: z.ZodNumber;
     }, z.core.$strict>;
-  GOOGLE_NOTE_CHECKS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_CHECKS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_CHECKS: readonly ["copy", "unverified"];
-  GOOGLE_NOTE_GUIDANCE (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_GUIDANCE (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_GUIDANCE: string;
-  GOOGLE_NOTE_LIMITS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_LIMITS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_LIMITS: Readonly<{
         fieldChars: 256;
         pathChars: 1024;
         previewChars: 32768;
         previewParts: 64;
     }>;
-  GOOGLE_NOTE_METADATA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_METADATA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_METADATA: "Gmail metadata (a label id, or a history id, internal date or attachment id field)";
-  GOOGLE_NOTE_NOTHING_WRITTEN (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_NOTHING_WRITTEN (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_NOTHING_WRITTEN: "Nothing was written.";
-  GOOGLE_NOTE_READ_ONLY_COMMANDS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_READ_ONLY_COMMANDS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_READ_ONLY_COMMANDS: readonly ["grep", "rg", "cat", "head", "tail", "ls", "wc", "find"];
-  GOOGLE_NOTE_RECORD_STATES (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_RECORD_STATES (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_RECORD_STATES: readonly ["incomplete", "full"];
-  GOOGLE_NOTE_RUN_WORDS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_RUN_WORDS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_RUN_WORDS: 40;
-  GOOGLE_NOTE_SHELL_GUIDANCE (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_SHELL_GUIDANCE (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_SHELL_GUIDANCE: string;
-  GOOGLE_NOTE_SOURCE_LINE (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_NOTE_SOURCE_LINE (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_NOTE_SOURCE_LINE: "Source: Gmail, <sender's display name>, <YYYY-MM-DD>, \"<subject>\", thread <threadId>, message <message id>";
-  GOOGLE_PERMISSION_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_PERMISSION_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_PERMISSION_INPUT_SCHEMA: z.ZodUnion<readonly [z.ZodObject<{
         arguments: z.ZodObject<{
             attendeeEmails: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -12984,7 +12984,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>, z.ZodObject<{
         hidden_labels: z.ZodArray<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
     }, z.core.$strict>]>;
-  GOOGLE_READ_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_ANSWERED_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_ANSWERED_SCHEMA: z.ZodObject<{
         answeredBy: z.ZodDiscriminatedUnion<[z.ZodObject<{
             id: z.ZodString;
@@ -13096,11 +13096,11 @@ signatures (every public export and the types it is made of)
             reason: z.ZodString;
         }, z.core.$strict>>;
     }, z.core.$strict>;
-  GOOGLE_READ_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_ANSWER_SCHEMA: z.ZodObject<{
         choice: z.ZodString;
     }, z.core.$strict>;
-  GOOGLE_READ_APPROVAL_ITEM_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_APPROVAL_ITEM_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_APPROVAL_ITEM_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
         allDayStart: z.ZodOptional<z.ZodISODate>;
         date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
@@ -13116,7 +13116,7 @@ signatures (every public export and the types it is made of)
             unavailable: "unavailable";
         }>;
     }, z.core.$strict>], "known">;
-  GOOGLE_READ_APPROVAL_LIMITS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_APPROVAL_LIMITS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_APPROVAL_LIMITS: Readonly<{
         choiceChars: 128;
         choices: 16;
@@ -13129,7 +13129,7 @@ signatures (every public export and the types it is made of)
         senderChars: 256;
         subjectChars: 512;
     }>;
-  GOOGLE_READ_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_APPROVAL_SCHEMA: z.ZodObject<{
         arguments: z.ZodObject<{
             attendeeEmails: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -13196,11 +13196,11 @@ signatures (every public export and the types it is made of)
             suggest_time: "suggest_time";
         }>;
     }, z.core.$strict>;
-  GOOGLE_READ_ITEM_OPERATIONS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_ITEM_OPERATIONS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_ITEM_OPERATIONS: readonly ["gmail.thread.get", "gmail.message.get", "calendar.events.get"];
-  GOOGLE_READ_ITEM_UNKNOWN_REASONS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_ITEM_UNKNOWN_REASONS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_ITEM_UNKNOWN_REASONS: readonly ["not_returned", "unavailable"];
-  GOOGLE_READ_OPERATIONS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_READ_OPERATIONS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_READ_OPERATIONS: readonly ["calendar.calendars.list", "calendar.events.list", "calendar.events.search", "calendar.events.get", "calendar.freebusy", "gmail.search", "gmail.thread.get", "gmail.message.get", "gmail.draft.get", "gmail.labels.list"];
   GOOGLE_RESULT_SCHEMAS (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_RESULT_SCHEMAS: {
@@ -14721,13 +14721,13 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>];
   GOOGLE_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_TOOL_NAMES: readonly GoogleToolName[];
-  GOOGLE_TRAINING_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_ANSWER_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_ANSWER_SCHEMA: z.ZodObject<{
         choice: z.ZodLiteral<"PROCEED">;
     }, z.core.$strict>;
-  GOOGLE_TRAINING_BILLING (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_BILLING (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_BILLING: readonly ["subscription", "api", "unknown"];
-  GOOGLE_TRAINING_CONFIRMATION_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_CONFIRMATION_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_CONFIRMATION_SCHEMA: z.ZodObject<{
         account: z.ZodString;
         confirmedAt: z.ZodNumber;
@@ -14750,7 +14750,7 @@ signatures (every public export and the types it is made of)
             }>;
         }, z.core.$strict>], "kind">;
     }, z.core.$strict>;
-  GOOGLE_TRAINING_LIMITS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_LIMITS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_LIMITS: Readonly<{
         accountChars: 320;
         backendChars: 64;
@@ -14758,7 +14758,7 @@ signatures (every public export and the types it is made of)
         originChars: 2048;
         vendorChars: 64;
     }>;
-  GOOGLE_TRAINING_MODEL_RECIPIENT_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_MODEL_RECIPIENT_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_MODEL_RECIPIENT_SCHEMA: z.ZodObject<{
         backend: z.ZodString;
         billing: z.ZodEnum<{
@@ -14770,9 +14770,9 @@ signatures (every public export and the types it is made of)
         origin: z.ZodString;
         vendor: z.ZodNullable<z.ZodString>;
     }, z.core.$strict>;
-  GOOGLE_TRAINING_PROCEED (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_PROCEED (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_PROCEED: "PROCEED";
-  GOOGLE_TRAINING_RECIPIENT_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_RECIPIENT_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_RECIPIENT_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
         backend: z.ZodString;
         billing: z.ZodEnum<{
@@ -14790,11 +14790,11 @@ signatures (every public export and the types it is made of)
             "gpt-live": "gpt-live";
         }>;
     }, z.core.$strict>], "kind">;
-  GOOGLE_TRAINING_REFUSAL_REASONS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_REFUSAL_REASONS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_REFUSAL_REASONS: readonly ["training_unconfirmed", "training_declined", "training_recipient_unknown", "training_record_unavailable"];
-  GOOGLE_TRAINING_VOICE_PROVIDERS (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_VOICE_PROVIDERS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_VOICE_PROVIDERS: readonly ["gpt-live", "gemini-live"];
-  GOOGLE_TRAINING_VOICE_RECIPIENT_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_VOICE_RECIPIENT_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_VOICE_RECIPIENT_SCHEMA: z.ZodObject<{
         kind: z.ZodLiteral<"voice">;
         provider: z.ZodEnum<{
@@ -14802,7 +14802,7 @@ signatures (every public export and the types it is made of)
             "gpt-live": "gpt-live";
         }>;
     }, z.core.$strict>;
-  GOOGLE_TRAINING_WARNING_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_TRAINING_WARNING_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_TRAINING_WARNING_SCHEMA: z.ZodObject<{
         account: z.ZodString;
         recipient: z.ZodObject<{
@@ -14820,7 +14820,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   GOOGLE_VIEWS (packages/common/src/google/catalog.ts)
     const GOOGLE_VIEWS: readonly ["structured", "content"];
-  GOOGLE_WRITE_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+  GOOGLE_WRITE_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const GOOGLE_WRITE_APPROVAL_SCHEMA: z.ZodUnion<readonly [z.ZodDiscriminatedUnion<[z.ZodObject<{
         effect: z.ZodEnum<{
             irreversible: "irreversible";
@@ -15375,7 +15375,7 @@ signatures (every public export and the types it is made of)
     };
   GithubPullRequest (packages/ui-sdk/src/tool-contracts/github.ts)
     export type GithubPullRequest = z.infer<typeof GITHUB_PULL_REQUEST_SCHEMA>;
-  GithubReadToolName (packages/ui-sdk/src/tool-contracts/github.ts)
+  GithubReadToolName (packages/ui-sdk/src/tool-contracts/github-names.ts)
     export type GithubReadToolName = typeof GITHUB_TOOL_NAMES.read | typeof GITHUB_TOOL_NAMES.search;
   GithubReview (packages/ui-sdk/src/tool-contracts/github.ts)
     export type GithubReview = z.infer<typeof GITHUB_REVIEW_SCHEMA>;
@@ -15399,7 +15399,7 @@ signatures (every public export and the types it is made of)
         tool: typeof GITHUB_TOOL_NAMES.comment;
         input: GithubIssueCommentInput;
     };
-  GithubToolName (packages/ui-sdk/src/tool-contracts/github.ts)
+  GithubToolName (packages/ui-sdk/src/tool-contracts/github-names.ts)
     export type GithubToolName = (typeof GITHUB_TOOL_NAMES)[keyof typeof GITHUB_TOOL_NAMES];
   GithubToolResult (packages/ui-sdk/src/tool-contracts/github.ts)
     export type GithubToolResult = {
@@ -15432,7 +15432,7 @@ signatures (every public export and the types it is made of)
     }
   GithubUser (packages/ui-sdk/src/tool-contracts/github.ts)
     export type GithubUser = z.infer<typeof GITHUB_USER_SCHEMA>;
-  GithubWriteToolName (packages/ui-sdk/src/tool-contracts/github.ts)
+  GithubWriteToolName (packages/ui-sdk/src/tool-contracts/github-names.ts)
     export type GithubWriteToolName = typeof GITHUB_TOOL_NAMES.create | typeof GITHUB_TOOL_NAMES.comment;
   GmailContentMessagePayload (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GmailContentMessagePayload = z.infer<typeof GMAIL_CONTENT_MESSAGE_SCHEMA>;
@@ -15462,11 +15462,11 @@ signatures (every public export and the types it is made of)
     export type GmailSendInput = z.infer<typeof GMAIL_SEND_INPUT>;
   GmailStructuredMessagePayload (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GmailStructuredMessagePayload = z.infer<typeof GMAIL_STRUCTURED_MESSAGE_SCHEMA>;
-  GmailToolName (packages/common/src/google/catalog.ts)
+  GmailToolName (packages/common/src/google/gmail-constants.ts)
     export type GmailToolName = (typeof GMAIL_TOOL_NAMES)[keyof typeof GMAIL_TOOL_NAMES];
   GmailTrashInput (packages/common/src/google/catalog.ts)
     export type GmailTrashInput = z.infer<typeof GMAIL_TRASH_INPUT>;
-  GmailUndoUnavailable (packages/ui-sdk/src/tool-contracts/google.ts)
+  GmailUndoUnavailable (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GmailUndoUnavailable = z.infer<typeof GMAIL_UNDO_UNAVAILABLE_SCHEMA>;
   GmailWriteToolName (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GmailWriteToolName = Exclude<GmailToolName, GmailReadToolName>;
@@ -15490,7 +15490,7 @@ signatures (every public export and the types it is made of)
         ok: false;
         reason: GoogleAddressRefusal;
     };
-  GoogleApprovalMessage (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleApprovalMessage (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export interface GoogleApprovalMessage {
         digest: string;
         bytes: number;
@@ -15504,9 +15504,9 @@ signatures (every public export and the types it is made of)
         references: string[];
         body_text: string | null;
     }
-  GoogleCalendarAnswered (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleCalendarAnswered (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleCalendarAnswered = z.infer<typeof GOOGLE_CALENDAR_ANSWERED_SCHEMA>;
-  GoogleCalendarApproval (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleCalendarApproval (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleCalendarApproval = z.infer<typeof GOOGLE_CALENDAR_APPROVAL_SCHEMA>;
   GoogleDisconnectPreviewRead (packages/ui-sdk/src/google-settings.ts)
     export interface GoogleDisconnectPreviewRead {
@@ -15583,7 +15583,7 @@ signatures (every public export and the types it is made of)
     export type GoogleEndpointState = "unchecked" | "answered" | "not_answered" | "refused";
   GoogleErrorCode (packages/common/src/google/catalog.ts)
     export type GoogleErrorCode = (typeof GOOGLE_ERROR_CODES)[number];
-  GoogleMailApproval (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleMailApproval (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleMailApproval = z.infer<typeof GOOGLE_MAIL_APPROVAL_SCHEMA>;
   GoogleMailbox (packages/common/src/google/address.ts)
     export interface GoogleMailbox {
@@ -15592,9 +15592,9 @@ signatures (every public export and the types it is made of)
         domain: string;
         display_name: string | null;
     }
-  GoogleNoteBody (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleNoteBody (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleNoteBody = z.infer<typeof GOOGLE_NOTE_BODY_SCHEMA>;
-  GooglePermissionInput (packages/ui-sdk/src/tool-contracts/google.ts)
+  GooglePermissionInput (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GooglePermissionInput = GoogleReadApproval | GoogleTrainingWarning | GoogleNoteBody;
   GooglePermissionRequest (packages/ui-sdk/src/server/backend.ts)
     export type GooglePermissionRequest = Omit<PermissionRequest, "kind" | "input"> & {
@@ -15611,11 +15611,11 @@ signatures (every public export and the types it is made of)
         request_id: string;
         review: PolicyChangeReview;
     }
-  GoogleReadAnswered (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleReadAnswered (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleReadAnswered = z.infer<typeof GOOGLE_READ_ANSWERED_SCHEMA>;
-  GoogleReadApproval (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleReadApproval (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleReadApproval = z.infer<typeof GOOGLE_READ_APPROVAL_SCHEMA>;
-  GoogleReadApprovalItem (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleReadApprovalItem (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleReadApprovalItem = z.infer<typeof GOOGLE_READ_APPROVAL_ITEM_SCHEMA>;
   GoogleRevocationRead (packages/ui-sdk/src/google-settings.ts)
     export interface GoogleRevocationRead {
@@ -15755,13 +15755,13 @@ signatures (every public export and the types it is made of)
             respond: string;
         };
     }
-  GoogleTrainingConfirmation (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleTrainingConfirmation (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleTrainingConfirmation = z.infer<typeof GOOGLE_TRAINING_CONFIRMATION_SCHEMA>;
-  GoogleTrainingModelRecipient (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleTrainingModelRecipient (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleTrainingModelRecipient = z.infer<typeof GOOGLE_TRAINING_MODEL_RECIPIENT_SCHEMA>;
-  GoogleTrainingRecipient (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleTrainingRecipient (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleTrainingRecipient = z.infer<typeof GOOGLE_TRAINING_RECIPIENT_SCHEMA>;
-  GoogleTrainingWarning (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleTrainingWarning (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleTrainingWarning = z.infer<typeof GOOGLE_TRAINING_WARNING_SCHEMA>;
   GoogleUndoAnsweredRead (packages/ui-sdk/src/turn-journal.ts)
     export interface GoogleUndoAnsweredRead {
@@ -15839,7 +15839,7 @@ signatures (every public export and the types it is made of)
     }
   GoogleView (packages/common/src/google/catalog.ts)
     export type GoogleView = (typeof GOOGLE_VIEWS)[number];
-  GoogleWriteApproval (packages/ui-sdk/src/tool-contracts/google.ts)
+  GoogleWriteApproval (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export type GoogleWriteApproval = z.infer<typeof GOOGLE_WRITE_APPROVAL_SCHEMA>;
   GoogleWriteSuccess (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleWriteSuccess = z.infer<typeof GOOGLE_WRITE_SUCCESS_SCHEMA>;
@@ -16884,7 +16884,7 @@ signatures (every public export and the types it is made of)
     export class LockBusyError extends Error {
         constructor(readonly key: string, readonly waitedMs: number);
     }
-  MAP_PLACE_SCHEMA (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  MAP_PLACE_SCHEMA (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     const MAP_PLACE_SCHEMA: z.ZodObject<{
         accuracyM: z.ZodOptional<z.ZodNumber>;
         label: z.ZodString;
@@ -16924,7 +16924,7 @@ signatures (every public export and the types it is made of)
         statePath: string;
     }
   MapDetail (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
-  MapPlace (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  MapPlace (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type MapPlace = z.infer<typeof MAP_PLACE_SCHEMA>;
   MessageBlock (packages/ui-sdk/src/protocol.ts)
     export interface MessageBlock {
@@ -17447,7 +17447,7 @@ signatures (every public export and the types it is made of)
             running: "running";
         }>;
     }, z.core.$strip>;
-  QUERY_ACTIVITY_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  QUERY_ACTIVITY_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const QUERY_ACTIVITY_TOOL_NAME: "query_activity";
   QueryActivityInput (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export type QueryActivityInput = z.infer<typeof QUERY_ACTIVITY_INPUT_SCHEMA>;
@@ -17610,7 +17610,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strip>;
   REQUEST_IMAGE_MARKUP_INSTRUCTION_MAX (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const REQUEST_IMAGE_MARKUP_INSTRUCTION_MAX: 200;
-  REQUEST_IMAGE_MARKUP_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  REQUEST_IMAGE_MARKUP_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const REQUEST_IMAGE_MARKUP_TOOL_NAME: "request_image_markup";
   REQUEST_IMAGE_MASK_CONTRACT (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const REQUEST_IMAGE_MASK_CONTRACT: import("./contract.js").ToolComponentContract<"request_image_mask", z.ZodObject<{
@@ -17629,7 +17629,7 @@ signatures (every public export and the types it is made of)
         imagePath: z.ZodString;
         instruction: z.ZodOptional<z.ZodString>;
     }, z.core.$strip>;
-  REQUEST_IMAGE_MASK_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  REQUEST_IMAGE_MASK_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const REQUEST_IMAGE_MASK_TOOL_NAME: "request_image_mask";
   RESOLVE_ACTION_CONTRACT (packages/ui-sdk/src/tool-contracts/inbox.ts)
     const RESOLVE_ACTION_CONTRACT: import("./contract.js").ToolContract<"resolve_action", z.ZodObject<{
@@ -18960,7 +18960,7 @@ signatures (every public export and the types it is made of)
             label: z.ZodOptional<z.ZodString>;
         }, z.core.$strip>], "kind">;
     }, z.core.$strip>;
-  SHOW_BLOCK_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  SHOW_BLOCK_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     const SHOW_BLOCK_PAYLOAD_SCHEMA: z.ZodObject<{
         block: z.ZodDiscriminatedUnion<[z.ZodObject<{
             columns: z.ZodArray<z.ZodObject<{
@@ -19307,7 +19307,7 @@ signatures (every public export and the types it is made of)
             label: z.ZodOptional<z.ZodString>;
         }, z.core.$strip>], "kind">;
     }, z.core.$strip>;
-  SHOW_BLOCK_TOOL_NAME (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  SHOW_BLOCK_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const SHOW_BLOCK_TOOL_NAME: "show_block";
   SOURCE_CHECK_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/web.ts)
     const SOURCE_CHECK_INPUT_SCHEMA: z.ZodObject<{
@@ -20111,7 +20111,7 @@ signatures (every public export and the types it is made of)
     }
   ShowBlockInput (packages/ui-sdk/src/tool-contracts/blocks.ts)
     export type ShowBlockInput = z.infer<typeof SHOW_BLOCK_INPUT_SCHEMA>;
-  ShowBlockPayload (packages/ui-sdk/src/tool-contracts/blocks.ts)
+  ShowBlockPayload (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type ShowBlockPayload = z.infer<typeof SHOW_BLOCK_PAYLOAD_SCHEMA>;
   SourceCheckInput (packages/ui-sdk/src/tool-contracts/web.ts)
     export type SourceCheckInput = z.infer<typeof SOURCE_CHECK_INPUT_SCHEMA>;
@@ -20844,7 +20844,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strip>;
   TURN_TEMP_MAX_PATHS (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const TURN_TEMP_MAX_PATHS: 100;
-  TURN_TEMP_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge.ts)
+  TURN_TEMP_TOOL_NAME (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     const TURN_TEMP_TOOL_NAME: "turn_temp";
   ThinkingLevel (packages/ui-sdk/src/protocol.ts)
     export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -21951,7 +21951,7 @@ signatures (every public export and the types it is made of)
     } | null, q: string): string | null;
   googleSessionContracts (packages/ui-sdk/src/tool-contracts/google.ts)
     export function googleSessionContracts(calendar?: CalendarRoster): readonly ToolContract<GoogleToolName>[];
-  googleTrainingRecipientKey (packages/ui-sdk/src/tool-contracts/google.ts)
+  googleTrainingRecipientKey (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     export function googleTrainingRecipientKey(recipient: GoogleTrainingRecipient): string;
   handleApifyTool (packages/ui-sdk/src/server/bridge-tools/apify.ts)
     export function handleApifyTool(name: ApifyToolName, input: unknown, bridge: Pick<BackendBridge, "apify">): Promise<{
@@ -22095,7 +22095,7 @@ signatures (every public export and the types it is made of)
         owner: string;
         repo: string;
     } | null, q: string): boolean;
-  isGithubToolName (packages/ui-sdk/src/tool-contracts/github.ts)
+  isGithubToolName (packages/ui-sdk/src/tool-contracts/github-names.ts)
     const isGithubToolName: (name: string) => name is GithubToolName;
   isGmailLabelId (packages/common/src/google/ids.ts)
     const isGmailLabelId: (value: unknown) => value is string;

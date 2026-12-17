@@ -3,7 +3,7 @@ import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useRef } from "react";
 import { ContentRendererSurface } from "../content-renderer.js";
-import { BrainMarkdown } from "./brain-markdown.js";
+import { BrainMarkdownView, type FallbackRenderer } from "./brain-markdown-view.js";
 import { ShareMenu, type ShareOption } from "../share/share-menu.js";
 import { renderAndShare, shareFile, shareText, copyRichText } from "../../lib/share.js";
 import { stripMarkdown } from "../../lib/strip-markdown.js";
@@ -26,9 +26,10 @@ interface ShareBlockProps {
   body: string;
   format?: ShareBlockFormat;
   title?: string;
+  syncFallback?: FallbackRenderer;
 }
 
-export function ShareBlock({ body, format = "image", title }: ShareBlockProps) {
+export function ShareBlock({ body, format = "image", title, syncFallback }: ShareBlockProps) {
   const root = useBrainUiRoot();
   const bodyRef = useRef<HTMLDivElement>(null);
   const filename = sanitizeFilename(title ?? "share");
@@ -65,7 +66,12 @@ export function ShareBlock({ body, format = "image", title }: ShareBlockProps) {
       </div>
       <div ref={bodyRef} className="px-4 py-3">
         <ContentRendererSurface.Provider value={{ mode: "share" }}>
-          <BrainMarkdown content={body} className="brain-prose" fileLinks />
+          <BrainMarkdownView
+            content={body}
+            className="brain-prose"
+            fileLinks
+            syncFallback={syncFallback}
+          />
         </ContentRendererSurface.Provider>
       </div>
     </div>

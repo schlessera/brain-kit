@@ -1,5 +1,4 @@
 import { BrandMark, Button, Callout } from "@schlessera/brain-ui-kit";
-import { motion } from "framer-motion";
 import { Lock } from "../icons.js";
 import type { FormEvent, ReactNode } from "react";
 
@@ -48,12 +47,7 @@ export function LoginForm(p: LoginFormProps) {
 
   return (
     <div className="flex h-[100dvh] items-center justify-center bg-background">
-      <motion.div
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3 }}
-        className="flex w-full max-w-xs flex-col items-center gap-6 px-6 text-center"
-      >
+      <div className="bk-enter-fade-up-fast flex w-full max-w-xs flex-col items-center gap-6 px-6 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-surface">
           <BrandMark size={32} />
         </div>
@@ -125,7 +119,7 @@ export function LoginForm(p: LoginFormProps) {
           )}
           {p.localCapture}
         </form>
-      </motion.div>
+      </div>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
 import { ScaleList, type AskUserListItem, type AskUserListOption } from "./AskUserListCard.js";
 import { RankList } from "./AskUserRankCard.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /** Presentational types: structurally compatible with the SDK, without a runtime SDK dependency. */
 export interface FormNodeBase {

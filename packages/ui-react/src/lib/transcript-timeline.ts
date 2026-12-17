@@ -1126,6 +1126,75 @@ export function createTranscriptTimeline(
         next.set(sessionId, old);
         continue;
       }
+      // Fast-path for plain streaming text deltas: when no voice inputs exist
+      // and only the last non-split message object changed in-place, reuse the
+      // entire prior entry prefix verbatim instead of re-projecting all turns.
+      if (
+        old &&
+        !dirty.has(sessionId) &&
+        !speaking &&
+        !old.speaking &&
+        !owner &&
+        !old.owner &&
+        inputs === NO_VOICE &&
+        old.voice === NO_VOICE &&
+        buffers.length === 1 &&
+        old.buffers.length === 1
+      ) {
+        const prevMsgs = old.buffers[0]?.messages;
+        const currMsgs = buffers[0]?.messages;
+        if (
+          prevMsgs &&
+          currMsgs &&
+          prevMsgs.length === currMsgs.length &&
+          currMsgs.length > 0 &&
+          old.entries.length > 0
+        ) {
+          const lastIdx = currMsgs.length - 1;
+          const prevLast = prevMsgs[lastIdx]!;
+          const currLast = currMsgs[lastIdx]!;
+          const lastEntryIdx = old.entries.length - 1;
+          const lastEntry = old.entries[lastEntryIdx]!;
+          if (
+            lastEntry.kind === "message" &&
+            lastEntry.section === "whole" &&
+            lastEntry.index === lastIdx &&
+            lastEntry.message === prevLast &&
+            prevLast.id === currLast.id &&
+            prevLast.role === currLast.role &&
+            prevLast.source === currLast.source &&
+            prevLast.turnId === currLast.turnId &&
+            prevLast.streamTurnId === currLast.streamTurnId &&
+            prevLast.toolCalls.length === 0 &&
+            currLast.toolCalls.length === 0 &&
+            !split.has(currLast.id)
+          ) {
+            let prefixUnchanged = true;
+            for (let i = 0; i < lastIdx; i++) {
+              if (prevMsgs[i] !== currMsgs[i]) {
+                prefixUnchanged = false;
+                break;
+              }
+            }
+            if (prefixUnchanged) {
+              const nextEntries = old.entries.slice();
+              nextEntries[lastEntryIdx] = { ...lastEntry, message: currLast };
+              const projection: Projection = {
+                buffers,
+                speaking,
+                owner,
+                voice: inputs,
+                entries: nextEntries,
+                keys: old.keys,
+                runs: old.runs,
+                messages: old.messages,
+              };
+              next.set(sessionId, projection);
+              continue;
+            }
+          }
+        }
+      }
       const projection: Projection = {
         buffers,
         speaking,

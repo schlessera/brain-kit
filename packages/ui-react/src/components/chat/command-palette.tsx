@@ -1,7 +1,7 @@
 import { RefreshCw, Search, Newspaper, Plus, ChartColumn } from "../icons.js";
 import type { LucideIcon } from "../icons.js";
 import type { CSSProperties } from "react";
-import { motion } from "framer-motion";
+import { COMMAND_ENTRIES } from "./command-registry.js";
 
 interface Command {
   name: string;
@@ -10,24 +10,23 @@ interface Command {
   icon: LucideIcon;
 }
 
-const commands: Command[] = [
-  { name: "sync", label: "/sync", description: "Sync brain repository", icon: RefreshCw },
-  { name: "search", label: "/search", description: "Search knowledge base", icon: Search },
-  { name: "whatsup", label: "/whatsup", description: "Daily briefing", icon: Newspaper },
-  { name: "add", label: "/add", description: "Add a note", icon: Plus },
-  { name: "stats", label: "/stats", description: "Brain statistics", icon: ChartColumn },
-];
+const ICONS: Record<string, LucideIcon> = {
+  sync: RefreshCw,
+  search: Search,
+  whatsup: Newspaper,
+  add: Plus,
+  stats: ChartColumn,
+};
+
+const commands: Command[] = COMMAND_ENTRIES.map((cmd) => ({
+  ...cmd,
+  icon: ICONS[cmd.name]!,
+}));
 
 /** The commands a draft's text after `/` could name, in palette order. */
-export function matchCommands(filter: string): Command[] {
+function matchCommands(filter: string): Command[] {
   const query = filter.toLowerCase();
   return commands.filter((cmd) => cmd.name.startsWith(query) || cmd.label.startsWith("/" + query));
-}
-
-/** The command a draft names exactly (`/stats`, any case, surrounding space ignored), or null. */
-export function exactCommand(draft: string): string | null {
-  const name = /^\/([a-z]+)$/i.exec(draft.trim())?.[1]?.toLowerCase();
-  return name && commands.some((cmd) => cmd.name === name) ? name : null;
 }
 
 /**
@@ -50,12 +49,8 @@ export function CommandPalette({
   if (filtered.length === 0) return null;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 4 }}
-      transition={{ duration: 0.15 }}
-      className="bk-focus-clip absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-xl border border-border bg-surface-overlay shadow-2xl"
+    <div
+      className="bk-enter-pop bk-focus-clip absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-xl border border-border bg-surface-overlay shadow-2xl"
       data-command-palette=""
     >
       <span role="status" aria-label="Slash command" className="sr-only">
@@ -84,6 +79,6 @@ export function CommandPalette({
           </div>
         </button>
       ))}
-    </motion.div>
+    </div>
   );
 }

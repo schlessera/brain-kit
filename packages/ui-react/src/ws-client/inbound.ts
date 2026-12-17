@@ -16,7 +16,7 @@ import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
 import type { TurnRetries } from "./turn-retry.js";
 import type { FollowUpPlacement } from "./follow-ups.js";
-import { refusalReason } from "../lib/turn-failure.js";
+import { refusalReason } from "../lib/turn-failure-core.js";
 import type { AccountServices } from "./account.js";
 import type { createConversationClient } from "../voice/conversation-client.js";
 

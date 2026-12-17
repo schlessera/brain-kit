@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { UntrustedText } from "../evidence/UntrustedText.js";
-import { color } from "../tokens.js";
+import { color } from "../var-tokens.js";
 import { GitHubIdentity } from "./GitHubIdentity.js";
 import { GitHubStateChip } from "./GitHubStateChip.js";
 import { GitHubLink, type GitHubPerson } from "./shared.js";

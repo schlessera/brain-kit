@@ -2,19 +2,26 @@ import { TextButton } from "@schlessera/brain-ui-kit";
 import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { Brain, WifiOff, ShieldAlert } from "../icons.js";
-import { motion, AnimatePresence } from "framer-motion";
 import { useConnectionStore } from "../../stores/connection-store.js";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
-import { LocalCaptureScreen, LOCAL_CAPTURE_UNSUPPORTED } from "./local-capture-screen.js";
+import { LOCAL_CAPTURE_UNSUPPORTED } from "./local-capture-copy.js";
 import { useLocalCaptureSupport } from "../../voice/use-local-capture.js";
-import { AssociateRecordings } from "../voice/associate-recordings.js";
-import { LoginScreen } from "./login-screen.js";
+import { lazyChunk } from "../../lib/lazy-chunk.js";
 import { useVpnStatus } from "../../hooks/use-vpn-status.js";
 import { deriveConnectionIssue, type ConnectionIssue } from "../../lib/connection-issue.js";
 import { rebindPushSubscriptionAfterLogin } from "../../lib/push-registration.js";
 import { useNotificationZoneRefresh } from "../../hooks/use-notification-zone.js";
 import { formatBytes } from "../../lib/format-bytes.js";
+
+import { LoginScreen } from "./login-screen.js";
+
+const LocalCaptureScreen = lazyChunk(() =>
+  import("./local-capture-screen.js").then((m) => ({ default: m.LocalCaptureScreen })),
+);
+const AssociateRecordings = lazyChunk(() =>
+  import("../voice/associate-recordings.js").then((m) => ({ default: m.AssociateRecordings })),
+);
 
 const INITIAL_PUSH_REBIND_BACKOFF_MS = 1_000;
 const MAX_PUSH_REBIND_BACKOFF_MS = 60_000;
@@ -196,19 +203,21 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
 
   if (localMode) {
     return (
-      <LocalCaptureScreen
-        reachable={
-          localStatus === "connected" ||
-          localStatus === "unauthorized" ||
-          localStatus === "forbidden"
-        }
-        onContinue={() => {
-          setCaptureRoot(null);
-          root.recheckVpn();
-          // Leaving the local screen is explicit. The next probe selects auth/chat.
-          root.stores.connection.getState().setVpnStatus("checking");
-        }}
-      />
+      <Suspense fallback={null}>
+        <LocalCaptureScreen
+          reachable={
+            localStatus === "connected" ||
+            localStatus === "unauthorized" ||
+            localStatus === "forbidden"
+          }
+          onContinue={() => {
+            setCaptureRoot(null);
+            root.recheckVpn();
+            // Leaving the local screen is explicit. The next probe selects auth/chat.
+            root.stores.connection.getState().setVpnStatus("checking");
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -260,7 +269,9 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
         </div>
         <LockedRecordingSize />
         {associationRoot === root && (
-          <AssociateRecordings onClose={() => setAssociationRoot(null)} />
+          <Suspense fallback={null}>
+            <AssociateRecordings onClose={() => setAssociationRoot(null)} />
+          </Suspense>
         )}
       </>
     );
@@ -268,63 +279,53 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex h-[100dvh] items-center justify-center bg-background">
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={vpnStatus}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -8 }}
-          transition={{ duration: 0.3 }}
-          className="flex flex-col items-center gap-6 text-center px-6"
-        >
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-surface">
-            <Brain
-              className="h-8 w-8 text-primary"
-              style={
-                vpnStatus === "checking"
-                  ? { animation: "breathe 3s ease-in-out infinite" }
-                  : undefined
-              }
-            />
-          </div>
+      <div
+        key={vpnStatus}
+        className="bk-enter-fade-up-fast flex flex-col items-center gap-6 text-center px-6"
+      >
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-surface">
+          <Brain
+            className="h-8 w-8 text-primary"
+            style={
+              vpnStatus === "checking"
+                ? { animation: "breathe 3s ease-in-out infinite" }
+                : undefined
+            }
+          />
+        </div>
 
-          {vpnStatus === "checking" && (
-            <p className="text-sm text-muted-foreground">Connecting...</p>
-          )}
-          {workFlow.notice && (
-            <p role="status" className="max-w-xs text-sm text-foreground">
-              {workFlow.notice}
+        {vpnStatus === "checking" && <p className="text-sm text-muted-foreground">Connecting...</p>}
+        {workFlow.notice && (
+          <p role="status" className="max-w-xs text-sm text-foreground">
+            {workFlow.notice}
+          </p>
+        )}
+
+        {vpnStatus === "forbidden" && (
+          <>
+            <h1 className="font-[family-name:var(--font-display)] text-2xl text-foreground">
+              VPN Required
+            </h1>
+            <p className="text-sm text-muted-foreground max-w-xs">
+              Connect to the Tailscale VPN to access Brain.
             </p>
-          )}
+          </>
+        )}
 
-          {vpnStatus === "forbidden" && (
-            <>
-              <h1 className="font-[family-name:var(--font-display)] text-2xl text-foreground">
-                VPN Required
-              </h1>
-              <p className="text-sm text-muted-foreground max-w-xs">
-                Connect to the Tailscale VPN to access Brain.
-              </p>
-            </>
-          )}
-
-          {vpnStatus === "unreachable" && (
-            <>
-              <h1 className="font-[family-name:var(--font-display)] text-2xl text-foreground">
-                Unable to reach server
-              </h1>
-              <p className="text-sm text-muted-foreground max-w-xs">
-                Check your connection and try again. Retrying automatically...
-              </p>
-              {supported === false && (
-                <p className="text-sm text-muted-foreground max-w-xs">
-                  {LOCAL_CAPTURE_UNSUPPORTED}
-                </p>
-              )}
-            </>
-          )}
-        </motion.div>
-      </AnimatePresence>
+        {vpnStatus === "unreachable" && (
+          <>
+            <h1 className="font-[family-name:var(--font-display)] text-2xl text-foreground">
+              Unable to reach server
+            </h1>
+            <p className="text-sm text-muted-foreground max-w-xs">
+              Check your connection and try again. Retrying automatically...
+            </p>
+            {supported === false && (
+              <p className="text-sm text-muted-foreground max-w-xs">{LOCAL_CAPTURE_UNSUPPORTED}</p>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -347,42 +348,34 @@ function OfflineBanner({ show, issue }: { show: boolean; issue: ConnectionIssue 
             ? "Server refused the live connection"
             : "Connection lost — reconnecting…";
 
+  if (!show) return null;
+
   return (
-    <AnimatePresence>
-      {show && (
-        <motion.div
-          initial={{ opacity: 0, y: -24 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -24 }}
-          transition={{ duration: 0.2 }}
-          className="pointer-events-none fixed inset-x-0 top-0 z-banner flex justify-center px-4 pt-3"
-        >
-          <div
-            role="status"
-            className="pointer-events-auto flex items-center gap-2 rounded-full border border-primary/30 bg-surface-raised/90 px-4 py-1.5 text-xs text-primary shadow-lg backdrop-blur"
-          >
-            {issue === "forbidden" ? (
-              <ShieldAlert className="h-3.5 w-3.5" />
-            ) : (
-              <WifiOff className="h-3.5 w-3.5" />
-            )}
-            <span>{message}</span>
-            {(issue === "refused" || issue === "capacity") && (
-              <TextButton
-                tone="inherit"
-                inline
-                label="Retry now"
-                onClick={root.connection.reconnectNow}
-              />
-            )}
-            <span
-              className="inline-block h-1.5 w-1.5 rounded-full bg-primary-mark"
-              style={{ animation: "breathe 2s ease-in-out infinite" }}
-            />
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <div className="bk-enter-banner pointer-events-none fixed inset-x-0 top-0 z-banner flex justify-center px-4 pt-3">
+      <div
+        role="status"
+        className="pointer-events-auto flex items-center gap-2 rounded-full border border-primary/30 bg-surface-raised/90 px-4 py-1.5 text-xs text-primary shadow-lg backdrop-blur"
+      >
+        {issue === "forbidden" ? (
+          <ShieldAlert className="h-3.5 w-3.5" />
+        ) : (
+          <WifiOff className="h-3.5 w-3.5" />
+        )}
+        <span>{message}</span>
+        {(issue === "refused" || issue === "capacity") && (
+          <TextButton
+            tone="inherit"
+            inline
+            label="Retry now"
+            onClick={root.connection.reconnectNow}
+          />
+        )}
+        <span
+          className="inline-block h-1.5 w-1.5 rounded-full bg-primary-mark"
+          style={{ animation: "breathe 2s ease-in-out infinite" }}
+        />
+      </div>
+    </div>
   );
 }
 

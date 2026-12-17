@@ -2,7 +2,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 
 import { edgeFor, focusEdge, focusSibling } from "../internal/roving.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /**
  * One candidate answer. Used by ask-user cards, share intake and Choose

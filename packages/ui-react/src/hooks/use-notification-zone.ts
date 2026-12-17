@@ -64,7 +64,31 @@ export function useNotificationZoneRefresh(api: BrainApi, signals: NotificationZ
       return;
     }
     if (successfulProbeCount === 0) return;
-    void entry.refresher.refresh(entry.controller.signal);
+    // Defer initial timezone detection (Intl.DateTimeFormat cold-loads ICU data)
+    // well past initial page load so it never blocks cold boot or immediate interaction.
+    let cancelled = false;
+    let idleId = 0;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    if (typeof requestIdleCallback === "function") {
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        idleId = requestIdleCallback(
+          () => {
+            void entry.refresher.refresh(entry.controller.signal);
+          },
+          { timeout: 5000 },
+        );
+      }, 4500);
+    } else {
+      timerId = setTimeout(() => {
+        void entry.refresher.refresh(entry.controller.signal);
+      }, 0);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
   }, [successfulProbeCount, connected]);
 
   const firstSocket = useRef(true);

@@ -6,15 +6,15 @@
  */
 
 import {
-  ASK_USER_CONTRACT,
-  ASK_USER_LIST_CONTRACT,
-  GET_CURRENT_LOCATION_CONTRACT,
-  SHOW_BLOCK_CONTRACT,
+  ASK_USER_LIST_TOOL_NAME as RAW_ASK_USER_LIST_TOOL_NAME,
+  ASK_USER_TOOL_NAME as RAW_ASK_USER_TOOL_NAME,
+  GET_CURRENT_LOCATION_TOOL_NAME as RAW_GET_CURRENT_LOCATION_TOOL_NAME,
+  SHOW_BLOCK_TOOL_NAME as RAW_SHOW_BLOCK_TOOL_NAME,
   visibleToolName,
 } from "@schlessera/brain-ui-sdk/client";
 
-const ASK_USER_TOOL_NAME = visibleToolName(ASK_USER_CONTRACT.name, "claude");
-export const GET_LOCATION_TOOL_NAME = visibleToolName(GET_CURRENT_LOCATION_CONTRACT.name, "claude");
+const ASK_USER_TOOL_NAME = visibleToolName(RAW_ASK_USER_TOOL_NAME, "claude");
+export const GET_LOCATION_TOOL_NAME = visibleToolName(RAW_GET_CURRENT_LOCATION_TOOL_NAME, "claude");
 
 const LEGACY_MCP_PREFIX = "mcp__brain_ui__";
 const MCP_PREFIX = "mcp__brain-ui__";
@@ -32,13 +32,13 @@ export function normalizeToolName(name: string): string {
 }
 
 // The pi backend registers its ask-user tool under the bare name.
-const PI_ASK_USER_TOOL_NAME = visibleToolName(ASK_USER_CONTRACT.name, "pi");
+const PI_ASK_USER_TOOL_NAME = visibleToolName(RAW_ASK_USER_TOOL_NAME, "pi");
 
 export const isAskUserTool = (name: string | undefined): boolean =>
   !!name && (normalizeToolName(name) === ASK_USER_TOOL_NAME || name === PI_ASK_USER_TOOL_NAME);
 
-const ASK_USER_LIST_TOOL_NAME = visibleToolName(ASK_USER_LIST_CONTRACT.name, "claude");
-const PI_ASK_USER_LIST_TOOL_NAME = visibleToolName(ASK_USER_LIST_CONTRACT.name, "pi");
+const ASK_USER_LIST_TOOL_NAME = visibleToolName(RAW_ASK_USER_LIST_TOOL_NAME, "claude");
+const PI_ASK_USER_LIST_TOOL_NAME = visibleToolName(RAW_ASK_USER_LIST_TOOL_NAME, "pi");
 
 /** An `ask_user_list` call (#583), under either backend's spelling. */
 export const isAskUserListTool = (name: string | undefined): boolean =>
@@ -56,8 +56,8 @@ export const isAskExchangeTool = (name: string | undefined): boolean =>
   isAskUserRankTool(name) ||
   isAskUserFormTool(name);
 
-const SHOW_BLOCK_TOOL_NAME = visibleToolName(SHOW_BLOCK_CONTRACT.name, "claude");
-const PI_SHOW_BLOCK_TOOL_NAME = visibleToolName(SHOW_BLOCK_CONTRACT.name, "pi");
+const SHOW_BLOCK_TOOL_NAME = visibleToolName(RAW_SHOW_BLOCK_TOOL_NAME, "claude");
+const PI_SHOW_BLOCK_TOOL_NAME = visibleToolName(RAW_SHOW_BLOCK_TOOL_NAME, "pi");
 
 /** A `show_block` call, under either backend's spelling (D41). */
 export const isShowBlockTool = (name: string | undefined): boolean =>
@@ -73,3 +73,15 @@ export const isAskUserRankTool = (name: string | undefined): boolean =>
 
 export const isAskUserFormTool = (name: string | undefined): boolean =>
   name === "ask_user_form" || name === "mcp__brain-ui__ask_user_form";
+
+/**
+ * Display name for a tool. In-process MCP tools stream as
+ * `mcp__<server>__<tool>`; show just the bare tool name in the timeline.
+ */
+export function getToolLabel(name: string): string {
+  if (name.startsWith("mcp__")) {
+    const parts = name.split("__");
+    return parts[parts.length - 1] || name;
+  }
+  return name;
+}
