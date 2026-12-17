@@ -24,6 +24,7 @@ import {
   workflowProblems,
 } from "../checks/check-ci-workflows.ts";
 import { ACTION_PINS, actionPinProblems, pinned } from "../github/action-pins.ts";
+import { changesetGateCommands, runChangesetGates } from "../ci-changeset-gates.ts";
 import { expandWorkflow, loadActions } from "../merge/workflow-actions.ts";
 import {
   BROWSER_DETERMINISM_PARTITIONS,
@@ -286,9 +287,39 @@ describe("the authoritative jobs retain their important phases", () => {
     );
     const metadata = ci.jobs.changeset!.steps.filter((s) => s.run).map((s) => s.run);
     expect(metadata).toContain("bun scripts/ci-plan.ts");
-    expect(metadata).toContain("bun run lint");
-    expect(metadata).toContain("bun scripts/env-docs.ts --check");
-    expect(metadata).toContain("bun scripts/checks/check-changeset-packages.ts");
+    expect(metadata).toContain("bun scripts/ci-changeset-gates.ts");
+    const prGates = changesetGateCommands({
+      CADENCE: "confirmation",
+      GITHUB_EVENT_NAME: "pull_request",
+      BASE_SHA: "abc",
+    }).map((g) => g.argv.join(" "));
+    expect(prGates).toEqual([
+      "bun scripts/proof-inventory.ts",
+      "bun run lint",
+      "bun scripts/env-docs.ts --check",
+      "bun scripts/checks/check-changeset-packages.ts",
+      "bun scripts/checks/check-changeset.ts abc",
+    ]);
+    const draftGates = changesetGateCommands({
+      CADENCE: "draft",
+      GITHUB_EVENT_NAME: "pull_request",
+      BASE_SHA: "abc",
+    }).map((g) => g.name);
+    expect(draftGates).not.toContain("proof-inventory");
+    expect(draftGates).toContain("lint");
+    expect(draftGates).toContain("check-changeset");
+    const pushGates = changesetGateCommands({
+      CADENCE: "integrated",
+      GITHUB_EVENT_NAME: "push",
+      BEFORE_SHA: "def",
+    }).map((g) => g.argv.join(" "));
+    expect(pushGates).toContain("bun scripts/proof-inventory.ts");
+    expect(pushGates).toContain("bun scripts/checks/check-changeset.ts def");
+    const dispatchGates = changesetGateCommands({
+      CADENCE: "exhaustive",
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+    }).map((g) => g.name);
+    expect(dispatchGates).not.toContain("check-changeset");
     expect(ci.jobs.verify!.steps.filter((s) => s.run).map((s) => s.run)).toContain(
       "bun scripts/ci-runner.ts",
     );
@@ -336,12 +367,16 @@ describe("runtime environment setup and proof budgets", () => {
     ["determinism", 40],
   ] as const) {
     const job = ci.jobs[name]!;
-    // Repeated changed tests share the unit job's prerequisites, not the native ones (#4109).
-    const setup = job.steps.find(
-      (s) =>
-        s.run ===
-        `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? " --wait" : " --native"}`,
-    )!;
+    const expectedStart =
+      name === "runtime_host"
+        ? "bash scripts/ci-runtime-setup.sh --start --native-host"
+        : "bash scripts/ci-runtime-setup.sh --start";
+    const expectedWait =
+      name === "runtime_host"
+        ? "bash scripts/ci-runtime-setup.sh --wait --native-image-cache tmp/native-runtime-image-cache"
+        : "bash scripts/ci-runtime-setup.sh --wait";
+    // Repeated changed tests and `runtime` share the unit job's non-native prerequisites (#4109).
+    const setup = job.steps.find((s) => s.run === expectedWait)!;
     const proof = job.steps.find((s) => s.id === "runtime_proof")!;
     test(`${name} retains a full proof budget after bounded environment setup`, () => {
       expect(setup["timeout-minutes"]).toBe(12);
@@ -366,23 +401,50 @@ describe("runtime environment setup and proof budgets", () => {
         return workflowProblems(Bun.YAML.stringify(workflow), "ci.yml");
       };
       expect(workflowProblems(source, "ci.yml")).toEqual([]);
-      if (name === "unit" || name === "determinism") {
-        const start = "bash scripts/ci-runtime-setup.sh --start";
-        expect(job.steps.findIndex((s) => s.run === start)).toBe(
-          job.steps.findIndex(
-            (s) => command(s) === "bun install --frozen-lockfile --backend=copyfile",
-          ) + 1,
-        );
+      expect(job.steps.findIndex((s) => s.run === expectedStart)).toBe(
+        job.steps.findIndex((s) =>
+          name === "unit" || name === "determinism"
+            ? command(s) === "bun install --frozen-lockfile --backend=copyfile"
+            : Boolean(command(s)?.startsWith("bun install --frozen-lockfile")),
+        ) + 1,
+      );
+      expect(
+        mutate((j) => {
+          const [launch] = j.steps.splice(
+            j.steps.findIndex((s) => s.run === expectedStart),
+            1,
+          );
+          j.steps.push(launch!);
+        }),
+      ).toContain(
+        `ci.yml: ${name}: start runtime setup after installation and join after planning before proof`,
+      );
+      if (name === "runtime") {
         expect(
           mutate((j) => {
-            const [launch] = j.steps.splice(
-              j.steps.findIndex((s) => s.run === start),
-              1,
-            );
-            j.steps.push(launch!);
+            j.steps.find((s) => s.run === expectedStart)!.run =
+              "bash scripts/ci-runtime-setup.sh --native";
           }),
         ).toContain(
-          `ci.yml: ${name}: start runtime setup after installation and join after planning before proof`,
+          "ci.yml: runtime: must not install native host prerequisites or build the native image",
+        );
+      }
+      if (name === "runtime_host") {
+        const prefixFallback = {
+          ...ACTIONS,
+          "native-runtime-image": {
+            ...ACTIONS["native-runtime-image"]!,
+            action: Bun.YAML.parse(
+              ACTIONS["native-runtime-image"]!.text +
+                "        restore-keys: native-runtime-image-\n",
+            ) as (typeof ACTIONS)[string]["action"],
+          },
+        };
+        expect(
+          workflowProblems(source, "ci.yml", prefixFallback),
+          "NATIVE_IMAGE_CACHE_REFUSES_PREFIX_FALLBACK",
+        ).toContain(
+          "ci.yml: runtime_host: must restore native runtime image cache by exact Dockerfile key before joining setup",
         );
       }
       expect(
@@ -1014,7 +1076,10 @@ describe("the workflow lint refuses unsafe or duplicate execution shapes", () =>
   });
   test("secrets and privileged triggers fail", () => {
     expect(
-      workflowProblems(original.replace("bun run lint", "echo ${{ secrets.NPM_TOKEN }}"), "ci.yml"),
+      workflowProblems(
+        original.replace("bun scripts/ci-changeset-gates.ts", "echo ${{ secrets.NPM_TOKEN }}"),
+        "ci.yml",
+      ),
     ).toContain("ci.yml: CI must not expose secrets or privileged triggers");
     expect(
       workflowProblems(original.replace("pull_request:", "pull_request_target:"), "ci.yml"),
@@ -1031,7 +1096,10 @@ describe("the workflow lint refuses unsafe or duplicate execution shapes", () =>
   test("fork-controlled run interpolation fails", () => {
     expect(
       workflowProblems(
-        original.replace("bun run lint", "echo ${{ github.event.pull_request.title }}"),
+        original.replace(
+          "bun scripts/ci-changeset-gates.ts",
+          "echo ${{ github.event.pull_request.title }}",
+        ),
         "ci.yml",
       ),
     ).toContain(
@@ -1392,7 +1460,7 @@ describe("repeated ci.yml steps live once, in a shared local action (#4675, #525
     const plan = inJob(read("ci.yml"), "captures", (block) =>
       block.replace(
         "        uses: ./.github/actions/plan\n        with:\n          red-main-oid: ${{ needs.changeset.outputs.red_main_oid }}\n",
-        "        env:\n          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n          BEFORE_SHA: ${{ github.event.before }}\n          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}\n          RED_MAIN_OID: ${{ needs.changeset.outputs.red_main_oid }}\n        run: bun scripts/ci-plan.ts\n",
+        `        continue-on-error: true\n        uses: ${pinned("actions/download-artifact@v8")} # v8\n        with:\n          name: ci-plan\n          path: tmp\n      - name: Recompute affected proof on the actual checkout\n        env:\n          BASE_SHA: \${{ github.event.pull_request.base.sha }}\n          BEFORE_SHA: \${{ github.event.before }}\n          HEAD_SHA: \${{ github.event.pull_request.head.sha || github.sha }}\n          PR_DRAFT: \${{ github.event.pull_request.draft }}\n          RED_MAIN_OID: \${{ needs.changeset.outputs.red_main_oid }}\n          CI_PLAN_SHARED_PATH: tmp/ci-plan-shared.json\n        run: bun scripts/ci-plan.ts\n`,
       ),
     );
     expect(workflowProblems(plan, "ci.yml")).toEqual([
@@ -1459,12 +1527,13 @@ describe("repeated ci.yml steps live once, in a shared local action (#4675, #525
 
   test("a step whose outputs a job reads cannot be a shared action, which publishes none", () => {
     const text = read("ci.yml"),
-      plan = "        run: bun scripts/ci-plan.ts\n      - name: Validate requested candidate";
+      plan =
+        "        run: bun scripts/ci-plan.ts\n      - name: Share verified CI plan with downstream jobs";
     expect(text.split(plan), "ONE_SITE").toHaveLength(2);
     const hidden = text
       .replace(
         plan,
-        "        uses: ./.github/actions/plan\n      - name: Validate requested candidate",
+        "        uses: ./.github/actions/plan\n      - name: Share verified CI plan with downstream jobs",
       )
       .replace(
         /      - name: Plan affected fast and local checks\n        id: plan\n        env:\n(?:          .*\n)+?(?=        uses:)/,
@@ -1472,6 +1541,23 @@ describe("repeated ci.yml steps live once, in a shared local action (#4675, #525
       );
     expect(workflowProblems(hidden, "ci.yml")).toContain(
       "ci.yml: changeset: step plan's outputs are read, but ./.github/actions/plan publishes none; run the command in the step itself",
+    );
+  });
+
+  test("shared ci-plan upload and best-effort download invariants are enforced", () => {
+    const text = read("ci.yml");
+    const withoutUpload = text.replace(
+      /      - name: Share verified CI plan with downstream jobs[\s\S]*?retention-days: 1\n/,
+      "",
+    );
+    expect(workflowProblems(withoutUpload, "ci.yml")).toContain(
+      "ci.yml: metadata: must upload the verified shared ci-plan artifact immediately after planning",
+    );
+    const hardDownload = withAction("plan", (actionText) =>
+      actionText.replace("      continue-on-error: true\n", ""),
+    );
+    expect(workflowProblems(text, "ci.yml", hardDownload)).toContain(
+      "ci.yml: verify: shared ci-plan download must run best-effort into tmp before planner verification",
     );
   });
 
@@ -1518,6 +1604,7 @@ describe("the shared local actions obey the workflow rules (#5259)", () => {
       "determinism-diagnostics",
       "native-host-trace-start",
       "native-host-trace-stop",
+      "native-runtime-image",
       "pack-probe",
       "plan",
       "proof-diagnostics",
@@ -1990,8 +2077,10 @@ test("the browser repetition job enters the pinned container as the browser jobs
     expect(runs(job.steps), `CONTAINER_PREREQUISITE:${prerequisite}`).toContain(prerequisite);
   }
   expect(runs(job.steps)).toEqual([
+    "bash scripts/ci-browser-image-pull.sh --start",
     "bun install --frozen-lockfile",
     "bun scripts/ci-plan.ts",
+    "bash scripts/ci-browser-image-pull.sh --wait",
     REPEAT,
   ]);
   expect(job.if).toBe(
@@ -2037,6 +2126,67 @@ test("the browser repetition job enters the pinned container as the browser jobs
   expect(workflowProblems(withoutJob, "ci.yml"), "THE_JOB_IS_REQUIRED").toContain(
     "ci.yml: missing or unexpected CI jobs",
   );
+});
+
+test("container jobs overlap pinned browser image pull from checkout and stay shallow while history jobs keep fetch-depth: 0", () => {
+  const original = read("ci.yml");
+  expect(workflowProblems(original, "ci.yml")).toEqual([]);
+  expect(
+    workflowProblems(
+      original.replace(
+        "run: bash scripts/ci-browser-image-pull.sh --start\n",
+        "run: echo omitted\n",
+      ),
+      "ci.yml",
+    ),
+    "MISSING_IMAGE_PULL_START",
+  ).toContain(
+    "ci.yml: browser: start pinned browser image pull immediately after checkout and join after planning before proof",
+  );
+  expect(
+    workflowProblems(
+      original.replace(
+        "run: bash scripts/ci-browser-image-pull.sh --wait\n",
+        "run: echo omitted\n",
+      ),
+      "ci.yml",
+    ),
+    "MISSING_IMAGE_PULL_WAIT",
+  ).toContain(
+    "ci.yml: browser: start pinned browser image pull immediately after checkout and join after planning before proof",
+  );
+  expect(
+    workflowProblems(
+      original.replace(
+        "      - name: Wait for pinned browser image pull\n        timeout-minutes: 8\n",
+        "      - name: Wait for pinned browser image pull\n        timeout-minutes: 2\n",
+      ),
+      "ci.yml",
+    ),
+    "WRONG_IMAGE_PULL_TIMEOUT",
+  ).toContain(
+    "ci.yml: browser: start pinned browser image pull immediately after checkout and join after planning before proof",
+  );
+  expect(
+    workflowProblems(
+      original.replace(
+        "  verify:\n    # Packaging and verification are independent after cheap rejection gates.\n    needs: changeset\n    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.verify == 'true' }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 7\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n          fetch-depth: 0",
+        "  verify:\n    # Packaging and verification are independent after cheap rejection gates.\n    needs: changeset\n    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.verify == 'true' }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 7\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n          fetch-depth: 1",
+      ),
+      "ci.yml",
+    ),
+    "SHALLOW_VERIFY_REFUSED",
+  ).toContain("ci.yml: verify: must keep full git history (fetch-depth: 0)");
+  expect(
+    workflowProblems(
+      original.replace(
+        "          persist-credentials: false\n          fetch-depth: 1\n      - name: Start pinned browser image pull beside setup",
+        "          persist-credentials: false\n          fetch-depth: 0\n      - name: Start pinned browser image pull beside setup",
+      ),
+      "ci.yml",
+    ),
+    "DEEP_BROWSER_REFUSED",
+  ).toContain("ci.yml: browser: single-commit proof checkout must use shallow fetch-depth: 1");
 });
 
 test("the browser repetition matrix, divisor and step limit come from the planner and its one owner (#4163)", () => {
@@ -2154,13 +2304,24 @@ test("a main push whose metadata job fails still runs its selected proof (#2942)
   expect(gate, "RED_MAIN_GATE_RUNS_FIRST").toBeGreaterThan(-1);
   expect(gate).toBeLessThan(plan);
   // The planner is the only output-producing step, and it precedes every metadata gate that can fail.
-  for (const gateStep of [
-    "Lint, leakage and contribution workflow guards",
-    "Env documentation matches its descriptors",
-    "Validate all pending changeset package names",
-    "Require a changeset for shipped package changes",
-  ])
-    expect(steps.indexOf(gateStep), `OUTPUTS_BEFORE_${gateStep}`).toBeGreaterThan(plan);
+  expect(
+    steps.indexOf("Run independent metadata gates and product discovery concurrently"),
+    "OUTPUTS_BEFORE_CONCURRENT_GATES",
+  ).toBeGreaterThan(plan);
+});
+
+test("runChangesetGates executes gates concurrently and reports failures with buffered logs", async () => {
+  const results = await runChangesetGates([
+    { name: "ok-gate", argv: ["bun", "-e", 'console.log("ok-output")'] },
+    { name: "fail-gate", argv: ["bun", "-e", 'console.error("fail-detail"); process.exit(2)'] },
+  ]);
+  expect(results).toHaveLength(2);
+  expect(results[0]!.name).toBe("ok-gate");
+  expect(results[0]!.exitCode).toBe(0);
+  expect(results[0]!.stdout.trim()).toBe("ok-output");
+  expect(results[1]!.name).toBe("fail-gate");
+  expect(results[1]!.exitCode).toBe(2);
+  expect(results[1]!.stderr.trim()).toBe("fail-detail");
 });
 
 describe("workflow actions are pinned by commit (#4111)", () => {

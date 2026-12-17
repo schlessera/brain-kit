@@ -16,6 +16,7 @@ const TRACKER_SKILLS = [
   ".agents/skills/work-issue/SKILL.md",
   ".agents/skills/work-issue/references/ci-and-merge.md",
   ".agents/skills/triage-issues/SKILL.md",
+  ".agents/skills/decide-issues/SKILL.md",
 ];
 
 /** Invocations of one script in a document: the subcommand, if any, and the flags on that line. */

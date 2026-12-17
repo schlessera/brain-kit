@@ -9,9 +9,11 @@ import {
   completeUnitReport,
   DETERMINISM_REPORT,
   determinismFiles,
+  executeProofCommands,
   needsChromeWarmup,
   proofProblems,
   PROOF_JOBS,
+  RUNTIME_PROOF_CONCURRENCY,
   runtimeHostProof,
   unitFiles,
 } from "../ci-proof";
@@ -1088,8 +1090,38 @@ test("with the run's shared workspace build, the built-package categories unpack
     ).toBe(false);
     expect(shared.slice(1), `SAME_PROOF:${category}`).toEqual(built.slice(1));
   }
-  for (const category of ["unit", "runtime", "runtime_host", "captures"] as const) {
-    const shard = category === "unit" ? "1/4" : category === "runtime_host" ? "1/3" : undefined;
+  for (const [category, unpackName] of [
+    ["runtime", "shared workspace build for runtime checks"],
+    ["captures", "shared workspace build for editorial captures"],
+  ] as const) {
+    const plain = categoryCommands(category, plan, ROOT);
+    const shared = categoryCommands(
+      category,
+      plan,
+      ROOT,
+      undefined,
+      2,
+      false,
+      "tmp/workspace-build.tar",
+    );
+    expect([shared[0]!.name, shared[0]!.argv.slice(1)], `UNPACKS:${category}`).toEqual([
+      unpackName,
+      [join(ROOT, "scripts/workspace-build-artifact.ts"), "unpack", "tmp/workspace-build.tar"],
+    ]);
+    expect(
+      shared.slice(1).map((command) => command.name),
+      `SAME_COMMANDS:${category}`,
+    ).toEqual(plain.map((command) => command.name));
+    if (category === "captures") {
+      expect(
+        shared.find((command) => command.name === "editorial provenance and reproducibility")?.env
+          ?.BRAIN_CAPTURE_PREBUILT,
+        "CAPTURES_OPTS_INTO_PREBUILT_VERIFICATION",
+      ).toBe("1");
+    }
+  }
+  for (const category of ["unit", "runtime_host"] as const) {
+    const shard = category === "unit" ? "1/4" : "1/3";
     expect(
       categoryCommands(category, plan, ROOT, shard, 2, false, "tmp/workspace-build.tar").map(
         (command) => command.name,
@@ -1097,4 +1129,57 @@ test("with the run's shared workspace build, the built-package categories unpack
       `UNTOUCHED:${category}`,
     ).toEqual(categoryCommands(category, plan, ROOT, shard).map((command) => command.name));
   }
+});
+
+test("runtime proof runs workspace unpack serially first, then executes independent runtime checks concurrently", async () => {
+  const plan = planChecks(["package.json"], workspaces(ROOT));
+  const commands = categoryCommands(
+    "runtime",
+    plan,
+    ROOT,
+    undefined,
+    2,
+    false,
+    "tmp/workspace-build.tar",
+  );
+  const invocations: Array<{ names: string[]; concurrency: number }> = [];
+  const phases = await executeProofCommands(
+    "runtime",
+    commands,
+    ROOT,
+    async (batch, _cwd, concurrency = 2) => {
+      invocations.push({ names: batch.map((command) => command.name), concurrency });
+      for (const command of batch) {
+        command.settled?.({
+          exitCode: 0,
+          signal: null,
+          elapsedMs: 1200,
+          timedOut: false,
+          stopped: false,
+        });
+      }
+    },
+  );
+  expect(invocations, "UNPACK_SERIAL_THEN_PARALLEL_RUNTIME").toEqual([
+    { names: ["shared workspace build for runtime checks"], concurrency: 1 },
+    {
+      names: [
+        "measure-claude-runtime",
+        "measure-claude-enforcement",
+        "native delegation, capabilities and measurement isolation",
+        "shared-process Chrome then child cleanup",
+      ],
+      concurrency: RUNTIME_PROOF_CONCURRENCY,
+    },
+  ]);
+  expect(
+    phases.map((phase) => ({ name: phase.name, success: phase.success })),
+    "PER_COMMAND_PHASE_ATTRIBUTION_RETAINED",
+  ).toEqual([
+    { name: "shared workspace build for runtime checks", success: true },
+    { name: "measure-claude-runtime", success: true },
+    { name: "measure-claude-enforcement", success: true },
+    { name: "native delegation, capabilities and measurement isolation", success: true },
+    { name: "shared-process Chrome then child cleanup", success: true },
+  ]);
 });
