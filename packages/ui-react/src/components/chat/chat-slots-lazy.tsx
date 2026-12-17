@@ -1,6 +1,11 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
-import { activeChat, useChatStore, type ToolCall } from "../../stores/chat-store.js";
+import type { ShowBlockPayload, ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
+import {
+  activeChat,
+  awaitsDecision,
+  useChatStore,
+  type ToolCall,
+} from "../../stores/chat-store.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import type { ChatSlots } from "./chat-slots.js";
@@ -21,14 +26,31 @@ const LazyToolCallEntryInner = eagerLazyChunk(loadToolCallEntry);
 const preloadToolCallEntry = () => {
   LazyToolCallEntryInner.preload();
 };
-const LazyToolCallEntry: ChatSlots["ToolCallEntry"] = (props) => (
-  <LazyChunkBoundary
-    label="tool-call-entry"
-    message="Couldn’t load tool call details. Retry when back online."
-  >
-    <LazyToolCallEntryInner {...props} />
-  </LazyChunkBoundary>
-);
+const LazyToolCallEntry: ChatSlots["ToolCallEntry"] = (props) => {
+  const { policyChange, approvalKind } = props.toolCall;
+  const pendingDecision = awaitsDecision(props.toolCall);
+  useEffect(() => {
+    if (policyChange) {
+      void LazyPolicyChangeCardInner.preload();
+    } else if (approvalKind === "google") {
+      // Google approvals render either GoogleReadApproval or ToolPermissionCard
+      // depending on the tool payload; preload in parallel with ToolCallEntry
+      // to avoid a serial chunk waterfall.
+      void LazyGoogleReadApprovalInner.preload();
+      if (pendingDecision) void LazyToolPermissionCardInner.preload();
+    } else if (pendingDecision) {
+      void LazyToolPermissionCardInner.preload();
+    }
+  }, [policyChange, approvalKind, pendingDecision]);
+  return (
+    <LazyChunkBoundary
+      label="tool-call-entry"
+      message="Couldn’t load tool call details. Retry when back online."
+    >
+      <LazyToolCallEntryInner {...props} />
+    </LazyChunkBoundary>
+  );
+};
 
 const LazyDiagnosticReviewInner = eagerLazyChunk(() =>
   import("../report/diagnostic-review.js").then((m) => ({ default: m.DiagnosticReview })),
@@ -53,10 +75,19 @@ const LazyTurnError: ChatSlots["TurnError"] = (props) => (
 const LazyBlockCardInner = eagerLazyChunk(() =>
   import("./tool-cards/block-card.js").then((m) => ({ default: m.BlockCard })),
 );
-const LazyBlockCard: ChatSlots["BlockCard"] = (props) => (
-  <LazyChunkBoundary label="block-card" message="Couldn’t load this card. Retry when back online.">
-    <LazyBlockCardInner {...props} />
-  </LazyChunkBoundary>
+const LazyBlockCard: ChatSlots["BlockCard"] = Object.assign(
+  (props: ShowBlockPayload) => (
+    <LazyChunkBoundary
+      label="block-card"
+      message="Couldn’t load this card. Retry when back online."
+    >
+      <LazyBlockCardInner {...props} />
+    </LazyChunkBoundary>
+  ),
+  {
+    isLoaded: LazyBlockCardInner.isLoaded,
+    subscribe: LazyBlockCardInner.subscribe,
+  },
 );
 const LazyGoogleReadAnsweredTurnInner = eagerLazyChunk(() =>
   import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredTurn })),

@@ -486,8 +486,8 @@ test("an editable question stays mounted when a delayed tool call and result sur
       },
     ]);
   });
-  const card = s.host.querySelector("[data-ask-waiting]");
-  expect(card).not.toBeNull();
+  await expect.poll(() => s.host.querySelector("[data-ask-waiting]")).not.toBeNull();
+  const card = s.host.querySelector("[data-ask-waiting]")!;
   await userEvent.click(page.getByText("Pylos", { exact: true }));
   const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [
     { sequence: 1, identity: "request", evidence: { kind: "request", turnId: "harbour" } },
