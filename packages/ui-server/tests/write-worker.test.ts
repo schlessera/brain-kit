@@ -13,6 +13,7 @@ import {
   readSnapshot,
   registerWireError,
   trackedCaller,
+  withSqliteWriterPoolForTest,
   type ProcedureCall,
 } from "../src/db/write-worker.js";
 import { StorageSettlementIndeterminate } from "../src/db/settlement.js";
@@ -759,88 +760,112 @@ function observePostedWorkers() {
 }
 
 test("cleanly closed write workers return to the idle pool with full DB isolation and FULL durability", async () => {
+  await withSqliteWriterPoolForTest(async () => {
+    const first = fixture();
+    const second = fixture();
+    const observed = observePostedWorkers();
+    const terminated = spyOn(Worker.prototype, "terminate");
+    try {
+      const ch1 = first.writer.channel(probe, { table: "odysseus_log" });
+      await ch1.ready;
+      await ch1.call("log", "Ithaca-db1");
+      const firstWorkers = [...observed.seen];
+      expect(firstWorkers.length).toBe(1);
+      const terminateBefore = terminated.mock.calls.length;
+      await first.writer.close();
+      // Clean close releases the lock immediately without terminating the worker thread.
+      expect(terminated.mock.calls.length, "CLEAN_CLOSE_POOLS_WORKER").toBe(terminateBefore);
+      expect(writeLockRefusal(first.path), "CLEAN_POOLED_CLOSE_RELEASES_LOCK").toBeNull();
+
+      observed.seen.clear();
+      // Opening a second writer immediately on the next microtask reuses the warm pooled worker
+      // without stalling replies (regression guard for Bun's onmessage re-entrancy).
+      const third = openSqliteWriter(second.db);
+      try {
+        const ch2 = third.channel(probe, { table: "odysseus_log" });
+        await ch2.ready;
+        await ch2.call("log", "Pylos-db2");
+        expect([...observed.seen], "WARM_POOLED_WORKER_REUSED").toEqual(firstWorkers);
+        expect(await ch2.call("level"), "POOLED_WORKER_ENFORCES_FULL").toBe(2);
+        // Isolated DB state: DB 1 and DB 2 hold only their own rows.
+        expect(first.log(), "FIRST_DB_ISOLATED_FROM_POOLED_REUSE").toEqual(["Ithaca-db1"]);
+        expect(second.log(), "SECOND_DB_ISOLATED_FROM_POOLED_REUSE").toEqual(["Pylos-db2"]);
+      } finally {
+        await third.close();
+      }
+    } finally {
+      terminated.mockRestore();
+      observed.restore();
+      await second.close();
+      await first.close();
+    }
+  });
+});
+
+test("default production write workers always terminate on close (#4369)", async () => {
   const first = fixture();
-  const second = fixture();
-  const observed = observePostedWorkers();
   const terminated = spyOn(Worker.prototype, "terminate");
   try {
-    const ch1 = first.writer.channel(probe, { table: "odysseus_log" });
-    await ch1.ready;
-    await ch1.call("log", "Ithaca-db1");
-    const firstWorkers = [...observed.seen];
-    expect(firstWorkers.length).toBe(1);
+    const ch = first.writer.channel(probe, { table: "odysseus_log" });
+    await ch.ready;
+    await ch.call("log", "Ithaca-prod");
     const terminateBefore = terminated.mock.calls.length;
     await first.writer.close();
-    // Clean close releases the lock immediately without terminating the worker thread.
-    expect(terminated.mock.calls.length, "CLEAN_CLOSE_POOLS_WORKER").toBe(terminateBefore);
-    expect(writeLockRefusal(first.path), "CLEAN_POOLED_CLOSE_RELEASES_LOCK").toBeNull();
-
-    observed.seen.clear();
-    // Opening a second writer on a different DB reuses the warm pooled worker.
-    const third = openSqliteWriter(second.db);
-    try {
-      const ch2 = third.channel(probe, { table: "odysseus_log" });
-      await ch2.ready;
-      await ch2.call("log", "Pylos-db2");
-      expect([...observed.seen], "WARM_POOLED_WORKER_REUSED").toEqual(firstWorkers);
-      expect(await ch2.call("level"), "POOLED_WORKER_ENFORCES_FULL").toBe(2);
-      // Isolated DB state: DB 1 and DB 2 hold only their own rows.
-      expect(first.log(), "FIRST_DB_ISOLATED_FROM_POOLED_REUSE").toEqual(["Ithaca-db1"]);
-      expect(second.log(), "SECOND_DB_ISOLATED_FROM_POOLED_REUSE").toEqual(["Pylos-db2"]);
-    } finally {
-      await third.close();
-    }
+    expect(terminated.mock.calls.length, "DEFAULT_CLOSE_TERMINATES_WORKER").toBe(
+      terminateBefore + 1,
+    );
+    expect(writeLockRefusal(first.path), "DEFAULT_CLOSE_RELEASES_LOCK").toBeNull();
   } finally {
     terminated.mockRestore();
-    observed.restore();
-    await second.close();
     await first.close();
   }
 });
 
 test("a write worker with an unfinalized statement or close error is terminated and never pooled (#4369)", async () => {
-  for (const kind of ["leakStatement", "throwOnClose"] as const) {
-    const first = fixture();
-    const second = fixture();
-    const observed = observePostedWorkers();
-    const terminate = Worker.prototype.terminate,
-      termDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "terminate")!;
-    const terminatedWorkers: Worker[] = [];
-    const termSpy = spyOn(Worker.prototype, "terminate").mockImplementation(function (
-      this: Worker,
-    ) {
-      terminatedWorkers.push(this);
-      return Reflect.apply(terminate, this, []);
-    });
-    try {
-      const ch1 = first.writer.channel(probe, {
-        table: "odysseus_log",
-        ...(kind === "throwOnClose" ? { throwOnClose: true } : {}),
+  await withSqliteWriterPoolForTest(async () => {
+    for (const kind of ["leakStatement", "throwOnClose"] as const) {
+      const first = fixture();
+      const second = fixture();
+      const observed = observePostedWorkers();
+      const terminate = Worker.prototype.terminate,
+        termDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "terminate")!;
+      const terminatedWorkers: Worker[] = [];
+      const termSpy = spyOn(Worker.prototype, "terminate").mockImplementation(function (
+        this: Worker,
+      ) {
+        terminatedWorkers.push(this);
+        return Reflect.apply(terminate, this, []);
       });
-      await ch1.ready;
-      if (kind === "leakStatement") await ch1.call("leakStatement");
-      const dirtyWorkers = [...observed.seen];
-      expect(dirtyWorkers.length).toBe(1);
-      await first.writer.close();
-      expect(terminatedWorkers, `DIRTY_WORKER_TERMINATED_${kind}`).toContain(dirtyWorkers[0]!);
-      expect(writeLockRefusal(first.path), `DIRTY_WORKER_LOCK_RELEASED_${kind}`).toBeNull();
+      try {
+        const ch1 = first.writer.channel(probe, {
+          table: "odysseus_log",
+          ...(kind === "throwOnClose" ? { throwOnClose: true } : {}),
+        });
+        await ch1.ready;
+        if (kind === "leakStatement") await ch1.call("leakStatement");
+        const dirtyWorkers = [...observed.seen];
+        expect(dirtyWorkers.length).toBe(1);
+        await first.writer.close();
+        expect(terminatedWorkers, `DIRTY_WORKER_TERMINATED_${kind}`).toContain(dirtyWorkers[0]!);
+        expect(writeLockRefusal(first.path), `DIRTY_WORKER_LOCK_RELEASED_${kind}`).toBeNull();
 
-      observed.seen.clear();
-      const ch2 = second.writer.channel(probe, { table: "odysseus_log" });
-      await ch2.ready;
-      await ch2.call("log", `fresh-${kind}`);
-      expect([...observed.seen], `DIRTY_WORKER_NEVER_REUSED_${kind}`).not.toContain(
-        dirtyWorkers[0]!,
-      );
-      expect(second.log()).toEqual([`fresh-${kind}`]);
-    } finally {
-      termSpy.mockRestore();
-      Object.defineProperty(Worker.prototype, "terminate", termDescriptor);
-      observed.restore();
-      await second.close();
-      await first.close();
+        observed.seen.clear();
+        const ch2 = second.writer.channel(probe, { table: "odysseus_log" });
+        await ch2.ready;
+        await ch2.call("log", `fresh-${kind}`);
+        expect([...observed.seen], `DIRTY_WORKER_NEVER_REUSED_${kind}`).not.toContain(
+          dirtyWorkers[0]!,
+        );
+        expect(second.log()).toEqual([`fresh-${kind}`]);
+      } finally {
+        termSpy.mockRestore();
+        Object.defineProperty(Worker.prototype, "terminate", termDescriptor);
+        observed.restore();
+        await second.close();
+        await first.close();
+      }
     }
-  }
+  });
 });
 
 test("a pooled idle write worker after close() does not keep its process alive", async () => {
@@ -850,9 +875,9 @@ test("a pooled idle write worker after close() does not keep its process alive",
     writeFileSync(
       script,
       `import { createUiDb } from ${JSON.stringify(join(import.meta.dir, "../src/db/client.ts"))};
-import { openSqliteWriter } from ${JSON.stringify(join(import.meta.dir, "../src/db/write-worker.ts"))};
+import { openSqliteWriter, withSqliteWriterPoolForTest } from ${JSON.stringify(join(import.meta.dir, "../src/db/write-worker.ts"))};
 import * as probe from ${JSON.stringify(join(import.meta.dir, "fixtures/write-worker-probe.ts"))};
-const db = createUiDb(${JSON.stringify(join(root, "ui.db"))}), writer = openSqliteWriter(db);
+const db = createUiDb(${JSON.stringify(join(root, "ui.db"))}), writer = withSqliteWriterPoolForTest(() => openSqliteWriter(db));
 const voyage = writer.channel(probe, { table: "odysseus_log" });
 await voyage.call("log", "Ithaca");
 await writer.close();

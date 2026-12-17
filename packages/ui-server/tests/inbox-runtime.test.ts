@@ -23,6 +23,7 @@ import { createInboxPokeAuth } from "../src/routes/internal.js";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
+import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
@@ -118,7 +119,7 @@ function runtime(extra: Partial<Parameters<typeof createInboxRuntime>[1]> = {}) 
   return r;
 }
 async function ready(file: string) {
-  await until(() => existsSync(file), `ready file ${file}`, 5_000);
+  await until(() => existsSync(file), `ready file ${file}`, watchdogMs(15_000));
 }
 function spawn(mode: string, name: string, gate = join(dir, "gate")) {
   const readyFile = join(dir, name);

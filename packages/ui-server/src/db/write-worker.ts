@@ -14,6 +14,7 @@
  * same order, behind the same asynchronous calls.
  */
 import { SQLiteError, type Database } from "bun:sqlite";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { STORAGE_SETTLEMENT_MS, StorageSettlementIndeterminate } from "./settlement.js";
 
 /** Every procedure is synchronous: it runs and commits before the next call starts. */
@@ -500,32 +501,42 @@ interface WorkerSlot {
 }
 
 /**
- * Bounded pool of clean, already-loaded write-worker threads. Every pooled
- * thread has closed its previous SQLite connection via `db.close(true)` with
- * zero unfinalized statements and no open transaction or error state; any
- * unclean close or error terminates its thread immediately instead (#4369).
+ * Bounded test-only pool of clean, already-loaded write-worker threads.
+ * Production callers keep default thread termination on `close()` (#4369).
+ * Inside `withSqliteWriterPoolForTest`, every pooled thread has closed its
+ * previous SQLite connection via `db.close(true)` with zero unfinalized
+ * statements and no open transaction or error state; any unclean close or
+ * error terminates its thread immediately instead (#4369).
  */
 const IDLE_WORKER_POOL_MAX = 6;
 const idleWorkerPool: WorkerSlot[] = [];
+const testPoolScope = new AsyncLocalStorage<boolean>();
+
+/** Opt repeated test-fixture `createApp()` boots into clean idle worker reuse. */
+export function withSqliteWriterPoolForTest<T>(fn: () => T): T {
+  return testPoolScope.run(true, fn);
+}
 
 function removeIdleWorker(slot: WorkerSlot): void {
   const index = idleWorkerPool.indexOf(slot);
   if (index >= 0) idleWorkerPool.splice(index, 1);
 }
 
-function acquireWorkerSlot(preferWarm: boolean): WorkerSlot {
-  for (let i = idleWorkerPool.length - 1; i >= 0; i--) {
-    if (idleWorkerPool[i]!.closed || idleWorkerPool[i]!.errored) idleWorkerPool.splice(i, 1);
-  }
-  if (idleWorkerPool.length > 0) {
-    let bestIndex = 0;
-    for (let i = 1; i < idleWorkerPool.length; i++) {
-      const better = preferWarm
-        ? idleWorkerPool[i]!.moduleCount > idleWorkerPool[bestIndex]!.moduleCount
-        : idleWorkerPool[i]!.moduleCount < idleWorkerPool[bestIndex]!.moduleCount;
-      if (better) bestIndex = i;
+function acquireWorkerSlot(preferWarm: boolean, poolable: boolean): WorkerSlot {
+  if (poolable) {
+    for (let i = idleWorkerPool.length - 1; i >= 0; i--) {
+      if (idleWorkerPool[i]!.closed || idleWorkerPool[i]!.errored) idleWorkerPool.splice(i, 1);
     }
-    return idleWorkerPool.splice(bestIndex, 1)[0]!;
+    if (idleWorkerPool.length > 0) {
+      let bestIndex = 0;
+      for (let i = 1; i < idleWorkerPool.length; i++) {
+        const better = preferWarm
+          ? idleWorkerPool[i]!.moduleCount > idleWorkerPool[bestIndex]!.moduleCount
+          : idleWorkerPool[i]!.moduleCount < idleWorkerPool[bestIndex]!.moduleCount;
+        if (better) bestIndex = i;
+      }
+      return idleWorkerPool.splice(bestIndex, 1)[0]!;
+    }
   }
   const worker = new Worker(THREAD) as PooledBunWorker;
   let resolveExited!: () => void;
@@ -560,7 +571,8 @@ function acquireWorkerSlot(preferWarm: boolean): WorkerSlot {
 }
 
 function workerWriter(path: string, attach: readonly AttachedDatabase[]): SqliteWriter {
-  const slot = acquireWorkerSlot(attach.length > 0);
+  const poolable = testPoolScope.getStore() === true;
+  const slot = acquireWorkerSlot(attach.length > 0, poolable);
   const { worker } = slot;
   const pending = new Map<number, Pending>();
   const observers = new Set<SettlementObserver>();
@@ -652,14 +664,22 @@ function workerWriter(path: string, attach: readonly AttachedDatabase[]): Sqlite
         slot.onError = undefined;
         slot.onClose = undefined;
         if (
+          poolable &&
           closedCleanly &&
           !slot.errored &&
           !slot.closed &&
           idleWorkerPool.length < IDLE_WORKER_POOL_MAX
         ) {
           worker.unref();
-          idleWorkerPool.push(slot);
-          return;
+          // Yield past Bun's active `onmessage` microtask drain before
+          // returning the worker to the pool so immediate reuse never stalls
+          // subsequent replies.
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (!slot.errored && !slot.closed && idleWorkerPool.length < IDLE_WORKER_POOL_MAX) {
+            idleWorkerPool.push(slot);
+            return;
+          }
+          if (slot.closed) return;
         }
         // A statement the thread never finalized, an open transaction, an
         // error, or a full pool never returns to the pool: terminate the

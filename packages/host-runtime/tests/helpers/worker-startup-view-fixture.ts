@@ -406,7 +406,7 @@ export async function prepareFixtureNativeWorkerOutput(
   return prepareFixtureLaunchOutput(
     brain,
     createFixtureWorkerStartupView(options.startupView.root, {
-      storage: options.storage ?? options.startupView.storage,
+      storage: options.storage,
     }),
     options.areas,
   );

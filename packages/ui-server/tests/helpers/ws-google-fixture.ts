@@ -12,6 +12,7 @@ import { testPasswordHash } from "../../../../tests/helpers/test-password";
 import { createNativeJournalFixture } from "./native-journal-fixture.js";
 import { withCachedOrdinaryHostProbe } from "./boot-probe-cache.js";
 import { seedTestUiDb } from "./seed-ui-db.js";
+import { withSqliteWriterPoolForTest } from "../../src/db/write-worker.js";
 import { expect } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
 import {
@@ -326,24 +327,26 @@ export async function hostedTurn(
     const passwordHash = await testPasswordHash("the bow only Odysseus can string");
     const open = () =>
       withCachedOrdinaryHostProbe(() =>
-        createApp({
-          config: testServerConfig(
-            { brain, db: dbPath },
-            {
-              BRAIN_UI_NATIVE_BRAIN_SOCKET: broker!.socketPath,
-              AUTH_MODE: "password",
-              NODE_ENV: "test",
-              BRAIN_UI_PASSWORD_HASH: passwordHash,
-              COOKIE_SECRET,
-              BRAIN_UI_MODEL_DISCOVERY: "0",
-              BRAIN_UI_PRICING_DISCOVERY: "0",
-            },
-          ),
-          registry: createStaticBackendRegistry([backend], backend.id),
-          observability: createRecordingObservability(),
-          googleOverrides: { fetch: googleTokenFetch, hostEnv },
-          googleMcpFetch: fake.fetch,
-        } as Parameters<typeof createApp>[0]),
+        withSqliteWriterPoolForTest(() =>
+          createApp({
+            config: testServerConfig(
+              { brain, db: dbPath },
+              {
+                BRAIN_UI_NATIVE_BRAIN_SOCKET: broker!.socketPath,
+                AUTH_MODE: "password",
+                NODE_ENV: "test",
+                BRAIN_UI_PASSWORD_HASH: passwordHash,
+                COOKIE_SECRET,
+                BRAIN_UI_MODEL_DISCOVERY: "0",
+                BRAIN_UI_PRICING_DISCOVERY: "0",
+              },
+            ),
+            registry: createStaticBackendRegistry([backend], backend.id),
+            observability: createRecordingObservability(),
+            googleOverrides: { fetch: googleTokenFetch, hostEnv },
+            googleMcpFetch: fake.fetch,
+          } as Parameters<typeof createApp>[0]),
+        ),
       );
     app = await open();
     const sent: string[] = [];

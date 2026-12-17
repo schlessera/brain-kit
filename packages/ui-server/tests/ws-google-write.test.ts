@@ -22,6 +22,7 @@ import { testPasswordHash } from "../../../tests/helpers/test-password";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 import { withCachedOrdinaryHostProbe } from "./helpers/boot-probe-cache.js";
 import { seedTestUiDb } from "./helpers/seed-ui-db.js";
+import { withSqliteWriterPoolForTest } from "../src/db/write-worker.js";
 installFixtureNativeStartupViews();
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
@@ -308,47 +309,51 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
   const observability = createRecordingObservability();
   const passwordHash = await testPasswordHash("Odysseus strings the bow");
   app = await withCachedOrdinaryHostProbe(() =>
-    createApp({
-      config: testServerConfig(
-        { brain: brainPath, db: dbPath },
-        {
-          BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
-          HOST: "127.0.0.1",
-          AUTH_MODE: "password",
-          NODE_ENV: "test",
-          BRAIN_UI_PASSWORD_HASH: passwordHash,
-          COOKIE_SECRET: "odysseus-google-write-cookie-secret",
-          BRAIN_UI_MODEL_DISCOVERY: "0",
-          BRAIN_UI_PRICING_DISCOVERY: "0",
-        },
-      ),
-      googleMcpFetch: fake.fetch,
-      googleOverrides: { fetch: googleTokenFetch },
-      registry: createStaticBackendRegistry([backend], backend.id),
-      observability,
-      googlePreparedWrites: options.concrete
-        ? undefined
-        : {
-            "gmail.modify": async (_, call) => {
-              prepares++;
-              return googleModifyPrepared(call, () => {
-                // T5: inspect committed storage at the actual transport boundary.
-                expect(
-                  app.db.query("SELECT state FROM google_inverses WHERE session_id=?").get(SESSION),
-                  "GOOGLE_WS_INVERSE_BEFORE_DISPATCH",
-                ).toEqual({ state: "prepared" });
-                expect(
-                  queryGovernanceEvents(app.db, {
-                    kinds: ["google_reversible_action"],
-                    limit: 10,
-                  }).some((e) => e.sessionId === SESSION && e.payload.decision === "approved"),
-                  "GOOGLE_WS_DECISION_BEFORE_DISPATCH",
-                ).toBe(true);
-                dispatches++;
-              });
-            },
+    withSqliteWriterPoolForTest(() =>
+      createApp({
+        config: testServerConfig(
+          { brain: brainPath, db: dbPath },
+          {
+            BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
+            HOST: "127.0.0.1",
+            AUTH_MODE: "password",
+            NODE_ENV: "test",
+            BRAIN_UI_PASSWORD_HASH: passwordHash,
+            COOKIE_SECRET: "odysseus-google-write-cookie-secret",
+            BRAIN_UI_MODEL_DISCOVERY: "0",
+            BRAIN_UI_PRICING_DISCOVERY: "0",
           },
-    }),
+        ),
+        googleMcpFetch: fake.fetch,
+        googleOverrides: { fetch: googleTokenFetch },
+        registry: createStaticBackendRegistry([backend], backend.id),
+        observability,
+        googlePreparedWrites: options.concrete
+          ? undefined
+          : {
+              "gmail.modify": async (_, call) => {
+                prepares++;
+                return googleModifyPrepared(call, () => {
+                  // T5: inspect committed storage at the actual transport boundary.
+                  expect(
+                    app.db
+                      .query("SELECT state FROM google_inverses WHERE session_id=?")
+                      .get(SESSION),
+                    "GOOGLE_WS_INVERSE_BEFORE_DISPATCH",
+                  ).toEqual({ state: "prepared" });
+                  expect(
+                    queryGovernanceEvents(app.db, {
+                      kinds: ["google_reversible_action"],
+                      limit: 10,
+                    }).some((e) => e.sessionId === SESSION && e.payload.decision === "approved"),
+                    "GOOGLE_WS_DECISION_BEFORE_DISPATCH",
+                  ).toBe(true);
+                  dispatches++;
+                });
+              },
+            },
+      }),
+    ),
   );
   cleanups.push(() => closeHost({ app, broker, native }));
   options.prepare?.(app);
