@@ -149,8 +149,9 @@ export interface HandoffState {
   retryKeys: Record<string, string>;
   /** Mint or reuse the key for a Retry-on of `failedTurnId` on `providerId`. */
   retryKey(failedTurnId: string, providerId: string): string;
-  retryOutcome: RetryOnOutcome | null;
-  setRetryOutcome(outcome: RetryOnOutcome | null): void;
+  /** The last unanswered or refused one-click Retry-on of each source chat, by its id. */
+  retryOutcomes: Readonly<Record<string, RetryOnOutcome>>;
+  setRetryOutcome(sourceSessionId: string, outcome: RetryOnOutcome | null): void;
 
   open(
     sourceSessionId: string,
@@ -200,14 +201,18 @@ export function createHandoffStore(_env?: StoreEnvironment) {
       set((state) => ({ retryKeys: { ...state.retryKeys, [slot]: key } }));
       return key;
     },
-    retryOutcome: null,
-    setRetryOutcome: (retryOutcome) =>
+    retryOutcomes: {},
+    setRetryOutcome: (sourceSessionId, retryOutcome) =>
       set((state) => {
+        const { [sourceSessionId]: _old, ...others } = state.retryOutcomes;
+        const retryOutcomes = retryOutcome
+          ? { ...others, [sourceSessionId]: retryOutcome }
+          : others;
         // A refusal is final for its key: the next click is a new request.
-        if (retryOutcome?.kind !== "refused") return { retryOutcome };
+        if (retryOutcome?.kind !== "refused") return { retryOutcomes };
         const { [`${retryOutcome.failedTurnId}:${retryOutcome.providerId}`]: _, ...retryKeys } =
           state.retryKeys;
-        return { retryOutcome, retryKeys };
+        return { retryOutcomes, retryKeys };
       }),
 
     open: (sourceSessionId, handoffId, options) =>

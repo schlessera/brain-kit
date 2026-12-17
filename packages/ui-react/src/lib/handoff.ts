@@ -227,11 +227,20 @@ export function failedAsk(
     )
       return null;
     if (requestId && messages[index]!.requestId !== requestId) return null;
-    // Earlier failed attempts of the same request (a Retry that failed again) are that request, not another one.
+    // Earlier failed attempts of the same request (a Retry that failed again) are that request, not another one; an
+    // answered turn makes even the same words a new request, and an empty text (images only) is no identity. A row
+    // the host says is not exactly the request (`retryText`) merged an earlier message into it.
     const ask = messages[index]!;
-    const first = !messages
-      .slice(0, index)
-      .some((message) => message.role === "user" && message.content !== ask.content);
+    const earlier = messages.slice(0, index);
+    const first =
+      failure.retryText === undefined &&
+      (ask.content.trim() !== "" || !earlier.some((message) => message.role === "user")) &&
+      earlier.every((message) =>
+        message.role === "user"
+          ? message.content === ask.content
+          : message.failure !== undefined ||
+            (!message.content.trim() && message.toolCalls.length === 0),
+      );
     return { ask, first };
   }
   return null;
@@ -242,10 +251,20 @@ export function failedAsk(
  * to, not including, the failed message, which rides below the draft instead
  * and so never appears twice.
  */
-export function withoutFailedAsk(messages: readonly ChatMessage[]): ChatMessage[] {
+export function withoutFailedAsk(
+  messages: readonly ChatMessage[],
+  /** The request as the host holds it, when the row shows more than it (`retryText`). */
+  retained?: string,
+): ChatMessage[] {
   const last = messages.map((message) => message.role).lastIndexOf("user");
   if (last < 0) return [...messages];
-  const text = messages[last]!.content;
+  const row = messages[last]!;
+  // A row that merged an earlier message with the request keeps that earlier part for the draft.
+  if (retained !== undefined && row.content !== retained && row.content.endsWith(retained)) {
+    const before = row.content.slice(0, -retained.length).trim();
+    return [...messages.slice(0, last), ...(before ? [{ ...row, content: before }] : [])];
+  }
+  const text = row.content;
   let end = last;
   // An earlier attempt of the same request that failed too (a Retry that failed again) leaves with it.
   for (;;) {

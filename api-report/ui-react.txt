@@ -298,6 +298,7 @@ signatures (every public export and the types it is made of)
         failure?: TurnFailure;
         retryOfTurnId?: string;
         retrySentAt?: number;
+        retryText?: string;
         retried?: {
             offset: number;
             sentAt?: number;

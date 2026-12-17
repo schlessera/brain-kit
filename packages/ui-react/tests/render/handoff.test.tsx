@@ -1358,6 +1358,8 @@ describe("retry on another profile (#5692)", () => {
       requestIds?: { failure?: string; ask: string };
       /** The failure arrived live in this tab. */
       live?: boolean;
+      /** The host's text for the request, when the row before it merged an earlier message. */
+      retryText?: string;
     } = {},
   ) {
     const { root, socket } = setup();
@@ -1410,6 +1412,7 @@ describe("retry on another profile (#5692)", () => {
       retrySentAt: Date.parse("2026-07-12T09:14:00Z"),
       ...(opts.requestIds?.failure ? { requestId: opts.requestIds.failure } : {}),
       ...(opts.live ? { failureLive: true } : {}),
+      ...(opts.retryText ? { retryText: opts.retryText } : {}),
     };
     act(() =>
       root.stores.chat
@@ -1437,7 +1440,9 @@ describe("retry on another profile (#5692)", () => {
       ...document.querySelectorAll<HTMLElement>(
         '[data-turn-failure] [data-kit-turn-error-actions] [role="button"]',
       ),
-    ].map((button) => button.textContent?.trim());
+    ]
+      // A countdown moves between renders: only its shape is compared.
+      .map((button) => button.textContent?.trim().replace(/ in \d+s$/, " in Ns"));
 
   test("offers every other runnable profile, another backend's first, and never an unavailable one", () => {
     failedChat();
@@ -1458,7 +1463,7 @@ describe("retry on another profile (#5692)", () => {
     expect(actionLabels()).toEqual(without);
     expect(without.some((label) => label?.startsWith("Retry on"))).toBe(false);
     expect(without).toHaveLength(2);
-    expect(without[0]).toMatch(/^Retry · in \d+s$/);
+    expect(without[0]).toBe("Retry · in Ns");
     expect(without[1]).toBe("Copy details");
   });
 
@@ -1670,7 +1675,7 @@ describe("retry on another profile (#5692)", () => {
     );
     await flush();
     expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
-    expect(root.stores.handoff.getState().retryOutcome).toMatchObject({ kind: "refused" });
+    expect(root.stores.handoff.getState().retryOutcomes.src).toMatchObject({ kind: "refused" });
     expect(root.stores.handoff.getState().sheet).toBeNull();
   });
 
@@ -1679,6 +1684,62 @@ describe("retry on another profile (#5692)", () => {
     expect(retryLength(`${"a".repeat(1000)}\n…[149000 chars elided]`)).toBe(
       "150,000 characters, shortened here and sent in full",
     );
+  });
+
+  test("a merged row's review shows only the request the host holds below a draft of the rest", async () => {
+    failedChat({ retryText: "from this council transcript." });
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    expect(screen.q.getByRole("dialog", { name: "Retry on another profile" })).toBeTruthy();
+    expect(document.querySelector("[data-retried-message] .whitespace-pre-wrap")!.textContent).toBe(
+      "from this council transcript.",
+    );
+    expect(textarea().value).toContain("Draft a pre-call brief");
+    expect(textarea().value).not.toContain("council transcript");
+  });
+
+  test("a refusal on one profile leaves another profile's one-click retry as it was", async () => {
+    const { socket } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const first = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        requestId: first.requestId,
+        message: "pi can't take this message's images. Choose another profile.",
+      }),
+    );
+    await flush();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Claude Sonnet (team)" }));
+    await flush();
+    expect(screen.q.queryByRole("dialog")).toBeNull();
+    const second = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(second).toMatchObject({ text: "", providerId: "sonnet-team" });
+  });
+
+  test("an outcome belongs to its own chat: a Retry-on elsewhere never clears it", () => {
+    const { root } = failedChat();
+    const outcome = (sourceSessionId: string) => ({
+      failedTurnId: `turn-${sourceSessionId}`,
+      providerId: "codex",
+      kind: "uncertain" as const,
+      sourceSessionId,
+      handoffId: `h-${sourceSessionId}-0001`,
+      retry: {
+        failedTurnId: `turn-${sourceSessionId}`,
+        providerId: "codex",
+        verbatim: true,
+        text: "x",
+      },
+    });
+    act(() => root.stores.handoff.getState().setRetryOutcome("src", outcome("src")));
+    act(() => root.stores.handoff.getState().setRetryOutcome("other", null));
+    act(() => root.stores.handoff.getState().setRetryOutcome("other", outcome("other")));
+    expect(root.stores.handoff.getState().retryOutcomes.src).toMatchObject({
+      sourceSessionId: "src",
+    });
   });
 
   test("a refused one-click retry says why, and the next click opens the review", async () => {
@@ -1850,6 +1911,29 @@ describe("a request that failed again on Retry (#5692)", () => {
       "Telemachus.",
     ]);
     expect(failedAsk(later, later[5]!.id)).toMatchObject({ first: false });
+  });
+
+  test("the same words after an answer, or a second image-only request, are not the first", () => {
+    const answered = [
+      message("user", "Continue"),
+      message("assistant", "Done."),
+      message("user", "Continue"),
+      failed(),
+    ];
+    expect(failedAsk(answered, answered[3]!.id)).toMatchObject({ first: false });
+    const images = [message("user", ""), failed(), message("user", ""), failed()];
+    expect(failedAsk(images, images[3]!.id)).toMatchObject({ first: false });
+  });
+
+  test("a merged row keeps its earlier part in the draft, and the request is what the host holds", () => {
+    const messages = [
+      message("user", "Who called the council?\n\nDraft a pre-call brief."),
+      { ...failed(), retryText: "Draft a pre-call brief." },
+    ];
+    expect(failedAsk(messages, messages[1]!.id)).toMatchObject({ first: false });
+    expect(withoutFailedAsk(messages, "Draft a pre-call brief.").map((m) => m.content)).toEqual([
+      "Who called the council?",
+    ]);
   });
 
   test("a resent Retry-on first message reads as the retried one live, as its replay will", async () => {

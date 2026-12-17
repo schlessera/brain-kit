@@ -1831,6 +1831,7 @@ const historyMessageSchema = z.looseObject({
   runtimeNotice: runtimeNoticeSchema.optional().catch(undefined),
   retryOfTurnId: id.optional().catch(undefined),
   retrySentAt: z.number().int().nonnegative().optional().catch(undefined),
+  retryText: z.string().max(MAX_PROMPT_CHARS).optional().catch(undefined),
   retried: z
     .looseObject({
       offset: z.number().int().nonnegative(),

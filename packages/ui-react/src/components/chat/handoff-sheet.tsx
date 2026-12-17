@@ -218,7 +218,7 @@ function RetryOnSend({
   useEffect(() => {
     if (phase.kind !== "refused" && phase.kind !== "uncertain") return;
     const store = root.stores.handoff.getState();
-    store.setRetryOutcome({
+    store.setRetryOutcome(sourceSessionId, {
       failedTurnId: retry.failedTurnId,
       providerId: retry.providerId,
       kind: phase.kind,
@@ -347,7 +347,7 @@ function HandoffReview({
   const take = useCallback(
     (chat: Parameters<typeof snapshotSource>[0]): HandoffSnapshot => {
       const taken = snapshotSource(chat, runState);
-      return retry ? { ...taken, messages: withoutFailedAsk(taken.messages) } : taken;
+      return retry ? { ...taken, messages: withoutFailedAsk(taken.messages, retry.text) } : taken;
     },
     [retry, runState],
   );

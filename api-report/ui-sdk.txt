@@ -20006,6 +20006,7 @@ signatures (every public export and the types it is made of)
         runtimeNotice?: RuntimeNotice;
         retryOfTurnId?: string;
         retrySentAt?: number;
+        retryText?: string;
         retried?: {
             offset: number;
             sentAt?: number;

@@ -94,11 +94,18 @@ export function saveMessageSource(
  * when the request, or a Retry of it, is all the chat ever sent.
  */
 export function recordsOtherText(db: Database, sessionId: string, text: string): boolean {
-  return (
+  if (
     db
       .query("SELECT 1 FROM message_sources WHERE session_id = ? AND text_hash != ? LIMIT 1")
       .get(sessionId, messageTextHash(text)) !== null
-  );
+  )
+    return true;
+  // An empty text is no identity: two image-only requests share it, so only one such message is proven the same.
+  if (text.trim()) return false;
+  const row = db
+    .query("SELECT COUNT(*) AS n FROM message_sources WHERE session_id = ?")
+    .get(sessionId) as { n: number };
+  return row.n > 1;
 }
 
 export function saveEffectiveThinkingLevel(

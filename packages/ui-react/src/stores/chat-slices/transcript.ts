@@ -529,6 +529,7 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
     failure: m.failure ?? base.failure,
     retryOfTurnId: m.failure ? m.retryOfTurnId : base.retryOfTurnId,
     retrySentAt: m.failure ? m.retrySentAt : base.retrySentAt,
+    retryText: m.failure ? m.retryText : base.retryText,
     failureLive: m.failure ? undefined : base.failureLive,
     files: m.files ?? base.files,
     attachmentFiles: m.attachmentFiles ?? base.attachmentFiles,

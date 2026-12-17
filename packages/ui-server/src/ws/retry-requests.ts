@@ -240,12 +240,16 @@ export function attachRetryRequest(
     (last.turnId !== undefined && last.turnId !== original.turnId)
   )
     return messages;
+  // A transcript may merge the request into one row with an earlier message (#5692): the replay then says which
+  // text the host holds, so nothing else is shown as the request.
+  const ask = messages.findLast((message) => message.role === "user");
   return [
     ...messages.slice(0, -1),
     {
       ...last,
       retryOfTurnId: original.turnId,
       ...(original.sentAt !== undefined ? { retrySentAt: original.sentAt } : {}),
+      ...(ask && ask.content !== original.request.text ? { retryText: original.request.text } : {}),
     },
   ];
 }

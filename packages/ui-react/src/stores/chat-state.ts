@@ -133,6 +133,8 @@ export interface ChatMessage {
   retryOfTurnId?: string;
   /** When that retained original was first sent (#5692); absent when unknown. */
   retrySentAt?: number;
+  /** The retained request's text when the row before this failure is not exactly it (#5692). */
+  retryText?: string;
   /**
    * On a Retry-on destination's first user message (#5692): where the retried
    * request starts in `content` (0 when it was sent verbatim), and when it was

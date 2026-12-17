@@ -113,6 +113,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
           ...(msg.retryOfTurnId && msg.retrySentAt !== undefined
             ? { retrySentAt: msg.retrySentAt }
             : {}),
+          ...(msg.retryOfTurnId && msg.retryText !== undefined ? { retryText: msg.retryText } : {}),
         }
       : {}),
     // A Retry-on destination's first message (#5692), within its own text.

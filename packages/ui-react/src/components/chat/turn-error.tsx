@@ -83,16 +83,15 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
   );
   // This failure's last one-click Retry-on, by its handle, or, once a replay dropped the handle (the host consumed
   // the request, perhaps for that very Retry-on), by the latest failure of its source chat.
-  const retryOutcome = useHandoffStore((s) =>
-    s.retryOutcome &&
-    (message.retryOfTurnId
-      ? s.retryOutcome.failedTurnId === message.retryOfTurnId
-      : latest &&
-        s.retryOutcome.sourceSessionId === sessionId &&
-        message.turnId === s.retryOutcome.failedTurnId)
-      ? s.retryOutcome
-      : null,
-  );
+  const retryOutcome = useHandoffStore((s) => {
+    const outcome = sessionId ? s.retryOutcomes[sessionId] : undefined;
+    return outcome &&
+      (message.retryOfTurnId
+        ? outcome.failedTurnId === message.retryOfTurnId
+        : latest && message.turnId === outcome.failedTurnId)
+      ? outcome
+      : null;
+  });
   const checkLabel = (providerId: string) =>
     available.find((profile) => profile.id === providerId)?.label ?? "the other profile";
   const asked = failedAsk(messages, message.id);
@@ -112,14 +111,15 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     const failedTurnId = message.retryOfTurnId;
     // A chat's first message goes over as it was, in one click; any later one is reviewed first. So is one the host
     // refused to send as it was (it may know of an earlier message this view does not show): the next click reviews.
-    const verbatim = asked.first && retryOutcome?.kind !== "refused";
-    store.setRetryOutcome(null);
+    const verbatim =
+      asked.first && !(retryOutcome?.kind === "refused" && retryOutcome.providerId === providerId);
+    store.setRetryOutcome(sessionId, null);
     store.open(sessionId, verbatim ? store.retryKey(failedTurnId, providerId) : mintHandoffId(), {
       retry: {
         failedTurnId,
         providerId,
         verbatim,
-        text: asked.ask.content,
+        text: message.retryText ?? asked.ask.content,
         ...(asked.ask.attachmentFiles?.length
           ? { attachmentFiles: asked.ask.attachmentFiles }
           : {}),
@@ -207,7 +207,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
             disabled: busy || !connected || retryingOn !== null,
             onClick: () => {
               const store = root.stores.handoff.getState();
-              store.setRetryOutcome(null);
+              store.setRetryOutcome(retryOutcome.sourceSessionId, null);
               store.open(retryOutcome.sourceSessionId, retryOutcome.handoffId, {
                 retry: { ...retryOutcome.retry, checkOnly: true },
               });

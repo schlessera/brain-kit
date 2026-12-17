@@ -465,14 +465,22 @@ export async function startHandoff(
       const sourceBackend = await host.registry.getBackendForSession(sourceBackendId);
       const history = await sourceBackend.getHistory(handoff.sourceSessionId);
       await host.historySettled();
-      const asks = host
-        .prepareHistory(handoff.sourceSessionId, history)
-        .filter((message) => message.role === "user");
+      const prepared = host.prepareHistory(handoff.sourceSessionId, history);
+      const asks = prepared.filter((message) => message.role === "user");
       sourceTurns = asks.length;
+      // The same request every time, and never answered: an answered turn makes even the same words a new request.
+      // An empty text (images only) is no identity, so it is proven only once.
       onlyRequest =
         retained !== null &&
         asks.length > 0 &&
-        asks.every((message) => message.content === retained!.request.text);
+        (retained.request.text.trim() !== "" || asks.length === 1) &&
+        asks.every((message) => message.content === retained!.request.text) &&
+        prepared.every(
+          (message) =>
+            message.role === "user" ||
+            message.failure !== undefined ||
+            (!message.content.trim() && message.toolCalls.length === 0),
+        );
     } catch {
       /* the marker goes at the end */
     }

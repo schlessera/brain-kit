@@ -67,9 +67,11 @@ async function harness(options: { piTakesImages?: boolean } = {}) {
     req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
     const history = histories.get(sessionId) ?? [];
     history.push({ role: "user", content: req.prompt, toolCalls: [] });
-    history.push({ role: "assistant", content: "", toolCalls: [] });
+    // A failed turn answers nothing; a successful one answers.
+    const fails = script.failNext.delete(backendId);
+    history.push({ role: "assistant", content: fails ? "" : "Done.", toolCalls: [] });
     histories.set(sessionId, history);
-    if (script.failNext.delete(backendId)) {
+    if (fails) {
       req.bridge.emit({
         type: "result",
         sessionId,
@@ -408,6 +410,7 @@ async function harness(options: { piTakesImages?: boolean } = {}) {
       { type: "server_hello" }
     >,
     script,
+    send,
     histories,
     uploadMany,
     vanishPi: () => {
@@ -1045,4 +1048,81 @@ test("a first message whose Retry failed again is still the chat's first, and go
   });
   expect(answer.type, JSON.stringify(answer)).toBe("result");
   expect(h.starts.pi[0]!.prompt).toBe("Summon the council.");
+});
+
+test("the same words sent again after an answer are a new request, which is reviewed", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", earlier: "Continue", text: "Continue" });
+  const answer = await h.retryOn({
+    handoffId: "h-council-23",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+});
+
+test("a second image-only request is not the first, though its empty text matches", async () => {
+  const h = await harness();
+  const first = await h.failedChat({ profile: "claude", text: "", image: true });
+  // Another image-only request in the same chat, which fails too and is retained in its place.
+  h.script.failNext.add("claude");
+  const seen = h.frames.length;
+  h.send({
+    type: "chat_message",
+    text: "",
+    sessionId: first.sessionId,
+    requestId: "second-image",
+    attachments: [{ mediaType: "image/png", data: PIXEL }],
+  });
+  let failed: { retryOfTurnId?: string } | undefined;
+  await until(() => {
+    failed = h.frames
+      .slice(seen)
+      .find((f) => f.type === "result" && f.sessionId === first.sessionId) as typeof failed;
+    return failed !== undefined;
+  });
+  await until(
+    () =>
+      (
+        h.t.app.db
+          .query("SELECT turn_id FROM retry_requests WHERE session_id = ?")
+          .get(first.sessionId) as { turn_id: string } | null
+      )?.turn_id === failed!.retryOfTurnId,
+  );
+  const answer = await h.retryOn({
+    handoffId: "h-council-24",
+    sourceSessionId: first.sessionId,
+    failedTurnId: failed!.retryOfTurnId!,
+    providerId: "pi",
+  });
+  expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+});
+
+test("a replay whose row merged an earlier message says which text the host holds as the request", async () => {
+  const h = await harness();
+  const source = await h.failedChat({
+    profile: "claude",
+    earlier: "Who called the council?",
+    text: "Draft a pre-call brief.",
+  });
+  h.histories.set(source.sessionId, [
+    { role: "user", content: "Who called the council?\n\nDraft a pre-call brief.", toolCalls: [] },
+    { role: "assistant", content: "", toolCalls: [], failure: { ...LIMIT } },
+  ]);
+  const [, failure] = await h.replay(source.sessionId);
+  expect(failure).toMatchObject({
+    retryOfTurnId: source.failedTurnId,
+    retryText: "Draft a pre-call brief.",
+  });
+  // Unmerged, the row is the request and no text is repeated.
+  h.histories.set(source.sessionId, [
+    { role: "user", content: "Draft a pre-call brief.", toolCalls: [] },
+    { role: "assistant", content: "", toolCalls: [], failure: { ...LIMIT } },
+  ]);
+  const [, plain] = await h.replay(source.sessionId);
+  expect(plain!.retryOfTurnId).toBe(source.failedTurnId);
+  expect(plain!.retryText).toBeUndefined();
 });

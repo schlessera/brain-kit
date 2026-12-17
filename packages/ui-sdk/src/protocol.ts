@@ -1402,6 +1402,11 @@ export interface SessionHistoryMessage {
    */
   retrySentAt?: number;
   /**
+   * With `retryOfTurnId` (additive; #5692): the retained request's text, only when the user message replayed before
+   * this failure is not exactly it (a transcript that merged it with an earlier message). Absent otherwise.
+   */
+  retryText?: string;
+  /**
    * On a Retry-on destination's first user message (additive; #5692): it
    * carries a request that failed in its source chat. `offset` is where that
    * request's text starts in `content`: 0 when the message is the request
