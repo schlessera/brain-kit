@@ -416,3 +416,55 @@ test("an initialized repository without an initial commit refuses saving before 
   expect(existsSync(join(root, "settings/catalog.json"))).toBe(false);
   expect(git(root, "status", "--porcelain")).not.toContain("settings/catalog.json");
 });
+
+test("read-only module settings skips git log without a saved migration target and preserves migrated provenance when present", async () => {
+  const root = fixture();
+  initializeGit(root);
+
+  // Module without migration.target: reading settings does not invoke `git log`.
+  const binDir = join(root, "fake-bin");
+  mkdirSync(binDir, { recursive: true });
+  const gitCallsFile = join(root, "git-calls.log");
+  const realGit = Bun.which("git")!;
+  writeFileSync(
+    join(binDir, "git"),
+    `#!/bin/sh\necho "$*" >> "${gitCallsFile}"\nexec "${realGit}" "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const prevPath = process.env.PATH;
+  try {
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    const { initContext } = await import("../src/lib/context.js");
+    const { getModuleSettings } = await import("../src/lib/module-settings.js");
+    const brain = await initContext({ root });
+    const snapshot = getModuleSettings(brain, "catalog");
+    expect(snapshot.module).toBe("catalog");
+    const logged = existsSync(gitCallsFile) ? readFileSync(gitCallsFile, "utf8") : "";
+    expect(logged).not.toContain("log -1");
+
+    // Module WITH migration.target and a saved settings file committed by migration still reports migrated provenance.
+    const migratedRoot = fixture();
+    initializeGit(migratedRoot);
+    const manifestPath = join(migratedRoot, "modules/catalog/module.ts");
+    writeFileSync(
+      manifestPath,
+      readFileSync(manifestPath, "utf8").replace(
+        'name: "catalog",',
+        'name: "catalog", settings: { fields: [], migration: { label: "Move", target: "limit", plan: () => ({ values: { limit: 9 }, changes: [], details: {} }) } },',
+      ),
+    );
+    mkdirSync(join(migratedRoot, "settings"), { recursive: true });
+    writeFileSync(join(migratedRoot, "settings/catalog.json"), JSON.stringify({ limit: 9 }));
+    git(migratedRoot, "add", "settings/catalog.json", "modules/catalog/module.ts");
+    git(migratedRoot, "commit", "-m", "brain: migrate catalog settings");
+    if (existsSync(gitCallsFile)) rmSync(gitCallsFile);
+
+    const migratedBrain = await initContext({ root: migratedRoot });
+    const migratedSnapshot = getModuleSettings(migratedBrain, "catalog");
+    expect(migratedSnapshot.provenance.limit).toBe("migrated");
+    expect(readFileSync(gitCallsFile, "utf8")).toContain("log -1");
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});

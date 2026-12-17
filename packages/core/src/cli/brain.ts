@@ -6,8 +6,7 @@
  */
 
 import { Console } from "node:console";
-
-import { runBrainCli } from "./main.js";
+import { packageVersion } from "../package-version.js";
 
 // Bun's native console can bypass the stream's pending-write accounting after
 // process.stdout is initialized. Use the stream-backed Console so its writes,
@@ -52,4 +51,10 @@ async function finish(code: number): Promise<void> {
   process.exit(outputError ? 2 : code);
 }
 
-runBrainCli(process.argv.slice(2)).then(finish);
+const argv = process.argv.slice(2);
+if (argv[0] === "--version" || argv[0] === "-v") {
+  console.log(packageVersion());
+  void finish(0);
+} else {
+  void import("./main.js").then(({ runBrainCli }) => runBrainCli(argv)).then(finish);
+}
