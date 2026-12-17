@@ -101,6 +101,24 @@ describe("safety admission causes (#5711)", () => {
     expect(safetyAdmissionRefusalCause(undefined)).toBeNull();
   });
 
+  test("a host denial that already names its cause keeps it after approval revalidation", async () => {
+    let current = HEALTHY;
+    const decision = await requestToolPermission(
+      {
+        admissionSafety: view(() => current),
+        requestPermission: async () => {
+          current = { ...HEALTHY, evidenceRevision: "2" };
+          return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_pending };
+        },
+      },
+      { toolUseId: "oar-2", toolName: "Bash", input: { command: "ls" } },
+    );
+    expect(decision, "CLASSIFIED_DENIAL_KEPT").toEqual({
+      behavior: "deny",
+      message: SAFETY_ADMISSION_REFUSALS.recording_pending,
+    });
+  });
+
   test("an approval whose authority moved while recording was lost refuses as authority_changed", async () => {
     let current = HEALTHY;
     const decision = await requestToolPermission(

@@ -7,6 +7,7 @@ import type { BackendBridge, PermissionDecision } from "@schlessera/brain-ui-sdk
 import {
   SAFETY_ADMISSION_REFUSALS,
   safetyChangeCause,
+  safetySnapshotCause,
   sameAuthority,
   sameSafetyAdmission,
   STALE_SAFETY_ADMISSION,
@@ -111,9 +112,13 @@ export function createPermissions(
           !sameSafetyAdmission(req.admissionSnapshot, snapshot)
         ) {
           if (!hostSnapshot || !sameSafetyAdmission(req.admissionSnapshot, hostSnapshot)) {
-            // The cause is what differs from the live host state (#5711).
+            // The cause is what differs from the live host state (#5711): authority
+            // first, then the call's own causal view, then any other change.
+            const live = hostSnapshot ?? snapshot;
             const cause =
-              safetyChangeCause(req.admissionSnapshot, hostSnapshot ?? snapshot) ??
+              (sameAuthority(live, req.admissionSnapshot) ? null : "authority_changed") ??
+              safetySnapshotCause(snapshot) ??
+              safetyChangeCause(req.admissionSnapshot, live) ??
               "evidence_changed";
             return Promise.resolve({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS[cause] });
           }
@@ -619,7 +624,15 @@ export function createPermissions(
             behavior: "deny" as const,
             message: SAFETY_ADMISSION_REFUSALS.recording_pending,
           };
-        if (!settled) return { behavior: "deny" as const, message: STALE_SAFETY_ADMISSION };
+        // The wait ran out (a binding that settled only after its deadline included):
+        // a turn still current waited on recording, one no longer current lost its authority.
+        if (!settled)
+          return {
+            behavior: "deny" as const,
+            message: ctx.current()
+              ? SAFETY_ADMISSION_REFUSALS.recording_pending
+              : STALE_SAFETY_ADMISSION,
+          };
         return requestPermission(req);
       });
     },

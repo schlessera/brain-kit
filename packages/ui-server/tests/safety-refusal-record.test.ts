@@ -274,3 +274,17 @@ describe("a governance record attached to a safety refusal (#5711)", () => {
     expect(episode?.signature).toEndWith("|permission_denied outward git_push refused");
   });
 });
+
+test("the same refusal reported twice for one call is recorded once (#5711)", () => {
+  const turn = recorded("turn-twice");
+  turn.recorder.observeFrame({ type: "tool_use_start", toolUseId: "e1", toolName: "Edit" });
+  for (let i = 0; i < 2; i++)
+    turn.recorder.observeActivity({
+      kind: "permission_denied",
+      toolUseId: "e1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.call_invalid,
+    });
+  turn.recorder.finish("success");
+  expect(turn.events("approval_decision"), "ONE_REFUSAL_RECORD_PER_CALL").toHaveLength(1);
+});

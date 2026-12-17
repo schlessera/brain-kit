@@ -988,3 +988,22 @@ test("a permission refused for safety is reported even without a collector (#571
     },
   ]);
 });
+
+test("a permission request carrying an after-effect phase is still an admission refusal and reported (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch } = harness({}, { ...unreadable(reported), inputSafety: undefined });
+  await dispatch(
+    rpc("permission", "read_file", { path: "notes/ithaca.md", phase: "write_end" }, "call-phase"),
+  ).then(
+    () => {},
+    () => {},
+  );
+  expect(reported, "PI_PERMISSION_PHASE_IGNORED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-phase",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    },
+  ]);
+});

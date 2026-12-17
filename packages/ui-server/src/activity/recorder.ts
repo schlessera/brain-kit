@@ -1127,6 +1127,9 @@ export function createTurnRecorder(
             // A safety admission refusal is one of the host's fixed texts, so
             // its cause is read from that exact text and nothing else (#5711).
             const safetyCause = safetyAdmissionRefusalCause(event.reason);
+            // One refusal record per call: a backend whose parallel hooks were
+            // abandoned can report the same refusal again (#5711).
+            if (calls.get(event.toolUseId)?.denied) break;
             traceDenial(event.toolUseId, event.reason ?? null, safetyCause);
             store.appendEvent(event.toolUseId, "approval_decision", {
               decision: "deny",

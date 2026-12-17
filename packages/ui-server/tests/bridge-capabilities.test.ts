@@ -3,7 +3,7 @@
  * (#2516). The composed bridge keeps its turn-level suites
  * (`ws-claude-effects`, `provider-mask-bridge`, `inbox-bridge-tools`).
  */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -958,6 +958,73 @@ test("a reused call id keeps its call_invalid refusal through the host permissio
         input: { command: "ls" },
       }),
       "REUSED_ID_KEEPS_CALL_INVALID",
+    ).toEqual({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.call_invalid });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a session binding that settles only after its deadline refuses as recording pending while the turn is current (#5711)", async () => {
+  const f = fixture();
+  const clock = spyOn(Date, "now");
+  try {
+    let reads = 0;
+    const binding = new Promise<void>(() => {});
+    // Pending for the entry check and the bounded wait, settled by the time the wait's outcome is read.
+    Object.defineProperty(f.ctx.sessionBinding, "pending", {
+      configurable: true,
+      get: () => (reads++ < 2 ? binding : undefined),
+    });
+    // The deadline is set at 0; every later reading is long past it.
+    clock.mockImplementationOnce(() => 0).mockImplementation(() => 1_000_000_000);
+    const bridge = createPermissions(f.ctx, () => ({}) as BackendBridge);
+    expect(
+      await bridge.requestPermission!({
+        toolUseId: "raft",
+        toolName: "Bash",
+        input: { command: "ls" },
+      }),
+      "LATE_BINDING_IS_RECORDING_PENDING",
+    ).toEqual({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_pending });
+  } finally {
+    clock.mockRestore();
+    f.cleanup();
+  }
+});
+
+test("stale caller metadata names the call's own invalid causal view before an evidence change (#5711)", async () => {
+  const f = fixture();
+  try {
+    const healthy = {
+      evidenceRevision: "2",
+      trustRevision: "1",
+      authorityEpoch: "1",
+      scope: "raft",
+      policyHash: null,
+      restricted: false,
+      recordingAvailable: true,
+      recordingPending: false,
+      operationRecordingAvailable: true,
+      authorityCurrent: true,
+    };
+    const bridge = {
+      admissionSafety: { read: () => healthy, subscribe: () => () => {} },
+      inputSafety: {
+        forAdmission: () => ({
+          read: () => ({ ...healthy, recordingAvailable: false, callAdmissionValid: false }),
+          subscribe: () => () => {},
+        }),
+      },
+    } as unknown as BackendBridge;
+    const permissions = createPermissions(f.ctx, () => bridge);
+    expect(
+      await permissions.requestPermission!({
+        toolUseId: "raft",
+        toolName: "Bash",
+        input: { command: "ls" },
+        admissionSnapshot: { ...healthy, evidenceRevision: "1" },
+      }),
+      "STALE_METADATA_NAMES_CALL_INVALID",
     ).toEqual({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.call_invalid });
   } finally {
     f.cleanup();

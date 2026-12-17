@@ -2,6 +2,7 @@ import type { BackendBridge, PermissionDecision, PermissionRequest } from "./bac
 import {
   type AdmissionSafetySnapshot,
   SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusalCause,
   sameAuthority,
   safetyChangeCause,
   safetySnapshotCause,
@@ -367,8 +368,11 @@ async function requestGuardedPermission(
     };
   }
   const decision = await bridge.requestPermission(guarded);
+  // A host denial that already names its safety cause keeps it (#5711).
+  const classified =
+    decision.behavior === "deny" && safetyAdmissionRefusalCause(decision.message) !== null;
   try {
-    if (bridge.admissionSafety && guarded.admissionSnapshot) {
+    if (bridge.admissionSafety && guarded.admissionSnapshot && !classified) {
       if (networkCard) {
         // Network taint cards own their card-revision & class-set fence (#4966);
         // only authority or non-pending / failed-operation recording loss fails closed here.

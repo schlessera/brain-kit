@@ -670,8 +670,10 @@ export function createPiWorkerRpcDispatcher(
     // is attached (#5711). A file check after the operation ran is no admission refusal.
     const reportable =
       ["permission", "admission", "lock", "fileObservation"].includes(msg.method) &&
-      msg.input.phase !== "read_end" &&
-      msg.input.phase !== "write_end";
+      !(
+        msg.method === "fileObservation" &&
+        (msg.input.phase === "read_end" || msg.input.phase === "write_end")
+      );
     const report = (reason: unknown) => {
       if (reportable) reportSafetyRefusal(context.turn.bridge, msg.toolCallId, reason);
     };
