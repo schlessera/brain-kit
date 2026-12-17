@@ -161,6 +161,24 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
       }
       return review(prepared);
     },
+    /**
+     * Whether a prepared review still applies to the current policy (#5687
+     * review 6). Another rule saved since makes it stale: its confirm would
+     * publish nothing, so the card asks for a fresh review instead.
+     */
+    async current(principalId: string, requestId: string): Promise<boolean> {
+      try {
+        const base = settings.reviewBase(principalId, requestId);
+        const policy = await settings.list(principalId);
+        return (
+          !policy.error &&
+          policy.revision === base.expectedTrustRevision &&
+          policy.policyHash === base.expectedPolicyHash
+        );
+      } catch {
+        return false;
+      }
+    },
     /** The card a prepared review belongs to; throws for an unknown or foreign request. */
     binding(principalId: string, requestId: string): NetworkRuleBinding | undefined {
       return settings.networkRule(principalId, requestId);

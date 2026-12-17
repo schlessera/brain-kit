@@ -246,6 +246,41 @@ describe("Always allow this host in the network stack (#5687)", () => {
     }
   });
 
+  test("a confirm the host found stale closes with its refusal, and choosing again asks for a fresh review", () => {
+    const { root, sent, view } = openStack();
+    try {
+      fireEvent.click(view.getByText("Always allow this host"));
+      act(() => {
+        root.stores.chat.getState().applyNetworkRuleReview({
+          type: "network_rule_review",
+          toolUseId: "net-1",
+          review,
+        });
+      });
+      act(() => {
+        root.stores.chat.getState().applyNetworkRuleReview({
+          type: "network_rule_review",
+          toolUseId: "net-1",
+          refused: { code: "review_stale" },
+        });
+      });
+      expect(
+        view.container.querySelector("[data-kit-network-rule-confirm]"),
+        "STALE_CONFIRM_CLOSES",
+      ).toBeNull();
+      expect(
+        view.getByText("Your rules changed since this was prepared. Choose again to review it."),
+      ).toBeTruthy();
+      fireEvent.click(view.getByText("Always allow this host"));
+      expect(
+        sent.filter((m) => m.type === "network_rule_prepare"),
+        "CHOOSING_AGAIN_ASKS",
+      ).toHaveLength(2);
+    } finally {
+      root.dispose();
+    }
+  });
+
   test("a card the host does not offer it on draws no choice, and an unasked review is dropped", () => {
     const { root, sent, view } = openStack({ recipientRule: undefined });
     try {

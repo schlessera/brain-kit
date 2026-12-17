@@ -230,7 +230,11 @@ async function openRuleHarness(
     turns.push(opened);
     return opened;
   };
-  const taint = (turnId: string, sessionId: string) =>
+  const taint = (
+    turnId: string,
+    sessionId: string,
+    source: "web_fetch" | "chat_attachment" = "web_fetch",
+  ) =>
     writes.firstTaint({
       turnId,
       sessionId,
@@ -239,8 +243,8 @@ async function openRuleHarness(
       profile: "governed",
       kind: "taint",
       payload: {
-        source: "web_fetch",
-        tool: "WebFetch",
+        source,
+        tool: source === "web_fetch" ? "WebFetch" : null,
         detail: "https://untrusted.invalid/page",
         occurrence: occurrence(
           `binding-${turnId}`,
@@ -576,6 +580,85 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
         island.stop(true);
         await h.close();
       }
+    }
+  });
+
+  test("new evidence caught at the publication fence publishes nothing and expires the card as a safety change, not a failed save", async () => {
+    const h = await openRuleHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    try {
+      const a = await h.openTurn("turn-a", "chat-a");
+      await h.taint("turn-a", "chat-a");
+      await h.writer.idle();
+      const waiting = connectViaProxy(a.egress.socketPath, `127.0.0.2:${island.port}`);
+      await waitFor(() => h.cards().length === 1, "card");
+      const card = h.cards()[0]!;
+      const review = (await h.prepare(card)).review!;
+      // A new kind of untrusted input lands while the rule is being written.
+      h.setCheckpoint(async (stage) => {
+        if (stage !== "writing") return;
+        h.setCheckpoint(undefined);
+        await h.taint("turn-a", "chat-a", "chat_attachment");
+        await h.writer.idle();
+      });
+      await h.confirm(card, review);
+      expect(await waiting, "FENCED_CONFIRM_ADMITS_NOTHING").toStartWith("HTTP/1.1 403");
+      expect(h.policyRules(), "FENCED_CONFIRM_PUBLISHES_NOTHING").toEqual([]);
+      await waitFor(
+        () => h.resolutions().some((r) => r.toolUseId === card.toolUseId),
+        "the card settles",
+      );
+      expect(
+        h.resolutions().find((r) => r.toolUseId === card.toolUseId),
+        "FENCED_CONFIRM_IS_A_SAFETY_CHANGE",
+      ).toMatchObject({
+        outcome: "expired",
+        expiryCause: "safety_changed",
+        reason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
+      });
+    } finally {
+      island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a confirm whose review another saved rule made stale keeps its card pending and asks for a fresh review", async () => {
+    const h = await openRuleHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    const other = Bun.serve({ hostname: "127.0.0.3", port: 0, fetch: () => new Response("ok") });
+    try {
+      const a = await h.openTurn("turn-a", "chat-a");
+      await h.taint("turn-a", "chat-a");
+      await h.writer.idle();
+      const first = connectViaProxy(a.egress.socketPath, `127.0.0.2:${island.port}`);
+      const second = connectViaProxy(a.egress.socketPath, `127.0.0.3:${other.port}`);
+      await waitFor(() => new Set(h.cards().map((c) => c.toolUseId)).size === 2, "two cards");
+      const [one, two] = [...new Map(h.cards().map((c) => [c.toolUseId, c])).values()];
+      // Both reviews prepared, then the first saved: the second's base is gone.
+      const oneReview = (await h.prepare(one!)).review!;
+      const staleReview = (await h.prepare(two!)).review!;
+      await h.confirm(one!, oneReview);
+      expect(await first).toStartWith("HTTP/1.1 200");
+      const before = h.reviews().length;
+      await h.confirm(two!, staleReview);
+      expect(h.policyRules(), "STALE_CONFIRM_PUBLISHES_NOTHING").toHaveLength(1);
+      expect(
+        h.host.coordinator.pendingApprovals.has(two!.toolUseId),
+        "STALE_CONFIRM_LEAVES_THE_CARD_PENDING",
+      ).toBe(true);
+      expect(h.reviews().slice(before), "STALE_CONFIRM_ASKS_FOR_A_FRESH_REVIEW").toEqual([
+        expect.objectContaining({ toolUseId: two!.toolUseId, refused: { code: "review_stale" } }),
+      ]);
+      // A fresh review for the same card applies.
+      const fresh = (await h.prepare(h.latest(two!.toolUseId))).review!;
+      expect(fresh.requestId, "FRESH_REVIEW_IS_NEW").not.toBe(staleReview.requestId);
+      await h.confirm(two!, fresh);
+      expect(await second, "FRESH_REVIEW_ADMITS").toStartWith("HTTP/1.1 200");
+      expect(h.policyRules()).toHaveLength(2);
+    } finally {
+      island.stop(true);
+      other.stop(true);
+      await h.close();
     }
   });
 

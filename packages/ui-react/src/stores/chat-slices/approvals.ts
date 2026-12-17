@@ -315,7 +315,15 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         const buf = key === null ? state.draft : state.buffers[key];
         const item = buf?.networkApprovals?.find((pending) => pending.toolUseId === msg.toolUseId);
         // Only a step this screen started is answered; a review nobody asked for here is dropped.
-        if (!item || item.rule?.state !== "preparing") continue;
+        // A refusal also closes a confirm the host found stale (#5687 review 6).
+        if (
+          !item ||
+          !(
+            item.rule?.state === "preparing" ||
+            (item.rule?.state === "confirm" && msg.refused && !msg.review)
+          )
+        )
+          continue;
         get().setNetworkRule(
           key,
           msg.toolUseId,

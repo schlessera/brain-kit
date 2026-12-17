@@ -34,6 +34,7 @@ const RULE_REFUSALS: Readonly<Record<string, string>> = {
   rule_conflict: "A rule for this host already exists. Change it in Settings → Security.",
   rule_refused: "Settings cannot take another rule. Review your rules in Settings → Security.",
   stale_revision: "This request changed. Choose again.",
+  review_stale: "Your rules changed since this was prepared. Choose again to review it.",
   unknown: "This request had already closed.",
 };
 

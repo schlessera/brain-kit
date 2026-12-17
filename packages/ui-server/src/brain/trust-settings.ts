@@ -893,6 +893,15 @@ export function createTrustSettings(options: {
     networkRule(principal: string, request: string) {
       return (JSON.parse(row(principal, request).payload) as Payload).networkRule;
     },
+    /** The policy base a review was prepared against (#5687): a confirm whose base
+     * the policy has moved past would only be refused at publication. */
+    reviewBase(principal: string, request: string) {
+      const { input } = JSON.parse(row(principal, request).payload) as Payload;
+      return {
+        expectedTrustRevision: input.expectedTrustRevision,
+        expectedPolicyHash: input.expectedPolicyHash,
+      };
+    },
     /** The newest still-prepared, unexpired review this principal made for one
      * Network card binding (#5687), with the base it was prepared against, so
      * asking again reuses it instead of holding another pending slot. */

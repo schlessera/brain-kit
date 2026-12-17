@@ -5127,7 +5127,9 @@ asking socket. `review` (`NetworkRuleReview`) carries the confirm's identity
 `web_origin`, with `scheme` for the latter) and `expiresAt`. `refused.code` is
 `unknown` (no such card for this account), `unavailable`, `stale_revision`,
 `unauthorized`, `rule_conflict` (a rule for this exact selector exists),
-`rule_refused` (the policy cannot take another rule), `provenance_unavailable`,
+`rule_refused` (the policy cannot take another rule), `review_stale` (sent in
+answer to a confirm whose review the policy has moved past: the card stays
+pending and needs a fresh review), `provenance_unavailable`,
 `enforcement_unavailable` or another Settings error code.
 
 A `tool_approval` carrying `networkRule` (`NetworkRuleConfirm`, a strict object)
@@ -5135,7 +5137,9 @@ never also carries `networkScope`. The host applies it only when the card
 offers `recipientRule`, the answering principal may publish now, the channel is
 not voice and the review was prepared by that principal for that very card;
 otherwise it settles nothing and redelivers the card, as for an unadvertised
-scope. Applied, it publishes the reviewed rule (`recipientWhileRestricted: true`,
+scope. A review prepared against a policy that has since changed (another rule
+saved) is refused the same way, with `network_rule_review`
+`refused.code: "review_stale"` sent to the answering socket. Applied, it publishes the reviewed rule (`recipientWhileRestricted: true`,
 `incomingContent: false`) through the protected Settings writer. Only a proved,
 enforced publication that now covers the destination admits the waiting
 connection, as a rule admission; the card then settles with `tool_resolution`
