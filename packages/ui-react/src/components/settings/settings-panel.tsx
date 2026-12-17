@@ -354,7 +354,6 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
   });
 
   useEffect(() => {
-    let frame = 0;
     if (previousTab.current !== tab && open) {
       // The new tabpanel mounts fresh with scrollTop 0, and panelRef is
       // overflow-hidden. Only touch tabListRef if a scroll event marked it
@@ -364,22 +363,17 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
         tabListScrolled.current = false;
       }
       const nextTab = selected();
-      if (nextTab && document.activeElement !== nextTab) {
-        // Defer programmatic focus to the animation frame so it runs after the
-        // browser's normal style/layout pass instead of forcing synchronous layout.
-        frame = requestAnimationFrame(() => {
-          const target = selected();
-          if (target && document.activeElement !== target) {
-            target.focus({ preventScroll: true });
-          }
-        });
+      const activePanel = panelRef.current?.querySelector<HTMLElement>('[role="tabpanel"]');
+      if (
+        nextTab &&
+        document.activeElement !== nextTab &&
+        !activePanel?.contains(document.activeElement)
+      ) {
+        nextTab.focus({ preventScroll: true });
       }
     }
     previousTab.current = tab;
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-    };
-  }, [tab, open, selected]);
+  }, [tab, open, panelRef, selected]);
 
   // Scroll only the strip, never the form or an ancestor. Observe the actual
   // drawer width too (tablet drawers do not occupy the whole viewport).

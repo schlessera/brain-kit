@@ -14,6 +14,7 @@ interface ApifyTurnSnapshot {
 const EMPTY_APIFY_SNAPSHOT: ApifyTurnSnapshot = { read: null, checking: false };
 
 interface ApifyTurnEntry {
+  epoch: number;
   snapshot: ApifyTurnSnapshot;
   listeners: Set<() => void>;
   generation: number;
@@ -26,17 +27,44 @@ const apifyTurnBooks = new WeakMap<
   { epoch: number; entries: Map<string, ApifyTurnEntry> }
 >();
 
-function getApifyEntry(root: BrainUiRoot, sessionId: string, turnId: string): ApifyTurnEntry {
-  const epoch = root.authLock.epoch();
+function apifyTurnKey(sessionId: string, turnId: string): string {
+  return `${sessionId}\0${turnId}`;
+}
+
+function peekApifyEntry(
+  root: BrainUiRoot,
+  epoch: number,
+  sessionId: string,
+  turnId: string,
+): ApifyTurnEntry | undefined {
+  const book = apifyTurnBooks.get(root);
+  if (!book || book.epoch !== epoch) return undefined;
+  return book.entries.get(apifyTurnKey(sessionId, turnId));
+}
+
+function ensureApifyEntry(
+  root: BrainUiRoot,
+  epoch: number,
+  sessionId: string,
+  turnId: string,
+): ApifyTurnEntry | null {
   let book = apifyTurnBooks.get(root);
-  if (!book || book.epoch !== epoch) {
+  if (book && epoch < book.epoch) return null;
+  if (!book || epoch > book.epoch) {
+    if (book) {
+      for (const stale of book.entries.values()) {
+        stale.generation++;
+        stale.inFlight = false;
+      }
+    }
     book = { epoch, entries: new Map() };
     apifyTurnBooks.set(root, book);
   }
-  const key = `${sessionId}\0${turnId}`;
+  const key = apifyTurnKey(sessionId, turnId);
   let entry = book.entries.get(key);
   if (!entry) {
     entry = {
+      epoch,
       snapshot: EMPTY_APIFY_SNAPSHOT,
       listeners: new Set(),
       generation: 0,
@@ -48,6 +76,26 @@ function getApifyEntry(root: BrainUiRoot, sessionId: string, turnId: string): Ap
   return entry;
 }
 
+function releaseApifyListener(
+  root: BrainUiRoot,
+  sessionId: string,
+  turnId: string,
+  entry: ApifyTurnEntry,
+  onChange: () => void,
+): void {
+  entry.listeners.delete(onChange);
+  if (entry.listeners.size > 0) return;
+  entry.generation++;
+  entry.inFlight = false;
+  entry.loaded = false;
+  const book = apifyTurnBooks.get(root);
+  if (book && book.epoch === entry.epoch) {
+    const key = apifyTurnKey(sessionId, turnId);
+    if (book.entries.get(key) === entry) book.entries.delete(key);
+    if (book.entries.size === 0) apifyTurnBooks.delete(root);
+  }
+}
+
 function updateApifyEntry(entry: ApifyTurnEntry, patch: Partial<ApifyTurnSnapshot>): void {
   entry.snapshot = { ...entry.snapshot, ...patch };
   for (const listener of entry.listeners) listener();
@@ -55,12 +103,14 @@ function updateApifyEntry(entry: ApifyTurnEntry, patch: Partial<ApifyTurnSnapsho
 
 function fetchApifyTurn(
   root: BrainUiRoot,
+  epoch: number,
   sessionId: string,
   turnId: string,
   refresh: boolean,
 ): void {
-  const epoch = root.authLock.epoch();
-  const entry = getApifyEntry(root, sessionId, turnId);
+  if (epoch !== root.authLock.epoch() || root.authLock.state.getState().phase !== "active") return;
+  const entry = peekApifyEntry(root, epoch, sessionId, turnId);
+  if (!entry || entry.listeners.size === 0) return;
   if (!refresh && (entry.loaded || entry.inFlight)) return;
   const token = ++entry.generation;
   entry.inFlight = true;
@@ -69,7 +119,11 @@ function fetchApifyTurn(
     .apify({ refresh, session: sessionId, turn: turnId })
     .then(
       (next) => {
-        if (token === entry.generation && epoch === root.authLock.epoch()) {
+        if (
+          token === entry.generation &&
+          epoch === root.authLock.epoch() &&
+          root.authLock.state.getState().phase === "active"
+        ) {
           entry.loaded = true;
           updateApifyEntry(entry, { read: next });
         }
@@ -105,9 +159,11 @@ function readEmptySnapshot(): ApifyTurnSnapshot {
  * remote run stopped, so possible further charges stay visible with Check
  * again and Details until the host settles them.
  *
- * State is shared per `(root, authEpoch, sessionId, turnId)` so
+ * State is shared per `(root, authEpoch, sessionId, turnId)` while mounted so
  * `ApifyTurnNoticeRow` and lazy `TurnJournalBody` deduplicate `/api/apify`
- * reads and stay synchronized when Check again refreshes.
+ * reads and stay synchronized when Check again refreshes. When the last
+ * subscriber unmounts (or auth state leaves active/advances), the entry is
+ * evicted so remounts and new sign-ins fetch fresh data.
  */
 export function useApifyTurn(
   receipt: TurnBudgetReceipt | undefined,
@@ -117,30 +173,47 @@ export function useApifyTurn(
   const root = useBrainUiRoot();
   const share = receiptApify(receipt);
   const relevant = share.state === "unknown" || (share.state === "known" && share.apifyUsd > 0);
-  const entry = relevant && sessionId && turnId ? getApifyEntry(root, sessionId, turnId) : null;
+
+  const subscribeAuth = useCallback(
+    (onChange: () => void) => root.authLock.state.subscribe(onChange),
+    [root],
+  );
+  const getAuthEpoch = useCallback(
+    () => (root.authLock.state.getState().phase === "active" ? root.authLock.epoch() : -1),
+    [root],
+  );
+  const authEpoch = useSyncExternalStore(subscribeAuth, getAuthEpoch, getAuthEpoch);
 
   const subscribe = useCallback(
     (onChange: () => void) => {
+      if (!relevant || !sessionId || !turnId || authEpoch < 0) return noopSubscribe();
+      const entry = ensureApifyEntry(root, authEpoch, sessionId, turnId);
       if (!entry) return noopSubscribe();
       entry.listeners.add(onChange);
       return () => {
-        entry.listeners.delete(onChange);
+        releaseApifyListener(root, sessionId, turnId, entry, onChange);
       };
     },
-    [entry],
+    [relevant, root, authEpoch, sessionId, turnId],
   );
-  const getSnapshot = useCallback(() => (entry ? entry.snapshot : EMPTY_APIFY_SNAPSHOT), [entry]);
+  const getSnapshot = useCallback(
+    () =>
+      relevant && sessionId && turnId && authEpoch >= 0
+        ? (peekApifyEntry(root, authEpoch, sessionId, turnId)?.snapshot ?? EMPTY_APIFY_SNAPSHOT)
+        : EMPTY_APIFY_SNAPSHOT,
+    [relevant, root, authEpoch, sessionId, turnId],
+  );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, readEmptySnapshot);
 
   const check = useCallback(() => {
-    if (!relevant || !sessionId || !turnId) return;
-    fetchApifyTurn(root, sessionId, turnId, true);
-  }, [relevant, root, sessionId, turnId]);
+    if (!relevant || !sessionId || !turnId || authEpoch < 0) return;
+    fetchApifyTurn(root, authEpoch, sessionId, turnId, true);
+  }, [relevant, root, authEpoch, sessionId, turnId]);
 
   useEffect(() => {
-    if (!relevant || !sessionId || !turnId) return;
-    fetchApifyTurn(root, sessionId, turnId, false);
-  }, [relevant, root, sessionId, turnId]);
+    if (!relevant || !sessionId || !turnId || authEpoch < 0) return;
+    fetchApifyTurn(root, authEpoch, sessionId, turnId, false);
+  }, [relevant, root, authEpoch, sessionId, turnId]);
 
   return { share, read: snapshot.read, checking: snapshot.checking, check, root };
 }

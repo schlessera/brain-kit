@@ -21,6 +21,10 @@ import { LazyChunkBoundary } from "../../src/components/layout/lazy-chunk-bounda
 import { PolicyProposalReview } from "../../src/components/settings/policy-proposal-review.js";
 import { createMarkdownFallbackLoader } from "../../src/components/chat/use-markdown-highlight.js";
 import { useNow } from "../../src/hooks/use-now.js";
+import { openApifySettings } from "../../src/lib/apify-focus.js";
+import type { LocalWork } from "../../src/lib/local-work.js";
+import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
+import { useUIStore } from "../../src/stores/ui-store.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
@@ -1290,6 +1294,295 @@ describe("eagerLazyChunk", () => {
         view.unmount();
       });
     } finally {
+      root.dispose();
+    }
+  });
+
+  test("useApifyTurn evicts state on unmount to refetch fresh data on remount and refetches on auth epoch change", async () => {
+    let unresolved = true;
+    const apifyCalls: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const parsed = new URL(String(url), "http://localhost/");
+        if (parsed.pathname.endsWith("/apify")) {
+          apifyCalls.push(parsed.pathname + parsed.search);
+          return Response.json({
+            state: "configured",
+            reason: null,
+            account: { id: "IthacaHousehold01", username: "penelope" },
+            pending_account: null,
+            checked_at: "2026-07-12T09:00:00Z",
+            actor_approvals: [],
+            policy: {
+              path: "context/policies/governance.md",
+              hash: "h-1",
+              valid: true,
+              enabled: true,
+              discovery: "ask",
+              actors: "ask",
+              grants: [],
+              limits: null,
+              budgets: { turn_usd: 4, session_usd: 20, day_usd: 40 },
+            },
+            spend: {
+              ledger: "read",
+              observed_at: "2026-07-12T09:00:00Z",
+              coverage: "Observed charges plus estimated platform requests, transfer and storage.",
+              day: {
+                scope: "day",
+                liability_usd: unresolved ? 1.15 : 0,
+                charged_usd: 0,
+                reserved_usd: unresolved ? 1.15 : 0,
+                residual_usd: 0,
+                unknown_runs: 0,
+                open_runs: unresolved ? 1 : 0,
+                operator_resolved: 0,
+                runs: 1,
+                limit_usd: 4,
+              },
+              turn: {
+                scope: "turn",
+                liability_usd: unresolved ? 1.15 : 0,
+                charged_usd: 0,
+                reserved_usd: unresolved ? 1.15 : 0,
+                residual_usd: 0,
+                unknown_runs: 0,
+                open_runs: unresolved ? 1 : 0,
+                operator_resolved: 0,
+                runs: 1,
+                limit_usd: 4,
+              },
+              brain_day: null,
+              unresolved: unresolved
+                ? [
+                    {
+                      key: "run-1",
+                      actor_id: "apify/web-scraper",
+                      build_number: "1.0.0",
+                      state: "aborting",
+                      liability_usd: 1.15,
+                      abort: "sent",
+                      remote_outcome_unknown: false,
+                    },
+                  ]
+                : [],
+            },
+          });
+        }
+        return Response.json({}, { status: 404 });
+      },
+    });
+    const summary = {
+      state: "complete" as const,
+      changedFiles: 0,
+      keptFiles: 0,
+      steeringFiles: 0,
+      costUsd: 0.89,
+      costIsEstimate: false,
+      actor: "interactive" as const,
+      observedAt: 1_783_860_000_000,
+      profile: null,
+      model: null,
+      policyHash: null,
+      sharedAttribution: false,
+      budget: {
+        observedAt: 1_783_860_000_000,
+        listPriceCostUsd: 0.89,
+        listPriceIsEstimate: false,
+        tokens: 1000,
+        coverage:
+          "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered" as const,
+        scopes: [
+          {
+            scope: "turn" as const,
+            costUsd: 0.89,
+            tokens: 1000,
+            warnUsd: 2,
+            blockUsd: 5,
+            blockTokens: 100_000,
+            apifyUsd: 1.15,
+            unknownRuns: 0,
+            warning: false,
+            blocked: false,
+          },
+        ],
+      },
+    };
+    const flush = () =>
+      act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
+      });
+    try {
+      const first = render(
+        <BrainUiProvider root={root}>
+          <TurnJournal sessionId="s-evict" turnId="t-evict" summary={summary} />
+        </BrainUiProvider>,
+      );
+      await flush();
+      expect(apifyCalls).toHaveLength(1);
+      expect(first.container.querySelector("[data-apify-turn-notice]")).not.toBeNull();
+
+      // Unmount all subscribers, settle the remote run, and remount on the same root.
+      await act(async () => {
+        first.unmount();
+      });
+      unresolved = false;
+
+      const second = render(
+        <BrainUiProvider root={root}>
+          <TurnJournal sessionId="s-evict" turnId="t-evict" summary={summary} />
+        </BrainUiProvider>,
+      );
+      await flush();
+      expect(apifyCalls).toHaveLength(2);
+      expect(second.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+
+      // Now transition auth epoch while mounted: expire drops state, signedIn refetches for the new epoch.
+      root.localWork = {
+        snapshotNow: async () => {},
+        lock() {},
+        resume: async () => true,
+        dispose() {},
+      } as LocalWork;
+      root.stores.connection.getState().setVpnStatus("connected", "odysseus-key");
+      unresolved = true;
+      await act(async () => {
+        await root.authLock.expire();
+        root.authLock.dropContext();
+      });
+      await flush();
+      expect(second.container.querySelector("[data-apify-turn-notice]")).toBeNull();
+
+      await act(async () => {
+        expect(await root.authLock.signedIn("odysseus-key")).toBe(true);
+      });
+      await flush();
+      expect(apifyCalls).toHaveLength(3);
+      expect(second.container.querySelector("[data-apify-turn-notice]")).not.toBeNull();
+
+      await act(async () => {
+        second.unmount();
+      });
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("SettingsTabsLayout does not steal focus placed inside a new tabpanel by openApifySettings", async () => {
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const parsed = new URL(String(url), "http://localhost/");
+        if (parsed.pathname.endsWith("/apify")) {
+          return Response.json({
+            state: "configured",
+            reason: null,
+            account: { id: "IthacaHousehold01", username: "penelope" },
+            pending_account: null,
+            checked_at: "2026-07-12T09:00:00Z",
+            actor_approvals: [],
+            policy: {
+              path: "context/policies/governance.md",
+              hash: "h-1",
+              valid: true,
+              enabled: true,
+              discovery: "ask",
+              actors: "ask",
+              grants: [],
+              limits: null,
+              budgets: { turn_usd: 4, session_usd: 20, day_usd: 40 },
+            },
+            spend: {
+              ledger: "read",
+              observed_at: "2026-07-12T09:00:00Z",
+              coverage: "Observed charges plus estimated platform requests, transfer and storage.",
+              day: {
+                scope: "day",
+                liability_usd: 0.42,
+                charged_usd: 0.42,
+                reserved_usd: 0,
+                residual_usd: 0,
+                unknown_runs: 0,
+                open_runs: 0,
+                operator_resolved: 0,
+                runs: 1,
+                limit_usd: 4,
+              },
+              brain_day: null,
+              unresolved: [],
+            },
+          });
+        }
+        return Response.json({}, { status: 404 });
+      },
+    });
+    function Harness() {
+      const open = useUIStore((s) => s.settingsPanelOpen);
+      const setOpen = useUIStore((s) => s.setSettingsPanelOpen);
+      return <SettingsPanel open={open} onClose={() => setOpen(false)} />;
+    }
+    const prevRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    const prevCaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+    let nextId = 1;
+    const pending = new Map<number, FrameRequestCallback>();
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: (cb: FrameRequestCallback) => {
+        const id = nextId++;
+        pending.set(id, cb);
+        return id;
+      },
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: (id: number) => {
+        pending.delete(id);
+      },
+    });
+    const flushRaf = () =>
+      act(async () => {
+        for (const [id, cb] of [...pending.entries()]) {
+          pending.delete(id);
+          cb(performance.now());
+        }
+      });
+    try {
+      // Mount SettingsPanel open on Appearance (so SettingsTabsLayout has previousTab="appearance").
+      root.stores.ui.getState().openSettings("appearance");
+      const view = render(
+        <BrainUiProvider root={root}>
+          <Harness />
+        </BrainUiProvider>,
+      );
+      await flushRaf();
+
+      // Switch to Settings › Accounts via openApifySettings("today"); /api/apify settles BEFORE rAF fires.
+      await act(async () => {
+        openApifySettings(root, "today");
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const todayHeading = document.getElementById("apify-today-heading");
+      expect(todayHeading).not.toBeNull();
+      expect(document.activeElement?.id).toBe("apify-today-heading");
+      expect(document.activeElement === todayHeading).toBe(true);
+
+      // Even after any scheduled animation frames fire, focus must remain on the Today heading.
+      await flushRaf();
+      expect(document.activeElement?.id).toBe("apify-today-heading");
+      expect(document.activeElement === todayHeading).toBe(true);
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      if (prevRaf) Object.defineProperty(globalThis, "requestAnimationFrame", prevRaf);
+      else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+      if (prevCaf) Object.defineProperty(globalThis, "cancelAnimationFrame", prevCaf);
+      else Reflect.deleteProperty(globalThis, "cancelAnimationFrame");
       root.dispose();
     }
   });
