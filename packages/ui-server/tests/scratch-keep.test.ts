@@ -7,6 +7,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -76,11 +77,19 @@ afterAll(async () => {
   );
 });
 
-async function setup(options: { protect?: string[]; gateWaitMs?: number; shared?: boolean } = {}) {
+async function setup(
+  options: {
+    protect?: string[];
+    gateWaitMs?: number;
+    shared?: boolean;
+    index?: () => Promise<void>;
+    indexWaitMs?: number;
+  } = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "brain-scratch-keep-"));
   const root = join(directory, "brain");
   mkdirSync(root);
-  put(root, ".gitignore", ".brain/\n.brain-index/\n.bun/\n");
+  put(root, ".gitignore", ".brain/\n.brain-index/\n.bun/\n*.draft.html\n");
   put(root, "brain.config.json", "{}\n");
   put(root, "places/ithaca.md", "# Ithaca\n");
   initBrainRepo(root);
@@ -107,12 +116,15 @@ async function setup(options: { protect?: string[]; gateWaitMs?: number; shared?
     lock: createKeyedLock(),
     protect: () => options.protect ?? [],
     // The real index (#5704 acceptance): the core CLI in this process, keyless.
-    index: async () => {
-      const r = await runCliInProcess(root, ["index", "--json"], cliEnv(root));
-      if (r.code !== 0) throw new Error(`brain index exited ${r.code}: ${r.stderr}`);
-      indexed.push("index");
-    },
+    index:
+      options.index ??
+      (async () => {
+        const r = await runCliInProcess(root, ["index", "--json"], cliEnv(root));
+        if (r.code !== 0) throw new Error(`brain index exited ${r.code}: ${r.stderr}`);
+        indexed.push("index");
+      }),
     ...(options.gateWaitMs ? { gateWaitMs: options.gateWaitMs } : {}),
+    ...(options.indexWaitMs ? { indexWaitMs: options.indexWaitMs } : {}),
   });
   const owner = createPrincipal(db, {
     authMethod: "password",
@@ -481,6 +493,60 @@ test("a confirmed replace keeps the new bytes and retains the old version in the
     sha("<p>the first raft</p>"),
   );
   expect(JSON.parse(change!.after_json!).hash, "KEEP_REPLACE_POST_IMAGE").toBe(sha(BRIEF_HTML));
+});
+
+test("a confirmed replace of a gitignored file retains its pre-image first", async () => {
+  const f = await setup();
+  // Gitignored is still a retained version in the change journal, so the replace goes ahead.
+  put(f.root, "deliverables/raft.draft.html", "<p>the first raft</p>");
+  const r = await f.keepAs({
+    source: BRIEF,
+    destination: "deliverables/raft.draft.html",
+    replace: true,
+  });
+  expect(r.status, "KEEP_REPLACE_IGNORED_STATUS").toBe(201);
+  const [change] = f.changes("deliverables/raft.draft.html");
+  expect(JSON.parse(change!.before_json!).hash, "KEEP_REPLACE_IGNORED_PRE_IMAGE").toBe(
+    sha("<p>the first raft</p>"),
+  );
+});
+
+test("a confirmed replace of a file over the journal's copy bound is refused, not lost", async () => {
+  const f = await shared();
+  const big = "deliverables/ogygia-survey.pdf";
+  put(f.root, big, "");
+  truncateSync(join(f.root, big), 64 * 1024 * 1024 + 1);
+  const r = await f.keepAs({ source: BRIEF, destination: big, replace: true });
+  expect([r.status, r.body.error], "KEEP_REPLACE_OVER_BOUND_NOT_RETAINABLE").toEqual([
+    422,
+    "destination_not_retainable",
+  ]);
+  expect(statSync(join(f.root, big)).size).toBe(64 * 1024 * 1024 + 1);
+  rmSync(join(f.root, "deliverables"), { recursive: true });
+});
+
+test("an existing destination is refused without reading it", async () => {
+  const f = await shared();
+  const at = join(f.root, "sealed/raft-brief.html");
+  put(f.root, "sealed/raft-brief.html", "<p>sealed</p>");
+  chmodSync(at, 0o000);
+  try {
+    const r = await f.keepAs({ source: BRIEF, destination: "sealed/raft-brief.html" });
+    expect([r.status, r.body.error], "KEEP_EXISTING_UNREAD").toEqual([409, "destination_exists"]);
+  } finally {
+    chmodSync(at, 0o644);
+    rmSync(join(f.root, "sealed"), { recursive: true });
+  }
+});
+
+test("a Markdown keep answers within its bound while a slow index carries on", async () => {
+  let finish!: () => void;
+  const slow = new Promise<void>((resolve) => (finish = resolve));
+  const f = await setup({ index: () => slow, indexWaitMs: 50 });
+  const r = await f.keepAs({ source: NOTES, destination: "deliverables/raft-notes.md" });
+  expect([r.status, r.body.indexed], "KEEP_INDEX_BOUNDED").toEqual([201, false]);
+  expect(readFileSync(join(f.root, "deliverables/raft-notes.md"), "utf8")).toBe(NOTES_MD);
+  finish();
 });
 
 test("replace does not turn a folder into a file", async () => {

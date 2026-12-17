@@ -33,6 +33,7 @@ const STATUS: Record<ScratchKeepRefusal, ContentfulStatusCode> = {
   destination_parent_not_folder: 422,
   destination_not_file: 422,
   destination_exists: 409,
+  destination_not_retainable: 422,
   destination_changed: 409,
   journal_unavailable: 503,
   busy: 503,

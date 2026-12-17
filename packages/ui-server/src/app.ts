@@ -44,7 +44,6 @@ import { createStorageRemoval } from "./storage/removal.js";
 import { createStorageRemovalRoutes } from "./routes/storage-removal.js";
 import { createScratchKeepRoutes } from "./routes/scratch-keep.js";
 import { createScratchKeep } from "./brain/scratch-keep.js";
-import { createGovernancePolicyReader } from "./brain/governance-policy.js";
 import { createStorageMaintenance } from "./storage/maintenance.js";
 import { createStorageMaintenanceRoutes } from "./routes/storage-maintenance.js";
 import { createStorageCoordinator } from "./storage/coordinator.js";
@@ -3126,7 +3125,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     }
     // Keep in brain (#5704): an owner copy of one scratch file, journaled in this
     // same journal under the same writer gate as the media review effects.
-    const keepPolicy = createGovernancePolicyReader(config.brainPath);
     app.route(
       "/api",
       createScratchKeepRoutes({
@@ -3135,7 +3133,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           journal,
           gate: hostExecution.gate()!,
           lock: host.workerLock,
-          protect: () => keepPolicy.load().policy.protect,
+          // The reader turns are admitted with: an invalid edit keeps the last valid policy's protect entries.
+          protect: () => governancePolicyReaderFor(config.brainPath).load().policy.protect,
           index: () => brain.index(requeueWhenBusy({ lock: host.workerLock })),
         }),
         hostOwner: googleOwner,

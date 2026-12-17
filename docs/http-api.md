@@ -1758,12 +1758,16 @@ guarantee, but its authority, refusals and write path are pinned by
   `.brain-cache/` (`destination_brain_internal`), or under `.git/`, a root
   `.env*` name, any `PROTECTED_TIER_A` or `PROTECTED_TIER_B` entry or the
   policy's `protect` entries (`destination_protected`, compared without
-  case). A link anywhere on the path is `destination_symlink`; a file where a
+  case; the `protect` entries come from the policy reader turns are admitted
+  with, so an invalid edit keeps the last valid policy's entries). A link anywhere on the path is `destination_symlink`; a file where a
   folder belongs is `destination_parent_not_folder`; a folder or other
   non-file at the destination is `destination_not_file`.
 - An existing regular file at `destination` is 409 `destination_exists`
   unless `replace: true`, which the viewer sends only after the owner
-  confirms. A change under the write is 409 `destination_changed`.
+  confirms; the existing file is never read to decide this. A file the change
+  journal cannot retain before it is replaced (over its 64 MiB recovery copy
+  bound, or kept only as facts) is 422 `destination_not_retainable` and is
+  left as it is. A change under the write is 409 `destination_changed`.
 - The write holds the writer gate exclusively, as the media review effects
   do, then the brain and git locks. It waits at most 15 seconds for the gate
   and is otherwise 503 `busy`. A user journal turn with the owner's principal
@@ -1772,10 +1776,12 @@ guarantee, but its authority, refusals and write path are pinned by
   written beside the destination and linked into place (a rename when
   replacing), then observed and the turn finished. It is not committed: the
   next `brain sync` commits it like any other working-tree change. A Markdown
-  copy is indexed after the locks are released.
+  copy is indexed after the locks are released; the answer waits at most 20
+  seconds for that index, which carries on if it takes longer.
 - Success is 201 `{ path, bytes, sha256, replaced, journal, indexed }`, where
   `journal` is `recorded` or `incomplete` and `indexed` is a boolean for
-  Markdown and `null` otherwise. Every refusal is `{ error, message }` and
+  Markdown (`false` when the index failed or had not finished within the
+  bound) and `null` otherwise. Every refusal is `{ error, message }` and
   writes nothing.
 
 <a id="gmail-message-body-internal-0460-4207"></a>

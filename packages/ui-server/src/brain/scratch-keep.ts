@@ -81,6 +81,7 @@ export type ScratchKeepRefusal =
   | "destination_parent_not_folder"
   | "destination_not_file"
   | "destination_exists"
+  | "destination_not_retainable"
   | "destination_changed"
   | "journal_unavailable"
   | "busy";
@@ -97,6 +98,16 @@ interface ScratchKeepResponse {
   /** Markdown only: whether the index picked the file up; null for any other file. */
   indexed: boolean | null;
 }
+
+/**
+ * The largest existing file a keep replaces: the change journal's bounded
+ * recovery copy (`retainBefore`, `native-journal-capture.ts`). A larger file
+ * cannot be retained before it is replaced, so it is not replaced.
+ */
+const SCRATCH_KEEP_REPLACE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** How long a keep waits for a Markdown copy's index before it answers; the index itself carries on. */
+const SCRATCH_KEEP_INDEX_WAIT_MS = 20_000;
 
 /** How long a keep waits for running turns to let go of the brain before it is refused as `busy`. */
 const SCRATCH_KEEP_GATE_WAIT_MS = 15_000;
@@ -116,6 +127,8 @@ const MESSAGES: Record<ScratchKeepRefusal, string> = {
   destination_parent_not_folder: "Part of that path is a file, not a folder.",
   destination_not_file: "Something other than a file is already at that path.",
   destination_exists: "A file already has that name.",
+  destination_not_retainable:
+    "The file at that path cannot be saved in the change history before it is replaced, so it was left as it is. Choose another name.",
   destination_changed: "The file at that path changed while it was being kept. Try again.",
   journal_unavailable:
     "The change journal cannot record this write right now, so nothing was kept. Try again later.",
@@ -178,8 +191,13 @@ function destinationRefusal(
   return null;
 }
 
-/** Read a scratch file without following a link at any step, bounded by the cap. */
-function readSource(brain: string, source: string): Buffer {
+/**
+ * Read a scratch file without following a link at any step, bounded by the
+ * cap. With `read: false` it only checks the file and returns no bytes.
+ */
+function readSource(brain: string, source: string, read: false): null;
+function readSource(brain: string, source: string, read?: true): Buffer;
+function readSource(brain: string, source: string, read = true): Buffer | null {
   const parts = segments(source);
   if (!Array.isArray(parts) || parts.length < 3 || `${parts[0]}/${parts[1]}` !== BRAIN_SCRATCH_DIR)
     return refuse("source_not_scratch");
@@ -201,6 +219,7 @@ function readSource(brain: string, source: string): Buffer {
     if (!info.isFile()) return refuse("source_not_file");
     if (info.size > SCRATCH_KEEP_MAX_BYTES)
       return refuse("source_too_large", SCRATCH_KEEP_MAX_BYTES);
+    if (!read) return null;
     let fd: number;
     try {
       fd = openSync(
@@ -239,20 +258,11 @@ interface Destination {
   /** The trailing folders that do not exist yet. */
   missing: string[];
   name: string;
-  /** The SHA-256 of the regular file already at the destination, or null when there is none. */
-  existing: string | null;
+  /** The size of the regular file already at the destination, or null when there is none; it is never read. */
+  existing: number | null;
 }
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-function hashFile(fd: number): string {
-  const hash = createHash("sha256"),
-    buffer = Buffer.alloc(64 * 1024);
-  let read: number;
-  while ((read = readSync(fd, buffer, 0, buffer.length, null)) > 0)
-    hash.update(buffer.subarray(0, read));
-  return hash.digest("hex");
-}
 
 /** Walk the destination without following a link; refuse what may not be written. */
 function inspectDestination(brain: string, destination: string): Destination {
@@ -280,23 +290,13 @@ function inspectDestination(brain: string, destination: string): Destination {
         return refuse(errno(error) === "ELOOP" ? "destination_symlink" : "destination_changed");
       }
     }
-    let existing: string | null = null;
+    let existing: number | null = null;
     if (!missing.length) {
       const dir = open[open.length - 1]!;
       const info = lstatSync(at(dir, name), { throwIfNoEntry: false });
       if (info?.isSymbolicLink()) return refuse("destination_symlink");
       if (info && !info.isFile()) return refuse("destination_not_file");
-      if (info) {
-        const fd = openSync(
-          at(dir, name),
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        );
-        try {
-          existing = hashFile(fd);
-        } finally {
-          closeSync(fd);
-        }
-      }
+      if (info) existing = info.size;
     }
     return { open, missing, name, existing };
   } catch (error) {
@@ -316,20 +316,25 @@ interface ScratchKeepOptions {
   index(): Promise<void>;
   /** How long to wait for the writer gate; default `SCRATCH_KEEP_GATE_WAIT_MS`. */
   gateWaitMs?: number;
+  /** How long to wait for a Markdown copy's index; default `SCRATCH_KEEP_INDEX_WAIT_MS`. */
+  indexWaitMs?: number;
 }
 
 export function createScratchKeep(options: ScratchKeepOptions) {
   const brain = options.brainPath;
   const gateWaitMs = options.gateWaitMs ?? SCRATCH_KEEP_GATE_WAIT_MS;
+  const indexWaitMs = options.indexWaitMs ?? SCRATCH_KEEP_INDEX_WAIT_MS;
 
   /** Check what can be checked without the gate: a refusal here waits on nothing. */
   function precheck(request: ScratchKeepRequest): void {
     const named = destinationRefusal(request.destination, options.protect());
     if (named) refuse(named);
-    readSource(brain, request.source);
+    readSource(brain, request.source, false);
     const destination = inspectDestination(brain, request.destination);
     for (const fd of destination.open) closeSync(fd);
     if (destination.existing !== null && request.replace !== true) refuse("destination_exists");
+    if (destination.existing !== null && destination.existing > SCRATCH_KEEP_REPLACE_MAX_BYTES)
+      refuse("destination_not_retainable");
   }
 
   async function exclusive<T>(
@@ -371,17 +376,26 @@ export function createScratchKeep(options: ScratchKeepOptions) {
     try {
       if (destination.existing !== null) {
         if (request.replace !== true) refuse("destination_exists");
+        if (destination.existing > SCRATCH_KEEP_REPLACE_MAX_BYTES)
+          refuse("destination_not_retainable");
         let retained: Awaited<ReturnType<TurnJournal["retainBefore"]>>;
         try {
           retained = await options.journal.retainBefore(turnId, request.destination);
-        } catch {
-          return refuse("journal_unavailable");
+        } catch (error) {
+          // The journal's per-file copy bound, or its shared cap: this file cannot be retained.
+          return refuse(
+            /bounded recovery copy size/.test(String((error as Error).message)) ||
+              (error as { reason?: string }).reason === "journal_capacity"
+              ? "destination_not_retainable"
+              : "journal_unavailable",
+          );
         }
-        // Capture before mutation: the pre-image the journal holds is the file the owner chose to replace.
+        // An ignored or metadata-only path is observed as facts only: nothing to restore it from.
+        if (!retained) refuse("destination_not_retainable");
+        // Capture before mutation: the pre-image the journal holds is the file at the destination now.
         if (
-          !retained ||
-          retained.hash !== destination.existing ||
-          !options.journal.hasRetainedVersion(turnId, retained)
+          retained!.bytes !== destination.existing ||
+          !options.journal.hasRetainedVersion(turnId, retained!)
         )
           refuse("destination_changed");
       }
@@ -487,12 +501,20 @@ export function createScratchKeep(options: ScratchKeepOptions) {
       });
       let indexed: boolean | null = null;
       if (/\.md$/i.test(request.destination)) {
-        try {
-          await options.index();
-          indexed = true;
-        } catch {
-          indexed = false;
-        }
+        // The index may wait for maintenance storage; the answer does not wait past the bound.
+        // A slower index carries on and the file is searchable once it finishes.
+        const index = options.index().then(
+          () => true,
+          () => false,
+        );
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        indexed = await Promise.race([
+          index,
+          new Promise<false>((resolve) => {
+            timer = setTimeout(() => resolve(false), indexWaitMs);
+          }),
+        ]);
+        clearTimeout(timer);
       }
       return {
         path: request.destination,
