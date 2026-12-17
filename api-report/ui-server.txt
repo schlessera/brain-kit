@@ -2726,6 +2726,10 @@ signatures (every public export and the types it is made of)
             sourceSessionId: string;
             fileIds: string[];
         } | null;
+        retriedMessage?(sessionId: string, turnId: string): {
+            offset: number;
+            sentAt?: number;
+        } | null;
         recordUnknownHandoff?(sessionId: string): Promise<boolean>;
         findHandoff?(handoffId: string): string | null;
         addSessionCost?(sessionId: string, costUsd: number): void;
