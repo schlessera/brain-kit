@@ -253,6 +253,12 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
       redeliverApproval(ctx.host, ctx.ws, pending);
       return;
     }
+    // The card may have been updated in place while the check above waited: the
+    // echoed revision and arming window are judged again before the claim (#4966).
+    if (isStaleOrArmingReply(pending, msg.revision)) {
+      redeliverApproval(ctx.host, ctx.ws, pending);
+      return;
+    }
   }
   const claimed = coordinator.claimApproval(msg.toolUseId, (p) => p === pending);
   if (!claimed) {

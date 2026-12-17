@@ -278,14 +278,14 @@ async function openRuleHarness(
   const confirm = (
     card: Card,
     review: Pick<NetworkRuleReview, "requestId" | "reviewId" | "reviewedBytesHash">,
-    extra: { channel?: "card" | "voice" } = {},
+    extra: { channel?: "card" | "voice"; revision?: string } = {},
   ) =>
     handleToolApproval(ctx, {
       type: "tool_approval",
       toolUseId: card.toolUseId,
       turnId: card.turnId,
       channel: extra.channel ?? "card",
-      revision: latest(card.toolUseId).revision,
+      revision: extra.revision ?? latest(card.toolUseId).revision,
       networkRule: {
         requestId: review.requestId,
         reviewId: review.reviewId,
@@ -695,6 +695,51 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
       expect(fresh.requestId, "EXPIRED_REVIEW_IS_NOT_REUSED").not.toBe(expired.requestId);
       await h.confirm(card, fresh);
       expect(await waiting, "FRESH_REVIEW_ADMITS").toStartWith("HTTP/1.1 200");
+    } finally {
+      island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a confirm whose card was updated in place while its review was checked is redelivered, not applied", async () => {
+    const h = await openRuleHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    try {
+      const a = await h.openTurn("turn-a", "chat-a");
+      await h.taint("turn-a", "chat-a");
+      await h.writer.idle();
+      const waiting = connectViaProxy(a.egress.socketPath, `127.0.0.2:${island.port}`);
+      await waitFor(() => h.cards().length === 1, "card");
+      const card = h.cards()[0]!;
+      const review = (await h.prepare(card)).review!;
+      // New untrusted input updates the card in place while its review is checked.
+      const current = h.rules.current.bind(h.rules);
+      const spy = spyOn(h.rules, "current").mockImplementation(async (...args) => {
+        const verdict = await current(...args);
+        await h.taint("turn-a", "chat-a", "chat_attachment");
+        await h.writer.idle();
+        await waitFor(
+          () => h.latest(card.toolUseId).revision !== card.revision,
+          "the card is updated in place",
+        );
+        return verdict;
+      });
+      const before = h.cards().length;
+      try {
+        await h.confirm(card, review, { revision: card.revision });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(h.policyRules(), "OUTDATED_CONFIRM_PUBLISHES_NOTHING").toEqual([]);
+      expect(
+        h.host.coordinator.pendingApprovals.has(card.toolUseId),
+        "OUTDATED_CONFIRM_LEAVES_THE_CARD_PENDING",
+      ).toBe(true);
+      expect(h.cards().length, "OUTDATED_CONFIRM_REDELIVERS_THE_CARD").toBeGreaterThan(before + 1);
+      // Answered at the card's new revision, after its arming window, the same review applies.
+      await Bun.sleep(600);
+      await h.confirm(card, review);
+      expect(await waiting, "CURRENT_CONFIRM_ADMITS").toStartWith("HTTP/1.1 200");
     } finally {
       island.stop(true);
       await h.close();
