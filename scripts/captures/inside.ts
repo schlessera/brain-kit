@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium, type Browser } from "playwright";
 import { readCatalogue } from "./catalogue.ts";
@@ -12,13 +12,28 @@ import { captureDemo } from "./demo.ts";
 import { captureRuntime } from "./runtime.ts";
 import { checkStorybookLayout } from "./storybook-layout.ts";
 import { checkStorybookTheme } from "./storybook-theme.ts";
-import { sha256, variantFile } from "./provenance.ts";
+import { hashTree, sha256, variantFile } from "./provenance.ts";
 
 export interface CaptureJob {
   ids: string[];
   theme?: "dark" | "light";
   viewport?: { width: number; height: number };
+  skip_storybook_checks?: boolean;
+  client_bundle_path?: string;
   provenance: Record<string, unknown>;
+}
+
+async function verifyBuiltStylesheets(root: string): Promise<void> {
+  for (const rel of ["packages/ui-kit/dist/styles.css", "packages/ui-react/dist/styles.css"]) {
+    let info;
+    try {
+      info = await stat(resolve(root, rel));
+    } catch {
+      throw new Error(`Built capture stylesheet missing inside container: ${rel}`);
+    }
+    if (!info.isFile() || info.size === 0)
+      throw new Error(`Built capture stylesheet is empty or invalid: ${rel}`);
+  }
 }
 
 async function run(): Promise<void> {
@@ -29,6 +44,14 @@ async function run(): Promise<void> {
     output = resolve("/captures", run),
     cache = "/fonts";
   const job: CaptureJob = JSON.parse(await readFile(resolve(output, "capture-job.json"), "utf8"));
+  await verifyBuiltStylesheets(root);
+  const actualStorybookHash = await hashTree(root, "packages/ui-kit/storybook-static");
+  const expectedStorybookHash = job.provenance.storybook_build_sha256;
+  if (typeof expectedStorybookHash === "string" && expectedStorybookHash !== actualStorybookHash) {
+    throw new Error(
+      `Storybook static build changed between build and capture (${expectedStorybookHash} !== ${actualStorybookHash})`,
+    );
+  }
   const catalogue = await readCatalogue(root);
   const index = JSON.parse(
     await readFile(resolve(root, "packages/ui-kit/storybook-static/index.json"), "utf8"),
@@ -60,9 +83,18 @@ async function run(): Promise<void> {
   let browser: Browser | undefined;
   const artifacts: Array<Record<string, unknown>> = [];
   try {
+    if (!job.skip_storybook_checks) {
+      // Run built Storybook layout/theme checks in a dedicated Browser instance
+      // so recipe captures always start from identical fresh browser state.
+      const checkBrowser = await launchCaptureBrowser();
+      try {
+        await checkStorybookLayout(checkBrowser, root, cache, catalogue, server.origin);
+        await checkStorybookTheme(checkBrowser, root, cache, catalogue, server.origin);
+      } finally {
+        await checkBrowser.close();
+      }
+    }
     browser = await launchCaptureBrowser();
-    await checkStorybookLayout(browser, root, cache, catalogue, server.origin);
-    await checkStorybookTheme(browser, root, cache, catalogue, server.origin);
     const browserEvidence = {
       version: browser.version(),
       executable_sha256: sha256(await readFile(chromium.executablePath())),
@@ -82,7 +114,11 @@ async function run(): Promise<void> {
           sha256: sha256(await readFile(resolve(root, path))),
         })),
       );
-      const provenance = { ...job.provenance, source_files: sourceFiles };
+      const provenance = {
+        ...job.provenance,
+        storybook_build_sha256: actualStorybookHash,
+        source_files: sourceFiles,
+      };
       if ("outputs" in recipe) {
         const result = await captureRuntime(
           browser,
@@ -93,6 +129,7 @@ async function run(): Promise<void> {
           output,
           theme,
           job.viewport,
+          job.client_bundle_path,
         );
         artifacts.push({
           id: recipe.id,

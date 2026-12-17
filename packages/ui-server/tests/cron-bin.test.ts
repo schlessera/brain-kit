@@ -680,6 +680,66 @@ test("crontab records a skipped module cron on an existing UI database, naming t
   }
 });
 
+// The record of expected jobs (#5714): the crontab's jobs, in the zone this
+// process resolves from TZ, which is the zone a crontab without CRON_TZ runs in.
+test("crontab records the jobs it emitted with the zone it resolves", async () => {
+  const brain = join(directory, "expected-record-brain"),
+    state = join(directory, "expected-record-ui.sqlite");
+  mkdirSync(brain);
+  createUiDb(state).close();
+  const before = Date.now();
+  const proc = Bun.spawn(
+    [
+      process.execPath,
+      "--config=/dev/null",
+      "--no-env-file",
+      BIN,
+      "crontab",
+      "--wrapper-command",
+      "/absolute/brain-ui-cron run",
+    ],
+    {
+      env: { PATH: process.env.PATH, BRAIN_PATH: brain, DB_PATH: state, TZ: "Europe/Athens" },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [code, output, errors] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  expect(code, errors).toBe(0);
+  expect(errors).not.toContain("expected cron jobs not recorded");
+  const marker = " cd / && /absolute/brain-ui-cron run ";
+  const emitted = output
+    .split("\n")
+    .filter((line) => line.includes(marker))
+    .map(
+      (line) => `${line.split(" ").slice(0, 5).join(" ")} ${line.split(marker)[1]!.split(" ")[0]}`,
+    );
+  const db = createUiDb(state);
+  try {
+    const rows = db
+      .query("SELECT job_name, schedule, time_zone, emitted_at FROM cron_expected_jobs")
+      .all() as Array<{
+      job_name: string;
+      schedule: string;
+      time_zone: string;
+      emitted_at: number;
+    }>;
+    expect(rows.map((row) => `${row.schedule} ${row.job_name}`).sort()).toEqual(emitted.sort());
+    expect(rows.map((row) => row.job_name)).toContain("sync");
+    for (const row of rows) {
+      expect(row.time_zone).toBe("Europe/Athens");
+      expect(row.emitted_at).toBeGreaterThanOrEqual(before);
+      expect(row.emitted_at).toBeLessThanOrEqual(Date.now());
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test("qualified native module discovery that fails once is retried and emits its job", async () => {
   const brain = join(directory, "retry-module-brain"),
     bin = join(brain, "node_modules/.bin/brain"),

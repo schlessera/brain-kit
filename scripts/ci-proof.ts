@@ -213,18 +213,20 @@ export function runtimeHostProof(shard: string | undefined): string {
   return RUNTIME_HOST_PROOFS[Number(match[1]) - 1]!;
 }
 
+export const RUNTIME_PROOF_CONCURRENCY = 4;
+
+/** Shared workspace build unpack command for categories that consume `workspace-build.tar`. */
+function sharedWorkspaceBuildUnpack(root: string, artifact: string, name: string): Command {
+  return {
+    name,
+    argv: [process.execPath, join(root, "scripts/workspace-build-artifact.ts"), "unpack", artifact],
+  };
+}
+
 /** The browser categories' first command: unpack the run's shared workspace build when the workflow downloaded one (#5257), else build. */
 function workspaceBuild(root: string, artifact: string | undefined): Command {
   return artifact
-    ? {
-        name: "shared workspace build for real browser checks",
-        argv: [
-          process.execPath,
-          join(root, "scripts/workspace-build-artifact.ts"),
-          "unpack",
-          artifact,
-        ],
-      }
+    ? sharedWorkspaceBuildUnpack(root, artifact, "shared workspace build for real browser checks")
     : {
         name: "workspace build for real browser checks",
         argv: [process.execPath, "run", "build", "--jobs=2"],
@@ -342,11 +344,29 @@ export function categoryCommands(
   if (checks.length !== names[category].length)
     throw new Error(`${category}: incomplete command inventory`);
   if (part) return checks.filter((command) => command.name === part);
-  if (category === "captures")
+  if (category === "captures") {
+    if (artifact) {
+      for (const check of checks) {
+        if (check.name === "editorial provenance and reproducibility") {
+          check.env = { ...check.env, BRAIN_CAPTURE_PREBUILT: "1" };
+        }
+      }
+    }
     checks.unshift({
       name: "pinned capture fonts and original notices",
       argv: [process.execPath, "run", "capture:fonts"],
     });
+    if (artifact) {
+      checks.unshift(
+        sharedWorkspaceBuildUnpack(root, artifact, "shared workspace build for editorial captures"),
+      );
+    }
+  }
+  if (category === "runtime" && artifact) {
+    checks.unshift(
+      sharedWorkspaceBuildUnpack(root, artifact, "shared workspace build for runtime checks"),
+    );
+  }
   if (category === "browser" || category === "layout" || category === "endurance") {
     const build = checks.findIndex(
       (command) => command.name === "workspace build for real browser checks",
@@ -407,6 +427,71 @@ export async function completeUnitReport(
     await Bun.file(reportArgv()[1]!).text(),
     await Bun.file(reportArgv()[3]!).json(),
   );
+}
+
+/**
+ * Execute proof commands, recording per-command phase timing and outcomes.
+ * `runtime` runs any prerequisite (such as shared workspace build unpack) first,
+ * then executes its independent runtime proof commands concurrently.
+ */
+export async function executeProofCommands(
+  category: ProofCategory,
+  commands: readonly Command[],
+  root: string,
+  runner: typeof runCommands = runCommands,
+): Promise<{ name: string; elapsedSeconds: number; success: boolean }[]> {
+  const phases: { name: string; elapsedSeconds: number; success: boolean }[] = [];
+  const runSequential = async (batch: readonly Command[]) => {
+    for (const command of batch) {
+      const start = performance.now();
+      let success = false;
+      try {
+        await runner([command], root, 1);
+        success = true;
+      } finally {
+        phases.push({
+          name: command.name,
+          elapsedSeconds: (performance.now() - start) / 1000,
+          success,
+        });
+      }
+    }
+  };
+  if (category !== "runtime" || commands.length <= 1) {
+    await runSequential(commands);
+    return phases;
+  }
+  const prerequisites: Command[] = [];
+  const parallel: Command[] = [];
+  for (const command of commands) {
+    if (
+      command.name === "shared workspace build for runtime checks" ||
+      command.name === "pinned browser image prerequisite"
+    ) {
+      prerequisites.push(command);
+    } else {
+      parallel.push(command);
+    }
+  }
+  await runSequential(prerequisites);
+  if (parallel.length) {
+    const tracked = parallel.map((command) => {
+      const previous = command.settled;
+      return {
+        ...command,
+        settled(result: Parameters<NonNullable<Command["settled"]>>[0]) {
+          previous?.(result);
+          phases.push({
+            name: command.name,
+            elapsedSeconds: result.elapsedMs / 1000,
+            success: result.exitCode === 0 && !result.signal && !result.timedOut && !result.stopped,
+          });
+        },
+      };
+    });
+    await runner(tracked, root, Math.min(RUNTIME_PROOF_CONCURRENCY, tracked.length));
+  }
+  return phases;
 }
 
 if (import.meta.main) {
@@ -596,20 +681,7 @@ if (import.meta.main) {
           : undefined;
       const phases: { name: string; elapsedSeconds: number; success: boolean }[] = [];
       try {
-        for (const command of commands) {
-          const start = performance.now();
-          let success = false;
-          try {
-            await runCommands([command], root, 1);
-            success = true;
-          } finally {
-            phases.push({
-              name: command.name,
-              elapsedSeconds: (performance.now() - start) / 1000,
-              success,
-            });
-          }
-        }
+        phases.push(...(await executeProofCommands(category, commands, root)));
       } finally {
         clearInterval(sampler);
         sample();

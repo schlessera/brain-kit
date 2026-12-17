@@ -43,6 +43,14 @@ const MIB = 1024 ** 2,
   POOL = "/reference-pool",
   ARTIFACTS = process.env.BRAIN_REFERENCE_POOL_ARTIFACTS ?? "/proof";
 const LEDGER = "/native-backing/ledger/headroom.json";
+type ReferencePoolShard = "all" | "core" | "extended";
+const rawShard = process.env.BRAIN_REFERENCE_POOL_SHARD ?? "all";
+if (rawShard !== "all" && rawShard !== "core" && rawShard !== "extended") {
+  throw Error(`Unsupported BRAIN_REFERENCE_POOL_SHARD: ${rawShard}`);
+}
+const SHARD: ReferencePoolShard = rawShard;
+const RUN_CORE = SHARD === "all" || SHARD === "core";
+const RUN_EXTENDED = SHARD === "all" || SHARD === "extended";
 const receipts: unknown[] = [];
 function note(kind: string, facts: Record<string, unknown>) {
   receipts.push({ kind, ...facts });
@@ -153,7 +161,7 @@ function bounded(
 }
 
 // Disposable index write failure must not poison pool admission or its accounting.
-{
+if (RUN_CORE) {
   const remember = NativeRecoveryIndex.prototype.remember;
   let injected = false;
   const fault = spyOn(NativeRecoveryIndex.prototype, "remember").mockImplementation(function (
@@ -199,806 +207,844 @@ expect(first.accounting!.emergencyAllocatedBytes, "REFERENCE_POOL_EMERGENCY_DIST
 );
 const baseline = await charged();
 
-// 2. Empty root lifecycle with observed reclamation.
-{
-  const empty = await create("staging", 8 * MIB);
-  expect(empty.state, "REFERENCE_POOL_EMPTY_WRITABLE").toBe("writable");
-  expect(statSync(empty.path!).ino, "REFERENCE_POOL_ROOT_IS_SUBVOLUME").toBe(256);
-  const sealed = await seal(empty.id);
-  expect(sealed.ownerBytes!, "REFERENCE_POOL_EMPTY_OWNER_CHARGE").toBeLessThanOrEqual(64 * 1024);
-  expect((await release(empty.id)).state, "REFERENCE_POOL_EMPTY_RECLAIMED").toBe("reclaimed");
-  expect(
-    Math.abs((await charged()).chargedBytes - baseline.chargedBytes),
-    "REFERENCE_POOL_EMPTY_RETURNS_TO_BASELINE",
-  ).toBeLessThanOrEqual(MIB);
-}
-
-// 3. Noncompressible data, per-operation enforcement and retained data.
-const source = await create("source", 32 * MIB);
-{
-  const before = await charged();
-  fill(join(source.path!, "ithaca-chart.bin"), 20 * MIB);
-  let refused = "";
-  try {
-    fill(join(source.path!, "overflow.bin"), 20 * MIB);
-  } catch (error) {
-    refused = (error as NodeJS.ErrnoException).code ?? String(error);
+if (RUN_CORE) {
+  // 2. Empty root lifecycle with observed reclamation.
+  {
+    const empty = await create("staging", 8 * MIB);
+    expect(empty.state, "REFERENCE_POOL_EMPTY_WRITABLE").toBe("writable");
+    expect(statSync(empty.path!).ino, "REFERENCE_POOL_ROOT_IS_SUBVOLUME").toBe(256);
+    const sealed = await seal(empty.id);
+    expect(sealed.ownerBytes!, "REFERENCE_POOL_EMPTY_OWNER_CHARGE").toBeLessThanOrEqual(64 * 1024);
+    expect((await release(empty.id)).state, "REFERENCE_POOL_EMPTY_RECLAIMED").toBe("reclaimed");
+    expect(
+      Math.abs((await charged()).chargedBytes - baseline.chargedBytes),
+      "REFERENCE_POOL_EMPTY_RETURNS_TO_BASELINE",
+    ).toBeLessThanOrEqual(MIB);
   }
-  expect(refused, "REFERENCE_POOL_OPERATION_LIMIT_ENFORCED_AT_WRITE").toBe("EDQUOT");
-  expect(
-    statSync(join(source.path!, "ithaca-chart.bin")).size,
-    "REFERENCE_POOL_REFUSAL_KEEPS_EXISTING_DATA",
-  ).toBe(20 * MIB);
-  rmSync(join(source.path!, "overflow.bin"));
-  sync();
-  // Git objects, checkout and staging allocate inside the same owned root.
-  command(["git", "-c", "init.defaultBranch=main", "init", "-q", join(source.path!, "odyssey")]);
-  for (let index = 0; index < 64; index++)
-    writeFileSync(
-      join(source.path!, "odyssey", `book-${index}.md`),
-      `# Book ${index}\n\nOdysseus sails past ${index} islands.\n`.repeat(40),
-    );
-  command(["git", "-C", join(source.path!, "odyssey"), "add", "."]);
-  command([
-    "git",
-    "-C",
-    join(source.path!, "odyssey"),
-    "-c",
-    "user.name=Penelope",
-    "-c",
-    "user.email=penelope@ithaca.example",
-    "commit",
-    "-q",
-    "-m",
-    "Chart the voyage",
-  ]);
-  command(["git", "-C", join(source.path!, "odyssey"), "checkout", "-q", "-b", "return"]);
-  const after = await charged();
-  bounded("NONCOMPRESSIBLE_AND_GIT", before, after);
-  expect(
-    after.chargedBytes - before.chargedBytes,
-    "REFERENCE_POOL_DATA_CHARGED",
-  ).toBeGreaterThanOrEqual(20 * MIB);
-  const sealed = await seal(source.id);
-  note("sealed-source", { sealed });
-  expect(sealed.ownerBytes!, "REFERENCE_POOL_SEALED_MEASURED").toBeGreaterThanOrEqual(20 * MIB);
-  expect(sealed.ownerBytes!).toBeLessThanOrEqual(32 * MIB);
-}
 
-// 4. Snapshot worktree shares source extents once; COW edits charge only the worktree.
-const worktree = await create("worktree", 16 * MIB, source.id);
-{
-  const before = await charged();
-  expect(
-    before.chargedBytes - baseline.chargedBytes,
-    "REFERENCE_POOL_SNAPSHOT_SHARED_ONCE",
-  ).toBeLessThan(32 * MIB);
-  const shared = join(worktree.path!, "ithaca-chart.bin"),
-    fd = openSync(shared, "r+");
-  try {
-    writeSync(fd, randomBytes(4 * MIB), 0, 4 * MIB, 8 * MIB);
-  } finally {
-    closeSync(fd);
+  // 3. Noncompressible data, per-operation enforcement and retained data.
+  const source = await create("source", 32 * MIB);
+  {
+    const before = await charged();
+    fill(join(source.path!, "ithaca-chart.bin"), 20 * MIB);
+    let refused = "";
+    try {
+      fill(join(source.path!, "overflow.bin"), 20 * MIB);
+    } catch (error) {
+      refused = (error as NodeJS.ErrnoException).code ?? String(error);
+    }
+    expect(refused, "REFERENCE_POOL_OPERATION_LIMIT_ENFORCED_AT_WRITE").toBe("EDQUOT");
+    expect(
+      statSync(join(source.path!, "ithaca-chart.bin")).size,
+      "REFERENCE_POOL_REFUSAL_KEEPS_EXISTING_DATA",
+    ).toBe(20 * MIB);
+    rmSync(join(source.path!, "overflow.bin"));
+    sync();
+    // Git objects, checkout and staging allocate inside the same owned root.
+    command(["git", "-c", "init.defaultBranch=main", "init", "-q", join(source.path!, "odyssey")]);
+    for (let index = 0; index < 64; index++)
+      writeFileSync(
+        join(source.path!, "odyssey", `book-${index}.md`),
+        `# Book ${index}\n\nOdysseus sails past ${index} islands.\n`.repeat(40),
+      );
+    command(["git", "-C", join(source.path!, "odyssey"), "add", "."]);
+    command([
+      "git",
+      "-C",
+      join(source.path!, "odyssey"),
+      "-c",
+      "user.name=Penelope",
+      "-c",
+      "user.email=penelope@ithaca.example",
+      "commit",
+      "-q",
+      "-m",
+      "Chart the voyage",
+    ]);
+    command(["git", "-C", join(source.path!, "odyssey"), "checkout", "-q", "-b", "return"]);
+    const after = await charged();
+    bounded("NONCOMPRESSIBLE_AND_GIT", before, after);
+    expect(
+      after.chargedBytes - before.chargedBytes,
+      "REFERENCE_POOL_DATA_CHARGED",
+    ).toBeGreaterThanOrEqual(20 * MIB);
+    const sealed = await seal(source.id);
+    note("sealed-source", { sealed });
+    expect(sealed.ownerBytes!, "REFERENCE_POOL_SEALED_MEASURED").toBeGreaterThanOrEqual(20 * MIB);
+    expect(sealed.ownerBytes!).toBeLessThanOrEqual(32 * MIB);
   }
-  truncateSync(join(worktree.path!, "odyssey", "book-1.md"), 0);
-  const after = await charged();
-  bounded("COW_EDIT", before, after);
-  const roots = await call<{ records: NativePoolRecord[] }>({
-    operation: "listPoolRecovery",
-    after: null,
-  });
-  note("cow", { before: before.chargedBytes, after: after.chargedBytes, roots: roots.records });
-  expect(
-    after.chargedBytes - before.chargedBytes,
-    "REFERENCE_POOL_COW_CHARGES_CHANGED_EXTENTS",
-  ).toBeGreaterThanOrEqual(4 * MIB);
-  expect(after.chargedBytes - before.chargedBytes, "REFERENCE_POOL_COW_NOT_FULL_COPY").toBeLessThan(
-    12 * MIB,
-  );
-}
 
-// 5. Compressed, holes, inline, preallocation, hardlinks, reflinks and partial clones.
-const shapes = await create("staging", 32 * MIB);
-{
-  const before = await charged();
-  mkdirSync(join(shapes.path!, "compressed"));
-  command(["btrfs", "property", "set", join(shapes.path!, "compressed"), "compression", "zstd"]);
-  // Stream ordinary writes: one large writeFileSync stayed a single raw extent on the qualifying kernel.
-  const song = openSync(join(shapes.path!, "compressed", "song.txt"), "w"),
-    verse = Buffer.from("Sing to me of the man, Muse, the man of twists and turns.\n".repeat(1500));
-  try {
-    for (let index = 0; index < 100; index++) writeSync(song, verse);
-  } finally {
-    closeSync(song);
+  // 4. Snapshot worktree shares source extents once; COW edits charge only the worktree.
+  const worktree = await create("worktree", 16 * MIB, source.id);
+  {
+    const before = await charged();
+    expect(
+      before.chargedBytes - baseline.chargedBytes,
+      "REFERENCE_POOL_SNAPSHOT_SHARED_ONCE",
+    ).toBeLessThan(32 * MIB);
+    const shared = join(worktree.path!, "ithaca-chart.bin"),
+      fd = openSync(shared, "r+");
+    try {
+      writeSync(fd, randomBytes(4 * MIB), 0, 4 * MIB, 8 * MIB);
+    } finally {
+      closeSync(fd);
+    }
+    truncateSync(join(worktree.path!, "odyssey", "book-1.md"), 0);
+    const after = await charged();
+    bounded("COW_EDIT", before, after);
+    const roots = await call<{ records: NativePoolRecord[] }>({
+      operation: "listPoolRecovery",
+      after: null,
+    });
+    note("cow", { before: before.chargedBytes, after: after.chargedBytes, roots: roots.records });
+    expect(
+      after.chargedBytes - before.chargedBytes,
+      "REFERENCE_POOL_COW_CHARGES_CHANGED_EXTENTS",
+    ).toBeGreaterThanOrEqual(4 * MIB);
+    expect(
+      after.chargedBytes - before.chargedBytes,
+      "REFERENCE_POOL_COW_NOT_FULL_COPY",
+    ).toBeLessThan(12 * MIB);
   }
-  sync();
-  const compressed = await charged();
-  bounded("COMPRESSED", before, compressed);
-  const extents = command([
-    "/usr/bin/python3",
-    "-I",
-    "-S",
-    "-c",
-    "import os,sys,fcntl,struct\nfd=os.open(sys.argv[1],os.O_RDONLY)\nb=bytearray(32+56*64)\nstruct.pack_into('<QQIIII',b,0,0,2**64-1,1,0,64,0)\nfcntl.ioctl(fd,0xC020660B,b,True)\nn=struct.unpack_from('<I',b,20)[0]\nprint([struct.unpack_from('<QQQ',b,32+56*i)+(struct.unpack_from('<I',b,32+56*i+40)[0],) for i in range(n)])",
-    join(shapes.path!, "compressed", "song.txt"),
-  ]).trim();
-  note("compressed-extents", {
-    extents,
-    property: command(
-      ["btrfs", "property", "get", join(shapes.path!, "compressed", "song.txt")],
-      true,
-    ).trim(),
-    mount: readFileSync("/proc/self/mountinfo", "utf8")
-      .split("\n")
-      .filter((line) => line.includes(" /reference-pool ")),
-  });
-  note("compressed", {
-    logical: statSync(join(shapes.path!, "compressed", "song.txt")).size,
-    physical: compressed.chargedBytes - before.chargedBytes,
-  });
-  expect(
-    compressed.chargedBytes - before.chargedBytes,
-    "REFERENCE_POOL_COMPRESSED_CHARGED_AT_DISK_SIZE",
-  ).toBeLessThan(statSync(join(shapes.path!, "compressed", "song.txt")).size / 4);
-  const sparse = openSync(join(shapes.path!, "holes.bin"), "w");
-  try {
-    writeSync(sparse, randomBytes(4096), 0, 4096, 4 * 1024 ** 3);
-  } finally {
-    closeSync(sparse);
-  }
-  const holes = await charged();
-  expect(
-    holes.chargedBytes - compressed.chargedBytes,
-    "REFERENCE_POOL_HOLES_NOT_CHARGED_BY_LENGTH",
-  ).toBeLessThan(MIB);
-  mkdirSync(join(shapes.path!, "inline"));
-  for (let index = 0; index < 1000; index++)
-    writeFileSync(
-      join(shapes.path!, "inline", `oar-${index}`),
-      `Oar ${index} of Odysseus' ship.\n`,
-    );
-  const inline = await charged();
-  bounded("INLINE", holes, inline);
-  expect(
-    inline.spaces.data.diskUsed - holes.spaces.data.diskUsed,
-    "REFERENCE_POOL_INLINE_IN_METADATA",
-  ).toBeLessThan(MIB);
-  expect(inline.spaces.metadata.diskUsed, "REFERENCE_POOL_INLINE_METADATA_CHARGED").toBeGreaterThan(
-    holes.spaces.metadata.diskUsed,
-  );
-  command(["fallocate", "--length", String(8 * MIB), join(shapes.path!, "prealloc.bin")]);
-  const prealloc = await charged();
-  expect(
-    prealloc.chargedBytes - inline.chargedBytes,
-    "REFERENCE_POOL_PREALLOCATION_CHARGED",
-  ).toBeGreaterThanOrEqual(8 * MIB);
-  fill(join(shapes.path!, "anchor.bin"), 4 * MIB);
-  const anchored = await charged();
-  for (let index = 0; index < 50; index++)
-    linkSync(join(shapes.path!, "anchor.bin"), join(shapes.path!, `anchor-link-${index}`));
-  command([
-    "cp",
-    "--reflink=always",
-    join(shapes.path!, "anchor.bin"),
-    join(shapes.path!, "anchor-reflink.bin"),
-  ]);
-  command([
-    "cp",
-    "--reflink=always",
-    join(worktree.path!, "ithaca-chart.bin"),
-    join(shapes.path!, "chart-reflink.bin"),
-  ]);
-  const shared = await charged();
-  expect(
-    shared.chargedBytes - anchored.chargedBytes,
-    "REFERENCE_POOL_HARDLINK_REFLINK_SHARED_ONCE",
-  ).toBeLessThan(MIB);
-  // A 4 KiB clone of a 12 MiB extent keeps the whole extent allocated after the original goes.
-  fill(join(shapes.path!, "whole.bin"), 12 * MIB);
-  sync();
-  command([
-    "/usr/bin/python3",
-    "-I",
-    "-S",
-    "-c",
-    "import os,sys,fcntl,struct\ns=os.open(sys.argv[1],os.O_RDONLY)\nd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT,0o600)\nfcntl.ioctl(d,0x4020940d,struct.pack('<qQQQ',s,6*1024*1024,4096,0))",
-    join(shapes.path!, "whole.bin"),
-    join(shapes.path!, "piece.bin"),
-  ]);
-  unlinkSync(join(shapes.path!, "whole.bin"));
-  const partial = await charged();
-  note("partial-clone", { before: shared.chargedBytes, after: partial.chargedBytes });
-  expect(
-    partial.chargedBytes - shared.chargedBytes,
-    "REFERENCE_POOL_PARTIAL_CLONE_RETAINS_WHOLE_EXTENT",
-  ).toBeGreaterThanOrEqual(11 * MIB);
-  bounded("SHAPES", before, partial);
-}
 
-// 6. Metadata-heavy root: many empty files and directories.
-{
-  const heavy = await create("worktree", 32 * MIB);
-  const before = await charged();
-  for (let directory = 0; directory < 40; directory++) {
-    mkdirSync(join(heavy.path!, `isle-${directory}`));
-    for (let file = 0; file < 100; file++)
-      closeSync(openSync(join(heavy.path!, `isle-${directory}`, `sailor-${file}`), "w"));
-  }
-  const after = await charged();
-  bounded("METADATA_HEAVY", before, after);
-  expect(
-    after.spaces.metadata.diskUsed - before.spaces.metadata.diskUsed,
-    "REFERENCE_POOL_METADATA_REPLICATION_COUNTED",
-  ).toBeGreaterThan(MIB);
-  expect(
-    after.chargedBytes - before.chargedBytes,
-    "REFERENCE_POOL_METADATA_IN_AGGREGATE",
-  ).toBeGreaterThanOrEqual(after.spaces.metadata.diskUsed - before.spaces.metadata.diskUsed);
-  await seal(heavy.id);
-  expect((await release(heavy.id)).state).toBe("reclaimed");
-}
-
-// 7. Concurrent admissions cannot spend one allowance twice; another ledger consumer shares backing headroom.
-{
-  const current = await charged();
-  const each = 32 * MIB,
-    need = reservePhysical(each, current.reservationFactor),
-    fit = Math.floor(current.availableBytes / need);
-  note("admission", { available: current.availableBytes, need, fit });
-  const attempts = await Promise.allSettled(
-    Array.from({ length: fit + 1 }, () => create("worktree", each)),
-  );
-  const admitted = attempts
-    .filter((item) => item.status === "fulfilled")
-    .map((item) => (item as PromiseFulfilledResult<NativePoolRecord>).value);
-  const refused = attempts
-    .filter((item) => item.status === "rejected")
-    .map((item) => (item as PromiseRejectedResult).reason);
-  expect(admitted.length, "REFERENCE_POOL_CONCURRENT_ADMISSIONS_SERIALIZED").toBe(fit);
-  expect(
-    refused.map((error) => error.code),
-    "REFERENCE_POOL_OVER_ADMISSION_REFUSED",
-  ).toEqual(["capacity"]);
-  const after = await charged();
-  expect(after.availableBytes, "REFERENCE_POOL_ADMITTED_WITHIN_COMBINED").toBeGreaterThanOrEqual(0);
-  for (const record of admitted) expect((await release(record.id)).state).toBe("reclaimed");
-  // Another consumer of the same physical backing records unbacked bytes in the shared ledger.
-  const ledger = JSON.parse(readFileSync(LEDGER, "utf8"));
-  ledger.entries["reference-pool:odysseus-raft"] = { unbackedBytes: 1024 ** 4, floorBytes: 0 };
-  writeFileSync(LEDGER + ".edit", JSON.stringify(ledger));
-  chmodSync(LEDGER + ".edit", 0o600);
-  renameSync(LEDGER + ".edit", LEDGER);
-  const starved = await status();
-  expect(starved.refusal?.code, "REFERENCE_POOL_SHARED_BACKING_HEADROOM_REFUSES").toBe("capacity");
-  expect(
-    (
-      await refusal({
-        operation: "poolCreate",
-        id: randomUUID(),
-        purpose: "source",
-        from: null,
-        allowanceBytes: 4 * MIB,
-      })
-    ).code,
-  ).toBe("capacity");
-  delete ledger.entries["reference-pool:odysseus-raft"];
-  ledger.entries[`reference-pool:${config.referencePool!.fsid}`] = {
-    unbackedBytes: 0,
-    floorBytes: 0,
-  };
-  writeFileSync(LEDGER + ".edit", JSON.stringify(ledger));
-  chmodSync(LEDGER + ".edit", 0o600);
-  renameSync(LEDGER + ".edit", LEDGER);
-  const restored = await status();
-  expect(restored.qualified, "REFERENCE_POOL_HEADROOM_RECOVERS").toBe(true);
-  note("ledger", { starved: starved.physical, restored: restored.physical });
-  expect(restored.physical!.headroomBytes, "REFERENCE_POOL_NO_DUPLICATE_PHYSICAL_CHARGE").toBe(
-    restored.physical!.backingAvailableBytes! -
-      64 * MIB -
-      restored.physical!.unbackedBytes -
-      restored.physical!.otherConsumersBytes!,
-  );
-}
-
-// 8. Source deletion while a descendant retains its extents keeps the charge until reclamation is observed.
-{
-  const before = await charged();
-  const deleted = await release(source.id);
-  note("source-deleted", { deleted });
-  expect(deleted.state, "REFERENCE_POOL_SHARED_SOURCE_NOT_RECLAIMED").toBe("deleted");
-  expect(
-    deleted.ownerBytes!,
-    "REFERENCE_POOL_RETAINED_ALLOCATION_STAYS_CHARGED",
-  ).toBeGreaterThanOrEqual(16 * MIB);
-  expect((await charged()).chargedBytes, "REFERENCE_POOL_NO_EARLY_CREDIT").toBeGreaterThanOrEqual(
-    before.chargedBytes - MIB,
-  );
-  expect(
-    (
-      await refusal({
-        operation: "poolCreate",
-        id: randomUUID(),
-        purpose: "worktree",
-        from: source.id,
-        allowanceBytes: 4 * MIB,
-      })
-    ).code,
-    "REFERENCE_POOL_DELETED_SOURCE_NOT_SNAPSHOTTED",
-  ).toBe("unknown");
-  // The staging root still reflinks the worktree's chart: its extents keep both owners charged.
-  const retained = await release(worktree.id);
-  expect(retained.state, "REFERENCE_POOL_REFLINK_RETAINS_DELETED_WORKTREE").toBe("deleted");
-  expect(
-    retained.ownerBytes!,
-    "REFERENCE_POOL_REFLINKED_COW_EXTENT_CHARGED",
-  ).toBeGreaterThanOrEqual(4 * MIB);
-  expect((await release(shapes.id)).state).toBe("reclaimed");
-  const after = await charged();
-  const records = (
-    await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
-  ).records;
-  expect(
-    records.find((record) => record.id === source.id)?.state,
-    "REFERENCE_POOL_SOURCE_RECLAIMED_AFTER_DESCENDANT",
-  ).toBe("reclaimed");
-  expect(
-    records.find((record) => record.id === worktree.id)?.state,
-    "REFERENCE_POOL_WORKTREE_RECLAIMED_AFTER_REFLINK",
-  ).toBe("reclaimed");
-  expect(after.chargedBytes, "REFERENCE_POOL_RECLAIMED_CREDIT").toBeLessThan(
-    before.chargedBytes - 16 * MIB,
-  );
-}
-
-// 9. Deletion with an open hold stays charged through its deadline.
-{
-  manager = await restart({ operationTimeoutMs: 4_000 });
-  const held = await create("worktree", 8 * MIB);
-  fill(join(held.path!, "rope.bin"), 4 * MIB);
-  const holder = Bun.spawn(
-    [
+  // 5. Compressed, holes, inline, preallocation, hardlinks, reflinks and partial clones.
+  const shapes = await create("staging", 32 * MIB);
+  {
+    const before = await charged();
+    mkdirSync(join(shapes.path!, "compressed"));
+    command(["btrfs", "property", "set", join(shapes.path!, "compressed"), "compression", "zstd"]);
+    // Stream ordinary writes: one large writeFileSync stayed a single raw extent on the qualifying kernel.
+    const song = openSync(join(shapes.path!, "compressed", "song.txt"), "w"),
+      verse = Buffer.from(
+        "Sing to me of the man, Muse, the man of twists and turns.\n".repeat(1500),
+      );
+    try {
+      for (let index = 0; index < 100; index++) writeSync(song, verse);
+    } finally {
+      closeSync(song);
+    }
+    const compressed = await charged();
+    bounded("COMPRESSED", before, compressed);
+    const extents = command([
       "/usr/bin/python3",
       "-I",
       "-S",
       "-c",
-      "import os,sys,time\nfd=os.open(sys.argv[1],os.O_RDONLY)\nprint('held',flush=True)\ntime.sleep(60)",
-      join(held.path!, "rope.bin"),
-    ],
-    { stdout: "pipe" },
-  );
-  await new Response(holder.stdout).body!.getReader().read();
-  const timeout = await refusal({ operation: "poolRelease", id: held.id });
-  expect(timeout.code, "REFERENCE_POOL_HOLD_UNKNOWN_OUTCOME").toBe("unknown");
-  const record = (
-    await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
-  ).records.find((item) => item.id === held.id)!;
-  expect(record.state, "REFERENCE_POOL_HOLD_STAYS_CHARGED").toBe("deleting");
-  holder.kill("SIGKILL");
-  await holder.exited;
-  manager = await restart({});
-  expect((await release(held.id)).state, "REFERENCE_POOL_HOLD_RELEASED_AFTER_CLOSE").toBe(
-    "reclaimed",
-  );
-}
-
-// 10. Crash before and after every durable transition reconstructs on restart.
-{
-  const state = join(POOL, ".reference-native/state");
-  const intent = (id: string) => JSON.parse(readFileSync(join(state, `${id}.json`), "utf8"));
-  const rewrite = (id: string, value: unknown) => {
-    writeFileSync(join(state, `${id}.json`), JSON.stringify(value));
-  };
-  // After reserve, before create.
-  const lost = randomUUID();
-  const live = await create("source", 4 * MIB);
-  rewrite(lost, { ...intent(live.id), id: lost, state: "reserved", root: null, path: null });
-  // After create, before the writable intent: the root exists, the intent still says reserved.
-  const adopted = await create("source", 4 * MIB);
-  rewrite(adopted.id, { ...intent(adopted.id), state: "reserved", root: null, path: null });
-  // After the deleting intent, before the delete command.
-  const pending = await create("source", 4 * MIB);
-  rewrite(pending.id, { ...intent(pending.id), state: "deleting", path: null });
-  // After the delete command, before the deleted intent.
-  const gone = await create("source", 4 * MIB);
-  rewrite(gone.id, { ...intent(gone.id), state: "deleting", path: null });
-  command(["btrfs", "subvolume", "delete", "--commit-after", join(POOL, "roots", gone.id)]);
-  command(["btrfs", "subvolume", "sync", POOL]);
-  manager = await restart({});
-  const recovered = await status();
-  note("crash", { recovered });
-  const records = new Map(
-    (
-      await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
-    ).records.map((item) => [item.id, item]),
-  );
-  expect(records.get(lost)?.state, "REFERENCE_POOL_CRASH_RESERVED_STAYS_CHARGED").toBe("reserved");
-  expect(records.get(adopted.id)?.state, "REFERENCE_POOL_CRASH_CREATE_ADOPTED").toBe("writable");
-  expect(records.get(pending.id)?.state, "REFERENCE_POOL_CRASH_DELETING_STAYS_CHARGED").toBe(
-    "deleting",
-  );
-  expect(["deleted", "reclaimed"], "REFERENCE_POOL_CRASH_DELETE_RECONCILED").toContain(
-    records.get(gone.id)?.state ?? "missing",
-  );
-  for (const id of [lost, adopted.id, pending.id, gone.id, live.id])
-    expect(["deleted", "reclaimed"]).toContain((await release(id)).state);
-  expect(
-    (
-      await refusal({
-        operation: "poolCreate",
-        id: lost,
-        purpose: "source",
-        from: null,
-        allowanceBytes: 4 * MIB,
-      })
-    ).code,
-    "REFERENCE_POOL_RELEASED_ID_FENCED",
-  ).toBe("released");
-}
-
-// 11. Stale identity: a different root at the recorded path is never used or deleted.
-{
-  const fenced = await create("source", 4 * MIB);
-  command(["btrfs", "subvolume", "delete", "--commit-after", fenced.path!]);
-  command(["btrfs", "subvolume", "create", fenced.path!]);
-  const stale = await refusal({ operation: "poolRelease", id: fenced.id });
-  expect(stale.code, "REFERENCE_POOL_STALE_IDENTITY_REFUSED").toBe("unknown");
-  expect(existsSync(fenced.path!), "REFERENCE_POOL_STALE_ROOT_NOT_DELETED").toBe(true);
-  expect((await status()).refusal?.code, "REFERENCE_POOL_UNRECORDED_ROOT_REFUSES_ADMISSION").toBe(
-    "unknown",
-  );
-  command(["btrfs", "subvolume", "delete", "--commit-after", fenced.path!]);
-  command(["btrfs", "subvolume", "sync", POOL]);
-  expect(
-    (await status()).refusal?.message,
-    "REFERENCE_POOL_MISSING_ROOT_REFUSES_ADMISSION",
-  ).toMatch(/is missing/);
-  expect(["deleted", "reclaimed"], "REFERENCE_POOL_VANISHED_ROOT_RECONCILED").toContain(
-    (await release(fenced.id)).state,
-  );
-}
-
-// 12. Unknown evidence: foreign qgroup and nested subvolume.
-{
-  // quota_override needs CAP_SYS_RESOURCE, which this fixture withholds; the unit suite covers its refusal.
-  expect(
-    readFileSync(`/sys/fs/btrfs/${config.referencePool!.fsid}/quota_override`, "utf8").trim(),
-    "REFERENCE_POOL_OVERRIDE_OFF",
-  ).toBe("0");
-  command(["btrfs", "qgroup", "create", "1/77", POOL]);
-  expect((await status()).refusal?.message, "REFERENCE_POOL_FOREIGN_QGROUP_UNKNOWN").toMatch(
-    /no recorded owner/,
-  );
-  command(["btrfs", "qgroup", "destroy", "1/77", POOL]);
-  const nest = await create("worktree", 4 * MIB);
-  command(["btrfs", "subvolume", "create", join(nest.path!, "escape")]);
-  expect((await status()).refusal?.message, "REFERENCE_POOL_NESTED_ROOT_UNKNOWN").toMatch(/nested/);
-  command(["btrfs", "subvolume", "delete", "--commit-after", join(nest.path!, "escape")]);
-  command(["btrfs", "subvolume", "sync", POOL]);
-  expect(["deleted", "reclaimed"]).toContain((await release(nest.id)).state);
-  const healthy = await status();
-  expect(
-    healthy.refusal?.message ?? null,
-    "REFERENCE_POOL_RECOVERS_AFTER_EVIDENCE_CLEARS",
-  ).toBeNull();
-}
-
-// 13. Pool ENOSPC: recovery still records outcomes through emergency allocation; admission refuses.
-{
-  const victim = await create("staging", 8 * MIB);
-  fill(join(victim.path!, "cargo.bin"), 4 * MIB);
-  let filled = "";
-  try {
-    fill(join(POOL, "filler.bin"), 4 * 1024 ** 3);
-  } catch (error) {
-    filled = (error as NodeJS.ErrnoException).code ?? String(error);
-  }
-  note("enospc", { filled });
-  expect(filled, "REFERENCE_POOL_FILLER_REACHES_ENOSPC").toBe("ENOSPC");
-  const full = await status();
-  expect(full.refusal, "REFERENCE_POOL_FULL_STATUS_STILL_REPORTS").not.toBeNull();
-  expect(full.accounting?.availableBytes ?? -1, "REFERENCE_POOL_FULL_NO_SPENDABLE").toBeLessThan(0);
-  expect(
-    (
-      await refusal({
-        operation: "poolCreate",
-        id: randomUUID(),
-        purpose: "source",
-        from: null,
-        allowanceBytes: 4 * MIB,
-      })
-    ).code,
-  ).toBe("capacity");
-  expect(["deleted", "reclaimed"], "REFERENCE_POOL_RECOVERY_UNDER_ENOSPC").toContain(
-    (await release(victim.id)).state,
-  );
-  unlinkSync(join(POOL, "filler.bin"));
-  sync();
-  manager = await restart({});
-  expect((await status()).qualified, "REFERENCE_POOL_REARMED_AFTER_RESTART").toBe(true);
-}
-
-// 15. Worker-visible publication (#2429): a sandbox binds one whole view, so a
-// name swap reaches its next path read while staging and other views stay out.
-{
-  const VIEW = randomUUID(),
-    OTHER = randomUUID();
-  const write = (root: string, text: string) => writeFileSync(join(root, "README.md"), text);
-  const first = await create("source", 4 * MIB);
-  write(first.path!, "revision one\n");
-  await seal(first.id);
-  const published = await call<NativePoolRecord>({
-    operation: "poolPublish",
-    id: first.id,
-    view: VIEW,
-    name: "ithaca",
-  });
-  expect(published, "REFERENCE_VIEW_PUBLISHED_RECORD").toMatchObject({
-    id: first.id,
-    view: VIEW,
-    state: "sealed",
-    path: join(POOL, "views", VIEW, first.id),
-  });
-  expect(statSync(published.path!).mode & 0o7777, "REFERENCE_VIEW_SEALED_ROOT_READABLE").toBe(
-    0o755,
-  );
-  const hidden = await create("source", 4 * MIB);
-  write(hidden.path!, "another domain\n");
-  await seal(hidden.id);
-  await call<NativePoolRecord>({
-    operation: "poolPublish",
-    id: hidden.id,
-    view: OTHER,
-    name: "ithaca",
-  });
-  // One long-lived reader, like a worker between tool calls: it holds an open
-  // file and a working directory from the first revision, then reads by path.
-  const script =
-    'cd /mnt/reference/ithaca && exec 3<README.md\nwhile read cmd; do case "$cmd" in\n' +
-    "path) cat /mnt/reference/ithaca/README.md 2>/dev/null || echo MISSING;;\nfd) cat /proc/self/fd/3;;\ncwd) cat README.md 2>/dev/null || echo MISSING;;\n" +
-    "list) ls -A /mnt/reference | sort | tr '\\n' ' '; echo;;\npool) ls " +
-    POOL +
-    " 2>&1 | head -1;;\nesac\necho @@\ndone\n";
-  const reader = Bun.spawn(
-    [
-      "bwrap",
-      "--ro-bind",
-      "/",
-      "/",
-      "--tmpfs",
-      POOL,
-      "--tmpfs",
-      "/mnt",
-      "--ro-bind",
-      join(POOL, "views", VIEW),
-      "/mnt/reference",
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
-      "--unshare-pid",
-      "--die-with-parent",
-      "--",
-      "/bin/sh",
-      "-c",
-      script,
-    ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-  );
-  const lines = reader.stdout.getReader();
-  let buffered = "";
-  const ask = async (cmd: string) => {
-    reader.stdin.write(cmd + "\n");
-    reader.stdin.flush();
-    while (!buffered.includes("@@\n")) {
-      const chunk = await lines.read();
-      if (chunk.done)
-        throw Error(`reference reader exited: ${await new Response(reader.stderr).text()}`);
-      buffered += new TextDecoder().decode(chunk.value);
+      "import os,sys,fcntl,struct\nfd=os.open(sys.argv[1],os.O_RDONLY)\nb=bytearray(32+56*64)\nstruct.pack_into('<QQIIII',b,0,0,2**64-1,1,0,64,0)\nfcntl.ioctl(fd,0xC020660B,b,True)\nn=struct.unpack_from('<I',b,20)[0]\nprint([struct.unpack_from('<QQQ',b,32+56*i)+(struct.unpack_from('<I',b,32+56*i+40)[0],) for i in range(n)])",
+      join(shapes.path!, "compressed", "song.txt"),
+    ]).trim();
+    note("compressed-extents", {
+      extents,
+      property: command(
+        ["btrfs", "property", "get", join(shapes.path!, "compressed", "song.txt")],
+        true,
+      ).trim(),
+      mount: readFileSync("/proc/self/mountinfo", "utf8")
+        .split("\n")
+        .filter((line) => line.includes(" /reference-pool ")),
+    });
+    note("compressed", {
+      logical: statSync(join(shapes.path!, "compressed", "song.txt")).size,
+      physical: compressed.chargedBytes - before.chargedBytes,
+    });
+    expect(
+      compressed.chargedBytes - before.chargedBytes,
+      "REFERENCE_POOL_COMPRESSED_CHARGED_AT_DISK_SIZE",
+    ).toBeLessThan(statSync(join(shapes.path!, "compressed", "song.txt")).size / 4);
+    const sparse = openSync(join(shapes.path!, "holes.bin"), "w");
+    try {
+      writeSync(sparse, randomBytes(4096), 0, 4096, 4 * 1024 ** 3);
+    } finally {
+      closeSync(sparse);
     }
-    const at = buffered.indexOf("@@\n"),
-      answer = buffered.slice(0, at).trim();
-    buffered = buffered.slice(at + 3);
-    return answer;
-  };
-  expect(await ask("path"), "REFERENCE_VIEW_READER_SEES_PUBLISHED").toBe("revision one");
-  expect(await ask("list"), "REFERENCE_VIEW_ONLY_ITS_OWN_DOMAIN").toBe(`${first.id} ithaca`);
-  expect(await ask("pool"), "REFERENCE_VIEW_POOL_MASKED").toBe("");
-  // Refresh: a writable snapshot is staging, invisible until it is complete and published.
-  const second = await create("source", 4 * MIB, first.id);
-  write(second.path!, "revision two, partial");
-  expect(await ask("path"), "REFERENCE_VIEW_STAGING_NOT_PUBLISHED").toBe("revision one");
-  expect(
-    (await refusal({ operation: "poolPublish", id: second.id, view: VIEW, name: "ithaca" })).code,
-    "REFERENCE_VIEW_PARTIAL_PUBLISH_REFUSED",
-  ).toBe("invalid");
-  expect(await ask("path"), "REFERENCE_VIEW_PARTIAL_NEVER_VISIBLE").toBe("revision one");
-  write(second.path!, "revision two\n");
-  await seal(second.id);
-  const swapped = await call<NativePoolRecord>({
-    operation: "poolPublish",
-    id: second.id,
-    view: VIEW,
-    name: "ithaca",
-  });
-  note("publication", { first: published, second: swapped });
-  expect(await ask("path"), "REFERENCE_VIEW_EXISTING_READER_SEES_REFRESH").toBe("revision two");
-  expect(await ask("fd"), "REFERENCE_VIEW_OPEN_FILE_KEEPS_ITS_REVISION").toBe("revision one");
-  expect(await ask("cwd"), "REFERENCE_VIEW_MULTI_STEP_READ_MAY_SPAN_REVISIONS").toBe(
-    "revision one",
-  );
-  expect(
-    (await refusal({ operation: "poolPublish", id: second.id, view: OTHER, name: "ithaca" })).code,
-    "REFERENCE_VIEW_ONE_VIEW_PER_ROOT",
-  ).toBe("invalid");
-  // Unpublish removes the name for the next read; the root stays charged until released.
-  expect(
-    await call<{ removed: boolean }>({ operation: "poolUnpublish", view: VIEW, name: "ithaca" }),
-    "REFERENCE_VIEW_UNPUBLISHED",
-  ).toMatchObject({ removed: true });
-  expect(await ask("path"), "REFERENCE_VIEW_UNPUBLISHED_NAME_GONE").toBe("MISSING");
-  // Withdrawal moves the root out of the view: no reader can reach it by identity either.
-  expect(await ask("list"), "REFERENCE_VIEW_IDENTITY_LISTED_BEFORE_WITHDRAW").toContain(first.id);
-  expect(
-    (await call<NativePoolRecord>({ operation: "poolWithdraw", id: first.id })).view,
-    "REFERENCE_VIEW_WITHDRAWN_RECORD",
-  ).toBeNull();
-  expect(await ask("list"), "REFERENCE_VIEW_WITHDRAWN_IDENTITY_GONE").not.toContain(first.id);
-  expect(await ask("fd"), "REFERENCE_VIEW_WITHDRAW_KEEPS_OPEN_FILE").toBe("revision one");
-  // A publication retried after an interrupted reseal reseals the root before exposing it.
-  command(["btrfs", "property", "set", "-ts", join(POOL, "views", VIEW, second.id), "ro", "false"]);
-  await call<NativePoolRecord>({
-    operation: "poolPublish",
-    id: second.id,
-    view: VIEW,
-    name: "ithaca",
-  });
-  expect(
-    command(["btrfs", "property", "get", "-ts", join(POOL, "views", VIEW, second.id), "ro"]).trim(),
-    "REFERENCE_VIEW_REPUBLISH_RESEALS",
-  ).toBe("ro=true");
-  expect(await ask("path"), "REFERENCE_VIEW_REPUBLISHED").toBe("revision two");
-  reader.stdin.end();
-  reader.kill("SIGKILL");
-  await reader.exited;
-  // A publish interrupted after its rename, before its record: restart adopts the moved root.
-  const moved = await create("source", 4 * MIB);
-  await seal(moved.id);
-  command(["btrfs", "property", "set", "-ts", join(POOL, "roots", moved.id), "ro", "false"]);
-  renameSync(join(POOL, "roots", moved.id), join(POOL, "views", VIEW, moved.id));
-  manager = await restart({});
-  expect(
-    command(["btrfs", "property", "get", "-ts", join(POOL, "views", VIEW, moved.id), "ro"]).trim(),
-    "REFERENCE_VIEW_CRASH_UNSEALED_RESEALED",
-  ).toBe("ro=true");
-  expect((await status()).refusal, "REFERENCE_VIEW_CRASH_RENAME_RECONCILED").toBeNull();
-  const adopted = (
-    await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
-  ).records.find((item) => item.id === moved.id);
-  expect(adopted?.view, "REFERENCE_VIEW_CRASH_RENAME_ADOPTED").toBe(VIEW);
-  await call<NativePoolRecord>({
-    operation: "poolPublish",
-    id: second.id,
-    view: VIEW,
-    name: "ithaca",
-  });
-  for (const id of [first.id, second.id, hidden.id, moved.id])
-    expect(["deleted", "reclaimed"], "REFERENCE_VIEW_RELEASED").toContain(
-      (await release(id)).state,
-    );
-  expect(
-    existsSync(join(POOL, "views", VIEW, "ithaca")) ||
-      (() => {
-        try {
-          return Boolean(readlinkSync(join(POOL, "views", VIEW, "ithaca")));
-        } catch {
-          return false;
-        }
-      })(),
-    "REFERENCE_VIEW_RELEASE_REMOVES_ITS_NAMES",
-  ).toBe(false);
-}
+    const holes = await charged();
+    expect(
+      holes.chargedBytes - compressed.chargedBytes,
+      "REFERENCE_POOL_HOLES_NOT_CHARGED_BY_LENGTH",
+    ).toBeLessThan(MIB);
+    mkdirSync(join(shapes.path!, "inline"));
+    for (let index = 0; index < 1000; index++)
+      writeFileSync(
+        join(shapes.path!, "inline", `oar-${index}`),
+        `Oar ${index} of Odysseus' ship.\n`,
+      );
+    const inline = await charged();
+    bounded("INLINE", holes, inline);
+    expect(
+      inline.spaces.data.diskUsed - holes.spaces.data.diskUsed,
+      "REFERENCE_POOL_INLINE_IN_METADATA",
+    ).toBeLessThan(MIB);
+    expect(
+      inline.spaces.metadata.diskUsed,
+      "REFERENCE_POOL_INLINE_METADATA_CHARGED",
+    ).toBeGreaterThan(holes.spaces.metadata.diskUsed);
+    command(["fallocate", "--length", String(8 * MIB), join(shapes.path!, "prealloc.bin")]);
+    const prealloc = await charged();
+    expect(
+      prealloc.chargedBytes - inline.chargedBytes,
+      "REFERENCE_POOL_PREALLOCATION_CHARGED",
+    ).toBeGreaterThanOrEqual(8 * MIB);
+    fill(join(shapes.path!, "anchor.bin"), 4 * MIB);
+    const anchored = await charged();
+    for (let index = 0; index < 50; index++)
+      linkSync(join(shapes.path!, "anchor.bin"), join(shapes.path!, `anchor-link-${index}`));
+    command([
+      "cp",
+      "--reflink=always",
+      join(shapes.path!, "anchor.bin"),
+      join(shapes.path!, "anchor-reflink.bin"),
+    ]);
+    command([
+      "cp",
+      "--reflink=always",
+      join(worktree.path!, "ithaca-chart.bin"),
+      join(shapes.path!, "chart-reflink.bin"),
+    ]);
+    const shared = await charged();
+    expect(
+      shared.chargedBytes - anchored.chargedBytes,
+      "REFERENCE_POOL_HARDLINK_REFLINK_SHARED_ONCE",
+    ).toBeLessThan(MIB);
+    // A 4 KiB clone of a 12 MiB extent keeps the whole extent allocated after the original goes.
+    fill(join(shapes.path!, "whole.bin"), 12 * MIB);
+    sync();
+    command([
+      "/usr/bin/python3",
+      "-I",
+      "-S",
+      "-c",
+      "import os,sys,fcntl,struct\ns=os.open(sys.argv[1],os.O_RDONLY)\nd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT,0o600)\nfcntl.ioctl(d,0x4020940d,struct.pack('<qQQQ',s,6*1024*1024,4096,0))",
+      join(shapes.path!, "whole.bin"),
+      join(shapes.path!, "piece.bin"),
+    ]);
+    unlinkSync(join(shapes.path!, "whole.bin"));
+    const partial = await charged();
+    note("partial-clone", { before: shared.chargedBytes, after: partial.chargedBytes });
+    expect(
+      partial.chargedBytes - shared.chargedBytes,
+      "REFERENCE_POOL_PARTIAL_CLONE_RETAINS_WHOLE_EXTENT",
+    ).toBeGreaterThanOrEqual(11 * MIB);
+    bounded("SHAPES", before, partial);
+  }
 
-// Managed roots opt into irreversible withdrawal. Retained storage may seed
-// a fresh identity, but neither delayed RPCs nor restart can revive the old one.
-{
-  const VIEW = randomUUID(),
-    id = randomUUID();
-  const first = await call<NativePoolRecord>({
-    operation: "poolCreate",
-    id,
-    purpose: "source",
-    from: null,
-    allowanceBytes: 4 * MIB,
-    permanentWithdrawal: true,
-  });
-  expect(first.publicationRevoked, "REFERENCE_PERMANENT_WITHDRAWAL_OPT_IN").toBe(false);
-  writeFileSync(join(first.path!, "README.md"), "Odysseus charts Ithaca.\n");
-  await seal(id);
-  await call({ operation: "poolPublish", id, view: VIEW, name: "ithaca" });
-  // Crash after the durable revocation fence, before the root's move.
-  const path = join(POOL, ".reference-native/state", `${id}.json`);
-  const intent = JSON.parse(readFileSync(path, "utf8"));
-  writeFileSync(path, JSON.stringify({ ...intent, publicationRevoked: true }));
-  manager = await restart({});
-  expect(
-    existsSync(join(POOL, "views", VIEW, id)),
-    "REFERENCE_RESTART_COMPLETES_PERMANENT_WITHDRAWAL",
-  ).toBe(false);
-  expect(
-    (await refusal({ operation: "poolPublish", id, view: VIEW, name: "ithaca" })).code,
-    "REFERENCE_NATIVE_REVOKED_ROOT_CANNOT_PUBLISH",
-  ).toBe("released");
-  const freshId = randomUUID();
-  await call({
-    operation: "poolCreate",
-    id: freshId,
-    purpose: "source",
-    from: id,
-    allowanceBytes: 4 * MIB,
-    permanentWithdrawal: true,
-  });
-  await seal(freshId);
-  await call({ operation: "poolPublish", id: freshId, view: VIEW, name: "ithaca" });
-  const delayedId = randomUUID();
-  await call({
-    operation: "poolCreate",
-    id: delayedId,
-    purpose: "source",
-    from: id,
-    allowanceBytes: 4 * MIB,
-    permanentWithdrawal: true,
-  });
-  await seal(delayedId);
-  expect(
-    (
-      await refusal({
-        operation: "poolPublish",
-        id: delayedId,
-        view: VIEW,
-        name: "ithaca",
-        expectedRoots: [id, null],
-      })
-    ).code,
-    "REFERENCE_NATIVE_DELAYED_PUBLICATION_PRESERVES_NEWER_ROOT",
-  ).toBe("unavailable");
-  expect(readlinkSync(join(POOL, "views", VIEW, "ithaca"))).toBe(freshId);
-  await call({
-    operation: "poolPublish",
-    id: delayedId,
-    view: VIEW,
-    name: "ithaca",
-    expectedRoots: [freshId, null],
-  });
-  expect(
-    readlinkSync(join(POOL, "views", VIEW, "ithaca")),
-    "REFERENCE_NATIVE_MATCHING_PUBLICATION_CAN_ADVANCE",
-  ).toBe(delayedId);
-  await call({ operation: "poolWithdraw", id });
-  expect(
-    readFileSync(join(POOL, "views", VIEW, "ithaca", "README.md"), "utf8"),
-    "OLD_WITHDRAWAL_PRESERVES_NEW_ROOT",
-  ).toContain("Odysseus");
-  expect(
-    (await call<NativePoolRecord>({ operation: "poolWithdraw", id: freshId })).publicationRevoked,
-  ).toBe(true);
-  expect(
-    (await refusal({ operation: "poolPublish", id: freshId, view: VIEW, name: "ithaca" })).code,
-    "REFERENCE_NATIVE_COMPLETED_WITHDRAWAL_IS_PERMANENT",
-  ).toBe("released");
-  manager = await restart({});
-  expect(
-    (await call<NativePoolRecord>({ operation: "poolSeal", id: freshId })).publicationRevoked,
-    "REFERENCE_NATIVE_WITHDRAWAL_SURVIVES_RESTART",
-  ).toBe(true);
-  await release(delayedId);
-  await release(freshId);
-  await release(id);
+  // 6. Metadata-heavy root: many empty files and directories.
+  {
+    const heavy = await create("worktree", 32 * MIB);
+    const before = await charged();
+    for (let directory = 0; directory < 40; directory++) {
+      mkdirSync(join(heavy.path!, `isle-${directory}`));
+      for (let file = 0; file < 100; file++)
+        closeSync(openSync(join(heavy.path!, `isle-${directory}`, `sailor-${file}`), "w"));
+    }
+    const after = await charged();
+    bounded("METADATA_HEAVY", before, after);
+    expect(
+      after.spaces.metadata.diskUsed - before.spaces.metadata.diskUsed,
+      "REFERENCE_POOL_METADATA_REPLICATION_COUNTED",
+    ).toBeGreaterThan(MIB);
+    expect(
+      after.chargedBytes - before.chargedBytes,
+      "REFERENCE_POOL_METADATA_IN_AGGREGATE",
+    ).toBeGreaterThanOrEqual(after.spaces.metadata.diskUsed - before.spaces.metadata.diskUsed);
+    await seal(heavy.id);
+    expect((await release(heavy.id)).state).toBe("reclaimed");
+  }
+
+  // 7. Concurrent admissions cannot spend one allowance twice; another ledger consumer shares backing headroom.
+  {
+    const current = await charged();
+    const each = 32 * MIB,
+      need = reservePhysical(each, current.reservationFactor),
+      fit = Math.floor(current.availableBytes / need);
+    note("admission", { available: current.availableBytes, need, fit });
+    const attempts = await Promise.allSettled(
+      Array.from({ length: fit + 1 }, () => create("worktree", each)),
+    );
+    const admitted = attempts
+      .filter((item) => item.status === "fulfilled")
+      .map((item) => (item as PromiseFulfilledResult<NativePoolRecord>).value);
+    const refused = attempts
+      .filter((item) => item.status === "rejected")
+      .map((item) => (item as PromiseRejectedResult).reason);
+    expect(admitted.length, "REFERENCE_POOL_CONCURRENT_ADMISSIONS_SERIALIZED").toBe(fit);
+    expect(
+      refused.map((error) => error.code),
+      "REFERENCE_POOL_OVER_ADMISSION_REFUSED",
+    ).toEqual(["capacity"]);
+    const after = await charged();
+    expect(after.availableBytes, "REFERENCE_POOL_ADMITTED_WITHIN_COMBINED").toBeGreaterThanOrEqual(
+      0,
+    );
+    for (const record of admitted) expect((await release(record.id)).state).toBe("reclaimed");
+    // Another consumer of the same physical backing records unbacked bytes in the shared ledger.
+    const ledger = JSON.parse(readFileSync(LEDGER, "utf8"));
+    ledger.entries["reference-pool:odysseus-raft"] = { unbackedBytes: 1024 ** 4, floorBytes: 0 };
+    writeFileSync(LEDGER + ".edit", JSON.stringify(ledger));
+    chmodSync(LEDGER + ".edit", 0o600);
+    renameSync(LEDGER + ".edit", LEDGER);
+    const starved = await status();
+    expect(starved.refusal?.code, "REFERENCE_POOL_SHARED_BACKING_HEADROOM_REFUSES").toBe(
+      "capacity",
+    );
+    expect(
+      (
+        await refusal({
+          operation: "poolCreate",
+          id: randomUUID(),
+          purpose: "source",
+          from: null,
+          allowanceBytes: 4 * MIB,
+        })
+      ).code,
+    ).toBe("capacity");
+    delete ledger.entries["reference-pool:odysseus-raft"];
+    ledger.entries[`reference-pool:${config.referencePool!.fsid}`] = {
+      unbackedBytes: 0,
+      floorBytes: 0,
+    };
+    writeFileSync(LEDGER + ".edit", JSON.stringify(ledger));
+    chmodSync(LEDGER + ".edit", 0o600);
+    renameSync(LEDGER + ".edit", LEDGER);
+    const restored = await status();
+    expect(restored.qualified, "REFERENCE_POOL_HEADROOM_RECOVERS").toBe(true);
+    note("ledger", { starved: starved.physical, restored: restored.physical });
+    expect(restored.physical!.headroomBytes, "REFERENCE_POOL_NO_DUPLICATE_PHYSICAL_CHARGE").toBe(
+      restored.physical!.backingAvailableBytes! -
+        64 * MIB -
+        restored.physical!.unbackedBytes -
+        restored.physical!.otherConsumersBytes!,
+    );
+  }
+
+  // 8. Source deletion while a descendant retains its extents keeps the charge until reclamation is observed.
+  {
+    const before = await charged();
+    const deleted = await release(source.id);
+    note("source-deleted", { deleted });
+    expect(deleted.state, "REFERENCE_POOL_SHARED_SOURCE_NOT_RECLAIMED").toBe("deleted");
+    expect(
+      deleted.ownerBytes!,
+      "REFERENCE_POOL_RETAINED_ALLOCATION_STAYS_CHARGED",
+    ).toBeGreaterThanOrEqual(16 * MIB);
+    expect((await charged()).chargedBytes, "REFERENCE_POOL_NO_EARLY_CREDIT").toBeGreaterThanOrEqual(
+      before.chargedBytes - MIB,
+    );
+    expect(
+      (
+        await refusal({
+          operation: "poolCreate",
+          id: randomUUID(),
+          purpose: "worktree",
+          from: source.id,
+          allowanceBytes: 4 * MIB,
+        })
+      ).code,
+      "REFERENCE_POOL_DELETED_SOURCE_NOT_SNAPSHOTTED",
+    ).toBe("unknown");
+    // The staging root still reflinks the worktree's chart: its extents keep both owners charged.
+    const retained = await release(worktree.id);
+    expect(retained.state, "REFERENCE_POOL_REFLINK_RETAINS_DELETED_WORKTREE").toBe("deleted");
+    expect(
+      retained.ownerBytes!,
+      "REFERENCE_POOL_REFLINKED_COW_EXTENT_CHARGED",
+    ).toBeGreaterThanOrEqual(4 * MIB);
+    expect((await release(shapes.id)).state).toBe("reclaimed");
+    const after = await charged();
+    const records = (
+      await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
+    ).records;
+    expect(
+      records.find((record) => record.id === source.id)?.state,
+      "REFERENCE_POOL_SOURCE_RECLAIMED_AFTER_DESCENDANT",
+    ).toBe("reclaimed");
+    expect(
+      records.find((record) => record.id === worktree.id)?.state,
+      "REFERENCE_POOL_WORKTREE_RECLAIMED_AFTER_REFLINK",
+    ).toBe("reclaimed");
+    expect(after.chargedBytes, "REFERENCE_POOL_RECLAIMED_CREDIT").toBeLessThan(
+      before.chargedBytes - 16 * MIB,
+    );
+  }
+
+  // 9. Deletion with an open hold stays charged through its deadline.
+  {
+    manager = await restart({ operationTimeoutMs: 4_000 });
+    const held = await create("worktree", 8 * MIB);
+    fill(join(held.path!, "rope.bin"), 4 * MIB);
+    const holder = Bun.spawn(
+      [
+        "/usr/bin/python3",
+        "-I",
+        "-S",
+        "-c",
+        "import os,sys,time\nfd=os.open(sys.argv[1],os.O_RDONLY)\nprint('held',flush=True)\ntime.sleep(60)",
+        join(held.path!, "rope.bin"),
+      ],
+      { stdout: "pipe" },
+    );
+    await new Response(holder.stdout).body!.getReader().read();
+    const timeout = await refusal({ operation: "poolRelease", id: held.id });
+    expect(timeout.code, "REFERENCE_POOL_HOLD_UNKNOWN_OUTCOME").toBe("unknown");
+    const record = (
+      await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
+    ).records.find((item) => item.id === held.id)!;
+    expect(record.state, "REFERENCE_POOL_HOLD_STAYS_CHARGED").toBe("deleting");
+    holder.kill("SIGKILL");
+    await holder.exited;
+    manager = await restart({});
+    expect((await release(held.id)).state, "REFERENCE_POOL_HOLD_RELEASED_AFTER_CLOSE").toBe(
+      "reclaimed",
+    );
+  }
+
+  // 10. Crash before and after every durable transition reconstructs on restart.
+  {
+    const state = join(POOL, ".reference-native/state");
+    const intent = (id: string) => JSON.parse(readFileSync(join(state, `${id}.json`), "utf8"));
+    const rewrite = (id: string, value: unknown) => {
+      writeFileSync(join(state, `${id}.json`), JSON.stringify(value));
+    };
+    // After reserve, before create.
+    const lost = randomUUID();
+    const live = await create("source", 4 * MIB);
+    rewrite(lost, { ...intent(live.id), id: lost, state: "reserved", root: null, path: null });
+    // After create, before the writable intent: the root exists, the intent still says reserved.
+    const adopted = await create("source", 4 * MIB);
+    rewrite(adopted.id, { ...intent(adopted.id), state: "reserved", root: null, path: null });
+    // After the deleting intent, before the delete command.
+    const pending = await create("source", 4 * MIB);
+    rewrite(pending.id, { ...intent(pending.id), state: "deleting", path: null });
+    // After the delete command, before the deleted intent.
+    const gone = await create("source", 4 * MIB);
+    rewrite(gone.id, { ...intent(gone.id), state: "deleting", path: null });
+    command(["btrfs", "subvolume", "delete", "--commit-after", join(POOL, "roots", gone.id)]);
+    command(["btrfs", "subvolume", "sync", POOL]);
+    manager = await restart({});
+    const recovered = await status();
+    note("crash", { recovered });
+    const records = new Map(
+      (
+        await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
+      ).records.map((item) => [item.id, item]),
+    );
+    expect(records.get(lost)?.state, "REFERENCE_POOL_CRASH_RESERVED_STAYS_CHARGED").toBe(
+      "reserved",
+    );
+    expect(records.get(adopted.id)?.state, "REFERENCE_POOL_CRASH_CREATE_ADOPTED").toBe("writable");
+    expect(records.get(pending.id)?.state, "REFERENCE_POOL_CRASH_DELETING_STAYS_CHARGED").toBe(
+      "deleting",
+    );
+    expect(["deleted", "reclaimed"], "REFERENCE_POOL_CRASH_DELETE_RECONCILED").toContain(
+      records.get(gone.id)?.state ?? "missing",
+    );
+    for (const id of [lost, adopted.id, pending.id, gone.id, live.id])
+      expect(["deleted", "reclaimed"]).toContain((await release(id)).state);
+    expect(
+      (
+        await refusal({
+          operation: "poolCreate",
+          id: lost,
+          purpose: "source",
+          from: null,
+          allowanceBytes: 4 * MIB,
+        })
+      ).code,
+      "REFERENCE_POOL_RELEASED_ID_FENCED",
+    ).toBe("released");
+  }
+
+  // 11. Stale identity: a different root at the recorded path is never used or deleted.
+  {
+    const fenced = await create("source", 4 * MIB);
+    command(["btrfs", "subvolume", "delete", "--commit-after", fenced.path!]);
+    command(["btrfs", "subvolume", "create", fenced.path!]);
+    const stale = await refusal({ operation: "poolRelease", id: fenced.id });
+    expect(stale.code, "REFERENCE_POOL_STALE_IDENTITY_REFUSED").toBe("unknown");
+    expect(existsSync(fenced.path!), "REFERENCE_POOL_STALE_ROOT_NOT_DELETED").toBe(true);
+    expect((await status()).refusal?.code, "REFERENCE_POOL_UNRECORDED_ROOT_REFUSES_ADMISSION").toBe(
+      "unknown",
+    );
+    command(["btrfs", "subvolume", "delete", "--commit-after", fenced.path!]);
+    command(["btrfs", "subvolume", "sync", POOL]);
+    expect(
+      (await status()).refusal?.message,
+      "REFERENCE_POOL_MISSING_ROOT_REFUSES_ADMISSION",
+    ).toMatch(/is missing/);
+    expect(["deleted", "reclaimed"], "REFERENCE_POOL_VANISHED_ROOT_RECONCILED").toContain(
+      (await release(fenced.id)).state,
+    );
+  }
+
+  // 12. Unknown evidence: foreign qgroup and nested subvolume.
+  {
+    // quota_override needs CAP_SYS_RESOURCE, which this fixture withholds; the unit suite covers its refusal.
+    expect(
+      readFileSync(`/sys/fs/btrfs/${config.referencePool!.fsid}/quota_override`, "utf8").trim(),
+      "REFERENCE_POOL_OVERRIDE_OFF",
+    ).toBe("0");
+    command(["btrfs", "qgroup", "create", "1/77", POOL]);
+    expect((await status()).refusal?.message, "REFERENCE_POOL_FOREIGN_QGROUP_UNKNOWN").toMatch(
+      /no recorded owner/,
+    );
+    command(["btrfs", "qgroup", "destroy", "1/77", POOL]);
+    const nest = await create("worktree", 4 * MIB);
+    command(["btrfs", "subvolume", "create", join(nest.path!, "escape")]);
+    expect((await status()).refusal?.message, "REFERENCE_POOL_NESTED_ROOT_UNKNOWN").toMatch(
+      /nested/,
+    );
+    command(["btrfs", "subvolume", "delete", "--commit-after", join(nest.path!, "escape")]);
+    command(["btrfs", "subvolume", "sync", POOL]);
+    expect(["deleted", "reclaimed"]).toContain((await release(nest.id)).state);
+    const healthy = await status();
+    expect(
+      healthy.refusal?.message ?? null,
+      "REFERENCE_POOL_RECOVERS_AFTER_EVIDENCE_CLEARS",
+    ).toBeNull();
+  }
+
+  // 13. Pool ENOSPC: recovery still records outcomes through emergency allocation; admission refuses.
+  {
+    const victim = await create("staging", 8 * MIB);
+    fill(join(victim.path!, "cargo.bin"), 4 * MIB);
+    let filled = "";
+    try {
+      fill(join(POOL, "filler.bin"), 4 * 1024 ** 3);
+    } catch (error) {
+      filled = (error as NodeJS.ErrnoException).code ?? String(error);
+    }
+    note("enospc", { filled });
+    expect(filled, "REFERENCE_POOL_FILLER_REACHES_ENOSPC").toBe("ENOSPC");
+    const full = await status();
+    expect(full.refusal, "REFERENCE_POOL_FULL_STATUS_STILL_REPORTS").not.toBeNull();
+    expect(full.accounting?.availableBytes ?? -1, "REFERENCE_POOL_FULL_NO_SPENDABLE").toBeLessThan(
+      0,
+    );
+    expect(
+      (
+        await refusal({
+          operation: "poolCreate",
+          id: randomUUID(),
+          purpose: "source",
+          from: null,
+          allowanceBytes: 4 * MIB,
+        })
+      ).code,
+    ).toBe("capacity");
+    expect(["deleted", "reclaimed"], "REFERENCE_POOL_RECOVERY_UNDER_ENOSPC").toContain(
+      (await release(victim.id)).state,
+    );
+    unlinkSync(join(POOL, "filler.bin"));
+    sync();
+    manager = await restart({});
+    expect((await status()).qualified, "REFERENCE_POOL_REARMED_AFTER_RESTART").toBe(true);
+  }
+
+  // 15. Worker-visible publication (#2429): a sandbox binds one whole view, so a
+  // name swap reaches its next path read while staging and other views stay out.
+  {
+    const VIEW = randomUUID(),
+      OTHER = randomUUID();
+    const write = (root: string, text: string) => writeFileSync(join(root, "README.md"), text);
+    const first = await create("source", 4 * MIB);
+    write(first.path!, "revision one\n");
+    await seal(first.id);
+    const published = await call<NativePoolRecord>({
+      operation: "poolPublish",
+      id: first.id,
+      view: VIEW,
+      name: "ithaca",
+    });
+    expect(published, "REFERENCE_VIEW_PUBLISHED_RECORD").toMatchObject({
+      id: first.id,
+      view: VIEW,
+      state: "sealed",
+      path: join(POOL, "views", VIEW, first.id),
+    });
+    expect(statSync(published.path!).mode & 0o7777, "REFERENCE_VIEW_SEALED_ROOT_READABLE").toBe(
+      0o755,
+    );
+    const hidden = await create("source", 4 * MIB);
+    write(hidden.path!, "another domain\n");
+    await seal(hidden.id);
+    await call<NativePoolRecord>({
+      operation: "poolPublish",
+      id: hidden.id,
+      view: OTHER,
+      name: "ithaca",
+    });
+    // One long-lived reader, like a worker between tool calls: it holds an open
+    // file and a working directory from the first revision, then reads by path.
+    const script =
+      'cd /mnt/reference/ithaca && exec 3<README.md\nwhile read cmd; do case "$cmd" in\n' +
+      "path) cat /mnt/reference/ithaca/README.md 2>/dev/null || echo MISSING;;\nfd) cat /proc/self/fd/3;;\ncwd) cat README.md 2>/dev/null || echo MISSING;;\n" +
+      "list) ls -A /mnt/reference | sort | tr '\\n' ' '; echo;;\npool) ls " +
+      POOL +
+      " 2>&1 | head -1;;\nesac\necho @@\ndone\n";
+    const reader = Bun.spawn(
+      [
+        "bwrap",
+        "--ro-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        POOL,
+        "--tmpfs",
+        "/mnt",
+        "--ro-bind",
+        join(POOL, "views", VIEW),
+        "/mnt/reference",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--",
+        "/bin/sh",
+        "-c",
+        script,
+      ],
+      { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+    );
+    const lines = reader.stdout.getReader();
+    let buffered = "";
+    const ask = async (cmd: string) => {
+      reader.stdin.write(cmd + "\n");
+      reader.stdin.flush();
+      while (!buffered.includes("@@\n")) {
+        const chunk = await lines.read();
+        if (chunk.done)
+          throw Error(`reference reader exited: ${await new Response(reader.stderr).text()}`);
+        buffered += new TextDecoder().decode(chunk.value);
+      }
+      const at = buffered.indexOf("@@\n"),
+        answer = buffered.slice(0, at).trim();
+      buffered = buffered.slice(at + 3);
+      return answer;
+    };
+    expect(await ask("path"), "REFERENCE_VIEW_READER_SEES_PUBLISHED").toBe("revision one");
+    expect(await ask("list"), "REFERENCE_VIEW_ONLY_ITS_OWN_DOMAIN").toBe(`${first.id} ithaca`);
+    expect(await ask("pool"), "REFERENCE_VIEW_POOL_MASKED").toBe("");
+    // Refresh: a writable snapshot is staging, invisible until it is complete and published.
+    const second = await create("source", 4 * MIB, first.id);
+    write(second.path!, "revision two, partial");
+    expect(await ask("path"), "REFERENCE_VIEW_STAGING_NOT_PUBLISHED").toBe("revision one");
+    expect(
+      (await refusal({ operation: "poolPublish", id: second.id, view: VIEW, name: "ithaca" })).code,
+      "REFERENCE_VIEW_PARTIAL_PUBLISH_REFUSED",
+    ).toBe("invalid");
+    expect(await ask("path"), "REFERENCE_VIEW_PARTIAL_NEVER_VISIBLE").toBe("revision one");
+    write(second.path!, "revision two\n");
+    await seal(second.id);
+    const swapped = await call<NativePoolRecord>({
+      operation: "poolPublish",
+      id: second.id,
+      view: VIEW,
+      name: "ithaca",
+    });
+    note("publication", { first: published, second: swapped });
+    expect(await ask("path"), "REFERENCE_VIEW_EXISTING_READER_SEES_REFRESH").toBe("revision two");
+    expect(await ask("fd"), "REFERENCE_VIEW_OPEN_FILE_KEEPS_ITS_REVISION").toBe("revision one");
+    expect(await ask("cwd"), "REFERENCE_VIEW_MULTI_STEP_READ_MAY_SPAN_REVISIONS").toBe(
+      "revision one",
+    );
+    expect(
+      (await refusal({ operation: "poolPublish", id: second.id, view: OTHER, name: "ithaca" }))
+        .code,
+      "REFERENCE_VIEW_ONE_VIEW_PER_ROOT",
+    ).toBe("invalid");
+    // Unpublish removes the name for the next read; the root stays charged until released.
+    expect(
+      await call<{ removed: boolean }>({ operation: "poolUnpublish", view: VIEW, name: "ithaca" }),
+      "REFERENCE_VIEW_UNPUBLISHED",
+    ).toMatchObject({ removed: true });
+    expect(await ask("path"), "REFERENCE_VIEW_UNPUBLISHED_NAME_GONE").toBe("MISSING");
+    // Withdrawal moves the root out of the view: no reader can reach it by identity either.
+    expect(await ask("list"), "REFERENCE_VIEW_IDENTITY_LISTED_BEFORE_WITHDRAW").toContain(first.id);
+    expect(
+      (await call<NativePoolRecord>({ operation: "poolWithdraw", id: first.id })).view,
+      "REFERENCE_VIEW_WITHDRAWN_RECORD",
+    ).toBeNull();
+    expect(await ask("list"), "REFERENCE_VIEW_WITHDRAWN_IDENTITY_GONE").not.toContain(first.id);
+    expect(await ask("fd"), "REFERENCE_VIEW_WITHDRAW_KEEPS_OPEN_FILE").toBe("revision one");
+    // A publication retried after an interrupted reseal reseals the root before exposing it.
+    command([
+      "btrfs",
+      "property",
+      "set",
+      "-ts",
+      join(POOL, "views", VIEW, second.id),
+      "ro",
+      "false",
+    ]);
+    await call<NativePoolRecord>({
+      operation: "poolPublish",
+      id: second.id,
+      view: VIEW,
+      name: "ithaca",
+    });
+    expect(
+      command([
+        "btrfs",
+        "property",
+        "get",
+        "-ts",
+        join(POOL, "views", VIEW, second.id),
+        "ro",
+      ]).trim(),
+      "REFERENCE_VIEW_REPUBLISH_RESEALS",
+    ).toBe("ro=true");
+    expect(await ask("path"), "REFERENCE_VIEW_REPUBLISHED").toBe("revision two");
+    reader.stdin.end();
+    reader.kill("SIGKILL");
+    await reader.exited;
+    // A publish interrupted after its rename, before its record: restart adopts the moved root.
+    const moved = await create("source", 4 * MIB);
+    await seal(moved.id);
+    command(["btrfs", "property", "set", "-ts", join(POOL, "roots", moved.id), "ro", "false"]);
+    renameSync(join(POOL, "roots", moved.id), join(POOL, "views", VIEW, moved.id));
+    manager = await restart({});
+    expect(
+      command([
+        "btrfs",
+        "property",
+        "get",
+        "-ts",
+        join(POOL, "views", VIEW, moved.id),
+        "ro",
+      ]).trim(),
+      "REFERENCE_VIEW_CRASH_UNSEALED_RESEALED",
+    ).toBe("ro=true");
+    expect((await status()).refusal, "REFERENCE_VIEW_CRASH_RENAME_RECONCILED").toBeNull();
+    const adopted = (
+      await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
+    ).records.find((item) => item.id === moved.id);
+    expect(adopted?.view, "REFERENCE_VIEW_CRASH_RENAME_ADOPTED").toBe(VIEW);
+    await call<NativePoolRecord>({
+      operation: "poolPublish",
+      id: second.id,
+      view: VIEW,
+      name: "ithaca",
+    });
+    for (const id of [first.id, second.id, hidden.id, moved.id])
+      expect(["deleted", "reclaimed"], "REFERENCE_VIEW_RELEASED").toContain(
+        (await release(id)).state,
+      );
+    expect(
+      existsSync(join(POOL, "views", VIEW, "ithaca")) ||
+        (() => {
+          try {
+            return Boolean(readlinkSync(join(POOL, "views", VIEW, "ithaca")));
+          } catch {
+            return false;
+          }
+        })(),
+      "REFERENCE_VIEW_RELEASE_REMOVES_ITS_NAMES",
+    ).toBe(false);
+  }
+
+  // Managed roots opt into irreversible withdrawal. Retained storage may seed
+  // a fresh identity, but neither delayed RPCs nor restart can revive the old one.
+  {
+    const VIEW = randomUUID(),
+      id = randomUUID();
+    const first = await call<NativePoolRecord>({
+      operation: "poolCreate",
+      id,
+      purpose: "source",
+      from: null,
+      allowanceBytes: 4 * MIB,
+      permanentWithdrawal: true,
+    });
+    expect(first.publicationRevoked, "REFERENCE_PERMANENT_WITHDRAWAL_OPT_IN").toBe(false);
+    writeFileSync(join(first.path!, "README.md"), "Odysseus charts Ithaca.\n");
+    await seal(id);
+    await call({ operation: "poolPublish", id, view: VIEW, name: "ithaca" });
+    // Crash after the durable revocation fence, before the root's move.
+    const path = join(POOL, ".reference-native/state", `${id}.json`);
+    const intent = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...intent, publicationRevoked: true }));
+    manager = await restart({});
+    expect(
+      existsSync(join(POOL, "views", VIEW, id)),
+      "REFERENCE_RESTART_COMPLETES_PERMANENT_WITHDRAWAL",
+    ).toBe(false);
+    expect(
+      (await refusal({ operation: "poolPublish", id, view: VIEW, name: "ithaca" })).code,
+      "REFERENCE_NATIVE_REVOKED_ROOT_CANNOT_PUBLISH",
+    ).toBe("released");
+    const freshId = randomUUID();
+    await call({
+      operation: "poolCreate",
+      id: freshId,
+      purpose: "source",
+      from: id,
+      allowanceBytes: 4 * MIB,
+      permanentWithdrawal: true,
+    });
+    await seal(freshId);
+    await call({ operation: "poolPublish", id: freshId, view: VIEW, name: "ithaca" });
+    const delayedId = randomUUID();
+    await call({
+      operation: "poolCreate",
+      id: delayedId,
+      purpose: "source",
+      from: id,
+      allowanceBytes: 4 * MIB,
+      permanentWithdrawal: true,
+    });
+    await seal(delayedId);
+    expect(
+      (
+        await refusal({
+          operation: "poolPublish",
+          id: delayedId,
+          view: VIEW,
+          name: "ithaca",
+          expectedRoots: [id, null],
+        })
+      ).code,
+      "REFERENCE_NATIVE_DELAYED_PUBLICATION_PRESERVES_NEWER_ROOT",
+    ).toBe("unavailable");
+    expect(readlinkSync(join(POOL, "views", VIEW, "ithaca"))).toBe(freshId);
+    await call({
+      operation: "poolPublish",
+      id: delayedId,
+      view: VIEW,
+      name: "ithaca",
+      expectedRoots: [freshId, null],
+    });
+    expect(
+      readlinkSync(join(POOL, "views", VIEW, "ithaca")),
+      "REFERENCE_NATIVE_MATCHING_PUBLICATION_CAN_ADVANCE",
+    ).toBe(delayedId);
+    await call({ operation: "poolWithdraw", id });
+    expect(
+      readFileSync(join(POOL, "views", VIEW, "ithaca", "README.md"), "utf8"),
+      "OLD_WITHDRAWAL_PRESERVES_NEW_ROOT",
+    ).toContain("Odysseus");
+    expect(
+      (await call<NativePoolRecord>({ operation: "poolWithdraw", id: freshId })).publicationRevoked,
+    ).toBe(true);
+    expect(
+      (await refusal({ operation: "poolPublish", id: freshId, view: VIEW, name: "ithaca" })).code,
+      "REFERENCE_NATIVE_COMPLETED_WITHDRAWAL_IS_PERMANENT",
+    ).toBe("released");
+    manager = await restart({});
+    expect(
+      (await call<NativePoolRecord>({ operation: "poolSeal", id: freshId })).publicationRevoked,
+      "REFERENCE_NATIVE_WITHDRAWAL_SURVIVES_RESTART",
+    ).toBe(true);
+    await release(delayedId);
+    await release(freshId);
+    await release(id);
+  }
 }
 
 // 16. Acquisition (#2429): the real reference service and its real transport
 // workers fetch and check out a 1,200-file Odysseus repository into a
 // quota-limited pool root, publish it, and a sandbox bound to its view reads it.
-{
+if (RUN_EXTENDED) {
   const { createUiDb } = await import("../../packages/ui-server/src/db/client.js");
   const { createPrincipal } = await import("../../packages/ui-server/src/db/principals.js");
   const { createReferenceGrant } =
@@ -1146,7 +1192,7 @@ const shapes = await create("staging", 32 * MIB);
 // isolated from it, its read-only checkpoints feed metadata deltas, and an
 // access generation bound into an already running non-root sandbox gains
 // exactly the granted worktree without any mount in that namespace.
-{
+if (RUN_CORE) {
   const { parseNativeBrainDelta } =
     await import("../../packages/host-runtime/src/server/native-brain-delta.js");
   type Checkpoint = NativePoolRecord & { transaction: string; readOnly: true };
@@ -1494,7 +1540,7 @@ const shapes = await create("staging", 32 * MIB);
 // allocate a worktree from acquired source, cover it in the turn journal and
 // grant it to a running non-root sandbox. Its edits are journaled from the
 // worktree's own checkpoints and counted by scope; reads are not work.
-{
+if (RUN_EXTENDED) {
   const { createUiDb } = await import("../../packages/ui-server/src/db/client.js");
   const { createPrincipal } = await import("../../packages/ui-server/src/db/principals.js");
   const { createReferenceGrant } =
@@ -2106,7 +2152,7 @@ const shapes = await create("staging", 32 * MIB);
 // refreshed unchanged, changed and concurrently, and checked out into managed
 // worktrees; write-time EDQUOT, cancellation and crash recovery under the same
 // workload; the unique allocation and I/O of every step in reference-efficiency.json.
-{
+if (RUN_EXTENDED) {
   const { runReferenceEfficiency } = await import("./reference-efficiency.js");
   await manager.close();
   const served = await serveNativeBrainManager(config);
@@ -2129,7 +2175,7 @@ const shapes = await create("staging", 32 * MIB);
 // cold into two domains, a worktree and a changed refresh within the ruled
 // thresholds report no flag; growth beyond each threshold flags exactly it.
 // Unexplained view entries make the status unavailable; it never mutates.
-{
+if (RUN_EXTENDED) {
   const srv = "/native-runtime/growth-srv",
     NAME = "ithaca@main-3515a1b2c3";
   const views = [randomUUID(), randomUUID(), randomUUID()];
@@ -2228,7 +2274,6 @@ const shapes = await create("staging", 32 * MIB);
     fill(join(repo, "atlas.bin"), Math.ceil((tree!.basisBytes! * 0.8) / MIB) * MIB),
   );
   const third = await acquire(views[2]!);
-  sync();
   const before = await records();
   const flagged = await growth();
   note("growth-flagged", flagged as unknown as Record<string, unknown>);
@@ -2318,7 +2363,7 @@ const shapes = await create("staging", 32 * MIB);
 
 // Managed GitHub production wire -> actual maintenance workers -> native
 // sealed publication. Its separate read-trust/backend limits stay explicit.
-{
+if (RUN_EXTENDED) {
   const { proveManagedReferenceSource } = await import("./managed-reference-source.js");
   await manager.close();
   const served = await serveNativeBrainManager(config);
@@ -2335,7 +2380,7 @@ const shapes = await create("staging", 32 * MIB);
 }
 
 // 14. Restart reconstruction and the deterministic host projection.
-{
+if (RUN_CORE) {
   const kept = await create("source", 4 * MIB);
   const before = await call<{ records: NativePoolRecord[] }>({
     operation: "listPoolRecovery",

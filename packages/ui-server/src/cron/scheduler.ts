@@ -1,22 +1,61 @@
 import type { Database } from "bun:sqlite";
 
+import { checkCronSchedules, type CronScheduleCheck } from "./schedule-check.js";
+
 // Scheduling is owned by the container crontab (config/crontab) — sync at
 // 02:00, validate at 03:00, job scrape at 04:00. Its wrapper runs each job
 // (cron/run-job.ts) and reports the run via recordCronRun below; this module
 // only provides that recorder and the run history for the /api/status
-// endpoint. The jobs' stdout/stderr still goes to syslog.
+// endpoint, with each expected job's schedule checked against its runs
+// (cron/schedule-check.ts, #5714). The jobs' stdout/stderr still goes to syslog.
 
 /** Listed by /api/status before their first run, so a fresh deployment shows them. */
 const BASE_JOB_NAMES = ["sync", "validate"];
 
+/** An expected job's schedule as `/api/status` reports it (#5714). */
+interface CronJobSchedule {
+  expression: string;
+  timeZone: string;
+  state: "on_schedule" | "missed" | "unchecked";
+  /** A missed job's first due time with no run started. */
+  firstMissedAt?: number;
+  /** A missed job's due times passed since its baseline, at least an hour old. */
+  missedCount?: number;
+}
+
+type CronJobEntry = {
+  name: string;
+  lastRunAt: number | null;
+  lastStatus: string | null;
+  lastDurationMs: number | null;
+  lastError: string | null;
+  /** Only for a job the crontab was last emitted with. */
+  schedule?: CronJobSchedule;
+};
+
 interface CronScheduler {
+  /**
+   * `cronJobs` and `cronScheduleCheck` from one evaluation of one database
+   * snapshot, so a crontab replaced meanwhile never mixes two records.
+   */
+  getCronReport(): {
+    cronJobs: CronJobEntry[];
+    cronScheduleCheck: { available: boolean; emittedAt: number | null };
+  };
   getCronStatus(): Array<{
     name: string;
     lastRunAt: number | null;
     lastStatus: string | null;
     lastDurationMs: number | null;
     lastError: string | null;
+    /** Only for a job the crontab was last emitted with. */
+    schedule?: CronJobSchedule;
   }>;
+  /**
+   * Whether schedules can be checked at all: false until `brain-ui-cron
+   * crontab` has recorded the jobs it emitted. Never "all on schedule".
+   */
+  getScheduleCheck(): { available: boolean; emittedAt: number | null };
 }
 
 /** One in-flight job run being recorded into `cron_runs`. */
@@ -57,43 +96,88 @@ export function recordCronRun(db: Database, jobName: string): CronRunRecord {
   };
 }
 
-export function createCronScheduler(deps: { db: Database }): CronScheduler {
+export function createCronScheduler(deps: { db: Database; now?: () => number }): CronScheduler {
   const { db } = deps;
+  const now = deps.now ?? Date.now;
+  /**
+   * The schedule check, or unavailable when it cannot be read: a failure here
+   * must not take the rest of the status down, and is never "on schedule".
+   */
+  const scheduleCheck = (): CronScheduleCheck => {
+    try {
+      return checkCronSchedules(db, now());
+    } catch {
+      return { available: false };
+    }
+  };
 
+  // A read transaction: every statement of one report sees the same snapshot.
+  const getCronReport = () => db.transaction(report).deferred();
   return {
-    getCronStatus() {
-      // Every job name that ever recorded a run: module jobs and the
-      // maintain/digest crontab entries land in cron_runs through the same
-      // recorder as sync and validate. Those two are unioned in so a fresh
-      // deployment still lists them before their first run. One window query
-      // yields each job's latest run.
-      const lastRuns = db
-        .query(
-          `SELECT job_name, started_at, status, duration_ms, error_message FROM (
+    getCronReport,
+    getScheduleCheck: () => getCronReport().cronScheduleCheck,
+    getCronStatus: () => getCronReport().cronJobs,
+  };
+
+  function report(): ReturnType<CronScheduler["getCronReport"]> {
+    // Every job name that ever recorded a run: module jobs and the
+    // maintain/digest crontab entries land in cron_runs through the same
+    // recorder as sync and validate. Those two are unioned in so a fresh
+    // deployment still lists them before their first run. One window query
+    // yields each job's latest run.
+    const lastRuns = db
+      .query(
+        `SELECT job_name, started_at, status, duration_ms, error_message FROM (
              SELECT *, ROW_NUMBER() OVER (
                PARTITION BY job_name ORDER BY started_at DESC
              ) AS rn FROM cron_runs
            ) WHERE rn = 1 ORDER BY job_name`,
-        )
-        .all() as Array<{
-        job_name: string;
-        started_at: number;
-        status: string;
-        duration_ms: number | null;
-        error_message: string | null;
-      }>;
-      const byName = new Map(lastRuns.map((r) => [r.job_name, r]));
-      const names = [...new Set([...BASE_JOB_NAMES, ...lastRuns.map((r) => r.job_name)])];
-      return names.map((name) => {
-        const lastRun = byName.get(name);
-        return {
-          name,
-          lastRunAt: lastRun?.started_at ?? null,
-          lastStatus: lastRun?.status ?? null,
-          lastDurationMs: lastRun?.duration_ms ?? null,
-          lastError: lastRun?.error_message ?? null,
-        };
-      });
-    },
-  };
+      )
+      .all() as Array<{
+      job_name: string;
+      started_at: number;
+      status: string;
+      duration_ms: number | null;
+      error_message: string | null;
+    }>;
+    const byName = new Map(lastRuns.map((r) => [r.job_name, r]));
+    // Expected jobs are listed before their first run too. A job with runs
+    // but not in the record (disabled, removed, renamed) is listed as
+    // before and never checked.
+    const check = scheduleCheck();
+    const cronScheduleCheck = check.available
+      ? { available: true, emittedAt: check.emittedAt }
+      : { available: false, emittedAt: null };
+    const expected = new Map(check.available ? check.jobs.map((job) => [job.name, job]) : []);
+    const names = [
+      ...new Set([...BASE_JOB_NAMES, ...lastRuns.map((r) => r.job_name), ...expected.keys()]),
+    ];
+    const cronJobs = names.map((name): CronJobEntry => {
+      const lastRun = byName.get(name);
+      const job = expected.get(name);
+      return {
+        name,
+        lastRunAt: lastRun?.started_at ?? null,
+        lastStatus: lastRun?.status ?? null,
+        lastDurationMs: lastRun?.duration_ms ?? null,
+        lastError: lastRun?.error_message ?? null,
+        ...(job
+          ? {
+              schedule: {
+                expression: job.schedule,
+                timeZone: job.timeZone,
+                state: job.check.state,
+                ...(job.check.state === "missed"
+                  ? {
+                      firstMissedAt: job.check.firstMissedAt,
+                      missedCount: job.check.missedCount,
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+    });
+    return { cronJobs, cronScheduleCheck };
+  }
 }
