@@ -1273,7 +1273,8 @@ admission) to its result. When it was the only shell call running for that
 whole window, the note names each card's host (canonicalised to lower-case
 punycode, at most 64 characters, at most five entries and then `and N more`)
 with its state at that moment: `still pending`, `withdrawn` or `answered`.
-When another shell call overlapped it, the note only counts the cards raised.
+When another shell call overlapped it, including a second admission of the
+same call id, the note only counts the cards raised.
 Cards raised outside every shell call's window are never reported, and a call
 the backend refused gets no note. The note is new text at the end of that one
 result, with no ids, receipts or times, so identical card states give the same

@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { until as waitFor } from "../../../tests/helpers/until.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -38,6 +38,7 @@ import { prepareTurnEgress } from "../src/brain/turn-egress.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import * as heldWriter from "./fixtures/held-publication-writer.js";
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks.js";
+import { launchFixtureAgentWorker } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { MUTATING_TOOL_MATCHER } from "../../ui-backend-claude/src/tool-policy.js";
 
 interface ProxyFetch {
@@ -1044,7 +1045,7 @@ describe("network approval stability (#4966)", () => {
 });
 
 describe("Network cards raised by a worker command that exits (#5688)", () => {
-  test("three cards expire as operation_cancelled when the worker exits; a child's card lives as long as the child", async () => {
+  test("three cards expire as operation_cancelled when the worker's command exits; a child's card lives as long as the child", async () => {
     const h = await openHarness({ taintSources: ["web_fetch"] });
     const islands = ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"].map((hostname) =>
       Bun.serve({ hostname, port: 0, fetch: () => new Response("unreached") }),
@@ -1057,24 +1058,50 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
       if (frame.type === "tool_resolution") sentAt.set(frame.toolUseId, performance.now());
       send(text);
     };
+    // A real worker: sandboxed, behind the egress bootstrap's loopback forwarder.
+    const brain = join(h.root, "brain");
+    mkdirSync(brain);
+    copyFileSync(
+      join(import.meta.dir, "fixtures", "connect-burst-worker.ts"),
+      join(brain, "burst.ts"),
+    );
     const [childIsland, ...parentIslands] = islands;
-    const worker = Bun.spawn(
-      [
+    const worker = launchFixtureAgentWorker({
+      brainPath: brain,
+      command: [
         process.execPath,
-        join(import.meta.dir, "fixtures", "connect-burst-worker.ts"),
-        "parent",
-        h.egress.socketPath,
+        "burst.ts",
+        "agent",
         childIsland!.url.host,
         ...parentIslands.map((island) => island.url.host),
       ],
-      { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
-    );
-    let childPid: number | undefined;
+      env: { PATH: "/usr/bin:/bin", HOME: "/tmp/odysseus" },
+      sandbox: {
+        brain,
+        restricted: false,
+        profile: "governed",
+        areas: [],
+        scratchAliasesRemoved: [],
+        protection: { paths: [], ancestors: [] },
+      },
+      egress: { proxyDir: h.egress.dir },
+      turnTempBytes: 16 * 1024 * 1024,
+    });
+    const stderr = new Response(worker.stderr as never).text();
+    const lines = (async function* () {
+      let text = "";
+      for await (const chunk of worker.stdout as unknown as AsyncIterable<Uint8Array>) {
+        text += new TextDecoder().decode(chunk);
+        let end: number;
+        while ((end = text.indexOf("\n")) >= 0) {
+          yield text.slice(0, end);
+          text = text.slice(end + 1);
+        }
+      }
+    })();
+    const nextLine = async () => (await lines.next()).value ?? (await stderr);
     try {
-      const reader = worker.stdout.getReader();
-      const ready = new TextDecoder().decode((await reader.read()).value);
-      childPid = Number(/^ready (\d+)/.exec(ready)?.[1]);
-      expect(childPid, "CHILD_STARTED").toBeGreaterThan(0);
+      expect(await nextLine(), "WORKER_COMMAND_READY").toBe("ready");
       await waitFor(
         () => h.cards().length === 4,
         () => JSON.stringify(h.cards()),
@@ -1083,11 +1110,13 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
       const parentCards = parentIslands.map((island) => byHost.get(island.url.hostname)!);
       const childCard = byHost.get(childIsland!.url.hostname)!;
       expect([...parentCards, childCard].every(Boolean), "ONE_CARD_PER_HOST").toBe(true);
+      // Nothing expired while every connection was still open.
+      await Bun.sleep(200);
+      expect(sentAt.size, "NO_CARD_EXPIRES_BEFORE_EXIT").toBe(0);
 
+      const exitAt = performance.now();
       worker.stdin.write("exit\n");
-      worker.stdin.end();
-      expect(await worker.exited, "WORKER_EXIT_CODE").toBe(0);
-      const exitedAt = performance.now();
+      expect(await nextLine(), "COMMAND_EXITED_WHILE_RUNTIME_RUNS").toBe("parent-exited 0");
       await waitFor(
         () => parentCards.every((card) => sentAt.has(card.toolUseId)),
         () => JSON.stringify(h.resolutions()),
@@ -1097,17 +1126,18 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
           h.resolutions().find((r) => r.toolUseId === card.toolUseId),
           "PARENT_CARD_EXPIRES_OPERATION_CANCELLED",
         ).toMatchObject({ outcome: "expired", expiryCause: "operation_cancelled" });
-        // Product timing on measured time: a card leaves the screen promptly once its socket closed.
-        expect(sentAt.get(card.toolUseId)! - exitedAt, "PARENT_CARD_EXPIRY_BOUND_MS").toBeLessThan(
-          1_000,
-        );
+        // Product timing on measured time: a card leaves the screen promptly once its socket closed,
+        // and never before the command was told to exit.
+        const elapsed = sentAt.get(card.toolUseId)! - exitAt;
+        expect(elapsed, "PARENT_CARD_EXPIRES_AFTER_EXIT").toBeGreaterThanOrEqual(0);
+        expect(elapsed, "PARENT_CARD_EXPIRY_BOUND_MS").toBeLessThan(1_000);
       }
       // The child still holds its connection: its question is still open and its card stays.
       await Bun.sleep(200);
       expect(sentAt.has(childCard.toolUseId), "CHILD_CARD_PENDING_WHILE_CHILD_LIVES").toBe(false);
 
-      process.kill(childPid, "SIGKILL");
-      const killedAt = performance.now();
+      const releasedAt = performance.now();
+      writeFileSync(join(brain, "release-child"), "");
       await waitFor(
         () => sentAt.has(childCard.toolUseId),
         () => JSON.stringify(h.resolutions()),
@@ -1116,14 +1146,15 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
         h.resolutions().find((r) => r.toolUseId === childCard.toolUseId),
         "CHILD_CARD_EXPIRES_OPERATION_CANCELLED",
       ).toMatchObject({ outcome: "expired", expiryCause: "operation_cancelled" });
-      expect(
-        sentAt.get(childCard.toolUseId)! - killedAt,
-        "CHILD_CARD_EXPIRY_BOUND_MS",
-      ).toBeLessThan(1_000);
-      childPid = undefined;
+      const childElapsed = sentAt.get(childCard.toolUseId)! - releasedAt;
+      expect(childElapsed, "CHILD_CARD_EXPIRES_AFTER_RELEASE").toBeGreaterThanOrEqual(0);
+      expect(childElapsed, "CHILD_CARD_EXPIRY_BOUND_MS").toBeLessThan(1_000);
+      worker.stdin.end();
+      expect(await worker.exited, "WORKER_EXIT_CODE").toBe(0);
     } finally {
-      if (childPid) process.kill(childPid, "SIGKILL");
       worker.kill();
+      await worker.exited;
+      worker.turnTemp?.close();
       for (const island of islands) island.stop(true);
       await h.close();
     }
@@ -1132,12 +1163,15 @@ describe("Network cards raised by a worker command that exits (#5688)", () => {
 
 describe("a shell call's result names the Network cards it raised (#5710)", () => {
   /** The Claude backend's real hooks over this turn's real bridge: its cards, its windows. */
-  function claudeShell(h: Awaited<ReturnType<typeof openHarness>>) {
+  function claudeShell(
+    h: Awaited<ReturnType<typeof openHarness>>,
+    inputSafety?: BackendBridge["inputSafety"],
+  ) {
     const { hooks } = createPermissionWiring({
-      // The note does not depend on input recording; this harness keeps none per call.
+      // The note does not depend on input recording; by default this harness keeps none per call.
       req: {
         prompt: "Chart the route home",
-        bridge: { ...h.bridge, inputSafety: undefined },
+        bridge: { ...h.bridge, inputSafety },
         signal: h.controller.signal,
       },
       allowedTools: ["Bash"],
@@ -1225,6 +1259,60 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
     } finally {
       for (const client of clients) client.destroy();
       for (const island of islands) island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a card raised while the result is being recorded is not the finished call's", async () => {
+    const h = await openHarness({ taintSources: ["web_fetch"] });
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("x") });
+    let late: ReturnType<typeof connect> | undefined;
+    try {
+      const shell = claudeShell(h, {
+        ready: async () => {},
+        begin: async () => {},
+        // Another process's connection asks while this result is still being recorded.
+        result: async () => {
+          late = connectTo(h.egress.socketPath, island.url.host);
+          await waitFor(() => h.cards().length === 1, "card during the result's recording");
+        },
+      });
+      await shell.start("render");
+      expect(await shell.finish("render"), "LATE_CARD_NOT_IN_FINISHED_CALL").toEqual({
+        continue: true,
+      });
+      expect(h.cards(), "LATE_CARD_RAISED").toHaveLength(1);
+    } finally {
+      late?.destroy();
+      island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a second admission of one Bash id while the first runs gets the count, as does the first", async () => {
+    const h = await openHarness({ taintSources: ["web_fetch"] });
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("x") });
+    const client = connect(h.egress.socketPath);
+    client.on("error", () => {});
+    try {
+      const shell = claudeShell(h);
+      await shell.start("oar");
+      await shell.start("oar");
+      client.write(`CONNECT ${island.url.host} HTTP/1.1\r\nHost: ${island.url.host}\r\n\r\n`);
+      await waitFor(() => h.cards().length === 1, "card");
+      const count = {
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          additionalContext:
+            "Host note: 1 Network approval card was raised while this and other commands ran.",
+        },
+      };
+      expect(await shell.finish("oar"), "FIRST_ADMISSION_COUNT_ONLY").toEqual(count);
+      expect(await shell.finish("oar"), "SECOND_ADMISSION_COUNT_ONLY").toEqual(count);
+    } finally {
+      client.destroy();
+      island.stop(true);
       await h.close();
     }
   });

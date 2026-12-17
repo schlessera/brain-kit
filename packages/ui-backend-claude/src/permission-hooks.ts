@@ -1808,8 +1808,13 @@ export function createPermissionWiring(
     const seen = new Map<string, number>();
     return async (...args) => {
       const call = args[0].hook_event_name === "PreToolUse" ? args[0] : undefined;
-      // A shell call's Network card window opens at its PreToolUse (#5710); every hook of it opens the same one.
-      if (call?.tool_name === "Bash") req.bridge.shellNetwork?.begin(call.tool_use_id);
+      // A shell call's Network card window opens at its PreToolUse (#5710): every hook of one
+      // admission opens the same one, and a second admission of the id is another call.
+      if (call?.tool_name === "Bash")
+        req.bridge.shellNetwork?.begin(
+          call.tool_use_id,
+          nextAdmission(call.tool_use_id, call.tool_name, seen),
+        );
       const done = call ? req.bridge.inputSafety?.trackHook?.(call.tool_use_id) : undefined;
       // The admission of the call this run of the hook belongs to (#6055).
       const admission = call
@@ -1969,6 +1974,13 @@ export function createPermissionWiring(
     }
   }
   const safetyResult: HookCallback = async (input) => {
+    // The Network cards this shell call raised while it ran, whether it succeeded or not (#5710).
+    // Its window closes here, at its result, before any wait can let a later card in.
+    const network =
+      (input.hook_event_name === "PostToolUse" || input.hook_event_name === "PostToolUseFailure") &&
+      input.tool_name === "Bash"
+        ? (req.bridge.shellNetwork?.end(input.tool_use_id) ?? null)
+        : null;
     if (
       (input.hook_event_name === "PostToolUse" || input.hook_event_name === "PostToolUseFailure") &&
       req.bridge.inputSafety
@@ -2004,9 +2016,6 @@ export function createPermissionWiring(
     }
     if (input.hook_event_name !== "PostToolUseFailure" && input.hook_event_name !== "PostToolUse")
       return { continue: true };
-    // The Network cards this shell call raised while it ran, whether it succeeded or not (#5710).
-    const network =
-      input.tool_name === "Bash" ? (req.bridge.shellNetwork?.end(input.tool_use_id) ?? null) : null;
     const failure =
       input.hook_event_name === "PostToolUseFailure"
         ? input.error

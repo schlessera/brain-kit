@@ -61,6 +61,22 @@ describe("shell call windows (#5710)", () => {
     );
   });
 
+  test("a second admission of one id while the first runs is another call: both get the count", () => {
+    const windows = createShellNetworkWindows();
+    windows.bridge.begin("raft", 1);
+    windows.bridge.begin("raft", 1);
+    windows.bridge.begin("raft", 2);
+    windows.cardRaised(card("ithaca.example"));
+    const count =
+      "Host note: 1 Network approval card was raised while this and other commands ran.";
+    expect(windows.bridge.end("raft"), "FIRST_ADMISSION_COUNT_ONLY").toBe(count);
+    expect(windows.bridge.end("raft"), "SECOND_ADMISSION_COUNT_ONLY").toBe(count);
+    windows.bridge.begin("raft", 1);
+    windows.bridge.begin("raft", 2);
+    windows.cardRaised(card("aeolus.example"));
+    expect(windows.bridge.end("raft"), "CLOSED_ADMISSIONS_NEVER_REOPEN").toBeNull();
+  });
+
   test("a discarded call never reopens and never counts as an overlap", () => {
     const windows = createShellNetworkWindows();
     windows.bridge.begin("refused");
@@ -101,6 +117,15 @@ describe("the note's wording (#5710)", () => {
     );
     expect(note.length, "NOTE_BOUNDED").toBeLessThan(
       200 + SHELL_NOTE_MAX_HOSTS * (SHELL_NOTE_MAX_HOST_CHARS + 20),
+    );
+    const twins = Array.from({ length: 7 }, (_, i) => ({
+      host: `${"b".repeat(70)}${i}.example`,
+      state: "pending" as const,
+    }));
+    const twinNote = shellNetworkNote(twins, false)!;
+    expect(twinNote, "HOSTS_CUT_ALIKE_STAY_DISTINCT").toContain(", and 2 more.");
+    expect(twinNote.match(/\(still pending\)/g), "HOSTS_CUT_ALIKE_LISTED_TO_CAP").toHaveLength(
+      SHELL_NOTE_MAX_HOSTS,
     );
     expect(
       shellNetworkNote([{ host: "BÜCHER.example", state: "pending" }], false),
