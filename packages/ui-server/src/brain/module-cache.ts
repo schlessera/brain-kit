@@ -796,14 +796,14 @@ export function createModuleMetadataCache(
     const startedGeneration = generation;
     const settleList = (value: ModuleListResult) => {
       if (startedGeneration === generation) {
-        const localKeys = localKeysFromList(value);
-        rememberLocalKeys(base.configTsHash, localKeys);
-        knownListConfigTsHash = base.configTsHash;
-        // Fail closed if any discovered local module was not already hashed
-        // before the CLI started, since a mid-flight edit could not be detected.
-        if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
-          const post = computeListFingerprint(brainPath, preExtra);
-          if (post !== null && post.fp === base.fp) {
+        const post = computeListFingerprint(brainPath, preExtra);
+        if (post !== null && post.fp === base.fp) {
+          const localKeys = localKeysFromList(value);
+          rememberLocalKeys(base.configTsHash, localKeys);
+          knownListConfigTsHash = base.configTsHash;
+          // Fail closed if any discovered local module was not already hashed
+          // before the CLI started, since a mid-flight edit could not be detected.
+          if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
             cachedList = {
               fp: post.fp,
               at: now(),
@@ -886,13 +886,13 @@ export function createModuleMetadataCache(
     const startedGeneration = generation;
     const settleSettings = (value: unknown) => {
       if (startedGeneration === generation && isCacheableSettingsResult(value)) {
-        const localKeys = localKeysFromSettings(value);
-        rememberLocalKeys(base.configTsHash, localKeys);
-        knownSettingsConfigTsHash.set(name, base.configTsHash);
-        // Fail closed if the module's local directory was not hashed pre-flight.
-        if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
-          const post = computeSettingsFingerprint(brainPath, name, preExtra);
-          if (post !== null && post.fp === base.fp) {
+        const post = computeSettingsFingerprint(brainPath, name, preExtra);
+        if (post !== null && post.fp === base.fp) {
+          const localKeys = localKeysFromSettings(value);
+          rememberLocalKeys(base.configTsHash, localKeys);
+          knownSettingsConfigTsHash.set(name, base.configTsHash);
+          // Fail closed if the module's local directory was not hashed pre-flight.
+          if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
             cachedSettings.set(name, {
               fp: post.fp,
               at: now(),

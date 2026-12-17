@@ -639,6 +639,46 @@ describe("createModuleMetadataCache", () => {
       const [rev1, rev2] = await Promise.all([revCaller1, revCaller2]);
       expect(rev1.enabled[0]!.description).toBe("h1-stale");
       expect(rev2.enabled[0]!.description).toBe("h1-fresh");
+
+      // A mid-flight brain.config.ts edit from H1 (with local module) to H2 (empty) must NOT
+      // poison H1 as having empty knownLocalKeys when later reverting to H1.
+      let poisonCalls = 0;
+      const poisonGate1 = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const poisonGate2 = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const poisonBrain: Pick<BrainClient, "modules" | "moduleSettings"> = {
+        modules: async () => {
+          poisonCalls++;
+          if (poisonCalls === 1) {
+            // Disk edits H1 -> H2 mid-flight and CLI reads H2 (empty enabled list).
+            writeFileSync(join(brainPath, "brain.config.ts"), h2Config);
+            return { enabled: [], available: [] };
+          }
+          return poisonCalls === 2 ? poisonGate1.promise : poisonGate2.promise;
+        },
+      };
+      const poisonCache = createModuleMetadataCache(poisonBrain, brainPath);
+      writeFileSync(join(brainPath, "brain.config.ts"), h1Config);
+      await poisonCache.list(); // starts on H1, edits to H2 mid-flight -> must not record H1 as known
+      writeFileSync(join(brainPath, "brain.config.ts"), h1Config);
+      const pCaller1 = poisonCache.list();
+      expect(poisonCalls).toBe(2);
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "module.ts"),
+        'export default { name: "harbor", v: 4 };\n',
+      );
+      const pCaller2 = poisonCache.list();
+      expect(poisonCalls).toBe(3);
+      poisonGate1.resolve({
+        enabled: [{ ...sampleModule, key: "./modules/harbor", description: "p1-stale" }],
+        available: [],
+      });
+      poisonGate2.resolve({
+        enabled: [{ ...sampleModule, key: "./modules/harbor", description: "p2-fresh" }],
+        available: [],
+      });
+      const [pr1, pr2] = await Promise.all([pCaller1, pCaller2]);
+      expect(pr1.enabled[0]!.description).toBe("p1-stale");
+      expect(pr2.enabled[0]!.description).toBe("p2-fresh");
     } finally {
       rmSync(brainPath, { recursive: true, force: true });
     }
@@ -649,6 +689,7 @@ describe("createModuleMetadataCache", () => {
     const pkgSkillDir = mkdtempSync(join(tmpdir(), "odysseus-pkg-skill-"));
     try {
       let listCalls = 0;
+      let settingsCalls = 0;
       const brain: Pick<BrainClient, "modules" | "moduleSettings"> = {
         modules: async () => {
           listCalls++;
@@ -656,6 +697,10 @@ describe("createModuleMetadataCache", () => {
             enabled: [{ ...sampleModule, description: `tokens-${listCalls}` }],
             available: [],
           };
+        },
+        moduleSettings: async () => {
+          settingsCalls++;
+          return sampleSnapshot(`"rev-${settingsCalls}"`, settingsCalls);
         },
       };
       const cache = createModuleMetadataCache(brain, brainPath);
@@ -748,11 +793,20 @@ describe("createModuleMetadataCache", () => {
       expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 1}`);
       expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 1}`);
       expect(listCalls).toBe(beforeRestore + 1);
+      // Warm module settings cache (its fingerprint does NOT hash .agents/skills, so
+      // invalidation after POST /skills proves onSkillsChanged actually fired).
+      expect(((await cache.settings("voyages")) as { revision: string }).revision).toBe('"rev-1"');
+      expect(((await cache.settings("voyages")) as { revision: string }).revision).toBe('"rev-1"');
+      expect(settingsCalls).toBe(1);
 
+      let skillsChangedCalls = 0;
       const skillRoutes = createSkillRoutes({
         brainPath,
         syncSkills: async () => "ok",
-        onSkillsChanged: () => cache.invalidateAll(),
+        onSkillsChanged: () => {
+          skillsChangedCalls++;
+          cache.invalidateAll();
+        },
       });
       const createSkill = await skillRoutes.request("/skills", {
         method: "POST",
@@ -763,8 +817,11 @@ describe("createModuleMetadataCache", () => {
         }),
       });
       expect(createSkill.status).toBe(201);
+      expect(skillsChangedCalls).toBeGreaterThan(0);
       expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 2}`);
       expect(listCalls).toBe(beforeRestore + 2);
+      expect(((await cache.settings("voyages")) as { revision: string }).revision).toBe('"rev-2"');
+      expect(settingsCalls).toBe(2);
     } finally {
       rmSync(brainPath, { recursive: true, force: true });
       rmSync(pkgSkillDir, { recursive: true, force: true });
