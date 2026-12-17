@@ -1447,8 +1447,11 @@ export function createBrainApi(
 
     activityInbox: () => fetchJson<{ intents: ActivityIntent[] }>("/activity/inbox"),
 
-    activityInboxAck: (id: number) =>
-      fetchJson<{ ok: true }>(`/activity/inbox/${id}/ack`, { method: "POST" }),
+    activityInboxAck: (id: number, version?: number) =>
+      fetchJson<{ ok: true }>(
+        `/activity/inbox/${id}/ack${version === undefined ? "" : `?version=${version}`}`,
+        { method: "POST" },
+      ),
 
     activityInboxAckAll: () =>
       fetchJson<{ acknowledged: number }>("/activity/inbox/ack-all", { method: "POST" }),
