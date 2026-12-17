@@ -1780,3 +1780,17 @@ describe("review round 8 on #6381 (#5699)", () => {
     );
   });
 });
+
+describe("review round 9 on #6381 (#5699)", () => {
+  test("a span opened seconds after its cron_runs row still reads the whole streak", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      for (let day = 0; day < 29; day++) run(db, store, "scrape", T0 + day * DAY, { span: false });
+      run(db, store, "scrape", T0 + 29 * DAY, { spanDelay: 5200 });
+      await tick(T0 + 29 * DAY + 60_000);
+      expect(notifier.inbox().map((i) => i.failures)).toEqual([30]);
+    } finally {
+      db.close();
+    }
+  });
+});
