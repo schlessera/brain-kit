@@ -3,7 +3,7 @@
  * from the selected native runtime with only loopback available.
  */
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
@@ -37,7 +37,8 @@ async function probe(scenario: "rename" | "long" | "absent"): Promise<Observed> 
     mkdirSync(join(scratch, "egress"));
     // No test fetch instrumentation covers the native executable, so its
     // whole process tree runs with no external route, and without the host's
-    // managed settings, which could name another route.
+    // managed settings, which could name another route. A host without
+    // them has nothing to mask, and bwrap cannot create the directory there.
     const child = Bun.spawn(
       [
         "bwrap",
@@ -48,8 +49,7 @@ async function probe(scenario: "rename" | "long" | "absent"): Promise<Observed> 
         "/",
         "--tmpfs",
         "/run",
-        "--tmpfs",
-        "/etc/claude-code",
+        ...(existsSync("/etc/claude-code") ? ["--tmpfs", "/etc/claude-code"] : []),
         "--bind",
         join(scratch, "egress"),
         WORKER_EGRESS_DIR,
