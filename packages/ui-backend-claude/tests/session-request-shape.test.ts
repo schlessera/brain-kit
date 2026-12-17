@@ -37,15 +37,23 @@ const legacy = [
   "mcp__brain__brain_archive",
 ];
 const current = [...legacy, ...HOST_UNUSED_BUILTINS];
-const selectionDigest = (tools: string[], toolSearch: string | null) =>
+const selectionDigest = (tools: string[], toolSearch: string | null, reminderOff = false) =>
   createHash("sha256")
-    .update(JSON.stringify({ version: 4, disallowedTools: tools, toolSearch }))
+    .update(
+      JSON.stringify({
+        version: 4,
+        disallowedTools: tools,
+        toolSearch,
+        ...(reminderOff ? { totalTokensReminder: "off" } : {}),
+      }),
+    )
     .digest("hex");
 const expected = {
   version: 4,
-  selectionDigest: selectionDigest(current, "true"),
+  selectionDigest: selectionDigest(current, "true", true),
   disallowedTools: current,
   toolSearch: "true",
+  totalTokensReminder: "off",
 } satisfies ClaudeSessionRequestShape;
 function session() {
   const id = crypto.randomUUID();
@@ -255,6 +263,8 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     const previousState = JSON.parse(readFileSync(path(previousId), "utf8"));
     previousState.claudeRequestShape.version = 4;
     delete previousState.claudeRequestShape.brainBridge;
+    // A v4 session predates the token-reminder pin as well (#5696).
+    delete previousState.claudeRequestShape.totalTokensReminder;
     previousState.claudeRequestShape.toolSearch = "false";
     previousState.claudeRequestShape.selectionDigest = selectionDigest(
       previousState.claudeRequestShape.disallowedTools,
@@ -270,6 +280,15 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
       expect(previousResume.options.env!.ENABLE_TOOL_SEARCH, "V4_SESSION_KEEPS_SEARCH_OFF").toBe(
         "false",
       );
+      // #5696: a session created before the pin keeps the runtime's own countdown.
+      expect(
+        [
+          previousResume.options.env!.CLAUDE_CODE_TOTAL_TOKENS_REMINDER,
+          (previousResume.options.settings as { env?: Record<string, string> }).env
+            ?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER,
+        ],
+        "PRE_PIN_SESSION_KEEPS_RUNTIME_DEFAULT",
+      ).toEqual([undefined, undefined]);
     } finally {
       await previousResume.finishWorker();
     }
@@ -359,6 +378,65 @@ test("a later release's removal list cannot invalidate a recorded roster", () =>
   expect(retain(id, true, legacy), "RECORDED_ROSTER_SURVIVES_REMOVAL_LIST_CHANGE").toEqual(
     recorded,
   );
+});
+
+// #5696: the countdown pin is fixed for the session's life, like the tool-search pin.
+test("a new session retains its token-reminder pin, in the environment, the flag settings and the digest", async () => {
+  const created = createClaudeSdkTurn({
+    backend: { brainPath: brain },
+    req: {
+      prompt: "Odysseus checks Ithaca.",
+      bridge: { emit() {} },
+      signal: new AbortController().signal,
+      workerSandbox: {
+        brain,
+        profile: "strict",
+        restricted: false,
+        areas: [],
+        scratchAliasesRemoved: [],
+      },
+    } as never,
+    profile: {
+      id: "fixture",
+      label: "Fixture",
+      billing: "api",
+      requiredEnvKeys: [],
+      buildEnv: () => ({}),
+    },
+    abortController: new AbortController(),
+    allowedTools: ["Read"],
+    confirmPatterns: [],
+    turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
+    log() {},
+  });
+  try {
+    expect(
+      [
+        created.options.env!.CLAUDE_CODE_TOTAL_TOKENS_REMINDER,
+        (created.options.settings as { env?: Record<string, string> }).env
+          ?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER,
+      ],
+      "NEW_SESSION_PINS_COUNTDOWN_OFF",
+    ).toEqual(["off", "off"]);
+    expect(
+      JSON.parse(readFileSync(path(created.options.sessionId!), "utf8")).claudeRequestShape,
+    ).toMatchObject({ totalTokensReminder: "off" });
+  } finally {
+    await created.finishWorker();
+  }
+  for (const forge of [
+    (shape: Record<string, unknown>) => delete shape.totalTokensReminder,
+    (shape: Record<string, unknown>) => (shape.totalTokensReminder = "countdown"),
+  ]) {
+    const id = session();
+    retain(id);
+    const state = JSON.parse(readFileSync(path(id), "utf8"));
+    forge(state.claudeRequestShape);
+    writeFileSync(path(id), JSON.stringify(state));
+    expect(() => retain(id, true), "TOKEN_REMINDER_PIN_IS_DIGESTED").toThrow(
+      "Invalid saved Claude session request shape",
+    );
+  }
 });
 
 test("the retained digest covers the tool-search pin, including a forged legacy null", () => {

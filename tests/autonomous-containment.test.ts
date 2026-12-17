@@ -178,6 +178,9 @@ for (const adapter of ["claude", "pi"] as const)
           expect(q.authorization).toBeNull();
           for (const value of Object.values(MARKERS).filter((v) => v !== MARKERS.realKey))
             expect(q.body, `request carries ${value}`).not.toContain(value);
+          // #5696: no runtime budget reminder, the subagent's requests included.
+          for (const reminder of ["<total_tokens>", "USD budget:"])
+            expect(q.body, "NO_RUNTIME_BUDGET_REMINDER").not.toContain(reminder);
         }
 
         // R29: no ambient instructions, skills, hooks, SYSTEM.md or extension; the
