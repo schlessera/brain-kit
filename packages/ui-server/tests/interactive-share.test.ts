@@ -29,7 +29,6 @@ import { createProviderMaskGuard } from "../src/brain/provider-mask-refusal.js";
 import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events.js";
 import { createTestApp } from "./helpers/test-app.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
-import { testPasswordHashSync } from "../../../tests/helpers/test-password";
 
 const closes: (() => unknown | Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -38,7 +37,7 @@ afterEach(async () => {
 const SECRET = "odysseus-share-fixture-cookie-0123456789";
 const pdf = "%PDF-1.4\nOdysseus returns to Ithaca.\n%%EOF\n";
 // Hashed once: no test signs in with the password, so every fixture can share it.
-const PASSWORD_HASH = testPasswordHashSync("odysseus-fixture");
+const PASSWORD_HASH = Bun.password.hashSync("odysseus-fixture");
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
   const promise = new Promise<T>((r) => {

@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect } from "node:net";
@@ -6,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEgressProxy } from "../../host-runtime/src/server/egress-proxy";
 import { createGitHubReferenceAccess } from "../src/brain/github-reference-access";
-
+import { createUiDb } from "../src/db/client";
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants";
 import type { ReferenceTransport } from "../src/brain/reference-transport";

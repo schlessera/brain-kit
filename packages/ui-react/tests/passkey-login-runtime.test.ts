@@ -21,7 +21,6 @@ import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/nat
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 // The passkey login screen in real Chrome against real ui-server routes
 // (#2555). Conditional UI attaches to the password field's `webauthn`
@@ -137,7 +136,7 @@ beforeAll(async () => {
     resolve(assets, "index.html"),
     '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
   );
-  passwordHash = await testPasswordHash(PASSWORD);
+  passwordHash = await Bun.password.hash(PASSWORD);
   host = await startHost(false);
   browser = await launchTestBrowser(chromium, {
     executablePath,

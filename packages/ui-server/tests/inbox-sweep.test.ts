@@ -1,12 +1,11 @@
 /** The lifecycle sweep and the Actions cap read only rows that can need work (#4804). */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dlopen, FFIType, ptr } from "bun:ffi";
-
+import { createUiDb } from "../src/db/client.js";
 import {
   enforceInboxActionCap,
   enqueueInboxCleanup,

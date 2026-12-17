@@ -10,7 +10,6 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { createTestApp, type TestApp } from "./helpers/test-app";
 import { completeJsonLines } from "./helpers/json-lines.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const PASSWORD = "odyssey-fixture-password";
 const SECRET = "fixture-cookie-secret-0123456789abcdef";
@@ -52,7 +51,7 @@ beforeAll(async () => {
   fixture = await createTestApp({
     env: {
       AUTH_MODE: "password",
-      BRAIN_UI_PASSWORD_HASH: await testPasswordHash(PASSWORD),
+      BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(PASSWORD),
       COOKIE_SECRET: SECRET,
       ALLOWED_ORIGINS: ORIGIN,
       WEBAUTHN_ORIGINS: ORIGIN,

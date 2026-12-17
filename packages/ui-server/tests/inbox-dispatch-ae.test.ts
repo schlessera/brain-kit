@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 /**
@@ -21,7 +20,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { requestToolPermission } from "@schlessera/brain-ui-sdk/server";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createPushSender } from "../src/activity/push-sender.js";

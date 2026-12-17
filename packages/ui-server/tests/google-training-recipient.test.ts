@@ -20,9 +20,7 @@
  * Keyless and offline: the fake MCP server from packages/common/tests/support
  * only, the OAuth fake, and a credential home outside every temp area.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { afterEach, expect, test } from "bun:test";
@@ -49,7 +47,7 @@ import { createWsHandlers } from "../src/ws/connection.js";
 import { WsHost } from "../src/ws/host.js";
 import { runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { testAuthorization } from "./helpers/principal.js";
 import type { GoogleToolsTurn } from "../src/google/host.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
@@ -266,7 +264,7 @@ async function hostedTurns(options: {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
         NODE_ENV: "test",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
         COOKIE_SECRET: "odysseus-recipient-cookie-secret-0123456789",
         BRAIN_UI_MODEL_DISCOVERY: "0",
         BRAIN_UI_PRICING_DISCOVERY: "0",

@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -16,7 +15,7 @@ import type {
   ReferenceToolCall,
   ReferenceToolResult,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-
+import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants";
 import { createReferenceSources } from "../src/brain/reference-source";

@@ -4,14 +4,13 @@
  * offline `brain sync` reports. The brain client runs the real offline core
  * CLI directly (no worker boundary), so this suite runs on any host.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { InboxActionItem } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainClient } from "../src/brain/client.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createHygieneReview } from "../src/inbox/hygiene-review.js";
 import { createInboxStore } from "../src/inbox/store.js";

@@ -8,7 +8,6 @@
  * nothing here reaches Google, and the test preload refuses non-loopback
  * network. Keyless and offline.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -26,7 +25,7 @@ import { GOOGLE_MCP_ENDPOINTS } from "@schlessera/brain-common/internal/google-m
 import { calendarCatalog } from "./fixtures/google-host-fixture.js";
 import { fakeMcp, fixture, type Listed, type Step } from "../../common/tests/support/google-mcp.js";
 import type { AppEnv } from "../src/app-env.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPolicyProposals } from "../src/brain/policy-proposal.js";
 import type { OwnerPolicyJournal } from "../src/brain/owner-policy-reviews.js";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";

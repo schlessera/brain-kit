@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +8,7 @@ import type {
   StorageEventsResponse,
   StorageMaintenanceReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
-
+import { createUiDb } from "../src/db/client.js";
 import { createStorageHistory, storageBrainKey } from "../src/storage/history-store.js";
 import { hashScope, type Aggregate } from "../src/storage/history-model.js";
 import { newPressure, ownerWrite, type Pressure } from "../src/storage/pressure.js";

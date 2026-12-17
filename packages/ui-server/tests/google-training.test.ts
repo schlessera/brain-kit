@@ -3,7 +3,6 @@
  * combination), through the real Gmail tools host, the real confirmation store
  * on the session database and the loopback MCP fixture. Keyless and offline.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { resolveGooglePolicy } from "@schlessera/brain-common/internal/google-operations";
@@ -15,7 +14,7 @@ import {
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AppEnv } from "../src/app-env.js";
-
+import { createUiDb } from "../src/db/client.js";
 import {
   createGoogleToolsHost,
   type GoogleCallAudit,

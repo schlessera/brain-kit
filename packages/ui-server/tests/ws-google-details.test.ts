@@ -11,7 +11,6 @@
  * directory outside every temp area.
  */
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, test } from "bun:test";
@@ -181,7 +180,7 @@ test("the owner reads a returned message's full body; detail reads leave the ses
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
         NODE_ENV: "test",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
         COOKIE_SECRET: SECRET,
         BRAIN_UI_MODEL_DISCOVERY: "0",
         BRAIN_UI_PRICING_DISCOVERY: "0",
@@ -486,7 +485,7 @@ test("a body read Google asks about is answered by the chat's session grant for 
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
         NODE_ENV: "test",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
         COOKIE_SECRET: SECRET,
         BRAIN_UI_MODEL_DISCOVERY: "0",
         BRAIN_UI_PRICING_DISCOVERY: "0",

@@ -521,22 +521,24 @@ describe("migration runner", () => {
           )
           .all();
       expect(schemaOf(second, "main"), "MEMORY_TEMPLATE_MAIN_SCHEMA").toEqual(
-        schemaOf(first, "main"),
+        schemaOf(logged, "main"),
       );
       expect(schemaOf(second, "journal"), "MEMORY_TEMPLATE_JOURNAL_SCHEMA").toEqual(
-        schemaOf(first, "journal"),
+        schemaOf(logged, "journal"),
       );
       expect(
         second.query("SELECT * FROM journal.turn_journal_allocation").all(),
         "MEMORY_TEMPLATE_JOURNAL_SEED_ROWS",
-      ).toEqual(first.query("SELECT * FROM journal.turn_journal_allocation").all());
+      ).toEqual(logged.query("SELECT * FROM journal.turn_journal_allocation").all());
       expect(
         second
           .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
           .all(),
         "MEMORY_TEMPLATE_JOURNAL_RECEIPTS",
       ).toEqual(
-        first.query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename").all(),
+        logged
+          .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
+          .all(),
       );
       expect(second.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
       expect(second.query("PRAGMA journal.foreign_keys").get()).toEqual({ foreign_keys: 1 });

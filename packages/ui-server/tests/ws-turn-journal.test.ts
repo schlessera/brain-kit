@@ -1,7 +1,6 @@
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until } from "../../../tests/helpers/until";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, test } from "bun:test";
@@ -97,7 +96,7 @@ test("host admission, tool completion and terminal observation produce scoped re
       {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash(password),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(password),
         COOKIE_SECRET: "odysseus-journal-cookie-secret-0123456789",
       },
     ),

@@ -16,7 +16,6 @@ import { Hono } from "hono";
 import type { AppEnv } from "../src/app-env.js";
 import { createGoogleDetailRoutes } from "../src/routes/google-details.js";
 import { createTestApp, type TestApp } from "./helpers/test-app.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const PRIVATE = "private, no-store";
 const ROUTES = join(import.meta.dir, "../src/routes");
@@ -196,7 +195,7 @@ describe("routes documented private stay private through the app's own refusals 
       createTestApp({
         env: {
           AUTH_MODE: "password",
-          BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow of Odysseus"),
+          BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow of Odysseus"),
           COOKIE_SECRET: "ithaca-cookie-secret-0123456789abcdef",
         },
       }),

@@ -1,5 +1,4 @@
 /** Offline read approval relay, using the real MCP client and session database. */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -30,7 +29,7 @@ import {
   GOOGLE_READ_ANSWER_REPLAY_LIMIT,
   GOOGLE_READ_ITEM_LIMITS,
 } from "../src/google/read-grants.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import type { McpFetch, McpMessage } from "@schlessera/brain-common/internal/google-mcp";

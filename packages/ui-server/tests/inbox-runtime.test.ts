@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { localNetworkFixture } from "../../../tests/helpers/local-network-fixture";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
@@ -16,7 +15,7 @@ import {
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isIP, Socket } from "node:net";
-
+import { createUiDb } from "../src/db/client.js";
 import { createInboxStore, InboxStore } from "../src/inbox/store.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createInboxRuntime } from "../src/inbox/runtime.js";
@@ -24,12 +23,10 @@ import { createInboxPokeAuth } from "../src/routes/internal.js";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
-import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const START = Date.UTC(2026, 9, 1);
 const worker = join(import.meta.dir, "fixtures/inbox-runtime-worker.ts");
@@ -120,7 +117,7 @@ function runtime(extra: Partial<Parameters<typeof createInboxRuntime>[1]> = {}) 
   return r;
 }
 async function ready(file: string) {
-  await until(() => existsSync(file), `ready file ${file}`, watchdogMs(15_000));
+  await until(() => existsSync(file), `ready file ${file}`, 5_000);
 }
 function spawn(mode: string, name: string, gate = join(dir, "gate")) {
   const readyFile = join(dir, name);
@@ -428,7 +425,7 @@ async function boot(mode: string, tokenFile: string | null = join(dir, "poke.tok
         BRAIN_UI_DANGEROUSLY_DISABLE_AUTH: "1",
         TRUST_PROXY: "1",
         BRAIN_UI_PASSWORD_HASH:
-          mode === "password" ? await testPasswordHash("fixture-password") : undefined,
+          mode === "password" ? await Bun.password.hash("fixture-password") : undefined,
         COOKIE_SECRET: "fixture-cookie-secret-for-inbox-only",
         BRAIN_UI_INBOX_POKE_TOKEN_FILE: tokenFile ?? undefined,
       },

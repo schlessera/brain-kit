@@ -6,11 +6,10 @@
  * while work is genuinely pending — and the backend then answers anyway, as a
  * late callback would.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-
+import { createUiDb } from "../src/db/client";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";

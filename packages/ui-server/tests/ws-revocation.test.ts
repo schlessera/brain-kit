@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +11,7 @@ import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { createActivityStore } from "../src/activity/store";
 import { createActivityStream, type ActivityStream } from "../src/activity/stream";
 import { testServerConfig } from "./helpers/test-config";
-
+import { createUiDb } from "../src/db/client";
 import { createPrincipal, resolvePrincipal, revokePrincipal } from "../src/db/principals";
 import { createRecordingObservability } from "../src/observability/index";
 import { EVERY_CONNECTION, type WSContext } from "../src/ws/clients";

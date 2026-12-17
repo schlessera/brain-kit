@@ -1,14 +1,11 @@
-import {
-  createTestUiDb as createUiDb,
-  openTestSqliteWriter as openSqliteWriter,
-} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
-
+import { createUiDb } from "../src/db/client.js";
+import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createActivityRuntime } from "../src/activity/runtime.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";

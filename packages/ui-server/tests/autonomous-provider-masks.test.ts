@@ -5,7 +5,6 @@
  * bridge refuses masked paths (#2690), and unsupported selectors refuse by
  * name before any worker starts. Real bubblewrap restricted workers.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { afterEach, expect, test } from "bun:test";
@@ -35,7 +34,7 @@ import {
 } from "../../host-runtime/src/server/worker-launcher";
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
 import { retainWorkerStartupView } from "../../host-runtime/src/server/worker-startup-view.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createInboxBudget } from "../src/inbox/budget.js";

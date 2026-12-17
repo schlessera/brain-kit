@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { expectRejection } from "./helpers/expect-rejection.js";
 import { readFileSync, writeFileSync, existsSync, linkSync, symlinkSync, chmodSync } from "node:fs";
@@ -6,7 +5,7 @@ import { join } from "node:path";
 import { journalStatement, type JournalStatement } from "../src/brain/journal-store.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { createWriterGate } from "../src/brain/writer-gate.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createStorageRemoval } from "../src/storage/removal.js";
 import { storageRemovalFixture } from "./helpers/storage-removal-fixture.js";
 

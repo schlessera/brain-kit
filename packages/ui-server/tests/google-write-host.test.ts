@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { Hono } from "hono";
 import { createGoogleApprovalRoutes } from "../src/routes/google-approvals.js";
 import type { AppEnv } from "../src/app-env.js";
@@ -9,7 +8,7 @@ import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledge
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { afterEach, expect, mock, setSystemTime, test, vi } from "bun:test";
-
+import { createUiDb } from "../src/db/client.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
 import {

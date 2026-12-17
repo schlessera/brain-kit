@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { usageEvents } from "../../ui-backend-claude/tests/helpers/usage-events.js";
 import { mockWorkerHostForSdkStream } from "../../ui-backend-claude/tests/helpers/worker-host";
 import { until } from "../../../tests/helpers/until";
@@ -25,7 +24,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createActivityStore, type ActivityStore } from "../src/activity/store";
 import { createActivityStream, type ActivityStream } from "../src/activity/stream";
 import { createRuntimeStatus } from "../src/activity/runtime-status";
-
+import { createUiDb } from "../src/db/client";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { throughTurns } from "../src/ws/handoff";

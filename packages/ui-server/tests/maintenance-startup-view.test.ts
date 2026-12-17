@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { controlDirectory } from "./helpers/control-directory.js";
 import * as fs from "node:fs";
 import { afterEach, expect, test, spyOn } from "bun:test";
@@ -25,7 +24,7 @@ import { prepareFixtureWorkerOutput as prepareMaintenanceOutput } from "../../ho
 import { listDirectory } from "../src/files/walker.js";
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
 import { MIN_BRAIN_CLI_VERSION } from "../src/brain/client";
-
+import { createUiDb } from "../src/db/client.js";
 import { processStateLedger } from "../../host-runtime/src/server/worker-state-budget.js";
 import {
   prepareWorkerSandbox,

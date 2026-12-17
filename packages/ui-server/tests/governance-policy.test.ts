@@ -1,7 +1,3 @@
-import {
-  createTestUiDb as createUiDb,
-  openTestSqliteWriter as openSqliteWriter,
-} from "./helpers/seed-ui-db.js";
 import * as operationalState from "../src/brain/operational-state";
 import { createHostBoundary, hostExecution } from "../src/brain/host-boundary";
 import * as startupViews from "../../host-runtime/src/server/worker-startup-view.js";
@@ -36,14 +32,14 @@ import {
   workerCommand,
 } from "../../host-runtime/src/server/worker-launcher";
 import { runMaintenanceWorkerSync } from "../../host-runtime/src/server/maintenance-worker";
-
+import { createUiDb } from "../src/db/client";
 import { createHostExecution } from "../src/brain/host-execution";
 import { createGovernedTurns } from "../src/brain/governed-turn";
 import { createGovernancePolicyReader } from "../src/brain/governance-policy";
 import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { procedureCaller } from "../src/db/write-worker.js";
+import { openSqliteWriter, procedureCaller } from "../src/db/write-worker";
 import * as governedTurnWrites from "../src/brain/governed-turn-writes";
 import { createProviderExposures } from "../src/brain/provider-exposure";
 import * as probe from "./fixtures/write-worker-probe";

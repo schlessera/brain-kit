@@ -1,4 +1,3 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { tmpdir } from "node:os";
 /**
  * #1648: no host process evaluates repository code, runs git or runs the
@@ -41,7 +40,7 @@ import { runJob } from "../src/cron/run-job";
 import { prepareJobRepositories, readJobModuleList } from "../src/cron/job-repositories";
 import { fixtureRepository, serveGitFixture } from "./helpers/git-http-fixture";
 import { SYNC_JOB_COMMAND } from "../src/cron/emit";
-
+import { createUiDb } from "../src/db/client";
 import { createWriterGate } from "../src/brain/writer-gate";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry } from "../src/agent/backend";

@@ -11,7 +11,6 @@
  * `parseClientMessage` rejections answered the client and vanished, and a
  * handler that threw sent a generic frame while discarding the cause.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createBunWebSocket } from "hono/bun";
 import { Hono } from "hono";
@@ -20,7 +19,7 @@ import { BackendBusyError } from "@schlessera/brain-ui-sdk/server";
 
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { resolveServerConfig } from "../src/config/env";
-
+import { createUiDb } from "../src/db/client";
 import { resolveAmbientPrincipal } from "../src/db/principals";
 import { createTestApp } from "./helpers/test-app";
 import { createRecordingObservability } from "../src/observability/index";

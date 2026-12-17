@@ -4,10 +4,6 @@
  * persistence, new-class suspension, listing/revoking via HTTP routes, and
  * managed GitHub acquisition isolation.
  */
-import {
-  createTestUiDb as createUiDb,
-  openTestSqliteWriter as openSqliteWriter,
-} from "./helpers/seed-ui-db.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import { until as waitFor } from "../../../tests/helpers/until.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -23,9 +19,9 @@ import {
 import type { NetworkApprovalScope, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import type { AppEnv } from "../src/app-env.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
-
+import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createModelPricing } from "../src/pricing/model-pricing.js";

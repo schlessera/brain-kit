@@ -21,7 +21,6 @@ import {
   seedServingDb,
   writableTestConnection,
 } from "../../ui-server/tests/helpers/serving-seed.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 const executablePath = chromePath("turn-journal-runtime.test.ts");
 // Every test in this file drives Chrome; without one they all skip.
 const test = bunTest.skipIf(!executablePath);
@@ -44,7 +43,7 @@ async function child(args: string[]) {
 const hook = runtimeHookPhases("turn-journal-runtime.test.ts");
 beforeAll(async () => {
   if (!executablePath) return;
-  const passwordHash = await testPasswordHash(password);
+  const passwordHash = await Bun.password.hash(password);
   host = await startRuntimeHost({
     file: "turn-journal-runtime.test.ts",
     executablePath,

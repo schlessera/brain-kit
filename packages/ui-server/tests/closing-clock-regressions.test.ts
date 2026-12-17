@@ -1,6 +1,5 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, spyOn, test } from "bun:test";
-
+import { createUiDb } from "../src/db/client";
 import { createActivityStore } from "../src/activity/store";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle";
 import { teardownTurn } from "../src/ws/session-run/teardown";

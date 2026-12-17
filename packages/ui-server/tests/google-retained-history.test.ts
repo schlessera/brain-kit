@@ -17,9 +17,7 @@
  * Keyless and offline: the fake MCP server from packages/common/tests/support
  * only, the OAuth fake, and a credential home outside every temp area.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { afterEach, expect, test } from "bun:test";
@@ -54,7 +52,7 @@ import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createApp } from "../src/app.js";
 import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
-
+import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createGoogleTrainingConfirmations } from "../src/google/training-confirmations.js";
@@ -470,7 +468,7 @@ async function hosted(options: {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
         NODE_ENV: "test",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
         COOKIE_SECRET: "odysseus-retained-cookie-secret-0123456789",
         BRAIN_UI_MODEL_DISCOVERY: "0",
         BRAIN_UI_PRICING_DISCOVERY: "0",
@@ -1336,7 +1334,7 @@ async function bareApp(env: Record<string, string> = {}) {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
         NODE_ENV: "test",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("the bow only Odysseus can string"),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
         COOKIE_SECRET: "odysseus-wiring-cookie-secret-0123456789",
         BRAIN_UI_MODEL_DISCOVERY: "0",
         BRAIN_UI_PRICING_DISCOVERY: "0",

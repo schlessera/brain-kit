@@ -10,7 +10,6 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { privateMaintenanceTest } from "./helpers/private-maintenance-test";
 import { installFakeBrain } from "./helpers/fake-brain-cli";
 import { reserveMaintenanceTemp } from "@schlessera/brain-host-runtime/internal";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 // Real createApp wiring, databases and password verification; the explicit
 // offline storage fixture does not claim native filesystem qualification.
 test("createApp isolates login and passkey option buckets (#1364)", async () => {
@@ -20,7 +19,7 @@ test("createApp isolates login and passkey option buckets (#1364)", async () => 
     { brain: root, db: ":memory:" },
     {
       AUTH_MODE: "password",
-      BRAIN_UI_PASSWORD_HASH: await testPasswordHash(password),
+      BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(password),
       COOKIE_SECRET: "odysseus-fixture-secret-0123456789abcdef",
       TRUST_PROXY: "1",
     },
@@ -105,7 +104,7 @@ test("two differently configured apps isolate exec wrappers and login/passkey bu
             { brain: brainPath, db: ":memory:" },
             {
               AUTH_MODE: "password",
-              BRAIN_UI_PASSWORD_HASH: await testPasswordHash(password),
+              BRAIN_UI_PASSWORD_HASH: await Bun.password.hash(password),
               COOKIE_SECRET: `odysseus-${name}-fixture-secret-0123456789abcdef`,
               TRUST_PROXY: "1",
               BRAIN_UI_EXEC_WRAPPER: wrapper,

@@ -1,13 +1,11 @@
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-
+import { createUiDb } from "../src/db/client";
 import { createJournalAccounting } from "../src/brain/journal-accounting";
 import { expect, spyOn, test } from "bun:test";
 import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
 import { version } from "@schlessera/brain-ui-server/package.json";
 import { createTestApp } from "./helpers/test-app";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 test("mounted status reports the installed release and preserves the application commit", async () => {
   const t = await createTestApp({ env: { SOURCE_COMMIT: "a".repeat(40) } });
@@ -66,7 +64,7 @@ test.each([0, 4096, null, "quarantine blocks allowance" as const])(
     const t = await createTestApp({
       env: {
         AUTH_MODE: "password",
-        BRAIN_UI_PASSWORD_HASH: await testPasswordHash("Odysseus"),
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("Odysseus"),
         COOKIE_SECRET: "odysseus-cookie-secret-1792000000000000",
       },
     }).finally(() => fault.mockRestore());
@@ -102,7 +100,7 @@ test("mounted authenticated status exposes real write-worker journal I/O recover
   const t = await createTestApp({
     env: {
       AUTH_MODE: "password",
-      BRAIN_UI_PASSWORD_HASH: await testPasswordHash("Odysseus"),
+      BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("Odysseus"),
       COOKIE_SECRET: "odysseus-cookie-secret-1792000000000000",
     },
     prepare(_brain, dbPath) {

@@ -6,7 +6,6 @@
  * admission and the real bridge, driven through Claude's and Pi's own tool
  * registrations.
  */
-import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { expect, test } from "bun:test";
@@ -39,7 +38,7 @@ import { createPiBackend } from "../../ui-backend-pi/src/backend";
 import { createBrainTools, toolLockFromKeyed } from "../../ui-backend-pi/src/tools";
 import { createBrainAccess } from "../../ui-backend-pi/src/brain-access";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
-
+import { createUiDb } from "../src/db/client";
 import { createHostExecution } from "../src/brain/host-execution";
 import { createGovernedTurns } from "../src/brain/governed-turn";
 import { contentHash } from "../src/brain/application";

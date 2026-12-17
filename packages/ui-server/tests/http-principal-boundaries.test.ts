@@ -7,7 +7,6 @@ import {
 import { createPrincipal } from "../src/db/principals";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 const SECRET = "http-principal-fixture-secret-0123456789";
 async function cookie(id: string) {
@@ -104,7 +103,7 @@ test("real owner management rejects a live agent against populated principal and
 
 test("real app password login issues a usable owner cookie and logout revokes it", async () => {
   const password = "fixture-only-password";
-  const hash = await testPasswordHash(password);
+  const hash = await Bun.password.hash(password);
   const t = await httpContractApp({
     env: { AUTH_MODE: "password", BRAIN_UI_PASSWORD_HASH: hash, COOKIE_SECRET: SECRET },
   });

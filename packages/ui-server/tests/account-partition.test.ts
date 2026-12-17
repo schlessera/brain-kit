@@ -9,7 +9,6 @@ import { createRecordingObservability } from "../src/observability/index";
 import { accountScope } from "../src/middleware/account-partition";
 import type { Principal } from "../src/db/principals";
 import { makeFakeBackend } from "./helpers/fake-backend";
-import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 // The account partition key (#1014) through the real auth routes: the same
 // owner signing out and in again gets the same key; another host (another
@@ -20,7 +19,7 @@ const scratch = tempDirs({ scope: "file" })("account-partition-");
 let passwordHash = "";
 
 beforeAll(async () => {
-  passwordHash = await testPasswordHash(PASSWORD);
+  passwordHash = await Bun.password.hash(PASSWORD);
   for (const dir of ["ithaca", "pylos"]) mkdirSync(join(scratch, dir), { recursive: true });
 });
 
