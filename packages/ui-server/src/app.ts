@@ -321,6 +321,7 @@ import { createJevClient, createTurnClassifier } from "./classification/index.js
 import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
 import type { KeytermSettings } from "./voice/keyterm-builder.js";
 import { createObservability, type Observability } from "./observability/index.js";
+import { requestLogMiddleware } from "./middleware/request-log.js";
 import { isSameOriginRequest, originPolicy } from "./middleware/origin.js";
 import { compressMiddleware } from "./middleware/compress.js";
 import type { AppEnv } from "./app-env.js";
@@ -2380,33 +2381,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
 
     // Request logging through the observability layer, so BRAIN_UI_LOG_LEVEL
     // governs it like every other emission (hono's logger() wrote raw console
-    // lines no threshold or consumer swap could touch). Path only — never the
-    // query string or body. /api/health is skipped: the Docker healthcheck
-    // polls it and would drown everything else out.
-    const httpLog = observability.logger("http");
-    app.use("*", async (c, next) => {
-      if (c.req.path === "/api/health") return next();
-      const startedAt = Date.now();
-      await next();
-      const principal = c.get("principal");
-      httpLog.emit({
-        severityText: "INFO",
-        body: "request",
-        attributes: {
-          method: c.req.method,
-          // Never record a bearer URL sent to the wrong listener.
-          path: c.req.path.startsWith("/s/") ? "/s/[redacted]" : c.req.path,
-          status: c.res.status,
-          "duration.ms": Date.now() - startedAt,
-          ...(principal
-            ? {
-                "auth.principal.id": principal.id,
-                "auth.principal.label": principal.label,
-              }
-            : {}),
-        },
-      });
-    });
+    // lines no threshold or consumer swap could touch). A successful, fast
+    // answer on a poll path (/api/health, /api/vpn-check) is not logged: those
+    // polls would drown everything else out (#5701).
+    app.use("*", requestLogMiddleware({ log: observability.logger("http") }));
 
     // A genuine WebSocket upgrade must remain free of response-header middleware:
     // its browser authentication happens inside the route handler below. A plain

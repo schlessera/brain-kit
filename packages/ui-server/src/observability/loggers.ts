@@ -44,27 +44,31 @@ export interface ConsoleLoggerProviderOptions {
   /** Records below this severity are dropped before formatting. Default INFO. */
   minSeverity?: Severity;
   write?: LogWriter;
+  /** @internal Wall clock in ms, read once per record. Default `Date.now`; a test injects it to fix the time. */
+  now?: () => number;
 }
 
 /**
- * Formats to the `[scope] message key=value` shape this repo already logs in,
- * so adopting structured emission does not churn every existing log line's
- * appearance at the same time.
+ * Formats to the `<ISO 8601 UTC time> [scope] message key=value` shape. The
+ * leading time is the record's captured time, so a line can be matched to an
+ * Activity span, a cron run or a notification (#5701); the rest is the shape
+ * this repo already logged in.
  */
 function formatLine(record: CapturedLog): string {
   const attrs = Object.entries(record.attributes)
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${k}=${typeof v === "string" ? JSON.stringify(v) : String(v)}`);
-  return `[${record.scope}] ${record.body}${attrs.length ? ` ${attrs.join(" ")}` : ""}`;
+  const time = new Date(record.timestamp).toISOString();
+  return `${time} [${record.scope}] ${record.body}${attrs.length ? ` ${attrs.join(" ")}` : ""}`;
 }
 
-function toCaptured(scope: string, record: LogRecord): CapturedLog {
+function toCaptured(scope: string, record: LogRecord, now: () => number = Date.now): CapturedLog {
   return {
     scope,
     severity: (record.severityText ?? "INFO") as Severity,
     body: bodyToString(record.body),
     attributes: flattenAttributes(record.attributes),
-    timestamp: Date.now(),
+    timestamp: now(),
   };
 }
 
@@ -74,13 +78,14 @@ export function createConsoleLoggerProvider(
 ): LoggerProvider {
   const threshold = severityRank(options.minSeverity ?? "INFO");
   const write = options.write ?? defaultWriter;
+  const now = options.now ?? Date.now;
 
   return {
     getLogger(name: string): Logger {
       return {
         emit(record: LogRecord) {
           if (severityRank(record.severityText) < threshold) return;
-          const captured = toCaptured(name, record);
+          const captured = toCaptured(name, record, now);
           write(captured.severity, formatLine(captured));
         },
         enabled(opts?: { severityNumber?: number }) {
