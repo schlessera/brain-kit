@@ -89,6 +89,8 @@ interface ActivityNotifierDeps {
   /** Was anyone watching this run/session when the event was recorded? */
   isWatched: (scope: { runId?: string; sessionId?: string }) => boolean;
   log?: Logger;
+  /** The clock the inbox and the push queue confirm missed jobs against (#5714). */
+  now?: () => number;
 }
 
 export interface ActivityNotifier {
@@ -153,6 +155,7 @@ const MISSED_TAG = "missed:";
 
 export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNotifier {
   const { db, store, isWatched, log } = deps;
+  const clock = deps.now ?? Date.now;
   const cursorKey = "activity.notify.cursor";
   /**
    * Runs flagged as stuck that are still stuck (tag also guards). A run that
@@ -765,7 +768,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     if (!rows.some(isMissed)) return () => true;
     let missed = new Map<string, number>();
     try {
-      const check = checkCronSchedules(db, Date.now());
+      const check = checkCronSchedules(db, clock());
       if (check.available)
         for (const job of check.jobs)
           if (job.check.state === "missed") missed.set(job.name, job.check.firstMissedAt);

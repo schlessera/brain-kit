@@ -24,11 +24,18 @@ type Db = ReturnType<typeof createUiDb>;
 function setup() {
   const db = createUiDb(":memory:");
   const store = createActivityStore(db, { writer: "test" });
-  const notifier = createActivityNotifier({
-    db,
-    store,
-    isWatched: () => false,
-  });
+  // One controlled clock for the ticks and for what the inbox and the push
+  // queue confirm: the last tick's time.
+  let clock = 0;
+  const now = () => clock;
+  const raw = createActivityNotifier({ db, store, isWatched: () => false, now });
+  const notifier: typeof raw = {
+    ...raw,
+    tick(at) {
+      clock = at ?? clock;
+      return raw.tick(at);
+    },
+  };
   const pushes: Array<{
     title: string;
     body: string;
@@ -57,7 +64,7 @@ function setup() {
     await notifier.tick(now);
     await sender.deliverPending(notifier);
   }
-  return { db, notifier, sender, pushes, tick };
+  return { db, notifier, sender, pushes, tick, now };
 }
 
 function emitted(db: Db, jobs: Array<[string, string]>, emittedAt: number) {
@@ -353,6 +360,16 @@ describe("a missed scheduled job's inbox item", () => {
     ]);
     await tick(at(11, 3, 1));
     expect(pushes).toHaveLength(2);
+  });
+
+  test("the inbox and the push queue confirm on the notifier's clock, not the wall clock", async () => {
+    const { db, notifier, pushes, tick } = setup();
+    // Far past any machine's date: confirmation must not read the wall clock.
+    const later = (day: number, hour: number) => Date.UTC(2099, 6, day, hour);
+    emitted(db, [["argos-watch", "0 2 * * *"]], later(1, 0));
+    await tick(later(3, 3));
+    expect(notifier.inbox().map((intent) => intent.tag)).toEqual(["missed:argos-watch"]);
+    expect(pushes).toHaveLength(1);
   });
 
   test("a failing job's item and a missed job's item never resolve each other", async () => {
