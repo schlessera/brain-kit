@@ -799,7 +799,10 @@ try {
     status: await app.wsHost.google.status(),
   };
   // #5703: the host opens its store with the key from its environment; only a match is reported, never the value.
-  const opened = await app.wsHost.secretRelay?.store.relaySecret("ITHACA_HARBOUR");
+  // A store the host refuses (its mutation) is reported as not opened, so the witnesses still run.
+  const opened = await app.wsHost.secretRelay?.store
+    .relaySecret("ITHACA_HARBOUR")
+    .catch(() => undefined);
   const valuePrint = secretsProof.witness.fingerprints[1]!;
   secretsReady = {
     masked: (app.wsHost.maintenance?.maskPaths ?? []).includes(secretsProof.home),

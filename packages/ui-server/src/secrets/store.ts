@@ -208,7 +208,12 @@ export function createHostSecretStore(options: HostSecretStoreOptions): HostSecr
         `A directory ${SETTING} is checked against cannot be resolved.`,
       );
     }
-    if (!checked.ok) return unavailable("home_refused", checked.detail);
+    // The Google home's words name its own remedy; a secret store is filled again, not reconnected.
+    if (!checked.ok)
+      return unavailable(
+        "home_refused",
+        checked.detail.replace("connect the account again", "store its secrets again"),
+      );
     const problem = googleTokenKeyProblem(options.key);
     if (problem === "token_key_unset")
       return unavailable("key_unset", "BRAIN_UI_SECRETS_KEY is not set.");
