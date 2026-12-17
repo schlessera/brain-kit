@@ -5126,6 +5126,9 @@ signatures (every public export and the types it is made of)
         status: "pending" | "sent" | "send_failed" | "suppressed";
         acknowledged: boolean;
         createdAt: number;
+        firstFailedAt?: number;
+        failures?: number;
+        lastError?: string;
     }
   ActivityPrincipalKind (packages/ui-sdk/src/protocol.ts)
     export type ActivityPrincipalKind = "owner" | "agent" | "ambient" | "system";
