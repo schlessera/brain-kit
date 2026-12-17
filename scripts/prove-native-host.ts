@@ -24,7 +24,9 @@ import { repoArtifactMask } from "./native-proof/repo-artifact-mask.js";
 
 export const NATIVE_PROOF_IMAGE = "brain-kit-native-runtime:1";
 export const DEFAULT_NATIVE_HOST_LOOP_MINOR = 1790;
-export const DEFAULT_NATIVE_HOST_CONCURRENCY = 3;
+// Two concurrent containers keep 2 vCPUs per container on 4-vCPU hosted runners
+// so the ~145 s expected-failure control retains comfortable margin under HOSTED_TIMEOUT (180 s).
+export const DEFAULT_NATIVE_HOST_CONCURRENCY = 2;
 export const MAX_NATIVE_HOST_CONCURRENCY = 5;
 
 export interface NativeHostCell {
