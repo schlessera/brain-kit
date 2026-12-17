@@ -28,9 +28,13 @@ export const BRAIN_WORKSPACES_DIR = "workspaces";
 /** The places that make up a worker's turn temp. */
 export const TURN_TEMP_PLACES = "`$BRAIN_WORKER_SCRATCH`, `/tmp` and the per-turn XDG directories";
 
-/** Turn temp is never linked: the reader cannot open it, and it is gone at turn end. */
+/**
+ * Turn temp is never linked: the reader cannot open it, and it is gone at turn
+ * end. A turn is one answer, not the conversation, so a path made in an
+ * earlier answer is gone too (#5707).
+ */
 export const TURN_TEMP_RULE =
-  "It is deleted when the turn ends: use it for intermediate work only, and never link to a file there.";
+  "It is deleted when the turn ends: use it for intermediate work only, and never link to a file there. Each answer is a new turn: nothing in turn temp survives into your next answer in this conversation, so a `/tmp` or `$BRAIN_WORKER_SCRATCH` path made earlier no longer exists. Recreate it, or put files a later answer needs in a persistent area.";
 
 /** The turn-temp rule with the places it covers. */
 export function turnTempRule(places: string = TURN_TEMP_PLACES): string {
