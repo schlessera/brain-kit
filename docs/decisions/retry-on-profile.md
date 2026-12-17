@@ -59,10 +59,14 @@ The 4000-character limit applies to the reviewed text only.
   `packages/ui-server/src/ws/retry-requests.ts`), keyed by `handoffId`. Once
   either is accepted, the other is refused as no longer the latest turn.
 - **Given back when no destination comes of it.** A destination refused before
-  it exists (routing refuses its originals, or its creation fails) releases the
-  reservation (`releaseRetry`, same file): the request is retained again unless
-  the source accepted another input meanwhile, and the refused key never
-  dispatches. Retry on the source, or another Retry-on, then works.
+  it exists (routing refuses its originals or has lost the chosen profile, or
+  its creation fails) releases the reservation (`releaseRetry`, same file): the
+  request is retained again unless the source accepted another input
+  meanwhile, and the key holds nothing, as a refused handoff's key holds
+  `none`. Retry on the source, another Retry-on, or Try again under the same
+  key then works.
+- **Only the chosen profile.** Routing never falls back to another profile
+  for a Retry-on: that could be the one that refused it.
 - **The profile that failed is refused.** That is Retry.
 - **One destination per click.** `handoffId` stays the idempotency key: a
   second click after a lost answer reuses it and gets the same destination.

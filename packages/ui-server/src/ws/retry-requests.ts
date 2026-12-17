@@ -187,10 +187,10 @@ export function reserveRetry(
 
 /**
  * Give back a reservation whose request never reached a turn (#5692): a Retry
- * on another profile whose destination was refused before it existed. The
- * accepted receipt becomes a refusal with `message`, so its request id never
- * dispatches again, and the retained request is stored again unless the
- * session has retained or accepted anything since, which keeps the newer state.
+ * on another profile whose destination was refused before it existed. Its
+ * accepted receipt is removed, since nothing was dispatched under it, and the
+ * retained request is stored again unless the session has retained or
+ * accepted anything since, which keeps the newer state.
  */
 export function releaseRetry(
   db: Database,
@@ -200,8 +200,9 @@ export function releaseRetry(
   restore = true,
 ): void {
   db.transaction(() => {
+    // Never dispatched: the key holds nothing, as a refused handoff's key holds `none`, so a Try again under it is safe.
     db.query(
-      "UPDATE retry_receipts SET state = 'refused' WHERE request_id = ? AND session_id = ? AND principal_id = ? AND state = 'accepted'",
+      "DELETE FROM retry_receipts WHERE request_id = ? AND session_id = ? AND principal_id = ? AND state = 'accepted'",
     ).run(requestId, sessionId, original.principalId);
     const work = db
       .query("SELECT turn_id FROM session_work WHERE session_id = ?")

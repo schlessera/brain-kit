@@ -1987,9 +1987,12 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   or not the caller's. Every check runs before the request is reserved;
   reserving it uses `handoffId` as its retry request id and consumes it exactly
   as `retry_turn` does. A destination that is then refused before it exists
-  (routing refuses its originals, or its creation fails) gives the request
-  back: the receipt for `handoffId` becomes `refused`, and the request is
-  retained again unless the source accepted another input meanwhile. No
+  (routing refuses its originals or no longer resolves the chosen profile, or
+  its creation fails) gives the request back: the receipt for `handoffId` is
+  removed, so the key holds nothing and a retry under it is safe, and the
+  request is retained again unless the source accepted another input
+  meanwhile. Routing never falls back to another profile for a Retry-on.
+  Retained image frames go with their originals as they were sent. No
   summary runs for a Retry-on, on any backend. The destination's turn is
   delivered as a retry of the original: its send time is the retained one,
   absent when unknown. The replayed first message carries `retried`:

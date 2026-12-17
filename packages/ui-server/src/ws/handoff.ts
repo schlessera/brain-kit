@@ -398,6 +398,15 @@ export async function startHandoff(
         error instanceof Error ? error.message : "The attached files couldn't be checked.",
       );
     }
+    // A retained request's image originals went with their frames: they keep doing so (#5692), and only the rest
+    // travel frameless as carried originals do.
+    const framed = new Set(
+      (retained?.request.attachments ?? []).flatMap((image) => (image.fileId ? [image.fileId] : [])),
+    );
+    if (framed.size)
+      attachmentFiles = attachmentFiles.map((file) =>
+        framed.has(file.fileId) ? { ...file, inline: true } : file,
+      );
     // Where the source stood, so its forward marker keeps its place as the
     // source continues. Unreadable history is not a reason to refuse.
     let sourceTurns: number | null = null;
@@ -453,8 +462,8 @@ export async function startHandoff(
     await handleChatMessage(host, ws, {
       authorization: connection.authorization,
       text: composed.text,
-      // A frame of a composer original stays behind: the original travels by reference, as a carried one does.
-      attachments: (retained?.request.attachments ?? []).filter((image) => !image.fileId),
+      // The retained image frames go as they were sent; their originals then travel with them (`inline`).
+      attachments: retained?.request.attachments ?? [],
       ...(trackFiles?.length ? { files: trackFiles } : {}),
       ...(attachmentFiles.length ? { attachmentFiles } : {}),
       ...(retained

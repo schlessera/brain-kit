@@ -89,8 +89,22 @@ async function harness() {
       getHistory: async (sessionId) => structuredClone(histories.get(sessionId) ?? []),
       startTurn: startTurn(id),
     });
+  // `vanishPi` drops the `pi` profile from the roster once the handoff has checked it, as a profile removed in
+  // Settings between that check and routing would; routing then falls back to the default, `claude`.
+  const roster = { armed: false, hidden: false };
+  const base = createStaticBackendRegistry([backend("claude"), backend("pi")], "claude");
+  const registry: typeof base = {
+    ...base,
+    listAllProviders: async (o) =>
+      (await base.listAllProviders(o)).filter((p) => !(roster.hidden && p.id === "pi")),
+    getBackendForProfile: async (id) => {
+      const found = await base.getBackendForProfile(id);
+      if (roster.armed && id === "pi") roster.hidden = true;
+      return found;
+    },
+  };
   const t = await httpContractApp({
-    registry: createStaticBackendRegistry([backend("claude"), backend("pi")], "claude"),
+    registry,
     env: {
       AUTH_MODE: "password",
       BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
@@ -189,6 +203,8 @@ async function harness() {
     text: string;
     earlier?: string;
     image?: boolean;
+    /** An image frame of a composer original, sent with it. */
+    frame?: { mediaType: string; data: string; fileId: string };
     file?: AttachmentFile & { draftId: string };
   }) {
     let sessionId: string | undefined;
@@ -211,6 +227,7 @@ async function harness() {
       ...(sessionId ? { sessionId } : { providerId: input.profile }),
       requestId: "failed-send",
       ...(input.image ? { attachments: [{ mediaType: "image/png", data: PIXEL }] } : {}),
+      ...(input.frame ? { attachments: [input.frame] } : {}),
       ...(input.file
         ? {
             draftId: input.file.draftId,
@@ -332,6 +349,9 @@ async function harness() {
       { type: "server_hello" }
     >,
     script,
+    vanishPi: () => {
+      roster.armed = true;
+    },
     starts,
     frames,
     upload,
@@ -590,15 +610,86 @@ test("a Retry-on the destination refuses releases the reservation, so Retry on t
   const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-refusal");
   expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
   await until(() => h.starts.claude.length === turns + 1);
-  // The refused key itself never dispatches again.
-  const replayed = await h.retryOn({
-    handoffId: "h-council-9",
+});
+
+test("a refused Retry-on's key holds nothing once released, so Try again under it creates the destination", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Send word to the council again." });
+  h.script.throwNext.add("pi");
+  const refused = await h.retryOn({
+    handoffId: "h-council-11",
     sourceSessionId: source.sessionId,
     failedTurnId: source.failedTurnId,
     providerId: "pi",
   });
-  expect(replayed.type).toBe("error");
-  expect(h.sessionsOn("pi")).toBe(0);
+  expect(refused.type).toBe("error");
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+        .get(source.sessionId) !== null,
+    "the refused Retry-on's reservation given back to the source",
+  );
+  // Nothing was dispatched under the key, and the request is the source's again: Try again with it works.
+  const again = await h.retryOn({
+    handoffId: "h-council-11",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(again.type, JSON.stringify(again)).toBe("result");
+  expect(h.starts.pi.at(-1)!.prompt).toBe("Send word to the council again.");
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-try-again");
+  expect(receipt.state).toBe("refused");
+});
+
+test("a chosen profile gone by routing refuses the Retry-on rather than falling back, and releases it", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Is the harbour open?" });
+  const claudeTurns = h.starts.claude.length;
+  h.vanishPi();
+  const answer = await h.retryOn({
+    handoffId: "h-council-12",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("error");
+  // Never on the fallback, which here is the profile that refused it.
+  expect(h.starts.claude).toHaveLength(claudeTurns);
+  expect(h.starts.pi).toHaveLength(0);
+  await until(
+    () =>
+      h.t.app.db
+        .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+        .get(source.sessionId) !== null,
+    "the refused Retry-on's reservation given back to the source",
+  );
+});
+
+test("a composer image keeps its frame on the destination, as the original message sent it", async () => {
+  const h = await harness();
+  const png = Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0));
+  const file = await h.upload("draft-map", "harbour.png", png, "What is in this map?");
+  const source = await h.failedChat({
+    profile: "claude",
+    text: "What is in this map?",
+    frame: { mediaType: "image/png", data: PIXEL, fileId: file.fileId },
+    file: { ...file, draftId: "draft-map" },
+  });
+  const answer = await h.retryOn({
+    handoffId: "h-council-13",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  const destination = h.starts.pi[0]!;
+  expect(destination.attachments).toEqual([
+    { mediaType: "image/png", data: PIXEL, fileId: file.fileId },
+  ]);
+  // The same message the source's turn was given: its frame and its original, inline as sent.
+  expect(destination.prompt).toBe(h.starts.claude.at(-1)!.prompt);
 });
 
 test("Retry-on refuses the profile that failed: that is Retry", async () => {
