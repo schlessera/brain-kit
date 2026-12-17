@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { resolveBrowserPin } from "../captures/provenance";
+import { readPinnedBrowserImage } from "../ci-browser-image-core.mjs";
 import { watchdogMs } from "../test-deadlines";
 
 // Only the fake Docker CLI is on PATH. The stalled client becomes sleep so
@@ -111,3 +113,108 @@ for (const [mode, count, reason] of [
     expect(result.pulls).toEqual(Array(count).fill(`pull ${image}`));
     expect(result.err.match(/extending/g) ?? []).toHaveLength(mode === "stalled" ? 1 : 0);
   });
+
+test("readPinnedBrowserImage matches resolveBrowserPin and refuses mutable or untrusted pins", async () => {
+  const root = resolve(import.meta.dir, "../..");
+  const pin = await resolveBrowserPin(root);
+  expect(readPinnedBrowserImage(root), "PIN_READER_MATCHES_AST").toBe(pin.image);
+
+  const dir = mkdtempSync(join(tmpdir(), "image-pin-"));
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(
+      join(dir, "scripts/visual.mjs"),
+      'import { diagramProducerImageIdentity } from "./diagram-export-producer.mjs";\nconst IMAGE = diagramProducerImageIdentity;\n',
+    );
+    writeFileSync(
+      join(dir, "scripts/diagram-export-producer.mjs"),
+      'export const diagramProducerImageIdentity = "mcr.microsoft.com/playwright:latest";\n',
+    );
+    expect(() => readPinnedBrowserImage(dir), "MUTABLE_TAG_REFUSED").toThrow(
+      "Unrecognized immutable shared Playwright image pin",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ci-browser-image-pull.sh --start overlaps pull and --wait verifies digest and propagates failures", async () => {
+  const root = resolve(import.meta.dir, "../..");
+  const { image: pinned } = await resolveBrowserPin(root);
+
+  const runPullLifecycle = (mode: "ok" | "fail") => {
+    const dir = mkdtempSync(join(tmpdir(), "image-pull-sh-"));
+    try {
+      const ghEnv = join(dir, "github_env");
+      writeFileSync(ghEnv, "");
+      writeFileSync(
+        join(dir, "docker"),
+        `#!/bin/sh
+set -eu
+echo "$*" >> "${dir}/calls"
+if [ "$1" = image ]; then
+  if [ -f "${dir}/fetched" ]; then
+    echo "[\\"$3\\"]"
+    exit 0
+  fi
+  exit 1
+fi
+[ "$1" = pull ] || exit 2
+/bin/sleep 0.05
+if [ "${mode}" = fail ]; then
+  echo "simulated pull error" >&2
+  exit 19
+fi
+: > "${dir}/fetched"
+echo "0926a8eb0e60: Pull complete"
+`,
+        { mode: 0o755 },
+      );
+      const env = {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: dir,
+        GITHUB_ENV: ghEnv,
+      };
+      const started = Bun.spawnSync(["bash", "scripts/ci-browser-image-pull.sh", "--start"], {
+        cwd: root,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(started.exitCode, started.stderr.toString()).toBe(0);
+      const envLines = readFileSync(ghEnv, "utf8").trim().split("\n");
+      const pullDir = envLines
+        .find((line) => line.startsWith("BRAIN_BROWSER_IMAGE_DIR="))
+        ?.slice("BRAIN_BROWSER_IMAGE_DIR=".length);
+      expect(pullDir, "GITHUB_ENV_SETS_PULL_DIR").toBeTruthy();
+
+      const waited = Bun.spawnSync(["bash", "scripts/ci-browser-image-pull.sh", "--wait"], {
+        cwd: root,
+        env: { ...env, BRAIN_BROWSER_IMAGE_DIR: pullDir! },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+      return { code: waited.exitCode, stderr: waited.stderr.toString(), calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const ok = runPullLifecycle("ok");
+  expect(ok.code, ok.stderr).toBe(0);
+  expect(
+    ok.calls.filter((line) => line.startsWith("pull ")),
+    "SINGLE_PINNED_PULL",
+  ).toEqual([`pull ${pinned}`]);
+  expect(
+    ok.calls.filter((line) => line.startsWith("image inspect ")).length,
+    "INSPECTS_BEFORE_AFTER_AND_IN_WAIT_VERIFY",
+  ).toBeGreaterThanOrEqual(3);
+
+  const failed = runPullLifecycle("fail");
+  expect(failed.code, "PROPAGATES_FAILURE").not.toBe(0);
+  expect(failed.stderr).toContain("simulated pull error");
+  expect(failed.stderr).toContain("Pinned browser image pull failed (19)");
+});
