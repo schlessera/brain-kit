@@ -107,6 +107,28 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
       // A rule for this exact selector already exists: change it in Settings instead.
       if (policy.rules.some((rule) => sameSelector(rule.selector, selector)))
         throw new TrustSettingsError("rule_conflict");
+      const binding = { toolUseId: card.toolUseId, turnId: card.turnId, authority };
+      const review = (prepared: Awaited<ReturnType<TrustSettings["read"]>>): NetworkRuleReview => ({
+        requestId: prepared.receipt.requestId,
+        reviewId: prepared.review.reviewId,
+        reviewedBytesHash: prepared.review.reviewedBytesHash,
+        authority,
+        selector: selector.kind,
+        ...(selector.kind === "web_origin" ? { scheme: selector.scheme } : {}),
+        expiresAt: prepared.review.expiresAt,
+      });
+      // Asking again for the same card reuses its review while that review still
+      // applies to the current policy: each choose and cancel would otherwise hold
+      // another of the owner's pending Settings slots (#5687 review 4).
+      const earlier = settings.networkRulePrepared(principalId, binding);
+      if (
+        earlier &&
+        earlier.expectedTrustRevision === policy.revision &&
+        earlier.expectedPolicyHash === policy.policyHash
+      ) {
+        const current = await settings.read(principalId, earlier.requestId);
+        if (current.receipt.stage === "prepared" && !current.review.expired) return review(current);
+      }
       let prepared: Awaited<ReturnType<TrustSettings["prepare"]>>;
       try {
         prepared = await settings.prepare(
@@ -129,7 +151,7 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
           },
           signal,
           undefined,
-          { networkRule: { toolUseId: card.toolUseId, turnId: card.turnId, authority } },
+          { networkRule: binding },
         );
       } catch (error) {
         // The policy cannot take this rule (its rule or byte limit): nothing names a cause
@@ -137,15 +159,7 @@ export function createNetworkRecipientRules(settings: TrustSettings) {
         if (error instanceof ZodError) throw new TrustSettingsError("rule_refused");
         throw error;
       }
-      return {
-        requestId: prepared.receipt.requestId,
-        reviewId: prepared.review.reviewId,
-        reviewedBytesHash: prepared.review.reviewedBytesHash,
-        authority,
-        selector: selector.kind,
-        ...(selector.kind === "web_origin" ? { scheme: selector.scheme } : {}),
-        expiresAt: prepared.review.expiresAt,
-      };
+      return review(prepared);
     },
     /** The card a prepared review belongs to; throws for an unknown or foreign request. */
     binding(principalId: string, requestId: string): NetworkRuleBinding | undefined {

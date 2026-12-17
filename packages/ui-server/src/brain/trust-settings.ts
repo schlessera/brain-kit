@@ -893,6 +893,31 @@ export function createTrustSettings(options: {
     networkRule(principal: string, request: string) {
       return (JSON.parse(row(principal, request).payload) as Payload).networkRule;
     },
+    /** The newest still-prepared, unexpired review this principal made for one
+     * Network card binding (#5687), with the base it was prepared against, so
+     * asking again reuses it instead of holding another pending slot. */
+    networkRulePrepared(principal: string, binding: NetworkRuleBinding) {
+      authority(principal);
+      return (
+        (options.db
+          .query(
+            `SELECT request_id requestId,
+              json_extract(payload,'$.input.expectedTrustRevision') expectedTrustRevision,
+              json_extract(payload,'$.input.expectedPolicyHash') expectedPolicyHash
+            FROM trust_settings_operations
+            WHERE brain_id=? AND principal_id=? AND stage='prepared' AND expires_at>=?
+              AND json_extract(payload,'$.networkRule.toolUseId')=?
+              AND json_extract(payload,'$.networkRule.turnId')=?
+              AND json_extract(payload,'$.networkRule.authority')=?
+            ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(brain, principal, now(), binding.toolUseId, binding.turnId, binding.authority) as {
+          requestId: string;
+          expectedTrustRevision: string;
+          expectedPolicyHash: string | null;
+        } | null) ?? null
+      );
+    },
     /** Internal binding; ordinary Settings commits cannot publish a combined review. */
     safetyReview(principal: string, request: string) {
       return (JSON.parse(row(principal, request).payload) as Payload).safetyReview;

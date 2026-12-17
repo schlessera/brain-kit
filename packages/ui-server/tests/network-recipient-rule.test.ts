@@ -893,6 +893,63 @@ describe("the rule a Network card saves is exact (#5687)", () => {
     }
   });
 
+  test("asking again for one card reuses its review, so choose and cancel never fill the owner's pending Settings slots", async () => {
+    const h = await openRuleHarness();
+    try {
+      const card = {
+        toolUseId: "card",
+        turnId: "turn",
+        destination: {
+          transport: "connect" as const,
+          scheme: "connect" as const,
+          host: "ithaca.example",
+          port: 443,
+        },
+      };
+      const first = await h.rules.prepare(h.principal.id, card);
+      for (let round = 0; round < 40; round++)
+        expect(
+          (await h.rules.prepare(h.principal.id, card)).requestId,
+          "SAME_CARD_REUSES_ITS_REVIEW",
+        ).toBe(first.requestId);
+      const pending = () =>
+        (
+          h.db
+            .query("SELECT count(*) n FROM trust_settings_operations WHERE stage='prepared'")
+            .get() as { n: number }
+        ).n;
+      expect(pending(), "ONE_PENDING_SLOT_PER_CARD").toBe(1);
+      // Settings → Security can still prepare.
+      const list = await h.settings.list(h.principal.id);
+      const settingsReview = await h.settings.prepare(h.principal.id, {
+        version: 1,
+        expectedTrustRevision: list.revision,
+        expectedPolicyHash: list.policyHash,
+        change: {
+          action: "create",
+          rule: {
+            id: "pylos",
+            label: "Pylos harbour",
+            selector: { kind: "web_origin", scheme: "https", host: "pylos.example", port: 443 },
+          },
+        },
+      });
+      await h.settings.commit(h.principal.id, {
+        version: 1,
+        requestId: settingsReview.receipt.requestId,
+        reviewId: settingsReview.review.reviewId,
+        reviewedBytesHash: settingsReview.review.reviewedBytesHash,
+      });
+      // The policy moved on: the earlier review would be stale, so a new one is prepared.
+      expect(
+        (await h.rules.prepare(h.principal.id, card)).requestId,
+        "A_STALE_REVIEW_IS_NOT_REUSED",
+      ).not.toBe(first.requestId);
+    } finally {
+      await h.close();
+    }
+  });
+
   test("an internationalised host is reviewed as its punycode host:port; any other spelling is not offered", () => {
     expect(
       networkRuleSelector({
