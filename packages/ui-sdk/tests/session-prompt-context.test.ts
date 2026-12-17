@@ -502,3 +502,16 @@ test("a queued once-per-chat fact survives a restart before its turn", () => {
     `Sail${block(["turnTemp: Gone."])}`,
   );
 });
+
+test("a once-per-chat key is matched as an own key, never an inherited one", () => {
+  const { store } = fixture();
+  expect(store().queueOnce("turnTemp", () => "Gone.")).toBe(true);
+  for (const key of ["constructor", "toString", "hasOwnProperty"])
+    expect(
+      store().queueOnce(key, () => `${key} fact`),
+      `OWN_KEY_${key}`,
+    ).toBe(true);
+  expect(store().prepare("Sail", {}).text, "INHERITED_NAMES_DELIVERED").toContain(
+    "toString: toString fact",
+  );
+});

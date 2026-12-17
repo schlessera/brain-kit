@@ -202,7 +202,11 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      */
     queueOnce(key: string, value: () => string | undefined): boolean {
       const state = read();
-      if (state.onceDelivered?.includes(key) || state.oncePending?.[key] !== undefined)
+      // Own keys only: a key such as `constructor` is no queued fact.
+      if (
+        state.onceDelivered?.includes(key) ||
+        (state.oncePending !== undefined && Object.hasOwn(state.oncePending, key))
+      )
         return false;
       const text = value();
       if (text === undefined) return false;
