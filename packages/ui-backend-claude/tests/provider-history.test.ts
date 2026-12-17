@@ -75,7 +75,10 @@ test("Claude captures three real resumed interactive turns and a tool result", (
       continue;
     expect(capture.sessions).toHaveLength(3);
     expect(new Set(capture.sessions).size).toBe(1);
-    expect(main(capture).map((e) => e.turn)).toEqual([0, 0, 1, 2]);
+    // #5715: every promotion turn calls the tool, so each turn makes a round trip.
+    expect(main(capture).map((e) => e.turn)).toEqual(
+      name === "promotion" ? [0, 0, 1, 1, 2, 2] : [0, 0, 1, 2],
+    );
     expect(main(capture).every((e) => e.path === "/v1/messages")).toBe(true);
     expect(main(capture)[1]!.raw).toContain('"tool_result"');
     expect(main(capture)[1]!.raw).not.toContain('"is_error":true');
@@ -220,6 +223,35 @@ test("Claude tools stay identical typed -> voice -> typed (#2048)", () => {
 });
 test("Claude promoted answer remains the exact provider answer (#2049)", () => {
   for (const [a, b] of pairs(captures.promotion!)) history(a, b);
+});
+// #5715: the first turn leaves `/tmp/work` and `/tmp/raft.txt` in turn temp, the
+// second `/tmp/other`. Only the second turn's new tail says, once, that the first
+// answer's turn temp is gone; turns that leave nothing say nothing.
+const TURN_TEMP_FACT = "turnTemp: Turn temp is deleted when each turn ends.";
+test("Claude tells a chat once that turn temp from its previous answer is gone (#5715)", () => {
+  const opening = (capture: Captures[string], turn: number) =>
+    JSON.stringify(newest(main(capture).find((exchange) => exchange.turn === turn)!));
+  const promotion = captures.promotion!;
+  expect(opening(promotion, 0), "NO_FACT_BEFORE_ANY_TURN_TEMP").not.toContain(TURN_TEMP_FACT);
+  const told = opening(promotion, 1);
+  expect(told, "FACT_AFTER_FIRST_TURN_TEMP").toContain(TURN_TEMP_FACT);
+  // Only the agent's own entries: never the host's places or the runtime's.
+  expect(told, "FACT_NAMES_THE_LEFT_ENTRIES").toContain(
+    "What your previous answer left there (2 entries, for example `/tmp/raft.txt` and `/tmp/work`) is gone.",
+  );
+  expect(told.split(TURN_TEMP_FACT).length - 1, "FACT_STATED_ONCE").toBe(1);
+  expect(opening(promotion, 2), "FACT_NOT_REPEATED_AFTER_LATER_TURN_TEMP").not.toContain(
+    TURN_TEMP_FACT,
+  );
+  expect(opening(promotion, 2)).not.toContain("/tmp/other");
+  expect(promotion.oncePending, "FACT_NOT_QUEUED_AGAIN").toEqual({});
+  for (const [a, b] of pairs(promotion)) history(a, b);
+  for (const name of ["control", "repository", "facts", "datatree"])
+    for (const turn of [0, 1, 2])
+      expect(
+        opening(captures[name]!, turn),
+        `NO_FACT_WITHOUT_TURN_TEMP_${name}_${turn}`,
+      ).not.toContain(TURN_TEMP_FACT);
 });
 test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052)", () => {
   for (const [name, capture] of Object.entries(captures))

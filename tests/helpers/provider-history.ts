@@ -23,6 +23,8 @@ export interface HistoryCapture {
   calls?: unknown[];
   /** Digests of the tool roster a backend assembled for each turn, where the client may replay an earlier one. */
   rosters?: (string | null)[];
+  /** #5715: the once-per-chat facts still queued in the session's prompt context after its last turn. */
+  oncePending?: Record<string, string>;
   /** #5550: the origin of the capture server the turns' inference relay forwards to, exactly as it listens. */
   receiver?: string;
   /** #5268: what each Google card named, what the Google host reported and the MCP tools it called, in order. */
