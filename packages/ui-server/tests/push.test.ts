@@ -100,7 +100,7 @@ describe("push sender", () => {
     db.query(
       "INSERT INTO cron_runs (job_name, started_at, status, error_message) VALUES ('sync', ?, 'error', 'exit code 1; stderr tail: boom')",
     ).run(Date.now());
-    failRun(store, "run-1");
+    failRun(store, "cron-sync-1");
     notifier.tick();
     // The inbox item carries the tail; the push never does.
     expect(notifier.inbox()[0]!.lastError).toBe("exit code 1; stderr tail: boom");
@@ -108,7 +108,7 @@ describe("push sender", () => {
     const attempts = await sender.deliverPending(notifier);
     expect(attempts).toBe(2);
     expect(sent).toHaveLength(2);
-    expect(sent[0]!.payload.tag).toBe("brain-activity:run-1");
+    expect(sent[0]!.payload.tag).toBe("brain-activity:cron-sync-1");
     expect(sent[0]!.payload.url).toContain("#/activity/");
     // Payload minimization survives end to end.
     expect(JSON.stringify(sent[0]!.payload)).not.toContain("boom");

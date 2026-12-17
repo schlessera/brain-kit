@@ -1687,7 +1687,8 @@ describe("review round 8 on #6381 (#5699)", () => {
   test("a module job's row just before a UI sync is not the sync's own row", async () => {
     const { db, store, notifier, pushes, tick } = setup();
     try {
-      run(db, store, "ui-sync", T0 + HOUR - 30_000, { status: "success", span: false });
+      // Within a second of it, so only the run's id tells them apart.
+      run(db, store, "ui-sync", T0 + HOUR - 1000, { status: "success", span: false });
       store.startSpan({
         spanId: "ui-sync-1:root",
         runId: "ui-sync-1",

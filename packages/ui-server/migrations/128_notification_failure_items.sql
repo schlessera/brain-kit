@@ -13,6 +13,8 @@
 --   push_run_id      the run the queued push opens, fixed at its push point
 --   push_title       the title the queued push shows, fixed at its push point
 --   push_body        the words the queued push says, fixed at its push point
+--   acknowledged_through  the start of the job's latest run when the owner
+--                    dismissed the item: that run and earlier ones raise no push
 ALTER TABLE notification_intents ADD COLUMN first_failed_at INTEGER;
 ALTER TABLE notification_intents ADD COLUMN failures INTEGER;
 ALTER TABLE notification_intents ADD COLUMN last_failed_at INTEGER;
@@ -25,6 +27,7 @@ ALTER TABLE notification_intents ADD COLUMN resolved_at INTEGER;
 ALTER TABLE notification_intents ADD COLUMN push_run_id TEXT;
 ALTER TABLE notification_intents ADD COLUMN push_title TEXT;
 ALTER TABLE notification_intents ADD COLUMN push_body TEXT;
+ALTER TABLE notification_intents ADD COLUMN acknowledged_through INTEGER;
 
 -- A failing job's streak is counted on every failing run, under the write
 -- lock, over an outage that may hold thousands of runs: by index alone.

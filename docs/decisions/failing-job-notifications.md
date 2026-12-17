@@ -27,9 +27,11 @@ since. A success recorded only in `cron_runs` resolves the item too, and
 retention never deletes an acknowledged item whose outage is still open.
 
 **The streak comes from `cron_runs`**, which is never pruned, so the count and
-age cover the whole outage. A run uses it when it has a `cron_runs` row of its
-own, written a moment before its span; a run of another kind under the same
-name (a module job named like ui-sync) does not. A `running` row the job has moved past died
+age cover the whole outage. A run uses it when it is the cron wrapper's own
+(its run id is `cron-<job>-…`) and has a `cron_runs` row written a moment
+before its span; a run of another kind under the same name (the UI's own sync
+beside a module job named ui-sync) does not. A streak that starts after the
+item's first failure is a new outage, whatever order its runs ended in. A `running` row the job has moved past died
 without finishing and counts as a failure; the job's latest row, while
 running, is in progress and counts as neither. Such a run changes the item
 only by the failures before it that nothing raised yet, such as processes that
@@ -56,7 +58,9 @@ notifier noticed. A daily job failing from day 0 pushes on days
 0, 2 and 9 of its first two weeks; an hourly one at hours 0, 2 and 170.
 
 **Acknowledgement** names the version of the item the owner read: an item
-raised again since stays, with its newer push. It hides the item and holds back pushes until the next
+raised again since stays, with its newer push. It covers every run of the job
+already started when it was given, so one recorded but not yet seen raises no
+push. It hides the item and holds back pushes until the next
 signature change or weekly reminder, which brings it back. The count and tail
 keep updating meanwhile.
 

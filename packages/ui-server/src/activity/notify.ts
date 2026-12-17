@@ -128,7 +128,7 @@ const JOB_CHANGE_QUIET_MS = 24 * 60 * 60 * 1000;
 /** The failure that turns a blip into an outage worth a second push. */
 const JOB_ESCALATE_AT = 3;
 /** How long before its span the wrapper writes a run's `cron_runs` row, at most. */
-const CRON_SPAN_SLACK_MS = 60 * 1000;
+const CRON_SPAN_SLACK_MS = 5 * 1000;
 /** The error tail an item keeps, in characters, after redaction. */
 const JOB_ERROR_TAIL_CHARS = 500;
 
@@ -393,14 +393,18 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     // A run that ended after a later run succeeded (an orphan closed late) is
     // history: the job has recovered since.
     if (recoveredSince(span.jobName, span.startedAt)) return;
-    // A run counts from `cron_runs` only when it has a row there (the wrapper
-    // writes it a moment before the span); a run of another kind under the
-    // same name (a module job named like ui-sync) keeps the span streak.
-    const ownRow = db
-      .query(
-        "SELECT 1 FROM cron_runs WHERE job_name = ? AND started_at <= ? AND started_at >= ? LIMIT 1",
-      )
-      .get(span.jobName, span.startedAt, span.startedAt - CRON_SPAN_SLACK_MS);
+    // A run counts from `cron_runs` only when it is the cron wrapper's own
+    // (`startCronSpan` names it `cron-<job>-…`) and has a row there, written a
+    // moment before its span. A run of another kind under the same name, such
+    // as the UI's own sync beside a module job named ui-sync, keeps the span
+    // streak.
+    const ownRow =
+      span.runId.startsWith(`cron-${span.jobName}-`) &&
+      db
+        .query(
+          "SELECT 1 FROM cron_runs WHERE job_name = ? AND started_at <= ? AND started_at >= ? LIMIT 1",
+        )
+        .get(span.jobName, span.startedAt, span.startedAt - CRON_SPAN_SLACK_MS);
     const streak = (ownRow ? cronStreak(span.jobName, span.startedAt) : null) ?? spanStreak(span);
     const open = db
       .query(
@@ -420,7 +424,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     const restarted =
       open !== null &&
       (recoveredSince(span.jobName, open.last_failed_at ?? open.created_at) ||
-        (!streak.limited && streak.firstFailedAt > (open.last_failed_at ?? open.created_at)));
+        (!streak.limited && streak.firstFailedAt > (open.first_failed_at ?? open.created_at)));
     // An outage that ended since starts the count over.
     if (!streak.counted && streak.failures <= (open && !restarted ? (open.failures ?? 0) : 0))
       return;
@@ -486,6 +490,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       const push =
         !watched &&
         (job.pushed === null || at > job.pushed) &&
+        // A dismissal covers every run already started when it was given.
+        !(acknowledged && open.acknowledged_through !== null && at <= open.acknowledged_through) &&
         (changePush || reminder || escalation);
       // The inbox always shows the latest failure; a queued push keeps the
       // run and words that earned it (push_run_id, push_title, push_body).
@@ -895,7 +901,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       // A job item raised again since the card was read keeps its newer push.
       const res = db
         .query(
-          `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
+          `UPDATE notification_intents SET acknowledged = 1, updated_at = ?,
+             acknowledged_through = ${ACKNOWLEDGED_THROUGH}
            WHERE id = ? AND (? IS NULL OR push_count = ?)`,
         )
         .run(Date.now(), id, version ?? null, version ?? null);
@@ -905,7 +912,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     acknowledgeAll() {
       const res = db
         .query(
-          "UPDATE notification_intents SET acknowledged = 1, updated_at = ? WHERE acknowledged = 0",
+          `UPDATE notification_intents SET acknowledged = 1, updated_at = ?,
+             acknowledged_through = ${ACKNOWLEDGED_THROUGH}
+           WHERE acknowledged = 0`,
         )
         .run(Date.now());
       return res.changes;
@@ -947,6 +956,19 @@ export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
   OR EXISTS (SELECT 1 FROM activity_spans
     WHERE activity_spans.run_id = notification_intents.run_id
       AND activity_spans.parent_span_id IS NULL AND activity_spans.origin = 'cron'))`;
+
+/**
+ * For a job's item, the start of the job's latest run already recorded when
+ * the owner dismissed it: the dismissal covers that run and every one before.
+ */
+const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL ELSE (
+  SELECT MAX(at) FROM (
+    SELECT MAX(started_at) AS at FROM cron_runs
+      WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
+    UNION ALL
+    SELECT MAX(started_at) FROM activity_spans
+      WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
+        AND origin = 'cron' AND parent_span_id IS NULL)) END`;
 
 /** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
 interface JobStreak {
@@ -1013,6 +1035,7 @@ export function errorSignature(error: string | null): string | null {
   // Temp paths go first, whole, before redaction can cut a long name out of
   // one; credentials are then redacted from the rest.
   const paths = line
+    .replace(ISO_TIME, "<time>")
     .replace(QUOTED_PATH, (quoted, _q, path: string) =>
       TEMP_SEGMENT.test(path) ? "<path>" : quoted,
     )
@@ -1068,6 +1091,7 @@ interface IntentDbRow {
   resolved_at: number | null;
   push_run_id: string | null;
   push_title: string | null;
+  acknowledged_through: number | null;
   push_body: string | null;
 }
 
