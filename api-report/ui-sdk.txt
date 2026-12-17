@@ -92,6 +92,7 @@ export "." (./src/index.ts)
   type BrainStats
   type BudgetObservation
   type BudgetScope
+  CACHE_LIFETIME_FALLBACK_MS
   CHAT_DELETION_CAPABILITY
   COMPOSER_FILES_CAPABILITY
   CONVERSATION_CAPABILITY_KEYS
@@ -160,6 +161,7 @@ export "." (./src/index.ts)
   type ConflictVersionSelection
   type ConsumerServerMessage
   type ContentRendererDeclaration
+  type ContextSizeObservation
   type ConversationAudioFormat
   type ConversationCapabilities
   type ConversationCloseReason
@@ -299,6 +301,7 @@ export "." (./src/index.ts)
   LIVENESS_CAPABILITY
   LIVE_PERSONA_LIMITS
   LOCAL_ANSWER_CLOSE
+  LONG_CHAT_STEP_TOKENS
   type LiveDefault
   type LivePersona
   type LivePersonaCreateRequest
@@ -595,6 +598,7 @@ export "." (./src/index.ts)
   type WorkerLimitName
   type WorkerLimitSource
   type WorkerLimitsStatus
+  approximateTokens
   composeHandoffText
   composeRetriedHandoffText
   hostStopFromOutcomeDetail
@@ -605,6 +609,10 @@ export "." (./src/index.ts)
   isPricingRoute
   isProfileUnavailableReason
   isThinkingLevel
+  longChatCopy
+  longChatIdle
+  longChatNotice
+  longChatStep
   parseHandoffText
   stateRoomCopy
   stateRoomWarning
@@ -757,6 +765,7 @@ export "./client" (./src/client/index.ts)
   type BridgeToolName
   type BudgetObservation
   type BudgetScope
+  CACHE_LIFETIME_FALLBACK_MS
   CALENDAR_CHANGE_FIELDS
   CALENDAR_EVENT_CONTRACT
   CALENDAR_EVENT_INPUT
@@ -871,6 +880,7 @@ export "./client" (./src/client/index.ts)
   type ContentRendererProps
   type ContentRendererRegistry
   type ContentRendererTheme
+  type ContextSizeObservation
   type ConversationAudioFormat
   type ConversationCapabilities
   type ConversationCloseReason
@@ -1240,6 +1250,7 @@ export "./client" (./src/client/index.ts)
   LIVE_PERSONA_LIMITS
   LOCAL_ANSWER_CLOSE
   LOCATION_PAYLOAD_SCHEMA
+  LONG_CHAT_STEP_TOKENS
   type LiveDefault
   type LivePersona
   type LivePersonaCreateRequest
@@ -1640,6 +1651,7 @@ export "./client" (./src/client/index.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   apifyOperationOf
+  approximateTokens
   bridgeContractForToolName
   composeHandoffText
   composeRetriedHandoffText
@@ -1671,6 +1683,10 @@ export "./client" (./src/client/index.ts)
   isProfileUnavailableReason
   isThinkingLevel
   isWebToolName
+  longChatCopy
+  longChatIdle
+  longChatNotice
+  longChatStep
   parseGithubRepository
   parseGoogleAllowListEntry
   parseHandoffText
@@ -2078,6 +2094,7 @@ export "./protocol" (./src/protocol.ts)
   type BrainStats
   type BudgetObservation
   type BudgetScope
+  CACHE_LIFETIME_FALLBACK_MS
   CHAT_DELETION_CAPABILITY
   COMPOSER_FILES_CAPABILITY
   CONVERSATION_CAPABILITY_KEYS
@@ -2144,6 +2161,7 @@ export "./protocol" (./src/protocol.ts)
   type ConfigurationCoverageRead
   type ConflictVersionSelection
   type ConsumerServerMessage
+  type ContextSizeObservation
   type ConversationAudioFormat
   type ConversationCapabilities
   type ConversationCloseReason
@@ -2282,6 +2300,7 @@ export "./protocol" (./src/protocol.ts)
   LIVENESS_CAPABILITY
   LIVE_PERSONA_LIMITS
   LOCAL_ANSWER_CLOSE
+  LONG_CHAT_STEP_TOKENS
   type LiveDefault
   type LivePersona
   type LivePersonaCreateRequest
@@ -2573,6 +2592,7 @@ export "./protocol" (./src/protocol.ts)
   type WorkerLimitName
   type WorkerLimitSource
   type WorkerLimitsStatus
+  approximateTokens
   composeHandoffText
   composeRetriedHandoffText
   hostStopFromOutcomeDetail
@@ -2583,6 +2603,10 @@ export "./protocol" (./src/protocol.ts)
   isPricingRoute
   isProfileUnavailableReason
   isThinkingLevel
+  longChatCopy
+  longChatIdle
+  longChatNotice
+  longChatStep
   parseHandoffText
   stateRoomCopy
   stateRoomWarning
@@ -2657,6 +2681,7 @@ export "./schemas" (./src/schemas.ts)
   clientToolApprovalSchema
   clientToolDenialSchema
   clientTurnTimingSchema
+  contextSizeObservationSchema
   conversationAudioFormatSchema
   conversationCapabilitiesSchema
   conversationDisclosureSchema
@@ -3025,6 +3050,7 @@ export "./server" (./src/server/index.ts)
   type BridgeToolName
   type BudgetObservation
   type BudgetScope
+  CACHE_LIFETIME_FALLBACK_MS
   CALENDAR_CHANGE_FIELDS
   CALENDAR_EVENT_CONTRACT
   CALENDAR_EVENT_INPUT
@@ -3140,6 +3166,7 @@ export "./server" (./src/server/index.ts)
   type ConfirmPatternSource
   type ConflictVersionSelection
   type ConsumerServerMessage
+  type ContextSizeObservation
   type ConversationAudioFormat
   type ConversationCapabilities
   type ConversationCloseReason
@@ -3540,6 +3567,7 @@ export "./server" (./src/server/index.ts)
   LIVE_PERSONA_LIMITS
   LOCAL_ANSWER_CLOSE
   LOCATION_PAYLOAD_SCHEMA
+  LONG_CHAT_STEP_TOKENS
   type LandOptions
   type LiveConversationAudioChunk
   type LiveConversationEvent
@@ -3985,6 +4013,7 @@ export "./server" (./src/server/index.ts)
   type WriteLock
   admitToolDispatch
   apifyOperationOf
+  approximateTokens
   assertLiveConversationProvider
   assertLiveConversationSession
   assertLoadedSdk
@@ -4065,6 +4094,10 @@ export "./server" (./src/server/index.ts)
   isThinkingLevel
   isWebToolName
   killWrapped
+  longChatCopy
+  longChatIdle
+  longChatNotice
+  longChatStep
   parseGithubRepository
   parseGoogleAllowListEntry
   parseHandoffText
@@ -7410,6 +7443,10 @@ signatures (every public export and the types it is made of)
         kind: "first_request_cache";
         usage: import("../protocol.js").FirstRequestCacheUsage;
     } | {
+        kind: "main_request_context";
+        promptTokens: number;
+        cacheLifetimeMs?: number;
+    } | {
         kind: "main_model";
         model: string;
         sessionId: string;
@@ -7922,6 +7959,8 @@ signatures (every public export and the types it is made of)
     }
   BudgetScope (packages/ui-sdk/src/turn-budgets.ts)
     export type BudgetScope = "turn" | "session" | "day";
+  CACHE_LIFETIME_FALLBACK_MS (packages/ui-sdk/src/long-chat.ts)
+    const CACHE_LIFETIME_FALLBACK_MS: number;
   CALENDAR_CHANGE_FIELDS (packages/ui-sdk/src/tool-contracts/google-wire.ts)
     const CALENDAR_CHANGE_FIELDS: z.ZodObject<{
         description: z.ZodString;
@@ -9069,6 +9108,14 @@ signatures (every public export and the types it is made of)
     }
   ContentRendererTheme (packages/ui-sdk/src/render.ts)
     export type ContentRendererTheme = "light" | "dark" | "print";
+  ContextSizeObservation (packages/ui-sdk/src/protocol.ts)
+    export interface ContextSizeObservation {
+        promptTokens: number;
+        baselineTokens: number;
+        observedAt: number;
+        cacheLifetimeMs?: number;
+        ageMs?: number;
+    }
   ContractMatchers (packages/ui-sdk/src/testing/index.ts)
     interface ContractMatchers {
         toBe(expected: unknown): void;
@@ -16745,6 +16792,8 @@ signatures (every public export and the types it is made of)
         place: z.ZodOptional<z.ZodString>;
         retrievedAt: z.ZodString;
     }, z.core.$loose>;
+  LONG_CHAT_STEP_TOKENS (packages/ui-sdk/src/long-chat.ts)
+    const LONG_CHAT_STEP_TOKENS: 100000;
   LandOptions (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   LiveConversationAudioChunk (packages/ui-sdk/src/server/conversation.ts)
     export interface LiveConversationAudioChunk {
@@ -19875,6 +19924,7 @@ signatures (every public export and the types it is made of)
         retryOfTurnId?: string;
         retrySentAt?: number;
         stateRoom?: StateRoomObservation;
+        contextSize?: ContextSizeObservation;
     }
   ServerRetryReceipt (packages/ui-sdk/src/protocol.ts)
     export interface ServerRetryReceipt extends SessionScoped {
@@ -19914,6 +19964,7 @@ signatures (every public export and the types it is made of)
         type: "session_history";
         messages: SessionHistoryMessage[];
         stateRoom?: StateRoomObservation;
+        contextSize?: ContextSizeObservation;
         append?: boolean;
     }
   ServerSessionInfo (packages/ui-sdk/src/protocol.ts)
@@ -21752,6 +21803,8 @@ signatures (every public export and the types it is made of)
     export function apifyOperationOf(name: string): ApifyOperation | undefined;
   approvalDisplaySchema (packages/ui-sdk/src/schemas.ts)
     const approvalDisplaySchema: z.ZodType<ApprovalDisplay>;
+  approximateTokens (packages/ui-sdk/src/long-chat.ts)
+    export function approximateTokens(tokens: number): string;
   assertLiveConversationProvider (packages/ui-sdk/src/server/conversation.ts)
     export function assertLiveConversationProvider(provider: LiveConversationProvider): void;
   assertLiveConversationSession (packages/ui-sdk/src/server/conversation.ts)
@@ -22008,6 +22061,8 @@ signatures (every public export and the types it is made of)
     };
   contentRendererConformance (packages/ui-sdk/src/testing/content-renderers.ts)
     export function contentRendererConformance(pack: ContentRendererPack, fixtures: ContentRendererFixtures): Promise<void>;
+  contextSizeObservationSchema (packages/ui-sdk/src/schemas.ts)
+    const contextSizeObservationSchema: z.ZodType<ContextSizeObservation>;
   conversationAudioFormatSchema (packages/ui-sdk/src/schemas.ts)
     const conversationAudioFormatSchema: z.ZodType<ConversationAudioFormat>;
   conversationCapabilitiesSchema (packages/ui-sdk/src/schemas.ts)
@@ -22303,6 +22358,17 @@ signatures (every public export and the types it is made of)
     const livePersonaSummarySchema: z.ZodType<LivePersonaSummary>;
   localExchangeSchema (packages/ui-sdk/src/schemas.ts)
     const localExchangeSchema: z.ZodType<LocalExchange>;
+  longChatCopy (packages/ui-sdk/src/long-chat.ts)
+    export function longChatCopy(observation: ContextSizeObservation, idle: boolean): string;
+  longChatIdle (packages/ui-sdk/src/long-chat.ts)
+    export function longChatIdle(observation: ContextSizeObservation, now: number): boolean;
+  longChatNotice (packages/ui-sdk/src/long-chat.ts)
+    export function longChatNotice(observation: ContextSizeObservation | undefined, dismissedStep: number | undefined, now: number, running?: boolean): {
+        step: number;
+        variant: "size" | "idle";
+    } | null;
+  longChatStep (packages/ui-sdk/src/long-chat.ts)
+    export function longChatStep(observation: ContextSizeObservation): number;
   messageBlockSchema (packages/ui-sdk/src/schemas.ts)
     const messageBlockSchema: z.ZodType<MessageBlock>;
   messageSourceSchema (packages/ui-sdk/src/schemas.ts)

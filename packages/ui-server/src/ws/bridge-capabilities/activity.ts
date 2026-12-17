@@ -193,6 +193,21 @@ export function createActivity(
           ...transcript.claudeUsage,
           title: { receipts: event.receipts, coverage: event.coverage },
         };
+      } else if (event.kind === "main_request_context" && turn.turnId === turnId) {
+        // A backend's numbers are checked before they become an observation (#5695).
+        const tokens = event.promptTokens;
+        if (Number.isSafeInteger(tokens) && tokens >= 0) {
+          const lifetime = event.cacheLifetimeMs;
+          const cacheLifetimeMs =
+            lifetime !== undefined && Number.isSafeInteger(lifetime) && lifetime > 0
+              ? lifetime
+              : transcript.context?.cacheLifetimeMs;
+          transcript.context = {
+            first: transcript.context?.first ?? tokens,
+            last: tokens,
+            ...(cacheLifetimeMs !== undefined ? { cacheLifetimeMs } : {}),
+          };
+        }
       } else if (event.kind === "claude_session_usage" && turn.turnId === turnId) {
         transcript.claudeUsage = {
           ...transcript.claudeUsage,

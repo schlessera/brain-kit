@@ -58,6 +58,7 @@ export const PROJECTION_TABLES = [
   "turn_failures",
   "turn_boundaries",
   "session_state_room",
+  "session_context_size",
   "google_send_locks",
   "google_inverses",
   "google_session_allowances",
