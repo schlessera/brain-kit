@@ -93,6 +93,8 @@ export {
 export interface WsHostOptions {
   /** @internal Live trust publication input; no matching or publication authority. */
   originTrust?: import("../brain/origin-trust.js").OriginTrust;
+  /** @internal A Network card's "Always allow this host" publisher (#5687). */
+  networkRecipientRules?: import("../brain/network-recipient-rules.js").NetworkRecipientRules;
   /** @internal Live trust publication revision and invalidation. */
   safetyTrust?: import("../governance/effective-safety.js").LiveTrustRevision;
   /** @internal Concrete read-only host evidence reader. */
@@ -334,6 +336,11 @@ const UNTOLD_GRANTS = "",
 export class WsHost {
   /** @internal Live trust revision supplied by the concrete host publisher. */
   originTrust?: import("../brain/origin-trust.js").OriginTrust;
+  /**
+   * @internal A Network card's "Always allow this host" publisher (#5687),
+   * present only where Settings can publish a recipient rule.
+   */
+  networkRecipientRules?: import("../brain/network-recipient-rules.js").NetworkRecipientRules;
   /** @internal Live trust publication revision and invalidation. */
   safetyTrust?: import("../governance/effective-safety.js").LiveTrustRevision;
   /** @internal Concrete user history service mounted by this host, not agent authority. */
@@ -491,6 +498,7 @@ export class WsHost {
   constructor(options: WsHostOptions) {
     this.safetyTrust = options.safetyTrust;
     this.originTrust = options.originTrust;
+    this.networkRecipientRules = options.networkRecipientRules;
     this.safetyHistory = options.safetyHistory;
     this.ownerSafetyReviews = options.ownerSafetyReviews;
     this.turnReverts = options.turnReverts;

@@ -32,10 +32,12 @@ import {
   snapshotSource,
   sourceAttachments,
   suggestedReferences,
+  unavailableReasonCopy,
   withoutFailedAsk,
   type HandoffSnapshot,
 } from "../../lib/handoff.js";
 import type { HandoffRetry } from "../../stores/handoff-state.js";
+export { unavailableReasonCopy };
 import { fileKindLabel } from "../../lib/attachment-queue.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
@@ -53,15 +55,6 @@ interface Reference {
   state: ReferenceState;
 }
 type Origin = "deterministic" | "model" | "user" | "none";
-
-/**
- * The client's copy for a closed unavailability reason (#1044). The host
- * sends only the enum; a reason this client does not know yet reads as a
- * generic one rather than leaking through.
- */
-export function unavailableReasonCopy(reason: string): string {
-  return reason === "needs-credentials" ? "needs credentials" : "can't run now";
-}
 
 /** Where a choice of destination profile stands. */
 function destinationWhy(
@@ -84,7 +77,7 @@ function destinationWhy(
  * and edits; nothing reaches the destination before `Start new chat`, and
  * starting it grants no tool permission.
  */
-export function HandoffSheet() {
+export function HandoffSheet({ settlesAtOpen }: { settlesAtOpen?: number } = {}) {
   const root = useBrainUiRoot();
   const sheet = useHandoffStore((s) => s.sheet);
   // Stable across renders: the review's cleanup (which stops a running
@@ -110,6 +103,7 @@ export function HandoffSheet() {
       handoffId={sheet.handoffId}
       awaitHistory={sheet.awaitHistory === true}
       preferSourceProfile={sheet.preferSourceProfile === true}
+      settlesAtOpen={settlesAtOpen}
       {...(sheet.retry ? { retry: sheet.retry } : {})}
       send={send}
     />
@@ -270,6 +264,7 @@ function HandoffReview({
   handoffId,
   awaitHistory,
   preferSourceProfile,
+  settlesAtOpen: initialSettlesProp,
   retry,
   send,
 }: {
@@ -278,6 +273,8 @@ function HandoffReview({
   /** The source was just opened: snapshot its fresh history, not a cached buffer. */
   awaitHistory: boolean;
   preferSourceProfile: boolean;
+  /** Captured synchronously when the sheet opened, before lazy chunk load. */
+  settlesAtOpen?: number;
   /**
    * Retry on another profile (#5692): the failed message rides below the draft, which leaves it out, and no summary
    * runs on the profile that refused it.
@@ -370,7 +367,7 @@ function HandoffReview({
   // now and for one already open that is replaying as the review opens.
   const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
   const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
-  const [settlesAtOpen] = useState(historySettled);
+  const [settlesAtOpen] = useState(() => initialSettlesProp ?? historySettled);
   const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
   const lateAfterTyping = useRef(false);
   // Read at the moment a late replay lands, without restarting the history wait on every keystroke.

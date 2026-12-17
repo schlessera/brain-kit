@@ -2,7 +2,7 @@ import { useStore } from "zustand";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@schlessera/brain-ui-kit";
-import { recordingTime } from "../../lib/recordings.js";
+import { recordingTime } from "../../lib/recording-time.js";
 import { readVpnCheck } from "../../lib/vpn-check.js";
 import { LoginForm } from "./login-form.js";
 import {

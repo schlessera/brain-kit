@@ -394,6 +394,12 @@ export interface EgressProxyOptions {
   }): void;
   signal?: AbortSignal;
   /**
+   * Whether the turn already ended without its signal firing yet (#5690): the owner cancelled it. A request the
+   * turn's lost authority refuses is then recorded as that stop (`turn_cancelled`), like one after `signal` fired,
+   * never as a change of safety. A throw reads as not ended, so the refusal keeps its safety cause.
+   */
+  turnEnded?(): boolean;
+  /**
    * Destination address policy (#3687). When set, the proxy resolves every
    * destination itself, refuses one with any loopback, private, link-local,
    * shared, multicast or reserved address, or an unlisted port, and connects
@@ -740,6 +746,15 @@ export async function startEgressProxy(options: EgressProxyOptions) {
   const inputs = new Map<string, () => void>();
   let usedBytes = 0,
     stopped = false;
+  /** The turn stopped (the proxy's own stop, its signal) or was cancelled before its signal fired (#5690). */
+  const turnEnded = () => {
+    if (stopped || options.signal?.aborted) return true;
+    try {
+      return options.turnEnded?.() === true;
+    } catch {
+      return false;
+    }
+  };
   const server = createServer();
   server.maxHeadersCount = 100;
   server.headersTimeout = 10_000;
@@ -1189,6 +1204,11 @@ export async function startEgressProxy(options: EgressProxyOptions) {
       before?: AdmissionSafetySnapshot,
       allowPending = false,
     ) => {
+      // A turn that already ended lost its authority by that stop, not by a change of safety (#5690).
+      if (turnEnded()) {
+        finish("cancelled", "turn_cancelled");
+        return true;
+      }
       if (allowPending && current) {
         if (!current.recordingAvailable) {
           if (!current.recordingPending && current.operationRecordingAvailable === true) {

@@ -23,12 +23,15 @@ import type {
   TurnRetry,
   ThinkingLevel,
   StateRoomObservation,
+  ContextSizeObservation,
   TurnJournalSummary,
   ApprovalDisplay,
   HostStopCause,
   NetworkApprovalOffer,
   NetworkApprovalScope,
   NetworkGrantView,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   ServerToolResolution,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
@@ -387,7 +390,19 @@ export interface PendingNetworkApproval {
   sendingScope?: NetworkApprovalScope;
   restored?: true;
   readOnly?: RestoredApprovalClosure;
+  /**
+   * "Always allow this host" (#5687) on this card: the review being prepared,
+   * the review the confirm shows, or why none could be prepared. Display
+   * state only; the host owns what is saved.
+   */
+  rule?: NetworkRuleFlow;
 }
+
+/** One card's "Always allow this host" step (#5687). */
+export type NetworkRuleFlow =
+  | { state: "preparing" }
+  | { state: "confirm"; review: NetworkRuleReview }
+  | { state: "refused"; code: string };
 
 /** One-line terminal receipt left in the transcript after a Network approval settles (#4967, #3595). */
 export interface NetworkApprovalReceipt {
@@ -544,6 +559,33 @@ export interface ChatState {
   dismissStateRoom(sessionId: string, allowanceBytes: number): void;
   invalidateStateRoom(sessionId: string, observedAt: number): void;
   markStateRoomAnnounced(sessionId: string, allowanceBytes: number): void;
+  /**
+   * Context-size observations by session (#5695), kept in memory only, with
+   * `localObservedAt`: when it was made on this device's clock (receipt time
+   * − `ageMs`), so the idle check never compares two clocks.
+   */
+  contextSizes: Record<string, { observation: ContextSizeObservation; localObservedAt: number }>;
+  /**
+   * The step at which the long-chat notice was last dismissed, by session
+   * (#5695). Persisted, so a dismissal survives a reload until the next step.
+   */
+  longChatDismissals: Record<string, number>;
+  /** A newer observation replaces an older one; none never erases one. */
+  setContextSize(sessionId: string, observation: ContextSizeObservation | undefined): void;
+  /**
+   * The long-chat notice last announced to assistive technology, by session:
+   * `step:variant`. Kept in memory, so switching sessions or replaying history
+   * does not announce the same notice again (#5695).
+   */
+  longChatAnnouncements: Record<string, string>;
+  markLongChatAnnounced(sessionId: string, key: string): void;
+  /** Either variant's dismissal holds the notice until the next step. */
+  dismissLongChat(sessionId: string, step: number): void;
+  /**
+   * Re-read the saved dismissals, after a warm unlock of the same account:
+   * locking drops them from memory, not from browser storage.
+   */
+  restoreLongChatDismissals(): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */
   scopeDecisionReceipts: Record<
     string,
@@ -725,6 +767,10 @@ export interface ChatState {
     scope?: NetworkApprovalScope,
   ) => void;
   resetNetworkApprovalSending: (key: ChatKey, toolUseId: string) => void;
+  /** Set or clear one Network card's "Always allow this host" step (#5687). */
+  setNetworkRule: (key: ChatKey, toolUseId: string, rule: NetworkRuleFlow | null) => void;
+  /** Apply the host's `network_rule_review` to the card it names, in whichever chat holds it. */
+  applyNetworkRuleReview: (msg: ServerNetworkRuleReview) => void;
   applyToolResolution: (msg: ServerToolResolution) => void;
   requestToolApproval: (
     key: ChatKey,

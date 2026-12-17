@@ -284,6 +284,81 @@ describe("assemblePromptContext", () => {
     }
   });
 
+  test("the host's note on the previous turn rides the next turn's new tail once, never the append (#5690)", () => {
+    const brain = mkdtempSync(join(tmpdir(), "odysseus-prompt-context-"));
+    const config = mkdtempSync(join(tmpdir(), "odysseus-claude-config-"));
+    const previous = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = config;
+    const note =
+      "The owner stopped the previous turn. Do not resume the interrupted calls unless asked.";
+    try {
+      const sandbox = {
+        brain,
+        profile: "governed",
+        restricted: false,
+        areas: [],
+        scratchAliasesRemoved: [],
+      } as never;
+      let sessionId: string | undefined;
+      const appends: string[] = [];
+      const turn = (extra: Record<string, unknown> = {}, acknowledge = true) => {
+        const req = request({ sessionId, ...extra });
+        const prompt = assemblePromptContext(
+          { brainPath: brain },
+          req,
+          computeToolRoster(req, []),
+          sandbox,
+          "SANDBOX NOTE",
+        );
+        appends.push(prompt.append);
+        const owned = prompt.prepare!();
+        if (acknowledge) prompt.context!.acknowledge(owned.id);
+        sessionId = prompt.contextId;
+        return owned.text;
+      };
+      expect(turn(), "CLAUDE_NO_NOTE_BEFORE_A_STOP").not.toContain("previousTurn:");
+      // The turn that carried it never reached the provider: the next one carries it again.
+      expect(
+        turn({ hostNote: { id: "voyage-stop", text: note } }, false),
+        "CLAUDE_NOTE_IN_NEW_TAIL",
+      ).toContain(`\npreviousTurn: ${note}\n[End host context]`);
+      expect(turn(), "CLAUDE_UNACKNOWLEDGED_NOTE_RETRIED").toContain(`previousTurn: ${note}`);
+      expect(turn(), "CLAUDE_NOTE_ONCE").not.toContain("previousTurn:");
+      // Review round 10: an earlier note offered again beside a later one is skipped once delivered.
+      const later = "The host stopped the previous turn.";
+      const both = turn({
+        hostNote: {
+          id: "voyage-stop-2",
+          text: later,
+          earlier: [{ id: "voyage-stop", text: note }],
+        },
+      });
+      expect(both, "CLAUDE_DELIVERED_EARLIER_NOTE_SKIPPED").not.toContain(`earlierTurn`);
+      expect(both, "CLAUDE_LATER_NOTE_DELIVERED").toContain(`previousTurn: ${later}`);
+      const fresh = turn({
+        hostNote: {
+          id: "voyage-stop-4",
+          text: later,
+          earlier: [
+            { id: "voyage-stop-3", text: note },
+            { id: "voyage-stop-3b", text: "The host stopped the previous turn twice." },
+          ],
+        },
+      });
+      expect(fresh, "CLAUDE_UNDELIVERED_EARLIER_NOTE_CARRIED").toContain(`earlierTurn1: ${note}`);
+      expect(fresh, "CLAUDE_EVERY_EARLIER_NOTE_OWN_KEY").toContain(
+        "earlierTurn2: The host stopped the previous turn twice.",
+      );
+      expect(new Set(appends).size, "CLAUDE_APPEND_UNCHANGED_BY_NOTE").toBe(1);
+      expect(appends[0]).not.toContain(note);
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = previous;
+      rmSync(brain, { recursive: true, force: true });
+      rmSync(config, { recursive: true, force: true });
+    }
+  });
+
   test("an autonomous turn has no prompt context and appends its brief to the sandbox note", () => {
     const brain = mkdtempSync(join(tmpdir(), "odysseus-prompt-context-"));
     try {

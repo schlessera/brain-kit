@@ -1,22 +1,30 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import type { ActivityRollups } from "../../lib/api-client.js";
 import { cn } from "../../lib/utils.js";
-import { formatTokenCount } from "../chat/tool-views.js";
+import { formatTokenCount } from "../../lib/format-tokens.js";
 import { formatAggregateCost } from "./span-bits.js";
+
+const dayFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 /** Today's key in the server's configured zone (mirrors its day formatter). */
 function todayKey(timeZone: string): string {
-  let fmt: Intl.DateTimeFormat;
-  try {
-    fmt = new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" });
-  } catch {
-    fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", dateStyle: "short" });
+  let fmt = dayFormatterCache.get(timeZone);
+  if (!fmt) {
+    try {
+      fmt = new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" });
+    } catch {
+      fmt =
+        dayFormatterCache.get("UTC") ??
+        new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", dateStyle: "short" });
+    }
+    if (dayFormatterCache.size > 16) dayFormatterCache.clear();
+    dayFormatterCache.set(timeZone, fmt);
   }
   return fmt.format(new Date());
 }
 
-export function RollupCards({ rollups }: { rollups: ActivityRollups }) {
+export const RollupCards = memo(function RollupCards({ rollups }: { rollups: ActivityRollups }) {
   // days[0] is merely the newest day WITH runs — on a quiet day that is
   // yesterday, so look today up by its actual key (0 when absent).
   const today = rollups.days.find((d) => d.day === todayKey(rollups.timeZone));
@@ -64,7 +72,7 @@ export function RollupCards({ rollups }: { rollups: ActivityRollups }) {
       <StatCard label="Tokens (7d)" value={formatTokenCount(week.tokens)} />
     </div>
   );
-}
+});
 
 function StatCard({
   label,

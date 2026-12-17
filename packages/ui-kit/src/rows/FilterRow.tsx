@@ -1,7 +1,7 @@
 import type { CSSProperties, KeyboardEvent } from "react";
 
 import { edgeFor, focusEdge, focusSibling, useRoving } from "../internal/roving.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /**
  * Scrolling filter pills. The selected pill is amber; counts live inside the

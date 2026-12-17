@@ -51,6 +51,7 @@ interface SchemaProtocol {
   clientCancelSchema: P.ClientCancelRequest;
   clientSessionResumeSchema: P.ClientSessionResume;
   clientApprovalResendSchema: P.ClientApprovalResend;
+  clientNetworkRulePrepareSchema: P.ClientNetworkRulePrepare;
   clientAskUserResponseSchema: P.ClientAskUserResponse;
   clientAskUserCancelSchema: P.ClientAskUserCancel;
   clientAskUserListResponseSchema: P.ClientAskUserListResponse;
@@ -132,10 +133,14 @@ interface SchemaProtocol {
   networkGrantViewSchema: P.NetworkGrantView;
   sessionNetworkGrantsResponseSchema: P.SessionNetworkGrantsResponse;
   serverNetworkGrantsSchema: P.ServerNetworkGrants;
+  networkRuleConfirmSchema: P.NetworkRuleConfirm;
+  networkRuleReviewSchema: P.NetworkRuleReview;
+  serverNetworkRuleReviewSchema: P.ServerNetworkRuleReview;
   serverToolApprovalRequestSchema: P.ServerToolApprovalRequest;
   serverGoogleCalendarAnsweredSchema: P.ServerGoogleCalendarAnswered;
   serverGoogleReadAnsweredSchema: P.ServerGoogleReadAnswered;
   stateRoomObservationSchema: P.StateRoomObservation;
+  contextSizeObservationSchema: P.ContextSizeObservation;
   serverResultSchema: P.ServerResultMessage;
   serverErrorSchema: P.ServerError;
   serverStatusSchema: P.ServerStatus;

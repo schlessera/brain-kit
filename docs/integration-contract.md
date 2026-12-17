@@ -65,6 +65,18 @@ See [the wire component](integration-contract/wire.md#stable-scoped-network-appr
 and [the package API](integration-contract/package-api.md#stable-scoped-network-approvals-additive-0450-4966-3595-4967).
 This ships in a minor.
 
+## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
+
+A tainted interactive `Network` card may offer "Always allow this host"
+(`recipientRule: true` on its `network` offer). The client asks for a review
+with `network_rule_prepare`, the host answers `network_rule_review`, and only a
+`tool_approval` echoing that review in `networkRule` publishes an exact
+`tunnel_authority` or `web_origin` recipient rule (`incomingContent: false`)
+through the protected Settings writer. `NetworkApprovalScope` is unchanged.
+See [the wire component](integration-contract/wire.md#standing-recipient-rule-from-a-network-card-additive-0460-5687)
+and [the package API](integration-contract/package-api.md#standing-recipient-rule-from-a-network-card-additive-0460-5687).
+This ships in a minor.
+
 ## Turn rule helpers (additive, 0.45.0, #4721)
 
 `@schlessera/brain-ui-sdk/server` exports the `@experimental` backend toolkit

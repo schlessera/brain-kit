@@ -8,7 +8,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { AppErrorBoundary } from "../../src/components/layout/app-error-boundary.js";
-import { lazyChunk, RELOAD_MARKER_KEY } from "../../src/lib/lazy-chunk.js";
+import { eagerLazyChunk, RELOAD_MARKER_KEY } from "../../src/lib/lazy-chunk.js";
 import { registerUpdateHold } from "../../src/lib/update-holds.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { touchFloor } from "./hit-reach.js";
@@ -202,7 +202,7 @@ test("a lazy chunk that 404s reloads once by itself and writes the loop marker",
   await withStyles();
   online(true);
   const reload = vi.fn();
-  const Page = lazyChunk(missing);
+  const Page = eagerLazyChunk(missing);
   mount(() => (
     <PageBoundary reload={reload}>
       <Suspense fallback={null}>
@@ -223,7 +223,7 @@ test("a fresh reload marker stops the loop and offers a reload instead", async (
   online(true);
   sessionStorage.setItem(RELOAD_MARKER_KEY, String(Date.now()));
   const reload = vi.fn();
-  const Page = lazyChunk(missing);
+  const Page = eagerLazyChunk(missing);
   mount((r) => {
     r.stores.ui.getState().setActiveView("graph");
     return (
@@ -244,7 +244,7 @@ test("unsent work holds the reload and says what it would lose", async () => {
   await withStyles();
   online(true);
   const reload = vi.fn();
-  const Page = lazyChunk(missing);
+  const Page = eagerLazyChunk(missing);
   mount((r) => {
     registerUpdateHold(r, { busy: () => true, subscribe: () => () => {} });
     r.stores.ui.getState().setActiveView("activity");
@@ -270,7 +270,7 @@ test("storage that cannot be read never reloads by itself", async () => {
     return getItem.call(this, key);
   });
   const reload = vi.fn();
-  const Page = lazyChunk(missing);
+  const Page = eagerLazyChunk(missing);
   mount(() => (
     <PageBoundary reload={reload}>
       <Suspense fallback={null}>
@@ -286,7 +286,7 @@ test("offline, the chunk waits for the connection and reloads when it returns", 
   await withStyles();
   const connectivity = online(false);
   const reload = vi.fn();
-  const Page = lazyChunk(missing);
+  const Page = eagerLazyChunk(missing);
   mount((r) => {
     r.stores.ui.getState().setActiveView("graph");
     return (

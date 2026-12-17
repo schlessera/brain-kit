@@ -445,6 +445,15 @@ series have name, kind (counter/updowncounter/histogram/gauge), numeric
 value and scalar attributes; histogram value is the observation count.
 Operational reads can fail with the common 500.
 
+`contentRenderers` ([contract](integration-contract/http.md#content-renderer-bootstrap-declarations-additive-2087))
+is read through the module metadata cache that also serves `GET /api/modules`,
+so a warm status read launches no `brain module list` (#5698). The host warms
+it once after boot without holding readiness. Concurrent requests share one
+lookup that runs for the app's lifetime: a requester that disconnects gets no
+field and cancels nothing. A failed lookup omits the field and is retried 30
+seconds later rather than on every request, or at once after a module route,
+a sync or a skills change invalidates module metadata.
+
 `backendAvailability` contains `unavailable` (this boot's excluded backends) and
 `lastFailures` (the latest persisted failure per backend, retained after repair).
 Each record has `backendId`, `phase: "resolution" | "runtime"`, `errorClass`,

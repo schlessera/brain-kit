@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 import { sparklineGeometry, type HistoryPoint } from "./history-geometry.js";
 

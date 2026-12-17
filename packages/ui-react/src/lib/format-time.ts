@@ -23,6 +23,17 @@ export function resetMoment(ms: number, now: number): string {
   return `${day} ${clockTime(ms)}`;
 }
 
+let cachedDateFormatCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedDateFormat: Intl.DateTimeFormat | null = null;
+
+function formatLocaleDate(ms: number): string {
+  if (cachedDateFormatCtor !== Intl.DateTimeFormat || !cachedDateFormat) {
+    cachedDateFormatCtor = Intl.DateTimeFormat;
+    cachedDateFormat = new Intl.DateTimeFormat();
+  }
+  return cachedDateFormat.format(ms);
+}
+
 /** Relative timestamp for list rows ("3m ago"); dates beyond a week. */
 export function formatRelativeTime(ms: number): string {
   const diff = Date.now() - ms;
@@ -35,5 +46,5 @@ export function formatRelativeTime(ms: number): string {
   if (hours < 24) return future ? `in ${hours}h` : `${hours}h ago`;
   const days = future ? Math.ceil(distance / 86_400_000) : Math.floor(distance / 86_400_000);
   if (days < 7) return future ? `in ${days}d` : `${days}d ago`;
-  return new Date(ms).toLocaleDateString();
+  return formatLocaleDate(ms);
 }

@@ -5,7 +5,7 @@ import { edgeFor, focusEdge, focusSibling, useRoving } from "../internal/roving.
 import { BrandMark } from "../primitives/BrandMark.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Meter } from "../primitives/Meter.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /**
  * Desktop navigation: the mobile {@link TabBar} unrolled into a vertical rail.

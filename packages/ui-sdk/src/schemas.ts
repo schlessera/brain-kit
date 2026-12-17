@@ -19,6 +19,7 @@ import type {
   ClientActivitySubscribe,
   ClientActivityUnsubscribe,
   ClientApprovalResend,
+  ClientNetworkRulePrepare,
   ClientAskAnswerStatus,
   ClientAskUserCancel,
   ClientAskUserFormResponse,
@@ -121,6 +122,9 @@ import type {
   NetworkApprovalOffer,
   NetworkApprovalScope,
   NetworkGrantView,
+  NetworkRuleConfirm,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   QueueAddRequest,
   QueueAddResult,
   QueuedFollowUpView,
@@ -180,6 +184,7 @@ import type {
   SessionRecovery,
   SessionWorkerProfile,
   StateRoomObservation,
+  ContextSizeObservation,
   ToolResolutionExpiryCause,
   TurnBudgetReceipt,
   TurnJournalSummary,
@@ -242,7 +247,189 @@ import {
   type SafetySessionKey,
   type SafetyUpdate,
 } from "./safety.js";
-import * as raw from "./schemas-definitions.js";
+import {
+  clientEnvironmentSchema as raw_clientEnvironmentSchema,
+  clientHelloSchema as raw_clientHelloSchema,
+  messageSourceSchema as raw_messageSourceSchema,
+  localExchangeSchema as raw_localExchangeSchema,
+  clientLocalExchangeSchema as raw_clientLocalExchangeSchema,
+  handoffRequestSchema as raw_handoffRequestSchema,
+  clientHandoffPrepareSchema as raw_clientHandoffPrepareSchema,
+  clientHandoffPrepareCancelSchema as raw_clientHandoffPrepareCancelSchema,
+  clientHandoffStatusSchema as raw_clientHandoffStatusSchema,
+  draftRefSchema as raw_draftRefSchema,
+  clientChatMessageSchema as raw_clientChatMessageSchema,
+  clientToolApprovalSchema as raw_clientToolApprovalSchema,
+  clientToolDenialSchema as raw_clientToolDenialSchema,
+  clientCancelSchema as raw_clientCancelSchema,
+  clientSessionResumeSchema as raw_clientSessionResumeSchema,
+  clientApprovalResendSchema as raw_clientApprovalResendSchema,
+  clientNetworkRulePrepareSchema as raw_clientNetworkRulePrepareSchema,
+  clientAskUserResponseSchema as raw_clientAskUserResponseSchema,
+  clientAskUserCancelSchema as raw_clientAskUserCancelSchema,
+  clientAskUserListResponseSchema as raw_clientAskUserListResponseSchema,
+  clientAskUserFormResponseSchema as raw_clientAskUserFormResponseSchema,
+  clientAskUserRankResponseSchema as raw_clientAskUserRankResponseSchema,
+  clientAskAnswerStatusSchema as raw_clientAskAnswerStatusSchema,
+  clientPingSchema as raw_clientPingSchema,
+  clientLocationResponseSchema as raw_clientLocationResponseSchema,
+  clientLocationErrorSchema as raw_clientLocationErrorSchema,
+  clientMaskResponseSchema as raw_clientMaskResponseSchema,
+  clientMaskErrorSchema as raw_clientMaskErrorSchema,
+  clientMarkupErrorSchema as raw_clientMarkupErrorSchema,
+  clientActivitySubscribeSchema as raw_clientActivitySubscribeSchema,
+  clientActivityUnsubscribeSchema as raw_clientActivityUnsubscribeSchema,
+  clientRetryTurnSchema as raw_clientRetryTurnSchema,
+  clientRetryStatusSchema as raw_clientRetryStatusSchema,
+  inboxViewSchema as raw_inboxViewSchema,
+  inboxQueueStatusSchema as raw_inboxQueueStatusSchema,
+  inboxActionStatusSchema as raw_inboxActionStatusSchema,
+  inboxDismissReasonSchema as raw_inboxDismissReasonSchema,
+  inboxOperationSchema as raw_inboxOperationSchema,
+  inboxWorkPayloadSchema as raw_inboxWorkPayloadSchema,
+  hygieneInputSchema as raw_hygieneInputSchema,
+  hygieneDiffSchema as raw_hygieneDiffSchema,
+  hygieneEffectSchema as raw_hygieneEffectSchema,
+  hygieneMediaRefusalSchema as raw_hygieneMediaRefusalSchema,
+  hygieneMediaMatchesSchema as raw_hygieneMediaMatchesSchema,
+  hygieneMediaProbeSchema as raw_hygieneMediaProbeSchema,
+  hygieneMediaPlanSchema as raw_hygieneMediaPlanSchema,
+  hygieneMediaReceiptSchema as raw_hygieneMediaReceiptSchema,
+  hygieneOutcomeSchema as raw_hygieneOutcomeSchema,
+  hygieneActionSchema as raw_hygieneActionSchema,
+  hygieneReviewCommandSchema as raw_hygieneReviewCommandSchema,
+  hygieneReviewMediaUndoCommandSchema as raw_hygieneReviewMediaUndoCommandSchema,
+  hygieneReviewRequestSchema as raw_hygieneReviewRequestSchema,
+  hygienePreviewRequestSchema as raw_hygienePreviewRequestSchema,
+  resolutionEffectSchema as raw_resolutionEffectSchema,
+  v1ResolutionEffectSchema as raw_v1ResolutionEffectSchema,
+  inboxOptionSchema as raw_inboxOptionSchema,
+  clientInboxResolveSchema as raw_clientInboxResolveSchema,
+  clientInboxSnoozeSchema as raw_clientInboxSnoozeSchema,
+  clientInboxSubscribeSchema as raw_clientInboxSubscribeSchema,
+  clientInboxUnsubscribeSchema as raw_clientInboxUnsubscribeSchema,
+  conversationSampleRateSchema as raw_conversationSampleRateSchema,
+  clientDialogueReadSchema as raw_clientDialogueReadSchema,
+  clientConversationStartSchema as raw_clientConversationStartSchema,
+  clientConversationAudioSchema as raw_clientConversationAudioSchema,
+  clientConversationEndpointSchema as raw_clientConversationEndpointSchema,
+  clientConversationCommitSchema as raw_clientConversationCommitSchema,
+  clientConversationPlaybackSchema as raw_clientConversationPlaybackSchema,
+  clientConversationStopSchema as raw_clientConversationStopSchema,
+  clientTurnTimingSchema as raw_clientTurnTimingSchema,
+  clientMessageSchema as raw_clientMessageSchema,
+  messageBlockSchema as raw_messageBlockSchema,
+  turnBudgetReceiptSchema as raw_turnBudgetReceiptSchema,
+  turnScopeSummarySchema as raw_turnScopeSummarySchema,
+  turnJournalSummarySchema as raw_turnJournalSummarySchema,
+  sessionDraftLimitsSchema as raw_sessionDraftLimitsSchema,
+  attachmentLimitsSchema as raw_attachmentLimitsSchema,
+  serverHelloSchema as raw_serverHelloSchema,
+  draftSummarySchema as raw_draftSummarySchema,
+  draftListResponseSchema as raw_draftListResponseSchema,
+  draftAttachmentSchema as raw_draftAttachmentSchema,
+  draftSchema as raw_draftSchema,
+  draftSaveResponseSchema as raw_draftSaveResponseSchema,
+  sessionRecoverySchema as raw_sessionRecoverySchema,
+  serverTextDeltaSchema as raw_serverTextDeltaSchema,
+  serverThinkingDeltaSchema as raw_serverThinkingDeltaSchema,
+  serverToolUseStartSchema as raw_serverToolUseStartSchema,
+  serverToolInputDeltaSchema as raw_serverToolInputDeltaSchema,
+  serverToolUseCompleteSchema as raw_serverToolUseCompleteSchema,
+  serverToolResultSchema as raw_serverToolResultSchema,
+  approvalDisplaySchema as raw_approvalDisplaySchema,
+  networkApprovalScopeSchema as raw_networkApprovalScopeSchema,
+  toolResolutionExpiryCauseSchema as raw_toolResolutionExpiryCauseSchema,
+  networkApprovalOfferSchema as raw_networkApprovalOfferSchema,
+  networkGrantViewSchema as raw_networkGrantViewSchema,
+  sessionNetworkGrantsResponseSchema as raw_sessionNetworkGrantsResponseSchema,
+  serverNetworkGrantsSchema as raw_serverNetworkGrantsSchema,
+  networkRuleConfirmSchema as raw_networkRuleConfirmSchema,
+  networkRuleReviewSchema as raw_networkRuleReviewSchema,
+  serverNetworkRuleReviewSchema as raw_serverNetworkRuleReviewSchema,
+  serverToolApprovalRequestSchema as raw_serverToolApprovalRequestSchema,
+  serverGoogleCalendarAnsweredSchema as raw_serverGoogleCalendarAnsweredSchema,
+  serverGoogleReadAnsweredSchema as raw_serverGoogleReadAnsweredSchema,
+  stateRoomObservationSchema as raw_stateRoomObservationSchema,
+  contextSizeObservationSchema as raw_contextSizeObservationSchema,
+  serverResultSchema as raw_serverResultSchema,
+  serverErrorSchema as raw_serverErrorSchema,
+  serverStatusSchema as raw_serverStatusSchema,
+  sessionWorkerProfileSchema as raw_sessionWorkerProfileSchema,
+  serverSessionInfoSchema as raw_serverSessionInfoSchema,
+  serverSessionHistorySchema as raw_serverSessionHistorySchema,
+  serverAskUserRequestSchema as raw_serverAskUserRequestSchema,
+  serverAskUserListRequestSchema as raw_serverAskUserListRequestSchema,
+  serverAskUserFormRequestSchema as raw_serverAskUserFormRequestSchema,
+  serverAskUserRankRequestSchema as raw_serverAskUserRankRequestSchema,
+  serverLocationRequestSchema as raw_serverLocationRequestSchema,
+  serverMaskRequestSchema as raw_serverMaskRequestSchema,
+  serverMarkupRequestSchema as raw_serverMarkupRequestSchema,
+  serverActivitySnapshotSchema as raw_serverActivitySnapshotSchema,
+  serverActivityDeltaSchema as raw_serverActivityDeltaSchema,
+  serverMessageBlocksSchema as raw_serverMessageBlocksSchema,
+  serverMessageLinksSchema as raw_serverMessageLinksSchema,
+  serverLocalExchangeResultSchema as raw_serverLocalExchangeResultSchema,
+  serverRetryReceiptSchema as raw_serverRetryReceiptSchema,
+  serverHandoffDraftSchema as raw_serverHandoffDraftSchema,
+  serverHandoffReceiptSchema as raw_serverHandoffReceiptSchema,
+  serverAskAnswerReceiptSchema as raw_serverAskAnswerReceiptSchema,
+  serverPongSchema as raw_serverPongSchema,
+  inboxThreadSchema as raw_inboxThreadSchema,
+  inboxItemBaseSchema as raw_inboxItemBaseSchema,
+  inboxQueueItemSchema as raw_inboxQueueItemSchema,
+  inboxActionItemSchema as raw_inboxActionItemSchema,
+  hygieneWorktreeDetailsReadSchema as raw_hygieneWorktreeDetailsReadSchema,
+  inboxItemSchema as raw_inboxItemSchema,
+  inboxChangeSchema as raw_inboxChangeSchema,
+  inboxSnapshotSchema as raw_inboxSnapshotSchema,
+  inboxDeltaSchema as raw_inboxDeltaSchema,
+  conversationEvidenceSchema as raw_conversationEvidenceSchema,
+  conversationCapabilitiesSchema as raw_conversationCapabilitiesSchema,
+  conversationDisclosureSchema as raw_conversationDisclosureSchema,
+  conversationVoiceSchema as raw_conversationVoiceSchema,
+  conversationProfileSchema as raw_conversationProfileSchema,
+  conversationProfilesSchema as raw_conversationProfilesSchema,
+  liveDefaultSchema as raw_liveDefaultSchema,
+  serverLiveSettingsSchema as raw_serverLiveSettingsSchema,
+  voiceLiveSettingsSchema as raw_voiceLiveSettingsSchema,
+  conversationPersonaRefSchema as raw_conversationPersonaRefSchema,
+  livePersonaSummarySchema as raw_livePersonaSummarySchema,
+  livePersonaSchema as raw_livePersonaSchema,
+  livePersonaListResponseSchema as raw_livePersonaListResponseSchema,
+  livePersonaProviderStatusSchema as raw_livePersonaProviderStatusSchema,
+  livePersonaStatusSchema as raw_livePersonaStatusSchema,
+  voiceSettingsResponseSchema as raw_voiceSettingsResponseSchema,
+  serverLivePersonaSchema as raw_serverLivePersonaSchema,
+  conversationAudioFormatSchema as raw_conversationAudioFormatSchema,
+  conversationWireEventSchema as raw_conversationWireEventSchema,
+  conversationWorkReceiptSchema as raw_conversationWorkReceiptSchema,
+  conversationOutputRecordSchema as raw_conversationOutputRecordSchema,
+  serverConversationOutputSchema as raw_serverConversationOutputSchema,
+  conversationLimitsSchema as raw_conversationLimitsSchema,
+  dialogueEvidenceSchema as raw_dialogueEvidenceSchema,
+  dialogueRecordSchema as raw_dialogueRecordSchema,
+  dialoguePageSchema as raw_dialoguePageSchema,
+  serverDialogueHistorySchema as raw_serverDialogueHistorySchema,
+  serverConversationOpenedSchema as raw_serverConversationOpenedSchema,
+  serverConversationClosedSchema as raw_serverConversationClosedSchema,
+  serverConversationEventSchema as raw_serverConversationEventSchema,
+  serverConversationPermissionSchema as raw_serverConversationPermissionSchema,
+  serverToolResolutionSchema as raw_serverToolResolutionSchema,
+  queuedFollowUpViewSchema as raw_queuedFollowUpViewSchema,
+  serverSessionQueueSchema as raw_serverSessionQueueSchema,
+  serverChatRetiredSchema as raw_serverChatRetiredSchema,
+  sessionAttachmentReadsResponseSchema as raw_sessionAttachmentReadsResponseSchema,
+  serverAttachmentReadSchema as raw_serverAttachmentReadSchema,
+  serverUsageSchema as raw_serverUsageSchema,
+  serverTurnJournalSchema as raw_serverTurnJournalSchema,
+  serverMessageSchema as raw_serverMessageSchema,
+  queueAddRequestSchema as raw_queueAddRequestSchema,
+  queueAddResultSchema as raw_queueAddResultSchema,
+  hygieneReviewStateSchema as raw_hygieneReviewStateSchema,
+  hygieneReviewReadSchema as raw_hygieneReviewReadSchema,
+  serverConversationWorkSchema as raw_serverConversationWorkSchema,
+} from "./schemas-definitions.js";
 
 export {
   MAX_CLIENT_FRAME_BYTES,
@@ -310,261 +497,269 @@ export const safetyPageSchema: z.ZodType<SafetyPage> = rawSafetyPageSchema;
 export const safetyUpdateSchema: z.ZodType<SafetyUpdate> = rawSafetyUpdateSchema;
 export const safetyCapabilitiesSchema: z.ZodType<SafetyCapabilities> = rawSafetyCapabilitiesSchema;
 
-export const clientEnvironmentSchema: z.ZodType<ClientEnvironment> = raw.clientEnvironmentSchema;
-export const clientHelloSchema: z.ZodType<ClientHello> = raw.clientHelloSchema;
-export const messageSourceSchema: z.ZodType<MessageSource> = raw.messageSourceSchema;
-export const localExchangeSchema: z.ZodType<LocalExchange> = raw.localExchangeSchema;
+export const clientEnvironmentSchema: z.ZodType<ClientEnvironment> = raw_clientEnvironmentSchema;
+export const clientHelloSchema: z.ZodType<ClientHello> = raw_clientHelloSchema;
+export const messageSourceSchema: z.ZodType<MessageSource> = raw_messageSourceSchema;
+export const localExchangeSchema: z.ZodType<LocalExchange> = raw_localExchangeSchema;
 export const clientLocalExchangeSchema: z.ZodType<ClientLocalExchange> =
-  raw.clientLocalExchangeSchema;
-export const handoffRequestSchema: z.ZodType<HandoffRequest> = raw.handoffRequestSchema;
+  raw_clientLocalExchangeSchema;
+export const handoffRequestSchema: z.ZodType<HandoffRequest> = raw_handoffRequestSchema;
 export const clientHandoffPrepareSchema: z.ZodType<ClientHandoffPrepare> =
-  raw.clientHandoffPrepareSchema;
+  raw_clientHandoffPrepareSchema;
 export const clientHandoffPrepareCancelSchema: z.ZodType<ClientHandoffPrepareCancel> =
-  raw.clientHandoffPrepareCancelSchema;
+  raw_clientHandoffPrepareCancelSchema;
 export const clientHandoffStatusSchema: z.ZodType<ClientHandoffStatus> =
-  raw.clientHandoffStatusSchema;
-export const draftRefSchema: z.ZodType<DraftRef> = raw.draftRefSchema;
-export const clientChatMessageSchema: z.ZodType<ClientChatMessage> = raw.clientChatMessageSchema;
-export const clientToolApprovalSchema: z.ZodType<ClientToolApproval> = raw.clientToolApprovalSchema;
-export const clientToolDenialSchema: z.ZodType<ClientToolDenial> = raw.clientToolDenialSchema;
-export const clientCancelSchema: z.ZodType<ClientCancelRequest> = raw.clientCancelSchema;
+  raw_clientHandoffStatusSchema;
+export const draftRefSchema: z.ZodType<DraftRef> = raw_draftRefSchema;
+export const clientChatMessageSchema: z.ZodType<ClientChatMessage> = raw_clientChatMessageSchema;
+export const clientToolApprovalSchema: z.ZodType<ClientToolApproval> = raw_clientToolApprovalSchema;
+export const clientToolDenialSchema: z.ZodType<ClientToolDenial> = raw_clientToolDenialSchema;
+export const clientCancelSchema: z.ZodType<ClientCancelRequest> = raw_clientCancelSchema;
 export const clientSessionResumeSchema: z.ZodType<ClientSessionResume> =
-  raw.clientSessionResumeSchema;
+  raw_clientSessionResumeSchema;
 export const clientApprovalResendSchema: z.ZodType<ClientApprovalResend> =
-  raw.clientApprovalResendSchema;
+  raw_clientApprovalResendSchema;
+export const clientNetworkRulePrepareSchema: z.ZodType<ClientNetworkRulePrepare> =
+  raw_clientNetworkRulePrepareSchema;
 export const clientAskUserResponseSchema: z.ZodType<ClientAskUserResponse> =
-  raw.clientAskUserResponseSchema;
+  raw_clientAskUserResponseSchema;
 export const clientAskUserCancelSchema: z.ZodType<ClientAskUserCancel> =
-  raw.clientAskUserCancelSchema;
+  raw_clientAskUserCancelSchema;
 export const clientAskUserListResponseSchema: z.ZodType<ClientAskUserListResponse> =
-  raw.clientAskUserListResponseSchema;
+  raw_clientAskUserListResponseSchema;
 export const clientAskUserFormResponseSchema: z.ZodType<ClientAskUserFormResponse> =
-  raw.clientAskUserFormResponseSchema;
+  raw_clientAskUserFormResponseSchema;
 export const clientAskUserRankResponseSchema: z.ZodType<ClientAskUserRankResponse> =
-  raw.clientAskUserRankResponseSchema;
+  raw_clientAskUserRankResponseSchema;
 export const clientAskAnswerStatusSchema: z.ZodType<ClientAskAnswerStatus> =
-  raw.clientAskAnswerStatusSchema;
-export const clientPingSchema: z.ZodType<ClientPing> = raw.clientPingSchema;
+  raw_clientAskAnswerStatusSchema;
+export const clientPingSchema: z.ZodType<ClientPing> = raw_clientPingSchema;
 export const clientLocationResponseSchema: z.ZodType<ClientLocationResponse> =
-  raw.clientLocationResponseSchema;
+  raw_clientLocationResponseSchema;
 export const clientLocationErrorSchema: z.ZodType<ClientLocationError> =
-  raw.clientLocationErrorSchema;
-export const clientMaskResponseSchema: z.ZodType<ClientMaskResponse> = raw.clientMaskResponseSchema;
-export const clientMaskErrorSchema: z.ZodType<ClientMaskError> = raw.clientMaskErrorSchema;
-export const clientMarkupErrorSchema: z.ZodType<ClientMarkupError> = raw.clientMarkupErrorSchema;
+  raw_clientLocationErrorSchema;
+export const clientMaskResponseSchema: z.ZodType<ClientMaskResponse> = raw_clientMaskResponseSchema;
+export const clientMaskErrorSchema: z.ZodType<ClientMaskError> = raw_clientMaskErrorSchema;
+export const clientMarkupErrorSchema: z.ZodType<ClientMarkupError> = raw_clientMarkupErrorSchema;
 export const clientActivitySubscribeSchema: z.ZodType<ClientActivitySubscribe> =
-  raw.clientActivitySubscribeSchema;
+  raw_clientActivitySubscribeSchema;
 export const clientActivityUnsubscribeSchema: z.ZodType<ClientActivityUnsubscribe> =
-  raw.clientActivityUnsubscribeSchema;
-export const clientRetryTurnSchema: z.ZodType<ClientRetryTurn> = raw.clientRetryTurnSchema;
-export const clientRetryStatusSchema: z.ZodType<ClientRetryStatus> = raw.clientRetryStatusSchema;
-export const inboxViewSchema: z.ZodType<InboxView> = raw.inboxViewSchema;
-export const inboxQueueStatusSchema: z.ZodType<InboxQueueStatus> = raw.inboxQueueStatusSchema;
-export const inboxActionStatusSchema: z.ZodType<InboxActionStatus> = raw.inboxActionStatusSchema;
-export const inboxDismissReasonSchema: z.ZodType<InboxDismissReason> = raw.inboxDismissReasonSchema;
-export const inboxOperationSchema: z.ZodType<InboxOperation> = raw.inboxOperationSchema;
-export const inboxWorkPayloadSchema: z.ZodType<InboxWorkPayload> = raw.inboxWorkPayloadSchema;
-export const hygieneInputSchema: z.ZodType<HygieneInput> = raw.hygieneInputSchema;
-export const hygieneDiffSchema: z.ZodType<HygieneDiff> = raw.hygieneDiffSchema;
-export const hygieneEffectSchema: z.ZodType<HygieneEffect> = raw.hygieneEffectSchema;
+  raw_clientActivityUnsubscribeSchema;
+export const clientRetryTurnSchema: z.ZodType<ClientRetryTurn> = raw_clientRetryTurnSchema;
+export const clientRetryStatusSchema: z.ZodType<ClientRetryStatus> = raw_clientRetryStatusSchema;
+export const inboxViewSchema: z.ZodType<InboxView> = raw_inboxViewSchema;
+export const inboxQueueStatusSchema: z.ZodType<InboxQueueStatus> = raw_inboxQueueStatusSchema;
+export const inboxActionStatusSchema: z.ZodType<InboxActionStatus> = raw_inboxActionStatusSchema;
+export const inboxDismissReasonSchema: z.ZodType<InboxDismissReason> = raw_inboxDismissReasonSchema;
+export const inboxOperationSchema: z.ZodType<InboxOperation> = raw_inboxOperationSchema;
+export const inboxWorkPayloadSchema: z.ZodType<InboxWorkPayload> = raw_inboxWorkPayloadSchema;
+export const hygieneInputSchema: z.ZodType<HygieneInput> = raw_hygieneInputSchema;
+export const hygieneDiffSchema: z.ZodType<HygieneDiff> = raw_hygieneDiffSchema;
+export const hygieneEffectSchema: z.ZodType<HygieneEffect> = raw_hygieneEffectSchema;
 export const hygieneMediaRefusalSchema: z.ZodType<HygieneMediaRefusal> =
-  raw.hygieneMediaRefusalSchema;
+  raw_hygieneMediaRefusalSchema;
 export const hygieneMediaMatchesSchema: z.ZodType<HygieneMediaMatches> =
-  raw.hygieneMediaMatchesSchema;
-export const hygieneMediaProbeSchema: z.ZodType<HygieneMediaProbe> = raw.hygieneMediaProbeSchema;
-export const hygieneMediaPlanSchema: z.ZodType<HygieneMediaPlan> = raw.hygieneMediaPlanSchema;
+  raw_hygieneMediaMatchesSchema;
+export const hygieneMediaProbeSchema: z.ZodType<HygieneMediaProbe> = raw_hygieneMediaProbeSchema;
+export const hygieneMediaPlanSchema: z.ZodType<HygieneMediaPlan> = raw_hygieneMediaPlanSchema;
 export const hygieneMediaReceiptSchema: z.ZodType<HygieneMediaReceipt> =
-  raw.hygieneMediaReceiptSchema;
+  raw_hygieneMediaReceiptSchema;
 export const hygieneOutcomeSchema: z.ZodType<NonNullable<HygieneAction["outcome"]>> =
-  raw.hygieneOutcomeSchema;
-export const hygieneActionSchema: z.ZodType<HygieneAction> = raw.hygieneActionSchema;
+  raw_hygieneOutcomeSchema;
+export const hygieneActionSchema: z.ZodType<HygieneAction> = raw_hygieneActionSchema;
 export const hygieneReviewCommandSchema: z.ZodType<HygieneReviewCommand> =
-  raw.hygieneReviewCommandSchema;
+  raw_hygieneReviewCommandSchema;
 export const hygieneReviewMediaUndoCommandSchema: z.ZodType<HygieneReviewMediaUndoCommand> =
-  raw.hygieneReviewMediaUndoCommandSchema;
+  raw_hygieneReviewMediaUndoCommandSchema;
 export const hygieneReviewRequestSchema: z.ZodType<HygieneReviewRequest> =
-  raw.hygieneReviewRequestSchema;
+  raw_hygieneReviewRequestSchema;
 export const hygienePreviewRequestSchema: z.ZodType<HygienePreviewRequest> =
-  raw.hygienePreviewRequestSchema;
-export const resolutionEffectSchema: z.ZodType<ResolutionEffect> = raw.resolutionEffectSchema;
-export const v1ResolutionEffectSchema: z.ZodType<V1ResolutionEffect> = raw.v1ResolutionEffectSchema;
-export const inboxOptionSchema: z.ZodType<InboxOption> = raw.inboxOptionSchema;
-export const clientInboxResolveSchema: z.ZodType<ClientInboxResolve> = raw.clientInboxResolveSchema;
-export const clientInboxSnoozeSchema: z.ZodType<ClientInboxSnooze> = raw.clientInboxSnoozeSchema;
+  raw_hygienePreviewRequestSchema;
+export const resolutionEffectSchema: z.ZodType<ResolutionEffect> = raw_resolutionEffectSchema;
+export const v1ResolutionEffectSchema: z.ZodType<V1ResolutionEffect> = raw_v1ResolutionEffectSchema;
+export const inboxOptionSchema: z.ZodType<InboxOption> = raw_inboxOptionSchema;
+export const clientInboxResolveSchema: z.ZodType<ClientInboxResolve> = raw_clientInboxResolveSchema;
+export const clientInboxSnoozeSchema: z.ZodType<ClientInboxSnooze> = raw_clientInboxSnoozeSchema;
 export const clientInboxSubscribeSchema: z.ZodType<ClientInboxSubscribe> =
-  raw.clientInboxSubscribeSchema;
+  raw_clientInboxSubscribeSchema;
 export const clientInboxUnsubscribeSchema: z.ZodType<ClientInboxUnsubscribe> =
-  raw.clientInboxUnsubscribeSchema;
-export const conversationSampleRateSchema: z.ZodType<number> = raw.conversationSampleRateSchema;
-export const clientDialogueReadSchema: z.ZodType<ClientDialogueRead> = raw.clientDialogueReadSchema;
+  raw_clientInboxUnsubscribeSchema;
+export const conversationSampleRateSchema: z.ZodType<number> = raw_conversationSampleRateSchema;
+export const clientDialogueReadSchema: z.ZodType<ClientDialogueRead> = raw_clientDialogueReadSchema;
 export const clientConversationStartSchema: z.ZodType<ClientConversationStart> =
-  raw.clientConversationStartSchema;
+  raw_clientConversationStartSchema;
 export const clientConversationAudioSchema: z.ZodType<ClientConversationAudio> =
-  raw.clientConversationAudioSchema;
+  raw_clientConversationAudioSchema;
 export const clientConversationEndpointSchema: z.ZodType<ClientConversationEndpoint> =
-  raw.clientConversationEndpointSchema;
+  raw_clientConversationEndpointSchema;
 export const clientConversationCommitSchema: z.ZodType<ClientConversationCommit> =
-  raw.clientConversationCommitSchema;
+  raw_clientConversationCommitSchema;
 export const clientConversationPlaybackSchema: z.ZodType<ClientConversationPlayback> =
-  raw.clientConversationPlaybackSchema;
+  raw_clientConversationPlaybackSchema;
 export const clientConversationStopSchema: z.ZodType<ClientConversationStop> =
-  raw.clientConversationStopSchema;
-export const clientTurnTimingSchema: z.ZodType<ClientTurnTiming> = raw.clientTurnTimingSchema;
-export const clientMessageSchema: z.ZodType<ClientMessage> = raw.clientMessageSchema;
-export const messageBlockSchema: z.ZodType<MessageBlock> = raw.messageBlockSchema;
-export const turnBudgetReceiptSchema: z.ZodType<TurnBudgetReceipt> = raw.turnBudgetReceiptSchema;
-export const turnScopeSummarySchema: z.ZodType<TurnScopeSummary> = raw.turnScopeSummarySchema;
-export const turnJournalSummarySchema: z.ZodType<TurnJournalSummary> = raw.turnJournalSummarySchema;
-export const sessionDraftLimitsSchema: z.ZodType<SessionDraftLimits> = raw.sessionDraftLimitsSchema;
-export const attachmentLimitsSchema: z.ZodType<AttachmentLimits> = raw.attachmentLimitsSchema;
-export const serverHelloSchema: z.ZodType<ServerHello> = raw.serverHelloSchema;
-export const draftSummarySchema: z.ZodType<DraftSummary> = raw.draftSummarySchema;
-export const draftListResponseSchema: z.ZodType<DraftListResponse> = raw.draftListResponseSchema;
-export const draftAttachmentSchema: z.ZodType<DraftAttachment> = raw.draftAttachmentSchema;
-export const draftSchema: z.ZodType<Draft> = raw.draftSchema;
-export const draftSaveResponseSchema: z.ZodType<DraftSaveResponse> = raw.draftSaveResponseSchema;
-export const sessionRecoverySchema: z.ZodType<SessionRecovery> = raw.sessionRecoverySchema;
-export const serverTextDeltaSchema: z.ZodType<ServerTextDelta> = raw.serverTextDeltaSchema;
+  raw_clientConversationStopSchema;
+export const clientTurnTimingSchema: z.ZodType<ClientTurnTiming> = raw_clientTurnTimingSchema;
+export const clientMessageSchema: z.ZodType<ClientMessage> = raw_clientMessageSchema;
+export const messageBlockSchema: z.ZodType<MessageBlock> = raw_messageBlockSchema;
+export const turnBudgetReceiptSchema: z.ZodType<TurnBudgetReceipt> = raw_turnBudgetReceiptSchema;
+export const turnScopeSummarySchema: z.ZodType<TurnScopeSummary> = raw_turnScopeSummarySchema;
+export const turnJournalSummarySchema: z.ZodType<TurnJournalSummary> = raw_turnJournalSummarySchema;
+export const sessionDraftLimitsSchema: z.ZodType<SessionDraftLimits> = raw_sessionDraftLimitsSchema;
+export const attachmentLimitsSchema: z.ZodType<AttachmentLimits> = raw_attachmentLimitsSchema;
+export const serverHelloSchema: z.ZodType<ServerHello> = raw_serverHelloSchema;
+export const draftSummarySchema: z.ZodType<DraftSummary> = raw_draftSummarySchema;
+export const draftListResponseSchema: z.ZodType<DraftListResponse> = raw_draftListResponseSchema;
+export const draftAttachmentSchema: z.ZodType<DraftAttachment> = raw_draftAttachmentSchema;
+export const draftSchema: z.ZodType<Draft> = raw_draftSchema;
+export const draftSaveResponseSchema: z.ZodType<DraftSaveResponse> = raw_draftSaveResponseSchema;
+export const sessionRecoverySchema: z.ZodType<SessionRecovery> = raw_sessionRecoverySchema;
+export const serverTextDeltaSchema: z.ZodType<ServerTextDelta> = raw_serverTextDeltaSchema;
 export const serverThinkingDeltaSchema: z.ZodType<ServerThinkingDelta> =
-  raw.serverThinkingDeltaSchema;
-export const serverToolUseStartSchema: z.ZodType<ServerToolUseStart> = raw.serverToolUseStartSchema;
+  raw_serverThinkingDeltaSchema;
+export const serverToolUseStartSchema: z.ZodType<ServerToolUseStart> = raw_serverToolUseStartSchema;
 export const serverToolInputDeltaSchema: z.ZodType<ServerToolInputDelta> =
-  raw.serverToolInputDeltaSchema;
+  raw_serverToolInputDeltaSchema;
 export const serverToolUseCompleteSchema: z.ZodType<ServerToolUseComplete> =
-  raw.serverToolUseCompleteSchema;
-export const serverToolResultSchema: z.ZodType<ServerToolResult> = raw.serverToolResultSchema;
-export const approvalDisplaySchema: z.ZodType<ApprovalDisplay> = raw.approvalDisplaySchema;
+  raw_serverToolUseCompleteSchema;
+export const serverToolResultSchema: z.ZodType<ServerToolResult> = raw_serverToolResultSchema;
+export const approvalDisplaySchema: z.ZodType<ApprovalDisplay> = raw_approvalDisplaySchema;
 export const networkApprovalScopeSchema: z.ZodType<NetworkApprovalScope> =
-  raw.networkApprovalScopeSchema;
+  raw_networkApprovalScopeSchema;
 export const toolResolutionExpiryCauseSchema: z.ZodType<ToolResolutionExpiryCause> =
-  raw.toolResolutionExpiryCauseSchema;
+  raw_toolResolutionExpiryCauseSchema;
 export const networkApprovalOfferSchema: z.ZodType<NetworkApprovalOffer> =
-  raw.networkApprovalOfferSchema;
-export const networkGrantViewSchema: z.ZodType<NetworkGrantView> = raw.networkGrantViewSchema;
+  raw_networkApprovalOfferSchema;
+export const networkGrantViewSchema: z.ZodType<NetworkGrantView> = raw_networkGrantViewSchema;
 export const sessionNetworkGrantsResponseSchema: z.ZodType<SessionNetworkGrantsResponse> =
-  raw.sessionNetworkGrantsResponseSchema;
+  raw_sessionNetworkGrantsResponseSchema;
 export const serverNetworkGrantsSchema: z.ZodType<ServerNetworkGrants> =
-  raw.serverNetworkGrantsSchema;
+  raw_serverNetworkGrantsSchema;
+export const networkRuleConfirmSchema: z.ZodType<NetworkRuleConfirm> = raw_networkRuleConfirmSchema;
+export const networkRuleReviewSchema: z.ZodType<NetworkRuleReview> = raw_networkRuleReviewSchema;
+export const serverNetworkRuleReviewSchema: z.ZodType<ServerNetworkRuleReview> =
+  raw_serverNetworkRuleReviewSchema;
 export const serverToolApprovalRequestSchema: z.ZodType<ServerToolApprovalRequest> =
-  raw.serverToolApprovalRequestSchema;
+  raw_serverToolApprovalRequestSchema;
 export const serverGoogleCalendarAnsweredSchema: z.ZodType<ServerGoogleCalendarAnswered> =
-  raw.serverGoogleCalendarAnsweredSchema;
+  raw_serverGoogleCalendarAnsweredSchema;
 export const serverGoogleReadAnsweredSchema: z.ZodType<ServerGoogleReadAnswered> =
-  raw.serverGoogleReadAnsweredSchema;
+  raw_serverGoogleReadAnsweredSchema;
 export const stateRoomObservationSchema: z.ZodType<StateRoomObservation> =
-  raw.stateRoomObservationSchema;
-export const serverResultSchema: z.ZodType<ServerResultMessage> = raw.serverResultSchema;
-export const serverErrorSchema: z.ZodType<ServerError> = raw.serverErrorSchema;
-export const serverStatusSchema: z.ZodType<ServerStatus> = raw.serverStatusSchema;
+  raw_stateRoomObservationSchema;
+export const contextSizeObservationSchema: z.ZodType<ContextSizeObservation> =
+  raw_contextSizeObservationSchema;
+export const serverResultSchema: z.ZodType<ServerResultMessage> = raw_serverResultSchema;
+export const serverErrorSchema: z.ZodType<ServerError> = raw_serverErrorSchema;
+export const serverStatusSchema: z.ZodType<ServerStatus> = raw_serverStatusSchema;
 export const sessionWorkerProfileSchema: z.ZodType<SessionWorkerProfile> =
-  raw.sessionWorkerProfileSchema;
-export const serverSessionInfoSchema: z.ZodType<ServerSessionInfo> = raw.serverSessionInfoSchema;
+  raw_sessionWorkerProfileSchema;
+export const serverSessionInfoSchema: z.ZodType<ServerSessionInfo> = raw_serverSessionInfoSchema;
 export const serverSessionHistorySchema: z.ZodType<ServerSessionHistory> =
-  raw.serverSessionHistorySchema;
+  raw_serverSessionHistorySchema;
 export const serverAskUserRequestSchema: z.ZodType<ServerAskUserRequest> =
-  raw.serverAskUserRequestSchema;
+  raw_serverAskUserRequestSchema;
 export const serverAskUserListRequestSchema: z.ZodType<ServerAskUserListRequest> =
-  raw.serverAskUserListRequestSchema;
+  raw_serverAskUserListRequestSchema;
 export const serverAskUserFormRequestSchema: z.ZodType<ServerAskUserFormRequest> =
-  raw.serverAskUserFormRequestSchema;
+  raw_serverAskUserFormRequestSchema;
 export const serverAskUserRankRequestSchema: z.ZodType<ServerAskUserRankRequest> =
-  raw.serverAskUserRankRequestSchema;
+  raw_serverAskUserRankRequestSchema;
 export const serverLocationRequestSchema: z.ZodType<ServerLocationRequest> =
-  raw.serverLocationRequestSchema;
-export const serverMaskRequestSchema: z.ZodType<ServerMaskRequest> = raw.serverMaskRequestSchema;
+  raw_serverLocationRequestSchema;
+export const serverMaskRequestSchema: z.ZodType<ServerMaskRequest> = raw_serverMaskRequestSchema;
 export const serverMarkupRequestSchema: z.ZodType<ServerMarkupRequest> =
-  raw.serverMarkupRequestSchema;
+  raw_serverMarkupRequestSchema;
 export const serverActivitySnapshotSchema: z.ZodType<ServerActivitySnapshot> =
-  raw.serverActivitySnapshotSchema;
+  raw_serverActivitySnapshotSchema;
 export const serverActivityDeltaSchema: z.ZodType<ServerActivityDelta> =
-  raw.serverActivityDeltaSchema;
+  raw_serverActivityDeltaSchema;
 export const serverMessageBlocksSchema: z.ZodType<ServerMessageBlocks> =
-  raw.serverMessageBlocksSchema;
-export const serverMessageLinksSchema: z.ZodType<ServerMessageLinks> = raw.serverMessageLinksSchema;
+  raw_serverMessageBlocksSchema;
+export const serverMessageLinksSchema: z.ZodType<ServerMessageLinks> = raw_serverMessageLinksSchema;
 export const serverLocalExchangeResultSchema: z.ZodType<ServerLocalExchangeResult> =
-  raw.serverLocalExchangeResultSchema;
-export const serverRetryReceiptSchema: z.ZodType<ServerRetryReceipt> = raw.serverRetryReceiptSchema;
-export const serverHandoffDraftSchema: z.ZodType<ServerHandoffDraft> = raw.serverHandoffDraftSchema;
+  raw_serverLocalExchangeResultSchema;
+export const serverRetryReceiptSchema: z.ZodType<ServerRetryReceipt> = raw_serverRetryReceiptSchema;
+export const serverHandoffDraftSchema: z.ZodType<ServerHandoffDraft> = raw_serverHandoffDraftSchema;
 export const serverHandoffReceiptSchema: z.ZodType<ServerHandoffReceipt> =
-  raw.serverHandoffReceiptSchema;
+  raw_serverHandoffReceiptSchema;
 export const serverAskAnswerReceiptSchema: z.ZodType<ServerAskAnswerReceipt> =
-  raw.serverAskAnswerReceiptSchema;
-export const serverPongSchema: z.ZodType<ServerPong> = raw.serverPongSchema;
-export const inboxThreadSchema: z.ZodType<InboxThread> = raw.inboxThreadSchema;
-export const inboxItemBaseSchema: z.ZodType<InboxItemBase> = raw.inboxItemBaseSchema;
-export const inboxQueueItemSchema: z.ZodType<InboxQueueItem> = raw.inboxQueueItemSchema;
-export const inboxActionItemSchema: z.ZodType<InboxActionItem> = raw.inboxActionItemSchema;
+  raw_serverAskAnswerReceiptSchema;
+export const serverPongSchema: z.ZodType<ServerPong> = raw_serverPongSchema;
+export const inboxThreadSchema: z.ZodType<InboxThread> = raw_inboxThreadSchema;
+export const inboxItemBaseSchema: z.ZodType<InboxItemBase> = raw_inboxItemBaseSchema;
+export const inboxQueueItemSchema: z.ZodType<InboxQueueItem> = raw_inboxQueueItemSchema;
+export const inboxActionItemSchema: z.ZodType<InboxActionItem> = raw_inboxActionItemSchema;
 export const hygieneWorktreeDetailsReadSchema: z.ZodType<HygieneWorktreeDetailsRead> =
-  raw.hygieneWorktreeDetailsReadSchema;
-export const inboxItemSchema: z.ZodType<InboxItem> = raw.inboxItemSchema;
-export const inboxChangeSchema: z.ZodType<InboxChange> = raw.inboxChangeSchema;
-export const inboxSnapshotSchema: z.ZodType<InboxSnapshot> = raw.inboxSnapshotSchema;
-export const inboxDeltaSchema: z.ZodType<InboxDelta> = raw.inboxDeltaSchema;
+  raw_hygieneWorktreeDetailsReadSchema;
+export const inboxItemSchema: z.ZodType<InboxItem> = raw_inboxItemSchema;
+export const inboxChangeSchema: z.ZodType<InboxChange> = raw_inboxChangeSchema;
+export const inboxSnapshotSchema: z.ZodType<InboxSnapshot> = raw_inboxSnapshotSchema;
+export const inboxDeltaSchema: z.ZodType<InboxDelta> = raw_inboxDeltaSchema;
 export const conversationEvidenceSchema: z.ZodType<ConversationEvidence> =
-  raw.conversationEvidenceSchema;
+  raw_conversationEvidenceSchema;
 export const conversationCapabilitiesSchema: z.ZodType<ConversationCapabilities> =
-  raw.conversationCapabilitiesSchema;
+  raw_conversationCapabilitiesSchema;
 export const conversationDisclosureSchema: z.ZodType<ConversationDisclosure> =
-  raw.conversationDisclosureSchema;
-export const conversationVoiceSchema: z.ZodType<ConversationVoice> = raw.conversationVoiceSchema;
+  raw_conversationDisclosureSchema;
+export const conversationVoiceSchema: z.ZodType<ConversationVoice> = raw_conversationVoiceSchema;
 export const conversationProfileSchema: z.ZodType<ConversationProfile> =
-  raw.conversationProfileSchema;
+  raw_conversationProfileSchema;
 export const conversationProfilesSchema: z.ZodType<ConversationProfile[]> =
-  raw.conversationProfilesSchema;
-export const liveDefaultSchema: z.ZodType<LiveDefault> = raw.liveDefaultSchema;
-export const serverLiveSettingsSchema: z.ZodType<ServerLiveSettings> = raw.serverLiveSettingsSchema;
-export const voiceLiveSettingsSchema: z.ZodType<VoiceLiveSettings> = raw.voiceLiveSettingsSchema;
+  raw_conversationProfilesSchema;
+export const liveDefaultSchema: z.ZodType<LiveDefault> = raw_liveDefaultSchema;
+export const serverLiveSettingsSchema: z.ZodType<ServerLiveSettings> = raw_serverLiveSettingsSchema;
+export const voiceLiveSettingsSchema: z.ZodType<VoiceLiveSettings> = raw_voiceLiveSettingsSchema;
 export const conversationPersonaRefSchema: z.ZodType<ConversationPersonaRef> =
-  raw.conversationPersonaRefSchema;
-export const livePersonaSummarySchema: z.ZodType<LivePersonaSummary> = raw.livePersonaSummarySchema;
-export const livePersonaSchema: z.ZodType<LivePersona> = raw.livePersonaSchema;
+  raw_conversationPersonaRefSchema;
+export const livePersonaSummarySchema: z.ZodType<LivePersonaSummary> = raw_livePersonaSummarySchema;
+export const livePersonaSchema: z.ZodType<LivePersona> = raw_livePersonaSchema;
 export const livePersonaListResponseSchema: z.ZodType<LivePersonaListResponse> =
-  raw.livePersonaListResponseSchema;
+  raw_livePersonaListResponseSchema;
 export const livePersonaProviderStatusSchema: z.ZodType<LivePersonaProviderStatus> =
-  raw.livePersonaProviderStatusSchema;
-export const livePersonaStatusSchema: z.ZodType<LivePersonaStatus> = raw.livePersonaStatusSchema;
+  raw_livePersonaProviderStatusSchema;
+export const livePersonaStatusSchema: z.ZodType<LivePersonaStatus> = raw_livePersonaStatusSchema;
 export const voiceSettingsResponseSchema: z.ZodType<VoiceSettingsResponse> =
-  raw.voiceSettingsResponseSchema;
-export const serverLivePersonaSchema: z.ZodType<ServerLivePersona> = raw.serverLivePersonaSchema;
+  raw_voiceSettingsResponseSchema;
+export const serverLivePersonaSchema: z.ZodType<ServerLivePersona> = raw_serverLivePersonaSchema;
 export const conversationAudioFormatSchema: z.ZodType<ConversationAudioFormat> =
-  raw.conversationAudioFormatSchema;
+  raw_conversationAudioFormatSchema;
 export const conversationWireEventSchema: z.ZodType<ConversationWireEvent> =
-  raw.conversationWireEventSchema;
+  raw_conversationWireEventSchema;
 export const conversationWorkReceiptSchema: z.ZodType<ConversationWorkReceipt> =
-  raw.conversationWorkReceiptSchema;
+  raw_conversationWorkReceiptSchema;
 export const conversationOutputRecordSchema: z.ZodType<ConversationOutputRecord> =
-  raw.conversationOutputRecordSchema;
+  raw_conversationOutputRecordSchema;
 export const serverConversationOutputSchema: z.ZodType<ServerConversationOutput> =
-  raw.serverConversationOutputSchema;
-export const conversationLimitsSchema: z.ZodType<ConversationLimits> = raw.conversationLimitsSchema;
-export const dialogueEvidenceSchema: z.ZodType<DialogueEvidence> = raw.dialogueEvidenceSchema;
-export const dialogueRecordSchema: z.ZodType<DialogueRecord> = raw.dialogueRecordSchema;
-export const dialoguePageSchema: z.ZodType<DialoguePage> = raw.dialoguePageSchema;
+  raw_serverConversationOutputSchema;
+export const conversationLimitsSchema: z.ZodType<ConversationLimits> = raw_conversationLimitsSchema;
+export const dialogueEvidenceSchema: z.ZodType<DialogueEvidence> = raw_dialogueEvidenceSchema;
+export const dialogueRecordSchema: z.ZodType<DialogueRecord> = raw_dialogueRecordSchema;
+export const dialoguePageSchema: z.ZodType<DialoguePage> = raw_dialoguePageSchema;
 export const serverDialogueHistorySchema: z.ZodType<ServerDialogueHistory> =
-  raw.serverDialogueHistorySchema;
+  raw_serverDialogueHistorySchema;
 export const serverConversationOpenedSchema: z.ZodType<ServerConversationOpened> =
-  raw.serverConversationOpenedSchema;
+  raw_serverConversationOpenedSchema;
 export const serverConversationClosedSchema: z.ZodType<ServerConversationClosed> =
-  raw.serverConversationClosedSchema;
+  raw_serverConversationClosedSchema;
 export const serverConversationEventSchema: z.ZodType<ServerConversationEvent> =
-  raw.serverConversationEventSchema;
+  raw_serverConversationEventSchema;
 export const serverConversationPermissionSchema: z.ZodType<ServerConversationPermission> =
-  raw.serverConversationPermissionSchema;
+  raw_serverConversationPermissionSchema;
 export const serverToolResolutionSchema: z.ZodType<ServerToolResolution> =
-  raw.serverToolResolutionSchema;
-export const queuedFollowUpViewSchema: z.ZodType<QueuedFollowUpView> = raw.queuedFollowUpViewSchema;
-export const serverSessionQueueSchema: z.ZodType<ServerSessionQueue> = raw.serverSessionQueueSchema;
-export const serverChatRetiredSchema: z.ZodType<ServerChatRetired> = raw.serverChatRetiredSchema;
+  raw_serverToolResolutionSchema;
+export const queuedFollowUpViewSchema: z.ZodType<QueuedFollowUpView> = raw_queuedFollowUpViewSchema;
+export const serverSessionQueueSchema: z.ZodType<ServerSessionQueue> = raw_serverSessionQueueSchema;
+export const serverChatRetiredSchema: z.ZodType<ServerChatRetired> = raw_serverChatRetiredSchema;
 export const sessionAttachmentReadsResponseSchema: z.ZodType<SessionAttachmentReadsResponse> =
-  raw.sessionAttachmentReadsResponseSchema;
+  raw_sessionAttachmentReadsResponseSchema;
 export const serverAttachmentReadSchema: z.ZodType<ServerAttachmentRead> =
-  raw.serverAttachmentReadSchema;
-export const serverUsageSchema: z.ZodType<ServerUsage> = raw.serverUsageSchema;
-export const serverTurnJournalSchema: z.ZodType<ServerTurnJournal> = raw.serverTurnJournalSchema;
-export const serverMessageSchema: z.ZodType<ServerMessage> = raw.serverMessageSchema;
-export const queueAddRequestSchema: z.ZodType<QueueAddRequest> = raw.queueAddRequestSchema;
-export const queueAddResultSchema: z.ZodType<QueueAddResult> = raw.queueAddResultSchema;
-export const hygieneReviewStateSchema: z.ZodType<HygieneReviewState> = raw.hygieneReviewStateSchema;
-export const hygieneReviewReadSchema: z.ZodType<HygieneReviewRead> = raw.hygieneReviewReadSchema;
+  raw_serverAttachmentReadSchema;
+export const serverUsageSchema: z.ZodType<ServerUsage> = raw_serverUsageSchema;
+export const serverTurnJournalSchema: z.ZodType<ServerTurnJournal> = raw_serverTurnJournalSchema;
+export const serverMessageSchema: z.ZodType<ServerMessage> = raw_serverMessageSchema;
+export const queueAddRequestSchema: z.ZodType<QueueAddRequest> = raw_queueAddRequestSchema;
+export const queueAddResultSchema: z.ZodType<QueueAddResult> = raw_queueAddResultSchema;
+export const hygieneReviewStateSchema: z.ZodType<HygieneReviewState> = raw_hygieneReviewStateSchema;
+export const hygieneReviewReadSchema: z.ZodType<HygieneReviewRead> = raw_hygieneReviewReadSchema;
 export const serverConversationWorkSchema: z.ZodType<ServerConversationWork> =
-  raw.serverConversationWorkSchema;
+  raw_serverConversationWorkSchema;

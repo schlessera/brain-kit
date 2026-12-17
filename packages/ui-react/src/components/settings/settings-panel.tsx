@@ -1,6 +1,7 @@
 import {
   Fragment,
-  Suspense,
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useId,
@@ -22,6 +23,7 @@ import {
 } from "../icons.js";
 import { useUIStore, type SettingsTab } from "../../stores/ui-store.js";
 import { SlidePanel } from "../layout/slide-panel.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { cn } from "../../lib/utils.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -42,31 +44,33 @@ import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
 import type { ModuleSettingsSessionStore } from "./module-settings-state.js";
 import { moduleSettingsSession, prefetchModulesList } from "./settings-cache.js";
-import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 
 // The frame stays eager; each data-owning pane loads its own data on activation
 // while its JS chunk preloads once Settings opens so tab switches render
 // synchronously without suspending.
-const ModelsTab = lazyChunk(() =>
+const ModelsTab = eagerLazyChunk(() =>
   import("./models-tab.js").then((m) => ({ default: m.ModelsTab })),
 );
-const VoiceTab = lazyChunk(() => import("./voice-tab.js").then((m) => ({ default: m.VoiceTab })));
-const AccountsTab = lazyChunk(() =>
+const VoiceTab = eagerLazyChunk(() =>
+  import("./voice-tab.js").then((m) => ({ default: m.VoiceTab })),
+);
+const AccountsTab = eagerLazyChunk(() =>
   import("./accounts-tab.js").then((m) => ({ default: m.AccountsTab })),
 );
-const PasskeyTab = lazyChunk(() =>
+const PasskeyTab = eagerLazyChunk(() =>
   import("./passkey-tab.js").then((m) => ({ default: m.PasskeyTab })),
 );
-const DevicesAgentsTab = lazyChunk(() =>
+const DevicesAgentsTab = eagerLazyChunk(() =>
   import("./devices-agents-tab.js").then((m) => ({ default: m.DevicesAgentsTab })),
 );
-const SkillsTab = lazyChunk(() =>
+const SkillsTab = eagerLazyChunk(() =>
   import("./skills-tab.js").then((m) => ({ default: m.SkillsTab })),
 );
-const ModulesTab = lazyChunk(() =>
+const ModulesTab = eagerLazyChunk(() =>
   import("./modules-tab.js").then((m) => ({ default: m.ModulesTab })),
 );
-const StorageTab = lazyChunk(() =>
+const StorageTab = eagerLazyChunk(() =>
   import("./storage-tab.js").then((m) => ({ default: m.StorageTab })),
 );
 
@@ -170,11 +174,169 @@ const SECTIONS: Array<{
   },
 ];
 const PANE_QUERY = "(min-width: 900px)";
+const TAB_PANE_STYLE = { "--hv-bg": "var(--bk-color-raised)" } as CSSProperties;
+const TAB_DRAWER_STYLE = { "--hv-bg": "var(--bk-hover-veil-strong)" } as CSSProperties;
+const TAB_ACTIVE_LABEL_STYLE: CSSProperties = { color: "var(--bk-amber-ink)" };
+
+const SettingsTabButton = memo(function SettingsTabButton({
+  id,
+  section,
+  label,
+  meta,
+  group,
+  icon,
+  glyph: Glyph,
+  pane,
+  selected,
+  focusable,
+  disabled,
+  onFocusTab,
+  onPointerEnterTab,
+  onSelectTab,
+  onTraverse,
+}: {
+  id: string;
+  section: SettingsTab;
+  label: string;
+  meta: string;
+  group: string;
+  icon: IconName;
+  glyph: typeof KeyRound;
+  pane: boolean;
+  selected: boolean;
+  focusable: boolean;
+  disabled: boolean;
+  onFocusTab: (section: SettingsTab) => void;
+  onPointerEnterTab: (section: SettingsTab) => void;
+  onSelectTab: (section: SettingsTab) => void;
+  onTraverse: (event: KeyboardEvent<HTMLButtonElement>) => void;
+}) {
+  return (
+    <button
+      // raw-button: select — composite Settings tab with manual activation
+      style={pane ? TAB_PANE_STYLE : TAB_DRAWER_STYLE}
+      type="button"
+      id={`${id}-tab-${section}`}
+      role="tab"
+      aria-label={label}
+      aria-selected={selected}
+      aria-controls={`${id}-panel-${section}`}
+      aria-describedby={pane ? `${id}-group-${group.replaceAll(" ", "-")}` : undefined}
+      tabIndex={focusable ? 0 : -1}
+      disabled={disabled}
+      onFocus={() => onFocusTab(section)}
+      onPointerEnter={() => onPointerEnterTab(section)}
+      onKeyDown={onTraverse}
+      onClick={() => onSelectTab(section)}
+      className={cn(
+        "bk-row flex min-h-11 shrink-0 items-center transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        pane
+          ? "w-full gap-2 rounded-lg px-2.5 py-2 text-left"
+          : "gap-1.5 rounded-t-lg px-3 py-2 text-xs font-medium",
+        selected
+          ? pane
+            ? "bg-surface-raised"
+            : "border-b-2 border-primary text-foreground"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {pane ? (
+        <Icon
+          icon={icon}
+          size={16}
+          color={selected ? "var(--bk-amber-ink)" : "var(--bk-color-ink-mute)"}
+        />
+      ) : (
+        <Glyph aria-hidden className="h-3.5 w-3.5" />
+      )}
+      <span
+        className={pane ? "min-w-0 flex-1 text-[12.5px] font-semibold" : undefined}
+        style={pane && selected ? TAB_ACTIVE_LABEL_STYLE : undefined}
+      >
+        {label}
+      </span>
+      {pane && (
+        <span
+          aria-hidden
+          className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground"
+        >
+          {meta}
+        </span>
+      )}
+    </button>
+  );
+});
+
+const SettingsPaneHeader = memo(function SettingsPaneHeader({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center border-b border-border pr-3">
+      <div className="min-w-0 flex-1">
+        <ScreenHeader variant="nav" title="Settings" back={false} divider={false} />
+      </div>
+      <div className="shrink-0">
+        <Button
+          label="Close"
+          icon="dismiss"
+          tone="quiet"
+          size="sm"
+          block={false}
+          onClick={onClose}
+        />
+      </div>
+    </div>
+  );
+});
 
 /** Approved #1773 placement: Appearance & input is a pane at every width. */
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const tab = useUIStore((s) => s.settingsTab);
   const settingsProtected = useUIStore((s) => s.settingsNavigationProtected);
+  const mintPending = usePrincipalStore((s) => s.mintPending);
+  const oneTimeCredential = usePrincipalStore((s) => s.oneTimeCredential);
+  const credentialProtected = mintPending || oneTimeCredential !== null;
+  const closedBy = credentialProtected || settingsProtected ? "none" : "any";
+  const pane = useMediaQuery(PANE_QUERY);
+  const panelRef = useRef<HTMLElement>(null);
+
+  return (
+    <>
+      <SettingsFocusReturn open={open} />
+      <SlidePanel
+        open={open}
+        onClose={onClose}
+        title="Settings"
+        wide
+        mode={pane ? "pane" : "drawer"}
+        closedBy={closedBy}
+        destination
+        panelRef={panelRef}
+        returnFocus={false}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          {pane && <SettingsPaneHeader onClose={onClose} />}
+          <SettingsTabsLayout
+            open={open}
+            pane={pane}
+            credentialProtected={credentialProtected}
+            panelRef={panelRef}
+          />
+        </div>
+      </SlidePanel>
+    </>
+  );
+}
+
+const SettingsTabsLayout = memo(function SettingsTabsLayout({
+  open,
+  pane,
+  credentialProtected,
+  panelRef,
+}: {
+  open: boolean;
+  pane: boolean;
+  credentialProtected: boolean;
+  panelRef: { current: HTMLElement | null };
+}) {
+  const tab = useUIStore((s) => s.settingsTab);
   const setTab = useUIStore((s) => s.setSettingsTab);
   const root = useBrainUiRoot();
   // Subscribe to auth lock phase and connection account so sign-out/lock or account switches swap to a clean session.
@@ -184,24 +346,36 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   // Drafts and loaded module lists survive panel close/reopen, page switches
   // and width changes, but never a replacement brain root or auth lock.
   const moduleSession = moduleSettingsSession(root);
-  const mintPending = usePrincipalStore((s) => s.mintPending);
-  const oneTimeCredential = usePrincipalStore((s) => s.oneTimeCredential);
-  const credentialProtected = mintPending || oneTimeCredential !== null;
-  const closedBy = credentialProtected || settingsProtected ? "none" : "any";
-  const pane = useMediaQuery(PANE_QUERY);
-  const panelRef = useRef<HTMLElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const id = useId();
-  const [focusTab, setFocusTab] = useState(tab);
-  const [focusScope, setFocusScope] = useState({ tab, open });
-  if (focusScope.tab !== tab || focusScope.open !== open) {
-    setFocusScope({ tab, open });
-    setFocusTab(tab);
-  }
+  const [focusOverride, setFocusOverride] = useState<{
+    tab: SettingsTab;
+    open: boolean;
+    focused: SettingsTab;
+  } | null>(null);
+  const focusTab =
+    focusOverride && focusOverride.tab === tab && focusOverride.open === open
+      ? focusOverride.focused
+      : tab;
+  const tabStateRef = useRef({ tab, open, credentialProtected });
+  useLayoutEffect(() => {
+    tabStateRef.current = { tab, open, credentialProtected };
+  }, [tab, open, credentialProtected]);
+  const setFocusTab = useCallback((focused: SettingsTab) => {
+    const { tab: curTab, open: curOpen } = tabStateRef.current;
+    setFocusOverride((prev) => {
+      const current = prev && prev.tab === curTab && prev.open === curOpen ? prev.focused : curTab;
+      return current === focused ? prev : { tab: curTab, open: curOpen, focused };
+    });
+  }, []);
   const [overflow, setOverflow] = useState(false);
   const previousTab = useRef(tab);
-  const selected = () =>
-    panelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const tabListScrolled = useRef(false);
+  const selected = useCallback(
+    () => panelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'),
+    [panelRef],
+  );
 
   useDestinationPress("settings", ({ keyboard }) => {
     const panel = panelRef.current;
@@ -222,11 +396,25 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
   useEffect(() => {
     if (previousTab.current !== tab && open) {
-      scrollToStart(panelRef.current);
-      selected()?.focus({ preventScroll: true });
+      // The new tabpanel mounts fresh with scrollTop 0, and panelRef is
+      // overflow-hidden. Only touch tabListRef if a scroll event marked it
+      // scrolled — avoiding a forced synchronous layout on every tab switch.
+      if (tabListScrolled.current) {
+        tabListRef.current?.scrollTo({ top: 0, behavior: "instant" });
+        tabListScrolled.current = false;
+      }
+      const nextTab = selected();
+      const activePanel = panelRef.current?.querySelector<HTMLElement>('[role="tabpanel"]');
+      if (
+        nextTab &&
+        document.activeElement !== nextTab &&
+        !activePanel?.contains(document.activeElement)
+      ) {
+        nextTab.focus({ preventScroll: true });
+      }
     }
     previousTab.current = tab;
-  }, [tab, open]);
+  }, [tab, open, panelRef, selected]);
 
   // Scroll only the strip, never the form or an ancestor. Observe the actual
   // drawer width too (tablet drawers do not occupy the whole viewport).
@@ -254,35 +442,57 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     };
   }, [tab, open, pane]);
 
-  function traverse(event: KeyboardEvent<HTMLButtonElement>) {
-    const backward = pane ? "ArrowUp" : "ArrowLeft";
-    const forward = pane ? "ArrowDown" : "ArrowRight";
-    if (![backward, forward, "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const tabs = [
-      ...event.currentTarget
-        .closest('[role="tablist"]')!
-        .querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].filter((button) => !button.disabled);
-    const index = tabs.indexOf(event.currentTarget);
-    const next =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? tabs.length - 1
-          : (index + (event.key === forward ? 1 : -1) + tabs.length) % tabs.length;
-    tabs[next]?.focus({ preventScroll: true });
-    if (!pane && stripRef.current && tabs[next]) {
-      const bounds = stripRef.current.getBoundingClientRect();
-      const target = tabs[next].getBoundingClientRect();
-      if (target.left < bounds.left + 8)
-        stripRef.current.scrollLeft += target.left - bounds.left - 8;
-      else if (target.right > bounds.right - 24)
-        stripRef.current.scrollLeft += target.right - bounds.right + 24;
-    }
-  }
+  const traverse = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>) => {
+      const backward = pane ? "ArrowUp" : "ArrowLeft";
+      const forward = pane ? "ArrowDown" : "ArrowRight";
+      if (![backward, forward, "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs = [
+        ...event.currentTarget
+          .closest('[role="tablist"]')!
+          .querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ].filter((button) => !button.disabled);
+      const index = tabs.indexOf(event.currentTarget);
+      const next =
+        event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? tabs.length - 1
+            : (index + (event.key === forward ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[next]?.focus({ preventScroll: true });
+      if (!pane && stripRef.current && tabs[next]) {
+        const bounds = stripRef.current.getBoundingClientRect();
+        const target = tabs[next].getBoundingClientRect();
+        if (target.left < bounds.left + 8)
+          stripRef.current.scrollLeft += target.left - bounds.left - 8;
+        else if (target.right > bounds.right - 24)
+          stripRef.current.scrollLeft += target.right - bounds.right + 24;
+      }
+    },
+    [pane],
+  );
 
-  const tabs = SECTIONS.map(({ id: section, label, meta, group, icon, glyph: Glyph }, index) => (
+  const handleSelectTab = useCallback(
+    (section: SettingsTab) => {
+      const { tab: curTab, credentialProtected: curProtected } = tabStateRef.current;
+      if (!curProtected && section !== curTab) setTab(section);
+    },
+    [setTab],
+  );
+
+  const handlePointerEnterTab = useCallback(
+    (section: SettingsTab) => {
+      void TAB_CHUNKS[section]?.preload();
+      if (section === "modules" && !tabStateRef.current.credentialProtected) {
+        void prefetchModulesList(root);
+      }
+    },
+    [root],
+  );
+
+  const effectiveFocusTab = credentialProtected ? tab : focusTab;
+  const tabs = SECTIONS.map(({ id: section, label, meta, group, icon, glyph }, index) => (
     <Fragment key={section}>
       {pane && SECTIONS[index - 1]?.group !== group && (
         <div
@@ -292,76 +502,29 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           {group}
         </div>
       )}
-      <button
-        // raw-button: select — composite Settings tab with manual activation
-        style={
-          {
-            "--hv-bg": pane ? "var(--bk-color-raised)" : "var(--bk-hover-veil-strong)",
-          } as CSSProperties
-        }
-        type="button"
-        id={`${id}-tab-${section}`}
-        role="tab"
-        aria-label={label}
-        aria-selected={tab === section}
-        aria-controls={`${id}-panel-${section}`}
-        aria-describedby={pane ? `${id}-group-${group.replaceAll(" ", "-")}` : undefined}
-        tabIndex={(credentialProtected ? tab : focusTab) === section ? 0 : -1}
+      <SettingsTabButton
+        id={id}
+        section={section}
+        label={label}
+        meta={meta}
+        group={group}
+        icon={icon}
+        glyph={glyph}
+        pane={pane}
+        selected={tab === section}
+        focusable={effectiveFocusTab === section}
         disabled={credentialProtected && tab !== section}
-        onFocus={() => setFocusTab(section)}
-        onPointerEnter={() => {
-          void TAB_CHUNKS[section]?.preload();
-          if (section === "modules" && !credentialProtected) {
-            void prefetchModulesList(root);
-          }
-        }}
-        onKeyDown={traverse}
-        onClick={() => {
-          if (!credentialProtected && section !== tab) setTab(section);
-        }}
-        className={cn(
-          "bk-row flex min-h-11 shrink-0 items-center transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-          pane
-            ? "w-full gap-2 rounded-lg px-2.5 py-2 text-left"
-            : "gap-1.5 rounded-t-lg px-3 py-2 text-xs font-medium",
-          tab === section
-            ? pane
-              ? "bg-surface-raised"
-              : "border-b-2 border-primary text-foreground"
-            : "text-muted-foreground hover:text-foreground",
-        )}
-      >
-        {pane ? (
-          <Icon
-            icon={icon}
-            size={16}
-            color={tab === section ? "var(--bk-amber-ink)" : "var(--bk-color-ink-mute)"}
-          />
-        ) : (
-          <Glyph aria-hidden className="h-3.5 w-3.5" />
-        )}
-        <span
-          className={pane ? "min-w-0 flex-1 text-[12.5px] font-semibold" : undefined}
-          style={pane && tab === section ? { color: "var(--bk-amber-ink)" } : undefined}
-        >
-          {label}
-        </span>
-        {pane && (
-          <span
-            aria-hidden
-            className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground"
-          >
-            {meta}
-          </span>
-        )}
-      </button>
+        onFocusTab={setFocusTab}
+        onPointerEnterTab={handlePointerEnterTab}
+        onSelectTab={handleSelectTab}
+        onTraverse={traverse}
+      />
     </Fragment>
   ));
   const width = SECTIONS.find((section) => section.id === tab)?.width ?? "standard";
   // Grids inside the pane stack by this container's width, never the window's.
   const body = (
     <div
-      key={tab}
       id={`${id}-panel-${tab}`}
       role="tabpanel"
       aria-labelledby={`${id}-tab-${tab}`}
@@ -372,97 +535,67 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     </div>
   );
   return (
-    <>
-      <SettingsFocusReturn open={open} />
-      <SlidePanel
-        open={open}
-        onClose={onClose}
-        title="Settings"
-        wide
-        mode={pane ? "pane" : "drawer"}
-        closedBy={closedBy}
-        destination
-        panelRef={panelRef}
-        returnFocus={false}
-      >
-        <div className="flex h-full min-h-0 flex-col">
-          {pane && (
-            <div className="flex shrink-0 items-center border-b border-border pr-3">
-              <div className="min-w-0 flex-1">
-                <ScreenHeader variant="nav" title="Settings" back={false} divider={false} />
-              </div>
-              <div className="shrink-0">
-                <Button
-                  label="Close"
-                  icon="dismiss"
-                  tone="quiet"
-                  size="sm"
-                  block={false}
-                  onClick={onClose}
-                />
-              </div>
-            </div>
+    <div className={pane ? "flex min-h-0 flex-1" : "flex min-h-0 flex-1 flex-col"}>
+      {pane ? (
+        <nav
+          aria-label="Settings sections"
+          className="flex w-[216px] shrink-0 flex-col border-r border-border"
+        >
+          <div
+            ref={tabListRef}
+            role="tablist"
+            aria-label="Settings sections"
+            aria-orientation="vertical"
+            onScroll={(e) => {
+              tabListScrolled.current = e.currentTarget.scrollTop > 0;
+            }}
+            className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
+          >
+            {tabs}
+          </div>
+          <div className="shrink-0 border-t border-border px-4 py-3 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground">
+            {root.config.appName}
+          </div>
+        </nav>
+      ) : (
+        <div className="relative shrink-0 border-b border-border">
+          <div
+            ref={stripRef}
+            role="tablist"
+            aria-label="Settings sections"
+            aria-orientation="horizontal"
+            className="flex gap-1 overflow-x-auto pl-2 pt-2"
+          >
+            {tabs}
+            <span aria-hidden className="w-6 shrink-0" />
+          </div>
+          {overflow && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute bottom-0 right-0 top-0 flex w-6 items-center justify-center bg-surface"
+            >
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+            </span>
           )}
-          <div className={pane ? "flex min-h-0 flex-1" : "flex min-h-0 flex-1 flex-col"}>
-            {pane ? (
-              <nav
-                aria-label="Settings sections"
-                className="flex w-[216px] shrink-0 flex-col border-r border-border"
-              >
-                <div
-                  role="tablist"
-                  aria-label="Settings sections"
-                  aria-orientation="vertical"
-                  className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
-                >
-                  {tabs}
-                </div>
-                <div className="shrink-0 border-t border-border px-4 py-3 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground">
-                  {root.config.appName}
-                </div>
-              </nav>
-            ) : (
-              <div className="relative shrink-0 border-b border-border">
-                <div
-                  ref={stripRef}
-                  role="tablist"
-                  aria-label="Settings sections"
-                  aria-orientation="horizontal"
-                  className="flex gap-1 overflow-x-auto pl-2 pt-2"
-                >
-                  {tabs}
-                  <span aria-hidden className="w-6 shrink-0" />
-                </div>
-                {overflow && (
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute bottom-0 right-0 top-0 flex w-6 items-center justify-center bg-surface"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                  </span>
-                )}
-              </div>
+        </div>
+      )}
+      {pane ? (
+        <div data-settings-pane="" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div
+            className={cn(
+              "flex min-h-0 w-full flex-1 flex-col",
+              width === "standard" && "max-w-[720px]",
             )}
-            {pane ? (
-              <div data-settings-pane="" className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <div
-                  className={cn(
-                    "flex min-h-0 w-full flex-1 flex-col",
-                    width === "standard" && "max-w-[720px]",
-                  )}
-                >
-                  {body}
-                </div>
-              </div>
-            ) : (
-              body
-            )}
+          >
+            {body}
           </div>
         </div>
-      </SlidePanel>
-    </>
+      ) : (
+        body
+      )}
+    </div>
   );
-}
+});
 
 /** Mounted before SlidePanel so its layout capture precedes native autofocus. */
 function SettingsFocusReturn({ open }: { open: boolean }) {
@@ -502,7 +635,7 @@ function SettingsFocusReturn({ open }: { open: boolean }) {
   return null;
 }
 
-function AppearanceSection() {
+const AppearanceSection = memo(function AppearanceSection() {
   return (
     <div className="flex flex-col">
       <ScreenHeader
@@ -533,7 +666,7 @@ function AppearanceSection() {
       </div>
     </div>
   );
-}
+});
 
 function ShortcutBanner() {
   return (
@@ -547,7 +680,7 @@ function ShortcutBanner() {
 }
 
 /** Mount only the activated pane, preserving lazy requests and leave guards. */
-function SectionBody({
+const SectionBody = memo(function SectionBody({
   tab,
   open,
   moduleSession,
@@ -556,13 +689,20 @@ function SectionBody({
   open: boolean;
   moduleSession: ModuleSettingsSessionStore;
 }) {
+  if (tab === "appearance") {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <AppearanceSection />
+      </div>
+    );
+  }
   return (
-    <Suspense fallback={null}>
-      {tab === "appearance" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <AppearanceSection />
-        </div>
-      ) : tab === "models" ? (
+    <LazyChunkBoundary
+      key={tab}
+      label={`settings-tab:${tab}`}
+      message="This settings section couldn’t load. Retry when back online."
+    >
+      {tab === "models" ? (
         <ModelsTab active={open} />
       ) : tab === "voice" ? (
         <VoiceTab active={open} />
@@ -579,6 +719,6 @@ function SectionBody({
       ) : (
         <DevicesAgentsTab active={open} />
       )}
-    </Suspense>
+    </LazyChunkBoundary>
   );
-}
+});

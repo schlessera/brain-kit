@@ -19,7 +19,8 @@ import {
 import type { IndexUpdateReceipt } from "./brain/index-update-receipt.js";
 import { CombinedSafetyReviews } from "./governance/combined-safety-reviews.js";
 import { createReferenceOwnerContinuity } from "./brain/reference-owner-resolution.js";
-import { createTrustSettings } from "./brain/trust-settings.js";
+import { createTrustSettings, trustSettingsAuthority } from "./brain/trust-settings.js";
+import { createNetworkRecipientRules } from "./brain/network-recipient-rules.js";
 import { createTrustSettingsRoutes } from "./routes/trust-settings.js";
 import { createTrustGitHubIdentity } from "./brain/trust-github-identity.js";
 import { SafetyHistory } from "./governance/safety-history.js";
@@ -142,7 +143,6 @@ import { createGithubDetails } from "./github/details.js";
 import { createGithubDetailRoutes } from "./routes/github-details.js";
 import { createApifyPolicyEdits } from "./apify/settings.js";
 import { apifyBudgetSource } from "./apify/budget-liability.js";
-import { declaredContentRenderers } from "./brain/content-renderers.js";
 import { createHealthRoutes, createStatusRoutes } from "./routes/health.js";
 import { createSubscriptionMonitor } from "./agent/subscription.js";
 import {
@@ -289,6 +289,12 @@ import {
 } from "./agent/backend.js";
 import { createBrainClient, probeBrainCliVersion, requeueWhenBusy } from "./brain/client.js";
 import { createModuleMetadataCache } from "./brain/module-cache.js";
+import {
+  createContentRendererCache,
+  linkRendererInvalidation,
+  moduleInputsStamp,
+} from "./brain/content-renderer-cache.js";
+import { boundedCauseText, failureText } from "./governance/safety-store.js";
 import { boundaryPlanner } from "./brain/application.js";
 import { createIndexBatch } from "./brain/index-batch.js";
 import { INDEX_READ_ROUTES, indexReadBarrier } from "./routes/index-barrier.js";
@@ -316,6 +322,7 @@ import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
 import type { KeytermSettings } from "./voice/keyterm-builder.js";
 import { createObservability, type Observability } from "./observability/index.js";
 import { isSameOriginRequest, originPolicy } from "./middleware/origin.js";
+import { compressMiddleware } from "./middleware/compress.js";
 import type { AppEnv } from "./app-env.js";
 
 import { createNativeBrainLeaseManager } from "./brain/native-brain-leases.js";
@@ -1161,7 +1168,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       closing: closeBegun.signal,
       shutdown: shutdown.signal,
     });
-    const moduleCache = createModuleMetadataCache(brain, config.brainPath);
+    const moduleMetadata = createModuleMetadataCache(brain, config.brainPath);
+    // `/api/status` reads renderers through one shared lookup on the app's
+    // lifetime, with a failure backoff and a boot warm (#5698).
+    const contentRenderers = brain.modules
+      ? createContentRendererCache({
+          modules: moduleMetadata,
+          inputs: () => moduleInputsStamp(config.brainPath),
+          closing: closeBegun.signal,
+          onFailure: (error) =>
+            brainLog.emit({
+              severityText: "WARN",
+              body: `module renderer lookup failed; /api/status omits contentRenderers until a retry succeeds: ${boundedCauseText(failureText(error))}`,
+            }),
+        })
+      : undefined;
+    // Whatever invalidates module metadata also ends the renderer lookup and its backoff.
+    const moduleCache = linkRendererInvalidation(moduleMetadata, contentRenderers);
     // After a curated application, a credential-free worker indexed the change
     // without provider keys (#1648). The credentialed reindex that fills in its
     // vectors waits for the writer gate; one at a time, and one more if more
@@ -2392,16 +2415,22 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // supplies its own frame-ancestors directive. The one exception is a
     // successful interactive HTML preview (#1084): it carries the sandboxing
     // CSP with `frame-ancestors 'self'`, so the file viewer may frame it.
+    // Compressible HTTP responses >= 1 KiB are gzip-encoded here once headers
+    // are in place so WebSocket upgrades stay bypassed and the route inventory
+    // stays unchanged.
+    const compress = compressMiddleware();
     app.use("*", async (c, next) => {
       if (c.req.path === "/ws" && isWebSocketUpgradeAttempt(c.req.raw)) return next();
-      await next();
-      const sandboxedPreview =
-        c.req.path === HTML_PREVIEW_PATH &&
-        c.res.headers.get("Content-Security-Policy") === HTML_PREVIEW_CSP;
-      c.header("X-Frame-Options", sandboxedPreview ? "SAMEORIGIN" : "DENY");
-      if (!c.res.headers.has("Content-Security-Policy")) {
-        c.header("Content-Security-Policy", "frame-ancestors 'none'");
-      }
+      await compress(c, async () => {
+        await next();
+        const sandboxedPreview =
+          c.req.path === HTML_PREVIEW_PATH &&
+          c.res.headers.get("Content-Security-Policy") === HTML_PREVIEW_CSP;
+        c.header("X-Frame-Options", sandboxedPreview ? "SAMEORIGIN" : "DENY");
+        if (!c.res.headers.has("Content-Security-Policy")) {
+          c.header("Content-Security-Policy", "frame-ancestors 'none'");
+        }
+      });
     });
 
     // Every answer on a route whose documentation promises `private, no-store`
@@ -2538,10 +2567,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         sourceCommit: config.sourceCommit,
         getBackendAvailability: () => backendAvailability,
         getNativeRecovery: () => nativeReady.recovery,
-        getContentRenderers: async (signal) =>
-          brain.modules
-            ? declaredContentRenderers((await moduleCache.list({ signal })).enabled)
-            : undefined,
+        ...(contentRenderers ? { getContentRenderers: contentRenderers.get } : {}),
         getCronStatus: () => cron.getCronStatus(),
         getCronReport: () => cron.getCronReport(),
         isTurnActive: () => host.coordinator.isTurnActive(),
@@ -3264,15 +3290,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       originEnforcement: true,
       ...(referenceTools ? { repositoryEnforcement: true as const } : {}),
       github: createTrustGitHubIdentity({ root: config.brainPath, access: githubReferenceAccess }),
-      authority: (id) => {
-        if (authMode !== "password") return null;
-        const p = resolvePrincipal(db, id);
-        return p?.kind === "owner" &&
-          ["password", "passkey"].includes(p.authMethod) &&
-          isUsablePrincipal(p, Date.now())
-          ? JSON.stringify([p.id, p.authMethod, p.credentialId, p.createdAt, p.expiresAt])
-          : null;
-      },
+      authority: trustSettingsAuthority(db, authMode),
       observe: (id, publish) => journal.observeSettingsPolicy(id, publish),
     });
     disposal.own("trust-settings", () => trustSettings.close());
@@ -3321,6 +3339,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     disposal.own("attachment-sweep", stopAttachmentSweep);
     host.originTrust = trustSettings.live;
     host.safetyTrust = trustSettings.live;
+    // A Network card's "Always allow this host" publishes through the same writer (#5687).
+    host.networkRecipientRules = createNetworkRecipientRules(trustSettings);
     app.route(
       "/api",
       createTrustSettingsRoutes({ settings: trustSettings, trustProxy: auth.trustProxy }),
@@ -3569,6 +3589,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     let closing: Promise<void> | undefined;
     markAppPhase(db, "serving");
+    // Warm the renderers once, without holding boot or readiness (#5698): a
+    // request arriving meanwhile joins it, and a failure backs off like any.
+    void contentRenderers?.get();
     return {
       fetch,
       ...(fileLinks.fetch ? { publicArtifactFetch: fileLinks.fetch } : {}),

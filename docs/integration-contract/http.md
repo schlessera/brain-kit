@@ -2386,7 +2386,12 @@ even across a durable occurrence write.
 Malformed proxy destination fields return HTTP 400 before recording input
 evidence. They cannot poison a safety-history page or stop later valid
 requests in the turn. Authority loss while settling a binding reports 403
-`safety_changed`; an aborted wait reports 499/cancelled. Only pending, failed
+`safety_changed`; an aborted wait reports 499/cancelled. A request refused
+because its turn had already ended (the host stopped it or the owner cancelled
+it) records `cancelled` with `turn_cancelled` and answers 499 `Inference
+request cancelled`, never `safety_changed`; a real change of safety,
+authority, policy or scope during a live turn still records `safety_changed`
+(0.46.0, #5690). Only pending, failed
 or missing session binding reports 503 `egress_unavailable`, on both initial
 and repeated inference admission. A cancelled cleanup cannot
 send its credentialed DELETE, and cancellation interrupts an in-flight DELETE.

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { accent } from "../tokens.js";
+import { accent } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 /**

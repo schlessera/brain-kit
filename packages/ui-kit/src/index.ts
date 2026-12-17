@@ -23,7 +23,7 @@
  */
 
 /* Tokens and shared unions. */
-export { color, font, z, LAYERS } from "./tokens.js";
+export { color, font, z, LAYERS } from "./var-tokens.js";
 // The token tables, their `TokenName` keys and the canvas palettes are
 // first-party only, in `./internal` (#1053): ui-react reads them where there
 // is no document. A consumer references the `--bk-*` custom properties.
@@ -128,9 +128,11 @@ export { ApprovalCard, type ApprovalCardProps } from "./decisions/ApprovalCard.j
 export {
   NetworkApprovalCard,
   defaultNetworkOutcomeLabel,
+  networkRuleConfirmText,
   type NetworkApprovalCardProps,
   type NetworkApprovalScopeChoice,
   type NetworkApprovalState,
+  type NetworkRecipientRuleView,
 } from "./decisions/NetworkApprovalCard.js";
 export { ApprovalStack, type ApprovalStackProps } from "./decisions/ApprovalStack.js";
 export {
@@ -234,6 +236,7 @@ export {
 } from "./conversation/DigestCard.js";
 export { EmptyState, type EmptyStateProps } from "./conversation/EmptyState.js";
 export { InlineToast, type InlineToastProps } from "./conversation/InlineToast.js";
+export { LongChatNotice, type LongChatNoticeProps } from "./conversation/LongChatNotice.js";
 export {
   TurnErrorCard,
   type TurnErrorCardProps,
@@ -341,15 +344,14 @@ export {
   type PendingFollowUp,
   type PendingFollowUpsProps,
 } from "./chrome/PendingFollowUps.js";
+export { SessionStrip, type SessionStripProps } from "./chrome/SessionStrip.js";
 export {
-  SessionStrip,
   WORKING_STATES,
   describeWorkingSession,
-  type SessionStripProps,
   type WorkingSession,
   type WorkingSessionView,
   type WorkingState,
-} from "./chrome/SessionStrip.js";
+} from "./chrome/working-session.js";
 export { ModelPicker, type ModelPickerProps } from "./chrome/ModelPicker.js";
 export {
   ChatProfileGroup,
@@ -357,15 +359,17 @@ export {
   type ChatProfileGroupProps,
 } from "./chrome/ChatProfileGroup.js";
 export {
-  CHAT_POLICY_GLYPH,
-  ChatPolicyPanel,
   PolicyDisc,
   chatPolicyName,
   chatPolicyTitle,
+  type PolicyDiscProps,
+} from "./chrome/PolicyDisc.js";
+export {
+  CHAT_POLICY_GLYPH,
+  ChatPolicyPanel,
   type ChatPolicyBand,
   type ChatPolicyPanelProps,
   type ChatPolicyState,
-  type PolicyDiscProps,
 } from "./chrome/ChatPolicy.js";
 export {
   PolicyBand,
@@ -499,7 +503,6 @@ export {
   countMarks,
   describeCounts,
   exportMarkupPng,
-  markupBytesLabel,
   markupNotes,
   markupSummary,
   overCapMessage,
@@ -516,6 +519,7 @@ export {
   type PenMark,
   type TextMark,
 } from "./images/markup.js";
+export { markupBytesLabel } from "./images/markup-bytes.js";
 
 /* GitHub objects: presentational, props and callbacks only (#3800). */
 export { GitHubStateChip, type GitHubStateChipProps } from "./github/GitHubStateChip.js";
@@ -770,9 +774,8 @@ export {
 export { HistoryChart, SCENARIO_DASH, type HistoryChartProps } from "./storage/HistoryChart.js";
 export { EventList, type EventListProps } from "./storage/EventList.js";
 export { Sparkline, type SparklineProps } from "./storage/Sparkline.js";
+export { projectionReasonText, type HistoryEvidenceReason } from "./storage/projection-reason.js";
 export {
-  projectionReasonText,
-  type HistoryEvidenceReason,
   type HistoryMarker,
   type HistoryPoint,
   type HistoryScenario,

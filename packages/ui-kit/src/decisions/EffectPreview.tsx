@@ -1,8 +1,8 @@
 import type { CSSProperties } from "react";
 
 import { Button } from "../primitives/Button.js";
-import { accent, color, font } from "../tokens.js";
-import { markupBytesLabel } from "../images/markup.js";
+import { accent, color, font } from "../var-tokens.js";
+import { markupBytesLabel } from "../images/markup-bytes.js";
 
 /**
  * The exact effect a decision will have, shown before the control that

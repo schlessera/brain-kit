@@ -330,3 +330,26 @@ test("the expected client failure accepts either deadline outcome's wording and 
     rmSync(directory, { recursive: true });
   }
 });
+
+test("the native index control rejects a deadline failure without a successful second refresh", () => {
+  const directory = mkdtempSync(join(tmpdir(), "index-release-recovery-"));
+  try {
+    reproduction(directory, [kill(DEADLINE_ABORT_REASONS[0])]);
+    const path = join(directory, "run", "events.jsonl");
+    const complete = readFileSync(path, "utf8");
+    const first = complete.split("\n")[0]!;
+    for (const tail of ["", "automatic_index_started", "automatic_index_failed"]) {
+      writeFileSync(
+        path,
+        tail ? first + "\n" + JSON.stringify({ kind: tail, ordinal: 2, wallAt: 400 }) : first,
+      );
+      expect(() => verifyIndexReleaseReproduction(directory, 1)).toThrow(
+        "NATIVE_INDEX_RELEASE_REPRO_FAILED_FIRST_RECOVERED_SECOND",
+      );
+    }
+    writeFileSync(path, complete);
+    expect(verifyIndexReleaseReproduction(directory, 1).recoveredOrdinal).toBe(2);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

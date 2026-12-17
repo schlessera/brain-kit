@@ -15,11 +15,13 @@ import {
 
 import { apiKeyRelayCredential, type ApiKeyRelayCredential } from "./api-key-relay.js";
 import type { RelayRefusal } from "./host-refusal.js";
+import { RelayRefusalLog } from "./relay-refusal-log.js";
 import { resolveEnv } from "./config/env.js";
 import { authorizeDestination, resolveClaudeHostOAuth } from "./host-oauth.js";
 import type { retainNativeRouteInputs } from "./native-route-inputs.js";
 import type { BackendLogFn } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";
+import type { StreamAdapterOptions } from "./stream-adapter.js";
 import { selectedInferenceUpstream } from "./sdk-options.js";
 import { settingsRefusal, type CliSettingsReport } from "./subscription.js";
 
@@ -76,6 +78,21 @@ function profileCredentialBilling(
 }
 
 /**
+ * Every stream adapter option that reads one turn's relay evidence (#5690 review): the turn's failure and the host's
+ * marker on a tool result that repeats a relay refusal. `relay` is read at each call, since the relay starts after the
+ * adapter exists. Wired as one, so a turn gets all of them or, without a relay, none.
+ */
+export function relayAdapterOptions(
+  relay: () => TurnInferenceRelay | undefined,
+): Pick<StreamAdapterOptions, "claimRelayRefusal" | "claimRelayStop" | "relayRefusalDuring"> {
+  return {
+    claimRelayRefusal: (text, requestId) => relay()?.claimRefusal(text, requestId),
+    claimRelayStop: () => relay()?.claimStop(),
+    relayRefusalDuring: (since, text, alone) => relay()?.refusalDuring(since, text, alone),
+  };
+}
+
+/**
  * The host inference relay of one interactive turn whose host prepared its
  * egress: the relay holds the credential, the worker reaches it through a
  * socket in its egress directory, and no credential leaves the relay until
@@ -113,6 +130,19 @@ export class TurnInferenceRelay {
     const stop = this.#evidence.claimStop();
     return stop ? { reason: stop.reason } : undefined;
   }
+
+  /** Every refusal this relay answered, read without spending it, to bind a tool's result to one (#5690). */
+  readonly #refusals = new RelayRefusalLog();
+
+  /** The refusal this relay answered at or after `since` that a tool's result `text` repeats (`RelayRefusalLog`). */
+  refusalDuring(
+    since: number,
+    text: string,
+    alone?: (at: number) => boolean,
+  ): RelayRefusal | undefined {
+    return this.#refusals.during(since, text, alone);
+  }
+
   /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */
   readonly #unsettled = new Set<string>();
   readonly #log: BackendLogFn | undefined;
@@ -237,6 +267,7 @@ export class TurnInferenceRelay {
    */
   observe(event: InferenceRelayEvent): void {
     this.#evidence.observe(event);
+    this.#refusals.observe(event);
     if (event.outcome !== "refused") return;
     const code = event.denialReason ?? "unknown";
     if (event.recording !== "unsettled" || this.#unsettled.has(code)) return;

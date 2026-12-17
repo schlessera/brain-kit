@@ -1,11 +1,8 @@
-import { loadTrackDisplay } from "../../lib/track-display.js";
 import type { BrainUiRoot } from "../../root.js";
 import { renderAndShare, shareFile, shareText, copyRichText } from "../../lib/share.js";
 import { stripMarkdown } from "../../lib/strip-markdown.js";
-import { preRenderBrowserFences } from "../../lib/content-renderer-share.js";
 import type { ChatMessage } from "../../stores/chat-state.js";
 import type { ShareOption } from "../share/share-menu.js";
-import { renderBlockHtml, shareMarkdown } from "./share-document.js";
 
 interface BuildOpts {
   message: Pick<ChatMessage, "content" | "parts" | "toolCalls" | "blocks">;
@@ -17,8 +14,14 @@ export function buildMessageShareOptions(root: BrainUiRoot, { message }: BuildOp
   // PNG and PDF draw the same document: the answer's text and its blocks in
   // the print theme (#46). The render page runs no JavaScript, so mermaid
   // fences are pre-rendered to inline SVG and blocks to static HTML here.
-  const rendered = () =>
-    shareMarkdown(message, {
+  const rendered = async () => {
+    const [{ renderBlockHtml, shareMarkdown }, { preRenderBrowserFences }, { loadTrackDisplay }] =
+      await Promise.all([
+        import("./share-document.js"),
+        import("../../lib/content-renderer-share.js"),
+        import("../../lib/track-display.js"),
+      ]);
+    return shareMarkdown(message, {
       renderBlock: async (block) =>
         renderBlockHtml(
           block,
@@ -28,6 +31,7 @@ export function buildMessageShareOptions(root: BrainUiRoot, { message }: BuildOp
         ),
       inlineMermaid: preRenderBrowserFences,
     });
+  };
 
   return [
     {

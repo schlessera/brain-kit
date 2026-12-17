@@ -1,4 +1,5 @@
 import type {
+  ContextSizeObservation,
   SessionHistoryMessage,
   StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -26,13 +27,18 @@ export function sendSessionHistory(
   sessionId: string,
   messages: SessionHistoryMessage[],
   stateRoom?: StateRoomObservation,
+  contextSize?: ContextSizeObservation,
 ): void {
+  // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
+  if (contextSize)
+    contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
   if (messages.length === 0) {
     sendTo(ws, {
       type: "session_history",
       sessionId,
       messages: [],
       ...(stateRoom ? { stateRoom } : {}),
+      ...(contextSize ? { contextSize } : {}),
     });
     return;
   }
@@ -46,6 +52,7 @@ export function sendSessionHistory(
       sessionId,
       messages: batch,
       ...(isFirst && stateRoom ? { stateRoom } : {}),
+      ...(isFirst && contextSize ? { contextSize } : {}),
       ...(isFirst ? {} : { append: true }),
     });
     isFirst = false;

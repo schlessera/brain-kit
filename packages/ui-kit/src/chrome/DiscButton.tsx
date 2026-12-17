@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 
 /**
  * The overlay disc: a 32px paint inside a 44px button (D52 §7).

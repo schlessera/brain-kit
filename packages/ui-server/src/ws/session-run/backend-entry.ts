@@ -672,6 +672,7 @@ export async function prepareRelayedEgress(
     controller: abortController,
     stop: (error) =>
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
+    cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
@@ -700,6 +701,17 @@ export async function prepareRelayedEgress(
       });
     },
     trust: host.originTrust,
+    // "Always allow this host" (#5687): interactive turns only, offered while the
+    // turn's principal may publish a recipient rule; voice never.
+    ...(host.networkRecipientRules && origin === "interactive" && turn.principalId
+      ? {
+          recipientRule: {
+            available: () => host.networkRecipientRules!.available(turn.principalId!),
+            commit: (principalId, confirm, binding, check) =>
+              host.networkRecipientRules!.commit(principalId, confirm, binding, check),
+          },
+        }
+      : {}),
     profile: heldProfile(run),
     origin,
     policyHash: governedHold.policy.hash,
@@ -874,6 +886,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
   const budget = governedHold && (held.admissionBudget ?? host.budgets?.receipt(turn.turnId));
+  // How the chat's previous turn ended, for this turn's owned new tail (#5690): offered until a turn's backend took it.
+  const hostNote = resumeId ? host.coordinator.peekStopNote(resumeId) : undefined;
+  if (resumeId && hostNote) held.stopNoteOffered = { sessionId: resumeId, id: hostNote.id };
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,
@@ -924,6 +939,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
         }
       : {}),
     prompt,
+    ...(hostNote ? { hostNote } : {}),
     ...(budget
       ? {
           sessionBudgetLimits: inferenceBudgetLimits(budget),

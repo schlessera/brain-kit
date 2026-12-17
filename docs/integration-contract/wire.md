@@ -1794,6 +1794,7 @@ HOST_TIMEOUT_OUTCOME_DETAIL = "host_timeout"          // exported from @schlesse
 result.outcomeDetail?: "host_stop:<cause>"            // on outcome: "cancelled"
 status.detail?: "Stopped by the host"                 // on the same turn's status: "cancelled"
 tool_result.hostStop?: HostStopCause                  // on a tool the host cut short
+tool_result.hostRefusal?: string                      // additive in 0.46.0 (#5690): the host's account of a relay refusal
 HostStopCause = "safety_recording" | "change_journal" | "approval_record" | "inbox_share" | "egress_record"
 HOST_STOP_CAUSES, HOST_STOP_OUTCOME_DETAIL_PREFIX = "host_stop:",
 hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported from @schlessera/brain-ui-sdk/protocol
@@ -1811,6 +1812,24 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
   runtime's own text, which the model received as written. For a Claude turn
   that text reads as the user refusing the tool; a client shows the host's
   stop instead.
+- **`tool_result.hostRefusal`** (additive in 0.46.0, #5690) is the host's
+  own sentence when a tool's result is a refusal by the turn's host inference
+  relay (for example WebFetch's internal model call): the result is in the
+  relay's words and the relay's own record shows it refused a model request
+  while the call was in progress. Text alone never sets it. Display only:
+  `output` is still the runtime's text (for a Claude turn, `Failed to
+  authenticate. API Error: 403 …`). The backend that owns the turn's relay
+  sets it, and the host keeps it only when it is exactly one of the
+  sentences `hostRefusalMessage` gives; a client shows it in place of
+  `output`. A client that validates
+  with `@schlessera/brain-ui-sdk/schemas` drops an unreadable value and keeps
+  the result.
+- **The model's account** (0.46.0, #5690, #6426). After a host stop (the
+  turn's time limit included), an owner's cancel or a host relay refusal, the
+  chat's next turn carries one owned new-tail line, `previousTurn: …`, worded
+  by cause, and numbered `earlierTurn1: …` lines, oldest first, for up to
+  three still-pending earlier stops the backend had not delivered; replay strips them by ownership
+  ([the ruling](../decisions/host-stop-note.md)). No frame carries them.
 - **Activity.** The turn's run ends `outcome: "error"` with a reason naming
   the cause (`Stopped by the host: …`) where it used to end `timeout`. A
   journal stop the turn's own journal raised keeps the journal's words on the
@@ -1932,6 +1951,9 @@ server → { type: "handoff_receipt", handoffId, state: "created" | "pending" | 
            sessionId? }
 MessageSource adds "handoff"
 ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
+result.contextSize?: ContextSizeObservation                                // #5695
+session_history.contextSize?: ContextSizeObservation                       // #5695
+ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifetimeMs?, ageMs? }
 ```
 
 - **Creation.** `chat_message.handoff` is honored only on a message without
@@ -2064,6 +2086,30 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   or running work moves to the destination, and creating it grants no tool
   permission. The source's history, backend, accounting and usability are
   unchanged.
+- **Context size** (additive, #5695,
+  [decision](../decisions/long-chat-notice.md)). `result` and the first
+  replacing `session_history` frame may carry `contextSize`: `promptTokens`,
+  the prompt-side tokens (input + cache read + cache creation) of the final
+  main-thread provider request of the session's last settled turn, never a
+  subagent's; `baselineTokens`, those of the session's first main-thread
+  request, whichever turn made it; `observedAt`, the host's Unix-millisecond
+  time when that turn settled; `cacheLifetimeMs`, the provider cache lifetime
+  the session last reported, absent when it never reported one; and `ageMs`,
+  how long before the frame was sent the observation was made, on the host's
+  clock (0 on `result`). A client places `observedAt` on its own clock as
+  receipt time − `ageMs` before comparing it with its own time. Tokens and
+  `ageMs` are nonnegative safe integers, the baseline and lifetime are
+  positive. A turn that made no provider request carries none and leaves the
+  retained one in place; a session that predates the record carries none at
+  all. Missing or
+  malformed observations mean unknown: they do not discard the frame or invent
+  a number, and an older observation never replaces a newer one. Appended
+  history chunks omit it. The observation is host-internal state and never
+  part of the provider-facing conversation. `LONG_CHAT_STEP_TOKENS`,
+  `CACHE_LIFETIME_FALLBACK_MS`, `longChatStep`, `longChatIdle`,
+  `longChatNotice`, `longChatCopy` and `approximateTokens` in
+  `@schlessera/brain-ui-sdk/protocol` state when the client offers a handoff
+  and what it says; nothing here changes admission. Older clients ignore it.
 - **Tolerance.** Older hosts ignore the field and frames: a handoff
   `chat_message` starts an ordinary new chat, and the client receives no
   `handoff_*` frame. Older clients drop the new frames, read `source:
@@ -5097,6 +5143,65 @@ complete, never bypass `network.deny` or voice restrictions, and can be revoked
 through the HTTP grant routes (affecting later connections only). Nothing here
 enters provider history.
 
+
+<a id="standing-recipient-rule-from-a-network-card-additive-0460-5687"></a>
+
+## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
+
+A tainted interactive `Network` card may offer "Always allow this host": its
+`network` offer carries `recipientRule: true` (`NetworkApprovalOffer`). The host
+sets it only for a non-managed destination whose host is already canonical, with
+complete safety coverage, on a turn whose principal may publish a trust rule
+(password-mode owner signed in by password or passkey, Linux preparation and
+origin enforcement). `NetworkApprovalScope` is unchanged; older clients ignore
+the field.
+
+The choice takes two server steps:
+
+```
+client → { type: "network_rule_prepare", toolUseId, turnId?, revision? }
+host   → { type: "network_rule_review", toolUseId, turnId?, review?, refused? }
+client → { type: "tool_approval", toolUseId, turnId?, revision?, channel: "card",
+           networkRule: { requestId, reviewId, reviewedBytesHash } }
+```
+
+`network_rule_prepare` saves nothing and leaves the card pending. The host
+reads the destination from its own offer, never the frame, and answers only the
+asking socket. `review` (`NetworkRuleReview`) carries the confirm's identity
+(`requestId`, `reviewId`, `reviewedBytesHash`), the canonical `authority`
+(`host:port`, punycode), the `selector` saved (`tunnel_authority` or
+`web_origin`, with `scheme` for the latter) and `expiresAt`. `refused.code` is
+`unknown` (no such card for this account), `unavailable`, `stale_revision`,
+`unauthorized`, `rule_conflict` (a rule for this exact selector exists),
+`rule_refused` (the policy cannot take another rule), `review_stale` (sent in
+answer to a confirm whose review the policy has moved past: the card stays
+pending and needs a fresh review), `review_expired` (likewise, for a review
+past its 15 minutes), `provenance_unavailable`,
+`enforcement_unavailable` or another Settings error code.
+
+A `tool_approval` carrying `networkRule` (`NetworkRuleConfirm`, a strict object)
+never also carries `networkScope`. The host applies it only when the card
+offers `recipientRule`, the answering principal may publish now, the channel is
+not voice and the review was prepared by that principal for that very card;
+otherwise it settles nothing and redelivers the card, as for an unadvertised
+scope. A review prepared against a policy that has since changed (another rule
+saved) or already used is refused the same way, with `network_rule_review`
+`refused.code: "review_stale"` sent to the answering socket, and one whose
+15 minutes ran out with `refused.code: "review_expired"`. Applied, it publishes the reviewed rule (`recipientWhileRestricted: true`,
+`incomingContent: false`) through the protected Settings writer. Only a proved,
+enforced publication that now covers the destination admits the waiting
+connection, as a rule admission; the card then settles with `tool_resolution`
+`outcome: "granted"` and `reason: "Always allowed · <authority>"`. Any other
+outcome expires the card and admits nothing: a publication that failed, is
+unknown, is not enforced or does not cover the destination expires it with
+`expiryCause: "grant_storage_failed"` and a reason that says nothing was
+allowed; a card whose evidence, recording or authority changed first expires
+with `safety_changed`, and one whose connection stopped waiting (before or
+after the publication) with `operation_cancelled`, as any Network card does. Publishing bumps the trust revision, so
+other pending cards whose admission depends on it settle or are withdrawn as
+for any trust change. The rule appears in Settings → Security like any other
+and its removal affects later connections only. Nothing here enters provider
+history.
 
 ## Google read approvals (additive, #4207)
 

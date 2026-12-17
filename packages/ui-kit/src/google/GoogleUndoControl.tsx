@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { Button } from "../primitives/Button.js";
-import { accent, color } from "../tokens.js";
+import { accent, color } from "../var-tokens.js";
 import type { GoogleReadOperation } from "./GoogleReadApprovalCard.js";
 import { GoogleReadAnsweredLine, type GoogleReadAnsweredEntry } from "./GoogleReadAnsweredLine.js";
 import { RequestScope, useRequestHold } from "./shared.js";

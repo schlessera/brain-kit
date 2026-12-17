@@ -22,7 +22,7 @@ import { useBrainApi, useBrainUiRoot, useRootStore } from "../../root-context.js
 import { RunOrbit, openRecordedAgent, useOrbitAgents } from "./run-orbit.js";
 import { cn } from "../../lib/utils.js";
 import { CopyButton } from "../chat/copy-button.js";
-import { formatRelativeTime } from "../chat/tool-views.js";
+import { formatRelativeTime } from "../../lib/format-time.js";
 import { formatDuration } from "../../lib/duration.js";
 import {
   SpanEventBlock,
@@ -34,7 +34,8 @@ import {
 } from "./span-bits.js";
 import { RunLanes } from "./run-lanes.js";
 import { RunRollupReceipt } from "./activity-views.js";
-import { ReportButton, reportButtonName, type ActivityReportRequest } from "./activity-report.js";
+import type { ActivityReportRequest } from "./activity-report.js";
+import { ReportButton, reportButtonName } from "./activity-report-button.js";
 import { rollupReportRun, type ReportRecord, type ReportRun } from "../../lib/activity-report.js";
 
 /**

@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { IconButton, Overlay, TextButton } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Loader2, Search, SlidersHorizontal, X } from "../icons.js";
 import type { BrainSearchHit } from "../../lib/api-client.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
@@ -29,7 +29,7 @@ const DEPTHS = [1, 2, 3] as const;
  * This is the container (S7): every option reads and writes the graph
  * store; the form primitives are `graph-form.tsx`, on the kit.
  */
-export function GraphControls() {
+export const GraphControls = memo(function GraphControls() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const laptop = useMediaQuery(LAPTOP_QUERY);
   if (laptop) return null;
@@ -55,10 +55,10 @@ export function GraphControls() {
       </Overlay>
     </>
   );
-}
+});
 
 /** The per-mode form. Shared by the phone sheet and the D6 column. */
-export function ControlsBody() {
+export const ControlsBody = memo(function ControlsBody() {
   const mode = useGraphStore((s) => s.mode);
   return (
     <div className="flex flex-col gap-4">
@@ -70,7 +70,7 @@ export function ControlsBody() {
       {mode === "maintenance" && <MaintenanceControls />}
     </div>
   );
-}
+});
 
 /** The four colourings, in the design's order. */
 const COLOUR_RULES: { value: DiscoveryColorBy; label: string }[] = [

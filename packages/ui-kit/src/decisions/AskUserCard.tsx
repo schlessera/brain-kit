@@ -6,7 +6,7 @@ import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { ChoiceOption } from "../rows/ChoiceOption.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /**
  * The inline "Brain needs your input" card.

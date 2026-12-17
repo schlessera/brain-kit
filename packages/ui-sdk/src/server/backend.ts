@@ -143,11 +143,17 @@ export interface NetworkCardController {
     | { action: "settle_allowed"; reason: string };
   /** Final synchronous revalidation before settling a reply. */
   revalidate(expectedRevision?: string): string | null;
-  /** Host-side grant persistence and sibling settlement for a chosen network scope (#3595). */
+  /**
+   * Host-side grant persistence and sibling settlement for a chosen network
+   * scope (#3595). With `rule`, the confirmed "Always allow this host" review
+   * (#5687): the host publishes that exact reviewed rule, and only a proved,
+   * enforced publication that now covers this destination admits it.
+   */
   commitScope?(
     scope: import("../protocol.js").NetworkApprovalScope | undefined,
     principalId: string,
     stillClaimed?: () => boolean,
+    rule?: import("../protocol.js").NetworkRuleConfirm,
   ): Promise<
     | {
         ok: true;
@@ -668,6 +674,22 @@ export type BackendActivityEvent =
     }
   | { kind: "first_request_cache"; usage: import("../protocol.js").FirstRequestCacheUsage }
   | {
+      /**
+       * Prompt-side tokens of one main-thread provider request as it started
+       * (#5695): never a subagent's, a title's or a helper's. The host keeps a
+       * turn's last one as the session's context-size observation; nothing of
+       * it enters the provider-facing conversation.
+       */
+      kind: "main_request_context";
+      /** Input + cache read + cache creation tokens. */
+      promptTokens: number;
+      /**
+       * The cache lifetime this request wrote, from the provider's
+       * cache-creation split; absent when it wrote none or did not say.
+       */
+      cacheLifetimeMs?: number;
+    }
+  | {
       /** Executing main model, never inferred from helper usage. Scoped to this startTurn bridge. */
       kind: "main_model";
       model: string;
@@ -942,6 +964,14 @@ export interface StartTurnRequest {
   sessionBudgetLimits?: string;
   /** @internal Actionable threshold notices, delivered only as owned new tail context. */
   budgetContext?: string;
+  /**
+   * @internal How the chat's previous turn ended, when the host stopped it, the owner cancelled it or the host relay
+   * refused its model request (#5690): one host note, delivered once as owned new tail context, never in the append.
+   * `id` names the stop it describes, so a note the host offers again after a failed turn reaches the model once.
+   * `earlier` holds still-pending notes from the stops before, oldest first, which the turns that ended since may or
+   * may not have delivered: a backend queues each under its own `id` and its owned store skips one it delivered.
+   */
+  hostNote?: { id: string; text: string; earlier?: readonly { id: string; text: string }[] };
   /** @internal Host-prepared native immutable input owner; non-governed workers retain one reference per child. */
   workerStartupView?: import("./host-types.js").WorkerStartupView;
   /** @internal Parent-owned lifecycle control; never serialized into a worker. */

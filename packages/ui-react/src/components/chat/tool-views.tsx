@@ -20,17 +20,18 @@ import { DiffBlock } from "@schlessera/brain-ui-kit";
 import type { ToolCall } from "../../stores/chat-store.js";
 import { cn } from "../../lib/utils.js";
 import { CopyButton, useEnclosingCopy } from "./copy-button.js";
-import { linkifyPaths, FileLink } from "./brain-markdown.js";
-import { MarkdownContent } from "./markdown-content.js";
+import { linkifyPaths, FileLink } from "./brain-markdown-links.js";
+import { MarkdownContentView } from "./markdown-content-view.js";
 import { isInternalRepoPath } from "../../stores/file-store.js";
-import { GET_LOCATION_TOOL_NAME, normalizeToolName } from "../../lib/tool-names.js";
+import { GET_LOCATION_TOOL_NAME, getToolLabel, normalizeToolName } from "../../lib/tool-names.js";
 import { computeDiffRows, diffText } from "../../lib/diff.js";
-import { formatRelativeTime } from "../../lib/format-time.js";
 import { formatDuration } from "../../lib/duration.js";
 
 // Re-exported so existing imports of the diff engine from this module keep working.
 export { computeDiffRows, diffText };
-export { formatRelativeTime };
+export { formatTokenCount } from "../../lib/format-tokens.js";
+export { getToolLabel };
+export { getTouchedFile } from "./touched-file.js";
 
 // ============================================================
 // Shared helpers
@@ -73,13 +74,6 @@ function fileLabel(path: string): ReactNode {
   return <span title={path}>{path}</span>;
 }
 
-/** Compact token count: 1234 → "1k", 2_345_678 → "2.3M". */
-export function formatTokenCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-  return String(n);
-}
-
 export function countLines(text: string): number {
   let n = 1;
   for (let i = 0; i < text.length; i++) if (text[i] === "\n") n++;
@@ -108,18 +102,6 @@ const toolIcons: Record<string, typeof Terminal> = {
 
 export function getToolIcon(name: string): typeof Terminal {
   return toolIcons[normalizeToolName(name)] || Terminal;
-}
-
-/**
- * Display name for a tool. In-process MCP tools stream as
- * `mcp__<server>__<tool>`; show just the bare tool name in the timeline.
- */
-export function getToolLabel(name: string): string {
-  if (name.startsWith("mcp__")) {
-    const parts = name.split("__");
-    return parts[parts.length - 1] || name;
-  }
-  return name;
 }
 
 /** Extract a short inline summary from tool input for at-a-glance context. */
@@ -199,17 +181,6 @@ export function getOutputMeta(tool: ToolCall): string | null {
     parts.push(formatDuration(tool.endedAt - tool.startedAt));
   }
   return parts.length ? parts.join(" · ") : null;
-}
-
-/** File a tool writes to — used for the "N files touched" group summary. */
-export function getTouchedFile(tool: ToolCall): string | null {
-  if (tool.name === "Edit" || tool.name === "Write") {
-    return str(tool.input?.file_path);
-  }
-  if (tool.name === "NotebookEdit") {
-    return str(tool.input?.notebook_path);
-  }
-  return null;
 }
 
 // ============================================================
@@ -312,7 +283,7 @@ export function WriteFileView({ tool }: { tool: ToolCall }) {
     <div className="overflow-hidden rounded-md border border-border-subtle">
       <PathHeader path={path} badge={`${countLines(content)} lines`} />
       <div className="max-h-64 overflow-y-auto [&_pre]:!my-0 [&_pre]:rounded-none [&_pre]:border-0 [&_pre]:bg-background/60 [&_pre]:p-2 [&_pre]:text-[11px]">
-        <MarkdownContent content={`${fence}${ext}\n${content}\n${fence}`} />
+        <MarkdownContentView content={`${fence}${ext}\n${content}\n${fence}`} />
       </div>
     </div>
   );
@@ -484,7 +455,7 @@ export function ToolOutputView({ tool }: { tool: ToolCall }) {
       return (
         <ClampedBox lineLabel={`${countLines(output)} lines`}>
           <div className="rounded-md bg-background/60 p-3 text-[13px]">
-            <MarkdownContent content={output} />
+            <MarkdownContentView content={output} />
           </div>
         </ClampedBox>
       );

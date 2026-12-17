@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { classifyLink, refusalSentence } from "../links.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 /** Shared label/detail/host anatomy for rating and ranking rows. */
 export function DecisionRowText(p: {

@@ -289,6 +289,10 @@ export interface TurnFields {
    * ended the turn first. Keyed like `timedOutTurnId`.
    */
   hostStop?: { readonly turnId: string; readonly cause: HostStopCause };
+  /** The turn the owner cancelled (#5690): set by the owner's cancel, never by a host-side one. Keyed like `hostStop`. */
+  ownerCancelledTurnId?: string;
+  /** The turn's tool calls and relay refusal, for the next turn's host note (#5690). Keyed by its own `turnId`. */
+  stopLedger?: import("./stop-note.js").TurnStopLedger;
   /**
    * Terminal disposition of the CURRENT turn's `result` frame, when one has
    * streamed. Backends RESOLVE startTurn for runtime failures (the failure
@@ -599,6 +603,9 @@ const ASK_KINDS: readonly AskKind[] = [
   "ask_user_form",
 ];
 
+/** Chats whose host note about a stopped turn waits for their next turn (#5690): far more than run at once. */
+const STOP_NOTES_KEPT = 1024;
+
 /**
  * Mutable turn state for one ws host: the running session slots and every
  * pending interactive round-trip. This used to be six module-level globals
@@ -640,6 +647,8 @@ export class TurnCoordinator {
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
+  /** Each chat's host note about how its last turn ended, until its next turn request takes it (#5690). */
+  readonly #stopNotes = new Map<string, import("./stop-note.js").StopNote>();
 
   constructor(options: TurnCoordinatorOptions = {}) {
     this.#log = options.log;
@@ -1157,6 +1166,8 @@ export class TurnCoordinator {
       always?: boolean;
       channel?: ApprovalChannel;
       networkScope?: NetworkApprovalScope;
+      /** What the answer did, when the default receipt would misname it (#5687). */
+      reason?: string;
     },
   ): boolean {
     if (this.#claimedApprovals.get(toolUseId) !== claimed) return false;
@@ -1173,6 +1184,7 @@ export class TurnCoordinator {
       sessionId: approvalSession(claimed.request, claimed.turn),
       ...(response.channel ? { channel: response.channel } : {}),
       ...(response.networkScope ? { networkScope: response.networkScope } : {}),
+      ...(response.reason ? { reason: response.reason } : {}),
     });
     claimed.resolve(decision, response);
     return true;
@@ -1407,10 +1419,43 @@ export class TurnCoordinator {
     turn.abortController.abort();
   }
 
+  /**
+   * Keep the host note about how `sessionId`'s last turn ended for its next turn requests (#5690), replacing any
+   * earlier one. Bounded: the oldest chat's drops.
+   */
+  setStopNote(sessionId: string, note: import("./stop-note.js").StopNote): void {
+    this.#stopNotes.delete(sessionId);
+    this.#stopNotes.set(sessionId, note);
+    if (this.#stopNotes.size > STOP_NOTES_KEPT)
+      this.#stopNotes.delete(this.#stopNotes.keys().next().value!);
+  }
+
+  /**
+   * The host note `sessionId`'s next turn request carries (#5690). It stays until a turn that carried it ends with its
+   * backend call resolved (`settleStopNote`): a turn whose backend rejected before taking it offers it again, and the
+   * backend's owned store delivers one `id` once.
+   */
+  peekStopNote(sessionId: string): import("./stop-note.js").StopNote | undefined {
+    return this.#stopNotes.get(sessionId);
+  }
+
+  /** The backend took note `id` for `sessionId` (#5690); a later note under the chat stays. */
+  settleStopNote(sessionId: string, id: string): void {
+    if (this.#stopNotes.get(sessionId)?.id === id) this.#stopNotes.delete(sessionId);
+  }
+
   /** Record now, or retain the actor across the pre-recorder startup window. */
   recordCancellation(turn: RunningTurn, principalId: string): void {
+    // The owner's own Stop (#5690): its note never says the host stopped the turn.
+    turn.ownerCancelledTurnId = turn.turnId;
     if (turn.recorder) turn.recorder.recordCancellation(principalId);
     else turn.pendingCancellationPrincipalIds.push(principalId);
+  }
+
+  /** The owner denied tool call `toolUseId` of turn `turnId` on its card (#5690): its refusal is the owner's. */
+  ownerDenied(turnId: string, toolUseId: string): boolean {
+    const record = this.#resolvedApprovals.get(toolUseId);
+    return record?.turnId === turnId && record.outcome === "denied";
   }
 
   /** The terminal host receipt distinguishes an expired card from an owner denial (#5685). */

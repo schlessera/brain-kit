@@ -14,7 +14,7 @@ import { Icon } from "../primitives/Icon.js";
 import { Callout } from "../primitives/Callout.js";
 import { Label } from "../primitives/Label.js";
 import { Surface } from "../primitives/Surface.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import {
   CLASS_WORDS,
   GOOGLE_SETTINGS_CLASS_MODES,

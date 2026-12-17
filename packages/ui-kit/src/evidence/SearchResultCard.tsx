@@ -11,7 +11,7 @@ import {
 } from "../internal/GhostText.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ViewState } from "../types.js";
 
 /**

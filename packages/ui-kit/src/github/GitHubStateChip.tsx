@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { STATES, stateWord, type GitHubState } from "./shared.js";
 
 /**

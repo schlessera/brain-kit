@@ -13,7 +13,7 @@ import {
 import { Icon } from "../primitives/Icon.js";
 import { StatusDot } from "../primitives/StatusDot.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { QueueState, Tone, ViewState } from "../types.js";
 
 /**

@@ -1,6 +1,7 @@
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { deadlineClientError } from "./native-release-observation.js";
 
 /** The native fixture's append-only, newline-committed JSONL observations. */
 export class NativeEventLog {
@@ -10,6 +11,43 @@ export class NativeEventLog {
     private readonly path: string,
     private readonly artifacts: string,
   ) {}
+
+  queuedRefreshComplete(retainIndexNamespace: boolean, expired: boolean): boolean {
+    const events = this.read("queued-refresh");
+    const failed = events.find((row) => row.kind === "automatic_index_failed");
+    if (failed) {
+      // Throwing closes the host, which cancels a queued refresh. Only the
+      // retained-namespace control expects the first index to fail. Let the
+      // second settle, then report the original error even if recovery failed
+      // or never started. The parent verifies recovery independently (#5727).
+      if (
+        retainIndexNamespace &&
+        failed.ordinal === 1 &&
+        deadlineClientError(failed.error) &&
+        !expired &&
+        !events.some(
+          (row) =>
+            row.ordinal === 2 &&
+            (row.kind === "automatic_index_finished" || row.kind === "automatic_index_failed"),
+        )
+      )
+        return false;
+      throw Error(`NATIVE_AUTOMATIC_INDEX_COMPLETED: ${failed.error}`);
+    }
+    const warm = events.find((row) => row.kind === "worker_exit" && row.attempt === 2);
+    // index() acquires its complete native input after this observed invocation.
+    return (
+      warm !== undefined &&
+      events.some(
+        (start) =>
+          start.kind === "automatic_index_started" &&
+          start.at > warm.at &&
+          events.some(
+            (end) => end.kind === "automatic_index_finished" && end.ordinal === start.ordinal,
+          ),
+      )
+    );
+  }
 
   read(phase: string, final = false): Record<string, any>[] {
     const before = statSync(this.path);

@@ -711,11 +711,73 @@ a.bk-plink:focus-visible {
   .answer-suggestions {
     animation: answer-suggestions-in 150ms ease-out;
   }
+  .bk-enter-fade-up {
+    animation: bk-fade-up-8 400ms ease-out both;
+  }
+  .bk-enter-fade-up-fast {
+    animation: bk-fade-up-8 300ms ease-out both;
+  }
+  .bk-enter-banner {
+    animation: bk-fade-down-24 200ms ease-out both;
+  }
+  .bk-enter-pop {
+    animation: bk-fade-up-4 150ms ease-out both;
+  }
+  .bk-enter-row {
+    animation: bk-fade-up-2 150ms ease-out both;
+  }
+  .bk-enter-message {
+    animation: bk-fade-up-6 200ms ease-out both;
+  }
+  .bk-enter-detail {
+    animation: answer-suggestions-in 150ms ease-out both;
+  }
+}
+
+[data-motion="reduce"] .answer-suggestions,
+[data-motion="reduce"] .bk-enter-fade-up,
+[data-motion="reduce"] .bk-enter-fade-up-fast,
+[data-motion="reduce"] .bk-enter-banner,
+[data-motion="reduce"] .bk-enter-pop,
+[data-motion="reduce"] .bk-enter-row,
+[data-motion="reduce"] .bk-enter-message,
+[data-motion="reduce"] .bk-enter-detail {
+  animation: none;
 }
 
 @keyframes answer-suggestions-in {
   from {
     opacity: 0;
+  }
+}
+@keyframes bk-fade-up-8 {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes bk-fade-up-6 {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes bk-fade-up-4 {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes bk-fade-up-2 {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+@keyframes bk-fade-down-24 {
+  from {
+    opacity: 0;
+    transform: translateY(-24px);
   }
 }
 

@@ -3,7 +3,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { warnOnce } from "../internal/dev.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { SuggestionTone } from "../types.js";
 
 /**

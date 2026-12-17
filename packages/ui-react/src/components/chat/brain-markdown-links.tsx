@@ -312,57 +312,85 @@ interface PathMatch {
 }
 
 export function scanBarePaths(text: string): PathMatch[] {
+  const hasSlash = text.includes("/");
+  const hasWiki = text.includes("[[");
+  if (!hasSlash && !hasWiki) return [];
+
   const out: PathMatch[] = [];
-  BARE_FILE_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = BARE_FILE_RE.exec(text)) !== null) {
-    const path = m[1].replace(/^\.\//, "");
-    if (isInternalRepoPath(path)) {
+  if (hasSlash) {
+    if (text.includes(".")) {
+      BARE_FILE_RE.lastIndex = 0;
+      while ((m = BARE_FILE_RE.exec(text)) !== null) {
+        const path = m[1].replace(/^\.\//, "");
+        if (isInternalRepoPath(path)) {
+          out.push({
+            start: m.index,
+            end: BARE_FILE_RE.lastIndex,
+            path,
+            kind: "file",
+          });
+        }
+      }
+    }
+    BARE_DIR_RE.lastIndex = 0;
+    while ((m = BARE_DIR_RE.exec(text)) !== null) {
+      const path = m[1].replace(/^\.\//, "");
+      if (isInternalRepoDir(path)) {
+        out.push({
+          start: m.index,
+          end: BARE_DIR_RE.lastIndex,
+          path,
+          kind: "dir",
+        });
+      }
+    }
+  }
+  if (hasWiki) {
+    WIKILINK_RE.lastIndex = 0;
+    while ((m = WIKILINK_RE.exec(text)) !== null) {
+      // An empty target names nothing: its text stays as written.
+      if (!m[1].trim()) continue;
       out.push({
         start: m.index,
-        end: BARE_FILE_RE.lastIndex,
-        path,
-        kind: "file",
+        end: WIKILINK_RE.lastIndex,
+        kind: "wikilink",
+        target: m[1].trim(),
+        label: m[2]?.trim(),
       });
     }
   }
-  BARE_DIR_RE.lastIndex = 0;
-  while ((m = BARE_DIR_RE.exec(text)) !== null) {
-    const path = m[1].replace(/^\.\//, "");
-    if (isInternalRepoDir(path)) {
-      out.push({
-        start: m.index,
-        end: BARE_DIR_RE.lastIndex,
-        path,
-        kind: "dir",
-      });
+  if (out.length === 0) return out;
+
+  if (out.length > 1) out.sort((a, b) => a.start - b.start);
+
+  let outside: PathMatch[];
+  if (text.includes("://")) {
+    // Addresses come sorted and disjoint, candidates sorted by start: one
+    // forward pass decides each candidate, so many of both stay linear.
+    const addresses: Array<[number, number]> = [];
+    URL_TOKEN_RE.lastIndex = 0;
+    while ((m = URL_TOKEN_RE.exec(text)) !== null) {
+      addresses.push([m.index, m.index + m[0].length]);
     }
+    if (addresses.length > 0) {
+      outside = [];
+      let next = 0;
+      for (const cand of out) {
+        while (next < addresses.length && addresses[next]![1] <= cand.start) next++;
+        // A wikilink names its target inside its brackets; only a bare path can
+        // sit inside an address.
+        const inAddress = next < addresses.length && addresses[next]![0] < cand.end;
+        if (cand.kind === "wikilink" || !inAddress) outside.push(cand);
+      }
+    } else {
+      outside = out;
+    }
+  } else {
+    outside = out;
   }
-  WIKILINK_RE.lastIndex = 0;
-  while ((m = WIKILINK_RE.exec(text)) !== null) {
-    // An empty target names nothing: its text stays as written.
-    if (!m[1].trim()) continue;
-    out.push({
-      start: m.index,
-      end: WIKILINK_RE.lastIndex,
-      kind: "wikilink",
-      target: m[1].trim(),
-      label: m[2]?.trim(),
-    });
-  }
-  out.sort((a, b) => a.start - b.start);
-  // Addresses come sorted and disjoint, candidates sorted by start: one
-  // forward pass decides each candidate, so many of both stay linear.
-  const addresses = [...text.matchAll(URL_TOKEN_RE)].map((u) => [u.index, u.index + u[0].length]);
-  const outside: PathMatch[] = [];
-  let next = 0;
-  for (const cand of out) {
-    while (next < addresses.length && addresses[next]![1] <= cand.start) next++;
-    // A wikilink names its target inside its brackets; only a bare path can
-    // sit inside an address.
-    const inAddress = next < addresses.length && addresses[next]![0] < cand.end;
-    if (cand.kind === "wikilink" || !inAddress) outside.push(cand);
-  }
+
+  if (outside.length <= 1) return outside;
 
   // Drop overlapping matches — keep the first (earlier) when ranges collide
   const merged: PathMatch[] = [];
