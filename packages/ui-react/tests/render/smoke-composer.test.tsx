@@ -35,6 +35,7 @@ import {
 import {
   HistoryRow,
   IntentCard,
+  intentWhen,
   LiveRunCard,
   RunRollupReceipt,
   toolState,
@@ -138,6 +139,11 @@ describe("activity views", () => {
     );
     expect(stuck.getByText("Stuck")).toBeTruthy();
     stuck.unmount();
+  });
+
+  test("an intent's time is when its job last failed, or when it was raised (#5699)", () => {
+    expect(intentWhen({ createdAt: 10, lastFailedAt: 90 })).toBe(90);
+    expect(intentWhen({ createdAt: 10 })).toBe(10);
   });
 
   test("a failing job's intent shows its latest error tail; one without a tail shows none (#5699)", () => {

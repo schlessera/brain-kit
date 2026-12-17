@@ -1414,3 +1414,185 @@ describe("review round 5 on #6381 (#5699)", () => {
     }
   });
 });
+
+describe("review round 6 on #6381 (#5699)", () => {
+  const notice = (db: Db, runId: string, job: string, acknowledged: number, at: number) =>
+    db
+      .query(
+        `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+         VALUES (?, 'failure', ?, ?, 'Open to see the run.', 'sent', ?, ?, ?) RETURNING id`,
+      )
+      .get(runId, `failure:${job}`, `${job} failed`, acknowledged, at, at) as { id: number };
+  const acknowledgedOf = (db: Db, id: number) =>
+    (
+      db.query("SELECT acknowledged FROM notification_intents WHERE id = ?").get(id) as {
+        acknowledged: number;
+      }
+    ).acknowledged;
+  /** A run whose span and changes were pruned before the notifier saw them; its rollup remains. */
+  const pruned = (db: Db, store: ActivityStore, runId: string) => {
+    store.rollupRun(runId);
+    db.query("DELETE FROM activity_spans WHERE run_id = ?").run(runId);
+    db.query("DELETE FROM activity_changes WHERE run_id = ?").run(runId);
+  };
+
+  test("a new outage after an unseen recovery is raised even when its run is still in progress", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      for (let day = 0; day < 3; day++) run(db, store, "scrape", T0 + day * DAY);
+      await tick(T0 + 2 * DAY + 60_000);
+      const old = notifier.inbox()[0]!.id;
+      pruned(db, store, run(db, store, "scrape", T0 + 3 * DAY, { status: "success" }));
+      pruned(
+        db,
+        store,
+        run(db, store, "scrape", T0 + 4 * DAY, { status: "running", outcome: "interrupted" }),
+      );
+      run(db, store, "scrape", T0 + 5 * DAY, { status: "running", outcome: "interrupted" });
+      const before = pushes.length;
+      await tick(T0 + 5 * DAY + HOUR);
+      const inbox = notifier.inbox();
+      expect(inbox.map((i) => i.failures)).toEqual([1]);
+      expect(inbox[0]!.id).not.toBe(old);
+      expect(pushes.length).toBe(before + 1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the counted failure is linked by its rollup when its span was pruned", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      const counted = run(db, store, "scrape", T0, { status: "running", outcome: "interrupted" });
+      pruned(db, store, counted);
+      run(db, store, "scrape", T0 + DAY, { status: "running", outcome: "interrupted" });
+      await notifier.tick(T0 + DAY + HOUR);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual([counted]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("whether the owner watched is asked of the run the item opens", async () => {
+    for (const [watchedRun, pushed] of [
+      [`cron-scrape-${T0}`, 0],
+      [`cron-scrape-${T0 + DAY}`, 1],
+    ] as const) {
+      const { db, store, pushes, tick } = setup({ watched: (scope) => scope.runId === watchedRun });
+      try {
+        run(db, store, "scrape", T0, { status: "running", outcome: "interrupted" });
+        await tick(T0 + HOUR);
+        run(db, store, "scrape", T0 + DAY, { status: "running", outcome: "interrupted" });
+        await tick(T0 + DAY + HOUR);
+        expect(pushes).toHaveLength(pushed);
+      } finally {
+        db.close();
+      }
+    }
+  });
+
+  test("a success known only from its rollup settles a span-only job's old notice", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      const sync = (runId: string, at: number, outcome: "error" | "success") => {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, { outcome, endedAt: at + 1000 });
+        store.rollupRun(runId);
+      };
+      sync("s-1", T0, "error");
+      const { id } = notice(db, "s-1", "ui-sync", 0, T0 + 60_000);
+      await notifier.tick(T0 + 60_000);
+      sync("s-2", T0 + DAY, "success");
+      pruned(db, store, "s-2");
+      await notifier.tick(T0 + DAY + 60_000);
+      expect(acknowledgedOf(db, id)).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a compute failure named like the job leaves the job's old notice alone", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      const first = run(db, store, "scrape", T0);
+      store.rollupRun(first);
+      const { id } = notice(db, first, "scrape", 0, T0 + 60_000);
+      await tick(T0 + 60_000);
+      store.startSpan({
+        spanId: "compute-1",
+        runId: "compute-1",
+        name: "compute",
+        kind: "tool",
+        origin: "compute",
+        sessionId: "voyage",
+        jobName: "scrape",
+        startedAt: T0 + HOUR,
+      });
+      store.endSpan("compute-1", { outcome: "error", endedAt: T0 + HOUR + 1000 });
+      await tick(T0 + HOUR + 60_000);
+      expect(acknowledgedOf(db, id)).toBe(0);
+      expect(notifier.inbox().map((i) => i.runId)).toContain("compute-1");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an id of digits alone is the same id as a hex one", () => {
+    expect(errorSignature("fatal: bad object 1234ab78")).toBe(
+      errorSignature("fatal: bad object 12345678"),
+    );
+  });
+
+  test("a span-only count says older failures may be missing, not that it covers a week", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      for (const [runId, at] of [
+        ["s-1", T0],
+        ["s-2", T0 + 9 * DAY],
+      ] as const) {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, {
+          outcome: "error",
+          reason: "push rejected",
+          endedAt: at + 1000,
+        });
+        await tick(at + 60_000);
+        if (runId === "s-1") db.query("DELETE FROM activity_spans WHERE run_id = 's-1'").run();
+      }
+      expect(notifier.inbox()[0]!.body).toBe(
+        "Failed 2 times in a row over 9 days. Activity keeps 7 days of detail, so older failures may be missing. Open to see the run.",
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an item says when its job last failed", async () => {
+    const { db, store, notifier } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      await notifier.tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + 3 * DAY);
+      await notifier.tick(T0 + 3 * DAY + 60_000);
+      expect(notifier.inbox()[0]!.lastFailedAt).toBe(T0 + 3 * DAY);
+    } finally {
+      db.close();
+    }
+  });
+});
