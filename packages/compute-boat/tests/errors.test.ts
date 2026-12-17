@@ -9,9 +9,8 @@ import { describe, expect, test } from "bun:test";
 
 import type { AllocateOutcome } from "@schlessera/brain";
 
-import { MAX_ATTEMPTS, MAX_WAIT_MS } from "../src/client";
 import { fakeBoat, type Fault } from "./helpers/fake-boat";
-import { contextFor, instantProvider, KEY } from "./helpers/context";
+import { contextFor, instantProvider, KEY, scriptedBoat } from "./helpers/context";
 
 const shape = (o: AllocateOutcome) => (o.kind === "refused" ? `refused ${o.code}` : o.kind);
 
@@ -64,7 +63,7 @@ describe("allocation errors", () => {
     ]);
     expect([hour.outcome, hour.creates]).toEqual(["refused provider_unavailable", 1]);
     const minute = await allocateWith(
-      Array(MAX_ATTEMPTS).fill({
+      Array(5).fill({
         status: 429,
         code: "rate_limited",
         extra: { window: "minute", retryAfterSeconds: 12 },
@@ -87,7 +86,7 @@ describe("allocation errors", () => {
     );
     expect([ip.outcome, ip.creates, ip.waits]).toEqual([
       "refused provider_unavailable",
-      MAX_ATTEMPTS,
+      3,
       [4000, 4000],
     ]);
     const header = await allocateWith([
@@ -99,8 +98,8 @@ describe("allocation errors", () => {
     );
     expect([capacity.outcome, capacity.creates, capacity.waits]).toEqual([
       "refused provider_unavailable",
-      MAX_ATTEMPTS,
-      [MAX_WAIT_MS, MAX_WAIT_MS],
+      3,
+      [30_000, 30_000],
     ]);
     const outOfCapacity = await allocateWith([
       { status: 503, code: "out_of_capacity", extra: { retryAfterSeconds: 2 } },
@@ -118,11 +117,20 @@ describe("allocation errors", () => {
 
   test("an in-progress key is retried under the same key, then left uncertain", async () => {
     const r = await allocateWith(Array(5).fill({ status: 409, code: "idempotency_in_progress" }));
-    expect([r.outcome, r.creates]).toEqual(["uncertain", MAX_ATTEMPTS]);
-    const keys = new Set(
-      r.fake.requests.filter((q) => q.route === "create").map((q) => q.headers["idempotency-key"]),
-    );
-    expect(keys.size).toBe(1);
+    expect([r.outcome, r.creates]).toEqual(["uncertain", 3]);
+    const creates = r.fake.requests.filter((q) => q.route === "create");
+    expect(creates.map((q) => q.headers["idempotency-key"])).toEqual([
+      "job-ithaca",
+      "job-ithaca",
+      "job-ithaca",
+    ]);
+    expect(creates.map((q) => q.body)).toEqual(Array(3).fill(creates[0]!.body));
+    expect(JSON.parse(creates[0]!.body)).toEqual({
+      labels: { "brain-kit/key": "job-ithaca", "brain-kit/instance": "boat-small" },
+      ttlSeconds: 600,
+      noEnv: true,
+      snapshots: false,
+    });
   });
 
   test("a timeout, a 5xx or a lost connection is retried under the same key, then uncertain", async () => {
@@ -132,7 +140,7 @@ describe("allocation errors", () => {
       { status: 504, code: "gateway_timeout" },
     ] as Fault[]) {
       const r = await allocateWith(Array(5).fill(fault));
-      expect([r.outcome, r.creates]).toEqual(["uncertain", MAX_ATTEMPTS]);
+      expect([r.outcome, r.creates, r.waits]).toEqual(["uncertain", 3, [500, 1000]]);
     }
     const recovered = await allocateWith(["network"]);
     expect([recovered.outcome, recovered.creates, recovered.fake.created()]).toEqual(["ok", 2, 1]);
@@ -213,7 +221,7 @@ describe("command and file errors", () => {
     expect(await exec({ status: 409, code: "sandbox_starting" })).toEqual({ kind: "ok", sent: 2 });
     expect(await exec({ status: 409, code: "sandbox_starting" }, 5)).toEqual({
       kind: "failed",
-      sent: MAX_ATTEMPTS,
+      sent: 3,
     });
   });
 
@@ -343,7 +351,16 @@ describe("command and file errors", () => {
       { paths: [{ path: "out/log.txt", maxBytes: 1024 }] },
       contextFor(fake, { now }),
     );
-    expect(got.kind === "ok" && got.artifacts[0]!.status).toBe("collected");
+    expect(got).toEqual({
+      kind: "ok",
+      artifacts: [
+        {
+          path: "out/log.txt",
+          status: "collected",
+          data: new TextEncoder().encode("twenty trees"),
+        },
+      ],
+    });
     const paths = fake.requests
       .filter((r) => r.route === "file-info" || r.route === "artifact")
       .map((r) => new URL(r.url).searchParams.get("path"));
@@ -370,5 +387,151 @@ describe("command and file errors", () => {
     expect((await provider.release(sandbox, "discard", contextFor(fake, { now }))).kind).toBe(
       "released",
     );
+  });
+});
+
+describe("command status and artifact replies", () => {
+  const sandbox = { id: "ithaca" };
+  const handle = { sandbox, id: "7" };
+  test("poll keeps output tails, truncation and the terminal cause", async () => {
+    for (const [fields, reason, code, signal, truncated] of [
+      [{ exitCode: 0 }, "exited", 0, null, false],
+      [{ exitCode: 7, stdoutTruncated: true }, "exited", 7, null, true],
+      [{ signal: "TERM", stderrTruncated: true }, "signal", null, "TERM", true],
+      [{ signal: "INT", exitCode: 130 }, "signal", 130, "INT", false],
+      [{ oomKilled: true, exitCode: 137, signal: "KILL" }, "oom", 137, "KILL", false],
+      [{ status: "lost", oomKilled: true, exitCode: 1 }, "provider_error", 1, null, false],
+      [{ exitCode: "0", signal: 1, stdoutTruncated: "true" }, "provider_error", null, null, false],
+    ] as const) {
+      const { provider, ctx, requests } = scriptedBoat([
+        Response.json({ stdout: "sea", stderr: "wind", ...fields }),
+      ]);
+      expect(await provider.poll(handle, ctx)).toEqual({
+        kind: "exited",
+        stdout: "sea",
+        stderr: "wind",
+        reason,
+        code,
+        signal,
+        truncated,
+      });
+      expect(requests).toEqual(["GET /api/v1/sandboxes/ithaca/commands/7?tailBytes=1048576"]);
+    }
+  });
+
+  test("poll distinguishes a running probe from a stopped sandbox or a transient error", async () => {
+    for (const [status, fields, kind] of [
+      [200, { running: true }, "running"],
+      [200, { status: "lost", running: true }, "running"],
+      [200, { status: "running", running: false }, "running"],
+      [200, { status: "exited", running: true, exitCode: 0 }, "exited"],
+      [404, {}, "exited"],
+      [409, { code: "machine_not_running" }, "exited"],
+      [409, { code: "sandbox_not_ready" }, "exited"],
+      [409, { code: "other" }, "failed"],
+      [500, {}, "uncertain"],
+    ] as const) {
+      const { provider, ctx, requests } = scriptedBoat([Response.json(fields, { status })]);
+      const result = await provider.poll(handle, ctx);
+      expect(result.kind).toBe(kind);
+      if (kind === "exited" && status !== 200)
+        expect(result).toMatchObject({ reason: "provider_error", signal: null, code: null });
+      expect(requests).toHaveLength(1);
+    }
+  });
+
+  test("a kill applies only to the signaled command and only until it exits", async () => {
+    for (const signaled of [true, false]) {
+      const done = () => Response.json({ status: "exited", exitCode: 0 });
+      const { provider, ctx } = scriptedBoat([
+        Response.json({ signaled }),
+        done(),
+        done(),
+        Response.json({ status: "running" }),
+        done(),
+        done(),
+      ]);
+      expect(await provider.kill(handle, ctx)).toEqual({ kind: "ok" });
+      for (const other of [
+        { ...handle, id: "8" },
+        { ...handle, sandbox: { id: "pylos" } },
+      ])
+        expect(await provider.poll(other, ctx)).toMatchObject({ reason: "exited" });
+      expect(await provider.poll(handle, ctx)).toEqual({ kind: "running" });
+      expect(await provider.poll(handle, ctx)).toMatchObject({
+        reason: signaled ? "killed" : "exited",
+      });
+      expect(await provider.poll(handle, ctx)).toMatchObject({ reason: "exited" });
+    }
+  });
+
+  test("collect enforces both caps before download and rechecks the received bytes", async () => {
+    const bytes = Uint8Array.of(0, 255, 1);
+    const { provider, ctx, requests } = scriptedBoat([
+      Response.json({ size: 3 }),
+      new Response(bytes),
+      Response.json({ size: 4 }),
+      Response.json({ size: 52428801 }),
+      Response.json({ size: 52428800 }),
+      new Response(bytes),
+      Response.json({ size: 1 }),
+      new Response(Uint8Array.of(1, 2, 3, 4)),
+      Response.json({ isDir: true, size: 0 }),
+      Response.json({}),
+      new Response(null, { status: 204 }),
+    ]);
+    const paths = ["exact", "large", "over", "at", "grew", "dir", "empty"].map((path) => ({
+      path,
+      maxBytes: ["over", "at"].includes(path) ? 60000000 : 3,
+    }));
+    expect(await provider.collect!(sandbox, { paths }, ctx)).toEqual({
+      kind: "ok",
+      artifacts: [
+        { path: "exact", status: "collected", data: bytes },
+        { path: "large", status: "too_large", bytes: 4 },
+        { path: "over", status: "too_large", bytes: 52428801 },
+        { path: "at", status: "collected", data: bytes },
+        { path: "grew", status: "too_large" },
+        { path: "dir", status: "missing" },
+        { path: "empty", status: "collected", data: new Uint8Array() },
+      ],
+    });
+    expect(
+      requests
+        .filter((r) => r.includes("/artifacts?"))
+        .map((r) => new URLSearchParams(r.split("?")[1]).get("path")),
+    ).toEqual(["exact", "at", "grew", "empty"].map((path) => "/home/user/work/" + path));
+  });
+
+  test("missing files at either request stay distinct from failed reads", async () => {
+    for (const [status, code, kind] of [
+      [404, "gone", "ok"],
+      [400, "file_not_found", "ok"],
+      [400, "no_such_file", "ok"],
+      [400, "ENOENT", "ok"],
+      [400, "bad", "failed"],
+      [403, "not_found", "failed"],
+    ] as const) {
+      for (const stage of ["info", "download"]) {
+        const error = Response.json({ code }, { status });
+        const { provider, ctx, requests } = scriptedBoat(
+          stage === "info" ? [error] : [Response.json({ size: 1 }), error],
+        );
+        const path = "out/sea + wind";
+        const result = await provider.collect!(sandbox, { paths: [{ path, maxBytes: 1 }] }, ctx);
+        if (kind === "ok")
+          expect(result).toEqual({ kind: "ok", artifacts: [{ path, status: "missing" }] });
+        else
+          expect(result).toEqual({
+            kind: "failed",
+            reason: `${stage === "info" ? "reading" : "downloading"} ${path}: HTTP ${status} ${code}`,
+          });
+        expect(requests).toHaveLength(stage === "info" ? 1 : 2);
+        for (const request of requests)
+          expect(new URLSearchParams(request.split("?")[1]).get("path")).toBe(
+            "/home/user/work/out/sea + wind",
+          );
+      }
+    }
   });
 });

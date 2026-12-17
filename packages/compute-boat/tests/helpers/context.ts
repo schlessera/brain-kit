@@ -17,7 +17,7 @@ export interface LogLine {
 }
 
 export function contextFor(
-  fake: FakeBoat,
+  fake: Pick<FakeBoat, "fetch">,
   extra: {
     secret?: string;
     options?: unknown;
@@ -55,4 +55,19 @@ export function instantProvider(start = Date.parse("2026-07-12T09:00:00Z")) {
     },
   });
   return { provider, waits, now: () => t, advance: (ms: number) => (t += ms) };
+}
+
+/** Queue exact replies for cases the stateful fake cannot produce. */
+export function scriptedBoat(replies: Response[], deadlineMs?: number) {
+  const { provider, now, waits } = instantProvider();
+  const requests: string[] = [];
+  const fetchFn = (async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    requests.push(`${init.method} ${url.pathname}${url.search}`);
+    const response = replies.shift();
+    if (!response) throw new Error("unexpected Boat request");
+    return response;
+  }) as typeof fetch;
+  const ctx = contextFor({ fetch: fetchFn }, { now, deadlineMs });
+  return { provider, ctx, requests, waits, now };
 }

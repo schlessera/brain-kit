@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { fakeBoat } from "./helpers/fake-boat";
-import { contextFor, instantProvider, KEY } from "./helpers/context";
+import { contextFor, instantProvider, KEY, scriptedBoat } from "./helpers/context";
 
 async function run(secondsPerDollar: number) {
   let t = Date.parse("2026-07-12T09:00:00Z");
@@ -82,5 +82,77 @@ describe("cost", () => {
         /secondsPerDollar|vmHourDollars|overagePrices|\$\s?\d+(\.\d+)?\s*\/\s*(h|hour|month)/g,
       ),
     ).toBeNull();
+  });
+});
+
+describe("usage replies", () => {
+  const sandbox = { id: "ithaca" };
+  test("zero is a price, invalid amounts keep known seconds and only an explicit stop completes usage", async () => {
+    for (const [fields, usd, seconds, coverage] of [
+      [{ dollars: 0, seconds: 0, running: false }, 0, 0, "complete"],
+      [{ dollars: 0.75, seconds: 12.5, running: true }, 0.75, 12.5, "partial"],
+      [{ dollars: 1, seconds: "12" }, 1, null, "partial"],
+      [{ dollars: 1, running: 0 }, 1, null, "partial"],
+      [{ dollars: -0.01, seconds: 5, running: false }, null, 5, "unknown"],
+      [{ dollars: "1", seconds: 3 }, null, 3, "unknown"],
+      [{ seconds: "2" }, null, null, "unknown"],
+    ] as const) {
+      const { provider, ctx, requests } = scriptedBoat([Response.json(fields)]);
+      expect(await provider.usage!(sandbox, ctx)).toEqual({ usd, seconds, coverage });
+      expect(requests).toEqual(["GET /api/v1/sandboxes/ithaca/usage"]);
+    }
+  });
+
+  test("a cached reading belongs to one sandbox and only backs a missing usage report", async () => {
+    const missing = () => Response.json({}, { status: 404 });
+    const { provider, ctx, requests } = scriptedBoat([
+      Response.json({ dollars: 0, seconds: 12 }),
+      Response.json({ operation: { status: "completed" } }),
+      missing(),
+      Response.json({}, { status: 403 }),
+      missing(),
+      missing(),
+      Response.json({ dollars: 1, seconds: 48, running: false }),
+    ]);
+    expect(await provider.release(sandbox, "discard", ctx)).toEqual({ kind: "released" });
+    expect(await provider.release(sandbox, "discard", ctx)).toEqual({ kind: "released" });
+    const unknown = { usd: null, seconds: null, coverage: "unknown" } as const;
+    expect(await provider.usage!(sandbox, ctx)).toEqual(unknown);
+    expect(await provider.usage!({ id: "pylos" }, ctx)).toEqual(unknown);
+    expect(await provider.usage!(sandbox, ctx)).toEqual({
+      usd: 0,
+      seconds: 12,
+      coverage: "partial",
+    });
+    expect(await provider.usage!(sandbox, ctx)).toEqual({
+      usd: 1,
+      seconds: 48,
+      coverage: "complete",
+    });
+    expect(requests.slice(0, 3)).toEqual([
+      "GET /api/v1/sandboxes/ithaca/usage",
+      "DELETE /api/v1/sandboxes/ithaca",
+      "DELETE /api/v1/sandboxes/ithaca",
+    ]);
+  });
+
+  test("a failed, malformed or negative pre-deletion reading cannot become a price", async () => {
+    for (const [status, dollars] of [
+      [403, 1],
+      [200, "2"],
+      [200, -1],
+    ] as const) {
+      const { provider, ctx } = scriptedBoat([
+        Response.json({ dollars, seconds: 42 }, { status }),
+        Response.json({ operation: { status: "completed" } }),
+        Response.json({}, { status: 404 }),
+      ]);
+      expect(await provider.release(sandbox, "discard", ctx)).toEqual({ kind: "released" });
+      expect(await provider.usage!(sandbox, ctx)).toEqual({
+        usd: null,
+        seconds: null,
+        coverage: "unknown",
+      });
+    }
   });
 });
