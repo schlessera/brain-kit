@@ -5140,8 +5140,12 @@ scope. Applied, it publishes the reviewed rule (`recipientWhileRestricted: true`
 enforced publication that now covers the destination admits the waiting
 connection, as a rule admission; the card then settles with `tool_resolution`
 `outcome: "granted"` and `reason: "Always allowed · <authority>"`. Any other
-outcome expires the card with `expiryCause: "grant_storage_failed"` and a
-reason that says nothing was allowed. Publishing bumps the trust revision, so
+outcome expires the card and admits nothing: a publication that failed, is
+unknown, is not enforced or does not cover the destination expires it with
+`expiryCause: "grant_storage_failed"` and a reason that says nothing was
+allowed; a card whose evidence, recording or authority changed first expires
+with `safety_changed`, and one whose connection stopped waiting (before or
+after the publication) with `operation_cancelled`, as any Network card does. Publishing bumps the trust revision, so
 other pending cards whose admission depends on it settle or are withdrawn as
 for any trust change. The rule appears in Settings → Security like any other
 and its removal affects later connections only. Nothing here enters provider
