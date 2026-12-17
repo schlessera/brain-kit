@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import * as brainClient from "../src/brain/client.js";
 import { httpContractApp } from "./helpers/http-contract-app.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RENDER_BODY_LIMIT_BYTES } from "../src/middleware/body-limit.js";
@@ -23,9 +23,12 @@ test("in-flight status keeps its owning database until the module response settl
   const capture = spyOn(brainClient, "createBrainClient").mockImplementation((options) => {
     const client = original(options),
       modules = client.modules!.bind(client);
+    let calls = 0;
     client.modules = async () => {
       try {
         const result = await modules();
+        // The boot warm of the renderer cache (#5698) passes; the held status's lookup is held.
+        if (++calls === 1) return result;
         entered.resolve();
         await release.promise;
         return result;
@@ -45,6 +48,14 @@ test("in-flight status keeps its owning database until the module response settl
       env: { SOURCE_COMMIT: "a".repeat(40), DB_PATH: join(state, "ui.sqlite") },
     });
     capture.mockRestore();
+    // Join the boot warm, then change a module input as `brain module enable`
+    // would, so the held status below starts the next, held lookup.
+    expect(await (await fixture.fetch("/api/status")).json()).toHaveProperty(
+      "contentRenderers",
+      [],
+    );
+    mkdirSync(join(fixture.brainPath, "settings"), { recursive: true });
+    writeFileSync(join(fixture.brainPath, "settings", "odysseus.json"), "{}\n");
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,

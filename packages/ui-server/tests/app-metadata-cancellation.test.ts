@@ -1,5 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workerIdentityHelper } from "@schlessera/brain-host-runtime/internal";
@@ -7,6 +15,36 @@ import type { KeyedLock } from "@schlessera/brain-ui-sdk/server";
 import * as maintenanceOutput from "../src/brain/maintenance-output.js";
 import * as maintenanceWorker from "../../host-runtime/src/server/maintenance-worker.js";
 import { CLI_LOG, httpContractApp } from "./helpers/http-contract-app.js";
+
+/** `brain module list` launches the fixture CLI published, in order. */
+function moduleListLaunches(brainPath: string): number {
+  const log = join(brainPath, CLI_LOG);
+  if (!existsSync(log)) return 0;
+  return readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line.includes('"module","list"')).length;
+}
+
+/**
+ * `/api/status` serves renderers from a cache the app warms after boot
+ * (#5698). Join the warm so it holds no lock while a test arranges one, then
+ * change a module input, as `brain module enable` would, so the next status or
+ * module list starts a fresh lookup. Returns the launches so far.
+ */
+async function settleRendererWarm(
+  fixture: Awaited<ReturnType<typeof httpContractApp>>,
+  invalidate: boolean,
+): Promise<number> {
+  const warm = await fixture.fetch("/api/status");
+  expect(await warm.json(), "BOOT_WARM_SERVES_RENDERERS").toHaveProperty("contentRenderers", []);
+  const launches = moduleListLaunches(fixture.brainPath);
+  expect(launches, "BOOT_WARM_LAUNCHED_ONCE").toBe(1);
+  if (invalidate) {
+    mkdirSync(join(fixture.brainPath, "settings"), { recursive: true });
+    writeFileSync(join(fixture.brainPath, "settings", "odysseus.json"), "{}\n");
+  }
+  return launches;
+}
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -18,6 +56,7 @@ function deferred<T = void>() {
 
 test("admitted metadata drains its real worker, publication and cleanup within the close grace period", async () => {
   const fixture = await httpContractApp();
+  const warmed = await settleRendererWarm(fixture, true);
   const symbol = Symbol.for("@schlessera/brain-ui-server/maintenance-output-lock");
   const lock = (globalThis as unknown as Record<symbol, KeyedLock>)[symbol]!;
   const key = realpathSync(fixture.brainPath);
@@ -111,10 +150,10 @@ test("admitted metadata drains its real worker, publication and cleanup within t
       expect(events).toContain(event);
     expect(lock.heldKeys, "LOCK_HELD_THROUGH_PUBLICATION").toContain(key);
     expect(() => fixture.app.db.query("SELECT 1").get()).not.toThrow();
-    expect(existsSync(join(fixture.brainPath, CLI_LOG))).toBe(false);
+    expect(moduleListLaunches(fixture.brainPath)).toBe(warmed);
     publishRelease.resolve();
     await cleaning.promise;
-    expect(readFileSync(join(fixture.brainPath, CLI_LOG), "utf8")).toContain('"module","list"');
+    expect(moduleListLaunches(fixture.brainPath)).toBe(warmed + 1);
     expect(lock.heldKeys, "LOCK_HELD_THROUGH_CLEANUP").toContain(key);
     expect(() => fixture.app.db.query("SELECT 1").get()).not.toThrow();
     cleanupRelease.resolve();
@@ -154,9 +193,11 @@ for (const path of ["/api/status", "/api/modules"] as const) {
       const arrived = deferred(),
         caller = new AbortController();
       let bodyEntries = 0,
+        arrivals = 0,
         holderReleased = false;
       try {
         fixture = await httpContractApp({ env: { DB_PATH: join(state, "ui.sqlite") } });
+        const warmed = await settleRendererWarm(fixture, true);
         const key = realpathSync(fixture.brainPath);
         const symbol = Symbol.for("@schlessera/brain-ui-server/maintenance-output-lock");
         const lock = (globalThis as unknown as Record<symbol, KeyedLock>)[symbol]!;
@@ -181,6 +222,7 @@ for (const path of ["/api/status", "/api/modules"] as const) {
             opts,
           ) as Promise<T>;
           if (target === key) {
+            arrivals++;
             console.info(
               "METADATA_LOCK_ARRIVAL",
               JSON.stringify({
@@ -272,10 +314,28 @@ for (const path of ["/api/status", "/api/modules"] as const) {
         await original.call(lock, key, () => {});
         await pending;
         await closing;
-        expect(bodyEntries, "CANCELLED_STATUS_NEVER_STARTS_AFTER_LOCK_RELEASE").toBe(0);
-        const log = join(fixture.brainPath, CLI_LOG);
-        const commands = existsSync(log) ? readFileSync(log, "utf8") : "";
-        expect(commands).not.toContain('"module","list"');
+        // `/api/status` shares one lookup that runs on the app's lifetime, not
+        // the requester's (#5698). A caller that disconnects detaches from it;
+        // the lookup it started still runs for every other waiter once the
+        // lock frees, and a cancelled request never starts one of its own.
+        // Closing the app cancels the shared lookup before admission.
+        const sharedLookupRuns =
+          path === "/api/status" && (trigger === "caller abort" || trigger === "loopback abort");
+        expect(arrivals, "CANCELLED_STATUS_STARTS_NO_LOOKUP_OF_ITS_OWN").toBe(
+          trigger === "pre-aborted" ? 0 : 1,
+        );
+        expect(bodyEntries, "CANCELLED_REQUEST_LAUNCHES_NOTHING_AFTER_LOCK_RELEASE").toBe(
+          sharedLookupRuns ? 1 : 0,
+        );
+        expect(moduleListLaunches(fixture.brainPath)).toBe(warmed + (sharedLookupRuns ? 1 : 0));
+        if (sharedLookupRuns) {
+          const next = await fixture.fetch("/api/status");
+          expect(await next.json(), "SHARED_LOOKUP_SURVIVES_CALLER_ABORT").toHaveProperty(
+            "contentRenderers",
+            [],
+          );
+          expect(arrivals, "SURVIVING_LOOKUP_IS_CACHED").toBe(1);
+        }
       } finally {
         clearTimeout(timer);
         release?.();
