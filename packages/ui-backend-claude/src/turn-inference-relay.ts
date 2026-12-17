@@ -21,6 +21,7 @@ import { authorizeDestination, resolveClaudeHostOAuth } from "./host-oauth.js";
 import type { retainNativeRouteInputs } from "./native-route-inputs.js";
 import type { BackendLogFn } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";
+import type { StreamAdapterOptions } from "./stream-adapter.js";
 import { selectedInferenceUpstream } from "./sdk-options.js";
 import { settingsRefusal, type CliSettingsReport } from "./subscription.js";
 
@@ -74,6 +75,21 @@ function profileCredentialBilling(
     ),
   );
   return classes.size === 1 ? [...classes][0]! : null;
+}
+
+/**
+ * Every stream adapter option that reads one turn's relay evidence (#5690 review): the turn's failure and the host's
+ * marker on a tool result that repeats a relay refusal. `relay` is read at each call, since the relay starts after the
+ * adapter exists. Wired as one, so a turn gets all of them or, without a relay, none.
+ */
+export function relayAdapterOptions(
+  relay: () => TurnInferenceRelay | undefined,
+): Pick<StreamAdapterOptions, "claimRelayRefusal" | "claimRelayStop" | "relayRefusalDuring"> {
+  return {
+    claimRelayRefusal: (text, requestId) => relay()?.claimRefusal(text, requestId),
+    claimRelayStop: () => relay()?.claimStop(),
+    relayRefusalDuring: (since, text, alone) => relay()?.refusalDuring(since, text, alone),
+  };
 }
 
 /**

@@ -29,7 +29,12 @@ import {
 import { DEFAULT_PROFILES, defineProfiles, type InferenceProfile } from "../src/profiles";
 import { StreamAdapter } from "../src/stream-adapter";
 import { createTurnInput } from "../src/turn-input";
-import { TurnInferenceRelay, hostLoginFile, sameRoute } from "../src/turn-inference-relay";
+import {
+  TurnInferenceRelay,
+  hostLoginFile,
+  relayAdapterOptions,
+  sameRoute,
+} from "../src/turn-inference-relay";
 import { promptGateCheck } from "../src/turn-prompt-gate";
 import { WorkerLimitReporter, reportTurnRuntime } from "../src/turn-reporting";
 import { runTurnStream, type TurnStreamInputs } from "../src/turn-stream";
@@ -348,6 +353,56 @@ describe("turn reporting", () => {
 });
 
 describe("TurnInferenceRelay", () => {
+  // #5690 review round 8: the options a turn wires from its relay carry the refusals it observed to a tool result's
+  // marker, through the relay's own observer, as `runAdmittedTurn` wires them.
+  test("a turn's relay marks a tool result that repeats a refusal it answered during the call", () => {
+    const relay = new TurnInferenceRelay({
+      req: {} as StartTurnRequest,
+      profile: DEFAULT_PROFILES[0]!,
+      turnEnvironment: { CLAUDE_CONFIG_DIR: tempDir() },
+      brainPath: tempDir(),
+    });
+    const adapter = new StreamAdapter(
+      undefined,
+      relayAdapterOptions(() => relay),
+    );
+    adapter.adapt({
+      type: "stream_event",
+      event: {
+        type: "content_block_start",
+        content_block: { type: "tool_use", id: "fetch-ithaca", name: "WebFetch" },
+      },
+    } as unknown as SDKMessage);
+    relay.observe({
+      method: "POST",
+      path: "/v1/messages",
+      outcome: "refused",
+      status: 403,
+      reason: "Inference network admission refused",
+      denialReason: "safety_changed",
+      refusal: `brain-refusal-${"5a".repeat(16)}`,
+    });
+    const frame = adapter
+      .adapt({
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "fetch-ithaca",
+              content: "Failed to authenticate. API Error: 403 Inference network admission refused",
+              is_error: true,
+            },
+          ],
+        },
+      } as unknown as SDKMessage)
+      .find((f) => f.type === "tool_result");
+    expect(
+      frame?.type === "tool_result" && frame.hostRefusal,
+      "RELAY_WIRING_MARKS_TOOL_RESULT",
+    ).toBe("The host refused this model request (safety changed during admission).");
+  });
+
   /** A failure in the relay's words that names no refusal: bound by order (#5612 items 55 and 63). */
   const UNNAMED = "Failed to authenticate. API Error: 403 Inference request refused";
 

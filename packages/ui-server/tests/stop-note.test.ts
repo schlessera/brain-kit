@@ -528,3 +528,18 @@ test("a backend's relay-refusal marker passes only in the host's own words", asy
   expect(marker("fetch"), "HOST_WORDS_PASS").toBe(hostRefusalMessage("safety_changed"));
   expect(marker("chart"), "BACKEND_WORDS_DROPPED").toBeUndefined();
 });
+
+// Review round 8 on #6403: a turn the time limit ended leaves no note, even when its in-flight request was refused.
+test("a timed-out turn whose request was refused as it ended leaves no note", () => {
+  expect(
+    previousTurnNote({
+      ownerCancelled: false,
+      cancelled: false,
+      aborted: true,
+      timedOut: true,
+      hostStop: undefined,
+      ledger: { turnId: "t", calls: new Map(), refusal: null, refusalStatus: 499 },
+    }),
+    "TIMED_OUT_REFUSAL_LEAVES_NO_NOTE",
+  ).toBeUndefined();
+});

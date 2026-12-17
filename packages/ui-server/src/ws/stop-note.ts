@@ -154,7 +154,8 @@ export function previousTurnNote(facts: TurnEndFacts): string | undefined {
       noCredential,
     );
   const refusal = facts.ledger?.refusal;
-  if (refusal !== undefined)
+  // A turn the time limit ended leaves no note, whatever its in-flight request was refused with as it ended.
+  if (refusal !== undefined && !facts.timedOut)
     return join(
       "The previous turn ended because the host's inference relay refused its model request.",
       refusal && isHostRefusalMessage(refusal) ? refusal : undefined,
