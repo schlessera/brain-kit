@@ -1,6 +1,9 @@
 import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
 import type { RelayRefusal } from "./host-refusal.js";
 
+/** The relay's answer when it has no usable credential (`INFERENCE_REFUSAL_MESSAGES`). */
+const CREDENTIALS_UNAVAILABLE = "Inference credentials unavailable";
+
 /** The refusals one turn's relay keeps for binding tool results (#5690): far more than one turn answers. */
 const REFUSALS_KEPT = 256;
 
@@ -26,7 +29,9 @@ export class RelayRefusalLog {
 
   /** Each event the relay reports; only refusals are kept. */
   observe(event: InferenceRelayEvent, at = performance.now()): void {
-    if (event.outcome !== "refused") return;
+    // A refusal for want of a usable credential is a real sign-in failure: the runtime's own words for it are true,
+    // so no tool result is relabelled for it (#5690 review).
+    if (event.outcome !== "refused" || event.reason === CREDENTIALS_UNAVAILABLE) return;
     this.#refusals.push({
       at,
       reason: event.denialReason,

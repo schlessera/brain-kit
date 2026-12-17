@@ -45,7 +45,8 @@ type Ending =
   | "ask_deferred"
   | "rejected"
   | "quiet_failure"
-  | "denied_then_stop";
+  | "denied_then_stop"
+  | "denied_no_result";
 
 /** A chat whose turns end, one by one, as `endings` says, recording what each turn request carried. */
 async function chat(endings: Ending[]) {
@@ -170,14 +171,14 @@ async function chat(endings: Ending[]) {
       });
       const turn = host.coordinator.bySession.get(SESSION)!;
       // The owner denied the Bash call on its card before the host stopped the turn.
-      if (ending === "denied_then_stop")
+      if (ending === "denied_then_stop" || ending === "denied_no_result")
         host.coordinator.recordApprovalOutcome("loom", {
           outcome: "denied",
           principalId: principal.id,
           turnId: turn.turnId,
           sessionId: SESSION,
         });
-      if (ending === "host_stop" || ending === "denied_then_stop")
+      if (ending === "host_stop" || ending === "denied_then_stop" || ending === "denied_no_result")
         stopTurnForHost(
           host,
           turn,
@@ -192,7 +193,8 @@ async function chat(endings: Ending[]) {
         host.coordinator.cancelTurn(turn, "Cancelled by user");
       }
       await waitForStop(signal);
-      for (const toolUseId of ["loom", "fetch"])
+      // The stop can interrupt the backend before a denied call's result arrives.
+      for (const toolUseId of ending === "denied_no_result" ? ["fetch"] : ["loom", "fetch"])
         bridge.emit({
           type: "tool_result",
           toolUseId,
@@ -397,4 +399,36 @@ test("a late owner cancel does not relabel a budget stop; a credential refusal a
   ).toBe(
     `The host stopped the previous turn. Interrupted tool calls: another tool (2), mcp__brain-ui__ask_user. The owner did not refuse them: their results came from the host's stop. ${NO_CREDENTIAL}`,
   );
+});
+
+// Review round 4 on #6403.
+test("a call the owner denied is not listed as interrupted even when the stop came before its result", async () => {
+  const requests = await chat(["denied_no_result", "completed"]);
+  expect(requests[1]!.hostNote, "OWNER_DENIAL_WITHOUT_RESULT_NOT_DISOWNED").toBe(
+    `The host stopped the previous turn because the turn's changes could not be recorded. Interrupted tool calls: WebFetch. The owner did not refuse them: their results came from the host's stop. ${NO_CREDENTIAL}`,
+  );
+});
+
+test("the stop that aborted the turn first keeps its cause", () => {
+  const over = new Error("over");
+  const ownerAbort = new DOMException("The operation was aborted.", "AbortError");
+  expect(
+    stopCause({ budget: over }, true, ownerAbort),
+    "BUDGET_RECORDED_AFTER_OWNER_CANCEL_IS_OWNERS",
+  ).toEqual({ owner: true });
+  expect(stopCause({ budget: over }, true, over), "BUDGET_ABORT_FIRST_IS_HOSTS").toEqual({
+    owner: false,
+    stop: "budget_exceeded",
+  });
+  expect(
+    stopCause({ scope: SCOPE_STOPPED_BY_OWNER }, false, new Error(SCOPE_STOPPED_BY_OWNER)),
+  ).toEqual({ owner: true });
+  expect(
+    stopCause(
+      { scope: "Host closed; the turn was interrupted." },
+      true,
+      new Error("Host closed; the turn was interrupted."),
+    ),
+    "SCOPE_ABORT_FIRST_IS_HOSTS",
+  ).toEqual({ owner: false, stop: "scope" });
 });

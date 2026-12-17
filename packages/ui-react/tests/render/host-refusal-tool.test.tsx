@@ -2,7 +2,8 @@
  * A tool whose result is the host relay's refusal (#5690), live: the frames a
  * real host sends, through the real handlers, store and MessageBubble. The
  * tool card shows the host's account, never the runtime's text that reads as
- * a failed sign-in; without the host's marker it shows the result as written.
+ * a failed sign-in, while the host relay refused for another cause; without the host's marker it shows the result as
+ * written.
  */
 import { registerHostStopDom, unregisterHostStopDom } from "./host-stop-dom.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
@@ -102,10 +103,10 @@ function fetched(hostRefusal?: string) {
   return card;
 }
 
-test("a tool whose result is the host relay's refusal shows the host's account, not a failed sign-in", () => {
+test("a tool whose result is the host relay's refusal shows the host's account, not the runtime's text", () => {
   const card = fetched(HOST_ACCOUNT);
   expect(card.textContent, "TOOL_CARD_SHOWS_HOST_REFUSAL").toContain(
-    `${HOST_ACCOUNT} This tool's result is that refusal, not a failed sign-in.`,
+    `${HOST_ACCOUNT} This tool's result is that refusal.`,
   );
   expect(card.textContent, "NO_AUTH_FAILURE_TEXT").not.toContain("Failed to authenticate");
 });

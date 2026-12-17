@@ -35,10 +35,11 @@ export function hostStopNoticeCopy(cause: HostStopCause | null): { tag: string; 
 
 /**
  * What a tool shows when its result is the host inference relay's refusal (#5690), in place of the runtime's text
- * ("Failed to authenticate. API Error: 403 …"), which reads as a failed sign-in. `account` is the host's own sentence.
+ * ("Failed to authenticate. API Error: 403 …"). `account` is the host's own sentence. It claims nothing about the
+ * sign-in: the relay also refuses when it has no usable credential.
  */
 export function hostRefusalToolOutput(account: string): string {
-  return `${account} This tool's result is that refusal, not a failed sign-in.`;
+  return `${account} This tool's result is that refusal.`;
 }
 
 /** What a tool the host cut short shows in place of the runtime's refusal text. */

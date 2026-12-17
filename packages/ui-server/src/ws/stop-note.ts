@@ -69,21 +69,38 @@ const STOP_CAUSES: Readonly<Record<NonNullable<TurnEndFacts["stop"]>, string>> =
 /**
  * What a turn's own stops (`TurnStops`) say ended it, for its note: the owner's Stop at a scope limit is the owner's
  * cancel (`SCOPE_STOPPED_BY_OWNER`); any other scope stop, and a budget stop, is the host's, named by kind. The owner's
- * cancel (`ownerCancelled`, from the cancel handler) counts only when no such stop came first: a cancel that lands
- * while one unwinds does not relabel it, as the turn's outcome does not.
+ * cancel (`ownerCancelled`, from the cancel handler) counts only when no such stop came first, and such a stop
+ * recorded after the owner's cancel aborted the turn does not relabel it: `abortReason` (the turn signal's reason)
+ * says which came first.
  */
 export function stopCause(
   stops: { readonly scope?: string; readonly budget?: Error },
   ownerCancelled: boolean,
+  abortReason?: unknown,
 ): {
   owner: boolean;
   stop?: NonNullable<TurnEndFacts["stop"]>;
 } {
+  const budget = (): NonNullable<TurnEndFacts["stop"]> =>
+    stops.budget instanceof BudgetUnavailable ? "budget_unavailable" : "budget_exceeded";
+  // The first stop is the one whose error aborted the turn: a scope stop aborts with its reason, a budget stop with
+  // its error, the owner's cancel with neither. A stop recorded after another aborted the turn does not relabel it.
+  if (abortReason !== undefined) {
+    if (
+      stops.scope !== undefined &&
+      abortReason instanceof Error &&
+      abortReason.message === stops.scope
+    )
+      return stops.scope === SCOPE_STOPPED_BY_OWNER
+        ? { owner: true }
+        : { owner: false, stop: "scope" };
+    if (stops.budget !== undefined && abortReason === stops.budget)
+      return { owner: false, stop: budget() };
+    if (ownerCancelled) return { owner: true };
+  }
   if (stops.scope === SCOPE_STOPPED_BY_OWNER) return { owner: true };
   if (stops.scope) return { owner: false, stop: "scope" };
-  if (stops.budget instanceof BudgetUnavailable)
-    return { owner: false, stop: "budget_unavailable" };
-  if (stops.budget) return { owner: false, stop: "budget_exceeded" };
+  if (stops.budget) return { owner: false, stop: budget() };
   return { owner: ownerCancelled };
 }
 

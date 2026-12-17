@@ -243,3 +243,23 @@ test("a refusal answered while two calls were in progress binds only a result th
     "NAMED_STILL_BINDS",
   ).toBe(hostRefusalMessage("safety_changed"));
 });
+
+// Review round 4 on #6403: a refusal for want of a usable credential is a real sign-in failure, so its result keeps
+// the runtime's words and carries no host marker.
+test("a credential refusal binds no tool result", () => {
+  const log = new RelayRefusalLog();
+  const result = webFetch(
+    log,
+    "Failed to authenticate. API Error: 502 Inference credentials unavailable",
+    () =>
+      log.observe({
+        method: "POST",
+        path: "/v1/messages",
+        outcome: "refused",
+        status: 502,
+        reason: "Inference credentials unavailable",
+        refusal: IDENTITY_A,
+      } as InferenceRelayEvent),
+  );
+  expect(result.hostRefusal, "CREDENTIAL_REFUSAL_KEEPS_RUNTIME_WORDS").toBeUndefined();
+});

@@ -391,12 +391,19 @@ function keepStopNote(run: TurnRun): void {
   const { host, turn, turnId, held, stops } = run;
   try {
     const ledger = turn.stopLedger?.turnId === turnId ? turn.stopLedger : undefined;
+    // A call the owner denied on its card is the owner's refusal, whether or not its result arrived before the stop.
+    for (const [toolUseId, call] of ledger?.calls ?? [])
+      if (!call.finished && host.coordinator.ownerDenied(turnId, toolUseId)) call.finished = true;
     const offered = held.stopNoteOffered;
     if (offered && ledger?.responded)
       host.coordinator.settleStopNote(offered.sessionId, offered.id);
     const sessionId = turn.sessionId;
     if (!sessionId || turn.turnId !== turnId) return;
-    const recorded = stopCause(stops, turn.ownerCancelledTurnId === turnId);
+    const recorded = stopCause(
+      stops,
+      turn.ownerCancelledTurnId === turnId,
+      run.abortController.signal.aborted ? run.abortController.signal.reason : undefined,
+    );
     const text = previousTurnNote({
       ...abortFacts(run),
       ownerCancelled: recorded.owner,

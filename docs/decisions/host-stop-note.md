@@ -32,7 +32,8 @@ correction was a standing line in the system append that says a tool error is "u
    (`RelayRefusalLog`, `packages/ui-backend-claude/src/relay-refusal-log.ts`). A result that names a refusal's identity
    binds only that refusal, and only if it also repeats that refusal's message and status; one that names none binds a
    refusal only when no other call was in progress as it was answered. Text alone never sets it, since a fetched page
-   can repeat the words. The record is read,
+   can repeat the words. A refusal for want of a usable credential (`Inference credentials unavailable`) marks
+   nothing: it is a real sign-in failure, and the runtime's words for it are true. The record is read,
    never spent, so the turn's own failure keeps its evidence. The text the runtime received is never rewritten.
 3. **The next turn carries one host note.** After a turn ends that way, the chat's next turn's new user content carries
    one `previousTurn` line (`previousTurnNote`, `packages/ui-server/src/ws/stop-note.ts`):
@@ -50,7 +51,8 @@ correction was a standing line in the system append that says a tool error is "u
      the previous turn. Do not resume the interrupted calls unless asked." It never says the owner did not refuse
      them.
 
-   A host stop outranks a cancel that landed while it unwound, as the turn's outcome does. A turn that ends any other
+   A host stop outranks a cancel that landed while it unwound, as the turn's outcome does. Between the owner's cancel
+   and a scope or budget stop, the one whose error aborted the turn first keeps its cause (`stopCause`). A turn that ends any other
    way, a deferred ask's included (#5691), and a turn the time limit ended, leave no note.
 
 ## How the note is carried
@@ -67,7 +69,7 @@ correction was a standing line in the system append that says a tool error is "u
 - **Never in the append.** The system prompt and every earlier message stay byte-identical; the keyless guard
   (`packages/ui-backend-claude/tests/provider-history.test.ts`) checks the note's turn.
 - **Interrupted calls** are the turn's top-level calls with no result, or whose result arrived as an error once the
-  turn was stopped, unless the owner had denied that call on its card (`noteForStop` in `createEmission`,
+  turn was stopped, unless the owner had denied that call on its card, whether or not its result arrived (`noteForStop` in `createEmission`,
   `packages/ui-server/src/ws/bridge-capabilities/emission.ts`). Only plain tool names are listed, never input or
   output; a name that is not one short token is listed as "another tool".
 - **Released with the prompt.** The Claude backend queues the note only as its prompt is released
