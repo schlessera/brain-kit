@@ -583,7 +583,10 @@ counted in due times. Its body names the job, its schedule and zone, the first
 missed due time and the count; its push names only the job, the count and the
 age, never error text. It clears as soon as the job starts again, and when the
 job is no longer missed after a restart, becomes unchecked, or is no longer in
-the record. The check
+the record; while checking is unavailable no item says a job is missed. A
+missed spell that starts at another first due time is a new item, so an
+earlier dismissal never hides it. `cronJobs` and `cronScheduleCheck` come from
+one evaluation of one database snapshot. The check
 runs on every status read and every 15 minutes on the server's notifier tick
 ([decision](../decisions/missed-scheduled-jobs.md)).
 

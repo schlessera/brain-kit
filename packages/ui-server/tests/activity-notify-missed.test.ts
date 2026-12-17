@@ -210,13 +210,42 @@ describe("a missed scheduled job's inbox item", () => {
     expect(pushes).toEqual([]);
   });
 
-  test("without an emit record nothing is raised, and an open item is left as it is", async () => {
-    const { db, pushes, tick } = stalled();
-    await tick(at(9, 3));
+  test("without a current emit record nothing is raised, and no item still reports a job missed", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await notifier.tick(at(9, 3));
+    expect(notifier.pending()).toHaveLength(1);
+    // A later emit recorded its module discovery but could not replace the job set.
+    ran(db, "modules", at(9, 3, 20));
+    await tick(at(9, 3, 30));
+    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 30) }]);
+    expect(notifier.inbox()).toEqual([]);
+    expect(pushes).toEqual([]);
+    // With no record at all, nothing is raised either.
     db.query("DELETE FROM cron_expected_jobs").run();
     await tick(at(20, 3));
-    expect(items(db, "argos-watch")).toMatchObject([{ failures: 2, resolved_at: null }]);
-    expect(pushes).toHaveLength(1);
+    expect(items(db, "argos-watch")).toHaveLength(1);
+    expect(pushes).toEqual([]);
+  });
+
+  test("an outage after a restart is a new item, even when no check ran in between", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await tick(at(9, 3));
+    const [item] = notifier.inbox();
+    await notifier.acknowledge(item!.id, item!.version);
+    // A restart on the 10th; the server's next check comes two due times later.
+    emitted(db, [["argos-watch", "0 2 * * *"]], at(10, 1));
+    const fresh = createActivityNotifier({
+      db,
+      store: createActivityStore(db, { writer: "test" }),
+      isWatched: () => false,
+    });
+    await fresh.tick(at(11, 3));
+    expect(items(db, "argos-watch")).toMatchObject([
+      { acknowledged: 1, resolved_at: at(11, 3) },
+      { acknowledged: 0, resolved_at: null, first_failed_at: at(10, 2), failures: 2 },
+    ]);
+    await tick(at(11, 3, 1));
+    expect(pushes).toHaveLength(2);
   });
 
   test("a failing job's item and a missed job's item never resolve each other", async () => {

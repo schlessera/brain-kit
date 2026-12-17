@@ -707,13 +707,12 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   /**
    * Missed scheduled jobs (#5714): one item per job, under `missed:<job>`,
    * raised and updated from the schedule check and resolved once the job is
-   * no longer missed. Without a current emit record nothing is known:
-   * nothing is raised and nothing resolved.
+   * no longer missed. Without a current emit record nothing is known, so
+   * nothing is raised and no item still says a job is missed.
    */
   function missedJobs(now: number): void {
     const check = checkCronSchedules(db, now);
-    if (!check.available) return;
-    const expected = new Map(check.jobs.map((job) => [job.name, job]));
+    const expected = new Map(check.available ? check.jobs.map((job) => [job.name, job]) : []);
     const open = db
       .query(
         `SELECT * FROM notification_intents
@@ -725,14 +724,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       const job = expected.get(item.tag.slice(MISSED_TAG.length));
       // Not expected any more (disabled, removed, renamed), or no longer
       // missed: a start, a restart whose emit time moved its baseline, or a
-      // schedule that can no longer be checked. Status then says which.
+      // schedule that can no longer be checked. Without a current record no
+      // job is reported missed at all. Status then says which.
       if (!job || job.check.state !== "missed") {
         db.query(
           "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
         ).run(now, now, item.id);
       }
     }
-    for (const job of check.jobs) {
+    for (const job of expected.values()) {
       if (job.check.state === "missed") jobMissed(job, job.check, now);
     }
   }
@@ -771,10 +771,17 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         )
         .get(tag) as { at: number | null }
     ).at;
-    if (open) {
+    // Another first missed due time is another outage: the job started or
+    // was re-emitted since, even if no check saw it in between. Its item,
+    // and any dismissal of it, ends there.
+    if (open && open.first_failed_at !== missed.firstMissedAt) {
+      db.query(
+        "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
+      ).run(now, now, open.id);
+    }
+    if (open && open.first_failed_at === missed.firstMissedAt) {
       // Nothing new since the last check: no write.
-      if (open.failures === missed.missedCount && open.first_failed_at === missed.firstMissedAt)
-        return;
+      if (open.failures === missed.missedCount) return;
       const acknowledged = open.acknowledged === 1;
       const reminder = at - (pushed ?? open.first_failed_at ?? open.created_at) >= JOB_REMINDER_MS;
       const escalation =

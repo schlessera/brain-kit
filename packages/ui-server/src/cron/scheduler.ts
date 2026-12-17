@@ -23,7 +23,25 @@ interface CronJobSchedule {
   missedCount?: number;
 }
 
+type CronJobEntry = {
+  name: string;
+  lastRunAt: number | null;
+  lastStatus: string | null;
+  lastDurationMs: number | null;
+  lastError: string | null;
+  /** Only for a job the crontab was last emitted with. */
+  schedule?: CronJobSchedule;
+};
+
 interface CronScheduler {
+  /**
+   * `cronJobs` and `cronScheduleCheck` from one evaluation of one database
+   * snapshot, so a crontab replaced meanwhile never mixes two records.
+   */
+  getCronReport(): {
+    cronJobs: CronJobEntry[];
+    cronScheduleCheck: { available: boolean; emittedAt: number | null };
+  };
   getCronStatus(): Array<{
     name: string;
     lastRunAt: number | null;
@@ -93,70 +111,73 @@ export function createCronScheduler(deps: { db: Database; now?: () => number }):
     }
   };
 
+  // A read transaction: every statement of one report sees the same snapshot.
+  const getCronReport = () => db.transaction(report).deferred();
   return {
-    getScheduleCheck() {
-      // The same evaluation the job states come from, so the two never disagree.
-      const check = scheduleCheck();
-      return check.available
-        ? { available: true, emittedAt: check.emittedAt }
-        : { available: false, emittedAt: null };
-    },
-    getCronStatus() {
-      // Every job name that ever recorded a run: module jobs and the
-      // maintain/digest crontab entries land in cron_runs through the same
-      // recorder as sync and validate. Those two are unioned in so a fresh
-      // deployment still lists them before their first run. One window query
-      // yields each job's latest run.
-      const lastRuns = db
-        .query(
-          `SELECT job_name, started_at, status, duration_ms, error_message FROM (
+    getCronReport,
+    getScheduleCheck: () => getCronReport().cronScheduleCheck,
+    getCronStatus: () => getCronReport().cronJobs,
+  };
+
+  function report(): ReturnType<CronScheduler["getCronReport"]> {
+    // Every job name that ever recorded a run: module jobs and the
+    // maintain/digest crontab entries land in cron_runs through the same
+    // recorder as sync and validate. Those two are unioned in so a fresh
+    // deployment still lists them before their first run. One window query
+    // yields each job's latest run.
+    const lastRuns = db
+      .query(
+        `SELECT job_name, started_at, status, duration_ms, error_message FROM (
              SELECT *, ROW_NUMBER() OVER (
                PARTITION BY job_name ORDER BY started_at DESC
              ) AS rn FROM cron_runs
            ) WHERE rn = 1 ORDER BY job_name`,
-        )
-        .all() as Array<{
-        job_name: string;
-        started_at: number;
-        status: string;
-        duration_ms: number | null;
-        error_message: string | null;
-      }>;
-      const byName = new Map(lastRuns.map((r) => [r.job_name, r]));
-      // Expected jobs are listed before their first run too. A job with runs
-      // but not in the record (disabled, removed, renamed) is listed as
-      // before and never checked.
-      const check = scheduleCheck();
-      const expected = new Map(check.available ? check.jobs.map((job) => [job.name, job]) : []);
-      const names = [
-        ...new Set([...BASE_JOB_NAMES, ...lastRuns.map((r) => r.job_name), ...expected.keys()]),
-      ];
-      return names.map((name) => {
-        const lastRun = byName.get(name);
-        const job = expected.get(name);
-        return {
-          name,
-          lastRunAt: lastRun?.started_at ?? null,
-          lastStatus: lastRun?.status ?? null,
-          lastDurationMs: lastRun?.duration_ms ?? null,
-          lastError: lastRun?.error_message ?? null,
-          ...(job
-            ? {
-                schedule: {
-                  expression: job.schedule,
-                  timeZone: job.timeZone,
-                  state: job.check.state,
-                  ...(job.check.state === "missed"
-                    ? {
-                        firstMissedAt: job.check.firstMissedAt,
-                        missedCount: job.check.missedCount,
-                      }
-                    : {}),
-                },
-              }
-            : {}),
-        };
-      });
-    },
-  };
+      )
+      .all() as Array<{
+      job_name: string;
+      started_at: number;
+      status: string;
+      duration_ms: number | null;
+      error_message: string | null;
+    }>;
+    const byName = new Map(lastRuns.map((r) => [r.job_name, r]));
+    // Expected jobs are listed before their first run too. A job with runs
+    // but not in the record (disabled, removed, renamed) is listed as
+    // before and never checked.
+    const check = scheduleCheck();
+    const cronScheduleCheck = check.available
+      ? { available: true, emittedAt: check.emittedAt }
+      : { available: false, emittedAt: null };
+    const expected = new Map(check.available ? check.jobs.map((job) => [job.name, job]) : []);
+    const names = [
+      ...new Set([...BASE_JOB_NAMES, ...lastRuns.map((r) => r.job_name), ...expected.keys()]),
+    ];
+    const cronJobs = names.map((name): CronJobEntry => {
+      const lastRun = byName.get(name);
+      const job = expected.get(name);
+      return {
+        name,
+        lastRunAt: lastRun?.started_at ?? null,
+        lastStatus: lastRun?.status ?? null,
+        lastDurationMs: lastRun?.duration_ms ?? null,
+        lastError: lastRun?.error_message ?? null,
+        ...(job
+          ? {
+              schedule: {
+                expression: job.schedule,
+                timeZone: job.timeZone,
+                state: job.check.state,
+                ...(job.check.state === "missed"
+                  ? {
+                      firstMissedAt: job.check.firstMissedAt,
+                      missedCount: job.check.missedCount,
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+    });
+    return { cronJobs, cronScheduleCheck };
+  }
 }

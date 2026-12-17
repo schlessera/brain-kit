@@ -5,7 +5,7 @@
  * an hour old have passed since the later of its last start and the emit
  * time, with no run started.
  */
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -261,6 +261,21 @@ describe("missed scheduled jobs on /api/status", () => {
       at(1, 0),
     );
     expect(scheduleAt("ithaca-scrape", at(10, 10))?.state).toBe("missed");
+  });
+
+  test("one report reads the record once, so its jobs and availability come from one record", () => {
+    const { db, cron } = setup();
+    emitted(db, [["argos-watch", "0 2 * * *"]], at(7, 10));
+    const query = spyOn(db, "query");
+    try {
+      const report = cron.getCronReport();
+      expect(report.cronScheduleCheck).toEqual({ available: true, emittedAt: at(7, 10) });
+      expect(report.cronJobs.find((job) => job.name === "argos-watch")?.schedule).toBeDefined();
+      const reads = query.mock.calls.filter(([sql]) => String(sql).includes("cron_expected_jobs"));
+      expect(reads).toHaveLength(1);
+    } finally {
+      query.mockRestore();
+    }
   });
 
   test("availability comes from the same evaluation as the job states", () => {

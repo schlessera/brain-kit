@@ -61,7 +61,9 @@ acknowledgement covers every due time the item had counted. The push carries
 the job, the count and the age, never error text (#3354). The item clears as
 soon as the job starts again, checked on every notifier tick, and when the job
 is no longer missed after a restart, can no longer be checked, or is no longer
-in the record (`jobMissed`,
+in the record; while checking is unavailable no item says a job is missed. A
+spell that starts at another first missed due time is another outage and a new
+item, so an earlier dismissal never hides it (`jobMissed`,
 `packages/ui-server/src/activity/notify.ts`).
 
 ## Rejected
