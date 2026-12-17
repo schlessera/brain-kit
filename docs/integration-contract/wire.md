@@ -1934,9 +1934,11 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   same `attachmentFiles` on its replayed message, with `kind`, `reader` and
   `mediaType` from the stored record, never re-detected. Once the destination
   is named, it holds its own message reference to each original, so its turns
-  may read them. That reference is written with the destination's handoff
-  link: the destination's later turns are refused until both are written, and
-  each retries both first. The admission is repeated on the backend routing
+  may read them. If that write fails or never ran, a `read_attachment` call or
+  a Retry that finds a carried original unreferenced writes the reference
+  again from the destination's link and its recorded first message. Only that
+  read or Retry is refused while the write still fails, and never the
+  destination's turns. The admission is repeated on the backend routing
   resolves, which differs from the named profile's when that profile is gone
   by then; a refusal there is an `error` frame with code `BACKEND_ERROR`, before
   any session exists. A repeated `handoffId` attaches nothing again.

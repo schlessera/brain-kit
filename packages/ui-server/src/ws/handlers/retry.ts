@@ -2,6 +2,7 @@ import type { SharedFileMeta } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveChatFiles, withTrackFiles } from "../../tracks/read.js";
 import { includesAttachments, type MessageAttachment } from "../../attachments/context.js";
 import { resolveAttachmentRefs } from "../../attachments/resolve.js";
+import { restoreCarriedReferences } from "../../attachments/carry.js";
 import { handleChatMessage } from "../run-session.js";
 import type { ClientMessageHandler } from "./context.js";
 
@@ -107,7 +108,13 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
           );
           return;
         }
-        // A retry has no draft: its originals must already belong to a message of this session.
+        // A retry has no draft: its originals must already belong to a message of this session. A handoff
+        // destination whose own references were never written gets them written again first (#5708).
+        await restoreCarriedReferences(
+          host,
+          msg.sessionId,
+          (original.request.attachmentRefs ?? []).map((ref) => ref.fileId),
+        );
         attachmentFiles = await resolveAttachmentRefs(
           host.brainPath,
           host.drafts ?? undefined,

@@ -442,6 +442,12 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       // sent, and let the turn's frames stream into it like any session.
       const handoff = root.stores.handoff.getState();
       const sent = handoff.pendingSend!;
+      // An earlier send of this review created it (an uncertain send, then an edit and another): what it carried
+      // is not what was sent last, so the destination opens from its own history instead (#5708).
+      if (msg.requestId && msg.requestId !== sent.requestId) {
+        handoff.noteCreated(sent.handoffId, frameSessionId, false);
+        return undefined;
+      }
       state.setMessages(frameSessionId, []);
       state.addUserMessage(
         frameSessionId,

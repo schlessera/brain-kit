@@ -80,7 +80,7 @@ export function handoffInherits(
 }
 
 /** One write of a destination's link; a write that throws counts as not recorded. */
-function writeHandoffLink(
+export function writeHandoffLink(
   host: Pick<WsHost, "catalog">,
   sessionId: string,
   link: Pick<HandoffLink, "handoffId" | "sourceSessionId" | "sourceTurns" | "inherited">,
@@ -107,21 +107,6 @@ function writeHandoffLink(
   } catch {
     return Promise.resolve(false);
   }
-}
-
-/**
- * One write of a destination's link together with its carried originals' references (#5708): recorded only once
- * both are. Either write is idempotent, so a retry repeats both.
- */
-export function recordHandoffLink(
-  host: Pick<WsHost, "catalog">,
-  sessionId: string,
-  link: Pick<HandoffLink, "handoffId" | "sourceSessionId" | "sourceTurns" | "inherited">,
-  carry: HandoffLink["carry"],
-): Promise<boolean> {
-  const written = writeHandoffLink(host, sessionId, link);
-  if (!carry) return written;
-  return Promise.all([written, carry()]).then((results) => results.every(Boolean));
 }
 
 /** `recorded`, or undefined once `ms` pass or `signal` aborts. */
@@ -182,10 +167,7 @@ export async function refuseUnlinkedHandoff(
   const deadline = Date.now() + ms;
   let recorded = stalled.has(link) ? false : await within(link.recorded, ms, signal);
   if (recorded === false) {
-    const retried: HandoffLink = {
-      ...link,
-      recorded: recordHandoffLink(host, sessionId, link, link.carry),
-    };
+    const retried: HandoffLink = { ...link, recorded: writeHandoffLink(host, sessionId, link) };
     host.coordinator.holdHandoffLink(sessionId, retried);
     link = retried;
     recorded = await within(retried.recorded, Math.max(0, deadline - Date.now()), signal);

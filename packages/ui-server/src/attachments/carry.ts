@@ -4,10 +4,17 @@ import {
   type ChatAttachmentReference,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
-import { backendReadsAttachments } from "../ws/bridge-capabilities/attachments.js";
 import type { MessageAttachment } from "./context.js";
 import { attachmentRoot, verifyAttachmentFile } from "./files.js";
 import { FILE_ID, toAttachmentFile, type AttachmentRow } from "./store.js";
+
+/**
+ * Whether a turn on `backendId` is offered the host's `read_attachment` (#3154): the two first-party backends, as
+ * Apify and compute are. A handoff carries a readable original only to one of these (#5708).
+ */
+export function backendReadsAttachments(backendId: string): boolean {
+  return backendId === "claude" || backendId === "pi";
+}
 
 /** What an original is called where the owner sees it. */
 const shown = (row: AttachmentRow) => row.incoming_name || row.stored_name;
@@ -121,4 +128,35 @@ export async function resolveCarriedAttachments(input: {
     ...toAttachmentFile(row),
     ...(row.kind === "image" ? { inline: false } : {}),
   }));
+}
+
+/**
+ * Write again a handoff destination's own references to originals its first message carried (#5708), for those of
+ * `fileIds` that are among them and whose reference is missing: the write at naming failed, or the process stopped
+ * before it ran. Reads the carried ids and source from the destination's durable records (its link and its first
+ * message), and references only what a message of that source still references and is still stored
+ * (`carryAttachments`). Never rejects: a reference still missing refuses only that file's read.
+ */
+export async function restoreCarriedReferences(
+  host: {
+    catalog: Pick<import("../ws/session-catalog.js").SessionCatalog, "carriedAttachments">;
+    drafts: Pick<AwaitableDraftStore, "carryAttachments" | "settled"> | null | undefined;
+  },
+  sessionId: string,
+  fileIds: readonly string[],
+): Promise<void> {
+  try {
+    if (!host.drafts || !fileIds.length) return;
+    const carried = host.catalog.carriedAttachments?.(sessionId);
+    const wanted = fileIds.filter((id) => carried?.fileIds.includes(id));
+    if (!carried || !wanted.length) return;
+    await host.drafts.carryAttachments({
+      sourceSessionId: carried.sourceSessionId,
+      sessionId,
+      fileIds: wanted,
+    });
+    await host.drafts.settled?.();
+  } catch {
+    /* Still missing: the read or Retry that asked is refused. */
+  }
 }

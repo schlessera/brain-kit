@@ -46,14 +46,38 @@ async function harness(options: { defaultBackend?: "claude" | "fixture" } = {}) 
   const starts: StartTurnRequest[] = [];
   const reads: Array<{ sessionId: string; result: AttachmentReadResult }> = [];
   let sessions = 0;
+  /** Ids a turn reads besides those its prompt names, and whether the next turn fails retryably. */
+  const script = { readAlso: [] as string[], failNext: false };
   const startTurn = async (req: StartTurnRequest) => {
     starts.push(req);
     const sessionId = req.sessionId ?? `voyage-${++sessions}`;
     req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
     // A destination's turn reads what its first message names, as an agent would.
+    const ids = [
+      ...[...req.prompt.matchAll(/"id":"([a-f0-9-]{36})"/g)].map((m) => m[1]!),
+      ...script.readAlso,
+    ];
     if (req.bridge.readAttachment)
-      for (const [, id] of req.prompt.matchAll(/"id":"([a-f0-9-]{36})"/g))
-        reads.push({ sessionId, result: await req.bridge.readAttachment({ id: id! }) });
+      for (const id of ids)
+        reads.push({ sessionId, result: await req.bridge.readAttachment({ id }) });
+    if (script.failNext) {
+      script.failNext = false;
+      const failure = {
+        errorClass: "server_error" as const,
+        status: 500,
+        message: "Provider failed",
+      };
+      req.bridge.emit({
+        type: "result",
+        sessionId,
+        durationMs: 1,
+        numTurns: 1,
+        isError: true,
+        outcome: "error",
+        failure,
+      });
+      return;
+    }
     req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
   };
   // `claude` is offered the host's attachment reader; `fixture` is not.
@@ -230,6 +254,7 @@ async function harness(options: { defaultBackend?: "claude" | "fixture" } = {}) 
       roster.armed = true;
     },
     send: (frame: Record<string, unknown>) => ws.send(JSON.stringify(frame)),
+    script,
     owner,
     starts,
     reads,
@@ -498,25 +523,35 @@ test("a profile gone between the check and routing admits the originals again on
   expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
 });
 
-test("a failed destination reference write is retried before the destination's next turn", async () => {
-  const h = await harness();
-  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+/** Make the draft store's carry write fail while `failing.on` holds, as a broken write channel would. */
+function failCarry(h: Awaited<ReturnType<typeof harness>>) {
   const drafts = h.t.app.wsHost.drafts!;
   const write = drafts.carryAttachments.bind(drafts);
-  let failures = 1;
+  const failing = { on: true };
   drafts.carryAttachments = (input) => {
-    if (failures-- > 0) throw new Error("write channel unavailable");
+    if (failing.on) throw new Error("write channel unavailable");
     return write(input);
   };
+  return failing;
+}
+
+test("a destination reference never written is restored from durable records when a later turn reads it", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const failing = failCarry(h);
   const answer = await h.handoff({
-    handoffId: "handoff-retried-carry",
+    handoffId: "handoff-restored-carry",
     sourceSessionId: source.sessionId,
     fileIds: [source.file.fileId],
   });
   expect(answer.type, JSON.stringify(answer)).toBe("result");
-  // The first turn ran restricted: its read of the original was refused.
+  // Only the read is restricted: the first turn ran, and its read of the original was refused.
   expect(h.reads.at(-1)).toMatchObject({ sessionId: "voyage-2", result: { outcome: "refused" } });
   expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
+  // The writer recovers. Nothing the first attempt held in memory is used: a read finds the reference missing and
+  // writes it again from the destination's link and recorded first message, as it would after a restart.
+  failing.on = false;
+  h.script.readAlso = [source.file.fileId];
   const results = h.frames.filter((f) => f.type === "result").length;
   h.send({
     type: "chat_message",
@@ -525,9 +560,43 @@ test("a failed destination reference write is retried before the destination's n
     requestId: "voyage-2-follow-up",
   });
   await until(() => h.frames.filter((f) => f.type === "result").length > results);
-  expect(h.frames.findLast((f) => f.type === "result")).toMatchObject({ sessionId: "voyage-2" });
-  expect(h.messageRefs(source.file.fileId), "CARRY_RETRIED").toEqual([
-    source.sessionId,
-    "voyage-2",
-  ]);
+  expect(h.reads.at(-1), "CARRY_RESTORED_ON_READ").toMatchObject({
+    sessionId: "voyage-2",
+    result: { outcome: "unavailable" },
+  });
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2"]);
+});
+
+test("Retry of a destination's failed first turn restores its carried references before checking them", async () => {
+  const h = await harness();
+  const source = await h.sourceChat("draft-voyage", "ithaca-voyage.docx", VOYAGE_DOCX);
+  const failing = failCarry(h);
+  h.script.failNext = true;
+  const answer = await h.handoff({
+    handoffId: "handoff-retry-carry",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer).toMatchObject({ type: "result", isError: true });
+  const failedTurnId = (answer as { retryOfTurnId?: string }).retryOfTurnId!;
+  expect(failedTurnId).toBeTruthy();
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId]);
+  failing.on = false;
+  // The failed turn's slot closes after its result frame.
+  const { coordinator } = h.t.app.wsHost;
+  await until(
+    () => !coordinator.bySession.has("voyage-2") && !coordinator.startingBySession.has("voyage-2"),
+  );
+  const seen = h.frames.length;
+  h.send({ type: "retry_turn", sessionId: "voyage-2", failedTurnId, requestId: "voyage-2-retry" });
+  await until(() =>
+    h.frames
+      .slice(seen)
+      .some((f) => f.type === "result" || (f.type === "retry_receipt" && f.state === "refused")),
+  );
+  expect(
+    h.frames.slice(seen).find((f) => f.type === "retry_receipt"),
+    "RETRY_RESTORED",
+  ).toMatchObject({ state: "accepted" });
+  expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2"]);
 });

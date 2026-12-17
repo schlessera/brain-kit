@@ -101,6 +101,8 @@ export function createAccountServices(
     /** The socket is no longer connected: queued answers wait for the next hello. */
     socketDown(): void {
       services.safety.disconnected();
+      // A replacement socket may reach an older host: nothing is carried until its hello says so (#5708).
+      root.stores.handoff.getState().setAttachmentsSupported(false);
       if (!answersReady) return;
       answersReady = false;
       services.answers.disconnected();

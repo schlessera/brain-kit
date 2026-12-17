@@ -59,7 +59,7 @@ import {
   requireWorkerHostRecorded,
   requireWorkerHostRecordedForTurn,
 } from "../agent/worker-host.js";
-import { handoffProvenance, recordHandoffLink, refuseUnlinkedHandoff } from "./handoff-links.js";
+import { handoffProvenance, refuseUnlinkedHandoff, writeHandoffLink } from "./handoff-links.js";
 import { mayActOnSession, mayActOnTurn } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
 
@@ -168,7 +168,7 @@ function carryAttachments(
   };
   const failed = () => {
     report(
-      "handoff attachments not referenced by the destination; its later turns retry it first",
+      "handoff attachments not referenced by the destination; a read of one writes it again first",
       fileIds.length,
     );
     return false;
@@ -352,11 +352,10 @@ export async function startHandoff(
         onNamed: (sessionId) => {
           entry.sessionId = sessionId;
           // The destination's own message references, so its turns may read the originals it was sent, and a
-          // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read, and
-          // part of the link: a later turn is refused until both are written, and retries both first.
-          const carry = attachmentFiles.length
-            ? () => carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles)
-            : undefined;
+          // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read; a
+          // read or Retry that finds one missing writes it again first (`restoreCarriedReferences`).
+          if (attachmentFiles.length)
+            void carryAttachments(host, handoff.sourceSessionId, sessionId, attachmentFiles);
           // The key stays held until the link commits (#2850): until then a
           // retry finds this destination here rather than in the catalog.
           // The destination's later turns wait for the link and the source's
@@ -376,8 +375,7 @@ export async function startHandoff(
           const link: HandoffLink = {
             ...written,
             onRecorded,
-            ...(carry ? { carry } : {}),
-            recorded: recordHandoffLink(host, sessionId, written, carry),
+            recorded: writeHandoffLink(host, sessionId, written),
           };
           coordinator.holdHandoffLink(sessionId, link);
           void link.recorded.then((stored) => {

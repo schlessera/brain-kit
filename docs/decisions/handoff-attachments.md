@@ -37,7 +37,7 @@ No bytes pass through the client.
   envelope (`ATTACHMENT_MAX_FILES`, `ATTACHMENT_MAX_TOTAL_BYTES`) applies. An
   original with a reader reaches the agent only through `read_attachment`, which
   the host offers to the first-party backends (`backendReadsAttachments`,
-  `packages/ui-server/src/ws/bridge-capabilities/attachments.ts`). A destination
+  `packages/ui-server/src/attachments/carry.ts`). A destination
   on any other backend refuses such an original by name, and the owner unchecks
   it or chooses another profile. An original with no reader is admitted
   everywhere, as its path is all any agent gets. No image frame travels with a
@@ -51,11 +51,15 @@ No bytes pass through the client.
   the host writes a `message` reference from it to each carried original
   (`carryAttachments`, `packages/ui-server/src/drafts/store.ts`). Its turns may
   then read them, and deleting the source no longer starts their collection
-  clock. The write is part of the destination's handoff link
-  (`recordHandoffLink`, `packages/ui-server/src/ws/handoff-links.ts`). If it
-  fails, the destination's first turn runs restricted: its reads of those
-  files are refused. Each later turn is refused until both writes are recorded,
-  and retries both first, as an unrecorded link already is.
+  clock. If that write fails, or the process stops before it runs, the turn
+  still runs. A `read_attachment` call or a Retry that finds a carried original
+  unreferenced writes the reference again first (`restoreCarriedReferences`,
+  `packages/ui-server/src/attachments/carry.ts`). It reads the carried ids and
+  their source from durable records, the destination's link and its recorded
+  first message, so a restart loses nothing. Only that one read or Retry is
+  refused while the write still fails. Refusing the destination's whole turn
+  would restrict far more than the uncertain thing, which
+  [proportionate-containment.md](proportionate-containment.md) rules out.
 - **Routing admits them again.** Routing falls back to another backend when the
   named profile is gone by the time the destination starts. The admission is
   repeated on the backend routing resolves (`carriedAdmissionRefusal`,

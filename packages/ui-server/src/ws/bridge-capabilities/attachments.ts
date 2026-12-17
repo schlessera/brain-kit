@@ -1,6 +1,7 @@
 import { ATTACHMENT_READS_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { createExtractor } from "../../attachments/extract.js";
 import { toAttachmentReadEntry } from "../../attachments/store.js";
+import { backendReadsAttachments, restoreCarriedReferences } from "../../attachments/carry.js";
 import {
   createAttachmentReader,
   type AttachmentReader,
@@ -15,14 +16,6 @@ function attachmentReaderOf(host: object): AttachmentReader {
   let reader = attachmentReaders.get(host);
   if (!reader) attachmentReaders.set(host, (reader = createAttachmentReader(createExtractor())));
   return reader;
-}
-
-/**
- * Whether a turn on `backendId` is offered the host's `read_attachment` (#3154): the two first-party backends, as
- * Apify and compute are. A handoff carries a readable original only to one of these (#5708).
- */
-export function backendReadsAttachments(backendId: string): boolean {
-  return backendId === "claude" || backendId === "pi";
 }
 
 /**
@@ -47,6 +40,8 @@ export function createAttachmentRead(
     settled: async () => {
       await drafts.settled?.();
     },
+    restore: (fileId, sessionId) =>
+      restoreCarriedReferences({ catalog: host.catalog, drafts }, sessionId, [fileId]),
     async recordAttachmentRead(read) {
       const recorded = await drafts.recordAttachmentRead(read);
       if (!host.catalog.chatRetired?.({ sessionId: read.sessionId })) {

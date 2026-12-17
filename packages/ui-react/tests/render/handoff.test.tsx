@@ -730,6 +730,48 @@ describe("carrying the source's attachments (#5708)", () => {
     expect(root.stores.handoff.getState().pendingSend!.attachmentFiles).toBeUndefined();
   });
 
+  test("a dropped connection forgets that the host carries attachments until the next hello says so", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    expect(root.stores.handoff.getState().attachmentsSupported).toBe(true);
+    act(() => socket.close(1006));
+    expect(root.stores.handoff.getState().attachmentsSupported, "CAPABILITY_RESET").toBe(false);
+    open(root);
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+  });
+
+  test("a destination an earlier send created is not drawn with the files of a later one", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root);
+    await flush();
+    fireEvent.click(start());
+    const first = socket.frames().find((f) => f.type === "chat_message")!;
+    // No acknowledgement: the reader goes back, unchecks a file and sends again under the same key.
+    act(() => root.stores.handoff.getState().setPhase({ kind: "uncertain" }));
+    fireEvent.click(screen.q.getByRole("button", { name: "Back to edit" }));
+    fireEvent.click(screen.q.getByRole("checkbox", { name: /aeolus-permit\.pdf/ }));
+    fireEvent.click(start());
+    const second = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(second.requestId).not.toBe(first.requestId);
+    // The first send's destination announces itself late.
+    act(() =>
+      socket.deliver({
+        type: "session_info",
+        sessionId: "dest-1",
+        isNew: true,
+        draftId: first.draftId,
+        requestId: first.requestId,
+      }),
+    );
+    await flush();
+    expect(
+      root.stores.chat.getState().buffers["dest-1"]?.messages ?? [],
+      "LATE_SEND_NOT_DRAWN",
+    ).toEqual([]);
+  });
+
   test("the host's refusal of a carried file shows on the sheet, and the review is kept", async () => {
     const { root, socket } = setup({ summarize: false });
     withAttachments(socket);
