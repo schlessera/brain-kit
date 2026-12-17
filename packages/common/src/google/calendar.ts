@@ -1,7 +1,26 @@
+import { lazySchema } from "../lazy-schema.js";
 import { calendarRange, calendarSlotMinutes, calendarMidnight } from "./calendar-time.js";
 import type { McpValue } from "./mcp/tools.js";
 import { z } from "zod";
-import { googleAccountsMatch, parseGoogleAllowListEntry } from "./address.js";
+import { googleAccountsMatch } from "./address.js";
+import {
+  CALENDAR_LIMITS,
+  CALENDAR_TOOL_NAMES,
+  calendarAddress,
+  calendarAttendees,
+  calendarRespondChoice,
+  calendarRespondComment,
+  type CalendarToolName,
+} from "./calendar-constants.js";
+export {
+  CALENDAR_LIMITS,
+  CALENDAR_TOOL_NAMES,
+  calendarAddress,
+  calendarAttendees,
+  calendarRespondChoice,
+  calendarRespondComment,
+  type CalendarToolName,
+};
 import { NOT_ONE_LINE, UNPAIRED_SURROGATE } from "./encoding.js";
 import { GOOGLE_HOST_CURSOR_PATTERN, isRfc3339Timestamp } from "./ids.js";
 
@@ -19,13 +38,6 @@ export const CALENDAR_CONFIRMATION_FAILURES = [
   "prompt_metadata",
 ] as const;
 export type CalendarConfirmationFailure = (typeof CALENDAR_CONFIRMATION_FAILURES)[number];
-
-export const CALENDAR_TOOL_NAMES = Object.freeze({
-  read: "brain_google_calendar_read",
-  event: "brain_google_calendar_event",
-  respond: "brain_google_calendar_respond",
-} as const);
-export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
 
 export const CALENDAR_OPERATIONS = [
   "calendar.calendars.list",
@@ -62,54 +74,41 @@ export function hasCalendarScope(granted: readonly string[], kind: CalendarScope
   );
 }
 
-export const CALENDAR_LIMITS = Object.freeze({
-  page: 25,
-  calendars: 25,
-  attendees: 50,
-  queryBytes: 10240,
-  title: 1024,
-  description: 24000,
-  location: 1024,
-  comment: 1024,
-});
-export const calendarHandle = z.union([
-  z.literal("primary"),
-  z.string().regex(/^cal_[A-Za-z0-9_-]{22}$/),
-]);
-export const eventHandle = z.string().regex(/^ev_[A-Za-z0-9_-]{22}$/);
-function bareAddress(value: string) {
-  const parsed = parseGoogleAllowListEntry(value);
-  return parsed.ok && parsed.entry.kind === "address" ? parsed.entry.address : null;
-}
-export const calendarAddress = z
-  .string()
-  .refine((value) => bareAddress(value) !== null, "Use one bare address");
-export const calendarQuery = z
-  .string()
-  .min(1)
-  .max(CALENDAR_LIMITS.queryBytes)
-  .refine((q) => !NOT_ONE_LINE.test(q) && !UNPAIRED_SURROGATE.test(q))
-  .refine(
-    (q) => q.trim().length > 0 && new TextEncoder().encode(q).length <= CALENDAR_LIMITS.queryBytes,
-  );
-export const calendarAttendees = z
-  .array(calendarAddress)
-  .max(CALENDAR_LIMITS.attendees)
-  .refine((list) => new Set(list.map(bareAddress)).size === list.length);
-const timestamp = z.iso.datetime({ offset: true }).refine(isRfc3339Timestamp);
-const dateOrTime = z.union([z.iso.date(), timestamp]);
-const scope = z.enum(["instance", "following", "series"]);
-const notification = z.enum(["none", "external_only", "all"]).optional();
+export const calendarHandle = /* @__PURE__ */ lazySchema(() =>
+  z.union([z.literal("primary"), z.string().regex(/^cal_[A-Za-z0-9_-]{22}$/)]),
+);
+export const eventHandle = /* @__PURE__ */ lazySchema(() =>
+  z.string().regex(/^ev_[A-Za-z0-9_-]{22}$/),
+);
+export const calendarQuery = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .min(1)
+    .max(CALENDAR_LIMITS.queryBytes)
+    .refine((q) => !NOT_ONE_LINE.test(q) && !UNPAIRED_SURROGATE.test(q))
+    .refine(
+      (q) =>
+        q.trim().length > 0 && new TextEncoder().encode(q).length <= CALENDAR_LIMITS.queryBytes,
+    ),
+);
+const timestamp = /* @__PURE__ */ lazySchema(() =>
+  z.iso.datetime({ offset: true }).refine(isRfc3339Timestamp),
+);
+const dateOrTime = /* @__PURE__ */ lazySchema(() => z.union([z.iso.date(), timestamp]));
+const scope = /* @__PURE__ */ lazySchema(() => z.enum(["instance", "following", "series"]));
+const notification = /* @__PURE__ */ lazySchema(() =>
+  z.enum(["none", "external_only", "all"]).optional(),
+);
 const range = { start: timestamp, end: timestamp };
-const page = {
+const page = /* @__PURE__ */ lazySchema(() => ({
   cursor: z.string().regex(GOOGLE_HOST_CURSOR_PATTERN).optional(),
   limit: z.int().min(1).max(CALENDAR_LIMITS.page).optional(),
-};
-const view = z.enum(["structured", "content"]).optional();
+}));
+const view = /* @__PURE__ */ lazySchema(() => z.enum(["structured", "content"]).optional());
 const calendar = calendarHandle;
 const event = eventHandle;
 
-const readFields = {
+const readFields = /* @__PURE__ */ lazySchema(() => ({
   calendars: z.strictObject({ ...page, view }),
   events: z.strictObject({ calendar, ...range, ...page, view }),
   search: z.strictObject({ query: calendarQuery, ...page, view }),
@@ -127,14 +126,16 @@ const readFields = {
       view: z.literal("structured").optional(),
     }),
   ]),
-};
+}));
 
 // Only diagnose the conflict when splitting the lists would yield two legal calls.
-const mixedFreeBusy = z.strictObject({
-  target: z.literal("freebusy"),
-  ...readFields.freebusy.options[0].shape,
-  ...readFields.freebusy.options[1].shape,
-});
+const mixedFreeBusy = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    target: z.literal("freebusy"),
+    ...readFields.freebusy.options[0].shape,
+    ...readFields.freebusy.options[1].shape,
+  }),
+);
 export function isMixedCalendarFreeBusy(input: unknown): boolean {
   const parsed = mixedFreeBusy.safeParse(input);
   return parsed.success && !!calendarRange(parsed.data.start, parsed.data.end);
@@ -142,35 +143,37 @@ export function isMixedCalendarFreeBusy(input: unknown): boolean {
 
 // Every tool has an object at the root for both provider backends. Validate the
 // variants separately so a field accepted on one action cannot affect another.
-export const CALENDAR_READ_INPUT = z
-  .strictObject({
-    target: z.enum(["calendars", "events", "search", "event", "freebusy"]),
-    calendar: calendar.optional(),
-    event: event.optional(),
-    query: calendarQuery.optional(),
-    start: timestamp.optional(),
-    end: timestamp.optional(),
-    view,
-    ...page,
-    calendars: z.array(calendar).min(1).max(CALENDAR_LIMITS.calendars).optional(),
-    attendees: calendarAttendees.optional(),
-    duration_minutes: z.int().min(1).max(1440).optional(),
-  })
-  .superRefine((input, ctx) => {
-    const { target, ...args } = input;
-    if (!readFields[target].safeParse(args).success)
-      ctx.addIssue({
-        code: "custom",
-        message:
-          target === "freebusy" && isMixedCalendarFreeBusy(input)
-            ? "Use separate free/busy calls for calendars and attendees"
-            : "Wrong fields for this Calendar read",
-      });
-    if (input.start && input.end && !calendarRange(input.start, input.end))
-      ctx.addIssue({ code: "custom", message: "End must follow start" });
-  });
+export const CALENDAR_READ_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      target: z.enum(["calendars", "events", "search", "event", "freebusy"]),
+      calendar: calendar.optional(),
+      event: event.optional(),
+      query: calendarQuery.optional(),
+      start: timestamp.optional(),
+      end: timestamp.optional(),
+      view,
+      ...page,
+      calendars: z.array(calendar).min(1).max(CALENDAR_LIMITS.calendars).optional(),
+      attendees: calendarAttendees.optional(),
+      duration_minutes: z.int().min(1).max(1440).optional(),
+    })
+    .superRefine((input, ctx) => {
+      const { target, ...args } = input;
+      if (!readFields[target].safeParse(args).success)
+        ctx.addIssue({
+          code: "custom",
+          message:
+            target === "freebusy" && isMixedCalendarFreeBusy(input)
+              ? "Use separate free/busy calls for calendars and attendees"
+              : "Wrong fields for this Calendar read",
+        });
+      if (input.start && input.end && !calendarRange(input.start, input.end))
+        ctx.addIssue({ code: "custom", message: "End must follow start" });
+    }),
+);
 
-const changes = {
+const changes = /* @__PURE__ */ lazySchema(() => ({
   title: z
     .string()
     .min(1)
@@ -183,48 +186,52 @@ const changes = {
   end: dateOrTime.optional(),
   attendees: calendarAttendees.optional(),
   visibility: z.enum(["default", "public", "private"]).optional(),
-};
-export const CALENDAR_EVENT_INPUT = z
-  .strictObject({
-    action: z.enum(["create", "update", "delete"]),
+}));
+export const CALENDAR_EVENT_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      action: z.enum(["create", "update", "delete"]),
+      calendar,
+      event: event.optional(),
+      scope: scope.optional(),
+      notification,
+      ...changes,
+    })
+    .superRefine((input, ctx) => {
+      const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
+      if (input.action === "create") {
+        if (input.event || input.scope || !input.title || !input.start || !input.end)
+          invalid("Create needs title and times and no existing target");
+      } else {
+        if (!input.event || !input.scope)
+          invalid("An event and explicit recurrence scope are required");
+        const changed = Object.keys(changes).some(
+          (key) => input[key as keyof typeof changes] !== undefined,
+        );
+        if ((input.action === "update") !== changed)
+          invalid("Only an update takes changes and it needs at least one");
+      }
+      if (input.start !== undefined || input.end !== undefined) {
+        if (
+          !input.start ||
+          !input.end ||
+          (input.start.length === 10) !== (input.end.length === 10) ||
+          !calendarRange(input.start, input.end)
+        )
+          invalid("Use an ordered pair of dates or timestamps");
+      }
+    }),
+);
+export const CALENDAR_RESPOND_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
     calendar,
-    event: event.optional(),
-    scope: scope.optional(),
+    event,
+    scope,
+    response: calendarRespondChoice,
+    comment: calendarRespondComment,
     notification,
-    ...changes,
-  })
-  .superRefine((input, ctx) => {
-    const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
-    if (input.action === "create") {
-      if (input.event || input.scope || !input.title || !input.start || !input.end)
-        invalid("Create needs title and times and no existing target");
-    } else {
-      if (!input.event || !input.scope)
-        invalid("An event and explicit recurrence scope are required");
-      const changed = Object.keys(changes).some(
-        (key) => input[key as keyof typeof changes] !== undefined,
-      );
-      if ((input.action === "update") !== changed)
-        invalid("Only an update takes changes and it needs at least one");
-    }
-    if (input.start !== undefined || input.end !== undefined) {
-      if (
-        !input.start ||
-        !input.end ||
-        (input.start.length === 10) !== (input.end.length === 10) ||
-        !calendarRange(input.start, input.end)
-      )
-        invalid("Use an ordered pair of dates or timestamps");
-    }
-  });
-export const CALENDAR_RESPOND_INPUT = z.strictObject({
-  calendar,
-  event,
-  scope,
-  response: z.enum(["accepted", "declined", "tentative"]),
-  comment: z.string().max(CALENDAR_LIMITS.comment).optional(),
-  notification,
-});
+  }),
+);
 export type CalendarReadInput = z.infer<typeof CALENDAR_READ_INPUT>;
 export type CalendarEventInput = z.infer<typeof CALENDAR_EVENT_INPUT>;
 export const calendarReadOperations = {
@@ -267,8 +274,10 @@ function availability(record: EventRecord): "busy" | "free" | null {
   }
   return null;
 }
-const status = z.enum(["confirmed", "tentative", "cancelled"]);
-const response = z.enum(["accepted", "declined", "tentative", "needsAction"]);
+const status = /* @__PURE__ */ lazySchema(() => z.enum(["confirmed", "tentative", "cancelled"]));
+const response = /* @__PURE__ */ lazySchema(() =>
+  z.enum(["accepted", "declined", "tentative", "needsAction"]),
+);
 export function structuredCalendar(handle: string) {
   return { calendar: calendarHandle.parse(handle) };
 }
@@ -360,15 +369,17 @@ export function calendarBusyIntervals(
   return { intervals, complete };
 }
 
-const projectedSlot = z
-  .object({
-    start: timestamp,
-    end: timestamp,
-    duration_minutes: z.int().positive(),
-  })
-  .refine(
-    ({ start, end, duration_minutes }) => calendarSlotMinutes(start, end) === duration_minutes,
-  );
+const projectedSlot = /* @__PURE__ */ lazySchema(() =>
+  z
+    .object({
+      start: timestamp,
+      end: timestamp,
+      duration_minutes: z.int().positive(),
+    })
+    .refine(
+      ({ start, end, duration_minutes }) => calendarSlotMinutes(start, end) === duration_minutes,
+    ),
+);
 
 /** SQ11 did not see the documented omissions field, so absence is unknown. */
 export function structuredCalendarSuggestions(result: McpValue<"calendar.freebusy">) {

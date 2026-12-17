@@ -12,7 +12,7 @@ import {
   visibleSuggestions,
   type SuggestionsItem,
 } from "../../lib/answer-suggestions.js";
-import { kitIcon } from "./tool-cards/block-card.js";
+import { kitIcon } from "./tool-cards/kit-icon.js";
 
 /**
  * The answer's closing row: the follow-ups the model offered, as chips the

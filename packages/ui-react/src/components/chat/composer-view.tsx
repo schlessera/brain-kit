@@ -14,7 +14,8 @@ import type { PendingTrack } from "../../lib/track-uploads.js";
 import type { QueuedFile } from "../../lib/attachment-queue.js";
 import type { AttachmentFile } from "@schlessera/brain-ui-sdk/protocol";
 import { X } from "../icons.js";
-import { useId } from "react";
+import { memo, useId, type ComponentProps } from "react";
+import { useRootStore } from "../../root-context.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { isThinkingLevel, type ThinkingLevel } from "@schlessera/brain-ui-sdk/protocol";
@@ -98,7 +99,9 @@ export interface ComposerViewProps {
    * When set, `mic`, `onMic`, `micLabel`, `micTip` and `micUnavailable` do not apply.
    */
   micControl?: ReactNode;
-  value: string;
+  value?: string;
+  /** When `value` is omitted, subscribes only the text field to this draft's text. */
+  draftId?: string;
   state: ComposerState;
   /** Overrides the state's own placeholder (a connection reason, the host's copy). */
   placeholder?: string;
@@ -172,7 +175,19 @@ export interface ComposerViewProps {
   onEffortSelect: (level: ThinkingLevel | null) => void;
 }
 
-export function ComposerView({ frameRef, providerMenuRef, ...p }: ComposerViewProps) {
+function DraftValueKitComposer({
+  draftId,
+  ...props
+}: Omit<ComponentProps<typeof KitComposer>, "value"> & { draftId: string }) {
+  const value = useRootStore("drafts", (s) => s.drafts[draftId]?.text ?? "");
+  return <KitComposer {...props} value={value} />;
+}
+
+export const ComposerView = memo(function ComposerView({
+  frameRef,
+  providerMenuRef,
+  ...p
+}: ComposerViewProps) {
   const pickerId = useId();
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if ((e.target as HTMLElement).tagName !== "TEXTAREA") return;
@@ -181,7 +196,7 @@ export function ComposerView({ frameRef, providerMenuRef, ...p }: ComposerViewPr
       p.onPaletteMove(e.key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if (e.key === "ArrowUp" && !p.value.trim()) p.onRecall();
+    if (e.key === "ArrowUp" && !(e.target as HTMLTextAreaElement).value.trim()) p.onRecall();
     if (e.key === "Escape" && p.paletteOpen) p.onEscape();
   }
 
@@ -482,39 +497,72 @@ export function ComposerView({ frameRef, providerMenuRef, ...p }: ComposerViewPr
         {attachMenu}
       </Overlay>
 
-      {p.voiceField ?? (
-        <KitComposer
-          variant="send"
-          state={p.state}
-          placeholder={p.placeholder}
-          hint={p.hint}
-          blockedWhy={p.blockedWhy}
-          value={p.value}
-          provider={p.provider?.label}
-          providerDetail={p.provider?.selectedEffort}
-          providerDetailExplanation={p.provider?.effortExplanation}
-          providerExpanded={p.provider?.menuOpen}
-          providerControls={pickerId}
-          onProvider={
-            p.provider &&
-            (!p.provider.locked || p.provider.effortLevels?.length || p.provider.lockedAction)
-              ? p.onProviderToggle
-              : undefined
-          }
-          onChange={p.onChange}
-          onSend={p.onSend}
-          onStop={p.onStop}
-          onAttach={p.onAttachToggle}
-          attachLabel={attachLabel}
-          onMic={p.onMic}
-          mic={p.mic}
-          micLabel={p.micLabel}
-          micTip={p.micTip}
-          micUnavailable={p.micUnavailable}
-          micControl={p.micControl}
-          status={p.status}
-        />
-      )}
+      {p.voiceField ??
+        (p.value === undefined && p.draftId !== undefined ? (
+          <DraftValueKitComposer
+            draftId={p.draftId}
+            variant="send"
+            state={p.state}
+            placeholder={p.placeholder}
+            hint={p.hint}
+            blockedWhy={p.blockedWhy}
+            provider={p.provider?.label}
+            providerDetail={p.provider?.selectedEffort}
+            providerDetailExplanation={p.provider?.effortExplanation}
+            providerExpanded={p.provider?.menuOpen}
+            providerControls={pickerId}
+            onProvider={
+              p.provider &&
+              (!p.provider.locked || p.provider.effortLevels?.length || p.provider.lockedAction)
+                ? p.onProviderToggle
+                : undefined
+            }
+            onChange={p.onChange}
+            onSend={p.onSend}
+            onStop={p.onStop}
+            onAttach={p.onAttachToggle}
+            attachLabel={attachLabel}
+            onMic={p.onMic}
+            mic={p.mic}
+            micLabel={p.micLabel}
+            micTip={p.micTip}
+            micUnavailable={p.micUnavailable}
+            micControl={p.micControl}
+            status={p.status}
+          />
+        ) : (
+          <KitComposer
+            variant="send"
+            state={p.state}
+            placeholder={p.placeholder}
+            hint={p.hint}
+            blockedWhy={p.blockedWhy}
+            value={p.value ?? ""}
+            provider={p.provider?.label}
+            providerDetail={p.provider?.selectedEffort}
+            providerDetailExplanation={p.provider?.effortExplanation}
+            providerExpanded={p.provider?.menuOpen}
+            providerControls={pickerId}
+            onProvider={
+              p.provider &&
+              (!p.provider.locked || p.provider.effortLevels?.length || p.provider.lockedAction)
+                ? p.onProviderToggle
+                : undefined
+            }
+            onChange={p.onChange}
+            onSend={p.onSend}
+            onStop={p.onStop}
+            onAttach={p.onAttachToggle}
+            attachLabel={attachLabel}
+            onMic={p.onMic}
+            mic={p.mic}
+            micLabel={p.micLabel}
+            micTip={p.micTip}
+            micUnavailable={p.micUnavailable}
+            micControl={p.micControl}
+            status={p.status}
+          />
+        ))}
     </div>
   );
-}
+});

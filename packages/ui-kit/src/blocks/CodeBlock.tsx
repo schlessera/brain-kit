@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 
 /**
  * Commands and config the user is meant to run or paste.

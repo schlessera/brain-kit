@@ -115,7 +115,7 @@ export async function runStats(root: BrainUiRoot, sessionId: string | null): Pro
       : status;
     const sections = composeStatsAnswer({ corpus, runtime, history, software: { client, server } });
     root.stores.chat.getState().setStatsAnswer(sessionId, sections);
-    keepStatsExchange(root, sessionId, sections);
+    keepStatsExchange(root, sessionId, sections, statsContextText(sections));
   } catch (err) {
     if (!current()) return;
     // A figure the composer could not read: say so rather than leave a
@@ -136,6 +136,7 @@ function keepStatsExchange(
   root: BrainUiRoot,
   sessionId: string | null,
   sections: StatsSection[],
+  context: string,
 ): void {
   const chat = root.stores.chat.getState();
   const exchange = {
@@ -143,7 +144,7 @@ function keepStatsExchange(
     command: "stats",
     prompt: "Stats",
     answer: sections,
-    context: statsContextText(sections),
+    context,
   };
   if (sessionId === null) {
     chat.setLocalExchange(null, { ...exchange, saved: "draft" });

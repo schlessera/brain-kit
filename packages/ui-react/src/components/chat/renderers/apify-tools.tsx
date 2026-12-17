@@ -8,7 +8,6 @@
 // is untrusted: it renders as bounded plain text, never as markdown or a link.
 
 import type { RendererPack, ToolCallView } from "@schlessera/brain-ui-sdk/client";
-import { APIFY_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { Button, Callout, Disclosure } from "@schlessera/brain-ui-kit";
 import { Globe } from "../../icons.js";
 import { useEffect, useState } from "react";
@@ -17,18 +16,14 @@ import { useBrainUiRoot } from "../../../root-context.js";
 import { openApifySettings } from "../../../lib/apify-focus.js";
 import { refusalCopy, usd } from "../../../lib/apify.js";
 import { ClampedPre } from "../tool-views.js";
+import { apifyToolName } from "../tool-predicates.js";
+export { apifyToolName };
 
 export const APIFY_APPROVAL_TOOLS = {
   search: "Apify catalog search",
   inspect: "Apify Actor inspection",
   run: "Apify Actor run",
 } as const;
-const NAMES = new Set<string>(Object.values(APIFY_TOOL_NAMES));
-/** The bare operation tool name, whichever backend spelling carried it. */
-export function apifyToolName(name: string): string | null {
-  const bare = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
-  return NAMES.has(bare) ? bare : null;
-}
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value)

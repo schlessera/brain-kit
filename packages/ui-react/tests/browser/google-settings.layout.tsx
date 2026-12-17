@@ -237,6 +237,16 @@ async function scene(
       document.querySelector("[data-google-settings]")?.getAttribute("data-google-settings"),
     )
     .toBe("ready");
+  if (!(read as { account?: { revocation?: unknown } })?.account?.revocation) {
+    await expect.poll(() => document.querySelector("[data-google-class='read']")).toBeTruthy();
+  }
+  await expect
+    .poll(() =>
+      document
+        .querySelector("[data-google-training-confirmations]")
+        ?.getAttribute("data-google-training-confirmations"),
+    )
+    .toBe("ready");
   const panel = page.getByRole("tabpanel").element() as HTMLElement;
   const section = document.querySelector<HTMLElement>("[data-google-settings]")!;
   /** Nothing wider than the page, the column or the section. */

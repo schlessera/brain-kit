@@ -33,16 +33,17 @@ export {
 } from "@schlessera/brain-apify/internal/catalog";
 
 /** The ten contracts, in the order discovery leads to execution. */
-export const APIFY_TOOL_CONTRACTS: readonly ToolContract<ApifyToolName>[] = Object.freeze(
-  APIFY_OPERATIONS.map((operation: ApifyOperation) =>
-    defineToolContract({
-      name: APIFY_TOOL_NAMES[operation],
-      input: APIFY_INPUT_SCHEMAS[operation],
-      description: APIFY_DESCRIPTIONS[operation],
-      brief: (name) => `- \`${name}\`: ${APIFY_DESCRIPTIONS[operation]}`,
-    }),
-  ),
-);
+export const APIFY_TOOL_CONTRACTS: readonly ToolContract<ApifyToolName>[] = /* @__PURE__ */ (() =>
+  Object.freeze(
+    APIFY_OPERATIONS.map((operation: ApifyOperation) =>
+      defineToolContract({
+        name: APIFY_TOOL_NAMES[operation],
+        input: APIFY_INPUT_SCHEMAS[operation],
+        description: APIFY_DESCRIPTIONS[operation],
+        brief: (name) => `- \`${name}\`: ${APIFY_DESCRIPTIONS[operation]}`,
+      }),
+    ),
+  ))();
 
 /** What a backend hands the host: the tool and its parsed input, nothing else. */
 export interface ApifyToolCall {

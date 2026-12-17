@@ -1,7 +1,7 @@
 import { useId } from "react";
 import type { CSSProperties } from "react";
 import { Disclosure } from "../blocks/Disclosure.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 
 /** Host-confirmed facts for one chat. Selection changes the next turn only. */
 export interface ChatProfileFacts {

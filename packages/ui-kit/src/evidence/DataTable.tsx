@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import { Cue } from "../internal/cue.js";
 import { VALUE_CUE } from "../internal/tone-cue.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 import { valueInk } from "../internal/tone-ink.js";
 

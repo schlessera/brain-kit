@@ -1,6 +1,6 @@
 import { useId, type CSSProperties } from "react";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { OwnerSwatch, ownerPaint } from "./owner-paint.js";
 import {
   ELIGIBILITY_WORD,

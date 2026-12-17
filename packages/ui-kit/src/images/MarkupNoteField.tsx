@@ -8,7 +8,7 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 
 import { Button } from "../primitives/Button.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { MARKUP_NOTE_MAX } from "./markup.js";
 
 export interface MarkupNoteFieldProps {

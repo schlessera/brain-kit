@@ -9,11 +9,10 @@
  * Whatever comes back out is validated as untrusted input before it can be
  * replayed: a corrupt or tampered record is dropped, never sent.
  */
-import { clientMessageSchema } from "@schlessera/brain-ui-sdk/schemas";
-import { answerFrame, type QueuedAnswer } from "./types.js";
+import type { QueuedAnswer } from "./types.js";
 
 export interface AnswerStorage {
-  /** Every stored record, raw. Validate with {@link parseQueuedAnswer}. */
+  /** Every stored record, raw. Validate with `parseQueuedAnswer`. */
   load(): Promise<unknown[]>;
   /** Resolves only once the write has committed. */
   put(item: QueuedAnswer): Promise<void>;
@@ -22,41 +21,6 @@ export interface AnswerStorage {
   /** The last principal key this device saw, for an answer submitted before the next hello. */
   getPrincipalKey(): Promise<string | null>;
   setPrincipalKey(key: string): Promise<void>;
-}
-
-const KINDS = new Set(["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"]);
-const MAX_ID = 128;
-const isId = (v: unknown): v is string =>
-  typeof v === "string" && v.length > 0 && v.length <= MAX_ID;
-
-/** A stored record, if it is a well-formed answer this client could send. */
-export function parseQueuedAnswer(raw: unknown): QueuedAnswer | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (r.v !== 1 || !isId(r.submissionId) || !isId(r.principalKey) || !isId(r.requestId))
-    return null;
-  if (r.sessionId !== null && !isId(r.sessionId)) return null;
-  if (r.turnId !== null && !isId(r.turnId)) return null;
-  if (typeof r.submittedAt !== "number" || !Number.isFinite(r.submittedAt)) return null;
-  if (typeof r.sent !== "boolean") return null;
-  const payload = r.payload as Record<string, unknown> | null;
-  if (!payload || typeof payload !== "object" || !KINDS.has(payload.kind as string)) return null;
-  if (
-    payload.kind === "ask_user_form" &&
-    (!Array.isArray(payload.visibleNodes) ||
-      !payload.visibleNodes.every((n) => typeof n === "string"))
-  )
-    return null;
-  if (
-    payload.kind === "ask_user" &&
-    payload.typed !== undefined &&
-    typeof payload.typed !== "boolean"
-  )
-    return null;
-  const item = raw as QueuedAnswer;
-  // The frame it would become must pass the same boundary the host applies.
-  const frame = answerFrame({ ...item, turnId: item.turnId ?? "pending" });
-  return clientMessageSchema.safeParse(frame).success ? item : null;
 }
 
 /** A store for tests and for a page without IndexedDB, which then cannot promise reload safety. */

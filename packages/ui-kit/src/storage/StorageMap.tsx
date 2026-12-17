@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { EdgeStroke, ownerPaint } from "./owner-paint.js";
 import {
   OWNER_WORD,

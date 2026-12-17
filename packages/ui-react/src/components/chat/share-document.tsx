@@ -79,7 +79,10 @@ export async function renderBlockHtml(block: Block, trackDisplay?: TrackDisplay)
   if (block.kind === "track" && !trackDisplay)
     throw Error("Resolve the original track before export.");
   // Loaded on share, not with the chat: it is only ever needed here.
-  const { renderToStaticMarkup } = await import("react-dom/server");
+  const [{ renderToStaticMarkup }] = await Promise.all([
+    import("react-dom/server"),
+    import("./use-markdown-highlight.js").then((m) => m.preloadMarkdownFallback()),
+  ]);
   return renderToStaticMarkup(
     <BlockCard block={block} isStatic trackDisplay={trackDisplay} />,
   ).replace(/\r\n?|\n/g, "&#10;");

@@ -1,3 +1,4 @@
+import { lazySchema } from "../lazy-schema.js";
 import { z } from "zod";
 import { defineToolComponentContract } from "./contract.js";
 
@@ -7,33 +8,39 @@ export interface AskUserFormLimits {
   maxNodes: number;
   maxOptions: number;
 }
-const ASK_USER_FORM_DEFAULT_LIMITS: Readonly<AskUserFormLimits> = Object.freeze({
+const ASK_USER_FORM_DEFAULT_LIMITS: Readonly<AskUserFormLimits> = /* @__PURE__ */ Object.freeze({
   maxDepth: 3,
   maxNodes: 12,
   maxOptions: 8,
 });
-const limitsSchema = z.object({
-  maxDepth: z.number().int().positive().safe(),
-  maxNodes: z.number().int().positive().safe(),
-  maxOptions: z.number().int().min(2).safe(),
-});
+const limitsSchema = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    maxDepth: z.number().int().positive().safe(),
+    maxNodes: z.number().int().positive().safe(),
+    maxOptions: z.number().int().min(2).safe(),
+  }),
+);
 export function resolveAskUserFormLimits(
   overrides: Partial<AskUserFormLimits> = {},
 ): AskUserFormLimits {
   return limitsSchema.parse({ ...ASK_USER_FORM_DEFAULT_LIMITS, ...overrides });
 }
-const option = z.object({
-  label: z.string().min(1).max(40),
-  description: z.string().max(120).optional(),
-  preview: z.string().max(4000).optional(),
-});
-const item = z.object({
-  id: z.string().min(1).max(64),
-  label: z.string().min(1).max(200),
-  detail: z.string().max(200).optional(),
-  link: z.string().max(2000).optional(),
-});
-const common = {
+const option = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    label: z.string().min(1).max(40),
+    description: z.string().max(120).optional(),
+    preview: z.string().max(4000).optional(),
+  }),
+);
+const item = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    id: z.string().min(1).max(64),
+    label: z.string().min(1).max(200),
+    detail: z.string().max(200).optional(),
+    link: z.string().max(2000).optional(),
+  }),
+);
+const common = /* @__PURE__ */ lazySchema(() => ({
   id: z.string().min(1).max(64),
   prompt: z.string().min(1).max(300),
   header: z.string().min(1).max(12).optional(),
@@ -50,37 +57,41 @@ const common = {
     .describe(
       "An earlier single/multi node. Match selected option labels; Other never reveals branches.",
     ),
-};
-export const ASK_USER_FORM_NODE_SCHEMA = z.discriminatedUnion("kind", [
+}));
+export const ASK_USER_FORM_NODE_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      ...common,
+      kind: z.literal("single"),
+      options: z.array(option).min(2),
+    }),
+    z.object({
+      ...common,
+      kind: z.literal("multi"),
+      options: z.array(option).min(2),
+    }),
+    z.object({
+      ...common,
+      kind: z.literal("scale"),
+      scale: z.array(option).min(2).max(8),
+      items: z.array(item).min(1).max(30),
+      notes: z.boolean().optional(),
+    }),
+    z.object({
+      ...common,
+      kind: z.literal("rank"),
+      items: z.array(item).min(2).max(15),
+      cutoff: z.number().int().min(1).max(15).optional(),
+    }),
+    z.object({ ...common, kind: z.literal("text") }),
+  ]),
+);
+export const ASK_USER_FORM_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
   z.object({
-    ...common,
-    kind: z.literal("single"),
-    options: z.array(option).min(2),
+    prompt: z.string().min(1).max(300),
+    nodes: z.array(ASK_USER_FORM_NODE_SCHEMA).min(1),
   }),
-  z.object({
-    ...common,
-    kind: z.literal("multi"),
-    options: z.array(option).min(2),
-  }),
-  z.object({
-    ...common,
-    kind: z.literal("scale"),
-    scale: z.array(option).min(2).max(8),
-    items: z.array(item).min(1).max(30),
-    notes: z.boolean().optional(),
-  }),
-  z.object({
-    ...common,
-    kind: z.literal("rank"),
-    items: z.array(item).min(2).max(15),
-    cutoff: z.number().int().min(1).max(15).optional(),
-  }),
-  z.object({ ...common, kind: z.literal("text") }),
-]);
-export const ASK_USER_FORM_INPUT_SCHEMA = z.object({
-  prompt: z.string().min(1).max(300),
-  nodes: z.array(ASK_USER_FORM_NODE_SCHEMA).min(1),
-});
+);
 export type AskUserFormNode = z.infer<typeof ASK_USER_FORM_NODE_SCHEMA>;
 export type AskUserFormInput = z.infer<typeof ASK_USER_FORM_INPUT_SCHEMA>;
 export type AskUserFormSpec = AskUserFormInput;
@@ -112,28 +123,32 @@ export interface AskUserFormPayload {
   answers: AskUserFormAnswers;
   visibleNodes: string[];
 }
-export const ASK_USER_FORM_ANSWER_SCHEMA = z.union([
-  z.object({ value: z.string().max(4000), other: z.boolean().optional() }),
-  z.object({
-    values: z.array(z.string().max(40)),
-    other: z.string().max(4000).optional(),
+export const ASK_USER_FORM_ANSWER_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.union([
+    z.object({ value: z.string().max(4000), other: z.boolean().optional() }),
+    z.object({
+      values: z.array(z.string().max(40)),
+      other: z.string().max(4000).optional(),
+    }),
+    z.object({
+      answers: z.record(z.string(), z.string().max(40)),
+      skipped: z.array(z.string()),
+      notes: z.record(z.string(), z.string().max(280)).optional(),
+    }),
+    z.object({ order: z.array(z.string()), unchanged: z.boolean() }),
+    z.string().max(280),
+  ]),
+);
+export const ASK_USER_FORM_PAYLOAD_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    answers: z.record(z.string(), ASK_USER_FORM_ANSWER_SCHEMA),
+    visibleNodes: z.array(z.string()),
   }),
-  z.object({
-    answers: z.record(z.string(), z.string().max(40)),
-    skipped: z.array(z.string()),
-    notes: z.record(z.string(), z.string().max(280)).optional(),
-  }),
-  z.object({ order: z.array(z.string()), unchanged: z.boolean() }),
-  z.string().max(280),
-]);
-export const ASK_USER_FORM_PAYLOAD_SCHEMA = z.looseObject({
-  answers: z.record(z.string(), ASK_USER_FORM_ANSWER_SCHEMA),
-  visibleNodes: z.array(z.string()),
-}) satisfies z.ZodType<AskUserFormPayload>;
-export const ASK_USER_FORM_TOOL_NAME = "ask_user_form";
+) satisfies z.ZodType<AskUserFormPayload>;
+import { ASK_USER_FORM_TOOL_NAME } from "./bridge-names.js";
 export const ASK_USER_FORM_DESCRIPTION =
   "Ask related conditional questions in one editable card. Supply a flat nodes list of single, multi, scale, rank or short text questions. showIf references only an earlier single/multi node and matches its offered option labels. Hidden answers never appear in the result; visibleNodes distinguishes skipped from hidden. Host defaults: depth 3, 12 nodes, 8 options (configurable). Scale: 1-30 items, 2-8 options; rank: 2-15 items. For independent questions use ask_user; for one list use ask_user_list or ask_user_rank. Never use this for permission prompts.";
-export const ASK_USER_FORM_CONTRACT = defineToolComponentContract({
+export const ASK_USER_FORM_CONTRACT = /* @__PURE__ */ defineToolComponentContract({
   name: ASK_USER_FORM_TOOL_NAME,
   description: ASK_USER_FORM_DESCRIPTION,
   input: ASK_USER_FORM_INPUT_SCHEMA,

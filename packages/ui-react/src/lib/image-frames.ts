@@ -45,7 +45,9 @@ function registry(root: BrainUiServices): Registry {
   if (!reg) {
     const created: Registry = { frames: new Map(), listeners: new Set() };
     // Preview cleanup: an original nothing names any more takes its frame with it.
-    root.stores.drafts.subscribe(() => sweep(root, created));
+    root.stores.drafts.subscribe(() => {
+      if (created.frames.size > 0) sweep(root, created);
+    });
     registries.set(root.stores, created);
     reg = created;
   }

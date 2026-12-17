@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties } from "react";
 
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { Disclosure } from "./Disclosure.js";
 import { MapView, type MapCluster, type MapLand, type MapPath } from "./MapView.js";
 

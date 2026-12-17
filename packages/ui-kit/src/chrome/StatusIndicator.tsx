@@ -229,9 +229,9 @@ export function StatusIndicator(p: StatusIndicatorProps) {
       assignRef(trigger, node);
       if (!node) return;
       setPortal(node.ownerDocument.body);
-      takeScheme(node);
+      if (open || shown) takeScheme(node);
     },
-    [trigger, takeScheme],
+    [trigger, open, shown, takeScheme],
   );
   const retakeScheme = () => {
     if (trigger.current) takeScheme(trigger.current);

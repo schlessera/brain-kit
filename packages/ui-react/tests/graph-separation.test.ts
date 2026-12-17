@@ -106,3 +106,71 @@ test("linked pairs form tighter groups than equally spaced unrelated nodes", () 
     separated,
   );
 });
+
+test("handles empty/single-node edge cases and dense 120-node clusters via the flat spatial grid", () => {
+  expect(separateNodes([], 700, 600)).toEqual([]);
+  const single = [{ id: "ithaca", x: 1, y: 2, size: 5 }];
+  expect(separateNodes(single, 700, 600)).toEqual(single);
+  expect(separateNodes(single, 50, 50)).toEqual(single);
+
+  const dense = Array.from({ length: 120 }, (_, i) => ({
+    id: `island-${i}`,
+    x: (i % 12) * 0.15,
+    y: Math.floor(i / 12) * 0.15,
+    size: 5,
+    community: i % 4,
+  }));
+  const first = separateNodes(dense, 900, 700, 1);
+  const second = separateNodes(dense, 900, 700, 1);
+  expect(first).toEqual(second);
+
+  const span = Math.max(
+    Math.max(...first.map((n) => n.x)) - Math.min(...first.map((n) => n.x)),
+    Math.max(...first.map((n) => n.y)) - Math.min(...first.map((n) => n.y)),
+    0.001,
+  );
+  let minGap = Infinity;
+  for (let i = 0; i < first.length; i++) {
+    for (let j = 0; j < i; j++) {
+      const a = first[i]!;
+      const b = first[j]!;
+      const gap = (Math.hypot(a.x - b.x, a.y - b.y) * 620) / span - a.size - b.size;
+      if (gap < minGap) minGap = gap;
+    }
+  }
+  expect(minGap).toBeGreaterThan(0.5);
+});
+
+test("never omits overlapping nodes displaced more than one cellSize outside pre-attraction bounds", () => {
+  // Small sizes (size=1, gap=0.5 => cellSize = 2.5 * unitsPerPixel) while maxStep = 14px,
+  // so an attraction pull on linked extreme nodes can displace them > 5 cellSizes beyond
+  // pre-attraction bounds. Coincident neighbors pulled into the same displaced region must
+  // still collide and separate rather than being skipped by flat-grid bounds.
+  const nodes = [
+    { id: "anchor-far", x: 100, y: 0, size: 1 },
+    { id: "c1", x: 0, y: 0, size: 1 },
+    { id: "c2", x: 0, y: 0, size: 1 },
+    { id: "c3", x: 0.001, y: 0, size: 1 },
+    { id: "far-y", x: 0, y: 100, size: 1 },
+  ];
+  const links = [
+    { source: "c1", target: "anchor-far" },
+    { source: "c2", target: "anchor-far" },
+    { source: "c3", target: "anchor-far" },
+  ];
+  const result = separateNodes(nodes, 700, 600, 0.5, links);
+  // Every pair of nodes (especially c1/c2/c3) must be strictly separated in world space.
+  const span = Math.max(
+    Math.max(...result.map((n) => n.x)) - Math.min(...result.map((n) => n.x)),
+    Math.max(...result.map((n) => n.y)) - Math.min(...result.map((n) => n.y)),
+    1,
+  );
+  for (let i = 0; i < result.length; i++) {
+    for (let j = 0; j < i; j++) {
+      const a = result[i]!;
+      const b = result[j]!;
+      const pxDist = (Math.hypot(a.x - b.x, a.y - b.y) * 520) / span;
+      expect(pxDist).toBeGreaterThan(a.size + b.size);
+    }
+  }
+});

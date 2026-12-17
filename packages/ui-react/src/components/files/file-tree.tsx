@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { memo, useCallback, useEffect } from "react";
 import { useFileStore } from "../../stores/file-store.js";
 import type { FileEntry } from "@schlessera/brain-ui-sdk/protocol";
 import { FileTreeView, TreeRow, fileKind } from "./file-tree-view.js";
@@ -13,17 +13,15 @@ import { useUntrustedMarks } from "./untrusted-marks.js";
  */
 export function FileTree() {
   const loadDir = useFileStore((s) => s.loadDir);
-  const dirCache = useFileStore((s) => s.dirCache);
-  const dirErrors = useFileStore((s) => s.dirErrors);
+  const rootEntries = useFileStore((s) => s.dirCache[""]);
+  const rootError = useFileStore((s) => s.dirErrors[""]);
 
   useEffect(() => {
-    if (!dirCache[""]) {
+    if (!rootEntries) {
       void loadDir("");
     }
-  }, [dirCache, loadDir]);
+  }, [rootEntries, loadDir]);
 
-  const rootEntries = dirCache[""];
-  const rootError = dirErrors[""];
   const retryRoot = useCallback(() => void loadDir(""), [loadDir]);
 
   return (
@@ -39,56 +37,85 @@ export function FileTree() {
   );
 }
 
-function TreeNode({ entry, depth }: { entry: FileEntry; depth: number }) {
-  const isDir = entry.type === "dir";
-  const expanded = useFileStore((s) => isDir && s.expandedDirs.has(entry.path));
-  const loading = useFileStore((s) => isDir && s.loadingDirs.has(entry.path));
-  const childEntries = useFileStore((s) => (isDir ? s.dirCache[entry.path] : undefined));
-  const childError = useFileStore((s) => (isDir ? s.dirErrors[entry.path] : undefined));
-  const toggleDir = useFileStore((s) => s.toggleDir);
-  const loadDir = useFileStore((s) => s.loadDir);
+const FileTreeNode = memo(function FileTreeNode({
+  entry,
+  depth,
+}: {
+  entry: FileEntry;
+  depth: number;
+}) {
   const openFile = useFileStore((s) => s.openFile);
   const isActive = useFileStore((s) => s.currentPath === entry.path);
-  const highlighted = useFileStore((s) => isDir && s.highlightedDir === entry.path);
-  const setHighlightedDir = useFileStore((s) => s.setHighlightedDir);
-  const clearHighlight = useCallback(() => setHighlightedDir(null), [setHighlightedDir]);
   // Only the host's present records draw a cue; the tree never infers one.
   const marks = useUntrustedMarks();
-  const untrusted = !isDir && (marks?.present.has(entry.path) ?? false);
+  const untrusted = marks?.present.has(entry.path) ?? false;
 
-  // Staleness is a fact about a FILE's content. A directory's mtime moves
-  // when an entry is added or removed, not when a note inside it changes,
-  // so a folder gets no dot: the design's gold folder (`context · stale
-  // 38d`) needs the newest child's mtime, which the tree only knows once
-  // that folder has been opened. The server sends `mtime` per entry; an
-  // older one without it draws nothing rather than guessing.
+  // Staleness is a fact about a FILE's content. The server sends `mtime` per
+  // entry; an older one without it draws nothing rather than guessing.
   const staleDays =
-    !isDir && entry.mtime !== undefined && isStale(entry.mtime)
-      ? ageInDays(entry.mtime)
-      : undefined;
+    entry.mtime !== undefined && isStale(entry.mtime) ? ageInDays(entry.mtime) : undefined;
 
-  // ← / → fold (sixth pass §8). The kit only calls `onFold(true)` on a closed
-  // folder and `onFold(false)` on an open one, but the guard keeps the store
-  // honest if a stale `kind` and the key disagree for a frame.
-  const fold = isDir
-    ? (open: boolean) => {
-        if (open !== expanded) void toggleDir(entry.path);
-      }
-    : undefined;
+  const onClick = useCallback(() => void openFile(entry.path), [openFile, entry.path]);
 
   return (
     <TreeRow
       name={entry.name}
-      kind={fileKind(entry.name, isDir, expanded)}
+      kind={fileKind(entry.name, false, false)}
+      depth={depth}
+      active={isActive}
+      loading={false}
+      highlighted={false}
+      error={undefined}
+      staleDays={staleDays}
+      untrusted={untrusted}
+      onClick={onClick}
+    />
+  );
+});
+
+const DirTreeNode = memo(function DirTreeNode({
+  entry,
+  depth,
+}: {
+  entry: FileEntry;
+  depth: number;
+}) {
+  const expanded = useFileStore((s) => s.expandedDirs.has(entry.path));
+  const loading = useFileStore((s) => s.loadingDirs.has(entry.path));
+  const childEntries = useFileStore((s) => s.dirCache[entry.path]);
+  const childError = useFileStore((s) => s.dirErrors[entry.path]);
+  const toggleDir = useFileStore((s) => s.toggleDir);
+  const loadDir = useFileStore((s) => s.loadDir);
+  const isActive = useFileStore((s) => s.currentPath === entry.path);
+  const highlighted = useFileStore((s) => s.highlightedDir === entry.path);
+  const setHighlightedDir = useFileStore((s) => s.setHighlightedDir);
+  const clearHighlight = useCallback(() => setHighlightedDir(null), [setHighlightedDir]);
+  const onClick = useCallback(() => void toggleDir(entry.path), [toggleDir, entry.path]);
+  const onRetry = useCallback(() => void loadDir(entry.path), [loadDir, entry.path]);
+
+  // ← / → fold (sixth pass §8). The kit only calls `onFold(true)` on a closed
+  // folder and `onFold(false)` on an open one, but the guard keeps the store
+  // honest if a stale `kind` and the key disagree for a frame.
+  const fold = useCallback(
+    (open: boolean) => {
+      if (open !== expanded) void toggleDir(entry.path);
+    },
+    [expanded, toggleDir, entry.path],
+  );
+
+  return (
+    <TreeRow
+      name={entry.name}
+      kind={fileKind(entry.name, true, expanded)}
       depth={depth}
       active={isActive}
       loading={loading}
       highlighted={highlighted}
       error={expanded ? childError : undefined}
-      staleDays={staleDays}
-      untrusted={untrusted}
-      onClick={() => void (isDir ? toggleDir(entry.path) : openFile(entry.path))}
-      onRetry={() => void loadDir(entry.path)}
+      staleDays={undefined}
+      untrusted={false}
+      onClick={onClick}
+      onRetry={onRetry}
       onHighlightShown={clearHighlight}
       onFold={fold}
     >
@@ -97,4 +124,12 @@ function TreeNode({ entry, depth }: { entry: FileEntry; depth: number }) {
         : undefined}
     </TreeRow>
   );
-}
+});
+
+const TreeNode = memo(function TreeNode({ entry, depth }: { entry: FileEntry; depth: number }) {
+  return entry.type === "dir" ? (
+    <DirTreeNode entry={entry} depth={depth} />
+  ) : (
+    <FileTreeNode entry={entry} depth={depth} />
+  );
+});
