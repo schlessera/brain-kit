@@ -230,6 +230,29 @@ describe("the deterministic fallback draft (R1/R2)", () => {
     expect(draft).toContain("… [cut]\n\nAnswer: Read the log.");
   });
 
+  test("an ask after the newest reply is never pushed out by it", () => {
+    // The last turn failed: its reply has no text, so the ask before it is newer than any reply.
+    const failed = msg("assistant", "");
+    const long = `${"The wine-dark sea stretches on. ".repeat(160)}Ithaca at last.`;
+    const draft = deterministicDraft([
+      msg("user", "Plan the return."),
+      msg("assistant", long),
+      msg("user", "Now chart the strait."),
+      failed,
+    ]);
+    expect(long.length).toBeGreaterThan(HANDOFF_MAX_CHARS);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft.endsWith("Ithaca at last.\n\nAsked: Now chart the strait.")).toBe(true);
+    expect(draft.startsWith("Answer: [cut] …")).toBe(true);
+
+    // An oversized ask there is cut, and the reply before it still keeps its end.
+    const paste = "Polyphemus counts his sheep. ".repeat(345);
+    const pasted = deterministicDraft([msg("assistant", long), msg("user", paste), failed]);
+    expect(pasted.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(pasted).toContain("Ithaca at last.\n\nAsked: Polyphemus counts his sheep.");
+    expect(pasted.endsWith("… [cut]")).toBe(true);
+  });
+
   test("a cut never splits a character outside the BMP", () => {
     const wave = "\u{1F30A}";
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;

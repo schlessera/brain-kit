@@ -139,11 +139,13 @@ function draftEntries(messages: readonly ChatMessage[]): DraftEntry[] {
  * and replies, held to `HANDOFF_MAX_CHARS`: the newest reply whole, then the
  * user's asks verbatim and the first paragraph of each earlier reply.
  *
- * The budget goes newest first (#5693). The newest reply is placed first; if
- * it alone is over the limit it keeps its end. Then each earlier message,
- * newest to oldest, while budget remains: one that does not fit keeps its
- * front, and older messages are left out. A cut is marked. One long paste
- * never pushes a newer message out. The draft reads in chronological order.
+ * The budget goes newest first (#5693). Asks newer than the newest reply
+ * (left by a turn that failed without text) are placed first, within half
+ * the budget. Then the newest reply; if it is over what is left it keeps its
+ * end. Then each earlier message, newest to oldest, while budget remains: one
+ * that does not fit keeps its front, and older messages are left out. A cut
+ * is marked. One long paste never pushes a newer message out. The draft
+ * reads in chronological order.
  */
 export function deterministicDraft(messages: readonly ChatMessage[]): string {
   const recent = draftEntries(messages).slice(-HANDOFF_DRAFT_MESSAGES);
@@ -161,32 +163,38 @@ export function deterministicDraft(messages: readonly ChatMessage[]): string {
   );
   const kept = new Map<number, string>();
   let left = HANDOFF_MAX_CHARS;
-  const place = (index: number): boolean => {
+  /** Place a message within `budget`, cut to fit; false when it did not fit whole. */
+  const place = (index: number, budget: number): boolean => {
     const { prefix, text } = lines[index]!;
     const separator = kept.size > 0 ? SEPARATOR.length : 0;
     const whole = prefix + text;
-    if (whole.length + separator <= left) {
+    if (whole.length + separator <= budget) {
       kept.set(index, whole);
       left -= whole.length + separator;
       return true;
     }
-    // The newest reply keeps its end, where its conclusion is; an earlier message its front.
+    // The newest reply keeps its end, where its conclusion is; any other message its front.
     const marker = index === newest ? CUT_BEFORE : CUT_AFTER;
-    const room = left - separator - prefix.length - marker.length;
+    const room = budget - separator - prefix.length - marker.length;
     if (room > 0) {
-      kept.set(
-        index,
+      const line =
         index === newest
           ? prefix + marker + text.slice(cutStart(text, text.length - room)).trimStart()
-          : prefix + text.slice(0, cutEnd(text, room)).trimEnd() + marker,
-      );
+          : prefix + text.slice(0, cutEnd(text, room)).trimEnd() + marker;
+      kept.set(index, line);
+      left -= line.length + separator;
     }
-    left = 0;
     return false;
   };
-  if (newest >= 0) place(newest);
-  for (let index = recent.length - 1; index >= 0 && left > 0; index--) {
-    if (index !== newest && !place(index)) break;
+  // Asks after the newest reply (its turn failed without text) are newer than
+  // it: they go first, held to half the budget so the reply keeps room.
+  const end = newest >= 0 ? newest : recent.length;
+  for (let index = recent.length - 1; index > end; index--) {
+    if (!place(index, left - HANDOFF_MAX_CHARS / 2)) break;
+  }
+  if (newest >= 0) place(newest, left);
+  for (let index = end - 1; index >= 0 && left > 0; index--) {
+    if (!place(index, left)) break;
   }
   return [...kept.keys()]
     .sort((a, b) => a - b)
