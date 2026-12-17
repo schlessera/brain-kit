@@ -39,8 +39,12 @@ import type {
   SessionHistoryMessage,
   ThinkingLevel,
   StateRoomObservation,
+  ContextSizeObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { stateRoomObservationSchema } from "@schlessera/brain-ui-sdk/schemas";
+import {
+  contextSizeObservationSchema,
+  stateRoomObservationSchema,
+} from "@schlessera/brain-ui-sdk/schemas";
 
 import { attachMessageSources } from "./message-sources.js";
 import { loadLocalExchanges, type LocalExchangeRecord } from "./local-exchanges.js";
@@ -194,6 +198,12 @@ export interface SessionCatalog {
 
   recordStateRoom?(sessionId: string, observation: StateRoomObservation): void;
   readStateRoom?(sessionId: string): StateRoomObservation | undefined;
+  /**
+   * The session's context size as a settled turn left it (#5695). The stored
+   * baseline is kept: only a turn that started the session supplies one.
+   */
+  recordContextSize?(sessionId: string, observation: ContextSizeObservation): void;
+  readContextSize?(sessionId: string): ContextSizeObservation | undefined;
   /** Scratch links in backend-persisted answers, before next-turn pruning. */
   recordScratchPins?(
     sessionId: string,
@@ -917,6 +927,42 @@ export function createSessionCatalog(
           .query("SELECT observation FROM session_state_room WHERE session_id = ?")
           .get(sessionId) as { observation: string } | null;
         return row ? stateRoomObservationSchema.parse(JSON.parse(row.observation)) : undefined;
+      } catch (error) {
+        reportWriteFailure(sessionId, error);
+        return undefined;
+      }
+    },
+    recordContextSize(sessionId, observation) {
+      try {
+        const parsed = contextSizeObservationSchema.parse(observation);
+        submit("contextSize", sessionId, parsed).catch((error) =>
+          reportWriteFailure(sessionId, error),
+        );
+      } catch (error) {
+        reportWriteFailure(sessionId, error);
+      }
+    },
+    readContextSize(sessionId) {
+      try {
+        const row = db()
+          .query(
+            "SELECT baseline_tokens, prompt_tokens, observed_at, cache_lifetime_ms FROM session_context_size WHERE session_id = ?",
+          )
+          .get(sessionId) as {
+          baseline_tokens: number;
+          prompt_tokens: number;
+          observed_at: number;
+          cache_lifetime_ms: number | null;
+        } | null;
+        if (!row) return undefined;
+        const parsed = contextSizeObservationSchema.safeParse({
+          baselineTokens: row.baseline_tokens,
+          promptTokens: row.prompt_tokens,
+          observedAt: row.observed_at,
+          ...(row.cache_lifetime_ms !== null ? { cacheLifetimeMs: row.cache_lifetime_ms } : {}),
+        });
+        // A malformed row is unknown: no notice, no invented number.
+        return parsed.success ? parsed.data : undefined;
       } catch (error) {
         reportWriteFailure(sessionId, error);
         return undefined;

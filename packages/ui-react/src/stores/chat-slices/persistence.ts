@@ -1,6 +1,7 @@
 /**
  * What the chat store keeps in browser storage (#1361): the selected
- * session, the state-room dismissals and the pending turn retries. Every
+ * session, the state-room and long-chat dismissals and the pending turn
+ * retries. Every
  * reader tolerates a missing, corrupt or foreign value.
  */
 import type { ChatState, PendingTurnRetry } from "../chat-state.js";
@@ -72,6 +73,38 @@ export function createChatPersistence(env: StoreEnvironment) {
   function persistStateRoomPreferences(preferences: ChatState["stateRoomPreferences"]): void {
     try {
       env.storage()?.setItem(STATE_ROOM_KEY, JSON.stringify(preferences));
+    } catch {
+      /* The in-memory dismissal still holds. */
+    }
+  }
+
+  const LONG_CHAT_KEY = env.storageKey("brain-long-chat-dismissals");
+  /** The most sessions whose long-chat dismissals are kept (#5695); the oldest go first. */
+  const LONG_CHAT_KEPT = 500;
+  function readLongChatDismissals(): ChatState["longChatDismissals"] {
+    try {
+      const parsed: unknown = JSON.parse(env.storage()?.getItem(LONG_CHAT_KEY) ?? "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const step = (n: unknown): n is number =>
+        typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+      return Object.fromEntries(
+        Object.entries(parsed)
+          .slice(-LONG_CHAT_KEPT)
+          .flatMap(([sessionId, value]) => {
+            if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+            const { size, idle } = value as { size?: unknown; idle?: unknown };
+            const kept = { ...(step(size) ? { size } : {}), ...(step(idle) ? { idle } : {}) };
+            return Object.keys(kept).length ? [[sessionId, kept]] : [];
+          }),
+      );
+    } catch {
+      return {};
+    }
+  }
+  function persistLongChatDismissals(dismissals: ChatState["longChatDismissals"]): void {
+    try {
+      const entries = Object.entries(dismissals).slice(-LONG_CHAT_KEPT);
+      env.storage()?.setItem(LONG_CHAT_KEY, JSON.stringify(Object.fromEntries(entries)));
     } catch {
       /* The in-memory dismissal still holds. */
     }
@@ -151,6 +184,8 @@ export function createChatPersistence(env: StoreEnvironment) {
     readHistorySelection,
     readStateRoomPreferences,
     persistStateRoomPreferences,
+    readLongChatDismissals,
+    persistLongChatDismissals,
     persistSessionId,
     readPersistedSessionId,
     readRetries,

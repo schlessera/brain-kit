@@ -136,6 +136,7 @@ interface SchemaProtocol {
   serverGoogleCalendarAnsweredSchema: P.ServerGoogleCalendarAnswered;
   serverGoogleReadAnsweredSchema: P.ServerGoogleReadAnswered;
   stateRoomObservationSchema: P.StateRoomObservation;
+  contextSizeObservationSchema: P.ContextSizeObservation;
   serverResultSchema: P.ServerResultMessage;
   serverErrorSchema: P.ServerError;
   serverStatusSchema: P.ServerStatus;

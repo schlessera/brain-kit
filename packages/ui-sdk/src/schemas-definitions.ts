@@ -85,7 +85,12 @@ import {
   SESSION_NOT_FOUND,
   SHARE_MAX_FILES,
 } from "./protocol.js";
-import type { OutputSpeed, ThinkingLevel, StateRoomObservation } from "./protocol.js";
+import type {
+  ContextSizeObservation,
+  OutputSpeed,
+  ThinkingLevel,
+  StateRoomObservation,
+} from "./protocol.js";
 
 const thinkingLevelSchema = z.custom<ThinkingLevel>(isThinkingLevel, "Invalid thinking level");
 const outputSpeedSchema = z.custom<OutputSpeed>(isOutputSpeed, "Invalid output speed");
@@ -2168,6 +2173,15 @@ export const stateRoomObservationSchema = z.looseObject({
   observedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
 }) satisfies z.ZodType<StateRoomObservation>;
 
+const tokenCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+export const contextSizeObservationSchema = z.looseObject({
+  promptTokens: tokenCount,
+  baselineTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  observedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
+  cacheLifetimeMs: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+}) satisfies z.ZodType<ContextSizeObservation>;
+
 export const serverResultSchema = z.looseObject({
   type: z.literal("result"),
   sessionId: z.string().max(MAX_ID_CHARS),
@@ -2183,6 +2197,7 @@ export const serverResultSchema = z.looseObject({
   failure: turnFailureSchema.optional().catch(undefined),
   retryOfTurnId: id.optional().catch(undefined),
   stateRoom: stateRoomObservationSchema.optional().catch(undefined),
+  contextSize: contextSizeObservationSchema.optional().catch(undefined),
 }) satisfies z.ZodType<ServerResultMessage>;
 
 export const serverErrorSchema = z.looseObject({
@@ -2236,6 +2251,7 @@ export const serverSessionHistorySchema = z.looseObject({
   messages: z.array(historyMessageSchema),
   append: z.boolean().optional(),
   stateRoom: stateRoomObservationSchema.optional().catch(undefined),
+  contextSize: contextSizeObservationSchema.optional().catch(undefined),
   ...sessionScoped,
 }) satisfies z.ZodType<ServerSessionHistory>;
 

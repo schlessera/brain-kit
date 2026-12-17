@@ -668,6 +668,22 @@ export type BackendActivityEvent =
     }
   | { kind: "first_request_cache"; usage: import("../protocol.js").FirstRequestCacheUsage }
   | {
+      /**
+       * Prompt-side tokens of one main-thread provider request as it started
+       * (#5695): never a subagent's, a title's or a helper's. The host keeps a
+       * turn's last one as the session's context-size observation; nothing of
+       * it enters the provider-facing conversation.
+       */
+      kind: "main_request_context";
+      /** Input + cache read + cache creation tokens. */
+      promptTokens: number;
+      /**
+       * The cache lifetime this request wrote, from the provider's
+       * cache-creation split; absent when it wrote none or did not say.
+       */
+      cacheLifetimeMs?: number;
+    }
+  | {
       /** Executing main model, never inferred from helper usage. Scoped to this startTurn bridge. */
       kind: "main_model";
       model: string;

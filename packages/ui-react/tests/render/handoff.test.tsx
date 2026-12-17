@@ -20,6 +20,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnError } from "../../src/components/chat/turn-error.js";
 import { HandoffSheet } from "../../src/components/chat/handoff-sheet.js";
 import { HandoffCard } from "../../src/components/chat/handoff-links.js";
+import { StateRoomNotice } from "../../src/components/chat/state-room-notice.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import { useChatStore } from "../../src/stores/chat-store.js";
 
@@ -195,6 +196,51 @@ describe("opening the review", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ providerId: "claude", handoff: { sourceSessionId: "src" } });
     expect(sent[0]!.sessionId).toBeUndefined();
+  });
+
+  test("the long-chat notice opens the review on the source profile and starts a linked chat; the source is unchanged (#5695)", async () => {
+    const { root, socket } = setup({ summarize: false });
+    Object.assign(root.api, { status: async () => ({}) });
+    act(() =>
+      root.stores.provider.setState({
+        available: [
+          { id: "codex", label: "Codex", backendId: "pi" },
+          { id: "sonnet", label: "Claude Sonnet", backendId: "claude" },
+          { id: "claude", label: "Claude Opus", backendId: "claude" },
+        ],
+      }),
+    );
+    act(() =>
+      root.stores.chat.getState().setContextSize("src", {
+        promptTokens: 720_000,
+        baselineTokens: 82_000,
+        observedAt: Date.now(),
+      }),
+    );
+    const source = root.stores.chat.getState().buffers.src!.messages;
+    render(
+      <BrainUiProvider root={root}>
+        <StateRoomNotice onDismissFocus={() => {}} />
+      </BrainUiProvider>,
+    );
+    expect(document.querySelector('[data-long-chat-notice="size"]')?.textContent).toContain(
+      "re-reads about 720K tokens with every message",
+    );
+    fireEvent.click(screen.q.getByRole("button", { name: "Continue in a new conversation" }));
+    await flush();
+    expect(root.stores.handoff.getState().sheet).toMatchObject({
+      sourceSessionId: "src",
+      preferSourceProfile: true,
+    });
+    expect((screen.q.getByRole("combobox") as HTMLSelectElement).value).toBe("claude");
+    fireEvent.click(start());
+    const sent = socket.frames().filter((f) => f.type === "chat_message");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ providerId: "claude", handoff: { sourceSessionId: "src" } });
+    expect(sent[0]!.sessionId).toBeUndefined();
+    expect(root.stores.chat.getState().buffers.src!.messages, "the source is untouched").toBe(
+      source,
+    );
   });
 
   test("a single-backend host can start a reviewed handoff on its own profile", async () => {

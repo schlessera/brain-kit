@@ -26,6 +26,10 @@ type StatusSliceSlice = Pick<
   | "dismissStateRoom"
   | "invalidateStateRoom"
   | "markStateRoomAnnounced"
+  | "contextSizes"
+  | "longChatDismissals"
+  | "setContextSize"
+  | "dismissLongChat"
   | "setRunState"
   | "setSessionBackend"
   | "composerInsert"
@@ -38,8 +42,14 @@ export function createStatusSlice(
   persistence: ChatPersistence,
 ): StatusSliceSlice {
   const { set, get } = ctx;
-  const { readRetries, persistRetries, readStateRoomPreferences, persistStateRoomPreferences } =
-    persistence;
+  const {
+    readRetries,
+    persistRetries,
+    readStateRoomPreferences,
+    persistStateRoomPreferences,
+    readLongChatDismissals,
+    persistLongChatDismissals,
+  } = persistence;
   /** Monotonic per store, so every take is a new request. */
   let composerInsertSeq = 0;
   return {
@@ -135,6 +145,27 @@ export function createStatusSlice(
       set({
         stateRoomAnnouncements: { ...get().stateRoomAnnouncements, [sessionId]: allowanceBytes },
       });
+    },
+
+    contextSizes: {},
+    longChatDismissals: readLongChatDismissals(),
+    setContextSize(sessionId, observation) {
+      const current = get().contextSizes[sessionId];
+      if (!observation || (current && current.observedAt >= observation.observedAt)) return;
+      set({ contextSizes: { ...get().contextSizes, [sessionId]: observation } });
+    },
+    dismissLongChat(sessionId, step, variant) {
+      const prior = get().longChatDismissals[sessionId];
+      const dismissals = { ...get().longChatDismissals };
+      // Re-inserted, so the newest dismissal is the last one storage drops.
+      delete dismissals[sessionId];
+      dismissals[sessionId] = {
+        ...prior,
+        size: Math.max(prior?.size ?? 0, step),
+        ...(variant === "idle" ? { idle: Math.max(prior?.idle ?? 0, step) } : {}),
+      };
+      persistLongChatDismissals(dismissals);
+      set({ longChatDismissals: dismissals });
     },
 
     setRunState: (sessionId, runState, note) =>

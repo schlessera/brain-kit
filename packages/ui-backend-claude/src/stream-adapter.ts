@@ -29,6 +29,33 @@ function parseToolProgress(msg: unknown): { toolName: string; elapsedSeconds?: n
   return { toolName: msg.tool_name, ...(elapsed !== undefined ? { elapsedSeconds: elapsed } : {}) };
 }
 
+const FIVE_MINUTES_MS = 5 * 60_000;
+const ONE_HOUR_MS = 60 * 60_000;
+
+/**
+ * A main-thread request's prompt-side size and the cache lifetime it wrote
+ * (#5695). The shortest lifetime written wins: the conversation's newest
+ * prefix expires first, so it decides when a resume rebuilds the cache.
+ * Without a valid input count the request is unknown, never zero.
+ */
+function mainRequestContext(
+  usage: unknown,
+): { promptTokens: number; cacheLifetimeMs?: number } | null {
+  if (!isRecord(usage)) return null;
+  const input = usageTokenCount(usage.input_tokens);
+  if (input === null) return null;
+  const promptTokens =
+    input +
+    (usageTokenCount(usage.cache_read_input_tokens) ?? 0) +
+    (usageTokenCount(usage.cache_creation_input_tokens) ?? 0);
+  if (!Number.isSafeInteger(promptTokens)) return null;
+  const split = isRecord(usage.cache_creation) ? usage.cache_creation : null;
+  const fiveMinutes = split ? (usageTokenCount(split.ephemeral_5m_input_tokens) ?? 0) : 0;
+  const oneHour = split ? (usageTokenCount(split.ephemeral_1h_input_tokens) ?? 0) : 0;
+  const cacheLifetimeMs = fiveMinutes > 0 ? FIVE_MINUTES_MS : oneHour > 0 ? ONE_HOUR_MS : undefined;
+  return { promptTokens, ...(cacheLifetimeMs !== undefined ? { cacheLifetimeMs } : {}) };
+}
+
 /**
  * Stateful adapter that converts Claude SDK streaming messages to our
  * WebSocket protocol messages, and reports activity enrichment (subagent
@@ -109,6 +136,16 @@ export class StreamAdapter {
               coverage: "provider_reported",
             },
           });
+        }
+
+        if (
+          !this.options.autonomousUsage &&
+          !this.options.freshRuntimeUsage &&
+          !parentToolUseId &&
+          event.type === "message_start"
+        ) {
+          const context = mainRequestContext(event.message.usage);
+          if (context) this.report({ kind: "main_request_context", ...context });
         }
 
         if (this.options.autonomousUsage) {

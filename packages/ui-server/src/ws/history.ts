@@ -1,4 +1,5 @@
 import type {
+  ContextSizeObservation,
   SessionHistoryMessage,
   StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -26,6 +27,7 @@ export function sendSessionHistory(
   sessionId: string,
   messages: SessionHistoryMessage[],
   stateRoom?: StateRoomObservation,
+  contextSize?: ContextSizeObservation,
 ): void {
   if (messages.length === 0) {
     sendTo(ws, {
@@ -33,6 +35,7 @@ export function sendSessionHistory(
       sessionId,
       messages: [],
       ...(stateRoom ? { stateRoom } : {}),
+      ...(contextSize ? { contextSize } : {}),
     });
     return;
   }
@@ -46,6 +49,7 @@ export function sendSessionHistory(
       sessionId,
       messages: batch,
       ...(isFirst && stateRoom ? { stateRoom } : {}),
+      ...(isFirst && contextSize ? { contextSize } : {}),
       ...(isFirst ? {} : { append: true }),
     });
     isFirst = false;

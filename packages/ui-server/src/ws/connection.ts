@@ -267,6 +267,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                   sid,
                   host.prepareHistory(sid, history),
                   host.catalog.readStateRoom?.(sid),
+                  host.catalog.readContextSize?.(sid),
                 );
               finishSnapshot();
             },

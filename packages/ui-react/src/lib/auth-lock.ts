@@ -71,6 +71,7 @@ export function createAuthLock(
           activeSessionId: null,
           turnRetries: {},
           stateRoomPreferences: {},
+          longChatDismissals: {},
         });
       if (name === "trackers")
         Object.assign(store.getInitialState(), { records: {}, evidence: {}, principalKey: null });

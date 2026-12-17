@@ -2672,6 +2672,8 @@ signatures (every public export and the types it is made of)
         }): number | undefined;
         recordStateRoom?(sessionId: string, observation: StateRoomObservation): void;
         readStateRoom?(sessionId: string): StateRoomObservation | undefined;
+        recordContextSize?(sessionId: string, observation: ContextSizeObservation): void;
+        readContextSize?(sessionId: string): ContextSizeObservation | undefined;
         recordScratchPins?(sessionId: string, backendId: string, messages: SessionHistoryMessage[]): boolean | void | Promise<boolean | void>;
         recordTurnFailure?(sessionId: string, backendId: string, record: RecordedTurnFailure): boolean | void | Promise<boolean | void>;
         attachTurnFailures?(sessionId: string, messages: SessionHistoryMessage[]): SessionHistoryMessage[];

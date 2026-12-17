@@ -1902,6 +1902,9 @@ server → { type: "handoff_receipt", handoffId, state: "created" | "pending" | 
            sessionId? }
 MessageSource adds "handoff"
 ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
+result.contextSize?: ContextSizeObservation                                // #5695
+session_history.contextSize?: ContextSizeObservation                       // #5695
+ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifetimeMs? }
 ```
 
 - **Creation.** `chat_message.handoff` is honored only on a message without
@@ -1988,6 +1991,26 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   or running work moves to the destination, and creating it grants no tool
   permission. The source's history, backend, accounting and usability are
   unchanged.
+- **Context size** (additive, #5695,
+  [decision](../decisions/long-chat-notice.md)). `result` and the first
+  replacing `session_history` frame may carry `contextSize`: `promptTokens`,
+  the prompt-side tokens (input + cache read + cache creation) of the final
+  main-thread provider request of the session's last settled turn, never a
+  subagent's; `baselineTokens`, those of the session's first main-thread
+  request; `observedAt`, the host's Unix-millisecond time when that turn
+  settled; and `cacheLifetimeMs`, the provider cache lifetime the session last
+  reported, absent when it never reported one. Tokens are nonnegative safe
+  integers, the baseline and lifetime are positive. A turn that made no
+  provider request carries none and leaves the retained one in place; a session
+  whose first request was never observed carries none at all. Missing or
+  malformed observations mean unknown: they do not discard the frame or invent
+  a number, and an older observation never replaces a newer one. Appended
+  history chunks omit it. The observation is host-internal state and never
+  part of the provider-facing conversation. `LONG_CHAT_STEP_TOKENS`,
+  `CACHE_LIFETIME_FALLBACK_MS`, `longChatStep`, `longChatIdle`,
+  `longChatNotice`, `longChatCopy` and `approximateTokens` in
+  `@schlessera/brain-ui-sdk/protocol` state when the client offers a handoff
+  and what it says; nothing here changes admission. Older clients ignore it.
 - **Tolerance.** Older hosts ignore the field and frames: a handoff
   `chat_message` starts an ordinary new chat, and the client receives no
   `handoff_*` frame. Older clients drop the new frames, read `source:

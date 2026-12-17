@@ -23,6 +23,7 @@ import type {
   TurnRetry,
   ThinkingLevel,
   StateRoomObservation,
+  ContextSizeObservation,
   TurnJournalSummary,
   ApprovalDisplay,
   HostStopCause,
@@ -534,6 +535,17 @@ export interface ChatState {
   dismissStateRoom(sessionId: string, allowanceBytes: number): void;
   invalidateStateRoom(sessionId: string, observedAt: number): void;
   markStateRoomAnnounced(sessionId: string, allowanceBytes: number): void;
+  /** Context-size observations by session (#5695); kept in memory only. */
+  contextSizes: Record<string, ContextSizeObservation>;
+  /**
+   * The step at which each long-chat variant was dismissed, by session
+   * (#5695). Persisted, so a dismissal survives a reload until the next step.
+   */
+  longChatDismissals: Record<string, { size?: number; idle?: number }>;
+  /** A newer observation replaces an older one; none never erases one. */
+  setContextSize(sessionId: string, observation: ContextSizeObservation | undefined): void;
+  /** Dismissing the idle variant also dismisses the size variant at that step. */
+  dismissLongChat(sessionId: string, step: number, variant: "size" | "idle"): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */
   scopeDecisionReceipts: Record<
     string,

@@ -1,79 +1,42 @@
-import { useEffect, useRef, useState } from "react";
-import { Button, Callout } from "@schlessera/brain-ui-kit";
-import { stateRoomCopy, stateRoomWarning } from "@schlessera/brain-ui-sdk/protocol";
+import { useEffect, useRef } from "react";
+import { Button, Callout, LongChatNotice } from "@schlessera/brain-ui-kit";
+import { longChatCopy, stateRoomCopy } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useChatStore } from "../../stores/chat-store.js";
-import { useProviderStore } from "../../stores/provider-store.js";
-import { useConnectionStore } from "../../stores/connection-store.js";
 import { useVoiceStore } from "../../voice/voice-store.js";
-import { useWorkerHostStatus } from "../../hooks/use-worker-host.js";
-import { unavailableReasonCopy } from "./handoff-sheet.js";
+import {
+  observationAge,
+  useHandoffBlockedReason,
+  useLongChatState,
+  useMinuteClock,
+  useStateRoomWarning,
+} from "./notice-state.js";
 
-function observationAge(observedAt: number, now: number): string {
-  if (observedAt > now) return `recorded ${new Date(observedAt).toLocaleString("en-US")}`;
-  const seconds = Math.floor((now - observedAt) / 1000);
-  if (seconds < 60) return "less than a minute ago";
-  const unit = seconds < 3600 ? "minute" : seconds < 86400 ? "hour" : "day";
-  const amount = Math.floor(seconds / (unit === "minute" ? 60 : unit === "hour" ? 3600 : 86400));
-  return new Intl.RelativeTimeFormat("en-US", { numeric: "always" }).format(-amount, unit);
-}
-
-/** A measured warning beside the composer; neither this notice nor dismissal changes admission. */
+/**
+ * The notice slot beside the composer: the saved-state warning (#1679) and
+ * the long-chat notice (#5695). When both apply, one notice shows: the
+ * long-chat one, which mentions saved state. Neither notice nor its dismissal
+ * changes admission.
+ */
 export function StateRoomNotice({ onDismissFocus }: { onDismissFocus: () => void }) {
   const root = useBrainUiRoot();
-  const sessionId = useChatStore((s) => s.activeSessionId);
-  const room = useChatStore((s) => (sessionId ? s.stateRooms[sessionId] : undefined));
-  const preference = useChatStore((s) =>
-    sessionId ? s.stateRoomPreferences[sessionId] : undefined,
-  );
-  const backendId = useChatStore((s) => (sessionId ? s.backendIds[sessionId] : undefined));
-  const messages = useChatStore((s) => (sessionId ? s.buffers[sessionId]?.messages : undefined));
-  const backends = useProviderStore((s) => s.backends);
-  const providers = useProviderStore((s) => s.available);
-  const unavailable = useProviderStore((s) => s.unavailable);
-  const pinnedId = useProviderStore((s) => s.pinnedId);
-  const connected = useConnectionStore((s) => s.wsStatus === "connected");
   const voiceMode = useVoiceStore((s) => s.mode);
   const localCapture = useVoiceStore((s) => s.local);
-  const { status } = useWorkerHostStatus();
-  const [now, setNow] = useState(Date.now);
+  const now = useMinuteClock();
   const live = useRef<HTMLDivElement>(null);
+  const longLive = useRef<HTMLDivElement>(null);
   const announcedObservation = useRef<typeof observation>(undefined);
-  const observation = room?.observation;
-  const reportedAllowance = backendId ? backends[backendId]?.stateRoomAllowance : undefined;
-  // A newer host configuration invalidates an old ratio. An older roster
-  // cannot invalidate a newer actual admission observation.
-  const changedAllowance = Boolean(
-    observation &&
-    reportedAllowance &&
-    reportedAllowance.observedAt >= observation.observedAt &&
-    reportedAllowance.bytes !== observation.allowanceBytes,
-  );
-  const failure = messages?.findLast((message) => message.role === "assistant")?.failure
-    ?.errorClass;
-  const refused =
-    failure === "session_too_large" ||
-    failure === "worker_state_exceeded" ||
-    failure === "worker_state_busy";
-  const visible = Boolean(
-    sessionId &&
-    observation &&
-    stateRoomWarning(observation) &&
-    !changedAllowance &&
-    !refused &&
-    preference?.dismissedAllowance !== observation.allowanceBytes &&
-    (preference?.invalidatedAt === undefined || observation.observedAt > preference.invalidatedAt),
-  );
+  const announcedLongChat = useRef<string | undefined>(undefined);
+  const { sessionId, room, observation, changedAllowance, visible: warns } = useStateRoomWarning();
+  const longChat = useLongChatState(now);
+  const why = useHandoffBlockedReason(sessionId);
+  // The merged notice carries the saved-state warning; it is not shown twice.
+  const visible = warns && !longChat;
   const voiceActive = voiceMode !== "idle" || localCapture !== "idle";
 
   useEffect(() => {
     if (sessionId && observation && changedAllowance)
       root.stores.chat.getState().invalidateStateRoom(sessionId, observation.observedAt);
   }, [root, sessionId, observation, changedAllowance]);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
   useEffect(() => {
     const node = live.current;
     if (!visible || !sessionId || !observation) {
@@ -98,19 +61,58 @@ export function StateRoomNotice({ onDismissFocus }: { onDismissFocus: () => void
     }
   }, [visible, voiceActive, sessionId, observation, room?.historical, root]);
 
+  const longChatMessage = longChat
+    ? longChatCopy(longChat.observation, longChat.variant === "idle")
+    : undefined;
+  const savedState = longChat && warns && observation ? stateRoomCopy(observation) : undefined;
+  // Announced once per session, step and variant, never while voice is active.
+  const longChatKey = longChat
+    ? `${longChat.sessionId}:${longChat.step}:${longChat.variant}`
+    : undefined;
+  useEffect(() => {
+    const node = longLive.current;
+    if (!longChatKey || !longChatMessage) {
+      if (node) node.textContent = "";
+      return;
+    }
+    if (announcedLongChat.current === longChatKey) return;
+    announcedLongChat.current = longChatKey;
+    if (node)
+      node.textContent = voiceActive ? "" : [longChatMessage, savedState].filter(Boolean).join(" ");
+  }, [longChatKey, longChatMessage, savedState, voiceActive]);
+
+  const openHandoff = (source: string) =>
+    root.stores.handoff.getState().open(source, crypto.randomUUID(), { preferSourceProfile: true });
+
+  if (longChat && longChatMessage) {
+    return (
+      <div data-state-room-notice="" className="mx-auto mb-3 w-full max-w-3xl">
+        <div
+          ref={longLive}
+          className="sr-only"
+          role="status"
+          aria-live={voiceActive ? "off" : "polite"}
+          data-long-chat-announcement=""
+        />
+        <LongChatNotice
+          variant={longChat.variant}
+          message={longChatMessage}
+          savedState={savedState}
+          age={`As of the last turn · ${observationAge(longChat.observation.observedAt, now)}`}
+          blockedReason={why}
+          onContinue={() => openHandoff(longChat.sessionId)}
+          onDismiss={() => {
+            const chat = root.stores.chat.getState();
+            chat.dismissLongChat(longChat.sessionId, longChat.step, longChat.variant);
+            if (savedState && observation)
+              chat.dismissStateRoom(longChat.sessionId, observation.allowanceBytes);
+            onDismissFocus();
+          }}
+        />
+      </div>
+    );
+  }
   if (!visible || !observation || !sessionId) return null;
-  const blockedProfile =
-    unavailable.find((profile) => profile.id === pinnedId && profile.backendId === backendId) ??
-    unavailable.find((profile) => profile.backendId === backendId);
-  const sourceAvailable = providers.some((profile) => profile.backendId === backendId);
-  const why =
-    !connected || status?.ordinary?.available === false
-      ? "needs the host"
-      : !sourceAvailable
-        ? blockedProfile
-          ? `${blockedProfile.label} ${unavailableReasonCopy(blockedProfile.reason)}`
-          : "choose an available profile"
-        : undefined;
   return (
     <div data-state-room-notice="" className="mx-auto mb-3 w-full max-w-3xl">
       <div
@@ -137,11 +139,7 @@ export function StateRoomNotice({ onDismissFocus }: { onDismissFocus: () => void
               disabled={Boolean(why)}
               reach
               style={{ maxWidth: "100%", fontSize: 14 }}
-              onClick={() =>
-                root.stores.handoff
-                  .getState()
-                  .open(sessionId, crypto.randomUUID(), { preferSourceProfile: true })
-              }
+              onClick={() => openHandoff(sessionId)}
             />
             <Button
               label="Not now"

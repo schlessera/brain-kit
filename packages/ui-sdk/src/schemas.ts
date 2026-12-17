@@ -180,6 +180,7 @@ import type {
   SessionRecovery,
   SessionWorkerProfile,
   StateRoomObservation,
+  ContextSizeObservation,
   ToolResolutionExpiryCause,
   TurnBudgetReceipt,
   TurnJournalSummary,
@@ -453,6 +454,8 @@ export const serverGoogleReadAnsweredSchema: z.ZodType<ServerGoogleReadAnswered>
   raw.serverGoogleReadAnsweredSchema;
 export const stateRoomObservationSchema: z.ZodType<StateRoomObservation> =
   raw.stateRoomObservationSchema;
+export const contextSizeObservationSchema: z.ZodType<ContextSizeObservation> =
+  raw.contextSizeObservationSchema;
 export const serverResultSchema: z.ZodType<ServerResultMessage> = raw.serverResultSchema;
 export const serverErrorSchema: z.ZodType<ServerError> = raw.serverErrorSchema;
 export const serverStatusSchema: z.ZodType<ServerStatus> = raw.serverStatusSchema;
