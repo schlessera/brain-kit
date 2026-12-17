@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { staticSvgProblem } from "../src/svg";
+import { rasterLayers, staticSvgProblem } from "../src/svg";
 import { embedGoogleFonts, FONT_FETCH_LIMITS } from "../src/svg-fonts";
 
 const FONT_BYTES = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3, 4]);
@@ -72,6 +72,18 @@ describe("staticSvgProblem admits a raster layer in an <image> and nowhere else 
   const doc = (body: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${body}</svg>`;
 
+  test("layer spans preserve payload whitespace, quotes and document order", () => {
+    const first = `data:image/JPEG;base64,${RASTER}`;
+    const second = "data:image/webp;base64,QUJD\nRA==";
+    const text = doc(`<image xlink:href = '${first}'/><text>ΙΘΑΚΗ</text><image href="${second}"/>`);
+    const layers = rasterLayers(text);
+    expect(layers.map(({ start, end }) => text.slice(start, end))).toEqual([first, second]);
+    expect(layers.map(({ type, base64 }) => [type, base64])).toEqual([
+      ["jpeg", RASTER],
+      ["webp", "QUJD\nRA=="],
+    ]);
+  });
+
   for (const [label, body] of [
     [
       "a JPEG href",
@@ -121,10 +133,14 @@ describe("embedGoogleFonts (#5784)", () => {
     font: Response = new Response(FONT_BYTES, { headers: { "Content-Type": "font/woff2" } }),
   ) {
     const calls: string[] = [];
+    const options: { agent: string | null; redirect: RequestRedirect | undefined }[] = [];
     const send = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       calls.push(url);
-      expect(new Headers(init?.headers).get("User-Agent")).toMatch(/Chrome/);
+      options.push({
+        agent: new Headers(init?.headers).get("User-Agent"),
+        redirect: init?.redirect,
+      });
       if (url.startsWith("https://fonts.googleapis.com/")) {
         return new Response(`/* latin */\n${css}\n`, { headers: { "Content-Type": "text/css" } });
       }
@@ -133,18 +149,22 @@ describe("embedGoogleFonts (#5784)", () => {
       if (url === FONT_URL || url.startsWith("https://fonts.example.org/")) return font;
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
-    return { calls, send };
+    return { calls, send, options };
   }
 
   test("a Google Fonts @import becomes an inline @font-face that passes the static check", async () => {
-    const { calls, send } = transport();
+    const { calls, send, options } = transport();
     const result = await embedGoogleFonts(svg(`@import url('${IMPORT}');`), send);
     expect(result.embedded).toEqual([IMPORT]);
     expect(result.dropped).toEqual([]);
-    expect(result.svg).not.toContain("@import");
-    expect(result.svg, "SVG_FONT_EMBEDDED").toContain(
-      `url(data:font/woff2;base64,${FONT_B64}) format('woff2')`,
+    expect(result.svg, "SVG_FONT_EMBEDDED").toBe(
+      svg(fontFace(`url(data:font/woff2;base64,${FONT_B64}) format('woff2')`)),
     );
+    expect(calls).toHaveLength(2);
+    for (const { agent, redirect } of options) {
+      expect(agent).toMatch(/Chrome/);
+      expect(redirect).toBe("error");
+    }
     expect(staticSvgProblem(result.svg)).toBeUndefined();
     // The stylesheet is asked for a subset covering the SVG's own text.
     const asked = new URL(calls[0]);
@@ -152,13 +172,20 @@ describe("embedGoogleFonts (#5784)", () => {
     expect(asked.searchParams.get("family")).toBe("Montserrat:wght@800");
     // Printable ASCII and Latin-1 for editing, plus the SVG's own Greek.
     const glyphs = asked.searchParams.get("text") ?? "";
-    for (const char of "AZaz09 ?éÿΙΘΑΚΗ") expect(glyphs, `SVG_FONT_SUBSET_${char}`).toContain(char);
+    const required = Array.from({ length: 256 }, (_, i) => i).filter(
+      (i) => (i >= 32 && i <= 126) || i >= 160,
+    );
+    expect(new Set(glyphs)).toEqual(new Set(String.fromCharCode(...required) + "—ΙΘΑΚΗ"));
+    expect([...glyphs]).toHaveLength(new Set(glyphs).size);
     expect(calls[1]).toBe(FONT_URL);
   });
 
   test("an &amp; in the XML is an & in the stylesheet URL", async () => {
     const { calls, send } = transport();
-    await embedGoogleFonts(svg(`@import url("${IMPORT}&amp;family=Lora&amp;display=swap");`), send);
+    const named = `${IMPORT}&amp;family=Lora&amp;display=swap`;
+    const result = await embedGoogleFonts(svg(`@import url("${named}");`), send);
+    expect(result.embedded).toEqual([named]);
+    expect(new URL(calls[0]).searchParams.get("display")).toBe("swap");
     expect(new URL(calls[0]).searchParams.getAll("family")).toEqual([
       "Montserrat:wght@800",
       "Lora",
@@ -174,23 +201,64 @@ describe("embedGoogleFonts (#5784)", () => {
     expect(staticSvgProblem(result.svg), "SVG_OTHER_IMPORT_REFUSED").toMatch(/url\(\)|@import/);
   });
 
-  const failures: [string, ReturnType<typeof transport>][] = [
-    ["the font cannot be fetched", transport(undefined, new Response("gone", { status: 410 }))],
+  for (const [format, mime] of [
+    ["woff", "woff"],
+    ["truetype", "ttf"],
+    ["opentype", "otf"],
+  ] as const) {
+    test(`an explicit subset survives embedding a ${format} font`, async () => {
+      const named = `${IMPORT}&amp;text=ITHACA`;
+      const { calls, send } = transport(fontFace(`url("${FONT_URL}") format("${format}")`));
+      const result = await embedGoogleFonts(svg(`@import url(${named});`), send);
+      expect(new URL(calls[0]).searchParams.getAll("text")).toEqual(["ITHACA"]);
+      expect(calls.slice(1)).toEqual([FONT_URL]);
+      expect(result).toEqual({
+        embedded: [named],
+        dropped: [],
+        svg: svg(fontFace(`url(data:font/${mime};base64,${FONT_B64}) format('${format}')`)),
+      });
+      expect(staticSvgProblem(result.svg)).toBeUndefined();
+    });
+  }
+
+  const failures = [
+    ["the font cannot be fetched", undefined, "410"],
     [
       "the stylesheet points outside fonts.gstatic.com",
-      transport(fontFace(`url(https://fonts.example.org/x.woff2) format('woff2')`)),
+      fontFace(`url(https://fonts.example.org/x.woff2) format('woff2')`),
+      "a font outside fonts.gstatic.com",
     ],
-    ["the stylesheet holds more than @font-face", transport(`body { color: red; }`)],
-  ];
-  for (const [label, { calls, send }] of failures) {
+    [
+      "the stylesheet holds more than @font-face",
+      "body { color: red; }",
+      "the stylesheet is not @font-face rules alone",
+    ],
+    [
+      "a rule is mixed with other CSS",
+      fontFace(`url(${FONT_URL}) format('woff2')`) + "body { color: red; }",
+      "the stylesheet is not @font-face rules alone",
+    ],
+    ["the font lacks a format", fontFace(`url(${FONT_URL})`), "a font source has no format"],
+    [
+      "the font format is unknown",
+      fontFace(`url(${FONT_URL}) format('unknown')`),
+      "unsupported font format unknown",
+    ],
+  ] as const;
+  for (const [label, css, why] of failures) {
     test(`when ${label}, the import is dropped and named, and nothing remote remains`, async () => {
+      const { calls, send } =
+        css === undefined
+          ? transport(undefined, new Response("gone", { status: 410 }))
+          : transport(css);
       const result = await embedGoogleFonts(svg(`@import url('${IMPORT}');`), send);
-      expect(calls.filter((url) => url.startsWith("https://fonts.example.org/"))).toEqual([]);
-      expect(result.embedded).toEqual([]);
-      expect(result.dropped, `SVG_FONT_DROPPED_${label}`).toHaveLength(1);
-      expect(result.dropped[0]).toStartWith(IMPORT);
-      expect(result.svg).not.toContain("@import");
-      expect(result.svg).not.toContain("https://");
+      expect(new URL(calls[0]).origin).toBe("https://fonts.googleapis.com");
+      expect(calls.slice(1)).toEqual(css === undefined ? [FONT_URL] : []);
+      expect(result, `SVG_FONT_DROPPED_${label}`).toEqual({
+        embedded: [],
+        dropped: [`${IMPORT} (${why})`],
+        svg: svg(""),
+      });
       expect(staticSvgProblem(result.svg)).toBeUndefined();
     });
   }
@@ -199,8 +267,11 @@ describe("embedGoogleFonts (#5784)", () => {
     const big = new Uint8Array(FONT_FETCH_LIMITS.maxBytes + 1);
     const { send } = transport(undefined, new Response(big));
     const result = await embedGoogleFonts(svg(`@import url('${IMPORT}');`), send);
-    expect(result.dropped).toHaveLength(1);
-    expect(result.svg).not.toContain("base64");
+    expect(result).toEqual({
+      embedded: [],
+      dropped: [`${IMPORT} (font body exceeds 2097152 bytes)`],
+      svg: svg(""),
+    });
   });
 
   test("an SVG with no import is returned untouched, with no request", async () => {

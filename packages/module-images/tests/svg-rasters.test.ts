@@ -79,6 +79,29 @@ async function pixelsOf(bytes: Uint8Array) {
   return decodePngRgba(await new Bun.Image(bytes).png({ compressionLevel: 0 }).bytes());
 }
 
+function onlyLayer(svg: string) {
+  const layers = layerBytes(svg);
+  expect(layers).toHaveLength(1);
+  return layers[0];
+}
+
+// Compare the entire frame in one pass, including alpha under every transparent pixel.
+function expectPixels(
+  after: ReturnType<typeof decodePngRgba>,
+  width: number,
+  height: number,
+  expected: Uint8Array,
+) {
+  expect([after.width, after.height]).toEqual([width, height]);
+  const mismatch = after.rgba.findIndex((byte, i) => byte !== expected[i]);
+  expect(mismatch, "RASTER_VISIBLE_EXACT: first differing RGBA byte").toBe(-1);
+  expect(after.rgba.length).toBe(expected.length);
+}
+
+// A small but compressible texture for tests of metadata and layer replacement.
+// Keep the full-size scene for the independent quality measurement.
+const sample = png4(48, 48, photograph(48, 48));
+
 type Real = InstanceType<typeof Bun.Image>;
 type WebpOptions = { quality?: number; lossless?: boolean };
 
@@ -118,7 +141,7 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
   test("a photograph-like layer goes lossy WebP, smaller, within sight of every pixel", async () => {
     const source = png4(192, 192, photograph());
     const result = await optimizeSvgRasters(svgWith(["png", source]), OPTIONS);
-    const [layer] = layerBytes(result.svg);
+    const layer = onlyLayer(result.svg);
     expect(layer.type).toBe("webp");
     expect(webpKind(layer.bytes), "RASTER_TEXTURE_LOSSY").toBe("VP8 ");
     expect(layer.bytes.byteLength).toBeLessThan(source.byteLength);
@@ -137,18 +160,18 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
     // The gate's bound is 8 levels plus local contrast; grain this strong
     // never needs the contrast allowance to pass at 70 levels.
     expect(worst).toBeLessThan(8 + 70);
-    expect(result.note).toMatch(/^embedded images re-encoded: [\d.]+ MB to [\d.]+ MB$/);
+    expect(result.note).toBe(
+      `embedded images re-encoded: ${(source.byteLength / 1e6).toFixed(1)} MB to ${(layer.bytes.byteLength / 1e6).toFixed(2)} MB`,
+    );
   });
 
   test("text and line art are never written lossy", async () => {
     const px = lettering();
     const result = await optimizeSvgRasters(svgWith(["png", png4(192, 192, px)]), OPTIONS);
-    for (const layer of layerBytes(result.svg)) {
-      if (layer.type === "webp")
-        expect(webpKind(layer.bytes), "RASTER_PRECISE_LOSSLESS").toBe("VP8L");
-      const after = await pixelsOf(layer.bytes);
-      expect(Buffer.from(after.rgba).equals(Buffer.from(px)), "RASTER_PRECISE_EXACT").toBe(true);
-    }
+    const layer = onlyLayer(result.svg);
+    expect(layer.type).toBe("webp");
+    expect(webpKind(layer.bytes), "RASTER_PRECISE_LOSSLESS").toBe("VP8L");
+    expectPixels(await pixelsOf(layer.bytes), 192, 192, px);
   });
 
   test("a flat picture stays lossless even where a lossy copy would pass for it", async () => {
@@ -163,11 +186,10 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
         : [200 + grain(), 190 + grain(), 170 + grain(), 255],
     );
     const result = await optimizeSvgRasters(svgWith(["png", png4(192, 192, px)]), OPTIONS);
-    for (const layer of layerBytes(result.svg)) {
-      if (layer.type === "webp") expect(webpKind(layer.bytes), "RASTER_FLAT_LOSSLESS").toBe("VP8L");
-      const after = await pixelsOf(layer.bytes);
-      expect(Buffer.from(after.rgba).equals(Buffer.from(px))).toBe(true);
-    }
+    const layer = onlyLayer(result.svg);
+    expect(layer.type).toBe("webp");
+    expect(webpKind(layer.bytes), "RASTER_FLAT_LOSSLESS").toBe("VP8L");
+    expectPixels(await pixelsOf(layer.bytes), 192, 192, px);
   });
 
   test("colour under fully transparent pixels is dropped, and nothing visible changes", async () => {
@@ -181,36 +203,33 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
     );
     const source = png4(192, 192, px);
     const result = await optimizeSvgRasters(svgWith(["png", source]), OPTIONS);
-    const [layer] = layerBytes(result.svg);
+    const layer = onlyLayer(result.svg);
     expect(layer.bytes.byteLength, "RASTER_HIDDEN_COLOUR_DROPPED").toBeLessThan(
       source.byteLength / 10,
     );
-    const after = await pixelsOf(layer.bytes);
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] === 0) {
-        expect(after.rgba[i + 3]).toBe(0);
-        continue;
-      }
-      expect([...after.rgba.subarray(i, i + 4)], "RASTER_VISIBLE_EXACT").toEqual([
-        ...px.subarray(i, i + 4),
-      ]);
-    }
+    const expected = rgba(192, 192, (x, y) =>
+      x > 40 && x < 150 && y > 60 && y < 120 ? [200, 60, 30, x === 41 ? 128 : 255] : [0, 0, 0, 0],
+    );
+    expectPixels(await pixelsOf(layer.bytes), 192, 192, expected);
   });
 
   test("a raster is never written larger than it came", async () => {
-    // Every WebP of a 96-pixel-wide picture comes out huge; others are real.
+    // Every WebP of a 96-pixel-wide picture comes out one byte larger; others are real.
+    const small = png4(96, 96, photograph(96, 96));
     const bloated = fakeImage({
       webp: (real, options, input) =>
         Buffer.from(input).readUInt32BE(16) === 96
-          ? { bytes: async () => new Uint8Array(10_000_000) }
+          ? { bytes: async () => new Uint8Array(small.byteLength + 1) }
           : real.webp(options),
     });
-    const small = png4(96, 96, photograph(96, 96));
-    const result = await optimizeSvgRasters(
-      svgWith(["png", png4(192, 192, photograph())], ["png", small]),
-      { ...OPTIONS, image: bloated },
-    );
-    const [first, second] = layerBytes(result.svg);
+    const result = await optimizeSvgRasters(svgWith(["png", sample], ["png", small]), {
+      ...OPTIONS,
+      image: bloated,
+    });
+    const layers = layerBytes(result.svg);
+    expect(layers).toHaveLength(2);
+    const [first, second] = layers;
+    expect(second.type).toBe("png");
     expect(first.type, "the other layer still shrinks").toBe("webp");
     expect(Buffer.from(second.bytes).equals(Buffer.from(small)), "RASTER_NEVER_LARGER").toBe(true);
   });
@@ -218,25 +237,59 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
   test("a lossy copy that changes what is seen is not used", async () => {
     // The lossy encoder hands back a black picture of the same size; the
     // lossless one is real.
+    const qualities: (number | undefined)[] = [];
     const black = await new Bun.Image(
       png4(
-        192,
-        192,
-        rgba(192, 192, () => [0, 0, 0, 255]),
+        48,
+        48,
+        rgba(48, 48, () => [0, 0, 0, 255]),
       ),
     )
       .webp({ quality: 90 })
       .bytes();
     const wrong = fakeImage({
-      webp: (real, options) =>
-        options?.lossless ? real.webp(options) : { bytes: async () => black },
+      webp: (real, options) => {
+        if (options?.lossless) return real.webp(options);
+        qualities.push(options?.quality);
+        return { bytes: async () => black };
+      },
     });
-    const result = await optimizeSvgRasters(svgWith(["png", png4(192, 192, photograph())]), {
+    const result = await optimizeSvgRasters(svgWith(["png", sample]), {
       ...OPTIONS,
       image: wrong,
     });
-    const [layer] = layerBytes(result.svg);
+    const layer = onlyLayer(result.svg);
+    expect(qualities).toEqual([90, 95]);
+    expectPixels(await pixelsOf(layer.bytes), 48, 48, photograph(48, 48));
     expect(webpKind(layer.bytes), "RASTER_GATE_REFUSES_VISIBLE").toBe("VP8L");
+  });
+
+  test("contrast permits a small luma shift but never extra alpha loss", async () => {
+    // At this edge a 12-level shift exceeds the flat-region allowance of 8.
+    // Supply known decoded pixels for the lossy candidate, independent of codec tuning.
+    const pixels = (value: number, alpha: number) =>
+      rgba(24, 24, (x, y) => {
+        if (x === 12 && y === 12) return [value, value, value, alpha];
+        return (x + y) % 2 ? [200, 200, 200, 255] : [40, 40, 40, 255];
+      });
+    const source = png4(24, 24, pixels(40, 255));
+    const candidate = async (alpha: number) =>
+      new Bun.Image(png4(24, 24, pixels(52, alpha))).webp({ lossless: true }).bytes();
+    const accepted = await candidate(247);
+    const rejected = await candidate(246);
+    const attempts: (number | undefined)[] = [];
+    const image = fakeImage({
+      webp: (_, options) => {
+        if (options?.lossless) return { bytes: async () => source };
+        attempts.push(options?.quality);
+        return { bytes: async () => (options?.quality === 90 ? rejected : accepted) };
+      },
+    });
+    const result = await optimizeSvgRasters(svgWith(["png", source]), { ...OPTIONS, image });
+    expect(attempts).toEqual([90, 95]);
+    const layer = onlyLayer(result.svg);
+    expect(layer.type).toBe("webp");
+    expect(layer.bytes).toEqual(accepted);
   });
 
   test("a raster that does not decode is left byte-identical", async () => {
@@ -246,11 +299,11 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
     idat.data.fill(0x55, 8, 64);
     const svg = svgWith(["png", broken]);
     const result = await optimizeSvgRasters(svg, OPTIONS);
-    expect(result.svg, "RASTER_UNDECODABLE_KEPT").toBe(svg);
+    expect(result, "RASTER_UNDECODABLE_KEPT").toEqual({ svg });
   });
 
   test("without Bun.Image the SVG is unchanged and the note says so", async () => {
-    const svg = svgWith(["png", png4(192, 192, photograph())]);
+    const svg = svgWith(["png", sample]);
     const result = await optimizeSvgRasters(svg, { ...OPTIONS, image: undefined });
     expect(result.svg).toBe(svg);
     expect(result.note, "RASTER_NO_ENCODER_NOTED").toBe(
@@ -264,16 +317,45 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
   });
 
   test("a raster over the pixel bound is left as it is", async () => {
-    const huge = fakeImage({
-      metadata: async () => ({ width: MAX_RASTER_PIXELS, height: 2, format: "png" as const }),
+    // The limit applies to the product. Keep the actual decoded fixture small.
+    const svg = svgWith(["png", sample]);
+    const run = (height: number, width = 8192) =>
+      optimizeSvgRasters(svg, {
+        ...OPTIONS,
+        image: fakeImage({
+          metadata: async () => ({ width, height, format: "png" }),
+        }),
+      });
+    expect(await run(4097), "RASTER_PIXEL_BOUND").toEqual({ svg });
+    expect(await run(1, MAX_RASTER_PIXELS + 1)).toEqual({ svg });
+    expect(onlyLayer((await run(4096)).svg).type).toBe("webp");
+  });
+
+  test("PNG EXIF and 16-bit samples are preserved before decoding", async () => {
+    const tagged = png4(48, 48, photograph(48, 48), [
+      { type: "eXIf", data: new Uint8Array([0x4d, 0x4d, 0, 42]) },
+    ]);
+    const sixteen = sample.slice();
+    sixteen[24] = 16;
+    let reads = 0;
+    const image = fakeImage({
+      metadata: async () => {
+        reads++;
+        return { width: 48, height: 48, format: "png" };
+      },
     });
-    const svg = svgWith(["png", png4(192, 192, photograph())]);
-    const result = await optimizeSvgRasters(svg, { ...OPTIONS, image: huge });
-    expect(result.svg, "RASTER_PIXEL_BOUND").toBe(svg);
+    for (const data of [tagged, sixteen]) {
+      const svg = svgWith(["png", data]);
+      expect(await optimizeSvgRasters(svg, { ...OPTIONS, image })).toEqual({ svg });
+    }
+    expect(reads).toBe(0);
   });
 
   test("a raster with EXIF, or with a JPEG colour profile, is left as it is", async () => {
-    const jpeg = await new Bun.Image(png4(192, 192, photograph())).jpeg({ quality: 100 }).bytes();
+    const jpeg = await new Bun.Image(sample).jpeg({ quality: 100 }).bytes();
+    expect(onlyLayer((await optimizeSvgRasters(svgWith(["jpeg", jpeg]), OPTIONS)).svg).type).toBe(
+      "webp",
+    );
     const segment = (marker: number, payload: string) => {
       const body = Buffer.from(payload, "latin1");
       return Buffer.from([0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, ...body]);
@@ -297,52 +379,61 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
     const gamma = { type: "gAMA", data: new Uint8Array([0, 0, 0xb1, 0x8f]) };
     const source = png4(96, 96, px, [gamma]);
     const result = await optimizeSvgRasters(svgWith(["png", source]), OPTIONS);
-    const [layer] = layerBytes(result.svg);
+    const layer = onlyLayer(result.svg);
     expect(layer.type, "RASTER_COLOUR_MANAGED_PNG").toBe("png");
     expect(layer.bytes.byteLength, "RASTER_HIDDEN_COLOUR_DROPPED_PNG").toBeLessThan(
       source.byteLength / 2,
     );
     expect(
-      pngChunks(layer.bytes).some((c) => c.type === "gAMA"),
+      pngChunks(layer.bytes)
+        .filter((c) => c.type === "gAMA")
+        .map((c) => [...c.data]),
       "RASTER_GAMMA_KEPT",
-    ).toBe(true);
-    const after = decodePngRgba(layer.bytes);
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] > 0)
-        expect([...after.rgba.subarray(i, i + 4)]).toEqual([...px.subarray(i, i + 4)]);
-    }
+    ).toEqual([[0, 0, 0xb1, 0x8f]]);
+    expectPixels(
+      decodePngRgba(layer.bytes),
+      96,
+      96,
+      rgba(96, 96, (x) => (x < 48 ? [10, 120, 200, 255] : [0, 0, 0, 0])),
+    );
   });
 
   test("a dropped C2PA manifest leaves an unsigned provenance statement, and the check passes", async () => {
     const manifest = { type: "caBX", data: new Uint8Array(Buffer.from("jumbc2pa manifest")) };
     const signed = await optimizeSvgRasters(
-      svgWith(["png", png4(192, 192, photograph(), [manifest])]),
+      svgWith(["png", png4(48, 48, photograph(48, 48), [manifest])]),
       OPTIONS,
     );
-    expect(signed.svg, "RASTER_PROVENANCE_WRITTEN").toContain(
+    const unsigned = await optimizeSvgRasters(svgWith(["png", sample]), OPTIONS);
+    expect(onlyLayer(unsigned.svg).type).toBe("webp");
+    const statement =
       "<metadata>Generated by an AI image model (Google gemini-nano-banana-3) through brain image on 2026-07-12. " +
-        "IPTC digital source type: trainedAlgorithmicMedia.",
+      "IPTC digital source type: trainedAlgorithmicMedia. " +
+      "Its raster layers were re-encoded to save space, which removed the C2PA content credentials they carried.</metadata>";
+    expect(signed.svg, "RASTER_PROVENANCE_WRITTEN").toBe(
+      unsigned.svg.replace("<image", statement + "<image"),
     );
     expect(signed.svg.indexOf("<metadata>")).toBeLessThan(signed.svg.indexOf("<image"));
     expect(staticSvgProblem(signed.svg), "RASTER_RESULT_STATIC").toBeUndefined();
 
-    const unsigned = await optimizeSvgRasters(
-      svgWith(["png", png4(192, 192, photograph())]),
-      OPTIONS,
-    );
     expect(unsigned.svg, "RASTER_NO_PROVENANCE_WITHOUT_MANIFEST").not.toContain("<metadata>");
   });
 
   test("every layer is re-encoded in place, the rest of the SVG untouched", async () => {
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
-      `<image xlink:href='data:image/png;base64,${Buffer.from(png4(192, 192, photograph()))
+      `<image xlink:href='data:image/png;base64,${Buffer.from(sample)
         .toString("base64")
         .replace(/(.{76})/g, "$1\n")}' width="9"/>` +
       `<g id="title"><text>ITHACA</text></g>` +
       `<image href="data:image/png;base64,${Buffer.from(png4(192, 192, lettering())).toString("base64")}"/></svg>`;
     const result = await optimizeSvgRasters(svg, OPTIONS);
-    expect(rasterLayers(result.svg).length).toBe(2);
+    const layers = layerBytes(result.svg);
+    expect(layers.map((l) => l.type)).toEqual(["webp", "webp"]);
+    expect(layers.map((l) => webpKind(l.bytes))).toEqual(["VP8 ", "VP8L"]);
+    const photo = await pixelsOf(layers[0].bytes);
+    expect([photo.width, photo.height]).toEqual([48, 48]);
+    expectPixels(await pixelsOf(layers[1].bytes), 192, 192, lettering());
     const strip = (s: string) => s.replace(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=\s]+/g, "DATA");
     expect(strip(result.svg), "RASTER_REST_UNTOUCHED").toBe(strip(svg));
     expect(staticSvgProblem(result.svg)).toBeUndefined();
@@ -352,9 +443,15 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
 describe("decodePngRgba (#5857)", () => {
   test("gray, palette and transparency expand exactly", async () => {
     const gray = new Uint8Array(64).map((_, i) => i * 4);
-    expect([...decodePngRgba(encodeGrayPng(8, 8, gray)).rgba.subarray(0, 8)]).toEqual([
-      0, 0, 0, 255, 4, 4, 4, 255,
-    ]);
+    expectPixels(
+      decodePngRgba(encodeGrayPng(8, 8, gray)),
+      8,
+      8,
+      rgba(8, 8, (x, y) => {
+        const value = (8 * y + x) * 4;
+        return [value, value, value, 255];
+      }),
+    );
     const px = rgba(32, 32, (x, y) => [x * 8, y * 8, 90, x < 4 ? 0 : 255]);
     const indexed = await new Bun.Image(png4(32, 32, px)).png({ palette: true }).bytes();
     expect(pngChunks(indexed).find((c) => c.type === "IHDR")!.data[9], "a palette PNG").toBe(3);

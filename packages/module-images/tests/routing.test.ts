@@ -17,6 +17,10 @@ const picked = (d: ReturnType<typeof route>) => {
   expect(d.kind).toBe("resolved");
   return d as { model: ModelCapabilities; reason: string };
 };
+const reason = (d: ReturnType<typeof route>) => {
+  expect(d.kind).toBe("impossible");
+  return d.reason;
+};
 const SUNBURST = "gpt-image-2.6-sunburst";
 const FLARE = "gpt-image-2.6-flare";
 const NB3 = "gemini-nano-banana-3";
@@ -58,15 +62,15 @@ describe("availability", () => {
   test("with no provider at all, routing explains rather than throwing", () => {
     const d = route({ request: { prompt: "x" }, available: [] });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toContain("OPENAI_API_KEY");
+    expect(d.reason).toContain("OPENAI_API_KEY");
+    expect(d.reason).toContain("GEMINI_API_KEY");
   });
 });
 
 describe("hard capability rules", () => {
   test("a mask on a base Nano Banana 3 cannot read goes to OpenAI", () => {
     const d = route({ request: { prompt: "x", mask: img(), references: [img()] }, available: ALL });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.provider).toBe("openai");
+    expect(picked(d).model).toMatchObject({ provider: "openai", id: SUNBURST });
   });
 
   test("a mask with only the Gemini models without masks is impossible, and says why", () => {
@@ -75,7 +79,7 @@ describe("hard capability rules", () => {
       available: GEMINI_ONLY.filter((m) => m.id !== NB3),
     });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toMatch(/no mask concept/i);
+    expect(d.reason).toMatch(/no mask concept/i);
   });
 
   test("transparency stays on the default model", () => {
@@ -137,13 +141,26 @@ describe("hard capability rules", () => {
     expect(picked(d).model.id).toBe(FLARE);
   });
 
+  test("GIF refuses masks and transparency and needs a 2.6 model", () => {
+    const gif = { prompt: "x", format: "gif" } as const;
+    expect(
+      reason(route({ request: { ...gif, mask: img(), references: [img()] }, available: ALL })),
+    ).toContain("GIF output takes no mask");
+    expect(reason(route({ request: { ...gif, transparent: true }, available: ALL }))).toContain(
+      "not GIF",
+    );
+    expect(reason(route({ request: gif, available: GEMINI_ONLY }))).toMatch(
+      /Animated GIF is a GPT Image 2.6 output.*OPENAI_API_KEY/,
+    );
+  });
+
   test("transparency plus JPEG is refused — JPEG has no alpha channel", () => {
     const d = route({
       request: { prompt: "x", transparent: true, format: "jpeg" },
       available: ALL,
     });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toMatch(/no alpha channel/i);
+    expect(d.reason).toMatch(/no alpha channel/i);
   });
 
   test("transparent JPEG is refused on an explicit Flare too", () => {
@@ -159,6 +176,7 @@ describe("hard capability rules", () => {
     const d = route({ request: { prompt: "x", transparent: true, format: "png" }, available: ALL });
     expect(d.kind).toBe("resolved");
     const m = (d as { model: ModelCapabilities }).model;
+    expect(m.id).toBe(NB3);
     expect(m.transparentBackground).toBe(true);
     expect(m.outputFormats).toContain("png");
   });
@@ -172,7 +190,7 @@ describe("hard capability rules", () => {
     for (const pinnedModel of ["gemini-3.1-flash-image", "gemini-3-pro-image"]) {
       const d = route({ request: { prompt: "x", transparent: true }, available: ALL, pinnedModel });
       expect(d.kind).toBe("impossible");
-      const reason = (d as { reason: string }).reason;
+      const reason = d.reason;
       expect(reason).toContain(`${pinnedModel} returns none`);
       expect(reason).toContain(NB3);
       expect(reason).toMatch(/OpenAI GPT Image 2\.6 or 2\.5/);
@@ -199,14 +217,14 @@ describe("hard capability rules", () => {
       "3840x3840", // over the 8.3MP ceiling
     ]) {
       const d = route({ request: { prompt: "x", size }, available: ALL });
-      expect(d.kind).toBe("impossible");
+      expect(reason(d)).toContain(`No available model takes an exact ${size}`);
     }
   });
 
   test("an aspect ratio wider than 3:1 that no Gemini list holds is refused rather than sent", () => {
     const d = route({ request: { prompt: "x", aspect: "5:1" }, available: ALL });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toMatch(/3:1/);
+    expect(d.reason).toMatch(/3:1/);
     // 4:1 is Nano Banana 3's; without it, OpenAI's 3:1 limit decides.
     const openAi = route({ request: { prompt: "x", aspect: "4:1" }, available: OPENAI_ONLY });
     expect(openAi.kind).toBe("impossible");
@@ -222,14 +240,41 @@ describe("hard capability rules", () => {
     const many = Array.from({ length: 20 }, img);
     const d = route({ request: { prompt: "x", references: many }, available: ALL });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toContain("16");
+    expect(d.reason).toContain("20 reference images exceeds every available model (best takes 16)");
   });
 
-  test("twelve references drops OpenAI, which tops out lower", () => {
-    const twelve = Array.from({ length: 12 }, img);
-    const d = route({ request: { prompt: "x", references: twelve }, available: GEMINI_ONLY });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.maxReferenceImages).toBeGreaterThanOrEqual(12);
+  test("twelve references fit Gemini and OpenAI, with different ceilings", () => {
+    const request = (n: number) => ({ prompt: "x", references: Array.from({ length: n }, img) });
+    for (const [available, limit, id] of [
+      [GEMINI_ONLY, 14, NB3],
+      [OPENAI_ONLY, 16, SUNBURST],
+    ] as const) {
+      for (const n of [12, limit]) {
+        const d = picked(route({ request: request(n), available }));
+        expect(d.model.id).toBe(id);
+        expect(d.model.maxReferenceImages).toBe(limit);
+      }
+      expect(reason(route({ request: request(limit + 1), available }))).toContain(
+        `${limit + 1} reference images exceeds every available model (best takes ${limit})`,
+      );
+    }
+    expect(
+      reason(
+        route({ request: request(11), available: ALL, pinnedModel: "gemini-3.1-flash-image" }),
+      ),
+    ).toContain("11 reference images exceeds every available model (best takes 10)");
+    expect(picked(route({ request: request(15), available: ALL })).model.id).toBe(SUNBURST);
+  });
+
+  test("malformed sizes are refused while auto leaves the default available", () => {
+    for (const size of ["1024", "x1024", "1024x", "1024x1024px"]) {
+      expect(reason(route({ request: { prompt: "x", size }, available: ALL }))).toContain(
+        `--size "${size}" is not WIDTHxHEIGHT`,
+      );
+    }
+    expect(picked(route({ request: { prompt: "x", size: "auto" }, available: ALL })).model.id).toBe(
+      NB3,
+    );
   });
 });
 
@@ -276,8 +321,7 @@ describe("documented-strength preferences", () => {
 
   test("no-watermark routes to OpenAI", () => {
     const d = route({ request: { prompt: "x" }, available: ALL, intent: { noWatermark: true } });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.watermarked).toBe(false);
+    expect(picked(d).model).toMatchObject({ id: SUNBURST, watermarked: false });
   });
 
   test("no-watermark with only Gemini is impossible — SynthID has no opt-out", () => {
@@ -287,13 +331,13 @@ describe("documented-strength preferences", () => {
       intent: { noWatermark: true },
     });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toMatch(/SynthID/);
+    expect(d.reason).toMatch(/SynthID/);
   });
 
   test("draft takes the named quick-illustration model", () => {
     const d = route({ request: { prompt: "x" }, available: ALL, intent: { draft: true } });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.id).toBe("gemini-3.1-flash-lite-image");
+    expect(picked(d).model.id).toBe("gemini-3.1-flash-lite-image");
+    expect(d.reason).toContain("quick illustration");
   });
 
   test("draft falls back to the cheapest that fits when the lite model cannot serve", () => {
@@ -303,14 +347,29 @@ describe("documented-strength preferences", () => {
       available: ALL,
       intent: { draft: true },
     });
-    expect(d.kind).toBe("resolved");
-    const picked = (d as { model: ModelCapabilities }).model;
-    expect(picked.id).not.toBe("gemini-3.1-flash-lite-image");
-    expect((d as { reason: string }).reason).toMatch(/unavailable/);
+    expect(picked(d).model.id).toBe(NB3);
+    expect(d.reason).toContain(
+      "gemini-3.1-flash-lite-image unavailable, cheapest that fits at about $0.034",
+    );
   });
 
   test("draft with no priced model left takes the preference order, not a guessed price", () => {
-    // Only the 2.5 models take a mask; neither has a published per-image price.
+    for (const [preferredModels, id] of [
+      [[], SUNBURST],
+      [[FLARE], FLARE],
+    ] as const) {
+      const draft = picked(
+        route({
+          request: { prompt: "x" },
+          available: OPENAI_ONLY,
+          preferredModels: [...preferredModels],
+          intent: { draft: true },
+        }),
+      );
+      expect(draft.model.id).toBe(id);
+      expect(draft.reason).toContain("first in preference order at an unpublished per-image price");
+    }
+    // A mask takes priority over draft prices.
     const d = picked(
       route({
         request: { prompt: "x", mask: img(), references: [img()] },
@@ -319,6 +378,7 @@ describe("documented-strength preferences", () => {
       }),
     );
     expect(d.model.id).toBe(SUNBURST);
+    expect(d.reason).toContain("alpha mask");
   });
 
   test("the named cases each land on their model", () => {
@@ -392,8 +452,7 @@ describe("ambiguity", () => {
       available: ALL,
       preferredModels: ["gemini-3-pro-image"],
     });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.provider).toBe("openai");
+    expect(picked(d).model).toMatchObject({ provider: "openai", id: SUNBURST });
   });
 
   test("with only OpenAI, the default is still Sunburst", () => {
@@ -411,8 +470,8 @@ describe("pinning", () => {
       pinnedModel: "gemini-3-pro-image",
       intent: { draft: true, textInImage: true },
     });
-    expect(d.kind).toBe("resolved");
-    expect((d as { model: ModelCapabilities }).model.id).toBe("gemini-3-pro-image");
+    expect(picked(d).model.id).toBe("gemini-3-pro-image");
+    expect(d.reason).toBe("pinned by the caller");
   });
 
   test("a pin does not exempt the request from what the pinned model can do", () => {
@@ -434,7 +493,8 @@ describe("pinning", () => {
   test("an unknown pinned model lists what is available", () => {
     const d = route({ request: { prompt: "x" }, available: ALL, pinnedModel: "dall-e-2" });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toContain(SUNBURST);
+    expect(d.reason).toStartWith('Model "dall-e-2" is not available. Available: ');
+    for (const id of ids(ALL)) expect(d.reason).toContain(id);
   });
 
   test("an explicit Flare stays Flare", () => {
@@ -451,8 +511,8 @@ describe("pinning", () => {
         pinnedModel: retired,
       });
       expect(d.kind).toBe("impossible");
-      const reason = (d as { reason: string }).reason;
-      expect(reason).toMatch(/retired/);
+      const reason = d.reason;
+      expect(reason).toContain(`Model "${retired}" (--model) is retired`);
       expect(reason).toContain(SUNBURST);
       expect(reason).toContain(FLARE);
     });
@@ -464,15 +524,28 @@ describe("pinning", () => {
         preferredModels: [retired, FLARE],
       });
       expect(d.kind).toBe("impossible");
-      expect((d as { reason: string }).reason).toMatch(
-        /retired.*preferredModels|preferredModels.*retired/s,
-      );
+      expect(d.reason).toContain(`Model "${retired}" (preferredModels) is retired`);
+      expect(d.reason).toContain(SUNBURST);
+      expect(d.reason).toContain(FLARE);
     });
   }
 
   test("pinning a provider with no key is impossible", () => {
     const d = route({ request: { prompt: "x" }, available: GEMINI_ONLY, pinnedProvider: "openai" });
-    expect(d.kind).toBe("impossible");
+    expect(reason(d)).toContain('Provider "openai" has no API key set');
+  });
+
+  test("a provider pin constrains configured preferences", () => {
+    const d = picked(
+      route({
+        request: { prompt: "x" },
+        available: ALL,
+        pinnedProvider: "openai",
+        preferredModels: [NB3, FLARE],
+      }),
+    );
+    expect(d.model.id).toBe(FLARE);
+    expect(d.reason).toContain("configured preference");
   });
 });
 
@@ -508,19 +581,21 @@ describe("markup layer (#3785)", () => {
       available: GEMINI_ONLY.filter((m) => m.id !== NB3),
     });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toContain("gemini-nano-banana-3");
+    expect(d.reason).toContain("gemini-nano-banana-3");
   });
 
   test("markup without a reference, or with a mask, is impossible", () => {
-    expect(route({ request: { prompt: "x", markup: img() }, available: ALL }).kind).toBe(
-      "impossible",
+    expect(reason(route({ request: { prompt: "x", markup: img() }, available: ALL }))).toContain(
+      "--markup annotates the first --ref image",
     );
     expect(
-      route({
-        request: { prompt: "x", markup: img(), mask: img(), references: [img()] },
-        available: ALL,
-      }).kind,
-    ).toBe("impossible");
+      reason(
+        route({
+          request: { prompt: "x", markup: img(), mask: img(), references: [img()] },
+          available: ALL,
+        }),
+      ),
+    ).toContain("--markup and --mask are exclusive");
   });
 
   test("every OpenAI model and Nano Banana 3 take markup; no other Gemini model does", () => {
@@ -563,7 +638,7 @@ describe("Nano Banana 3 is the default (#5779)", () => {
       ["no watermark", { request: { prompt: "x" }, available: ALL, intent: { noWatermark: true } }],
     ];
     for (const [label, input] of openAiOnly) {
-      expect(picked(route(input)).model.provider, label).toBe("openai");
+      expect(picked(route(input)).model, label).toMatchObject({ provider: "openai", id: SUNBURST });
     }
   });
 
@@ -587,7 +662,7 @@ describe("Nano Banana 3 is the default (#5779)", () => {
   test("512px never reaches it: routed elsewhere, refused when pinned", () => {
     expect(
       picked(route({ request: { prompt: "x", resolution: "512px" }, available: ALL })).model.id,
-    ).not.toBe(NB3);
+    ).toBe(SUNBURST);
     expect(
       picked(route({ request: { prompt: "x", resolution: "512px" }, available: GEMINI_ONLY })).model
         .id,
@@ -620,9 +695,7 @@ describe("8K and Nano Banana 3's extra aspect ratios (#5781)", () => {
     for (const pinnedModel of ["gemini-3.1-flash-image", SUNBURST]) {
       const d = route({ request: { prompt: "x", resolution: "8K" }, available: ALL, pinnedModel });
       expect(d.kind).toBe("impossible");
-      expect((d as { reason: string }).reason).toBe(
-        `${pinnedModel} does not offer 8K; ${NB3} does.`,
-      );
+      expect(d.reason).toBe(`${pinnedModel} does not offer 8K; ${NB3} does.`);
     }
     expect(route({ request: { prompt: "x", resolution: "8K" }, available: OPENAI_ONLY }).kind).toBe(
       "impossible",
@@ -644,7 +717,7 @@ describe("8K and Nano Banana 3's extra aspect ratios (#5781)", () => {
       pinnedModel: "gemini-3.1-flash-image",
     });
     expect(d.kind).toBe("impossible");
-    const reason = (d as { reason: string }).reason;
+    const reason = d.reason;
     expect(reason).toContain("is not one gemini-3.1-flash-image takes");
     expect(reason).toContain(`${NB3} takes it`);
   });
@@ -663,11 +736,6 @@ describe("8K and Nano Banana 3's extra aspect ratios (#5781)", () => {
 });
 
 describe("--thinking is a Gemini setting each model takes its own levels of (#5783)", () => {
-  const reason = (d: ReturnType<typeof route>) => {
-    expect(d.kind).toBe("impossible");
-    return (d as { reason: string }).reason;
-  };
-
   test("a stated level stays on Nano Banana 3, and medium narrows to it alone", () => {
     for (const thinking of ["minimal", "medium", "high"] as const) {
       expect(
@@ -728,11 +796,6 @@ describe("--thinking is a Gemini setting each model takes its own levels of (#57
 });
 
 describe("SVG: layered on Nano Banana 3, static on GPT Image 2.6 (#5784)", () => {
-  const reason = (d: ReturnType<typeof route>) => {
-    expect(d.kind).toBe("impossible");
-    return (d as { reason: string }).reason;
-  };
-
   test("with both keys or Gemini alone it goes to Nano Banana 3; with OpenAI alone, to Sunburst", () => {
     const svg = { prompt: "x", format: "svg" } as const;
     expect(picked(route({ request: svg, available: ALL })).model.id, "ROUTE_SVG_NB3").toBe(NB3);
@@ -750,6 +813,16 @@ describe("SVG: layered on Nano Banana 3, static on GPT Image 2.6 (#5784)", () =>
       `${SUNBURST} authors SVG on new images only`,
     );
     expect(reason(route({ request: fromRef, available: OPENAI_ONLY }))).toContain("GEMINI_API_KEY");
+  });
+
+  test("SVG takes one output, even on a pinned model", () => {
+    for (const pinnedModel of [NB3, SUNBURST]) {
+      const request = { prompt: "x", format: "svg", n: 1 } as const;
+      expect(picked(route({ request, available: ALL, pinnedModel })).model.id).toBe(pinnedModel);
+      expect(
+        reason(route({ request: { ...request, n: 2 }, available: ALL, pinnedModel })),
+      ).toContain("SVG is authored one image at a time");
+    }
   });
 
   test("a mask or transparency with SVG is refused on every model", () => {
@@ -785,15 +858,16 @@ describe("hard masks on Nano Banana 3 (#5786)", () => {
     mime: "image/png",
     label: "photos/ithaca.png",
   });
+  // Share the encoded fixture, never mutable input bytes between calls.
+  let editable: Uint8Array | undefined;
   const mask = (w: number, h: number): ImageInput => ({
-    data: rgbaMask(w, h, (x) => x < 10),
+    data:
+      w === 512 && h === 512
+        ? (editable ??= rgbaMask(512, 512, (x) => x < 10)).slice()
+        : rgbaMask(w, h, (x) => x < 10),
     mime: "image/png",
     label: "photos/ithaca-mask.png",
   });
-  const reason = (d: ReturnType<typeof route>) => {
-    expect(d.kind).toBe("impossible");
-    return (d as { reason: string }).reason;
-  };
 
   test("with both keys, a mask on a base it can edit goes to Nano Banana 3", () => {
     const d = picked(
@@ -828,6 +902,16 @@ describe("hard masks on Nano Banana 3 (#5786)", () => {
     );
   });
 
+  test("a mismatched mask falls back or explains the mismatch when pinned", () => {
+    const request = { prompt: "x", references: [base(512, 513)], mask: mask(512, 512) };
+    const fallback = picked(route({ request, available: ALL }));
+    expect(fallback.model.id).toBe(SUNBURST);
+    expect(fallback.reason).toContain("alpha mask");
+    expect(reason(route({ request, available: ALL, pinnedModel: NB3 }))).toContain(
+      "photos/ithaca-mask.png is 512x512 but photos/ithaca.png is 512x513",
+    );
+  });
+
   test("a mask pinned to GPT Image stays there", () => {
     const d = picked(
       route({
@@ -841,11 +925,6 @@ describe("hard masks on Nano Banana 3 (#5786)", () => {
 });
 
 describe("--keep and --continue stay on Gemini (#5788)", () => {
-  const reason = (d: ReturnType<typeof route>) => {
-    expect(d.kind).toBe("impossible");
-    return (d as { reason: string }).reason;
-  };
-
   test("a kept or continued request goes to Nano Banana 3 with both keys", () => {
     for (const request of [
       { prompt: "x", keep: true },
@@ -860,7 +939,7 @@ describe("--keep and --continue stay on Gemini (#5788)", () => {
   test("without a Gemini model, or with SVG, it is refused", () => {
     expect(
       reason(route({ request: { prompt: "x", continueFrom: "v1_a" }, available: OPENAI_ONLY })),
-    ).toContain("GEMINI_API_KEY");
+    ).toMatch(/--continue continues.*GEMINI_API_KEY.*drop --continue/);
     expect(
       reason(
         route({ request: { prompt: "x", keep: true }, available: ALL, pinnedModel: SUNBURST }),
@@ -873,11 +952,6 @@ describe("--keep and --continue stay on Gemini (#5788)", () => {
 });
 
 describe("--search narrows to the models with Google Search grounding (#5789)", () => {
-  const reason = (d: ReturnType<typeof route>) => {
-    expect(d.kind).toBe("impossible");
-    return (d as { reason: string }).reason;
-  };
-
   test("it stays on Nano Banana 3, falls to Flash without it, and never reaches Lite or OpenAI", () => {
     expect(
       picked(route({ request: { prompt: "x", search: true }, available: ALL })).model.id,
