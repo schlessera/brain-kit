@@ -8,8 +8,17 @@
  * `FIRST_REQUEST_SURFACE_REPORT=<file>` writes the byte breakdown as JSON.
  */
 import { beforeAll, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  launchLimits,
+  turnTempLimit,
+  workerNoteLimits,
+  workerSandboxNote,
+} from "@schlessera/brain-host-runtime/internal";
+import { git } from "../../core/tests/git-fixture.js";
+import { prepareFixtureWorkerSandbox } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { captureOffline } from "../../../tests/helpers/provider-history.js";
 import { DEFAULT_LIMITS, type SurfaceCapture } from "./fixtures/first-request-surface-probe.js";
 
@@ -326,4 +335,76 @@ test("each changed input resends only its own fact, and a changed sandbox input 
   // each time (#5697). A cut that sends only the changed lines updates this.
   for (const note of notes) expect(Buffer.byteLength(note)).toBeGreaterThan(7_000);
   expect(capture.unacknowledged.every((count) => count === 0)).toBe(true);
+});
+
+test("each production-only sandbox input changes the note, which is then resent whole", () => {
+  // Inputs the captured chats cannot reach without a reference host, a provider
+  // policy or a second uid; rendered in process from the same note builder.
+  const scratch = mkdtempSync(join(tmpdir(), "odysseus-sandbox-note-"));
+  try {
+    const brain = join(scratch, "brain");
+    mkdirSync(join(brain, ".brain/scratch"), { recursive: true });
+    mkdirSync(join(brain, "workspaces"), { recursive: true });
+    mkdirSync(join(brain, "notes"), { recursive: true });
+    git(brain, "init", "-b", "main");
+    writeFileSync(join(brain, "notes/raft.md"), "Odysseus repairs the raft.\n");
+    writeFileSync(join(brain, ".gitignore"), ".brain/\nworkspaces/\n");
+    git(brain, "add", ".");
+    git(brain, "commit", "-m", "Odysseus starts the log");
+    const base = {
+      ...prepareFixtureWorkerSandbox(brain, {
+        profile: "governed",
+        areas: ["scratch", "workspaces"],
+      }),
+      scopePolicy: {
+        max_files_changed: 1_000,
+        max_minutes: 120,
+        max_tool_calls: 500,
+        max_bytes_written: 4 * 1024 ** 3,
+      },
+      noteFacts: { history: { journal: true, userRevert: true } },
+    };
+    const limits = (turnTemp: number) => [
+      ...workerNoteLimits(launchLimits({}).status),
+      turnTempLimit(turnTemp, "mcp__brain-ui__turn_temp"),
+    ];
+    const note = (sandbox: object, turnTemp = 256 * 1024 ** 2, identity?: object) =>
+      workerSandboxNote(sandbox as never, {
+        egress: true,
+        providerKeys: [],
+        hardTimeoutMs: 1_800_000,
+        limits: limits(turnTemp),
+        ...(identity ? { identity: identity as never } : {}),
+      });
+    const before = note(base);
+    const changed = {
+      "voice posture clears user history restoration": note({
+        ...base,
+        noteFacts: { history: { journal: true, userRevert: false } },
+      }),
+      "reference views bound": note({ ...base, references: {} }),
+      "managed worktree generation opened": note({ ...base, worktrees: { source: "/w" } }),
+      "retained provider folders": note({ ...base, retainedFolders: ["notes"] }),
+      "provider masks": note({ ...base, providerMasks: { folders: ["health"] } }),
+      "separate worker uid": note(base, undefined, { kind: "separate_uid", workerUid: 1001 }),
+      "bridge reservation's turn-temp allowance": note(base, 128 * 1024 ** 2),
+      "governed unavailable, strict fallback": note({
+        ...prepareFixtureWorkerSandbox(brain, {
+          profile: "strict",
+          areas: ["scratch", "workspaces"],
+        }),
+        scopePolicy: base.scopePolicy,
+        noteFacts: base.noteFacts,
+      }),
+    };
+    const before_lines = new Set(before.split("\n"));
+    for (const [input, after] of Object.entries(changed)) {
+      expect(after, input).not.toBe(before);
+      const added = after.split("\n").filter((line) => !before_lines.has(line));
+      // Only a few lines differ, yet the whole note is what a changed key resends.
+      expect(Buffer.byteLength(added.join("\n")), input).toBeLessThan(Buffer.byteLength(after) / 2);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
