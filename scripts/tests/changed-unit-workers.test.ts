@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runUnitWorkers } from "../unit-workers";
 import { buildWorkQueue, startWorkQueueServer } from "../unit-queue-worker";
+import { junitFailures } from "../red-main/red-main";
 import { validateChangedUnitReports, validateUnitReports } from "../unit-proof-report";
 import { changedSelection, timingSeed } from "../changed-unit-worker";
 import { localUnitWorkerCount } from "../unit-workers";
@@ -861,6 +862,39 @@ test("buildWorkQueue batches bulk lightweight files into larger chunks while tap
   expect(chunks.at(-1)!.length).toBeLessThanOrEqual(5);
   expect(chunks.length).toBeLessThan(20);
 });
+
+test("a failed dynamic queue chunk leaves its JUnit failure for red-main without publishing shard proof", async () => {
+  const { root, write } = invocationFixture();
+  const reports = join(root, "tmp/reports");
+  // More files than workers selects the dynamic queue. Only the last chunk fails.
+  const files = ["ithaca", "troy", "voyage"].map((name) => `tests/${name}.test.ts`);
+  try {
+    for (const file of files) {
+      write(
+        file,
+        `import { expect, test } from "bun:test";
+import { cargo } from "../packages/ithaca/src/index";
+test("count the cargo", () => expect(cargo).toBe(${file === files[2] ? 2 : 1}));\n`,
+      );
+    }
+    runGit(root, "init", "-q");
+    runGit(root, "add", ".");
+    runGit(root, "commit", "-qm", "Queue failure fixture");
+    await expect(runUnitWorkers(root, files, undefined, reports, { workers: 2 })).rejects.toThrow(
+      /complete unit worker .* failed \(1\)/,
+    );
+    const failures = readdirSync(reports)
+      .filter((name) => /^unit-worker-\d+-report\.xml$/.test(name))
+      .flatMap((name) => junitFailures(readFileSync(join(reports, name), "utf8")));
+    expect(failures, "FAILED_CHUNK_JUNIT_SURVIVES_CLEANUP").toEqual([
+      { test: "tests/voyage.test.ts", signature: "assertion" },
+    ]);
+    expect(existsSync(join(reports, "unit-report.xml"))).toBe(false);
+    expect(existsSync(join(reports, "unit-timings.json"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test("dynamic in-runner work queue balances a slow file across two concurrent workers with one build each and strict 1x reports (#5182)", async () => {
   const w1 = invocationFixture();

@@ -439,6 +439,12 @@ export const HANDOFF_MAX_CHARS = 4000;
 export const HANDOFF_MAX_REFERENCES = 8;
 /** Settled messages the deterministic fallback draft is built from (#61). */
 export const HANDOFF_DRAFT_MESSAGES = 6;
+/**
+ * `server_hello` capability (additive; #5708): the host honors
+ * `chat_message.handoff.attachmentRefs`. A host without it ignores them, so a
+ * client lists and sends the source's attachments only when it is present.
+ */
+export const HANDOFF_ATTACHMENTS_CAPABILITY = "handoffAttachments";
 /** The heading that opens a handoff's references block in its first message. */
 export const HANDOFF_REFERENCES_HEADING = "References:";
 
@@ -452,6 +458,16 @@ export interface HandoffRequest {
   sourceSessionId: string;
   /** Brain-relative file paths the host checks and lists after the text. */
   references: string[];
+  /**
+   * The source chat's user attachments the destination's first message
+   * carries (additive; #5708), at most `ATTACHMENT_MAX_FILES`. Each names a
+   * stored original that a message of `sourceSessionId` already references
+   * and that the requesting principal's account uploaded. The host attaches
+   * the originals by reference, exactly as a composer attachment, and the
+   * destination's turns may read them. Only with
+   * `capabilities.handoffAttachments`; a host without it ignores them.
+   */
+  attachmentRefs?: ChatAttachmentReference[];
 }
 
 /**
@@ -2126,6 +2142,34 @@ export interface CronJobStatus {
   lastStatus: "success" | "error" | "running" | null;
   lastDurationMs: number | null;
   lastError: string | null;
+  /**
+   * A job the container crontab was last emitted with, checked against its
+   * runs (#5714). Absent for a job not in that record and while checking is
+   * unavailable (`SystemStatus.cronScheduleCheck`).
+   */
+  schedule?: CronJobSchedule;
+}
+
+/** An expected job's schedule and whether it is being kept (#5714). */
+export interface CronJobSchedule {
+  /**
+   * The five-field schedule its crontab line carries; when two lines run the
+   * job on different schedules, both, separated by `; ` (and `unchecked`).
+   */
+  expression: string;
+  /** The IANA zone cron evaluates it in. */
+  timeZone: string;
+  /**
+   * `missed`: two or more due times at least an hour old have passed since
+   * the later of its last start and the emit time, with no run started.
+   * `unchecked`: its schedule or zone cannot be evaluated, or two crontab
+   * lines run it on different schedules; never missed and never on schedule.
+   */
+  state: "on_schedule" | "missed" | "unchecked";
+  /** When `missed`: the first due time with no run started. */
+  firstMissedAt?: number;
+  /** When `missed`: how many due times have passed since, that one included. */
+  missedCount?: number;
 }
 
 /**
@@ -2279,6 +2323,12 @@ export interface SystemStatus {
   software: { release: string; sourceCommit: string };
   lastSync: CronJobStatus | null;
   cronJobs: CronJobStatus[];
+  /**
+   * Whether scheduled jobs are checked for missed runs (#5714): unavailable
+   * until the crontab has been emitted with its record, so no job is then
+   * reported missed, and nothing is implied about whether they run.
+   */
+  cronScheduleCheck?: { available: boolean; emittedAt: number | null };
   activeSession: boolean;
   /**
    * What the server knows about the agent runtime. Typed here only for the
@@ -3414,7 +3464,12 @@ export interface ChatAttachmentReference {
   fileId: string;
 }
 
-/** What detection found in the stored bytes; names and MIME types are hints only. */
+/**
+ * What detection found in the stored bytes; names and MIME types are hints only.
+ * A client parses any lowercase token here and in `AttachmentReader`, so a value
+ * a newer host adds reaches it unchanged (#5708); it shows one it does not know
+ * as a plain file.
+ */
 export type AttachmentKind = "pdf" | "text" | "track" | "image" | "archive" | "binary";
 /** Which reader applies. `none` means the agent has the file but no reader here. */
 export type AttachmentReader = "pdf" | "text" | "track" | "image" | "none";
@@ -4747,6 +4802,16 @@ export interface ActivityIntent {
   status: "pending" | "sent" | "send_failed" | "suppressed";
   acknowledged: boolean;
   createdAt: number;
+  /** A scheduled job's failure item: start of the streak's first failing run. */
+  firstFailedAt?: number;
+  /** A scheduled job's failure item: how many of its runs failed in a row. */
+  failures?: number;
+  /** A scheduled job's failure item: its latest error tail, redacted and at most 500 characters. */
+  lastError?: string;
+  /** A scheduled job's failure item: changes each time it is raised; acknowledging names it. */
+  version?: number;
+  /** A scheduled job's failure item: when its latest failing run started. */
+  lastFailedAt?: number;
 }
 
 // ============================================================

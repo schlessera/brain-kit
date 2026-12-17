@@ -175,6 +175,15 @@ export {
   turnTempSpace,
   TURN_TEMP_ROOT,
 } from "./server/worker-turn-temp.js";
+export {
+  TURN_TEMP_LEFT_FACT,
+  turnTempLeftFact,
+  turnTempLeftovers,
+} from "./server/worker-turn-temp-leftovers.js";
+export type {
+  TurnTempLeftoverOptions,
+  TurnTempLeftovers,
+} from "./server/worker-turn-temp-leftovers.js";
 export type {
   TurnTempAccess,
   TurnTempPromotionCandidate,

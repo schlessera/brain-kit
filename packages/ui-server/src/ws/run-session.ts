@@ -14,6 +14,7 @@ import type { WSContext } from "./clients.js";
 import { withSessionId, withTurnScope } from "./frames.js";
 import { HOST_STOP_REASONS, hostStopOf } from "./host-stop.js";
 import { withLocalContext } from "./local-exchanges.js";
+import { carriedAdmissionRefusal } from "../attachments/carry.js";
 import { acceptDraft } from "./drafts.js";
 import { acceptRequest } from "./recovery.js";
 import type { AuthorizationContext, HostWork, QueuedFollowUp, RunningTurn } from "./turns.js";
@@ -152,6 +153,18 @@ async function runRetainedSession(
       initial.sessionId,
       initial.providerId,
     );
+    // A handoff's carried originals were admitted for the profile it named; routing falls back to another backend
+    // when that profile is gone by now, which admits them again or refuses before any session exists (#5708).
+    if (initial.handoffHooks && initial.attachmentFiles?.length) {
+      const refused = carriedAdmissionRefusal(
+        target.backend.id,
+        initial.attachmentFiles.map((file) => ({
+          name: file.incomingName || file.name,
+          reader: file.reader,
+        })),
+      );
+      if (refused) throw new Error(refused);
+    }
     // A resume's stored speed is read here, where a failed read is a routing
     // failure that settles every queued follow-up (#4310, round 3 F9).
     if (initial.sessionId)
@@ -457,6 +470,12 @@ export async function handleChatMessage(
     localExchanges?: LocalExchange[];
     replayPrompt?: string;
     isRetry?: boolean;
+    /**
+     * When the host received the message (#5713). A retry passes its retained
+     * request's stored time and is absent when none was stored; any other
+     * message defaults to now.
+     */
+    sentAt?: number;
     handoffHooks?: HandoffHooks;
     /** Host-orchestrated work (#957); always queues as its own turn. */
     work?: HostWork;
@@ -488,6 +507,8 @@ export async function handleChatMessage(
     return;
   }
   const sendOrder = ++host.nextSendOrder;
+  // A retry never stamps the retry time as its send time (#5713).
+  const sentAt = msg.isRetry ? msg.sentAt : (msg.sentAt ?? Date.now());
   // Exchanges sent with a message to a session that already exists are
   // recorded like `local_exchange` frames: the prompt handed over next
   // carries them, whichever of the paths below hands it over.
@@ -539,6 +560,7 @@ export async function handleChatMessage(
         ...(files?.length ? { files } : {}),
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         ...(client ? { client } : {}),
+        ...(sentAt !== undefined ? { sentAt } : {}),
         ...(source ? { source } : {}),
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(requestId ? { requestId } : {}),
@@ -562,6 +584,7 @@ export async function handleChatMessage(
       ...(files?.length ? { files } : {}),
       ...(attachmentFiles?.length ? { attachmentFiles } : {}),
       ...(client ? { client } : {}),
+      ...(sentAt !== undefined ? { sentAt } : {}),
       ...(source ? { source } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(requestId ? { requestId } : {}),
@@ -724,6 +747,7 @@ export async function handleChatMessage(
     providerId: requestedProviderId,
     ...(msg.outputSpeed && !sessionId ? { outputSpeed: msg.outputSpeed } : {}),
     ...(client ? { client } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {}),
     ...(source ? { source } : {}),
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(requestId ? { requestId } : {}),

@@ -4,6 +4,7 @@
  * the auth mount boundary, and the sessions listing's cost merge.
  */
 import { describe, expect, test } from "bun:test";
+import { Hono } from "hono";
 
 import { createActivityNotifier } from "../src/activity/notify";
 import { runActivityQuery } from "../src/activity/query";
@@ -13,7 +14,9 @@ import { createActivityRoutes } from "../src/routes/activity";
 import { createSessionRoutes } from "../src/routes/sessions";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { setSetting } from "../src/db/settings";
+import type { AppEnv } from "../src/app-env";
 import { makeFakeBackend } from "./helpers/fake-backend";
+import { testPrincipal } from "./helpers/principal";
 import { asOwner, everyRun, hostOwnerRule, ROUTE_OWNER } from "./helpers/activity-viewer.js";
 
 function seeded(): { db: ReturnType<typeof createUiDb>; store: ActivityStore } {
@@ -580,11 +583,108 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
   });
 });
 
+describe("activity inbox route", () => {
+  test("serves a failing job's item with its redacted, bounded tail to the owner alone (#5699)", async () => {
+    const db = createUiDb(":memory:");
+    const store = createActivityStore(db, { writer: "test" });
+    const notifier = createActivityNotifier({
+      db,
+      store,
+      isWatched: () => false,
+    });
+    const at = Date.now() - 60_000;
+    const error = `exit code 1; stderr tail: ${"x ".repeat(
+      400,
+    )}Authorization: Bearer abc${"q".repeat(12)} key sk-ant-${"k".repeat(20)}`;
+    db.query(
+      "INSERT INTO cron_runs (job_name, started_at, finished_at, status, error_message) VALUES ('loom', ?, ?, 'error', ?)",
+    ).run(at, at + 1000, error);
+    store.startSpan({
+      spanId: "cron-loom:root",
+      runId: "cron-loom",
+      name: "cron loom",
+      kind: "cron",
+      origin: "cron",
+      jobName: "loom",
+      startedAt: at,
+    });
+    store.endSpan("cron-loom:root", {
+      outcome: "error",
+      reason: error,
+      endedAt: at + 1000,
+    });
+    notifier.tick();
+    try {
+      const owner = asOwner(
+        db,
+        createActivityRoutes({
+          db,
+          store,
+          notifier,
+          hostOwner: hostOwnerRule(db),
+        }),
+      );
+      const res = await owner.request("/activity/inbox");
+      expect(res.status).toBe(200);
+      const { intents } = (await res.json()) as {
+        intents: Array<Record<string, unknown>>;
+      };
+      expect(intents).toHaveLength(1);
+      expect(intents[0]).toMatchObject({
+        kind: "failure",
+        firstFailedAt: at,
+        failures: 1,
+      });
+      const tail = intents[0]!.lastError as string;
+      expect(tail.length).toBeLessThanOrEqual(500);
+      expect(tail).toEndWith("Authorization: [redacted] key [redacted]");
+      expect(JSON.stringify(intents)).not.toContain("abc");
+      expect(JSON.stringify(intents)).not.toContain("sk-ant");
+      // The push payload's text carries none of it.
+      expect(`${intents[0]!.title} ${intents[0]!.body}`).not.toContain("exit code");
+
+      // An acknowledgement names the version it read; a newer one is refused.
+      const read = intents[0]!;
+      expect(typeof read.version).toBe("number");
+      const stale = await owner.request(
+        `/activity/inbox/${read.id}/ack?version=${(read.version as number) - 1}`,
+        { method: "POST" },
+      );
+      expect(stale.status).toBe(409);
+      expect(notifier.inbox()).toHaveLength(1);
+      const bad = await owner.request(`/activity/inbox/${read.id}/ack?version=x`, {
+        method: "POST",
+      });
+      expect(bad.status).toBe(400);
+
+      const outsider = new Hono<AppEnv>()
+        .use("*", async (c, next) => {
+          c.set("principal", testPrincipal("suitor"));
+          await next();
+        })
+        .route(
+          "/",
+          createActivityRoutes({
+            db,
+            store,
+            notifier,
+            hostOwner: hostOwnerRule(db),
+          }),
+        );
+      const refused = await outsider.request("/activity/inbox");
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).not.toContain("lastError");
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("activity query inbox scope", () => {
   test("returns the unacknowledged intents through the notifier", () => {
     const { db, store } = seeded();
-    // Startup replays the seeded failure; acknowledge it before a new run
-    // of the same job so tag dedupe does not coalesce the new notification.
+    // Startup replays the seeded failure; acknowledge it before another
+    // job's failure, since an acknowledged job's item stays hidden (#5699).
     const notifier = createActivityNotifier({ db, store, isWatched: () => false });
     notifier.tick();
     expect(notifier.inbox()[0]?.runId).toBe("cron-1");
@@ -592,10 +692,10 @@ describe("activity query inbox scope", () => {
     store.startSpan({
       spanId: "cron-2:root",
       runId: "cron-2",
-      name: "cron sync",
+      name: "cron validate",
       kind: "cron",
       origin: "cron",
-      jobName: "sync",
+      jobName: "validate",
     });
     store.endSpan("cron-2:root", { outcome: "error", reason: "boom" });
     notifier.tick();
@@ -615,7 +715,7 @@ describe("activity query inbox scope", () => {
       status: "pending",
       runId: "cron-2",
     });
-    expect(result.intents[0]!.title).toContain("sync");
+    expect(result.intents[0]!.title).toContain("validate");
     expect(typeof result.intents[0]!.createdAt).toBe("string");
 
     // Acknowledged intents leave the inbox view.

@@ -1,9 +1,13 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
+// A watchdog, not a product timing: the first test of a refusal wave awaits
+// two parallel bwrap probe chunks, about 5 s normally but past Bun's 30 s on
+// a contended runner (#6377). The preload scales this base duration.
+setDefaultTimeout(120_000);
 // Keep bounded prefetch within per-worker CPU share so no sequential test's
 // 30s Bun timer ever burns waiting on a semaphore under CI worker contention.
 const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));

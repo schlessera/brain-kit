@@ -589,7 +589,8 @@ describe("turn budget accounting", () => {
       liability = 55;
       reads = 0;
       const request = turnRequest({ ...run, current: queued("Ithaca") }, "Ithaca", {} as never);
-      expect(request.maxBudgetUsd).toBe(45);
+      // #5696: no SDK budget, so the runtime never shows the model a USD reminder.
+      expect(request.maxBudgetUsd, "HOST_PASSES_NO_SDK_BUDGET").toBeUndefined();
       expect(request.sessionBudgetLimits).toContain("turn: warn $50; stop $100");
       expect(request.budgetContext).toContain("turn warning threshold reached");
       expect(request.workerSandbox?.noteFacts?.history).toEqual({

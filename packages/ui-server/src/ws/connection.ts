@@ -12,6 +12,7 @@ import {
   ATTACHMENT_READS_CAPABILITY,
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
+  HANDOFF_ATTACHMENTS_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -190,6 +191,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           // GET /api/sessions/:id/attachment-reads answers, and `attachment_read`
           // reaches connections that declare the flag (#3589).
           ...(host.attachmentLimits ? { [ATTACHMENT_READS_CAPABILITY]: true } : {}),
+          // chat_message.handoff.attachmentRefs is honored (#5708).
+          ...(host.attachmentLimits ? { [HANDOFF_ATTACHMENTS_CAPABILITY]: true } : {}),
           // GET /api/sessions/:id/recovery answers, and replays carry
           // host-proven turn ids (#964).
           ...(supportsSessionRecovery(host) ? { [SESSION_RECOVERY_CAPABILITY]: true } : {}),

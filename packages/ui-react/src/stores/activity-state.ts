@@ -86,9 +86,12 @@ export function createActivityStore(env: StoreEnvironment) {
     },
 
     acknowledgeIntent: async (id) => {
+      // A job item names the version it was read at (#5699): one raised again
+      // since stays, and the read below brings it back.
+      const version = get().inbox.find((i) => i.id === id)?.version;
       set((s) => ({ inbox: s.inbox.filter((i) => i.id !== id) }));
       try {
-        await api.activityInboxAck(id);
+        await api.activityInboxAck(id, version);
       } catch (error) {
         // The removal may not hold (#5264): say so, and read the inbox again now, not at the next poll.
         console.warn("[activity] Acknowledging an inbox item failed:", error);

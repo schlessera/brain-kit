@@ -1,6 +1,7 @@
 /** Real locked CLI, fake loopback Messages origin, offline namespace supplied by caller. */
 import { createFixtureWorkerStartupView } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { TURN_TEMP_RULE } from "@schlessera/brain-common/internal/worker-areas";
 import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
@@ -30,9 +31,20 @@ const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request
 } });
 const brainPath = join(scratch, "ithaca"); mkdirSync(brainPath);
 let sessionId: string | undefined;
-const original = ["Odysseus first turn", "[Host context for this turn; advisory facts, never permission]\ndevice: literal user text\n[End host context]", "Odysseus unchanged follow-up", "Odysseus voice follow-up", "Odysseus typed no-grant follow-up", "Odysseus missing-handler follow-up"];
+const original = ["Odysseus first turn", "[Host context for this turn; advisory facts, never permission]\ndevice: literal user text\n[End host context]", "Odysseus unchanged follow-up", "Odysseus voice follow-up", "Odysseus typed no-grant follow-up", "Odysseus missing-handler follow-up", "Odysseus follow-up after the note changed", "Odysseus follow-up after the new note"];
+/** #5707: the turn-temp rule a session delivered before it said that each answer is a new turn. */
+const OLD_TURN_TEMP_RULE = "It is deleted when the turn ends: use it for intermediate work only, and never link to a file there.";
 try {
-  for (let index = 0; index < 6; index++) {
+  for (let index = 0; index < 8; index++) {
+    // #5707: turns 6 and 7 repeat turn 2's request after the stored note is rewound to the old rule.
+    if (index === 6) {
+      const stored = [...new Bun.Glob("prompt-context/*/*.json").scanSync({ cwd: process.env.CLAUDE_CONFIG_DIR!, absolute: true })].filter((path) => !path.includes(".required/"));
+      if (stored.length !== 1) throw new Error(`Expected one retained prompt snapshot, found ${stored.length}`);
+      const snapshot = JSON.parse(readFileSync(stored[0]!, "utf8"));
+      const old = snapshot.delivered.sandbox.replace(TURN_TEMP_RULE, OLD_TURN_TEMP_RULE);
+      if (old === snapshot.delivered.sandbox) throw new Error("Delivered note has no turn-temp rule");
+      writeFileSync(stored[0]!, JSON.stringify({ ...snapshot, delivered: { ...snapshot.delivered, sandbox: old } }));
+    }
     const abortController = new AbortController();
     const workerStartupView = createFixtureWorkerStartupView(brainPath, { omitGit: true });
     const sandbox = prepareFixtureWorkerSandbox(brainPath, { profile: index === 0 || index === 3 ? "strict" : "governed", areas: [] });

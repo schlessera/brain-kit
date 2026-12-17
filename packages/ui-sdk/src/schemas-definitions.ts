@@ -490,6 +490,10 @@ export const handoffRequestSchema = z.looseObject({
   handoffId: handoffIdSchema,
   sourceSessionId: id,
   references: z.array(z.string().min(1).max(512)).max(HANDOFF_MAX_REFERENCES),
+  attachmentRefs: z
+    .array(z.object({ kind: z.literal("attachment"), fileId: z.string().regex(/^[a-f0-9-]{36}$/) }))
+    .max(10)
+    .optional(),
 }) satisfies z.ZodType<HandoffRequest>;
 
 export const clientHandoffPrepareSchema = z.looseObject({

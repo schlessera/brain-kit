@@ -10,7 +10,7 @@ mockWorkerHostForSdkStream();
  * a pending approval that stays on its source, and the preparation run's
  * attribution.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -441,6 +441,42 @@ for (const pair of PAIRS)
         ...extra,
       };
     }
+
+    test("the destination's first message keeps the time the host received the handoff, not when its checks finished (#5713)", async () => {
+      const realNow = Date.now.bind(Date);
+      let jump = 0;
+      const clock = spyOn(Date, "now").mockImplementation(() => realNow() + jump);
+      try {
+        let armed = false;
+        const held = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const r = rig({
+          rosterHold: () => {
+            if (!armed) return undefined;
+            held.resolve();
+            return release.promise;
+          },
+        });
+        const source = seedSource(r, pair.source);
+        const ws = r.open();
+        armed = true;
+        const before = Date.now();
+        r.send(ws, chat(source, "h-sent-0001"));
+        await held.promise;
+        // The checks take two hours: a receipt stamped after them would name another time.
+        jump = 2 * 60 * 60_000;
+        release.resolve();
+        await until(() =>
+          ws.frames.some((f) => f.type === "result" || f.code === "HANDOFF_REJECTED"),
+        );
+        const start = r.starts[pair.destination][0]!;
+        expect(start.sendTime?.at, "HANDOFF_KEEPS_RECEIPT_TIME").toBeLessThan(before + 60 * 60_000);
+        expect(start.sendTime!.at!).toBeGreaterThanOrEqual(before);
+        expect(start.sendTime?.delayed).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+      }
+    });
 
     test("creates a distinct linked session whose first message is exactly the reviewed text plus references", async () => {
       const r = rig();

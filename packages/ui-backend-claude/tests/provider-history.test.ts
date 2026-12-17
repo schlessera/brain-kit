@@ -28,6 +28,7 @@ import {
   GMAIL_SCENARIOS,
   GOOGLE_HISTORY_RESULTS,
   RETAINED_GMAIL_SCENARIO,
+  SUBAGENT_PROMPT,
   TOOL_SCENARIOS,
 } from "../../../tests/fixtures/provider-history-scenarios.js";
 
@@ -44,7 +45,16 @@ const PLAIN_SCENARIOS = [
   "budget",
   "retained",
   "retained_read",
+  "legacy_reminder",
+  "subagent",
 ];
+/**
+ * #5696: a session created before the token-reminder pin, which keeps the
+ * runtime's countdown so its system stays byte-identical on resume.
+ */
+const LEGACY_REMINDER = "legacy_reminder";
+/** #5696: one nonpersistent handoff-summary run, launched through its worker. */
+const HANDOFF = "handoff";
 /** First-party relayed bridged scenarios with tool discovery on the managed worker path (#4306). */
 const RELAY_SCENARIOS = ["discovery"];
 
@@ -63,6 +73,7 @@ test("Claude captures three real resumed interactive turns and a tool result", (
       ...GMAIL_SCENARIOS,
       RETAINED_GMAIL_SCENARIO,
       ...RELAY_SCENARIOS,
+      HANDOFF,
     ].sort(),
   );
   for (const [name, capture] of Object.entries(captures)) {
@@ -70,16 +81,21 @@ test("Claude captures three real resumed interactive turns and a tool result", (
       TOOL_SCENARIOS.includes(name) ||
       GMAIL_SCENARIOS.includes(name) ||
       name === RETAINED_GMAIL_SCENARIO ||
-      RELAY_SCENARIOS.includes(name)
+      RELAY_SCENARIOS.includes(name) ||
+      name === HANDOFF
     )
       continue;
     expect(capture.sessions).toHaveLength(3);
     expect(new Set(capture.sessions).size).toBe(1);
-    expect(main(capture).map((e) => e.turn)).toEqual([0, 0, 1, 2]);
+    // #5715: every promotion turn calls the tool, so each turn makes a round trip.
+    expect(main(capture).map((e) => e.turn)).toEqual(
+      name === "promotion" ? [0, 0, 1, 1, 2, 2] : [0, 0, 1, 2],
+    );
     expect(main(capture).every((e) => e.path === "/v1/messages")).toBe(true);
     expect(main(capture)[1]!.raw).toContain('"tool_result"');
     expect(main(capture)[1]!.raw).not.toContain('"is_error":true');
-    if (name !== "promotion") expect(main(capture)[1]!.raw).toContain("Odysseus repairs the raft.");
+    if (name !== "promotion" && name !== "subagent")
+      expect(main(capture)[1]!.raw).toContain("Odysseus repairs the raft.");
   }
   expect(captures.budget!.budgets).toHaveLength(3);
   expect(captures.budget!.budgets![1]).not.toEqual(captures.budget!.budgets![0]);
@@ -137,7 +153,8 @@ const GOOGLE_TOOLS = [
 ];
 test("Claude lists all nine Google tools throughout sessions opened with the current roster", () => {
   for (const [name, capture] of Object.entries(captures))
-    for (const exchange of main(capture)) {
+    // A handoff summary is a nonpersistent run with no interactive roster.
+    for (const exchange of name === HANDOFF ? [] : main(capture)) {
       const names = (body(exchange).tools as { name: string }[]).map((tool) => tool.name);
       expect(
         GOOGLE_TOOLS.filter((tool) => !names.includes(`mcp__brain-ui__${tool}`)),
@@ -187,10 +204,119 @@ test("a Claude session retained before the Gmail tools keeps its append and gain
 });
 test("Claude requests contain no internal budget notes at the backend boundary", () => {
   for (const [name, capture] of Object.entries(captures))
-    if (name !== "budget") noInternalNotes(capture);
+    if (name !== "budget")
+      // The session from before the pin keeps the countdown, and nothing else.
+      noInternalNotes(capture, name === LEGACY_REMINDER ? { runtimeCountdown: true } : {});
 });
 test("Claude hosted requests contain no internal budget notes (#2051)", () => {
   noInternalNotes(captures.budget!);
+});
+// #5713: the hosted fixture receives each turn an hour after the last, so each
+// opening request's new tail carries its send time while every earlier
+// message keeps its bytes (the ordinary history guard above).
+test("Claude hosted turns carry their send time in the new tail (#5713)", () => {
+  const turns = [...new Set(main(captures.budget!).map((exchange) => exchange.turn))];
+  expect(turns.length, "HOSTED_TURNS").toBeGreaterThan(1);
+  for (const turn of turns) {
+    const opening = main(captures.budget!).find((exchange) => exchange.turn === turn)!;
+    expect(JSON.stringify(newest(opening)), `SEND_TIME_IN_NEW_TAIL ${turn}`).toMatch(
+      /sent: 2026-07-1\d \d\d:\d\d [+-]\d\d:\d\d/,
+    );
+  }
+});
+// #5696: a new session's runtime adds no token countdown, neither to its system
+// prompt nor after a prompt or tool result, on a direct turn and on a relayed one.
+test("new Claude sessions carry no token countdown on direct and relayed turns (#5696)", () => {
+  for (const name of ["control", "budget", "discovery"]) {
+    expect(main(captures[name]!).length, `REQUESTS_CAPTURED ${name}`).toBeGreaterThan(0);
+    for (const exchange of captures[name]!.exchanges) {
+      expect(JSON.stringify(system(exchange)), `NO_TOKEN_COUNTDOWN_SYSTEM ${name}`).not.toContain(
+        "total_tokens",
+      );
+      expect(exchange.raw, `NO_TOKEN_COUNTDOWN_REQUEST ${name}`).not.toContain("<total_tokens>");
+      expect(exchange.raw, `NO_USD_BUDGET_REMINDER ${name}`).not.toContain("USD budget:");
+    }
+  }
+});
+test("a Claude session created before the token-reminder pin resumes with its system byte-identical (#5696)", () => {
+  const capture = captures[LEGACY_REMINDER]!;
+  identicalSystemPromptOptions(capture.appends, "LEGACY_REMINDER_SYSTEM_OPTION");
+  for (const [a, b] of pairs(capture)) {
+    identical(system(a), system(b), "LEGACY_REMINDER_SYSTEM_STABLE");
+    identical(body(a).tools, body(b).tools, "LEGACY_REMINDER_TOOLS_STABLE");
+    history(a, b);
+  }
+  // Not vacuous: the session kept the runtime's own countdown on every resumed turn.
+  for (const exchange of main(capture))
+    expect(JSON.stringify(system(exchange)), "LEGACY_REMINDER_KEEPS_RUNTIME_DEFAULT").toContain(
+      "<total_tokens>",
+    );
+  // The local CLI replays turn 0's system on resume, so the system alone cannot
+  // show a pin added later. The runtime's countdown after each new prompt can:
+  // each turn's opening request holds more than the previous turn's last one.
+  const countdowns = (exchange: Exchange | undefined) =>
+    exchange ? JSON.stringify(messages(exchange)).split("<total_tokens>").length - 1 : 0;
+  for (const turn of [0, 1, 2])
+    expect(
+      countdowns(main(capture).find((exchange) => exchange.turn === turn)),
+      `LEGACY_REMINDER_NOT_PINNED_ON_RESUME ${turn}`,
+    ).toBeGreaterThan(countdowns(main(capture).findLast((exchange) => exchange.turn === turn - 1)));
+});
+test("the countdown exemption for a pre-pin session exempts the countdown and nothing else (#5696)", () => {
+  const capture = (text: string) => ({
+    sessions: [],
+    appends: [],
+    exchanges: [
+      {
+        turn: 0,
+        path: "/v1/messages",
+        main: true,
+        raw: JSON.stringify({ messages: [{ role: "user", content: text }] }),
+        answer: { role: "assistant", content: [] },
+      },
+    ],
+  });
+  const countdown = "<total_tokens>15000000 tokens left</total_tokens>";
+  expect(() => noInternalNotes(capture(countdown), { runtimeCountdown: true })).not.toThrow();
+  expect(() => noInternalNotes(capture(countdown)), "COUNTDOWN_REFUSED_WITHOUT_EXEMPTION").toThrow(
+    "runtime token countdown in provider request (#5696)",
+  );
+  expect(
+    () =>
+      noInternalNotes(capture(`${countdown} USD budget: $0/$200; $200 remaining`), {
+        runtimeCountdown: true,
+      }),
+    "USD_REMINDER_REFUSED_UNDER_EXEMPTION",
+  ).toThrow("runtime budget reminder in provider request (#5696)");
+  expect(
+    () => noInternalNotes(capture("list-price usage limits"), { runtimeCountdown: true }),
+    "HOST_NOTE_REFUSED_UNDER_EXEMPTION",
+  ).toThrow("internal budget note in provider request (#2051)");
+});
+test("a Claude handoff summary run launches with no runtime budget reminder (#5696)", () => {
+  const capture = captures[HANDOFF]!;
+  expect(capture.qualification, "HANDOFF_RUN_IS_NONPERSISTENT").toEqual({ persistSession: false });
+  expect(capture.exchanges.length, "HANDOFF_REQUESTS_CAPTURED").toBeGreaterThan(0);
+  for (const exchange of capture.exchanges) {
+    expect(exchange.raw, "HANDOFF_REQUEST_IS_THE_SUMMARY_RUN").toContain(
+      "Odysseus handoff summary brief.",
+    );
+    expect(exchange.raw, "HANDOFF_NO_TOKEN_COUNTDOWN").not.toContain("<total_tokens>");
+  }
+  noInternalNotes(capture);
+});
+test("a Claude subagent's requests carry no runtime budget reminder (#5696)", () => {
+  const capture = captures.subagent!;
+  const children = capture.exchanges.filter((exchange) => !exchange.main);
+  expect(children.length, "SUBAGENT_REQUESTS_CAPTURED").toBeGreaterThan(0);
+  for (const child of children) {
+    expect(child.raw, "SUBAGENT_REQUEST_IS_THE_CHILD").toContain(SUBAGENT_PROMPT);
+    expect(child.raw, "SUBAGENT_NO_TOKEN_COUNTDOWN").not.toContain("<total_tokens>");
+  }
+  noInternalNotes(capture);
+  expect(main(capture)[1]!.raw, "SUBAGENT_RESULT_RETURNS").toContain(
+    "Penelope counts one hundred and eight suitors.",
+  );
 });
 test("Claude system stays identical across repository changes on local resume (#2046)", () => {
   for (const [a, b] of pairs(captures.repository!))
@@ -206,7 +332,8 @@ test("Claude system stays identical across device and sandbox changes on resume 
 test("Claude system-prompt option stays identical on resume", () => {
   for (const [name, capture] of Object.entries(captures)) {
     // Four turns start in the retained Gmail session; its own test below holds them (#5612 item 32).
-    if (name === RETAINED_GMAIL_SCENARIO) continue;
+    // A handoff summary is one nonpersistent run: it has no resume.
+    if (name === RETAINED_GMAIL_SCENARIO || name === HANDOFF) continue;
     identicalSystemPromptOptions(capture.appends, `systemPrompt option ${name}`);
   }
 });
@@ -221,19 +348,58 @@ test("Claude tools stay identical typed -> voice -> typed (#2048)", () => {
 test("Claude promoted answer remains the exact provider answer (#2049)", () => {
   for (const [a, b] of pairs(captures.promotion!)) history(a, b);
 });
-test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052)", () => {
+// #5715: the first turn leaves `/tmp/work` and `/tmp/raft.txt` in turn temp, the
+// second `/tmp/other`. Only the second turn's new tail says, once, that the first
+// answer's turn temp is gone; turns that leave nothing say nothing.
+const TURN_TEMP_FACT = "turnTemp: Turn temp is deleted when each turn ends.";
+test("Claude tells a chat once that turn temp from its previous answer is gone (#5715)", () => {
+  const opening = (capture: Captures[string], turn: number) =>
+    JSON.stringify(newest(main(capture).find((exchange) => exchange.turn === turn)!));
+  const promotion = captures.promotion!;
+  expect(opening(promotion, 0), "NO_FACT_BEFORE_ANY_TURN_TEMP").not.toContain(TURN_TEMP_FACT);
+  const told = opening(promotion, 1);
+  expect(told, "FACT_AFTER_FIRST_TURN_TEMP").toContain(TURN_TEMP_FACT);
+  // Only the agent's own entries: never the host's places or the runtime's.
+  expect(told, "FACT_NAMES_THE_LEFT_ENTRIES").toContain(
+    "What your previous answer left there (2 entries, for example `/tmp/raft.txt` and `/tmp/work`) is gone.",
+  );
+  expect(told.split(TURN_TEMP_FACT).length - 1, "FACT_STATED_ONCE").toBe(1);
+  expect(opening(promotion, 2), "FACT_NOT_REPEATED_AFTER_LATER_TURN_TEMP").not.toContain(
+    TURN_TEMP_FACT,
+  );
+  expect(opening(promotion, 2)).not.toContain("/tmp/other");
+  expect(promotion.oncePending, "FACT_NOT_QUEUED_AGAIN").toEqual({});
+  for (const [a, b] of pairs(promotion)) history(a, b);
+  for (const name of ["control", "repository", "facts", "datatree"])
+    for (const turn of [0, 1, 2])
+      expect(
+        opening(captures[name]!, turn),
+        `NO_FACT_WITHOUT_TURN_TEMP_${name}_${turn}`,
+      ).not.toContain(TURN_TEMP_FACT);
+});
+/**
+ * #5694: hosted turns run on the inference relay, which pins the traffic
+ * opt-out, so a new hosted session asks the runtime for its title explicitly.
+ */
+const RELAYED_TITLE_SCENARIOS = ["budget", ...GMAIL_SCENARIOS, RETAINED_GMAIL_SCENARIO];
+test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052), and a relayed new session asks for it once (#5694)", () => {
   for (const [name, capture] of Object.entries(captures))
-    if (name !== "title")
+    if (name !== "title" && name !== "subagent" && !RELAYED_TITLE_SCENARIOS.includes(name))
       identical(
         [],
         capture.exchanges.filter((e) => !e.main).map(body),
         "auxiliary title requests with explicit suppression",
       );
-  const helpers = captures.title!.exchanges.filter((e) => !e.main);
-  expect(helpers).toHaveLength(1);
-  expect(helpers[0]!.turn).toBe(0);
-  expect(body(helpers[0]!).tools ?? []).toHaveLength(0);
-  expect(body(helpers[0]!).model).toBe(body(main(captures.title!)[0]!).model);
+  for (const name of ["title", ...RELAYED_TITLE_SCENARIOS]) {
+    const capture = captures[name]!;
+    const helpers = capture.exchanges.filter((e) => !e.main);
+    expect(helpers, `ONE_TITLE_HELPER_${name}`).toHaveLength(1);
+    expect(helpers[0]!.turn).toBe(0);
+    expect(helpers[0]!.raw, `TITLE_HELPER_${name}`).toContain("<session>");
+    expect(body(helpers[0]!).tools ?? []).toHaveLength(0);
+    expect(body(helpers[0]!).model).toBe(body(main(capture)[0]!).model);
+  }
+  // The relayed scenarios' main history is held by the tests above.
   for (const [a, b] of pairs(captures.title!)) {
     identical(system(a), system(b), "system with title helper");
     identical(body(a).tools, body(b).tools, "tools with title helper");
@@ -508,7 +674,7 @@ test("workspace mode changes appear only in the new tail and preserve the provid
 // equivalence and nothing else; this holds the raw wire to exactly that.
 test("#4324 the production model's breakpoint carrier is the only encoding difference the guard accepts", () => {
   const seen = { "same-turn": 0, resume: 0 };
-  for (const capture of Object.values(captures))
+  for (const [name, capture] of Object.entries(captures))
     for (const [a, b] of pairs(capture)) {
       expect(body(a).model, "PRODUCTION_MODEL_ON_WIRE").toBe(DEFAULT_PROFILES[0]!.model);
       const before = sentMessages(a),
@@ -522,8 +688,10 @@ test("#4324 the production model's breakpoint carrier is the only encoding diffe
           bytes(withoutMessageCacheControls([resent]))
         )
           continue;
-        expect(sent.role, "ONLY_A_SYSTEM_MESSAGE_CHANGES_ENCODING").toBe("system");
-        expect(sent.content).toEqual([
+        // The carrier is whichever message ends the request (the ruling's serializer
+        // rule covers every role): a system reminder while the runtime appended one,
+        // the user's prompt once it no longer does (#5696).
+        expect(sent.content, `ONLY_THE_BREAKPOINT_CARRIER_CHANGES_ENCODING ${name}`).toEqual([
           { type: "text", text: expect.any(String), cache_control: expect.anything() },
         ]);
         expect(resent, "EXACT_CARRIER_TO_STRING_ONLY").toEqual({

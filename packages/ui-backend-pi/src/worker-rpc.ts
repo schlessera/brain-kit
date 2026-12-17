@@ -533,6 +533,9 @@ async function apply(
   }
 }
 
+/** How many bash calls each session has dispatched under each id: a second while the first runs is another call (#5710). */
+const shellAdmissions = new WeakMap<PiWorkerRpcContext, Map<string, number>>();
+
 /** One handler per worker RPC method. */
 export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorkerRpcHandler>> = {
   unlock,
@@ -572,6 +575,12 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
         dispatchesNow: true,
       });
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
+      // The command runs from here: its Network card window opens (#5710).
+      let admitted = shellAdmissions.get(context);
+      if (!admitted) shellAdmissions.set(context, (admitted = new Map()));
+      const admission = (admitted.get(msg.toolCallId) ?? 0) + 1;
+      admitted.set(msg.toolCallId, admission);
+      bridge.shellNetwork?.begin(msg.toolCallId, admission);
       return { ok: true };
     } catch (error) {
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
@@ -615,7 +624,7 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
         status.truncated === undefined)
     )
       status = { complete: false };
-    const workspaceNote =
+    const workspaceRefusal =
       msg.input.failed === true && context.sandbox.brain && context.sandbox.areas
         ? workspaceWriteRefusal(
             context.sandbox as WorkerSandbox,
@@ -625,14 +634,22 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
             msg.input.output,
           )
         : undefined;
-    const output = workspaceNote ? `${msg.input.output}\n\n${workspaceNote}` : msg.input.output;
+    // The Network cards this shell call raised while it ran, whether it succeeded or not (#5710).
+    const network =
+      msg.toolName === "bash" ? (bridge.shellNetwork?.end(msg.toolCallId) ?? null) : null;
+    const workspaceNote = [workspaceRefusal, network].filter(Boolean).join("\n\n") || undefined;
+    // The Network note is host-authored and names hosts the command contacted, so it is not
+    // recorded as the tool's input: it must not change what later connections are judged against.
+    const output = workspaceRefusal
+      ? `${msg.input.output}\n\n${workspaceRefusal}`
+      : msg.input.output;
     const segments = msg.input.segments as string[] | undefined;
     await bridge.inputSafety?.result(
       msg.toolCallId,
       msg.toolName,
       output,
       bounded,
-      workspaceNote && segments ? [...segments, workspaceNote] : segments,
+      workspaceRefusal && segments ? [...segments, workspaceRefusal] : segments,
       status,
     );
     context.live();

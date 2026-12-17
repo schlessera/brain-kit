@@ -83,7 +83,7 @@ for (const mode of ["success", "failed", "truncated", "missing-eof", "human"] as
         pathLine: "PATH=/usr/bin:/bin",
         user: "root",
         legacyScraperPresent: false,
-      });
+      }).crontab;
       const line = emitted.split("\n").find((line) => line.includes("cron-run maintain --"))!;
       const argv = line.split(" maintain -- ")[1]!.split(" 2>&1")[0]!.split(" ");
       expect(argv, "SHIPPED_MAINTAIN_ARGV").toEqual(["brain", "maintain"]);

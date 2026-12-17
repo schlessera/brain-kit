@@ -85,6 +85,11 @@ export interface QueuedFollowUp {
   attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
   /** Device snapshot taken when the message was sent, not when it runs. */
   client?: ClientEnvironment;
+  /**
+   * When the host received the message (#5713), never a client's claim.
+   * Absent when unknown: a retry of a request retained without one.
+   */
+  sentAt?: number;
   /** How the user produced the message; absent means typed. */
   source?: MessageSource;
   thinkingLevel?: ThinkingLevel;

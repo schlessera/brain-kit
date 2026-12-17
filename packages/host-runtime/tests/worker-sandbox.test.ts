@@ -759,9 +759,9 @@ describe("the sandbox note's wording (#1654)", () => {
       **Profile: \`strict\`.** The brain is read-only here: change it through \`write_file\`, \`edit_file\` and the curated brain tools. Any other write, \`git commit\` or index command in the brain fails with \`EROFS\` (\`Read-only file system\`), and so do hard links, renames and symlinks from the writable areas into it: that is the sandbox, not something to work around.
       The worker shares the server's uid; server state is protected by masks only. A read-only brain does not prevent access to other host paths available to that uid.
 
-      1. **Turn temp:** \`$BRAIN_WORKER_SCRATCH\`, \`/tmp\` and the per-turn \`XDG_CONFIG_HOME\`, \`XDG_CACHE_HOME\` and \`XDG_DATA_HOME\` under \`/tmp/brain-worker-home\` (\`$HOME\` is read-only: Claude uses an empty home, pi the original host home; the real host home is read-only at its original path, subject to profile masks. Writes there fail with \`EROFS\`, so point the tool at an XDG directory or \`/tmp\`). It is deleted when the turn ends: use it for intermediate work only, and never link to a file there.
+      1. **Turn temp:** \`$BRAIN_WORKER_SCRATCH\`, \`/tmp\` and the per-turn \`XDG_CONFIG_HOME\`, \`XDG_CACHE_HOME\` and \`XDG_DATA_HOME\` under \`/tmp/brain-worker-home\` (\`$HOME\` is read-only: Claude uses an empty home, pi the original host home; the real host home is read-only at its original path, subject to profile masks. Writes there fail with \`EROFS\`, so point the tool at an XDG directory or \`/tmp\`). It is deleted when the turn ends: use it for intermediate work only, and never link to a file there. Each answer is a new turn: nothing in turn temp survives into your next answer in this conversation, so a \`/tmp\` or \`$BRAIN_WORKER_SCRATCH\` path made earlier no longer exists. Recreate it, or put files a later answer needs in a persistent area.
       2. **Persistent areas: kept across turns.**
-         - \`/tmp/brain-worker-areas/scratch/\` is writable. Write the file there, then link its repo-relative destination, such as \`.brain/scratch/<name>.pdf\`.
+         - \`/tmp/brain-worker-areas/scratch/\` is writable. Write the file there, then link its repo-relative destination, such as \`.brain/scratch/<name>.pdf\`. It also keeps work in progress that a later answer in this conversation needs: that is \`.brain/scratch/\`, not \`$BRAIN_WORKER_SCRATCH\`.
          - \`/tmp/brain-worker-areas/workspaces/\` is writable: clone, fetch and commit other repositories there, never in \`/tmp\`.
       Configuration executes from an immutable startup view, including imported helpers and absent names.
       Write \`.brain/scratch/\` through \`/tmp/brain-worker-areas/scratch/\`, outside that view; link the repo-relative destination.
@@ -824,6 +824,39 @@ describe("the sandbox note's wording (#1654)", () => {
       f.cleanup();
     }
   });
+
+  // #5707: a turn is one answer, so a turn-temp path from an earlier answer is gone,
+  // and `.brain/scratch/` is where work a later answer needs is kept, when it is writable.
+  test.each(["governed", "strict"] as const)(
+    "the %s note says a turn-temp path from an earlier answer is gone, and where to keep work (#5707)",
+    (profile) => {
+      const later =
+        "Each answer is a new turn: nothing in turn temp survives into your next answer in this conversation, so a `/tmp` or `$BRAIN_WORKER_SCRATCH` path made earlier no longer exists. Recreate it, or put files a later answer needs in a persistent area.";
+      const keep =
+        "It also keeps work in progress that a later answer in this conversation needs: that is `.brain/scratch/`, not `$BRAIN_WORKER_SCRATCH`.";
+      const writable = workerSandboxNote({ ...strict, profile });
+      expect(writable, "TURN_TEMP_EARLIER_ANSWER_GONE").toContain(later);
+      expect(writable, "SCRATCH_KEEPS_LATER_ANSWER_WORK").toContain(keep);
+      expect(workerSandboxNote({ ...strict, profile }), "NOTE_HAS_NO_PER_TURN_FACT").toBe(writable);
+      const readOnly = workerSandboxNote({
+        ...strict,
+        profile,
+        areas: [
+          {
+            name: "scratch",
+            rel: ".brain/scratch",
+            mount: { writable: false, reason: ".brain/scratch/ is a symlink" },
+          },
+        ],
+      });
+      expect(readOnly, "TURN_TEMP_EARLIER_ANSWER_GONE_READ_ONLY").toContain(later);
+      expect(readOnly, "READ_ONLY_SCRATCH_OFFERS_NOTHING_NEW").not.toContain("work in progress");
+      expect(
+        workerSandboxNote({ ...strict, profile: "restricted", restricted: true }),
+        "RESTRICTED_NOTE_UNCHANGED",
+      ).not.toContain("Each answer is a new turn");
+    },
+  );
 
   test("without a writable scratch area, links may only point into the brain", () => {
     const note = workerSandboxNote({

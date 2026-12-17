@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { TURN_TEMP_RULE } from "@schlessera/brain-common/internal/worker-areas";
 const root = resolve(import.meta.dir, "../../..");
 test("resumed real Pi requests retain system and prior bytes while changed facts use owned new-tail context", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "pi-session-prefix-"));
@@ -39,8 +40,8 @@ test("resumed real Pi requests retain system and prior bytes while changed facts
     const { requests, legacy, history, original, unsupportedVoice } = JSON.parse(
       readFileSync(join(scratch, "requests.json"), "utf8"),
     );
-    expect(requests).toHaveLength(5);
-    const [first, second, third, noGrant, missing] = requests;
+    expect(requests).toHaveLength(7);
+    const [first, second, third, noGrant, missing, changedNote, afterNote] = requests;
     expect(JSON.stringify(second.input[0]), "PI_SYSTEM_BYTES_STABLE").toBe(
       JSON.stringify(first.input[0]),
     );
@@ -133,6 +134,24 @@ test("resumed real Pi requests retain system and prior bytes while changed facts
       policyChange: false,
       inbox: { list: false, get: false, add: false, resolveAction: false, completeShare: false },
     });
+    // #5707: a session whose stored note predates the turn-temp sentence gets the new
+    // note once, on its next turn, in the new tail; the turn after carries no note.
+    const changedText = changedNote.input
+      .at(-1)
+      .content.filter((part: any) => part.type === "input_text")
+      .map((part: any) => part.text)
+      .join("");
+    expect(changedText.split(TURN_TEMP_RULE).length - 1, "CHANGED_NOTE_DELIVERED_ONCE").toBe(1);
+    expect(changedText, "CHANGED_NOTE_IS_THE_SANDBOX_FACT").toContain(
+      "\nsandbox: # Where files go",
+    );
+    expect(
+      contentBytes(changedNote.input.slice(0, missing.input.length)),
+      "CHANGED_NOTE_PRIOR_MESSAGES_UNCHANGED",
+    ).toBe(contentBytes(missing.input));
+    expect(JSON.stringify(afterNote.input.at(-1)), "CHANGED_NOTE_NOT_REPEATED").not.toContain(
+      "sandbox: ",
+    );
     // #2800: new sessions name ask_user for the picker; a session that retained the old brief keeps its exact bytes.
     expect(JSON.stringify(first.input[0]), "PI_NEW_SESSION_ASK_USER_LINE").toContain(
       "call `ask_user` — it renders",

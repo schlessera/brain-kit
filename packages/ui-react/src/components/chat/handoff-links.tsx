@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Label, TextButton } from "@schlessera/brain-ui-kit";
 import { parseHandoffText } from "@schlessera/brain-ui-sdk/protocol";
 import { useChatStore } from "../../stores/chat-store.js";
@@ -34,7 +34,7 @@ export function useBackendName(): (backendId: string | undefined) => string {
  * the references it was given, and the one sentence that keeps the
  * provenance honest — this chat knows only what the card says.
  */
-export function HandoffCard({ content }: { content: string }) {
+export function HandoffCard({ content, files }: { content: string; files?: ReactNode }) {
   const sessionId = useChatStore((s) => s.activeSessionId);
   const source = useHandoffStore((s) => (sessionId ? s.from[sessionId] : undefined));
   const backendName = useBackendName();
@@ -100,8 +100,13 @@ export function HandoffCard({ content }: { content: string }) {
         </ul>
       ) : null}
 
+      {/* The source's files the handoff carried (#5708): the chat can read these too. */}
+      {files ? <div className="mt-2">{files}</div> : null}
+
       <p className="mt-3 text-xs text-muted-foreground">
-        This chat only knows what is in this card.
+        {files
+          ? "This chat only knows what is in this card and the files attached to it."
+          : "This chat only knows what is in this card."}
       </p>
     </section>
   );

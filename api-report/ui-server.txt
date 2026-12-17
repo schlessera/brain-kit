@@ -2720,6 +2720,10 @@ signatures (every public export and the types it is made of)
         recordHandoff?(sessionId: string, handoffId: string, sourceSessionId: string, sourceTurns: number | null, inherited: HandoffProvenance): Promise<boolean>;
         handoffProvenance?(sourceSessionId: string): HandoffProvenance;
         unlinkedHandoff?(sessionId: string): boolean;
+        carriedAttachments?(sessionId: string): {
+            sourceSessionId: string;
+            fileIds: string[];
+        } | null;
         recordUnknownHandoff?(sessionId: string): Promise<boolean>;
         findHandoff?(handoffId: string): string | null;
         addSessionCost?(sessionId: string, costUsd: number): void;

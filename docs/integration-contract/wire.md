@@ -1894,7 +1894,9 @@ it never resumes or mutates the source session.
 ```
 HANDOFF_MAX_CHARS = 4000            HANDOFF_MAX_REFERENCES = 8
 HANDOFF_DRAFT_MESSAGES = 6          HANDOFF_REFERENCES_HEADING = "References:"
-chat_message.handoff?: { handoffId, sourceSessionId, references: string[] }
+chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
+                         attachmentRefs?: ChatAttachmentReference[] }   // ≤ 10, #5708
+server_hello.capabilities.handoffAttachments?: true                       // #5708
 client → { type: "handoff_prepare", handoffId, sourceSessionId, turns }
 client → { type: "handoff_prepare_cancel", handoffId }
 client → { type: "handoff_status", handoffId }
@@ -1907,7 +1909,7 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
 ```
 
 - **Creation.** `chat_message.handoff` is honored only on a message without
-  `sessionId`, attachments, files or local exchanges, with nonempty `text` of
+  `sessionId`, attachments, files, `attachmentRefs` or local exchanges, with nonempty `text` of
   at most `HANDOFF_MAX_CHARS` and a `providerId` naming an available profile
   on any backend, including the source's. `handoffId` matches `[A-Za-z0-9_-]{8,128}`. Before anything
   starts, the host checks that the source session is in its catalog and that
@@ -1919,6 +1921,44 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   first user message is exactly `composeHandoffText(text, references)`: the
   text, then a blank line, `References:` and one `- path` line per reference
   (none when there are no references). `parseHandoffText` splits it back.
+- **Carried attachments** (additive, #5708,
+  [decision](../decisions/handoff-attachments.md)). `handoff.attachmentRefs`
+  names stored composer originals of the source, at most 10, each once. Before
+  anything starts, the host checks that a message of `sourceSessionId`
+  references each one, that the requesting principal's account uploaded it,
+  that it is still stored and that its bytes match its record. It then admits
+  them as a composer attachment on the destination: at most 10 files and
+  `ATTACHMENT_MAX_TOTAL_BYTES` together, and an original whose `reader` is not
+  `none` only on a backend the host offers `read_attachment` (claude and pi).
+  Any failure is a `HANDOFF_REJECTED` error and nothing is created. An original
+  that is not the source's or not the caller's is refused without being named;
+  a missing, changed or unreadable one is named. The destination's first user
+  message carries the originals exactly as a composer message's
+  `attachmentRefs` would: the same attachment block after the text, and the
+  same `attachmentFiles` on its replayed message, with `kind`, `reader` and
+  `mediaType` from the stored record, never re-detected. A carried track
+  travels as its path only, without its parsed `track` block, so its
+  coordinates reach the destination only through `read_attachment` and the
+  turn's provider masks. A Retry of that message replays the same carried
+  shape. Once the destination
+  is named, it holds its own message reference to each original, so its turns
+  may read them. If that write fails or never ran, a `read_attachment` call or
+  a Retry that finds a carried original unreferenced writes the reference
+  again from the destination's link and its recorded first message. Only that
+  read or Retry is refused while the write still fails, and never the
+  destination's turns. The admission is repeated on the backend routing
+  resolves, which differs from the named profile's when that profile is gone
+  by then; a refusal there is an `error` frame with code `BACKEND_ERROR`, before
+  any session exists. A repeated `handoffId` attaches nothing again.
+  `server_hello.capabilities.handoffAttachments` says the host honors
+  `attachmentRefs`; a host without it ignores them, so a client lists and sends
+  the source's attachments only when the current socket's hello carries it.
+  A handoff from a destination whose reference write failed restores those
+  references before it checks them.
+- **Attachment kinds and readers stay open** (#5708). A client parses any
+  lowercase token (`^[a-z][a-z0-9-]{0,31}$`) as `AttachmentFile.kind` and
+  `.reader` and keeps it unchanged, so a value a newer host adds reaches it
+  instead of dropping the message's whole `attachmentFiles` list.
 - **Idempotency.** `handoffId` is a unique key on the destination. A repeated
   key whose destination exists answers `handoff_receipt` `created` with that
   `sessionId`; one whose creation is still in flight answers `pending`.

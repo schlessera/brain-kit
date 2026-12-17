@@ -11,6 +11,7 @@
  * nothing. Parsed trees are not kept: keeping one plan's trees raised its
  * resident memory from about 0.5 GB to 2.3 GB to save about a second.
  */
+import { dirname } from "node:path";
 import ts from "typescript";
 import { resolveRuntimeModule } from "../runtime-module-resolution";
 
@@ -35,9 +36,9 @@ const PARSE_OPTIONS: ts.CreateSourceFileOptions = {
   jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
 };
 
-/** The parse both walkers make of `file`, with parent pointers. */
-export function parseSource(file: string, text: string): ts.SourceFile {
-  return ts.createSourceFile(file, text, PARSE_OPTIONS, true);
+/** The parse both walkers make of `file` (parent pointers optional when caller tracks ancestors). */
+export function parseSource(file: string, text: string, setParentNodes = true): ts.SourceFile {
+  return ts.createSourceFile(file, text, PARSE_OPTIONS, setParentNodes);
 }
 
 interface PlanResolutions {
@@ -77,13 +78,16 @@ function resolution(
   return resolved;
 }
 
+const resolutionScope = (containingFile: string) =>
+  `${dirname(containingFile)}\0${/\.c[jt]s$/i.test(containingFile) ? "c" : "e"}`;
+
 /** What `specifier` executes as from `containingFile` (`resolveRuntimeModule`), once per view. */
 export function resolveRuntime(
   view: object | undefined,
   specifier: string,
   containingFile: string,
 ): ts.ResolvedModuleFull | undefined {
-  return resolution(view, `runtime\0${containingFile}\0${specifier}`, (cache) =>
+  return resolution(view, `runtime\0${resolutionScope(containingFile)}\0${specifier}`, (cache) =>
     resolveRuntimeModule(specifier, containingFile, PLAN_RESOLUTION_OPTIONS, cache),
   );
 }
@@ -96,7 +100,7 @@ export function resolveTypeOnly(
 ): ts.ResolvedModuleFull | undefined {
   return resolution(
     view,
-    `type\0${containingFile}\0${specifier}`,
+    `type\0${resolutionScope(containingFile)}\0${specifier}`,
     (cache) =>
       ts.resolveModuleName(specifier, containingFile, PLAN_RESOLUTION_OPTIONS, ts.sys, cache)
         .resolvedModule,

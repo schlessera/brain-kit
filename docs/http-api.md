@@ -49,8 +49,8 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/activity/digest` | I | Read digest and record app visit | React Activity presentation state; retained public client functions do not promise independent raw transport. The stored digest and the visit are the host owner's only (#5933). |
 | POST | `/api/activity/digest/dismiss` | I | Record digest dismissal | React Activity presentation state; retained public client functions do not promise independent raw transport. Dismisses the stored digest for the host's owner only (#5933). |
 | POST | `/api/activity/digest/generate` | I | Generate digest manually | React Activity presentation state; retained public client functions do not promise independent raw transport. The host's owner only (#5933). |
-| GET | `/api/activity/inbox` | I | List presentation intents | React Activity presentation state; retained public client functions do not promise independent raw transport. The host's owner only (#5933). |
-| POST | `/api/activity/inbox/:id/ack` | I | Acknowledge one intent | React Activity presentation state; retained public client functions do not promise independent raw transport. The host's owner only (#5933). |
+| GET | `/api/activity/inbox` | I | List presentation intents | React Activity presentation state; retained public client functions do not promise independent raw transport. The host's owner only (#5933). A failing scheduled job's item adds `firstFailedAt`, `failures`, its redacted `lastError` tail of at most 500 characters and its `version` (#5699). |
+| POST | `/api/activity/inbox/:id/ack` | I | Acknowledge one intent | React Activity presentation state; retained public client functions do not promise independent raw transport. The host's owner only (#5933). An optional `?version=` (the item's `version` as read) refuses with 409 an item raised again since (#5699). |
 | POST | `/api/activity/inbox/ack-all` | I | Acknowledge all intents | React Activity presentation state; retained public client functions do not promise independent raw transport. The host's owner only (#5933). |
 | GET | `/api/activity/rollups` | S | Aggregate runs by day/job/session | Independent monitoring; preserve activity README, SDK wire shapes and detailed stats contract. |
 | GET | `/api/activity/runs` | S | List live roots and paginated history | Independent monitoring; preserve activity README, SDK wire shapes and detailed stats contract. |
@@ -432,12 +432,14 @@ It never exposes release, source commit, runtime, credentials or session state;
 healthy does not certify upstream model or brain CLI availability.
 
 **GET /api/status** is protected, accepts no inputs, and returns
-`{ healthy: boolean, uptime, version, software, cronJobs, activeSession, metrics,
+`{ healthy: boolean, uptime, version, software, cronJobs, cronScheduleCheck?, activeSession, metrics,
 runtime?, subscription?, backendAvailability?, nativeRecovery? }`. `version` is the configured source commit (default
 `"dev"`), not a release; `software` is `{ release, sourceCommit }`. `cronJobs`
-contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError }`, nullable
-when a job has not run; it includes recorded jobs and configured in-process
-jobs. `activeSession` means any active turn, not simply an open socket.
+contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError, schedule? }`, nullable
+when a job has not run; it includes recorded jobs, configured in-process
+jobs and the jobs the crontab was last emitted with. `schedule` and
+`cronScheduleCheck` report jobs that silently stopped running
+([contract](integration-contract/http.md#missed-scheduled-jobs-additive-0460-5714)). `activeSession` means any active turn, not simply an open socket.
 `metrics` is the recorded metric-series snapshot, or `[]` without a reader;
 series have name, kind (counter/updowncounter/histogram/gauge), numeric
 value and scalar attributes; histogram value is the observation count.
