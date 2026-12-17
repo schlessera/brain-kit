@@ -101,18 +101,61 @@ describe("recording consumer", () => {
   });
 });
 
+/** The pinned example date, 2026-07-12T09:15:02.417Z, as a fixed clock. */
+const AT = Date.UTC(2026, 6, 12, 9, 15, 2, 417);
+const fixedClock = () => AT;
+
 describe("console consumer", () => {
-  test("formats to the [scope] message key=value shape the repo already uses", () => {
+  test("formats to the <ISO time> [scope] message key=value shape (#5701)", () => {
     const lines: string[] = [];
     const obs = createObservability({
       loggerProvider: createConsoleLoggerProvider({
         write: (_severity, line) => lines.push(line),
+        now: fixedClock,
       }),
     });
 
     reportDroppedFrame(obs, "parse_error", "chat_message");
 
-    expect(lines).toEqual(['[ws] frame dropped reason="parse_error" frame.type="chat_message"']);
+    expect(lines, "CONSOLE_LINE_STARTS_WITH_CAPTURED_ISO_TIME").toEqual([
+      '2026-07-12T09:15:02.417Z [ws] frame dropped reason="parse_error" frame.type="chat_message"',
+    ]);
+  });
+
+  test("each line carries the time its own record was captured", () => {
+    const lines: string[] = [];
+    let now = AT;
+    const obs = createObservability({
+      loggerProvider: createConsoleLoggerProvider({
+        write: (_severity, line) => lines.push(line),
+        now: () => now,
+      }),
+    });
+
+    obs.logger("cron").emit({ severityText: "INFO", body: "first" });
+    now += 61_005;
+    obs.logger("cron").emit({ severityText: "INFO", body: "second" });
+
+    expect(lines).toEqual([
+      "2026-07-12T09:15:02.417Z [cron] first",
+      "2026-07-12T09:16:03.422Z [cron] second",
+    ]);
+  });
+
+  test("the default clock is the wall clock", () => {
+    const lines: string[] = [];
+    const obs = createObservability({
+      loggerProvider: createConsoleLoggerProvider({ write: (_s, line) => lines.push(line) }),
+    });
+    const before = Date.now();
+    obs.logger("ws").emit({ severityText: "INFO", body: "now" });
+    const after = Date.now();
+
+    const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \[ws\] now$/.exec(lines[0]!);
+    expect(match).not.toBeNull();
+    const stamped = Date.parse(match![1]!);
+    expect(stamped).toBeGreaterThanOrEqual(before);
+    expect(stamped).toBeLessThanOrEqual(after);
   });
 
   test("severity routes to the matching console channel", () => {
@@ -136,6 +179,7 @@ describe("console consumer", () => {
       loggerProvider: createConsoleLoggerProvider({
         minSeverity: "WARN",
         write: (_s, line) => lines.push(line),
+        now: fixedClock,
       }),
     });
 
@@ -143,7 +187,7 @@ describe("console consumer", () => {
     obs.logger("ws").emit({ severityText: "INFO", body: "also noisy" });
     obs.logger("ws").emit({ severityText: "ERROR", body: "kept" });
 
-    expect(lines).toEqual(["[ws] kept"]);
+    expect(lines).toEqual(["2026-07-12T09:15:02.417Z [ws] kept"]);
   });
 });
 
@@ -225,14 +269,17 @@ describe("primitives", () => {
   test("non-scalar attributes are flattened, not printed as [object Object]", () => {
     const lines: string[] = [];
     const obs = createObservability({
-      loggerProvider: createConsoleLoggerProvider({ write: (_s, l) => lines.push(l) }),
+      loggerProvider: createConsoleLoggerProvider({
+        write: (_s, l) => lines.push(l),
+        now: fixedClock,
+      }),
     });
     obs.logger("ws").emit({
       severityText: "INFO",
       body: "nested",
       attributes: { detail: { a: 1 } as never, gone: null as never },
     });
-    expect(lines[0]).toBe('[ws] nested detail="{\\"a\\":1}"');
+    expect(lines[0]).toBe('2026-07-12T09:15:02.417Z [ws] nested detail="{\\"a\\":1}"');
   });
 
   test("a gauge is a level, a counter accumulates", () => {
