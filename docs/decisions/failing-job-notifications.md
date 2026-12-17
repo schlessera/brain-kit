@@ -1,0 +1,83 @@
+# Decision — failing scheduled jobs: one item, escalating pushes
+
+The maintainer's [2026-12-09 ruling on #5699](https://github.com/schlessera/brain-kit/issues/5699#issuecomment-7549552371)
+replaces, for scheduled jobs, the daily repeat that
+[#3354](https://github.com/schlessera/brain-kit/issues/3354) introduced
+("pages every night until it is fixed").
+
+## Why
+
+Two jobs on a self-hosted instance failed for weeks. The owner got roughly one
+push a day and still did not act:
+
+- the push and the inbox said only `<job> failed` and a count, never the cause;
+- the count came from activity spans, pruned after seven days, so a 35-day
+  outage read "9 times over 8 days";
+- the same notice every day trained the reader to ignore it.
+
+## What is chosen
+
+**One durable item per failing job.** The live `failure:<job>` row of
+`notification_intents` is updated in place on every failing run: the run it
+opens, the failure count, when the streak began and the latest error tail. Its
+next success resolves it, acknowledged or not. The next failure after that
+starts a new item.
+
+**The streak comes from `cron_runs`**, which is never pruned, so the count and
+age cover the whole outage. A `running` row the job has moved past died
+without finishing and counts as a failure; the job's latest row, while
+running, is in progress and counts as neither. A job-named failure with no
+`cron_runs` history (ui-sync, the journal scrub) keeps the span streak, and its
+item says it counts only the retained days of activity.
+
+**The cadence.** A failing job pushes:
+
+| Push point | Rule |
+| --- | --- |
+| First failure | The item is created. |
+| Third consecutive failure | Not while the item is acknowledged. |
+| Error signature changes | Titled `<job> is failing differently`; at most one per job per 24 hours. Further changes inside that window update the item only. |
+| Weekly reminder | The first failing run at least 7 days after the run that last pushed, of any kind (or after the first failure, if none pushed). |
+
+Times are run start times, so the cadence follows the job's schedule rather
+than when the notifier noticed. A daily job failing from day 0 pushes on days
+0, 2 and 9 of its first two weeks; an hourly one at hours 0, 2 and 170.
+
+**Acknowledgement** hides the item and holds back pushes until the next
+signature change or weekly reminder, which brings it back. The count and tail
+keep updating meanwhile.
+
+**A watched failure** (the owner was looking at the run live) updates the item
+but is no push, and does not move the weekly anchor.
+
+**The error signature** is the first line of the redacted error, with ISO
+timestamps, UUIDs, hex ids and digit runs of four or more replaced by
+placeholders, a path through `/tmp`, a turn's temp area or a checkpoint
+replaced by one placeholder, and whitespace collapsed. Exit codes and other
+short numbers stay, so `exit code 1` and `exit code 128` differ.
+
+**Where the cause may appear.** The tail is passed through
+`redactCredentials` (`packages/ui-server/src/activity/runtime-status.ts`) and
+bounded to its last 500 characters. It is served only on the owner-only
+`GET /api/activity/inbox` and shown on the Activity page. Push payloads stay
+minimal (#3354): title and body name the job, an outcome word, and the
+count and age, never error text.
+
+## Scope
+
+Sessions, compute jobs and one-off runs keep the tag's 12-hour quiet window.
+The global creation rate cap is unchanged and applies when an item is created.
+A job that silently stops being scheduled is #5714.
+
+## Rejected
+
+- **Error text in the push.** Lock screens show it outside the app's
+  authentication.
+- **One row per push, as before.** It cannot express "one item, updated in
+  place", and every push superseded yesterday's item.
+- **Keeping the daily repeat with the cause added.** The ruling chose fewer,
+  more distinct pushes over the same notice every day.
+
+Implementation: `jobFailure` and `errorSignature`
+(`packages/ui-server/src/activity/notify.ts`), migration
+`packages/ui-server/migrations/128_notification_failure_items.sql`.

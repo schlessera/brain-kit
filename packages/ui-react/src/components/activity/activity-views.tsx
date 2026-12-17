@@ -101,9 +101,14 @@ interface IntentCardProps {
   keyHint?: boolean;
 }
 
-/** A thing that needs attention: failure, stuck, or a completion to note. */
+/**
+ * A thing that needs attention: failure, stuck, or a completion to note. A
+ * failing scheduled job's card also shows its latest error tail (#5699),
+ * which the push never carries.
+ */
 export function IntentCard(p: IntentCardProps) {
   const kind = p.intent.kind;
+  const lastError = kind === "failure" ? p.intent.lastError : undefined;
   return (
     <ActionCard
       kind={kind === "failure" ? "dead-letter" : "fyi"}
@@ -117,6 +122,14 @@ export function IntentCard(p: IntentCardProps) {
       chevron={false}
       onClick={p.onOpen}
     >
+      {lastError ? (
+        <pre
+          aria-label="Latest error"
+          className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-destructive-fill/10 p-2 font-[family-name:var(--font-mono)] text-[11px] leading-relaxed text-destructive"
+        >
+          {lastError}
+        </pre>
+      ) : null}
       <div className="mt-2 flex justify-end" onClick={(e) => e.stopPropagation()}>
         <Button
           label={p.keyHint ? "Dismiss · d" : "Dismiss"}

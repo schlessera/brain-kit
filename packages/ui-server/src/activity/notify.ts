@@ -19,9 +19,15 @@
  * same tag inside a quiet window coalesce onto it, and a global creation rate
  * cap stops one bad API key from paging for every job at once. The window is
  * a debounce, not a mute: a tag's next failure after it raises a fresh intent
- * that supersedes the unacknowledged one, so a job failing every night pages
- * every night until it is fixed (#3354). Opening a push notification does not
- * acknowledge it; acknowledgement stays an explicit inbox action.
+ * that supersedes the unacknowledged one (#3354). Opening a push notification
+ * does not acknowledge it; acknowledgement stays an explicit inbox action.
+ *
+ * A scheduled job is different (#5699): it gets ONE durable failure item,
+ * updated in place on every failing run and resolved by its next success. Its
+ * streak is read from `cron_runs`, which outlives activity detail, and the
+ * item carries the redacted error tail for the authenticated inbox. It pushes
+ * on an escalating cadence instead of every day: the first failure, a changed
+ * error signature (at most once a day), the third failure, then weekly.
  */
 import type { Database } from "bun:sqlite";
 import type { Logger } from "@opentelemetry/api-logs";
@@ -29,7 +35,12 @@ import { isFailureOutcome } from "@schlessera/brain-ui-sdk/protocol";
 
 import { getSetting, setSetting } from "../db/settings.js";
 import { LABEL_RUN_NAME } from "../labels/labeller.js";
-import type { AwaitableActivityStore, SpanRow } from "./store.js";
+import { redactCredentials } from "./runtime-status.js";
+import {
+  ACTIVITY_DETAIL_RETENTION_DAYS,
+  type AwaitableActivityStore,
+  type SpanRow,
+} from "./store.js";
 
 type IntentKind = "failure" | "completion" | "stuck";
 
@@ -44,6 +55,12 @@ interface NotificationIntent {
   status: "pending" | "sent" | "send_failed" | "suppressed";
   acknowledged: boolean;
   createdAt: number;
+  /** A scheduled job's failure item: when its streak began (#5699). */
+  firstFailedAt?: number;
+  /** A scheduled job's failure item: how many runs failed in a row. */
+  failures?: number;
+  /** A scheduled job's failure item: the redacted error tail, owner-only, never pushed. */
+  lastError?: string;
 }
 
 interface ActivityNotifierDeps {
@@ -87,6 +104,14 @@ const SEND_RETRY_BACKOFF_MS = 5 * 60 * 1000;
 const REPEAT_AFTER_MS = 12 * 60 * 60 * 1000;
 /** Watchdog default: a live root run older than this is flagged as stuck. */
 const DEFAULT_STUCK_THRESHOLD_MS = 45 * 60 * 1000;
+/** A failing job's reminder: its first failing run this long after its previous push. */
+const JOB_REMINDER_MS = 7 * 24 * 60 * 60 * 1000;
+/** A failing job pushes "failing differently" at most once in this long. */
+const JOB_CHANGE_QUIET_MS = 24 * 60 * 60 * 1000;
+/** The failure that turns a blip into an outage worth a second push. */
+const JOB_ESCALATE_AT = 3;
+/** The error tail an item keeps, in characters, after redaction. */
+export const JOB_ERROR_TAIL_CHARS = 500;
 
 export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNotifier {
   const { db, store, isWatched, log } = deps;
@@ -175,10 +200,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
 
   /**
    * How long a job has been failing: its root runs since its last success, up
-   * to this one. Counts and age only — never output or error text, because
-   * lock screens render the body outside the app's auth.
+   * to this one, as far back as activity detail is retained.
    */
-  function failureStreak(span: SpanRow & { jobName: string }): string | null {
+  function spanStreak(span: SpanRow & { jobName: string }): JobStreak {
     const rows = db
       .query(
         `SELECT outcome, started_at FROM activity_spans
@@ -193,15 +217,202 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       started_at: number;
     }>;
     const failures = rows.filter((r) => isFailureOutcome(r.outcome));
-    if (failures.length < 2) return null;
-    const first = Math.min(...failures.map((r) => r.started_at));
-    return `Failed ${failures.length} times in a row over ${ageLabel(span.startedAt - first)}.`;
+    return {
+      failures: Math.max(1, failures.length),
+      firstFailedAt: Math.min(span.startedAt, ...failures.map((r) => r.started_at)),
+      lastError: span.outcomeReason,
+      limited: true,
+    };
+  }
+
+  /**
+   * The same streak from `cron_runs`, which is never pruned, so the count and
+   * age cover the whole outage (#5699). A `running` row the job has moved
+   * past died without finishing and counts as a failure; the job's latest
+   * row, while running, is in progress and counts as neither. Null when the
+   * job has no failing run recorded there: the caller falls back to spans.
+   */
+  function cronStreak(jobName: string, at: number): JobStreak | null {
+    const rows = db
+      .query(
+        `SELECT started_at, status, error_message FROM cron_runs
+         WHERE job_name = ? AND started_at <= ?
+           AND started_at > COALESCE((SELECT MAX(started_at) FROM cron_runs
+             WHERE job_name = ? AND status = 'success' AND started_at <= ?), -1)
+         ORDER BY started_at`,
+      )
+      .all(jobName, at, jobName, at) as Array<{
+      started_at: number;
+      status: string;
+      error_message: string | null;
+    }>;
+    if (rows.length === 0) return null;
+    const latest = db
+      .query("SELECT MAX(started_at) AS at FROM cron_runs WHERE job_name = ?")
+      .get(jobName) as { at: number | null };
+    const failed = rows.filter(
+      (r) => r.status === "error" || (r.status === "running" && r.started_at !== latest.at),
+    );
+    if (failed.length === 0) return null;
+    const lastError = failed.findLast((r) => r.status === "error")?.error_message ?? null;
+    return {
+      failures: failed.length,
+      firstFailedAt: failed[0]!.started_at,
+      lastError,
+      limited: false,
+    };
+  }
+
+  /**
+   * A scheduled job's failure (#5699): one durable item per job, updated in
+   * place on every failing run, pushed on the escalating cadence. The payload
+   * stays the name, an outcome word and the streak's count and age; the error
+   * tail lives on the item for the authenticated inbox only.
+   */
+  function jobFailure(span: SpanRow & { jobName: string }, now: number, watched: boolean): void {
+    const tag = `failure:${span.jobName}`;
+    // Replay (a lost cursor, a first upgrade) must neither resurrect an
+    // acknowledged item nor roll an item back to an older run.
+    if (
+      db
+        .query(
+          `SELECT id FROM notification_intents WHERE kind = 'failure'
+             AND (run_id = ? OR (tag = ? AND last_failed_at >= ?)) LIMIT 1`,
+        )
+        .get(span.runId, tag, span.startedAt)
+    )
+      return;
+    const streak = cronStreak(span.jobName, span.startedAt) ?? spanStreak(span);
+    const redacted = streak.lastError ? redactCredentials(streak.lastError) : null;
+    const lastError = redacted ? redacted.slice(-JOB_ERROR_TAIL_CHARS) : null;
+    const signature = errorSignature(redacted);
+    const failedTitle = `${span.jobName} ${
+      span.outcome === "interrupted" ? "was interrupted" : "failed"
+    }`;
+    const body = streakBody(streak, span.startedAt);
+    const open = db
+      .query(
+        `SELECT * FROM notification_intents
+         WHERE tag = ? AND kind = 'failure' AND resolved_at IS NULL ORDER BY id DESC LIMIT 1`,
+      )
+      .get(tag) as IntentDbRow | null;
+    // An open item older than this streak missed the success between them.
+    if (open && streak.firstFailedAt > (open.last_failed_at ?? open.created_at)) {
+      db.query(
+        "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
+      ).run(now, now, open.id);
+    } else if (open) {
+      const acknowledged = open.acknowledged === 1;
+      const changed = open.signature !== null && signature !== null && signature !== open.signature;
+      const changePush =
+        changed &&
+        (open.last_changed_at === null ||
+          span.startedAt - open.last_changed_at >= JOB_CHANGE_QUIET_MS);
+      const anchor = open.last_pushed_at ?? open.first_failed_at ?? open.created_at;
+      const reminder = span.startedAt - anchor >= JOB_REMINDER_MS;
+      const escalation =
+        !acknowledged &&
+        (open.failures ?? 1) < JOB_ESCALATE_AT &&
+        streak.failures >= JOB_ESCALATE_AT;
+      // A failure the owner watched happen updates the item, but is no push.
+      const push = !watched && (changePush || reminder || escalation);
+      db.query(
+        `UPDATE notification_intents SET
+           run_id = ?, span_id = ?, body = ?, first_failed_at = ?, failures = ?,
+           last_failed_at = ?, signature = ?, last_error = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        span.runId,
+        span.spanId,
+        body,
+        streak.firstFailedAt,
+        streak.failures,
+        span.startedAt,
+        signature,
+        lastError,
+        now,
+        open.id,
+      );
+      if (push) {
+        db.query(
+          `UPDATE notification_intents SET
+             title = ?, status = 'pending', send_attempts = 0, acknowledged = 0,
+             last_pushed_at = ?, push_count = push_count + 1,
+             last_changed_at = CASE WHEN ? THEN ? ELSE last_changed_at END
+           WHERE id = ?`,
+        ).run(
+          changePush ? `${span.jobName} is failing differently` : failedTitle,
+          span.startedAt,
+          changePush ? 1 : 0,
+          span.startedAt,
+          open.id,
+        );
+        log?.emit({
+          severityText: "INFO",
+          body: "notification intent raised again",
+          attributes: {
+            kind: "failure",
+            tag,
+            reason: changePush ? "changed" : reminder ? "reminder" : "escalated",
+          },
+        });
+      }
+      return;
+    }
+    const recent = db
+      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
+      .get(now - 60 * 60 * 1000) as { n: number };
+    const push = !watched && recent.n < MAX_INTENTS_PER_HOUR;
+    db.query(
+      `INSERT INTO notification_intents
+         (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
+          first_failed_at, failures, last_failed_at, signature, last_error, last_pushed_at, push_count)
+       VALUES (?, ?, 'failure', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      span.runId,
+      span.spanId,
+      tag,
+      failedTitle,
+      body,
+      push ? "pending" : "suppressed",
+      now,
+      now,
+      streak.firstFailedAt,
+      streak.failures,
+      span.startedAt,
+      signature,
+      lastError,
+      push ? span.startedAt : null,
+      push ? 1 : 0,
+    );
+    log?.emit({
+      severityText: "INFO",
+      body: "notification intent created",
+      attributes: {
+        kind: "failure",
+        tag,
+        status: push ? "pending" : "suppressed",
+      },
+    });
+  }
+
+  /** A scheduled job's success resolves its open failure item, acknowledged or not. */
+  function jobSuccess(span: SpanRow & { jobName: string }, now: number): void {
+    db.query(
+      `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
+       WHERE tag = ? AND kind = 'failure' AND resolved_at IS NULL
+         AND COALESCE(last_failed_at, created_at) < ?`,
+    ).run(now, now, `failure:${span.jobName}`, span.startedAt);
   }
 
   function intentForSpan(span: SpanRow, now: number): void {
     if (span.parentSpanId || isPillLabel(span)) return;
+    // A scheduled job: cron runs and the jobs that record like one (ui-sync,
+    // the journal scrub). Compute jobs, sessions and one-off runs keep the
+    // tag's quiet window below.
+    const job =
+      span.origin === "cron" && span.jobName ? (span as SpanRow & { jobName: string }) : null;
     if (isFailureOutcome(span.outcome)) {
-      const label = span.jobName ?? span.name;
       // "Unwatched" is evaluated when the failure is NOTICED — a live
       // subscription to the run or its session means the user saw it happen,
       // so the intent lands acknowledged-free but suppressed for delivery.
@@ -209,10 +420,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         runId: span.runId,
         ...(span.sessionId ? { sessionId: span.sessionId } : {}),
       });
+      if (job) {
+        jobFailure(job, now, watched);
+        return;
+      }
+      const label = span.jobName ?? span.name;
       // Payload minimization: name + outcome word, plus the streak's count
       // and age for a repeat. Lock screens render this outside the app's
       // auth; detail is behind the tap-through.
-      const streak = span.jobName ? failureStreak(span as SpanRow & { jobName: string }) : null;
+      const streak = span.jobName ? spanStreak(span as SpanRow & { jobName: string }) : null;
       createIntent(
         {
           runId: span.runId,
@@ -220,13 +436,19 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           kind: "failure",
           tag: `failure:${span.jobName ?? span.sessionId ?? span.runId}`,
           title: `${label} ${span.outcome === "interrupted" ? "was interrupted" : "failed"}`,
-          body: streak ? `${streak} Open to see the run.` : "Open to see the run.",
+          body:
+            streak && streak.failures >= 2
+              ? `Failed ${streak.failures} times in a row over ${ageLabel(
+                  span.startedAt - streak.firstFailedAt,
+                )}. Open to see the run.`
+              : "Open to see the run.",
           suppressed: watched,
         },
         now,
       );
       return;
     }
+    if (span.outcome === "success" && job) jobSuccess(job, now);
     if (span.outcome === "success" && span.jobName) {
       // Completion notifications are opt-in per job.
       const optIn = getSetting<string[]>(db, "activity.notify.completions", [], log);
@@ -384,6 +606,59 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   };
 }
 
+/** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
+interface JobStreak {
+  failures: number;
+  firstFailedAt: number;
+  /** The latest failing run's error, unredacted. */
+  lastError: string | null;
+  /** Counted from activity spans, so only as far back as detail retention. */
+  limited: boolean;
+}
+
+/** Count and age only — never error text, because lock screens show the body. */
+function streakBody(streak: JobStreak, at: number): string {
+  if (streak.failures < 2) return "Open to see the run.";
+  const limit = streak.limited
+    ? ` Counted from the last ${ACTIVITY_DETAIL_RETENTION_DAYS} days of activity.`
+    : "";
+  return `Failed ${streak.failures} times in a row over ${ageLabel(
+    at - streak.firstFailedAt,
+  )}.${limit} Open to see the run.`;
+}
+
+const ISO_TIME =
+  /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/g;
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+/** A hex id: seven or more hex characters with at least one digit and one letter. */
+const HEX_ID = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b/gi;
+const ABSOLUTE_PATH = /(?<![\w.~-])\/[^\s:'"`,;()[\]]+/g;
+/** A path through a temporary area: `/tmp`, a turn's private temp, a checkpoint. */
+const TEMP_SEGMENT = /(?:^|\/)(?:tmp|temp|turn-temp[^/]*|checkpoints?[^/]*)(?:\/|$)/i;
+
+/**
+ * What a job's failure looks like, for telling a new failure from the same
+ * one again (#5699): the first line of the redacted error, with the parts
+ * that change from run to run replaced. Timestamps, hex ids and digit runs of
+ * four or more (pids, run ids, epochs) become placeholders while short
+ * numbers such as exit codes stay; a path through a temporary area becomes
+ * one placeholder; whitespace collapses.
+ */
+export function errorSignature(error: string | null): string | null {
+  const line = error
+    ?.split("\n")
+    .find((l) => l.trim())
+    ?.trim();
+  if (!line) return null;
+  return line
+    .replace(ISO_TIME, "<time>")
+    .replace(ABSOLUTE_PATH, (path) => (TEMP_SEGMENT.test(path) ? "<path>" : path))
+    .replace(UUID, "<id>")
+    .replace(HEX_ID, "<id>")
+    .replace(/\d{4,}/g, "<n>")
+    .replace(/\s+/g, " ");
+}
+
 /** A streak's age in whole days, or whole hours under a day. */
 function ageLabel(ms: number): string {
   const hours = Math.max(1, Math.round(ms / (60 * 60 * 1000)));
@@ -406,6 +681,15 @@ interface IntentDbRow {
   created_at: number;
   updated_at: number;
   send_attempts: number;
+  first_failed_at: number | null;
+  failures: number | null;
+  last_failed_at: number | null;
+  signature: string | null;
+  last_error: string | null;
+  last_pushed_at: number | null;
+  last_changed_at: number | null;
+  push_count: number;
+  resolved_at: number | null;
 }
 
 function rowToIntent(r: IntentDbRow): NotificationIntent {
@@ -420,5 +704,8 @@ function rowToIntent(r: IntentDbRow): NotificationIntent {
     status: r.status,
     acknowledged: r.acknowledged === 1,
     createdAt: r.created_at,
+    ...(r.first_failed_at !== null ? { firstFailedAt: r.first_failed_at } : {}),
+    ...(r.failures !== null ? { failures: r.failures } : {}),
+    ...(r.last_error !== null ? { lastError: r.last_error } : {}),
   };
 }

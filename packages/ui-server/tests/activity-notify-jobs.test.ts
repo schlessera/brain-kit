@@ -1,0 +1,403 @@
+/**
+ * A scheduled job's failure item (#5699): one durable item per failing job,
+ * its streak read from `cron_runs` rather than pruned activity, the redacted
+ * error tail for the authenticated inbox, and the escalating push cadence —
+ * first failure, a changed error signature (at most daily), the third
+ * failure, then weekly. Pushes are counted through the push-sender double,
+ * never by rows.
+ */
+import { describe, expect, test } from "bun:test";
+
+import { createActivityNotifier, errorSignature } from "../src/activity/notify";
+import { createPushSender } from "../src/activity/push-sender";
+import { createActivityStore, type ActivityStore } from "../src/activity/store";
+import { createUiDb } from "../src/db/client";
+import { createPrincipal } from "../src/db/principals";
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+/** A fixed origin far enough back that every simulated run is in the past. */
+const T0 = Date.UTC(2026, 5, 1);
+
+type Db = ReturnType<typeof createUiDb>;
+
+function setup(options?: { watched?: () => boolean }) {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db, { writer: "test" });
+  const notifier = createActivityNotifier({
+    db,
+    store,
+    isWatched: () => options?.watched?.() ?? false,
+  });
+  const pushes: Array<{
+    title: string;
+    body: string;
+    tag: string;
+    url: string;
+  }> = [];
+  const sender = createPushSender(db, {
+    send: async (_sub, payload) => {
+      pushes.push(JSON.parse(payload));
+    },
+  });
+  const owner = createPrincipal(db, {
+    authMethod: "password",
+    label: "Penelope",
+    ttlSeconds: 3600,
+  });
+  sender.subscribe(
+    {
+      endpoint: "https://push.example.test/ithaca",
+      keys: { p256dh: "p".repeat(20), auth: "a".repeat(10) },
+    },
+    owner.id,
+  );
+  /** One tick at `now`, then one delivery pass: what the server's loop does. */
+  async function tick(now: number) {
+    await notifier.tick(now);
+    await sender.deliverPending(notifier);
+  }
+  return { db, store, notifier, sender, pushes, tick };
+}
+
+/** A run recorded the way the cron wrapper records it: `cron_runs` and its root span. */
+function run(
+  db: Db,
+  store: ActivityStore,
+  job: string,
+  at: number,
+  options: {
+    status?: "error" | "success" | "running";
+    error?: string;
+    span?: boolean;
+    outcome?: "error" | "success" | "interrupted";
+  } = {},
+) {
+  const status = options.status ?? "error";
+  const error =
+    status === "error" ? (options.error ?? "exit code 2; stderr tail: the loom is unstrung") : null;
+  db.query(
+    "INSERT INTO cron_runs (job_name, started_at, finished_at, status, error_message) VALUES (?, ?, ?, ?, ?)",
+  ).run(job, at, status === "running" ? null : at + 1000, status, error);
+  if (options.span === false) return `cron-${job}-${at}`;
+  const runId = `cron-${job}-${at}`;
+  store.startSpan({
+    spanId: `${runId}:root`,
+    runId,
+    name: `cron ${job}`,
+    kind: "cron",
+    origin: "cron",
+    jobName: job,
+    startedAt: at,
+  });
+  const outcome = options.outcome ?? (status === "success" ? "success" : "error");
+  store.endSpan(`${runId}:root`, {
+    outcome,
+    ...(error ? { reason: error } : {}),
+    endedAt: at + 1000,
+  });
+  return runId;
+}
+
+function items(db: Db, job: string) {
+  return db
+    .query(
+      "SELECT id, run_id, acknowledged, failures, resolved_at FROM notification_intents WHERE tag = ? ORDER BY id",
+    )
+    .all(`failure:${job}`) as Array<{
+    id: number;
+    run_id: string;
+    acknowledged: number;
+    failures: number;
+    resolved_at: number | null;
+  }>;
+}
+
+describe("scheduled job failure items (#5699)", () => {
+  test("30 daily failures read from cron_runs say so after activity detail was pruned", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      // Twenty-three days of runs whose activity detail is long gone…
+      for (let day = 0; day < 23; day++) run(db, store, "scrape", T0 + day * DAY, { span: false });
+      // …and the last seven still retained.
+      for (let day = 23; day < 30; day++) {
+        run(db, store, "scrape", T0 + day * DAY);
+        await tick(T0 + day * DAY + 60_000);
+      }
+      const inbox = notifier.inbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]!.body).toBe("Failed 30 times in a row over 29 days. Open to see the run.");
+      expect(inbox[0]!.failures).toBe(30);
+      expect(inbox[0]!.firstFailedAt).toBe(T0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a running row the job moved past is a failure; the job's latest running row is not", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      // Died without finishing: its row stays running.
+      run(db, store, "scrape", T0 + DAY, { status: "running", span: false });
+      run(db, store, "scrape", T0 + 2 * DAY);
+      await tick(T0 + 2 * DAY + 60_000);
+      expect(notifier.inbox()[0]!.failures).toBe(3);
+      // The next run's process died too: its span was closed as interrupted,
+      // but its row is the job's latest and still running.
+      run(db, store, "scrape", T0 + 3 * DAY, {
+        status: "running",
+        outcome: "interrupted",
+      });
+      await tick(T0 + 3 * DAY + 60_000);
+      expect(notifier.inbox()[0]!.failures).toBe(3);
+      expect(notifier.inbox()[0]!.runId).toBe(`cron-scrape-${T0 + 3 * DAY}`);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a job-named failure with no cron_runs history keeps its span streak, and says so", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      for (let i = 0; i < 3; i++) {
+        const runId = `ui-sync-${i}`;
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "cron ui-sync",
+          kind: "cron",
+          origin: "cron",
+          jobName: "ui-sync",
+          startedAt: T0 + i * DAY,
+        });
+        store.endSpan(`${runId}:root`, {
+          outcome: "error",
+          reason: "push rejected",
+          endedAt: T0 + i * DAY + 1000,
+        });
+        await tick(T0 + i * DAY + 60_000);
+      }
+      const inbox = notifier.inbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]!.tag).toBe("failure:ui-sync");
+      expect(inbox[0]!.failures).toBe(3);
+      expect(inbox[0]!.lastError).toBe("push rejected");
+      expect(inbox[0]!.body).toBe(
+        "Failed 3 times in a row over 2 days. Counted from the last 7 days of activity. Open to see the run.",
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("repeated failures update one item in place, and its tail is redacted and bounded", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      const secret = `Bearer abc${"d".repeat(20)} then sk-ant-${"x".repeat(24)}`;
+      const long = `exit code 1; stderr tail: ${"suitor ".repeat(120)}\n${secret}`;
+      const ids: number[] = [];
+      for (let day = 0; day < 4; day++) {
+        run(db, store, "scrape", T0 + day * DAY, { error: long });
+        await tick(T0 + day * DAY + 60_000);
+        const inbox = notifier.inbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]!.failures).toBe(day + 1);
+        expect(inbox[0]!.runId).toBe(`cron-scrape-${T0 + day * DAY}`);
+        ids.push(inbox[0]!.id);
+      }
+      expect(new Set(ids).size).toBe(1);
+      expect(items(db, "scrape")).toHaveLength(1);
+      const tail = notifier.inbox()[0]!.lastError!;
+      expect(tail.length).toBeLessThanOrEqual(500);
+      expect(tail.endsWith("[redacted] then [redacted]")).toBe(true);
+      expect(tail).not.toContain("abc");
+      expect(tail).not.toContain("sk-ant");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the next success resolves the open item without the owner", async () => {
+    const { db, store, notifier, tick } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      run(db, store, "scrape", T0 + DAY);
+      await tick(T0 + DAY + 60_000);
+      expect(notifier.inbox()).toHaveLength(1);
+      run(db, store, "scrape", T0 + 2 * DAY, { status: "success" });
+      await tick(T0 + 2 * DAY + 60_000);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(notifier.pending()).toHaveLength(0);
+      // The next failure starts a new streak on a new item.
+      run(db, store, "scrape", T0 + 3 * DAY);
+      await tick(T0 + 3 * DAY + 60_000);
+      expect(notifier.inbox().map((i) => i.failures)).toEqual([1]);
+      expect(items(db, "scrape").map((i) => i.resolved_at !== null)).toEqual([true, false]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a lost cursor neither resurrects an acknowledged item nor rolls it back", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      for (let day = 0; day < 4; day++) {
+        run(db, store, "scrape", T0 + day * DAY);
+        await tick(T0 + day * DAY + 60_000);
+      }
+      notifier.acknowledgeAll();
+      const delivered = pushes.length;
+      db.query("DELETE FROM settings WHERE key = 'activity.notify.cursor'").run();
+      await tick(T0 + 4 * DAY);
+      expect(notifier.inbox()).toHaveLength(0);
+      expect(pushes).toHaveLength(delivered);
+      expect(items(db, "scrape").map((i) => i.failures)).toEqual([4]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("error signature (#5699)", () => {
+  test("ignores pids, timestamps, hex ids and temp paths, keeps exit codes", () => {
+    const a = errorSignature(
+      "exit code 2; stderr tail: [2026-07-12T04:00:01.123Z] pid 48213 run 9f3ab27c1d: cannot open /tmp/brain-scrape.Xa81/state.db\nmore",
+    );
+    const b = errorSignature(
+      "exit code 2; stderr tail: [2026-07-13T04:00:07.004Z]  pid 51007 run 0c41ee9a88: cannot open /tmp/brain-scrape.Qz02/state.db",
+    );
+    expect(a).toBe(b);
+    expect(a).toBe("exit code 2; stderr tail: [<time>] pid <n> run <id>: cannot open <path>");
+    expect(errorSignature("exit code 128; stderr tail: fatal")).not.toBe(
+      errorSignature("exit code 1; stderr tail: fatal"),
+    );
+    expect(errorSignature("x /home/penelope/turn-temp-41/a.txt")).toBe("x <path>");
+    expect(errorSignature("x /srv/brain/checkpoints/7/a")).toBe("x <path>");
+    expect(errorSignature("x /srv/brain/notes/a.md")).toBe("x /srv/brain/notes/a.md");
+    expect(errorSignature(null)).toBeNull();
+  });
+
+  test("a real change pushes once as failing differently; a second change inside a day does not", async () => {
+    const { db, store, pushes, tick } = setup();
+    try {
+      run(db, store, "scrape", T0, {
+        error: "exit code 2; stderr tail: pid 1201 at /tmp/a1/x: readonly database",
+      });
+      await tick(T0 + 60_000);
+      run(db, store, "scrape", T0 + 2 * HOUR, {
+        error: "exit code 2; stderr tail: pid 3310 at /tmp/b7/x: readonly database",
+      });
+      await tick(T0 + 2 * HOUR + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape failed"]);
+      run(db, store, "scrape", T0 + 3 * HOUR, {
+        error: "exit code 128; stderr tail: fatal: not a git repository",
+      });
+      await tick(T0 + 3 * HOUR + 60_000);
+      // The third failure lands on the change: one push, named for the change.
+      expect(pushes.map((p) => p.title)).toEqual([
+        "scrape failed",
+        "scrape is failing differently",
+      ]);
+      run(db, store, "scrape", T0 + 4 * HOUR, {
+        error: "exit code 1; stderr tail: out of disk",
+      });
+      await tick(T0 + 4 * HOUR + 60_000);
+      expect(pushes).toHaveLength(2);
+      for (const push of pushes) {
+        expect(JSON.stringify(push)).not.toContain("readonly");
+        expect(JSON.stringify(push)).not.toContain("git");
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("push cadence (#5699)", () => {
+  async function fourteenDays(step: number) {
+    const f = setup();
+    const pushedAt: number[] = [];
+    try {
+      for (let at = 0; at <= 14 * DAY; at += step) {
+        run(f.db, f.store, "scrape", T0 + at);
+        const before = f.pushes.length;
+        await f.tick(T0 + at + 60_000);
+        if (f.pushes.length > before) pushedAt.push(at / step);
+        expect(f.pushes.length - before).toBeLessThanOrEqual(1);
+      }
+      return pushedAt;
+    } finally {
+      f.db.close();
+    }
+  }
+
+  test("a daily job failing for 14 days pushes on days 0, 2 and 9", async () => {
+    expect(await fourteenDays(DAY)).toEqual([0, 2, 9]);
+  });
+
+  test("an hourly job failing for 14 days pushes at hours 0, 2 and 170", async () => {
+    expect(await fourteenDays(HOUR)).toEqual([0, 2, 170]);
+  });
+
+  test("after acknowledgement only the weekly reminder or a changed error pushes", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      run(db, store, "scrape", T0);
+      await tick(T0 + 60_000);
+      notifier.acknowledgeAll();
+      // The third failure would have escalated; acknowledged, it does not.
+      for (let day = 1; day < 7; day++) {
+        run(db, store, "scrape", T0 + day * DAY);
+        await tick(T0 + day * DAY + 60_000);
+        expect(notifier.inbox()).toHaveLength(0);
+      }
+      expect(pushes).toHaveLength(1);
+      // The count kept updating while acknowledged.
+      expect(items(db, "scrape").map((i) => i.failures)).toEqual([7]);
+      run(db, store, "scrape", T0 + 7 * DAY);
+      await tick(T0 + 7 * DAY + 60_000);
+      expect(pushes.map((p) => p.title)).toEqual(["scrape failed", "scrape failed"]);
+      expect(notifier.inbox()).toHaveLength(1);
+
+      notifier.acknowledgeAll();
+      run(db, store, "scrape", T0 + 8 * DAY, {
+        error: "exit code 1; stderr tail: the bow will not bend",
+      });
+      await tick(T0 + 8 * DAY + 60_000);
+      expect(pushes.map((p) => p.title).at(-1)).toBe("scrape is failing differently");
+      expect(pushes).toHaveLength(3);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a failure the owner watched updates the item but is no push", async () => {
+    let watching = true;
+    const { db, store, notifier, pushes, tick } = setup({
+      watched: () => watching,
+    });
+    try {
+      run(db, store, "scrape", T0);
+      await tick(T0 + 60_000);
+      expect(pushes).toHaveLength(0);
+      expect(notifier.inbox()[0]!.status).toBe("suppressed");
+      run(db, store, "scrape", T0 + DAY);
+      run(db, store, "scrape", T0 + 2 * DAY);
+      await tick(T0 + 2 * DAY + 60_000);
+      // The third failure, watched: updated, not pushed.
+      expect(pushes).toHaveLength(0);
+      expect(notifier.inbox()[0]!.failures).toBe(3);
+      watching = false;
+      run(db, store, "scrape", T0 + 3 * DAY);
+      await tick(T0 + 3 * DAY + 60_000);
+      expect(pushes).toHaveLength(0);
+      // Never pushed: the reminder counts a week from the first failure.
+      run(db, store, "scrape", T0 + 7 * DAY);
+      await tick(T0 + 7 * DAY + 60_000);
+      expect(pushes).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+});

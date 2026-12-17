@@ -93,11 +93,17 @@ describe("push sender", () => {
   });
 
   test("a pending failure intent is delivered to every device with a run tag", async () => {
-    const { store, notifier, sender, sent, principal } = setup();
+    const { db, store, notifier, sender, sent, principal } = setup();
     sender.subscribe(SUB(1), principal.id, "phone");
     sender.subscribe(SUB(2), principal.id, "laptop");
+    // The job's run history carries its stderr tail (#5699).
+    db.query(
+      "INSERT INTO cron_runs (job_name, started_at, status, error_message) VALUES ('sync', 0, 'error', 'exit code 1; stderr tail: boom')",
+    ).run();
     failRun(store, "run-1");
     notifier.tick();
+    // The inbox item carries the tail; the push never does.
+    expect(notifier.inbox()[0]!.lastError).toBe("exit code 1; stderr tail: boom");
 
     const attempts = await sender.deliverPending(notifier);
     expect(attempts).toBe(2);
@@ -106,6 +112,8 @@ describe("push sender", () => {
     expect(sent[0]!.payload.url).toContain("#/activity/");
     // Payload minimization survives end to end.
     expect(JSON.stringify(sent[0]!.payload)).not.toContain("boom");
+    expect(JSON.stringify(sent[0]!.payload)).not.toContain("stderr");
+    expect(Object.keys(sent[0]!.payload).sort()).toEqual(["body", "tag", "title", "url"]);
 
     expect(notifier.pending()).toHaveLength(0);
     // The inbox (guaranteed tier) still shows it until acknowledged.

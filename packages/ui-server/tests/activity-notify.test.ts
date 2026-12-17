@@ -132,7 +132,7 @@ describe("activity notifier", () => {
     expect(notifier.pending()).toHaveLength(0);
   });
 
-  test("repeated failures of one job coalesce onto one live intent", () => {
+  test("repeated failures of one job update its one item, which acknowledgement hides", () => {
     const { store, notifier } = setup();
     failCron(store, "run-1");
     notifier.tick();
@@ -141,17 +141,18 @@ describe("activity notifier", () => {
     notifier.tick();
     expect(notifier.inbox()).toHaveLength(1);
 
-    // Acknowledged: the NEXT failure may raise a fresh intent.
+    // Acknowledged: the same failure again stays out of the inbox (#5699).
     notifier.acknowledge(notifier.inbox()[0]!.id);
     failCron(store, "run-4");
     notifier.tick();
-    expect(notifier.inbox()).toHaveLength(1);
+    expect(notifier.inbox()).toHaveLength(0);
+    expect(notifier.pending()).toHaveLength(0);
   });
 
-  test("an unacknowledged failure does not mute the same job's failure the next day (#3354)", () => {
+  test("a delivered, unacknowledged job failure raises again at its third failure (#3354, #5699)", () => {
     const { db, store, notifier } = setup();
     try {
-      const day1 = Date.now() - 3 * DAY;
+      const day1 = Date.now() - 4 * DAY;
       failCron(store, "day-1", "sync", day1);
       notifier.tick(day1 + 60_000);
       const first = notifier.inbox();
@@ -160,39 +161,76 @@ describe("activity notifier", () => {
       // Delivered by push, never acknowledged in Activity.
       notifier.markDelivered(first[0]!.id, "sent");
 
+      // The second failure updates the item in place and is no push.
       failCron(store, "day-2", "sync", day1 + DAY);
       notifier.tick(day1 + DAY + 60_000);
-      const inbox = notifier.inbox();
-      expect(inbox.map((i) => i.runId)).toEqual(["day-2"]);
-      expect(notifier.pending().map((i) => i.runId)).toEqual(["day-2"]);
-      expect(inbox[0]!.title).toBe("sync failed");
-      expect(inbox[0]!.body).toBe("Failed 2 times in a row over 1 day. Open to see the run.");
-      expect(inbox[0]!.body).not.toContain("token");
-      // The superseded intent leaves the inbox; one live intent per tag remains.
-      const rows = db
-        .query("SELECT run_id, acknowledged FROM notification_intents ORDER BY id")
-        .all();
-      expect(rows).toEqual([
-        { run_id: "day-1", acknowledged: 1 },
-        { run_id: "day-2", acknowledged: 0 },
-      ]);
+      expect(notifier.inbox().map((i) => [i.id, i.runId])).toEqual([[first[0]!.id, "day-2"]]);
+      expect(notifier.pending()).toHaveLength(0);
 
-      // Repeats inside the window still coalesce onto the day-2 intent.
-      failCron(store, "day-2b", "sync", day1 + DAY + 2 * HOUR);
-      notifier.tick(day1 + DAY + 2 * HOUR + 60_000);
-      expect(notifier.inbox().map((i) => i.runId)).toEqual(["day-2"]);
-
-      // The count spans coalesced runs; a success ends the streak.
+      // The third raises it again: the same item, queued for delivery.
       failCron(store, "day-3", "sync", day1 + 2 * DAY);
       notifier.tick(day1 + 2 * DAY + 60_000);
-      expect(notifier.inbox()[0]!.body).toBe(
-        "Failed 4 times in a row over 2 days. Open to see the run.",
+      const inbox = notifier.inbox();
+      expect(notifier.pending().map((i) => i.id)).toEqual([first[0]!.id]);
+      expect(inbox[0]!.title).toBe("sync failed");
+      // No cron_runs history here: the span streak, which says how far it sees.
+      expect(inbox[0]!.body).toBe(
+        "Failed 3 times in a row over 2 days. Counted from the last 7 days of activity. Open to see the run.",
       );
+      expect(inbox[0]!.body).not.toContain("token");
+      expect(
+        db.query("SELECT COUNT(*) AS n FROM notification_intents").get() as {
+          n: number;
+        },
+      ).toEqual({ n: 1 });
+
+      // A success ends the streak; the next failure starts a new item.
       failCron(store, "ok", "sync", day1 + 2 * DAY + HOUR, "success");
       failCron(store, "after-ok", "sync", day1 + 3 * DAY);
       notifier.tick(day1 + 3 * DAY + 60_000);
       expect(notifier.inbox()[0]!.runId).toBe("after-ok");
       expect(notifier.inbox()[0]!.body).toBe("Open to see the run.");
+      expect(notifier.inbox()).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a session's failures keep the quiet window: a later one supersedes the live intent (#3354)", () => {
+    const { db, store, notifier } = setup();
+    try {
+      const day1 = Date.now() - 3 * DAY;
+      const fail = (runId: string, at: number) => {
+        store.startSpan({
+          spanId: `${runId}:root`,
+          runId,
+          name: "invoke_agent",
+          kind: "turn",
+          origin: "session",
+          sessionId: "voyage",
+          startedAt: at,
+        });
+        store.endSpan(`${runId}:root`, {
+          outcome: "error",
+          endedAt: at + 1000,
+        });
+      };
+      fail("turn-1", day1);
+      notifier.tick(day1 + 60_000);
+      notifier.markDelivered(notifier.inbox()[0]!.id, "sent");
+      fail("turn-2", day1 + HOUR);
+      notifier.tick(day1 + HOUR + 60_000);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual(["turn-1"]);
+      fail("turn-3", day1 + DAY);
+      notifier.tick(day1 + DAY + 60_000);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual(["turn-3"]);
+      expect(notifier.pending().map((i) => i.runId)).toEqual(["turn-3"]);
+      expect(
+        db.query("SELECT run_id, acknowledged FROM notification_intents ORDER BY id").all(),
+      ).toEqual([
+        { run_id: "turn-1", acknowledged: 1 },
+        { run_id: "turn-3", acknowledged: 0 },
+      ]);
     } finally {
       db.close();
     }
