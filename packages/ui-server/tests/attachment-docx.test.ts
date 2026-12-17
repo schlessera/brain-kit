@@ -64,6 +64,13 @@ test("alternate content is read once, and text boxes, other parts and link targe
   expect(docxText(ledger).text, "DOCX_UNREAD_CONTENT").toBe(
     "Twelve axes in a row.\nIthaca, the harbour chart\n### Suitors\t108\nand counting",
   );
+  // Two choices and a fallback: only the first choice is read, once (nested groups keep their own state).
+  const choices = zip(
+    docxMembers(
+      `<w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:t>Bow</w:t></w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:t>string</w:t></w:r></mc:Choice><mc:Choice Requires="wpg"><w:r><w:t>Twice</w:t></w:r></mc:Choice></mc:AlternateContent></mc:Choice><mc:Choice Requires="wpg"><w:r><w:t>Arrow</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Quiver</w:t></w:r></mc:Fallback></mc:AlternateContent><w:r><w:t> drawn.</w:t></w:r></w:p>`,
+    ),
+  );
+  expect(docxText(choices).text, "DOCX_FIRST_CHOICE_ONLY").toBe("Bowstring drawn.");
 });
 
 test("a part that inflates past the cap stops within one inflate step of it", () => {

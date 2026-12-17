@@ -174,6 +174,10 @@ class PartText {
   deletions = 0;
   comments: string[] = [];
   private skip = 0;
+  /** Per open `mc:AlternateContent`: whether one of its `mc:Choice` branches is already being read. */
+  private alternates: boolean[] = [];
+  /** Per open `mc:Choice`: whether it is skipped, because an earlier branch of its group was read. */
+  private choices: boolean[] = [];
   private properties = 0;
   private inText = false;
   private paragraph: string | null = null;
@@ -217,7 +221,14 @@ class PartText {
   private open(tag: SaxesTagNS): void {
     const name = tag.local;
     if (tag.uri === MC) {
-      if (name === "Fallback") this.skip++;
+      // Alternate content is read once: from its first `mc:Choice`, never from a later one or the fallback.
+      if (name === "AlternateContent") this.alternates.push(false);
+      else if (name === "Choice") {
+        const skipped = this.alternates.at(-1) !== false;
+        if (!skipped) this.alternates[this.alternates.length - 1] = true;
+        else this.skip++;
+        this.choices.push(skipped);
+      } else if (name === "Fallback") this.skip++;
       return;
     }
     if (!W.has(tag.uri)) return;
@@ -284,7 +295,10 @@ class PartText {
   private close(tag: SaxesTagNS): void {
     const name = tag.local;
     if (tag.uri === MC) {
-      if (name === "Fallback") this.skip--;
+      if (name === "AlternateContent") this.alternates.pop();
+      else if (name === "Choice") {
+        if (this.choices.pop()) this.skip--;
+      } else if (name === "Fallback") this.skip--;
       return;
     }
     if (!W.has(tag.uri)) return;
