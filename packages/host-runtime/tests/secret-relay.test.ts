@@ -208,9 +208,9 @@ describe("secret relay: recipients", () => {
     expect(sent.headers["x-api-key"]).toBeUndefined();
     expect(sent.headers.cookie).toBeUndefined();
     expect(
-      [sent.headers["x-auth-token"], sent.headers["private-token"]],
+      ["x-auth-token", "private-token"].filter((name) => name in sent.headers),
       "WORKER_PLACEMENT_HEADERS_STRIPPED",
-    ).toEqual([undefined, undefined]);
+    ).toEqual([]);
     expect(sent.headers["x-brain-secret"]).toBeUndefined();
     expect(sent.headers["x-brain-secret-origin"]).toBeUndefined();
     expect(sent.headers.host).toBe(`${HOST}:${upstream.port}`);

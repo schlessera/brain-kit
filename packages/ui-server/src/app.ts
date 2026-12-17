@@ -116,6 +116,7 @@ import { googleHostLayout, googleWorkerMasks } from "./google/home.js";
 import { secretsWorkerMasks } from "./secrets/home.js";
 import { createHostSecretStore } from "./secrets/store.js";
 import { createSecretRoutes } from "./routes/secrets.js";
+import { createSecretRequestRoutes } from "./routes/secret-requests.js";
 import {
   ambientExecConfig,
   apifyLedgerPath,
@@ -660,8 +661,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // The host secret store's home (#5703), covered by the Google home's rules.
   const secretsEnv = secretsHostEnv();
   const secretsMasks = secretsWorkerMasks(secretsEnv.home, googleLayout, { hold: true });
-  const nativeMaskPaths = [...nativeReady.privatePaths, ...googleMasks.paths, ...secretsMasks.paths];
-  const hostServerMaskPaths = [...new Set([...googleMasks.serverPaths, ...secretsMasks.serverPaths])];
+  const nativeMaskPaths = [
+    ...nativeReady.privatePaths,
+    ...googleMasks.paths,
+    ...secretsMasks.paths,
+  ];
+  const hostServerMaskPaths = [
+    ...new Set([...googleMasks.serverPaths, ...secretsMasks.serverPaths]),
+  ];
   const hostMaskedHomes = [...googleMasks.homes, ...secretsMasks.homes];
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
   const piAgentDir = resolveWebSearchEnv().PI_CODING_AGENT_DIR;
@@ -2171,6 +2178,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       budgets,
       ...(config.cliProviderOrigins ? { cliProviderOrigins: config.cliProviderOrigins } : {}),
       // The per-turn secret relay's store and the owner's private ranges, read per turn (#5703).
+      // The capture card's store (#5703): `request_secret` writes what the owner enters.
+      secretStore,
       secretRelay: {
         store: secretStore,
         allowRanges: () => hostSsrfAllowRanges(resolveWebSearchConfigPath(resolveWebSearchEnv())),
@@ -3167,6 +3176,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // The markup layer's own bounded upload (#3975): too large for a socket frame.
     app.route("/api", createMarkupRoutes(host.coordinator));
     app.route("/api", createSecretRoutes(secretStore, auth.trustProxy));
+    // The capture card's answer (#5703): the value goes to the store, never on the socket.
+    app.route("/api", createSecretRequestRoutes(host.coordinator, secretStore, auth.trustProxy));
     // An original reads back only to its uploader's account or one that may act on a chat naming it (#5948). A read
     // that fails refuses that file, logged by class; the chat's own ownership read logs as `mayActOnSession` does.
     const attachmentReadable = (fileId: string, principalId: string) => {

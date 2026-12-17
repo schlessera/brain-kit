@@ -12,13 +12,15 @@ import {
   GET_CURRENT_LOCATION_CONTRACT,
   REQUEST_IMAGE_MARKUP_CONTRACT,
   REQUEST_IMAGE_MASK_CONTRACT,
+  REQUEST_SECRET_CONTRACT,
   SHOW_BLOCK_CONTRACT,
 } from "@schlessera/brain-ui-sdk/client";
-import { LayoutGrid, MapPin, PenLine, Scissors } from "../../icons.js";
+import { KeyRound, LayoutGrid, MapPin, PenLine, Scissors } from "../../icons.js";
 import { BlockCard, blockSummary } from "../tool-cards/block-card.js";
 import { LocationResultCard } from "../tool-cards/location-card.js";
 import { ImageMaskResultCard, ImageMaskFallback } from "../tool-cards/image-mask-card.js";
 import { ImageMarkupCard, ImageMarkupFallback } from "../tool-cards/image-markup-card.js";
+import { SecretResultCard, SecretResultFallback } from "../tool-cards/secret-card.js";
 import { ClampedPre } from "../tool-views.js";
 import { bind } from "./bind.js";
 
@@ -50,6 +52,14 @@ export const brainUiToolPack: RendererPack = {
       meta: (payload) => `markup ${payload.markupPath}`,
       // A closed editor or a refused layer is an error with a message.
       Fallback: ImageMarkupFallback,
+    }),
+    // The secret capture card (#5703): the name and whether it was stored, never a value.
+    ...bind(REQUEST_SECRET_CONTRACT, SecretResultCard, {
+      icon: KeyRound,
+      label: "Secret",
+      summary: (payload) => payload.name,
+      meta: (payload) => (payload.stored ? "stored on the host" : "declined"),
+      Fallback: SecretResultFallback,
     }),
     // Rendered inline at the call's position by the transcript, not in the
     // timeline; this binding is what the timeline uses when the payload does

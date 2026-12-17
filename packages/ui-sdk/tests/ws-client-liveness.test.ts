@@ -156,6 +156,7 @@ describe("the client hello", () => {
       activityCompute: true,
       attachmentReads: true,
       imageMarkup: true,
+      secretCapture: true,
       sessionSafetyHistory: true,
       approvalUpdates: true,
       networkApprovalScopes: true,

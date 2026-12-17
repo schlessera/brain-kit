@@ -595,6 +595,25 @@ interface PendingMarkup {
   reject: (err: Error) => void;
 }
 
+/**
+ * A secret capture card open in the browser (#5703). The value arrives over
+ * the secret request route, which only the turn's own principal, as the
+ * host's human owner, may use; the route stores it and settles the request
+ * with the outcome alone.
+ */
+export interface PendingSecret {
+  turn: RunningTurn;
+  turnId: string;
+  principalId: string;
+  name: string;
+  origins: string[];
+  placement: import("@schlessera/brain-ui-sdk/server").RequestSecretPlacement;
+  /** A submission is storing: a second one waits for it rather than racing it. */
+  storing: boolean;
+  resolve: (outcome: { stored: true } | { stored: false; reason: "declined" }) => void;
+  reject: (err: Error) => void;
+}
+
 /** The ask kinds in the order every per-kind walk visits them. */
 const ASK_KINDS: readonly AskKind[] = [
   "ask_user",
@@ -640,6 +659,7 @@ export class TurnCoordinator {
   readonly #pendingLocation = new Map<string, PendingLocation>();
   readonly #pendingMask = new Map<string, PendingMask>();
   readonly #pendingMarkup = new Map<string, PendingMarkup>();
+  readonly #pendingSecrets = new Map<string, PendingSecret>();
   readonly #handoffs = new Map<string, PendingHandoff>();
   readonly #handoffPreparations = new Map<string, HandoffPreparation>();
   readonly #handoffLinks = new Map<string, HandoffLink>();
@@ -1267,6 +1287,52 @@ export class TurnCoordinator {
     return this.#pendingMarkup;
   }
 
+  /** Open a secret request unless another turn holds its id; says whether it opened. */
+  openSecret(requestId: string, entry: PendingSecret): boolean {
+    if (this.collides(this.#pendingSecrets.get(requestId), requestId, entry.turn)) return false;
+    this.#pendingSecrets.set(requestId, entry);
+    return true;
+  }
+
+  /** A pending secret request that `accepts` matches, left open: a submission checks before it stores. */
+  peekSecret(
+    requestId: string,
+    accepts: (p: PendingSecret) => boolean = () => true,
+  ): PendingSecret | undefined {
+    const p = this.#pendingSecrets.get(requestId);
+    return p && accepts(p) ? p : undefined;
+  }
+
+  /** Remove and return a pending secret request that `accepts` matches; the caller settles it. */
+  claimSecret(
+    requestId: string,
+    accepts: (p: PendingSecret) => boolean = () => true,
+  ): PendingSecret | undefined {
+    const p = this.#pendingSecrets.get(requestId);
+    if (!p || !accepts(p)) return undefined;
+    this.#pendingSecrets.delete(requestId);
+    return p;
+  }
+
+  /** Reject and remove every pending secret request `orphaned` names. */
+  drainSecrets(orphaned: (p: PendingSecret) => boolean, reason: string): void {
+    for (const [id, p] of this.#pendingSecrets) {
+      if (!orphaned(p)) continue;
+      this.#pendingSecrets.delete(id);
+      p.reject(new Error(reason));
+    }
+  }
+
+  /** Secret requests waiting for the owner. */
+  get pendingSecrets(): ReadonlyMap<string, PendingSecret> {
+    return this.#pendingSecrets;
+  }
+
+  /** Unguessable: the id names the route the value is posted to. */
+  nextSecretRequestId(): string {
+    return `secret-${crypto.randomUUID()}`;
+  }
+
   /** Unguessable, unlike the counters: the id names an upload route. */
   nextMarkupRequestId(): string {
     return `markup-${crypto.randomUUID()}`;
@@ -1399,6 +1465,7 @@ export class TurnCoordinator {
     for (const p of this.#pendingLocation.values()) orphaned.add(p.turn);
     for (const p of this.#pendingMask.values()) orphaned.add(p.turn);
     for (const p of this.#pendingMarkup.values()) orphaned.add(p.turn);
+    for (const p of this.#pendingSecrets.values()) orphaned.add(p.turn);
     for (const turn of orphaned) this.drainPendingForTurn(turn, reason);
     return hadWork;
   }
@@ -1583,6 +1650,11 @@ export class TurnCoordinator {
       if (p.turn !== turn) continue;
       p.reject(new Error(reason));
       this.#pendingMarkup.delete(id);
+    }
+    for (const [id, p] of this.#pendingSecrets) {
+      if (p.turn !== turn) continue;
+      p.reject(new Error(reason));
+      this.#pendingSecrets.delete(id);
     }
   }
 

@@ -1901,6 +1901,35 @@ WebFetch. When the tools answer `unavailable` or `policy_denied`, the model is
 to tell the user what they said and stop. A session retained before #3799
 keeps its earlier append. No wire shape changes.
 
+## Secret capture tool
+
+Since 0.46.0 (#5703, [decision](../decisions/host-secret-relay.md)), new
+interactive sessions on both backends register `request_secret` (Claude:
+`mcp__brain-ui__request_secret`). The host pins it per session, as it pins the
+Calendar tools: a session opened before it keeps its roster and retained
+append on resume. The tool is in a new session's roster whether or not any
+secret is stored. Voice and no-grant turns refuse it at call time, and
+autonomous turns do not register it.
+
+- **Input.** `{ name, purpose, origins, placement? }`.
+  - `name` matches `^[A-Z][A-Z0-9_]{0,63}$`.
+  - `purpose` is 1 to 300 characters.
+  - `origins` holds 1 to 8 exact `https:` origins.
+  - `placement` is `bearer` (the default), `token`, `x-api-key`, `api-key`,
+    `x-auth-token`, `x-access-token` or `private-token`.
+- **What it does.** The owner sees a masked capture card
+  ([wire](wire.md#secret-requests)) and enters the value, which goes straight
+  to the host store over the
+  [secret request route](http.md#secret-capture-answers). Only the human owner can store a
+  value.
+- **Result.** The host composes it, never the client: `{"name","stored":true}`
+  or `{"name","stored":false,"reason":"declined"}`. It never holds the value.
+  An unusable store, a turn without a capable client, or a withdrawn request
+  is a tool error naming the reason.
+- **Brief.** A new session's retained append gains the fixed
+  credentials text. It names the tool and the secret relay, says where a
+  credential must not go, and says what to do when one is pasted.
+
 ## Host Calendar tools (additive, 0.46.0, #4222)
 
 For new interactive sessions, both backends register three more tools after the

@@ -1,6 +1,7 @@
 import {
   SAFETY_READ_CAPABILITIES,
   IMAGE_MARKUP_CAPABILITY,
+  SECRET_CAPTURE_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createHash } from "node:crypto";
 import { upgradeWebSocket, websocket } from "hono/bun";
@@ -433,6 +434,11 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
       // draw (#3975): once the last of those leaves, nobody can answer it.
       host.coordinator.drainMarkup(
         (p) => !host.clients.anyDeclares(IMAGE_MARKUP_CAPABILITY, p.principalId),
+        "Client disconnected",
+      );
+      // The same for a secret card (#5703): only a capable client of its principal can answer it.
+      host.coordinator.drainSecrets(
+        (p) => !host.clients.anyDeclares(SECRET_CAPTURE_CAPABILITY, p.principalId),
         "Client disconnected",
       );
       // Only a connection of the turn's account can answer it (#4594).

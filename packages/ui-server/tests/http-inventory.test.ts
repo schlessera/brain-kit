@@ -48,6 +48,7 @@ test("real app method/path inventory equals the complete classified HTTP specifi
         "/api/graph/*",
         "/api/internal/inbox/poke",
         "/api/journal/configuration-coverage",
+        "/api/secret-requests/*",
         "/api/secrets",
         "/api/secrets/*",
         "/api/sessions/:id/google/*",

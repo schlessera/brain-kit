@@ -62,6 +62,8 @@ interface Snapshot {
   calendarWrites?: true;
   calendarInvitations?: true;
   calendarFreeBusyGuidance?: true;
+  /** The session opened with the secret capture card (#5703); one retained before it never gains it. */
+  secretTools?: true;
   delivered: SessionPromptFacts;
   /** Once-per-chat facts queued for the next turn and not yet acknowledged (#5715). */
   oncePending?: SessionPromptFacts;
@@ -89,6 +91,7 @@ const OWN_KEYS = new Set([
   "calendarWrites",
   "calendarInvitations",
   "calendarFreeBusyGuidance",
+  "secretTools",
 ]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -196,10 +199,16 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       if (state.calendarInvitations !== true) return "no-guests";
       return state.calendarFreeBusyGuidance === true ? true : "invitations";
     },
+    // Like the Calendar roster, kept beside the first append (#5703): a session
+    // retained before the secret capture card keeps its roster and brief.
+    secretTools(): boolean {
+      return read().secretTools === true;
+    },
     retainAppend(
       candidate: string,
       initialFacts: SessionPromptFacts = {},
       calendarTools = false,
+      secretTools = false,
     ): string {
       const state = read();
       if (state.append === undefined) {
@@ -210,6 +219,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
           state.calendarInvitations = true;
           state.calendarFreeBusyGuidance = true;
         }
+        if (secretTools) state.secretTools = true;
         state.delivered = { ...initialFacts };
         write(state);
       }

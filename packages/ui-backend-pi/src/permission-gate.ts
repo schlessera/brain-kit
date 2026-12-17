@@ -102,6 +102,8 @@ const INTERACTIVE_GRANT_SURFACE_TOOLS: ReadonlySet<string> = new Set([
   ...Object.values(APIFY_TOOL_NAMES),
   GITHUB_TOOL_NAMES.create,
   GITHUB_TOOL_NAMES.comment,
+  // The secret capture card (#5703) needs someone to read it and type.
+  "request_secret",
 ]);
 
 /** Bridge method required by each registered bridge tool. */
@@ -136,6 +138,7 @@ const PI_TOOL_BRIDGE_HANDLERS: Readonly<Record<string, string>> = {
   ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
   // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
   ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
+  request_secret: "requestSecret",
 };
 
 const ROUTED_APPLICATION_TOOL_NAMES: ReadonlySet<string> = new Set([

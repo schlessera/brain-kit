@@ -29,6 +29,25 @@ test("the exact first append survives changed candidates and a reopened store", 
     "fixed\n  bytes\n",
   );
 });
+test("the secret capture card's membership stays with the first append (#5703)", () => {
+  // A session retained before the card: a later candidate that would list it changes nothing.
+  const prior = fixture().store;
+  prior().retainAppend("Odysseus keeps the old brief.", {}, true);
+  expect(prior().retainAppend("request_secret", {}, true, true)).toBe(
+    "Odysseus keeps the old brief.",
+  );
+  expect(prior().secretTools(), "SECRET_RETAINED_SESSION_KEEPS_ROSTER").toBe(false);
+  // A new session opened with it keeps it, whatever later candidates say.
+  const current = fixture().store;
+  current().retainAppend("Odysseus checks Ithaca.", {}, true, true);
+  current().retainAppend("Another brief");
+  expect(current().secretTools(), "SECRET_NEW_SESSION_ROSTER").toBe(true);
+  expect(current().calendarRoster()).toBe(true);
+  // A caller cannot overwrite the pin through the carried-keys door.
+  expect(() => current().retained(["secretTools"], () => ({ secretTools: undefined }))).toThrow(
+    "Session prompt context keeps its own fields",
+  );
+});
 test("Calendar roster membership stays with the first append, independent of custom wording", () => {
   const prior = fixture().store;
   prior().retainAppend("brain_google_calendar_read");

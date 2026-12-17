@@ -670,6 +670,15 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     shared: false,
     effects: "Refused by the unconfigured host secret store before any write.",
   },
+  "POST /api/secret-requests/:requestId": {
+    shared: true,
+    effects:
+      "No open secret request: refused before the body is read; no coordinator, store or database change.",
+  },
+  "POST /api/secret-requests/:requestId/decline": {
+    shared: true,
+    effects: "No open secret request: refused with no coordinator change.",
+  },
   "PUT /api/settings/voice": {
     shared: false,
     effects:

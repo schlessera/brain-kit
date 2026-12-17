@@ -1308,6 +1308,8 @@ export type ServerMessage =
   | ServerLocationRequest
   | ServerMaskRequest
   | ServerMarkupRequest
+  | ServerSecretRequest
+  | ServerSecretRequestClosed
   | ServerActivitySnapshot
   | ServerActivityDelta
   | ServerMessageBlocks
@@ -3728,6 +3730,14 @@ export const ATTACHMENT_READS_CAPABILITY = "attachmentReads";
 export const IMAGE_MARKUP_CAPABILITY = "imageMarkup";
 
 /**
+ * `client_hello` capability (#5703): this client shows the secret capture
+ * card for a `secret_request` and posts the owner's value to the host's
+ * secret request route. A host asks only when a connected client of the
+ * turn's principal declares it, and `request_secret` refuses otherwise.
+ */
+export const SECRET_CAPTURE_CAPABILITY = "secretCapture";
+
+/**
  * One recorded `read_attachment` call of a session (#3589): what the agent
  * read of one original, never the text. UI evidence only; it never reaches a
  * provider.
@@ -4189,6 +4199,54 @@ export interface ServerMarkupRequest extends SessionScoped {
    * the request is open and the source still has the hash the server bound.
    */
   sourcePath: string;
+}
+
+/**
+ * Server → Client (#5703). The agent called `request_secret`: show the masked
+ * capture card. Only the turn's principal's connections that declared
+ * {@link SECRET_CAPTURE_CAPABILITY} receive it.
+ *
+ * The value never travels on the socket. The browser posts it as
+ * `{ "value": "..." }` to `submitPath` (`POST`, relative to the API base, with
+ * this frame's `turnId` as a query parameter) and declines with a `POST` to
+ * `declinePath`. Only the host's human owner may store; the host composes the
+ * tool's result itself. The host sends `secret_request_closed` once the
+ * request is answered, declined or withdrawn, to every connection it sent
+ * the card to.
+ */
+export interface ServerSecretRequest extends SessionScoped {
+  type: "secret_request";
+  requestId: string;
+  /** The secret's name, `^[A-Z][A-Z0-9_]{0,63}$`. */
+  name: string;
+  /** One line from the agent: what the secret is for. Untrusted text. */
+  purpose: string;
+  /** The exact `https:` origins the secret will be bound to. */
+  origins: string[];
+  /** The header the host will place it in (`bearer`, `token`, `x-api-key`, ...). */
+  placement: string;
+  /**
+   * The binding of a secret the host already holds under this name, which
+   * storing replaces; null when there is none or the store could not say.
+   * Never a value.
+   */
+  existing: { origins: string[]; placement: string; updatedAt: string } | null;
+  /** Relative to the API base: `/secret-requests/<requestId>`. */
+  submitPath: string;
+  /** Relative to the API base: `/secret-requests/<requestId>/decline`. */
+  declinePath: string;
+}
+
+/**
+ * Server → Client (#5703). The secret request is over: the owner stored a
+ * value (`stored`), declined it (`declined`), or the host withdrew it
+ * because the turn ended or no client could answer (`withdrawn`). The card
+ * closes; it carries no value.
+ */
+export interface ServerSecretRequestClosed extends SessionScoped {
+  type: "secret_request_closed";
+  requestId: string;
+  outcome: "stored" | "declined" | "withdrawn";
 }
 
 /** Client → Server (#3975). The user closed the markup editor, or it could not run. */

@@ -49,6 +49,7 @@ export "./internal" (./src/internal.ts)
   type InferenceTimingMark
   type LaunchedWorker
   MAINTENANCE_HOME
+  MAX_SECRET_RESPONSE_BYTES
   type MaintenanceCommand
   type MaintenanceHost
   type MaintenanceResult
@@ -79,9 +80,21 @@ export "./internal" (./src/internal.ts)
   type ProviderRelayReceipt
   type ProviderRelayRefusal
   REFERENCE_POOL_CHECKPOINT_BYTES
+  type RelaySecret
   type RemovalRun
   type Reservation
   type RetainedCleanup
+  SECRET_PLACEMENTS
+  SECRET_PLACEMENT_NAMES
+  SECRET_RELAY_METHODS
+  SECRET_RELAY_NAME_HEADER
+  SECRET_RELAY_ORIGIN_HEADER
+  SECRET_RELAY_SOCKET_ENV
+  SECRET_RELAY_SOCKET_NAME
+  type SecretPlacement
+  type SecretRelay
+  type SecretRelayOptions
+  type SecretRelayRefusal
   type SessionRetirement
   type SessionRetirementOptions
   type StateLedger
@@ -105,6 +118,7 @@ export "./internal" (./src/internal.ts)
   WORKER_INFERENCE_SOCKET
   WORKER_REFERENCE_ROOT
   WORKER_SCRATCH
+  WORKER_SECRET_RELAY_SOCKET
   WORKER_STATE
   WORKER_STATE_BYTES_ENV
   WORKER_TMP_MOUNT_ROOTS
@@ -172,7 +186,9 @@ export "./internal" (./src/internal.ts)
   inferenceRefusalText
   invalidateWorkerHostOnLaunchFailure
   invalidateWorkerHostQualification
+  isExactSecretOrigin
   isManagedWorkerStartupView
+  isSecretName
   kernelEnforcesPermissions
   kernelRealpath
   launchAgentWorker
@@ -239,11 +255,13 @@ export "./internal" (./src/internal.ts)
   rootBindBarrier
   runMaintenanceWorker
   runMaintenanceWorkerSync
+  secretNeedles
   securePrivateSocket
   setNativeStageDeletionSink
   startEgressProxy
   startInferenceRelay
   startProviderRelay
+  startSecretRelay
   takeAdmissionWalk
   turnTempLeftFact
   turnTempLeftovers

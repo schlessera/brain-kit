@@ -48,6 +48,7 @@ import {
   REFERENCE_ACTIONS,
   REFERENCE_SCENARIOS,
   TOOL_SCENARIOS,
+  SECRET_CALLS,
   hostToolHandlers,
 } from "../../../../tests/fixtures/provider-history-scenarios.js";
 
@@ -197,6 +198,13 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
                     id: `toolu_odysseus_${turnIndex}`,
                     name: "mcp__brain-ui__brain_google_gmail_search",
                     input: { query: "loom", view: "structured" },
+                  }
+                : scenario === "secret"
+                ? {
+                    type: "tool_use",
+                    id: `toolu_odysseus_${turnIndex}`,
+                    name: "mcp__brain-ui__request_secret",
+                    input: SECRET_CALLS[turnIndex],
                   }
                 : scenario === "immutable"
                   ? {
@@ -917,6 +925,7 @@ const STANDARD_SCENARIOS = [
   "datatree",
   "compute",
   "google",
+  "secret",
   "safety",
   "retained",
   "retained_read",

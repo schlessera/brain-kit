@@ -40,3 +40,5 @@ export { handleWebTool } from "./web.js";
 export { handleGithubTool } from "./github.js";
 
 export { handleGoogleTool } from "./google.js";
+
+export { handleRequestSecret } from "./secret.js";

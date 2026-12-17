@@ -996,6 +996,22 @@ const checks: Record<string, Check> = {
     status: 503,
     body: { reason: "home_unset" },
   },
+  // No secret card is open on a fresh mount: both reach their handler and find none (#5703).
+  "POST /api/secret-requests/:requestId": {
+    path: "/api/secret-requests/secret-00000000-0000-4000-8000-000000000001?turnId=harbour-turn",
+    init: json("POST", { value: "odysseus-fixture-value" }),
+    status: 404,
+    body: { error: "secret_request_not_found" },
+    verify: async (r) => {
+      expect(r.headers.get("cache-control")).toBe("private, no-store");
+    },
+  },
+  "POST /api/secret-requests/:requestId/decline": {
+    path: "/api/secret-requests/secret-00000000-0000-4000-8000-000000000001/decline?turnId=harbour-turn",
+    init: { method: "POST" },
+    status: 404,
+    body: { error: "secret_request_not_found" },
+  },
   "PUT /api/settings/voice": {
     init: json("PUT", {
       defaultProvider: null,

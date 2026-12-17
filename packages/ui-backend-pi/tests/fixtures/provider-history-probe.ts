@@ -24,6 +24,7 @@ import {
   REFERENCE_ACTIONS,
   REFERENCE_SCENARIOS,
   TOOL_SCENARIOS,
+  SECRET_CALLS,
   hostToolHandlers,
 } from "../../../../tests/fixtures/provider-history-scenarios.js";
 
@@ -59,6 +60,7 @@ const STANDARD_SCENARIOS = [
   "datatree",
   "compute",
   "google",
+  "secret",
   "safety",
   "retained",
   "retained_read",
@@ -120,6 +122,8 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
                 ? "brain_compute_status"
                 : scenario === "google"
                 ? "brain_google_gmail_search"
+                : scenario === "secret"
+                ? "request_secret"
                 : scenario === "immutable"
                   ? "reference_read"
                   : scenario === "freshness"
@@ -135,6 +139,8 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
                 ? { job: "cj_ithaca" }
                 : scenario === "google"
                 ? { query: "loom", view: "structured" }
+                : scenario === "secret"
+                ? SECRET_CALLS[turnIndex]
                 : scenario === "immutable"
                   ? {
                       repository: "https://github.com/odysseus/ithaca",

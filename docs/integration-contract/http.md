@@ -781,6 +781,24 @@ exact `Origin`. Responses are `private, no-store`.
     store is `503` with the status reason.
 - `DELETE /api/secrets/:name` returns `204`, or `404` `not_found`.
 
+### Secret capture answers
+
+Since 0.46.0 (#5703), one open [`secret_request`](wire.md#secret-requests) is
+answered over HTTP, never on the socket. Both routes need the request's own
+principal, its exact `turnId` query parameter and the browser's exact
+`Origin`, and both answer `private, no-store`. An unknown or foreign request
+is `404` `secret_request_not_found`.
+
+- `POST /api/secret-requests/:requestId` with `{ "value" }` stores the value
+  under the request's name, origins and placement, and returns
+  `{ stored: true, name, created }`.
+  - Only the human owner may store. Any other principal gets `403`.
+  - A refused value leaves the request open. The refusals are the
+    [host secret routes'](#host-secrets) value and store refusals, plus `409`
+    `secret_request_busy` while a store of the same request is in progress.
+- `POST /api/secret-requests/:requestId/decline` settles the request as
+  declined and returns `{ declined: true }`.
+
 ### A chat's safety history belongs to its account (additive, #3952)
 
 A turn, a safety read (`GET /api/sessions/:id/safety`, WS `safety_read`) and

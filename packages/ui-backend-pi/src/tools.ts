@@ -6,6 +6,7 @@ import {
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
+  REQUEST_SECRET_TOOL_NAME,
   WEB_TOOL_NAME_LIST,
 } from "@schlessera/brain-ui-sdk/server";
 /**
@@ -150,6 +151,7 @@ export interface BrainToolDeps {
     github?: boolean;
     google?: boolean;
     calendarTools?: CalendarRoster;
+    secretTools?: boolean;
   };
 }
 
@@ -228,6 +230,9 @@ export const TOOL_RISK: Record<string, RiskClass> = {
   brain_google_gmail_send: "mutate",
   // Echoes the block it was given; the surface draws it. Touches nothing.
   show_block: "read",
+  // The secret capture card (#5703): the host writes only its secret store,
+  // outside the brain, and only once the owner enters a value: the card is the approval.
+  request_secret: "read",
   // Writes a mask PNG next to its image, but the approval is the mask editor
   // itself — nothing happens unless the user paints and confirms.
   request_image_mask: "mutate",
@@ -296,6 +301,9 @@ export const DEFAULT_PI_ALLOWED_TOOLS: readonly string[] = [
   // ruling 6), and asks on its own card where one is needed; a tool card
   // would ask twice and offer a rememberable grant.
   ...GOOGLE_TOOL_NAMES,
+  // The secret capture card (#5703): the owner's typed value is the decision;
+  // a tool card would ask twice. Voice and no-grant turns refuse before the host.
+  REQUEST_SECRET_TOOL_NAME,
   // pi-subagents (recommended fan-out extension) — parity with Claude's
   // auto-allowed Agent tool. NOTE: a child agent's own tool calls run inside
   // pi's child session with that agent's declared tools, NOT through this

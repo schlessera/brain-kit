@@ -3077,6 +3077,35 @@ from those records. Until a session's records arrive, a sent row claims neither
 
 <a id="markup-requests-additive-0450-3975"></a>
 
+### Secret requests
+
+Since 0.46.0 (#5703), `request_secret` ([MCP](mcp.md#secret-capture-tool))
+shows the masked capture card. Only the request and its close travel on the
+socket; the value never does.
+
+- **`client_hello.capabilities.secretCapture: true`**
+  (`SECRET_CAPTURE_CAPABILITY`) says the connection shows the card and posts
+  the answer. A host asks only when a connection of the turn's principal
+  declared it, and refuses the tool otherwise. The SDK's `BrainUiClient`
+  declares it.
+- **`secret_request`** `{ type: "secret_request", requestId, name, purpose,
+  origins, placement, existing, submitPath, declinePath, sessionId?,
+  turnId? }`.
+  - `existing` is `{ origins, placement, updatedAt }` for a secret the host
+    already holds under that name, which storing replaces. It is null
+    otherwise, and it never holds a value.
+  - `submitPath` is `/secret-requests/<requestId>` and `declinePath` is
+    `/secret-requests/<requestId>/decline`, both relative to the API base.
+  - `requestId` is unguessable (`secret-<uuid>`).
+  - `purpose` is the agent's text. Show it as untrusted.
+- **The answer** is `POST <api base><submitPath>?turnId=<turnId>` with
+  `{ "value" }`, or `POST <api base><declinePath>?turnId=<turnId>`. A refused
+  value leaves the request open, so the card stays up with the route's reason.
+- **`secret_request_closed`** `{ type: "secret_request_closed", requestId,
+  outcome: "stored" | "declined" | "withdrawn", sessionId?, turnId? }` closes
+  the card on every connection that received it. A request is withdrawn when
+  its turn ends or the last capable connection of its principal disconnects.
+
 ### Markup requests (additive, 0.45.0, #3975)
 
 `request_image_markup` ([MCP](mcp.md#hosted-markup-layer-application-additive-0450-3975))

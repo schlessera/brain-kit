@@ -20,6 +20,7 @@ import {
   toolBriefLines,
   type BridgeToolName,
 } from "../tool-contracts/index.js";
+import { REQUEST_SECRET_CONTRACT } from "../tool-contracts/secret.js";
 import { WEB_TOOL_UNAVAILABLE_FEATURES, type WebSearchBrief } from "./web-search.js";
 
 /**
@@ -286,6 +287,7 @@ function toolSection(
   webTools?: boolean,
   githubTools?: GithubToolsBrief,
   googleTools?: GoogleToolsBrief,
+  secretTool?: string,
 ): string {
   const lines = toolBriefLines(
     BRIDGE_TOOL_CONTRACTS,
@@ -294,6 +296,8 @@ function toolSection(
   if (webTools) lines.push(webToolsLine());
   if (githubTools) lines.push(githubToolsLine(githubTools));
   if (googleTools) lines.push(googleToolsLine(googleTools));
+  // The secret capture card (#5703): fixed text, new sessions only.
+  if (secretTool) lines.push(REQUEST_SECRET_CONTRACT.brief(secretTool));
   if (webSearch) lines.push(webSearchLine(webSearch));
   return lines.length ? `\n${lines.join("\n")}` : "";
 }
@@ -522,10 +526,15 @@ export function buildSystemPromptAppend(
     githubTools?: GithubToolsBrief;
     /** The session lists the host Gmail tools (#4207) under these names; the brief sends Gmail through them. */
     googleTools?: GoogleToolsBrief;
+    /**
+     * The session lists the secret capture card (#5703) under this name; the
+     * brief says where credentials never go and what to do with a pasted one.
+     */
+    secretTool?: string;
   } = {},
 ): string {
   const device = opts.client ? describeClient(opts.client) : UNKNOWN_DEVICE;
-  return `${BRAIN_UI_SYSTEM_PROMPT_APPEND}${turnLifecycleSection(opts.turnBudgetMs, opts.execution)}${toolSection(opts.tools ?? {}, opts.webSearch, opts.webTools, opts.githubTools, opts.googleTools)}
+  return `${BRAIN_UI_SYSTEM_PROMPT_APPEND}${turnLifecycleSection(opts.turnBudgetMs, opts.execution)}${toolSection(opts.tools ?? {}, opts.webSearch, opts.webTools, opts.githubTools, opts.googleTools, opts.secretTool)}
 
 # Who is reading
 

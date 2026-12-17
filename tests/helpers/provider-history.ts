@@ -21,6 +21,8 @@ export interface HistoryCapture {
   voiceRefusal?: { message: string; before: number; after: number };
   /** Host calls a backend's reference tools made, as the host received them (#2432). */
   calls?: unknown[];
+  /** #5703: what the host's secret handler stored, by name, as the owner entered it. */
+  stored?: Record<string, string>;
   /** Digests of the tool roster a backend assembled for each turn, where the client may replay an earlier one. */
   rosters?: (string | null)[];
   /** #5715: the once-per-chat facts still queued in the session's prompt context after its last turn. */

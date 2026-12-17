@@ -39,6 +39,8 @@ const HOST_READS: ReadonlySet<string> = new Set([
   "ask_user_rank",
   "ask_user_form",
   "get_current_location",
+  // The secret capture card (#5703) asks the client and writes only the host secret store, outside the brain root.
+  "request_secret",
   "brain_google_gmail_search",
   "brain_google_gmail_read",
   "brain_google_gmail_modify",

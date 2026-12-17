@@ -259,6 +259,11 @@ export {
 export { AgentOrbit, type AgentOrbitProps, type OrbitAgent } from "./agents/AgentOrbit.js";
 export { AgentRunCard, type AgentRunCardProps, type AgentRunTool } from "./agents/AgentRunCard.js";
 export {
+  SecretCaptureCard,
+  secretPlacementLabel,
+  type SecretCaptureCardProps,
+} from "./agents/SecretCaptureCard.js";
+export {
   GraphView,
   type GraphEdge,
   type GraphLegendItem,

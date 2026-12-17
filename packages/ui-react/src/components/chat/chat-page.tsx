@@ -43,6 +43,7 @@ import { useWebSocket } from "../../hooks/use-websocket.js";
 import { useTrackerSeen } from "../../hooks/use-tracker-seen.js";
 import { useMaskStore, type MaskRequest } from "../../stores/mask-store.js";
 import { useMarkupStore, type MarkupRequest } from "../../stores/markup-store.js";
+import { useSecretRequestStore, type SecretRequest } from "../../stores/secret-request-store.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { UnconfirmedSends } from "./unconfirmed-sends.js";
@@ -122,6 +123,9 @@ import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { FIRST_CONTROL, focusFirst, openModal } from "../../lib/destination-start.js";
 import { primeClientEnvironment, READING_COLUMN_ATTR } from "../../lib/client-environment.js";
 import { OutgoingSnapshots } from "./outgoing-snapshots.js";
+const LazySecretCaptureHost = eagerLazyChunk(() =>
+  import("../secrets/secret-capture.js").then((m) => ({ default: m.SecretCaptureHost })),
+);
 const LazyMarkupEditorHost = eagerLazyChunk(() =>
   import("../images/markup-editor.js").then((m) => ({ default: m.MarkupEditorHost })),
 );
@@ -385,6 +389,46 @@ function MarkupEditorGate(props: {
       <LazyMarkupEditorHost {...props} />
     </LazyChunkBoundary>
   );
+}
+
+function SecretCaptureGate() {
+  const root = useBrainUiRoot();
+  const request = useSecretRequestStore((s) => s.request);
+  if (!request) return null;
+  return (
+    <LazyChunkBoundary
+      label="secret-capture"
+      variant="dialog"
+      title="Secret for the host"
+      message="Couldn’t load the secret card. Retry when back online, or close to decline."
+      onDismiss={() => {
+        void declineSecretRequestLater(root, request);
+        return true;
+      }}
+    >
+      <LazySecretCaptureHost />
+    </LazyChunkBoundary>
+  );
+}
+
+/**
+ * The chunk that declines did not load: decline over the same route from
+ * here, closing the card only once the host took it.
+ */
+async function declineSecretRequestLater(
+  root: ReturnType<typeof useBrainUiRoot>,
+  request: SecretRequest,
+): Promise<void> {
+  const query = request.turnId ? `?turnId=${encodeURIComponent(request.turnId)}` : "";
+  try {
+    const res = await root.request(`${root.apiBase()}${request.declinePath}${query}`, {
+      method: "POST",
+      cache: "no-store",
+    });
+    if (res.ok || res.status === 404) root.stores.secrets.getState().close(request.requestId);
+  } catch {
+    /* The card stays; the host withdraws it when the turn ends. */
+  }
 }
 
 function HandoffSheetOpened({ sourceSessionId }: { sourceSessionId: string }) {
@@ -1551,6 +1595,7 @@ export function ChatPage() {
       // The other surfaces over Chat, as the seen observer lists them.
       root.stores.mask.getState().request !== null ||
       root.stores.markup.getState().request !== null ||
+      root.stores.secrets.getState().request !== null ||
       root.stores.handoff.getState().sheet !== null;
     if (chat.activeSessionId !== intent.sessionId || covered) {
       opening.current = null;
@@ -1638,6 +1683,9 @@ export function ChatPage() {
                 })
               }
             />
+
+            {/* Secret capture card (#5703): the value is posted to the host, never sent on the socket. */}
+            <SecretCaptureGate />
 
             {/* Subagent drill-in: an overlay stack — chat is the residence, the
           drill-in opens over it and backs out level by level. */}

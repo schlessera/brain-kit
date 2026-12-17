@@ -57,6 +57,7 @@ import {
   GMAIL_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
+  REQUEST_SECRET_TOOL_NAME,
   visibleToolName,
 } from "@schlessera/brain-ui-sdk/server";
 import { createBrainUiMcpServer, ASK_USER_TOOL_NAME } from "./ask-user-tool.js";
@@ -568,6 +569,11 @@ export function computeToolRoster(
     // runtime card would ask twice and offer a rememberable grant.
     if (req.bridge.google)
       allowed.push(...GOOGLE_TOOL_NAMES.map((name) => visibleToolName(name, "claude")));
+    // The secret capture card (#5703): the card is the owner's own decision, so
+    // a runtime card would only ask twice. Voice and no-grant turns keep the
+    // runtime gate, which refuses them before the host is reached.
+    if (req.bridge.requestSecret && !req.noGrantSurface && req.posture !== "voice")
+      allowed.push(visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude"));
     // No side effect and no host handler: the block is part of the answer, and
     // an approval card for drawing a table would be the surface asking
     // permission to answer.
@@ -759,6 +765,8 @@ export function assemblePromptContext(
     ? undefined
     : claudePromptContext(backend.brainPath, contextId, undefined, req.sessionId !== undefined);
   const calendarTools = !!context && (req.sessionId === undefined || context.calendarRoster());
+  // The secret capture card (#5703): a new session lists it; one retained before it never does.
+  const secretTools = !!context && (req.sessionId === undefined || context.secretTools());
   let append: string;
   if (context) {
     append = context.retainAppend(
@@ -784,6 +792,7 @@ export function assemblePromptContext(
             github: true,
             google: true,
             calendarTools,
+            secretTool: secretTools,
           },
           undefined,
         ),
@@ -793,6 +802,7 @@ export function assemblePromptContext(
         .join("\n\n"),
       req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
       Boolean(calendarTools),
+      secretTools,
     );
   } else {
     const brief =
@@ -879,7 +889,7 @@ export function assemblePromptContext(
         );
       }
     : undefined;
-  return { contextId, context, append, prepare, calendarTools };
+  return { contextId, context, append, prepare, calendarTools, secretTools };
 }
 
 function assembleClaudeSdkTurn(
@@ -926,7 +936,7 @@ function assembleClaudeSdkTurn(
   }
   let retained: ReturnType<typeof retainSessionRequestShape> | undefined;
   let bridgeReservation: ReturnType<typeof createBridgedTurnReservation> | undefined;
-  const { contextId, context, append, prepare, calendarTools } = assemblePromptContext(
+  const { contextId, context, append, prepare, calendarTools, secretTools } = assemblePromptContext(
     backend,
     req,
     roster,
@@ -970,10 +980,13 @@ function assembleClaudeSdkTurn(
     },
   );
   const subscriptionOnly = profile.billing !== "api";
-  const allowed =
-    context && !calendarTools
-      ? roster.allowed.filter((name) => !name.startsWith("mcp__brain-ui__brain_google_calendar_"))
-      : roster.allowed;
+  const secretToolName = visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude");
+  const allowed = roster.allowed.filter(
+    (name) =>
+      !(context && !calendarTools && name.startsWith("mcp__brain-ui__brain_google_calendar_")) &&
+      // Only a session that lists the card may auto-allow it (#5703).
+      !(!secretTools && name === secretToolName),
+  );
   const sdkOptions: Options = {
     ...(req.autonomous ? { persistSession: false } : {}),
     // Only the server's own MCP server; no project .mcp.json, user or plugin
@@ -1093,9 +1106,17 @@ function assembleClaudeSdkTurn(
   // bodies also return model-readable errors instead of acquiring authority.
   let assembledTools: unknown[] | undefined;
   sdkOptions.mcpServers = {
-    "brain-ui": turnMcpServer(backend, req, roster, turnTemp, calendarTools, (tools) => {
-      assembledTools = tools;
-    }),
+    "brain-ui": turnMcpServer(
+      backend,
+      req,
+      roster,
+      turnTemp,
+      calendarTools,
+      secretTools,
+      (tools) => {
+        assembledTools = tools;
+      },
+    ),
   };
   const brainTools =
     retained?.brainBridge === 1
@@ -1329,6 +1350,7 @@ function turnMcpServer(
   roster: ClaudeToolRoster,
   turnTemp: TurnTempAccess,
   calendarTools: CalendarRoster,
+  secretTools: boolean,
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1369,6 +1391,8 @@ function turnMcpServer(
     ...(!req.autonomous ? { google: req.bridge, calendarTools } : {}),
     // Every interactive session, with or without attachments, so a file never changes the roster.
     ...(!req.autonomous ? { attachments: req.bridge } : {}),
+    // Every new interactive session, whether or not the host holds a secret (#5703).
+    ...(!req.autonomous && secretTools ? { secret: req.bridge } : {}),
     ...(turnTempTool
       ? {
           turnTemp: createTurnTempTool(turnTemp, (event) => {
@@ -1477,6 +1501,7 @@ function buildAppend(
     github: boolean;
     google: boolean;
     calendarTools?: CalendarRoster;
+    secretTool?: boolean;
   },
   turnBudgetMs: number | undefined,
 ): string {
@@ -1518,6 +1543,10 @@ function buildAppend(
                 : undefined,
             },
           }
+        : {}),
+      // The secret capture card (#5703), in every new interactive roster.
+      ...(tools.secretTool
+        ? { secretTool: visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude") }
         : {}),
       tools: {
         policyChange: tools.policyChange ? "mcp__brain-ui__propose_policy_change" : undefined,

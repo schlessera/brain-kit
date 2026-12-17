@@ -225,3 +225,23 @@ export type {
   GmailMessageBody,
   GooglePolicyEdit,
 } from "./google.js";
+
+export {
+  REQUEST_SECRET_CONTRACT,
+  REQUEST_SECRET_DEFAULT_PLACEMENT,
+  REQUEST_SECRET_DESCRIPTION,
+  REQUEST_SECRET_INPUT_SCHEMA,
+  REQUEST_SECRET_MAX_ORIGINS,
+  REQUEST_SECRET_NAME_PATTERN,
+  REQUEST_SECRET_PAYLOAD_SCHEMA,
+  REQUEST_SECRET_PLACEMENTS,
+  REQUEST_SECRET_PURPOSE_MAX,
+  REQUEST_SECRET_TOOL_NAME,
+  isExactHttpsOrigin,
+} from "./secret.js";
+export type {
+  RequestSecretCall,
+  RequestSecretInput,
+  RequestSecretPayload,
+  RequestSecretPlacement,
+} from "./secret.js";

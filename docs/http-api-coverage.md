@@ -178,6 +178,8 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/secrets` | `mounted supported handler: GET /api/secrets` | HS |
 | `PUT /api/secrets/:name` | `mounted supported handler: PUT /api/secrets/:name` | HS |
 | `DELETE /api/secrets/:name` | `mounted supported handler: DELETE /api/secrets/:name` | HS |
+| `POST /api/secret-requests/:requestId` | `mounted supported handler: POST /api/secret-requests/:requestId` | HS |
+| `POST /api/secret-requests/:requestId/decline` | `mounted supported handler: POST /api/secret-requests/:requestId/decline` | HS |
 | `GET /api/settings/voice` | `mounted supported handler: GET /api/settings/voice` | VP, LV |
 | `PUT /api/settings/voice` | `mounted supported handler: PUT /api/settings/voice` | VP, LV |
 | `GET /api/voice/dictation/settings` | `mounted supported handler: GET /api/voice/dictation/settings` | R |

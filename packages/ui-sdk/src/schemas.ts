@@ -154,6 +154,8 @@ import type {
   ServerLocalExchangeResult,
   ServerLocationRequest,
   ServerMarkupRequest,
+  ServerSecretRequest,
+  ServerSecretRequestClosed,
   ServerMaskRequest,
   ServerMessage,
   ServerMessageBlocks,
@@ -365,6 +367,8 @@ import {
   serverLocationRequestSchema as raw_serverLocationRequestSchema,
   serverMaskRequestSchema as raw_serverMaskRequestSchema,
   serverMarkupRequestSchema as raw_serverMarkupRequestSchema,
+  serverSecretRequestSchema as raw_serverSecretRequestSchema,
+  serverSecretRequestClosedSchema as raw_serverSecretRequestClosedSchema,
   serverActivitySnapshotSchema as raw_serverActivitySnapshotSchema,
   serverActivityDeltaSchema as raw_serverActivityDeltaSchema,
   serverMessageBlocksSchema as raw_serverMessageBlocksSchema,
@@ -669,6 +673,10 @@ export const serverLocationRequestSchema: z.ZodType<ServerLocationRequest> =
 export const serverMaskRequestSchema: z.ZodType<ServerMaskRequest> = raw_serverMaskRequestSchema;
 export const serverMarkupRequestSchema: z.ZodType<ServerMarkupRequest> =
   raw_serverMarkupRequestSchema;
+export const serverSecretRequestSchema: z.ZodType<ServerSecretRequest> =
+  raw_serverSecretRequestSchema;
+export const serverSecretRequestClosedSchema: z.ZodType<ServerSecretRequestClosed> =
+  raw_serverSecretRequestClosedSchema;
 export const serverActivitySnapshotSchema: z.ZodType<ServerActivitySnapshot> =
   raw_serverActivitySnapshotSchema;
 export const serverActivityDeltaSchema: z.ZodType<ServerActivityDelta> =

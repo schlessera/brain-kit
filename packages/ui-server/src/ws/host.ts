@@ -185,6 +185,8 @@ export interface WsHostOptions {
   cliProviderOrigins?: ReadonlyMap<string, readonly string[]>;
   /** @internal The host secret store and the owner's private ranges, for each interactive turn's secret relay (#5703). */
   secretRelay?: HostSecretRelaySource;
+  /** @internal The host secret store the capture card writes to (#5703); absent, `request_secret` refuses. */
+  secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
   /** Concrete contained staging root for track attachments; absent refuses the new path. */
   brainPath?: string;
   /** @internal Where the application route evaluates the brain's own code (#1648). */
@@ -418,6 +420,7 @@ export class WsHost {
   readonly budgets?: import("../brain/turn-budgets.js").TurnBudgets;
   readonly cliProviderOrigins?: ReadonlyMap<string, readonly string[]>;
   readonly secretRelay?: HostSecretRelaySource;
+  readonly secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
   /** @internal Host wiring (#1053). */
   readonly failureReplay: FailureReplay;
   readonly askUserFormLimits: AskUserFormLimits;
@@ -544,6 +547,7 @@ export class WsHost {
     this.budgets = options.budgets;
     this.cliProviderOrigins = options.cliProviderOrigins;
     this.secretRelay = options.secretRelay;
+    this.secretStore = options.secretStore;
     this.askUserFormLimits = resolveAskUserFormLimits(options.askUserFormLimits);
     this.clients = new ClientSet(options.wsMaxConnections, (principalIds) => {
       this.coordinator.invalidateAuthorizations(principalIds);

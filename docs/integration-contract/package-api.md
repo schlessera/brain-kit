@@ -853,6 +853,45 @@ The CLI's PNG, JPEG and WebP header reader moves to
 `ImageHeader`), which has no compatibility promise. The images module
 re-exports it under its existing names, so its behaviour is unchanged.
 
+## Secret capture tool
+
+Since 0.46.0 (#5703), the packages export what the
+[`request_secret` tool](mcp.md#secret-capture-tool) needs:
+
+- `@schlessera/brain-ui-sdk` (`/server` and `/client`):
+  - `REQUEST_SECRET_TOOL_NAME`, `REQUEST_SECRET_DESCRIPTION`,
+    `REQUEST_SECRET_INPUT_SCHEMA`, `REQUEST_SECRET_PAYLOAD_SCHEMA` and
+    `REQUEST_SECRET_CONTRACT`;
+  - the limits and defaults `REQUEST_SECRET_NAME_PATTERN`,
+    `REQUEST_SECRET_MAX_ORIGINS` (8), `REQUEST_SECRET_PURPOSE_MAX` (300),
+    `REQUEST_SECRET_PLACEMENTS` and `REQUEST_SECRET_DEFAULT_PLACEMENT`
+    (`bearer`);
+  - `isExactHttpsOrigin`;
+  - the types `RequestSecretInput`, `RequestSecretCall`,
+    `RequestSecretPayload` and `RequestSecretPlacement`.
+
+  The contract is not in `BRIDGE_TOOL_CONTRACTS`: like the Calendar tools,
+  it is pinned per session.
+- `@schlessera/brain-ui-sdk/server`: `BackendBridge.requestSecret?(call)`, the
+  host-owned card. It resolves with `{ name, stored, reason? }` and never
+  with a value. The experimental toolkit helper
+  `handleRequestSecret(input, bridge)` validates the input, refuses when the
+  callback is absent, and composes the tool's text from the name and outcome
+  alone.
+- `@schlessera/brain-ui-sdk/protocol`: `ServerSecretRequest`,
+  `ServerSecretRequestClosed` and `SECRET_CAPTURE_CAPABILITY`. `/schemas`
+  gains `serverSecretRequestSchema` and `serverSecretRequestClosedSchema`.
+  `BrainUiClient`'s `client_hello` declares `secretCapture: true`.
+- `@schlessera/brain-ui-kit`: `SecretCaptureCard` and `secretPlacementLabel`.
+  `SecretCaptureCardProps` takes `name`, `purpose`, `origins`, `placement`,
+  an optional `existing` binding, `onStore(value): Promise<void>` and
+  `onDecline()`. The card is presentational: no client, fetch or store. Its
+  input is masked and never autocompleted, and it is cleared once
+  `onStore` is called.
+- `@schlessera/brain-ui-server`: `createApp` mounts the host secret routes and
+  the capture answer routes, and gives interactive Claude and pi turns
+  `requestSecret` and the per-turn secret relay.
+
 ## UI-kit Google approval lists (additive, 0.46.0, #4212)
 
 `@schlessera/brain-ui-kit` exports two presentational lists for revoking

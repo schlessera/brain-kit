@@ -513,6 +513,8 @@ export "." (./src/index.ts)
   type ScreenHeaderVariant
   SearchResultCard
   type SearchResultCardProps
+  SecretCaptureCard
+  type SecretCaptureCardProps
   SessionStrip
   type SessionStripProps
   SideRail
@@ -695,6 +697,7 @@ export "." (./src/index.ts)
   projectionReasonText
   registrableDomain
   revealInvisibles
+  secretPlacementLabel
   storageUnknownReason
   thresholdsValid
   tickLayout
@@ -4486,6 +4489,21 @@ signatures (every public export and the types it is made of)
         index?: number;
         onClick?: () => void;
     }
+  SecretCaptureCard (packages/ui-kit/src/agents/SecretCaptureCard.tsx)
+    export function SecretCaptureCard(p: SecretCaptureCardProps): import("react").JSX.Element;
+  SecretCaptureCardProps (packages/ui-kit/src/agents/SecretCaptureCard.tsx)
+    export interface SecretCaptureCardProps {
+        name: string;
+        purpose: string;
+        origins: readonly string[];
+        placement: string;
+        existing?: {
+            origins: readonly string[];
+            placement: string;
+        } | null;
+        onStore: (value: string) => Promise<void>;
+        onDecline: () => void;
+    }
   SessionStrip (packages/ui-kit/src/chrome/SessionStrip.tsx)
     export function SessionStrip(p: SessionStripProps): import("react").JSX.Element | null;
   SessionStripProps (packages/ui-kit/src/chrome/SessionStrip.tsx)
@@ -5464,6 +5482,8 @@ signatures (every public export and the types it is made of)
     export function registrableDomain(host: string): string;
   revealInvisibles (packages/ui-kit/src/google/reveal-invisibles.ts)
     export function revealInvisibles(text: string): string;
+  secretPlacementLabel (packages/ui-kit/src/agents/SecretCaptureCard.tsx)
+    export function secretPlacementLabel(placement: string): string;
   storageUnknownReason (packages/ui-kit/src/storage/storage-copy.ts)
     export function storageUnknownReason(reason: string | null | undefined): string;
   thresholdsValid (packages/ui-kit/src/storage/capacity-geometry.ts)
