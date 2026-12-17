@@ -1040,3 +1040,83 @@ describe("network approval stability (#4966)", () => {
     }
   });
 });
+
+describe("Network cards raised by a worker command that exits (#5688)", () => {
+  test("three cards expire as operation_cancelled when the worker exits; a child's card lives as long as the child", async () => {
+    const h = await openHarness({ taintSources: ["web_fetch"] });
+    const islands = ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"].map((hostname) =>
+      Bun.serve({ hostname, port: 0, fetch: () => new Response("unreached") }),
+    );
+    // Stamp each frame as the coordinator sends it: the expiry time is when the card left the owner's screen.
+    const sentAt = new Map<string, number>();
+    const send = h.ws.send.bind(h.ws);
+    h.ws.send = (text: string) => {
+      const frame = JSON.parse(text) as ServerMessage;
+      if (frame.type === "tool_resolution") sentAt.set(frame.toolUseId, performance.now());
+      send(text);
+    };
+    const [childIsland, ...parentIslands] = islands;
+    const worker = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures", "connect-burst-worker.ts"),
+        "parent",
+        h.egress.socketPath,
+        childIsland!.url.host,
+        ...parentIslands.map((island) => island.url.host),
+      ],
+      { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
+    );
+    let childPid: number | undefined;
+    try {
+      const reader = worker.stdout.getReader();
+      const ready = new TextDecoder().decode((await reader.read()).value);
+      childPid = Number(/^ready (\d+)/.exec(ready)?.[1]);
+      expect(childPid, "CHILD_STARTED").toBeGreaterThan(0);
+      await waitFor(() => h.cards().length === 4, () => JSON.stringify(h.cards()));
+      const byHost = new Map(h.cards().map((card) => [String(card.input.host), card]));
+      const parentCards = parentIslands.map((island) => byHost.get(island.url.hostname)!);
+      const childCard = byHost.get(childIsland!.url.hostname)!;
+      expect([...parentCards, childCard].every(Boolean), "ONE_CARD_PER_HOST").toBe(true);
+
+      worker.stdin.write("exit\n");
+      worker.stdin.end();
+      expect(await worker.exited, "WORKER_EXIT_CODE").toBe(0);
+      const exitedAt = performance.now();
+      await waitFor(
+        () => parentCards.every((card) => sentAt.has(card.toolUseId)),
+        () => JSON.stringify(h.resolutions()),
+      );
+      for (const card of parentCards) {
+        expect(
+          h.resolutions().find((r) => r.toolUseId === card.toolUseId),
+          "PARENT_CARD_EXPIRES_OPERATION_CANCELLED",
+        ).toMatchObject({ outcome: "expired", expiryCause: "operation_cancelled" });
+        // Product timing on measured time: a card leaves the screen promptly once its socket closed.
+        expect(sentAt.get(card.toolUseId)! - exitedAt, "PARENT_CARD_EXPIRY_BOUND_MS").toBeLessThan(
+          1_000,
+        );
+      }
+      // The child still holds its connection: its question is still open and its card stays.
+      await Bun.sleep(200);
+      expect(sentAt.has(childCard.toolUseId), "CHILD_CARD_PENDING_WHILE_CHILD_LIVES").toBe(false);
+
+      process.kill(childPid, "SIGKILL");
+      const killedAt = performance.now();
+      await waitFor(() => sentAt.has(childCard.toolUseId), () => JSON.stringify(h.resolutions()));
+      expect(
+        h.resolutions().find((r) => r.toolUseId === childCard.toolUseId),
+        "CHILD_CARD_EXPIRES_OPERATION_CANCELLED",
+      ).toMatchObject({ outcome: "expired", expiryCause: "operation_cancelled" });
+      expect(sentAt.get(childCard.toolUseId)! - killedAt, "CHILD_CARD_EXPIRY_BOUND_MS").toBeLessThan(
+        1_000,
+      );
+      childPid = undefined;
+    } finally {
+      if (childPid) process.kill(childPid, "SIGKILL");
+      worker.kill();
+      for (const island of islands) island.stop(true);
+      await h.close();
+    }
+  });
+});
