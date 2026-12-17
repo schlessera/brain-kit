@@ -5,7 +5,7 @@ import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { ChoiceOption } from "../rows/ChoiceOption.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { AskUserOption } from "./AskUserCard.js";
 
 /** One section of a grouped exchange. The binding owns the answers; the kit

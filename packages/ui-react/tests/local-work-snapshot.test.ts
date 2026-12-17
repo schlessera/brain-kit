@@ -412,4 +412,130 @@ describe("a warm resume after a sign-out", () => {
     ).toBeNull();
     expect(work.restore.getState().focusId).toBeNull();
   });
+
+  test("ephemeral React useId() targets are never saved or restored, and open dialogs are not stolen from", async () => {
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    const focused: string[] = [];
+    const elements = new Map<
+      string,
+      { id: string; matches(): boolean; closest(): null; focus(): void }
+    >();
+    const makeEl = (id: string) => ({
+      id,
+      matches: () => false,
+      closest: () => null,
+      focus: () => {
+        focused.push(id);
+      },
+    });
+    for (const id of ["_r_9_", ":r9:", "«r9»", "nav-search"]) elements.set(id, makeEl(id));
+    let activeElement: ReturnType<typeof makeEl> | null = elements.get("_r_9_")!;
+    let dialogOpen = false;
+    const rafQueue: FrameRequestCallback[] = [];
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: {
+        body: {},
+        visibilityState: "visible",
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        get activeElement() {
+          return activeElement;
+        },
+        getElementById: (id: string) => elements.get(id) ?? null,
+        querySelector: (selector: string) =>
+          selector === "dialog[open]" && dialogOpen ? {} : null,
+      },
+    });
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+    try {
+      // 1. Snapshot drops React useId() ids (`_r_9_`, `:r9:`, `«r9»`) and keeps semantic ids.
+      const { work, data } = await harness();
+      for (const ephemeral of ["_r_9_", ":r9:", "«r9»"]) {
+        activeElement = elements.get(ephemeral)!;
+        await work.snapshotNow();
+        const saved = data.get(`${SCOPE}/context`) as { focusId: string | null };
+        expect(saved.focusId, `ephemeral ${ephemeral} is not persisted`).toBeNull();
+      }
+      activeElement = elements.get("nav-search")!;
+      await work.snapshotNow();
+      expect((data.get(`${SCOPE}/context`) as { focusId: string | null }).focusId).toBe(
+        "id:nav-search",
+      );
+
+      // 2. Restore never focuses a previously saved React useId() even if the id matches a mounted element.
+      rafQueue.length = 0;
+      focused.length = 0;
+      await harness({
+        [`${SCOPE}/context`]: {
+          v: 1,
+          sessionId: null,
+          draftId: "draft-1",
+          selectionStart: null,
+          selectionEnd: null,
+          focusId: "id:_r_9_",
+          scroll: null,
+          reviewText: "",
+          tracks: [],
+        },
+      });
+      while (rafQueue.length) rafQueue.shift()!(0);
+      expect(focused, "ephemeral React id is never focused on restore").toEqual([]);
+
+      // 3. Restore cancels instead of stealing focus while a modal dialog is open.
+      dialogOpen = true;
+      rafQueue.length = 0;
+      focused.length = 0;
+      const modalHarness = await harness({
+        [`${SCOPE}/context`]: {
+          v: 1,
+          sessionId: null,
+          draftId: "draft-2",
+          selectionStart: null,
+          selectionEnd: null,
+          focusId: "id:nav-search",
+          scroll: null,
+          reviewText: "",
+          tracks: [],
+        },
+      });
+      while (rafQueue.length) rafQueue.shift()!(0);
+      expect(focused, "open modal dialog keeps its own focus").toEqual([]);
+      expect(modalHarness.work.restore.getState().focusId).toBeNull();
+
+      // 4. Without an open modal dialog, semantic id restores normally.
+      dialogOpen = false;
+      rafQueue.length = 0;
+      focused.length = 0;
+      await harness({
+        [`${SCOPE}/context`]: {
+          v: 1,
+          sessionId: null,
+          draftId: "draft-3",
+          selectionStart: null,
+          selectionEnd: null,
+          focusId: "id:nav-search",
+          scroll: null,
+          reviewText: "",
+          tracks: [],
+        },
+      });
+      while (rafQueue.length) rafQueue.shift()!(0);
+      expect(focused, "semantic id restores when no modal dialog is open").toEqual(["nav-search"]);
+    } finally {
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevRaf) Object.defineProperty(globalThis, "requestAnimationFrame", prevRaf);
+      else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+    }
+  });
 });

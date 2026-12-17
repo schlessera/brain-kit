@@ -1,36 +1,11 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useMemo,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Overlay } from "../chrome/Overlay.js";
 import { TextButton } from "../primitives/TextButton.js";
 import { assignRef } from "../internal/assign-ref.js";
 import { useHintTrigger } from "../internal/use-hint-trigger.js";
-
-interface TranscriptReadingScopeProps {
-  onRead: (opener: HTMLElement) => void;
-  returnFocus: () => HTMLElement | null;
-  children: ReactNode;
-}
-const ReadingOwner = createContext<Omit<TranscriptReadingScopeProps, "children"> | null>(null);
-
-/** Concrete transcript lifetime coordination; canonical entries stay in the host timeline. */
-export function TranscriptReadingScope({
-  onRead,
-  returnFocus,
-  children,
-}: TranscriptReadingScopeProps) {
-  const owner = useMemo(() => ({ onRead, returnFocus }), [onRead, returnFocus]);
-  return <ReadingOwner.Provider value={owner}>{children}</ReadingOwner.Provider>;
-}
+import { ReadingOwner } from "./TranscriptReadingScope.js";
 
 /** Closed first-party display vocabulary. This is evidence, never an action or authority. */
 const vocabulary = {

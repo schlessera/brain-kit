@@ -93,7 +93,7 @@ export type GoogleRoutingVerdict = (typeof GOOGLE_ROUTING_VERDICTS)[number];
  * the clock and the store (#4212) and passes only live allowances; one that
  * claims more than 100 remaining items is not read as live.
  */
-export const GOOGLE_SESSION_ALLOWANCE_LIMITS = Object.freeze({
+export const GOOGLE_SESSION_ALLOWANCE_LIMITS = /* @__PURE__ */ Object.freeze({
   items: 100,
   lifetimeMs: 24 * 60 * 60 * 1000,
 });
@@ -585,7 +585,10 @@ function readable(policy: unknown): policy is GooglePolicy {
 }
 
 /** Operations whose input names ids, which `limits.items_per_call` bounds. */
-const ID_OPERATIONS: ReadonlySet<GoogleOperation> = new Set(["gmail.modify", "gmail.trash"]);
+const ID_OPERATIONS: ReadonlySet<GoogleOperation> = /* @__PURE__ */ new Set([
+  "gmail.modify",
+  "gmail.trash",
+]);
 
 /**
  * The items a call acts on: the ids of a modify or trash (a thread target

@@ -2,7 +2,7 @@ import { memo, useEffect, useRef } from "react";
 import { useRootStore } from "../../root-context.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { SessionList } from "./session-list.js";
-import { useSessionListProps } from "./session-drawer.js";
+import { useSessionListProps } from "./use-session-list-props.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
 import { useStagedTracks } from "../../hooks/use-staged-tracks.js";
 import { trackKey } from "../../lib/draft-tracks.js";
@@ -68,7 +68,7 @@ export const SessionsPane = memo(function SessionsPane({
       ],
       request.keyboard,
     );
-  });
+  }, [request, answered, take]);
 
   return (
     <section

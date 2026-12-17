@@ -18,6 +18,7 @@
  */
 
 import { z } from "zod";
+import { unwrapSchema } from "../lazy-schema.js";
 
 /** The backends that expose these tools, and how each one names them. */
 export type ToolAdapter = "claude" | "pi";
@@ -98,7 +99,7 @@ export type ToolInput<Contract> =
  * rather than as already-applied.
  */
 export function toolInputJsonSchema(contract: ToolContract | z.ZodObject): Record<string, unknown> {
-  const schema = "input" in contract ? contract.input : contract;
+  const schema = unwrapSchema("input" in contract ? contract.input : contract);
   const { $schema: _schema, ...parameters } = z.toJSONSchema(schema, {
     io: "input",
   });

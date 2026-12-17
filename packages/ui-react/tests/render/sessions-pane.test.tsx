@@ -10,10 +10,11 @@ import { registerSessionsPaneDom, unregisterSessionsPaneDom } from "./sessions-p
 registerSessionsPaneDom();
 
 import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { Profiler, useEffect, useReducer } from "react";
 
 import { SessionDrawer } from "../../src/components/chat/session-drawer.js";
+import { SessionList } from "../../src/components/chat/session-list.js";
 import { SessionsPane } from "../../src/components/chat/sessions-pane.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -278,5 +279,51 @@ describe("the Sessions pane's ages (#5265)", () => {
     );
     expect(view.container.textContent, "JUST_ENDED_TURN_READS_JUST_NOW").toContain("just now");
     expect(view.container.textContent).not.toContain("in less than a minute");
+  });
+});
+
+describe("SessionList overflow menu and offscreen containment", () => {
+  test("opening More on a row past index 12 clears contentVisibility and Escape returns focus to the same trigger", () => {
+    const sessions = Array.from({ length: 18 }, (_, i) => ({
+      id: `voyage-${i}`,
+      title: `Leg ${i}`,
+      when: "1h ago",
+      cost: "",
+      run: null,
+      handoff: { why: undefined },
+    }));
+    const view = render(
+      <SessionList
+        groups={[{ label: "Today", sessions }]}
+        loading={false}
+        warning={null}
+        currentSessionId="voyage-0"
+        onNew={() => {}}
+        onResume={() => {}}
+        onRetry={() => {}}
+        onHandoff={() => {}}
+      />,
+    );
+
+    const row = view.container.querySelector('[data-session="voyage-15"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.style.contentVisibility).toBe("auto");
+
+    const trigger = row.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+
+    // Opening the menu on a non-selected row >= 12 must clear contentVisibility so the dropdown is not clipped.
+    fireEvent.click(trigger);
+    expect(row.style.contentVisibility).toBe("");
+    const menu = row.querySelector('[role="menu"]') as HTMLElement;
+    expect(menu).not.toBeNull();
+    const menuItem = menu.querySelector('[role="menuitem"]') as HTMLButtonElement;
+    expect(document.activeElement).toBe(menuItem);
+
+    // Pressing Escape must keep the same trigger button mounted and return focus to it.
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(row.querySelector('[role="menu"]')).toBeNull();
+    expect(row.querySelector('button[aria-haspopup="menu"]')).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
   });
 });

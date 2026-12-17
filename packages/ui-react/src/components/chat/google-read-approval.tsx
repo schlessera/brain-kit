@@ -34,9 +34,10 @@ import {
   GOOGLE_TRAINING_DONT_SEND,
   type GoogleReadChoice,
 } from "../../lib/tool-approval.js";
-import { useActiveChatTainted } from "./chat-policy.js";
-import { gmailDate } from "./renderers/gmail-mapping.js";
+import { useActiveChatTainted } from "./chat-policy-state.js";
+import { gmailDate } from "../../lib/gmail-date.js";
 import { getToolLabel, PlainInputView } from "./tool-views.js";
+export { isGoogleReadRequest } from "./tool-predicates.js";
 
 /**
  * The mail the host named for a thread or message read (#5268), in the kit's
@@ -49,26 +50,6 @@ export function googleReadItem(
   if (!item) return undefined;
   if (!item.known) return { known: false, reason: item.reason };
   return { ...item, date: gmailDate(item.date, { time: true }) };
-}
-
-/**
- * Whether a `google` request is drawn as a read card, by its own shape (#5353):
- * one that parses, or one that names itself a read (`request: "read"`) but
- * that this client cannot read, which gets the read card's refuse-only
- * fallback (#5366). A mail card's strict schema never carries `request`.
- * Brain's own cards, the training warning (#5127) and the note card (#5126),
- * are drawn here too, each as its own card.
- */
-export function isGoogleReadRequest(tool: ToolCall): boolean {
-  const input = googleReadInput(tool);
-  return (
-    GOOGLE_READ_APPROVAL_SCHEMA.safeParse(input).success ||
-    GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(input).success ||
-    GOOGLE_NOTE_BODY_SCHEMA.safeParse(input).success ||
-    (typeof input === "object" &&
-      input !== null &&
-      (input as { request?: unknown }).request === "read")
-  );
 }
 
 /**

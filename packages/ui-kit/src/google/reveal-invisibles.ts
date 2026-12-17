@@ -113,7 +113,7 @@ const RGI_SUBDIVISIONS = new Set(["gbeng", "gbsct", "gbwls"]);
  * spelling. Script_Extensions, so the Arabic vowel marks, whose Script is
  * Inherited, count as Arabic.
  */
-const JOINING_SCRIPTS = [
+const JOINING_SCRIPT_NAMES = [
   "Arabic",
   "Syriac",
   "Devanagari",
@@ -126,7 +126,16 @@ const JOINING_SCRIPTS = [
   "Kannada",
   "Malayalam",
   "Sinhala",
-].map((script) => new RegExp(`^\\p{Script_Extensions=${script}}$`, "u"));
+] as const;
+let joiningScriptsCache: RegExp[] | null = null;
+function joiningScripts(): RegExp[] {
+  if (!joiningScriptsCache) {
+    joiningScriptsCache = JOINING_SCRIPT_NAMES.map(
+      (script) => new RegExp(`^\\p{Script_Extensions=${script}}$`, "u"),
+    );
+  }
+  return joiningScriptsCache;
+}
 
 const NAMES: Record<number, string> = {
   0x00ad: "soft hyphen",
@@ -213,7 +222,7 @@ function joins(prev: number | undefined, next: number | undefined): boolean {
   return (
     LETTER_OR_MARK.test(a) &&
     LETTER_OR_MARK.test(b) &&
-    JOINING_SCRIPTS.some((script) => script.test(a) && script.test(b))
+    joiningScripts().some((script) => script.test(a) && script.test(b))
   );
 }
 

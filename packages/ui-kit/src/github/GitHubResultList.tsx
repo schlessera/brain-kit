@@ -3,7 +3,7 @@ import { UntrustedText } from "../evidence/UntrustedText.js";
 import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
 import { Surface } from "../primitives/Surface.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { count } from "./object-parts.js";
 import { Field, GitHubLink, META, STATES, githubHref } from "./shared.js";
 

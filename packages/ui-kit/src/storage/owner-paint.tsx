@@ -1,4 +1,4 @@
-import { accent, color, token } from "../tokens.js";
+import { accent, color, token } from "../var-tokens.js";
 import { ownerEdgeAt, type StorageOwner } from "./storage-geometry.js";
 
 /**

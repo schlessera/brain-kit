@@ -1074,6 +1074,7 @@ describe("policy controls", () => {
     expect(s.$("[data-google-review]").textContent).toContain(
       "Settings: set Google reads to Allow.",
     );
+    expect(document.activeElement).toBe(s.$("[data-google-review]"));
     const proposed = sent.length;
     await s.click(s.named("Approve and write"));
     expect(after(proposed), "GOOGLE_POLICY_ONLY_THE_REVIEW_WRITES").toEqual([

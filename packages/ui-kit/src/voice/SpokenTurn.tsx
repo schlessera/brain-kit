@@ -117,7 +117,8 @@ export function SpokenTurn(p: SpokenTurnProps) {
           clearTimeout(hover.current);
           hover.current = setTimeout(() => setReveal(true), HOVER_MS);
         },
-        onPointerLeave: () => {
+        onPointerLeave: (event: PointerEvent<HTMLDivElement>) => {
+          if (event.pointerType === "touch") return;
           clearTimeout(hover.current);
           setReveal(false);
         },

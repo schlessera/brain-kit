@@ -23,9 +23,16 @@ function binaryToBytes(binary: string): Uint8Array {
   return bytes;
 }
 
-const UTF8 = new Set(["utf-8", "utf8"]);
-const ASCII = new Set(["us-ascii", "ascii", "ansi_x3.4-1968"]);
-const LATIN1 = new Set(["iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "latin-1", "l1"]);
+const UTF8 = /* @__PURE__ */ new Set(["utf-8", "utf8"]);
+const ASCII = /* @__PURE__ */ new Set(["us-ascii", "ascii", "ansi_x3.4-1968"]);
+const LATIN1 = /* @__PURE__ */ new Set([
+  "iso-8859-1",
+  "iso8859-1",
+  "iso_8859-1",
+  "latin1",
+  "latin-1",
+  "l1",
+]);
 
 /**
  * Decodes bytes in one of the charsets a v1 draft may use: UTF-8 (strict),

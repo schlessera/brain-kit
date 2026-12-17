@@ -1,15 +1,4 @@
-import {
-  parseToolPayload,
-  visibleToolName,
-  type ToolCallView,
-} from "@schlessera/brain-ui-sdk/client";
-import { GOOGLE_SEND_RECIPIENT_REFUSAL } from "@schlessera/brain-ui-kit";
-import {
-  GMAIL_SEND_CONTRACT,
-  GMAIL_TOOL_NAMES,
-  GOOGLE_RESULT_SCHEMAS,
-  type GoogleMailApproval,
-} from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { GoogleMailApproval } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type {
   GoogleMailApprovalCardProps,
   GoogleMailMessage,
@@ -93,27 +82,4 @@ export function googleMailApprovalProps(card: GoogleMailApproval): GoogleMailApp
         removeLabels: card.payload.remove_label_ids.map(label),
       };
   }
-}
-
-const SEND_RESULT = {
-  ...GMAIL_SEND_CONTRACT,
-  payload: GOOGLE_RESULT_SCHEMAS[GMAIL_TOOL_NAMES.send],
-};
-/** Display-only copy from an existing refusal code; never changes stored output. */
-export function googleSendRefusal(tool: ToolCallView): string | null {
-  if (
-    ![
-      visibleToolName(GMAIL_TOOL_NAMES.send, "pi"),
-      visibleToolName(GMAIL_TOOL_NAMES.send, "claude"),
-    ].includes(tool.name)
-  )
-    return null;
-  const result = parseToolPayload(SEND_RESULT, tool.output);
-  return result &&
-    !result.ok &&
-    result.tool === GMAIL_TOOL_NAMES.send &&
-    result.error.code === "policy_denied" &&
-    result.error.reason === "recipient_not_allowed"
-    ? GOOGLE_SEND_RECIPIENT_REFUSAL
-    : null;
 }

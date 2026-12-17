@@ -4,10 +4,9 @@
  * index, so a streamed update that replaces the array costs one build, not
  * one per indicator.
  */
-import { SHOW_BLOCK_CONTRACT } from "@schlessera/brain-ui-sdk/client";
 import type { ChatMessage, ToolCall } from "../../stores/chat-store.js";
 import { isAskExchangeTool, isShowBlockTool } from "../../lib/tool-names.js";
-import { cachedToolPayload } from "./renderers/payload-cache.js";
+import { cachedShowBlockPayload } from "../../lib/show-block-payload.js";
 
 interface TurnTools {
   /** Every call of the turn, drawn or not. */
@@ -25,7 +24,7 @@ function timelineSteps(message: ChatMessage): ToolCall[] {
     const tool = part.kind === "tool" ? message.toolCalls[part.toolIndex] : undefined;
     return tool &&
       !isAskExchangeTool(tool.name) &&
-      !(isShowBlockTool(tool.name) && cachedToolPayload(SHOW_BLOCK_CONTRACT, tool))
+      !(isShowBlockTool(tool.name) && cachedShowBlockPayload(tool))
       ? [tool]
       : [];
   });

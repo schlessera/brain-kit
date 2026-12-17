@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 export interface StorageSummaryRowProps {
   /** Defaults to "What this app added". */

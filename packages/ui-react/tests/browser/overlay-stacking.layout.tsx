@@ -247,6 +247,7 @@ test("Files → More: native sheet wins, Escape closes only the topmost and retu
   const s = await mount(ctx, 320);
   s.tab("Files").focus();
   await userEvent.click(s.tab("Files"));
+  await expect.poll(() => s.host.querySelector('[data-panel="Files"]')).not.toBeNull();
   const files = s.overlay('[data-panel="Files"]');
   expect(files.contains(document.activeElement), "focus enters Files").toBe(true);
   const moreTab = s.tab("More");
@@ -282,6 +283,7 @@ for (const width of [390, 800])
     expect(opener, "live Sessions opener exists").not.toBeNull();
     opener.focus();
     await userEvent.click(opener);
+    await expect.poll(() => s.host.querySelector('[data-panel="Sessions"]')).not.toBeNull();
     const panel = s.overlay('[data-panel="Sessions"]');
     expect(panel.contains(document.activeElement), "focus enters destination").toBe(true);
     const box = opener.getBoundingClientRect();
@@ -318,6 +320,7 @@ test("Search act panel traps focus and covers the phone bar", async (ctx) => {
   expect(opener, "real Search opener").toBeTruthy();
   opener.focus();
   await userEvent.click(opener);
+  await expect.poll(() => s.host.querySelector('[data-panel="Search"]')).not.toBeNull();
   const search = s.overlay('[data-panel="Search"]');
   expect(search.matches("dialog:modal"), "Search is modal").toBe(true);
   await trap(search);
@@ -425,6 +428,7 @@ test("palette respects width, traps focus, returns on dismiss and hands actions 
   const opener = s.host.querySelector<HTMLElement>("button[data-test-zoom]")!;
   opener.focus();
   await userEvent.keyboard("{Meta>}k{/Meta}");
+  await expect.poll(() => s.host.querySelector("[data-palette]")).not.toBeNull();
   await frame();
   const palette = s.overlay("[data-palette]");
   expect(document.activeElement, "palette query initially focused").toBe(
@@ -438,12 +442,13 @@ test("palette respects width, traps focus, returns on dismiss and hands actions 
   await frame();
   await userEvent.fill(s.overlay("[data-palette]").querySelector("input")!, "Search the brain");
   await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => s.host.querySelector('[data-panel="Search"]'), {
+      message: "deferred action opens Search",
+    })
+    .not.toBeNull();
   await frame();
   expect(s.host.querySelector("[data-palette]"), "run closes palette").toBeNull();
-  expect(
-    s.host.querySelector('[data-panel="Search"]'),
-    "deferred action opens Search",
-  ).not.toBeNull();
   expect(
     s.overlay('[data-panel="Search"]').contains(document.activeElement),
     "action focuses new Search after close",
@@ -462,6 +467,7 @@ for (const site of ["zoom", "mask"] as const)
     const opener = s.host.querySelector<HTMLElement>(`[data-test-${site}]`)!;
     opener.focus();
     await userEvent.click(opener);
+    await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]')).toBeTruthy();
     await frame();
     const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
     const name =
@@ -513,6 +519,7 @@ test("mask fullscreen wraps before and after the native image enables its last c
   const opener = s.host.querySelector<HTMLElement>("[data-test-mask]")!;
   opener.focus();
   await userEvent.click(opener);
+  await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]')).toBeTruthy();
   await frame();
   const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
   const useArea = dialog.querySelector<HTMLElement>("[data-bk-button]")!;
@@ -545,6 +552,9 @@ test("subagent Escape pops one level without remounting and focuses the new Back
   const opener = s.host.querySelector<HTMLElement>("[data-test-subagent]")!;
   opener.focus();
   await userEvent.click(opener);
+  await expect
+    .poll(() => s.overlay('[data-bk-overlay="fullscreen"]')?.querySelector('[aria-label="Back"]'))
+    .toBeTruthy();
   await frame();
   const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
   flushSync(() => s.ui.stores.ui.getState().pushSubagentView("sail"));
@@ -580,7 +590,7 @@ for (const destination of ["files", "settings"] as const)
     await frame();
     const title = destination === "files" ? "Files" : "Settings";
     const pane = () => s.host.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
-    expect(pane(), "pane is open").not.toBeNull();
+    await expect.poll(() => pane(), { message: "pane is open" }).not.toBeNull();
     const prevented = new KeyboardEvent("keydown", {
       key: "Escape",
       bubbles: true,
@@ -600,6 +610,7 @@ for (const destination of ["files", "settings"] as const)
       flushSync(() => s.ui.stores.principal.setState({ mintPending: false }));
     }
     flushSync(() => s.ui.stores.ui.getState().setPaletteOpen(true));
+    await expect.poll(() => s.overlay('[aria-label="Command palette"]')).toBeTruthy();
     await frame();
     const palette = s.overlay('[aria-label="Command palette"]');
     expect(palette.closest("[inert]"), "late palette dialog itself stays live").toBeNull();
@@ -940,6 +951,7 @@ for (const theme of ["dark", "light"] as const)
           await userEvent.click(page.getByRole("button", { name: "Settings", exact: true }));
         } else await userEvent.click(s.tab(name));
         const activationReturnedAt = performance.now();
+        await expect.poll(() => s.host.querySelector(selector)).not.toBeNull();
         await frame();
         opening.stop();
         const panel = s.overlay(selector);

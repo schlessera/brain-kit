@@ -24,12 +24,15 @@ for (const width of DESKTOP)
       const mode = pointer();
       const s = await mount(ctx, "occupied", { width, theme });
       await walk(s, [allCommands], mode, "the palette");
-      const rows = [
+      const findRows = () => [
         ...s.host.querySelectorAll<HTMLElement>(
           '[role="dialog"][aria-label="Command palette"] [role="option"]',
         ),
       ];
-      expect(rows.length, "the palette lists its rows").toBe(PALETTE_ROWS.length);
+      await expect
+        .poll(() => findRows().length, { message: "the palette lists its rows" })
+        .toBe(PALETTE_ROWS.length);
+      const rows = findRows();
       for (const row of rows) {
         // The list scrolls on a short palette, as a thumb would scroll it.
         row.scrollIntoView({ block: "nearest" });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useUIStore } from "../stores/ui-store.js";
 import { useMediaQuery } from "./use-media-query.js";
-import { documentColorScheme, type ColorScheme } from "../lib/light-dark.js";
+import { documentColorScheme, type ColorScheme } from "../lib/color-scheme.js";
 
 /**
  * The scheme the page is drawing in — `light` or `dark` — for the parts of

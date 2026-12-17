@@ -6,7 +6,7 @@ import { DiffBlock } from "../primitives/DiffBlock.js";
 import { Icon } from "../primitives/Icon.js";
 import { Receipt, type ReceiptRow } from "../evidence/Receipt.js";
 import { Disclosure } from "../blocks/Disclosure.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 export interface TurnErrorAction {
   label: string;

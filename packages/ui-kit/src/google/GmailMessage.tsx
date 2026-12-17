@@ -3,7 +3,7 @@ import { DetailSection } from "../evidence/DetailSection.js";
 import { UntrustedText } from "../evidence/UntrustedText.js";
 import { Icon } from "../primitives/Icon.js";
 import { Surface } from "../primitives/Surface.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { GmailLabels } from "./GmailLabels.js";
 import { StructuredRow } from "./GmailResultList.js";
 import { GRANT_WORDS } from "./GoogleReadAnsweredLine.js";

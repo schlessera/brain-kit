@@ -3,7 +3,7 @@ import { Children, useId, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { TextButton } from "../primitives/TextButton.js";
-import { accent } from "../tokens.js";
+import { accent } from "../var-tokens.js";
 import {
   HEADROOM_CAVEAT,
   TOOL_WORKING,

@@ -12,7 +12,7 @@ import {
 import { useExpansion } from "../internal/expansion.js";
 import { Icon } from "../primitives/Icon.js";
 import { IconButton } from "../primitives/IconButton.js";
-import { accent, color, font, token, z } from "../tokens.js";
+import { accent, color, font, token, z } from "../var-tokens.js";
 
 /**
  * One repeated, editable record in a form: a module's scoring group, a feed, a

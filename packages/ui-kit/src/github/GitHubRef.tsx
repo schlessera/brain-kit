@@ -1,4 +1,4 @@
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { GitHubStateChip } from "./GitHubStateChip.js";
 import { Field, GitHubLink, META, type GitHubState } from "./shared.js";
 

@@ -82,7 +82,7 @@ export interface GoogleCallFacts {
 
 type Escalation = (input: never, facts: GoogleCallFacts) => GoogleEffectClass;
 
-const REVERSIBLE_SYSTEM = new Set<string>(GMAIL_REVERSIBLE_SYSTEM_LABELS);
+const REVERSIBLE_SYSTEM = /* @__PURE__ */ new Set<string>(GMAIL_REVERSIBLE_SYSTEM_LABELS);
 
 /** A modify that adds or removes any system label but INBOX, UNREAD and STARRED, known or not, is irreversible. */
 function modifyEscalation(input: GmailModifyInput): GoogleEffectClass {

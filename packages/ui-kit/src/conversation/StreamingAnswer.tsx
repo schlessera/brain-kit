@@ -3,7 +3,7 @@ import { useRef, type CSSProperties, type KeyboardEvent } from "react";
 
 import { GhostText, INCOMING, useArrival } from "../internal/GhostText.js";
 import { StatusDot } from "../primitives/StatusDot.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { StreamPhase } from "../types.js";
 
 /**

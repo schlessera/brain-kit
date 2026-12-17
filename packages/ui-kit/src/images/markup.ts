@@ -17,6 +17,8 @@
  */
 
 import { MARKUP_INK, font } from "../tokens.js";
+import { markupBytesLabel } from "./markup-bytes.js";
+export { markupBytesLabel };
 
 export type MarkupTool = "pen" | "arrow" | "ellipse" | "text" | "hand";
 export type MarkupColor = "red" | "yellow" | "cyan";
@@ -222,15 +224,6 @@ export function markupSummary(marks: readonly Mark[]): string {
 }
 
 /** Binary units, the same rule the mask receipt uses: 52,428,800 bytes is "50 MB". */
-export function markupBytesLabel(bytes: number): string {
-  if (bytes >= 1024 * 1024) {
-    const mb = bytes / (1024 * 1024);
-    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
-  }
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
-
 /** The editor's refusal when an encoded layer is over the cap. */
 export function overCapMessage(bytes: number, maxBytes: number = MARKUP_MAX_BYTES): string {
   const size = markupBytesLabel(bytes),

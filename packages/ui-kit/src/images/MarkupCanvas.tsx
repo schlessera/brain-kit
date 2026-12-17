@@ -38,7 +38,7 @@ import {
 
 import { assignRef } from "../internal/assign-ref.js";
 import { IconButton } from "../primitives/IconButton.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import {
   MARKUP_COLORS,
   MARKUP_HALO,

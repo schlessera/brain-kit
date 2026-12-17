@@ -5,7 +5,7 @@ import { Callout } from "../primitives/Callout.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { box, head } from "./GoogleReadApprovalCard.js";
 
 /**

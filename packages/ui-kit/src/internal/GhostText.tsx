@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 /**
  * Ghost text: the loading state (#1116), and the only thing in the kit that

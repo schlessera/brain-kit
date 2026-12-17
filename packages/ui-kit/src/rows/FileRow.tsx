@@ -14,7 +14,7 @@ import { Icon, type IconName } from "../primitives/Icon.js";
 import { StatusDot } from "../primitives/StatusDot.js";
 import { edgeFor, focusEdge, focusSibling } from "../internal/roving.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { FileKind, Tone, ViewState } from "../types.js";
 
 /**

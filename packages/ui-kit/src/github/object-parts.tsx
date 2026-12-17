@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { UntrustedText } from "../evidence/UntrustedText.js";
 import { Chip } from "../primitives/Chip.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { GitHubRef } from "./GitHubRef.js";
 import { GitHubStateChip } from "./GitHubStateChip.js";
 import { Field, GitHubLink, githubHref, type GitHubState } from "./shared.js";

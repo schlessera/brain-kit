@@ -5,7 +5,7 @@ import { DispositionBar, type DispositionControl } from "./DispositionBar.js";
 import { Callout } from "../primitives/Callout.js";
 import { PathRef } from "../primitives/PathRef.js";
 import { TextButton } from "../primitives/TextButton.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 export interface HygieneCardProps {
   title: string;
