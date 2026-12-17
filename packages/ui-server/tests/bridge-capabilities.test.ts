@@ -924,3 +924,42 @@ test("an owner's denial whose text is a host safety refusal does not pass as one
     f.cleanup();
   }
 });
+
+test("a reused call id keeps its call_invalid refusal through the host permission boundary (#5711)", async () => {
+  const f = fixture();
+  try {
+    const bridge = {
+      admissionSafety: {
+        read: () => ({
+          evidenceRevision: "1",
+          trustRevision: "1",
+          authorityEpoch: "1",
+          scope: "raft",
+          policyHash: null,
+          restricted: false,
+          recordingAvailable: true,
+          recordingPending: false,
+          operationRecordingAvailable: true,
+          authorityCurrent: true,
+        }),
+        subscribe: () => () => {},
+      },
+      inputSafety: {
+        forAdmission: () => {
+          throw new Error(SAFETY_ADMISSION_REFUSALS.call_invalid);
+        },
+      },
+    } as unknown as BackendBridge;
+    const permissions = createPermissions(f.ctx, () => bridge);
+    expect(
+      await permissions.requestPermission!({
+        toolUseId: "raft",
+        toolName: "Bash",
+        input: { command: "ls" },
+      }),
+      "REUSED_ID_KEEPS_CALL_INVALID",
+    ).toEqual({ behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.call_invalid });
+  } finally {
+    f.cleanup();
+  }
+});

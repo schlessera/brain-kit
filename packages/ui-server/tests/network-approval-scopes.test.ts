@@ -17,7 +17,11 @@ import {
   type GovernancePolicyInput,
 } from "@schlessera/brain-common/internal/governance-policy";
 import type { NetworkApprovalScope, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { STALE_SAFETY_ADMISSION, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import {
+  SAFETY_ADMISSION_REFUSALS,
+  STALE_SAFETY_ADMISSION,
+  type BackendBridge,
+} from "@schlessera/brain-ui-sdk/server";
 import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
@@ -1814,6 +1818,29 @@ test("a Network card revalidated after its authority moved and recording was los
     );
   } finally {
     t1.bridge.admissionSafety = real;
+    await t1.stop();
+    island.stop(true);
+    await h.close();
+  }
+});
+
+test("a Network card revalidated on a turn whose recording gap became unreadable names a recording failure (#5711)", async () => {
+  const h = await openScopeHarness();
+  const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("island") });
+  const t1 = await h.openTurn({ turnId: "t-gap", sessionId: "ithaca-gap", createSession: true });
+  try {
+    await h.addTaint("t-gap", "ithaca-gap", "web_fetch");
+    await h.writer.idle();
+    void fetchViaProxy(t1.egress.socketPath, new URL("/gap", island.url)).catch(() => {});
+    await waitFor(() => h.cards().length === 1, "card raised");
+    const card = h.host.coordinator.pendingApprovals.get(h.cards()[0]!.toolUseId)!;
+    // Neither 0 nor 1: the turn's recording gap is unknown, not an ended authority.
+    h.db.exec("UPDATE safety_collections SET restricted_begin=2 WHERE turn_id='t-gap'");
+    expect(card.request.networkCard!.revalidate(), "UNKNOWN_GAP_IS_RECORDING_UNAVAILABLE").toBe(
+      SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    );
+    h.db.exec("UPDATE safety_collections SET restricted_begin=0 WHERE turn_id='t-gap'");
+  } finally {
     await t1.stop();
     island.stop(true);
     await h.close();

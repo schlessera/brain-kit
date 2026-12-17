@@ -1,5 +1,8 @@
 /** One host-owned causal view. Its revision is not a history/review cursor. */
-import { retainSettledAdmission } from "@schlessera/brain-ui-sdk/internal";
+import {
+  retainSettledAdmission,
+  SAFETY_ADMISSION_REFUSALS,
+} from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafety } from "@schlessera/brain-ui-sdk/server";
 import type { Database } from "bun:sqlite";
 import { inReadOnlySnapshot, readSnapshot } from "../db/write-worker.js";
@@ -283,9 +286,10 @@ export function createCausalAdmissionSafety(
         baseline.externalRevision === null &&
         settled.size
       ) {
-        // Settlement only ever widens what a later admission accepts, so a view
-        // that cannot be read settles nothing; the caller's own next read then
-        // refuses with its fixed text (#5711).
+        // A view that cannot be read while settling refuses the waiting call, as
+        // it always did, but with the fixed text rather than the host's error
+        // (#5711). Settling nothing and carrying on would let a one-off failure
+        // admit a call the evidence change should have refused.
         try {
           readSnapshot(db, () => {
             const own = options.own(),
@@ -322,7 +326,7 @@ export function createCausalAdmissionSafety(
             }
           });
         } catch {
-          /* Nothing is retained. */
+          throw new Error(SAFETY_ADMISSION_REFUSALS.recording_unavailable);
         }
       }
     },

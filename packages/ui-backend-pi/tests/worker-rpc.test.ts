@@ -920,3 +920,71 @@ test("a native write whose lock is refused as stale is reported (#5711)", async 
     },
   ]);
 });
+
+/** A view that cannot be read at all (#5711). */
+function unreadable(reported: unknown[]): Partial<BackendBridge> {
+  return {
+    admissionSafety: {
+      read: () => {
+        throw new Error("Invalid live safety revision");
+      },
+      subscribe: () => () => {},
+    },
+    activity: (event) => {
+      if (event.kind === "permission_denied") reported.push(event);
+    },
+  };
+}
+
+test("an unreadable view refuses a native write check before it runs, reported; after it ran, the write stands (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch, context } = harness(
+    { observeFile: (path) => ({ key: `key:${path}`, version: {} as never }) },
+    unreadable(reported),
+  );
+  context.grants.set("call-1", {
+    name: "write_file",
+    input: JSON.stringify({ path: "notes/ithaca.md", content: "The guests feast." }),
+  });
+  const phase = (name: string) =>
+    dispatch(rpc("fileObservation", "write_file", { phase: name, path: "notes/ithaca.md" }));
+  await expect(phase("write_check"), "PI_UNREADABLE_WRITE_CHECK").rejects.toThrow(
+    SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+  );
+  expect(reported, "PI_UNREADABLE_WRITE_CHECK_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-1",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    },
+  ]);
+  await expect(phase("write_end"), "PI_UNREADABLE_WRITE_END_SAYS_IT_STANDS").rejects.toThrow(
+    SAFETY_UNSETTLED_AFTER_EFFECT,
+  );
+  expect(reported, "PI_UNREADABLE_WRITE_END_IS_NOT_REPORTED").toHaveLength(1);
+});
+
+test("a permission refused for safety is reported even without a collector (#5711)", async () => {
+  const reported: unknown[] = [];
+  const { dispatch } = harness({}, { ...unreadable(reported), inputSafety: undefined });
+  const answer = await dispatch(
+    rpc("permission", "read_file", { path: "notes/ithaca.md" }, "call-bare"),
+  ).then(
+    (value) => value,
+    (error: unknown) => error,
+  );
+  const text =
+    answer instanceof Error ? answer.message : (answer as { message?: string } | null)?.message;
+  expect(text, "PI_BARE_PERMISSION_FIXED_TEXT").toBe(
+    SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+  );
+  expect(reported, "PI_BARE_PERMISSION_IS_REPORTED").toEqual([
+    {
+      kind: "permission_denied",
+      toolUseId: "call-bare",
+      requestKind: "tool",
+      reason: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    },
+  ]);
+});

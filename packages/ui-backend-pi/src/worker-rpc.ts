@@ -164,11 +164,7 @@ async function lock(
 
     live();
     const stale = revalidatePiAdmission(turnContext, msg.toolName, msg.toolCallId, input);
-    if (stale) {
-      // The lock is refused before the operation runs, so it is the call's refusal (#5711).
-      reportSafetyRefusal(bridge, msg.toolCallId, stale);
-      throw new Error(stale);
-    }
+    if (stale) throw new Error(stale);
     const lockId = randomUUID();
     releases.set(lockId, release);
     executed(msg).lock = true;
@@ -212,8 +208,19 @@ async function fileObservation(
   ) {
     throw new Error("Native file observation has no matching granted operation");
   }
+  // After the file operation (`read_end`, `write_end`) it already happened, so a
+  // safety failure says what it did stands; the cause texts say nothing ran (#5711).
+  const afterEffect = phase === "read_end" || phase === "write_end";
+  const settled = <T>(read: () => T): T => {
+    try {
+      return read();
+    } catch (error) {
+      if (afterEffect) throw new Error(SAFETY_UNSETTLED_AFTER_EFFECT);
+      throw error;
+    }
+  };
   const safety = context.turn.bridge?.admissionSafety,
-    before = readAdmissionSafety(safety);
+    before = settled(() => readAdmissionSafety(safety));
   const observed = observeFile(input.path);
   if (!observed) throw new Error("Native file observation is outside the worker file view");
   if (phase === "read_start")
@@ -226,18 +233,16 @@ async function fileObservation(
     await nativeVersions.beginWrite(observed.key);
   } else await nativeVersions.finishWrite(observed.key, observed.version);
   executed(msg).phases.add(phase as string);
-  for (const pending of safety?.pendingRecording?.(before, context.turn.signal ?? undefined) ?? [])
-    await pending;
-  const unavailable = safetyAdmissionRefusal(safety, before);
-  if (unavailable) {
-    // Before the file operation (`read_start`, `write_check`) nothing ran, and the
-    // refusal is the call's own (#5711). After it (`read_end`, `write_end`) the
-    // operation already happened, so the cause texts, which say nothing ran, do not fit.
-    if (phase === "read_end" || phase === "write_end")
-      throw new Error(SAFETY_UNSETTLED_AFTER_EFFECT);
-    reportSafetyRefusal(context.turn.bridge, msg.toolCallId, unavailable);
-    throw new Error(unavailable);
+  try {
+    for (const pending of safety?.pendingRecording?.(before, context.turn.signal ?? undefined) ??
+      [])
+      await pending;
+  } catch (error) {
+    if (afterEffect) throw new Error(SAFETY_UNSETTLED_AFTER_EFFECT);
+    throw error;
   }
+  const unavailable = safetyAdmissionRefusal(safety, before);
+  if (unavailable) throw new Error(afterEffect ? SAFETY_UNSETTLED_AFTER_EFFECT : unavailable);
   return { ok: true };
 }
 
@@ -570,7 +575,6 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
       return { ok: true };
     } catch (error) {
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
-      reportSafetyRefusal(bridge, msg.toolCallId, error instanceof Error ? error.message : null);
       await bridge.inputSafety?.refused?.(msg.toolCallId, true);
       throw error;
     }
@@ -661,6 +665,29 @@ export function createPiWorkerRpcDispatcher(
     // never allowed, it discharges the call's result obligation. A rejection
     // proves nothing (#3812).
     const permission = msg.method === "permission" && safety?.refused ? safety : undefined;
+    // Every safety admission refusal a call gets before it runs is reported once,
+    // here, with its exact text, whatever raised it and whether or not a collector
+    // is attached (#5711). A file check after the operation ran is no admission refusal.
+    const reportable =
+      ["permission", "admission", "lock", "fileObservation"].includes(msg.method) &&
+      msg.input.phase !== "read_end" &&
+      msg.input.phase !== "write_end";
+    const report = (reason: unknown) => {
+      if (reportable) reportSafetyRefusal(context.turn.bridge, msg.toolCallId, reason);
+    };
+    const reported = <T>(outcome: Promise<T>): Promise<T> =>
+      outcome.then(
+        (answer) => {
+          const decision = answer as { behavior?: string; message?: unknown } | null;
+          if (decision?.behavior === "deny") report(decision.message);
+          return answer;
+        },
+        (error) => {
+          const cause = error instanceof DeniedBeforeLiveError ? error.cause : error;
+          report(cause instanceof Error ? cause.message : null);
+          throw error;
+        },
+      );
     const done = permission?.trackHook?.(msg.toolCallId);
     const refuse = <T>(outcome: Promise<T>): Promise<T> =>
       (!permission
@@ -669,24 +696,14 @@ export function createPiWorkerRpcDispatcher(
           })
         : outcome.then(
             async (answer) => {
-              const decision = answer as { behavior?: string; message?: unknown } | null;
-              if (decision?.behavior !== "allow") {
-                reportSafetyRefusal(context.turn.bridge, msg.toolCallId, decision?.message);
+              if ((answer as { behavior?: string } | null)?.behavior !== "allow")
                 await permission.refused!(msg.toolCallId, true);
-              }
               return answer;
             },
             async (error) => {
               const denied = error instanceof DeniedBeforeLiveError;
-              if (denied) {
-                const cause = error.cause;
-                reportSafetyRefusal(
-                  context.turn.bridge,
-                  msg.toolCallId,
-                  cause instanceof Error ? cause.message : null,
-                );
-                await permission.refused!(msg.toolCallId, true);
-              } else await permission.refused!(msg.toolCallId);
+              if (denied) await permission.refused!(msg.toolCallId, true);
+              else await permission.refused!(msg.toolCallId);
               throw denied ? error.cause : error;
             },
           )
@@ -704,9 +721,11 @@ export function createPiWorkerRpcDispatcher(
       const answer = handler(msg, bridge, context);
       return result && safety
         ? answer.catch((error) => keepResultLoss(safety, msg, error))
-        : refuse(answer);
+        : refuse(reported(answer));
     } catch (error) {
-      return result && safety ? keepResultLoss(safety, msg, error) : refuse(Promise.reject(error));
+      return result && safety
+        ? keepResultLoss(safety, msg, error)
+        : refuse(reported(Promise.reject(error)));
     }
   };
 }

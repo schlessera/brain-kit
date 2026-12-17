@@ -18,7 +18,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SAFETY_ADMISSION_REFUSALS,
-  safetyAdmissionRefusal,
   safetyAdmissionRefusalCause,
   toolAdmissionSafety,
   type AdmissionSafetySnapshot,
@@ -407,24 +406,28 @@ test("a view that becomes unreadable while a sibling's evidence settles refuses 
       two.bindingId,
       "ithaca",
     );
-    let failure: unknown;
+    let failure: unknown, revision: string | undefined;
     try {
       let released = false;
       for (const pending of view.pendingRecording!(before, undefined)) {
         if (!released) {
           released = true;
           await release();
-          // The safety history's revision moves backwards: every later read of the view throws.
+          // The safety history's revision moves backwards, so the settlement read throws.
+          revision = (h.db.query("SELECT revision FROM safety_meta").get() as { revision: string })
+            .revision;
           h.db.exec("UPDATE safety_meta SET revision='0'");
         }
         await pending;
       }
     } catch (error) {
       failure = error;
+    } finally {
+      // A one-off failure: the history reads again afterwards.
+      if (revision !== undefined) h.db.query("UPDATE safety_meta SET revision=?").run(revision);
     }
-    // The settlement read fails closed inside the view; the caller's own read refuses.
-    expect((failure as Error | undefined)?.message, "SETTLEMENT_READ_NEVER_LEAKS").toBeUndefined();
-    expect(safetyAdmissionRefusal(view, before), "UNREADABLE_VIEW_FIXED_TEXT").toBe(
+    // The waiting call is refused, with the fixed text, even though the next read would succeed.
+    expect((failure as Error | undefined)?.message, "SETTLEMENT_FAILURE_REFUSES").toBe(
       SAFETY_ADMISSION_REFUSALS.recording_unavailable,
     );
   } finally {

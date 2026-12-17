@@ -14,6 +14,7 @@ import {
 import {
   toolAdmissionSafety,
   safetyAdmissionRefusal,
+  safetyAdmissionRefusalCause,
   type AdmissionSafetySnapshot,
 } from "@schlessera/brain-ui-sdk/server";
 
@@ -136,10 +137,14 @@ export function createPermissions(
           behavior: "deny",
           message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
         });
-    } catch {
+    } catch (error) {
+      // A refusal that already names its cause (a reused id: `call_invalid`) keeps it (#5711).
       return Promise.resolve({
         behavior: "deny",
-        message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+        message:
+          error instanceof Error && safetyAdmissionRefusalCause(error.message) !== null
+            ? error.message
+            : SAFETY_ADMISSION_REFUSALS.recording_unavailable,
       });
     }
     const revalidate = (): string | null => {
@@ -325,6 +330,8 @@ export function createPermissions(
         }
         const writes = host.activity?.governanceWrites;
         const sessionId = approvalSession(req, turn);
+        // A Network card has no tool span to carry it, so the durable record names the cause (#5711).
+        const safetyCause = cause === "safety_changed" ? safetyAdmissionRefusalCause(reason) : null;
         // Coordinator ownership has already been removed from both waiting
         // and in-flight answers. Retain exactly one terminal fact before
         // publishing the outcome or settling the backend wait.
@@ -344,6 +351,7 @@ export function createPermissions(
                     trustRevision: hostSnapshot.trustRevision,
                     authorityEpoch: hostSnapshot.authorityEpoch,
                     reason: cause,
+                    ...(safetyCause ? { safetyCause } : {}),
                   },
                 }),
               )

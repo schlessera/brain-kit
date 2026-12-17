@@ -2086,6 +2086,10 @@ refusal, as `toolAdmissionSafety` does for a view the host cannot create, so no
 host error text reaches the model. `reportSafetyRefusal` reports a backend's
 safety refusal as a `permission_denied` activity event with its exact text,
 once per refused admission, so the host's refusal record carries its cause.
+Pi reports every refusal its worker RPC returns or throws before a call runs,
+whether or not a collector is attached. A card withdrawn for a safety cause
+records it as `safetyCause` on its `safety_admission_expired` governance
+event, which Network cards, having no tool span, also get.
 `AdmissionSafetySnapshot.callAdmissionValid` is false only when a call's own
 admission state is the sole recording block. `recording_pending` needs
 `operationRecordingAvailable: true`; a snapshot without that detail refuses as

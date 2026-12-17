@@ -778,7 +778,8 @@ export async function prepareTurnEgress(options: {
         ...(susp ? { suspendedGrant: { newClasses: susp.newClasses } } : {}),
       });
     const checkRecordingAndAuthority = () => {
-      if (cardsAllowed() !== "allowed") return STALE_SAFETY_ADMISSION;
+      // A recording gap, or one that cannot be read, is a recording failure (#5711).
+      if (cardsAllowed() !== "allowed") return SAFETY_ADMISSION_REFUSALS.recording_unavailable;
       const now = options.bridge.admissionSafety?.read();
       if (!now) return null;
       // Authority first, as every other fence names it (#5711).

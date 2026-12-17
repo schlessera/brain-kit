@@ -3851,6 +3851,17 @@ for (const invalidation of ["evidence", "trust", "authority"] as const)
         authorityEpoch: rootAtCardCreation.authorityEpoch,
         reason: "safety_changed",
       });
+      // The durable withdrawal names its cause (#5711).
+      expect(
+        (events[0]?.payload as { safetyCause?: string } | undefined)?.safetyCause,
+        "EXPIRY_RECEIPT_NAMES_THE_CAUSE",
+      ).toBe(
+        invalidation === "evidence"
+          ? "recording_pending"
+          : invalidation === "trust"
+            ? "evidence_changed"
+            : "authority_changed",
+      );
       expect(events[0]?.payload.evidenceRevision).not.toBe(preSettlementRoot.evidenceRevision);
       expect(events[0]?.payload.evidenceRevision).not.toBe(causalAtCardCreation.evidenceRevision);
     } finally {
