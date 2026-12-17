@@ -124,18 +124,27 @@ export function attachmentReadableBy(
   principalId: string,
   owns: (sessionId: string, principalId: string) => boolean,
 ): boolean {
-  const row = db
-    .query("SELECT created_by, created_by_account FROM attachment_files WHERE file_id = ?")
-    .get(fileId) as { created_by: string; created_by_account: string | null } | null;
-  if (!row) return false;
-  if (
-    sameAccount(db, { principalId: row.created_by, account: row.created_by_account }, principalId)
-  )
-    return true;
+  if (attachmentUploadedBy(db, fileId, principalId)) return true;
+  if (!db.query("SELECT 1 FROM attachment_files WHERE file_id = ?").get(fileId)) return false;
   const chats = db
     .query("SELECT owner_id FROM attachment_refs WHERE file_id = ? AND owner = 'message'")
     .all(fileId) as { owner_id: string }[];
   return chats.some((chat) => owns(chat.owner_id, principalId));
+}
+
+/**
+ * Whether original `fileId` was uploaded by `principalId`'s account (#5948's first rule alone): its uploader, or the
+ * durable account stored beside it, by the host's account rule (`sameAccount`). A handoff carries only these (#5708):
+ * a chat's reference to an original is not enough. Throws when the record cannot be read.
+ */
+export function attachmentUploadedBy(db: Database, fileId: string, principalId: string): boolean {
+  const row = db
+    .query("SELECT created_by, created_by_account FROM attachment_files WHERE file_id = ?")
+    .get(fileId) as { created_by: string; created_by_account: string | null } | null;
+  return (
+    !!row &&
+    sameAccount(db, { principalId: row.created_by, account: row.created_by_account }, principalId)
+  );
 }
 
 export function hasAnyRef(db: Database, fileId: string): boolean {
