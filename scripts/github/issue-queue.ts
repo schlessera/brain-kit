@@ -8,6 +8,7 @@
  *
  *   bun scripts/github/issue-queue.ts candidates [--limit n]    eligible agent-ready issues, in pick-up order
  *   bun scripts/github/issue-queue.ts snapshot                  open issues without agent-ready, for a triage pass
+ *   bun scripts/github/issue-queue.ts snapshot --needs decision open issues carrying `needs: decision`, for a decision pass
  *   bun scripts/github/issue-queue.ts show <n> [--thread file]  one issue: labels, owner, parent, blockers, open PRs
  *   bun scripts/github/issue-queue.ts check                     open issues whose labels contradict each other
  *   bun scripts/github/issue-queue.ts claim <n> --branch <name> [--note text] [--stack-reviewed]
@@ -326,8 +327,18 @@ export async function main(argv: readonly string[], io: QueueIo): Promise<number
       unsorted: found.unsorted,
     });
   } else if (command === "snapshot") {
+    // With --needs, the pass is about one prerequisite: every open issue that carries
+    // it, including epics and any that wrongly also carry agent-ready.
+    const need = text("needs");
+    const wanted = need === undefined ? undefined : `needs: ${need.replace(/^needs:\s*/, "")}`;
     const rows = listOpen(gh, repo)
-      .filter((issue) => !issue.isPullRequest && !issue.labels.includes("agent-ready"))
+      .filter(
+        (issue) =>
+          !issue.isPullRequest &&
+          (wanted === undefined
+            ? !issue.labels.includes("agent-ready")
+            : issue.labels.includes(wanted)),
+      )
       .sort((a, b) => a.number - b.number);
     print({
       repo,
@@ -582,7 +593,7 @@ export async function main(argv: readonly string[], io: QueueIo): Promise<number
     });
   } else {
     io.out(
-      "usage: bun scripts/github/issue-queue.ts candidates | snapshot | show <n> | check | claim <n> --branch <name> | release <n> | labels <n> --add a,b --remove c,d",
+      "usage: bun scripts/github/issue-queue.ts candidates | snapshot [--needs name] | show <n> | check | claim <n> --branch <name> | release <n> | labels <n> --add a,b --remove c,d",
     );
     return 2;
   }

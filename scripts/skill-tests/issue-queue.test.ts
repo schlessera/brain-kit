@@ -294,6 +294,22 @@ describe("which issue is next", () => {
       ],
     ]);
   });
+
+  test("a decision snapshot lists every open issue carrying needs: decision, epics included", async () => {
+    const { run } = tracker([
+      issue(5, READY),
+      issue(6, ["type: fix", "needs: decision"]),
+      issue(7, ["epic", "needs: decision"]),
+      issue(8, ["type: fix", "needs: design"]),
+      issue(9, ["agent-ready", "needs: decision"]),
+      issue(10, ["needs: decision"], { isPullRequest: true }),
+      issue(11, ["needs: decision"], { state: "closed" }),
+    ]);
+    const numbers = async (...args: string[]) =>
+      (await run(...args)).json.issues.map((entry: { number: number }) => entry.number);
+    expect(await numbers("snapshot", "--needs", "decision")).toEqual([6, 7, 9]);
+    expect(await numbers("snapshot", "--needs", "needs: decision")).toEqual([6, 7, 9]);
+  });
 });
 
 describe("label rules", () => {
