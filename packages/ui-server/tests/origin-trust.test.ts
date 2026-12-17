@@ -1575,7 +1575,9 @@ for (const second of [false, true])
         return true;
       },
       host: {},
-      turn: { sessionId: "voyage" },
+      // A live turn: its signal has not fired and it was not cancelled (#5690).
+      signal: new AbortController().signal,
+      turn: { sessionId: "voyage", turnId: "turn-voyage", cancelled: false },
       turnId: "turn-voyage",
     } as unknown as Parameters<typeof retainTurnSessionBinding>[1]);
     const relay = startInferenceRelay({

@@ -79,6 +79,15 @@ import type { ImportedTrack, TrackFormat, TrackSummary } from "@schlessera/brain
 import type { AskUserFormSpec } from "./tool-contracts/form.js";
 import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
+export {
+  LONG_CHAT_STEP_TOKENS,
+  CACHE_LIFETIME_FALLBACK_MS,
+  longChatStep,
+  longChatIdle,
+  longChatCopy,
+  approximateTokens,
+  longChatNotice,
+} from "./long-chat.js";
 
 /** One host observation from actual resumed-state admission, never live free space. */
 export interface StateRoomObservation {
@@ -86,6 +95,36 @@ export interface StateRoomObservation {
   allowanceBytes: number;
   /** Server wall-clock milliseconds when these bytes were measured. */
   observedAt: number;
+}
+
+/**
+ * How large a conversation's provider requests have become (#5695): one host
+ * observation at the end of a settled turn, never a live estimate.
+ */
+export interface ContextSizeObservation {
+  /**
+   * Prompt-side tokens (input + cache read + cache creation) of the final
+   * main-thread provider request of the last settled turn. A subagent's
+   * request is never the observation.
+   */
+  promptTokens: number;
+  /** Prompt-side tokens of the session's first main-thread provider request. */
+  baselineTokens: number;
+  /** Server wall-clock milliseconds when that turn settled. */
+  observedAt: number;
+  /**
+   * The provider cache lifetime last observed for this session, from the
+   * provider's cache-creation split. Absent means unreported; a client then
+   * uses {@link CACHE_LIFETIME_FALLBACK_MS}.
+   */
+  cacheLifetimeMs?: number;
+  /**
+   * How long before the frame was sent the observation was made, on the
+   * host's clock. A client places `observedAt` on its own clock with it
+   * (receipt time − `ageMs`), so a skewed device clock cannot call a warm
+   * cache expired. Absent: compare `observedAt` directly.
+   */
+  ageMs?: number;
 }
 
 export interface SessionScoped {
@@ -1380,6 +1419,8 @@ export interface ServerSessionHistory extends SessionScoped {
   messages: SessionHistoryMessage[];
   /** Latest retained admission observation; replay is historical, not a new measurement. */
   stateRoom?: StateRoomObservation;
+  /** Latest retained context-size observation (#5695); absent means unknown. */
+  contextSize?: ContextSizeObservation;
   /**
    * Chunked replay: a large history is split into byte-bounded frames so one
    * oversized frame can't exceed the socket's per-message limit. The first
@@ -1641,6 +1682,14 @@ export interface ServerToolResult extends SessionScoped {
    * means the host did not stop the turn while the tool ran.
    */
   hostStop?: HostStopCause;
+  /**
+   * The host's account, in its own words, when this tool's result is a refusal by the turn's host inference relay
+   * (additive; #5690): the relay's own record shows it refused a model request while the tool was in progress, and the
+   * result repeats the relay's refusal. Display only: `output` is still the runtime's text (for a Claude turn,
+   * "Failed to authenticate. API Error: 403 …"), which the model received as written. Never set from the result
+   * text alone. Absent means no such refusal is bound to this result.
+   */
+  hostRefusal?: string;
 }
 
 export interface ServerToolApprovalRequest extends SessionScoped {
@@ -1769,6 +1818,8 @@ export interface ServerResultMessage {
   retrySentAt?: number;
   /** This turn's actual admitted resumed-state observation; absent means unknown. */
   stateRoom?: StateRoomObservation;
+  /** The session's context size as this turn left it (#5695); absent means unknown. */
+  contextSize?: ContextSizeObservation;
 }
 
 /**

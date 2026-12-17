@@ -2112,6 +2112,20 @@ facts. `@schlessera/brain-ui-sdk/server` exports the rule and its formatting as
 pass the request's `sendTime` and the client's zone
 ([the ruling](../decisions/send-time-host-fact.md)).
 
+**Additive (0.46.0, #5690): a next-turn note.** The store
+`sessionPromptContext` returns gains `queueNote(key, text, id?)`. It queues a
+note for the next prepared turn, replacing one pending under that key. `prepare`
+adds it after the changed and once-per-chat facts until a turn carrying it is
+acknowledged, which drops it; unlike `queueOnce` the key is never latched, so
+a later note can use it again. `id` (a random one when omitted) tells a note
+from another with the same words: an acknowledgement clears only the notes its
+turn carried, and a note whose `id` is among the chat's latest 64 delivered
+ones is not queued again.
+A note never enters the delivered facts. The
+Claude backend queues the host's account of how the previous turn ended there
+([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains
+`hostRefusal?: string` ([wire](wire.md#host-stops-additive-in-0450)).
+
 **Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
 safety admission fence refuses with one fixed text per cause, because each
 cause needs a different response. `SafetyAdmissionCause` is
@@ -6728,6 +6742,23 @@ request. Their separately retained accounting remains independent.
 `PromptPrefixFingerprint`, `FirstRequestCacheUsage` and `ActivityCacheDiagnostics`
 are additive protocol types; their HTTP meaning and retention limits are in
 [cache diagnostics](http.md#prompt-cache-diagnostics-additive-2050).
+
+`BackendActivityEvent` also has `main_request_context` (`promptTokens: number`,
+`cacheLifetimeMs?: number`), reported for each main-thread provider request as
+it starts (additive, #5695). `promptTokens` is input + cache read + cache
+creation; `cacheLifetimeMs` is the cache lifetime that request wrote, absent
+when it wrote none or the provider did not say. Subagent channels, title
+helpers, autonomous and fresh-runtime turns never report it. The host accepts
+only a nonnegative safe-integer `promptTokens` and a positive safe-integer
+lifetime, keeps the turn's first (a new session's baseline) and last, and
+records them as the session's `ContextSizeObservation`
+([wire](wire.md#cross-backend-handoff-additive-61)). The first-party Claude
+backend reports it; Pi does not, so its sessions stay unknown. In
+`@schlessera/brain-ui-server`, `SessionCatalog` adds optional
+`recordContextSize`, `readContextSize`, `markContextBaselinePending` and
+`contextBaselinePending`. `@schlessera/brain-ui-sdk/schemas`
+exports `contextSizeObservationSchema`, and `@schlessera/brain-ui-kit` exports
+`LongChatNotice` ([decision](../decisions/long-chat-notice.md)).
 
 ## Module content renderer declarations
 

@@ -667,6 +667,25 @@ test("workspace mode changes appear only in the new tail and preserve the provid
   );
 });
 
+// #5690: the host's note on how the previous turn ended rides the next turn's
+// new tail once; the history guards above hold every earlier message's bytes.
+test("the host's note on a stopped turn appears once, only in the new tail (#5690)", () => {
+  const capture = captures.facts!;
+  const note =
+    "previousTurn: The host stopped the previous turn because the turn's changes could not be recorded.";
+  const opening = (turn: number) => main(capture).find((exchange) => exchange.turn === turn)!;
+  expect(JSON.stringify(newest(opening(0))), "NO_NOTE_BEFORE_THE_STOP").not.toContain(
+    "previousTurn:",
+  );
+  expect(JSON.stringify(newest(opening(1))), "HOST_NOTE_IN_NEW_TAIL").toContain(note);
+  expect(JSON.stringify(newest(opening(2))), "HOST_NOTE_ONCE").not.toContain("previousTurn:");
+  for (const exchange of main(capture))
+    expect(JSON.stringify(system(exchange)), "HOST_NOTE_NEVER_IN_SYSTEM").not.toContain(
+      "previousTurn:",
+    );
+  for (const [a, b] of pairs(capture)) history(a, b);
+});
+
 // #4324 (ruling 2026-11-26): every scenario runs the shipped default model,
 // which receives mid-conversation system-role messages. The pinned CLI sends
 // each as a plain string except the one carrying the moving cache breakpoint,

@@ -1,9 +1,12 @@
 import {
+  FIRST_PARTY_FAILURE_CLASSES,
   HOST_TIMEOUT_OUTCOME_DETAIL,
   hostStopFromOutcomeDetail,
   hostStopOutcomeDetail,
   stateRoomWarning,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { ContextSizeObservation } from "@schlessera/brain-ui-sdk/protocol";
+import { isHostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { TurnTextCollector } from "../../classification/classify-turn.js";
 import type { ClaudeUsageEvidence } from "../claude-usage-accounting.js";
@@ -37,6 +40,11 @@ export interface TurnTranscript {
   readonly promotedLinks: Map<string, string>;
   collectedSessionId: string | null;
   claudeUsage: ClaudeUsageEvidence | undefined;
+  /**
+   * This turn's main-thread request sizes (#5695): the first (a new session's
+   * baseline), the last (the observation) and the last cache lifetime reported.
+   */
+  context: { first: number; last: number; cacheLifetimeMs?: number } | undefined;
   persistPromotedBlocks(): void;
 }
 
@@ -47,6 +55,7 @@ export function createTurnTranscript(ctx: Pick<BridgeContext, "host" | "turn">):
     promotedLinks: new Map<string, string>(),
     collectedSessionId: turn.sessionId,
     claudeUsage: undefined,
+    context: undefined,
     persistPromotedBlocks: () => {
       if (transcript.collector && transcript.collectedSessionId)
         host.classifier?.rewriteLinks(
@@ -123,6 +132,16 @@ function normalizeFrame(
   // Only the host attests a host stop: a backend's own claim of one is dropped.
   if (msg.type === "tool_result" && msg.hostStop !== undefined) {
     const { hostStop: _claimed, ...rest } = msg;
+    msg = rest;
+  }
+  // A backend may mark a relay refusal (#5690), but only in the host's reviewed words: any other text is dropped, so
+  // no backend puts its own words on a tool card under the host's name.
+  if (
+    msg.type === "tool_result" &&
+    msg.hostRefusal !== undefined &&
+    !isHostRefusalMessage(msg.hostRefusal)
+  ) {
+    const { hostRefusal: _claimed, ...rest } = msg;
     msg = rest;
   }
   if (msg.type === "result" && hostStopFromOutcomeDetail(msg.outcomeDetail) !== undefined) {
@@ -395,6 +414,34 @@ export function createEmission(
     return msg;
   };
 
+  // The session's context size as this turn left it (#5695). Recorded after
+  // the turn's session row, in the same write order. The baseline is the
+  // session's first main-thread request, whichever turn makes it: a turn that
+  // started the session without one marks it pending. A session older than
+  // this record was never marked and stays unknown.
+  const settleContextSize = (sessionId: string): ContextSizeObservation | undefined => {
+    const context = transcript.context;
+    const stored = catalog.readContextSize?.(sessionId);
+    if (!context) {
+      if (!stored && !resumedSession) catalog.markContextBaselinePending?.(sessionId);
+      return undefined;
+    }
+    const firstRequest =
+      !stored && (!resumedSession || catalog.contextBaselinePending?.(sessionId) === true);
+    const baselineTokens = stored?.baselineTokens ?? (firstRequest ? context.first : undefined);
+    if (!baselineTokens) return undefined;
+    const cacheLifetimeMs = context.cacheLifetimeMs ?? stored?.cacheLifetimeMs;
+    const observation: ContextSizeObservation = {
+      promptTokens: context.last,
+      baselineTokens,
+      observedAt: Date.now(),
+      ...(cacheLifetimeMs !== undefined ? { cacheLifetimeMs } : {}),
+    };
+    catalog.recordContextSize?.(sessionId, observation);
+    // Measured just now: a client places it on its own clock (`ageMs`).
+    return { ...observation, ageMs: 0 };
+  };
+
   const onResult = (result: ResultFrame): ResultFrame => {
     let msg = result;
     const { claudeUsage } = transcript;
@@ -476,6 +523,10 @@ export function createEmission(
         if (warningEvent) catalog.recordGovernanceEvent?.(warningEvent);
       }
     }
+    if (turn.turnId === turnId) {
+      const contextSize = settleContextSize(msg.sessionId);
+      if (contextSize) msg = { ...msg, contextSize };
+    }
     if (
       turn.turnId === turnId &&
       msg.failure &&
@@ -516,9 +567,52 @@ export function createEmission(
     }
   };
 
+  // This turn's tool calls and relay refusal, for the next turn's host note (#5690).
+  const ledger = () => {
+    if (turn.stopLedger?.turnId !== turnId) turn.stopLedger = { turnId, calls: new Map() };
+    return turn.stopLedger;
+  };
+  const noteForStop = (msg: ReturnType<typeof normalizeFrame>) => {
+    // The model answered, so its request carried this turn's prompt and the note it held.
+    if (
+      msg.type === "text_delta" ||
+      msg.type === "thinking_delta" ||
+      msg.type === "tool_use_start" ||
+      (msg.type === "result" && msg.outcome === "success")
+    )
+      ledger().responded = true;
+    if (
+      (msg.type === "tool_use_start" || msg.type === "tool_use_complete") &&
+      !msg.parentToolUseId
+    ) {
+      const { calls } = ledger();
+      if (!calls.has(msg.toolUseId))
+        calls.set(msg.toolUseId, { name: msg.toolName, finished: false });
+    } else if (msg.type === "tool_result") {
+      const call =
+        turn.stopLedger?.turnId === turnId ? turn.stopLedger.calls.get(msg.toolUseId) : undefined;
+      // A result that arrives as an error once the turn was stopped is the stop's, not the tool's, unless the owner
+      // had denied that call on its card: that refusal is the owner's.
+      if (
+        call &&
+        (!(msg.isError && (controller.signal.aborted || turn.cancelled)) ||
+          coordinator.ownerDenied(turnId, msg.toolUseId))
+      )
+        call.finished = true;
+    } else if (
+      msg.type === "result" &&
+      msg.failure?.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused
+    )
+      Object.assign(ledger(), {
+        refusal: msg.failure.message ?? null,
+        refusalStatus: msg.failure.status,
+      });
+  };
+
   return {
     emit: (message) => {
       let msg = normalizeFrame(ctx, thinkingLevel, message);
+      if (turn.turnId === turnId) noteForStop(msg);
       if (
         (msg.type === "tool_use_start" || msg.type === "tool_use_complete") &&
         turn.turnId === turnId

@@ -120,6 +120,8 @@ export interface TurnStops {
 
 /** What admission and backend entry acquired, which teardown releases. */
 interface TurnHeld {
+  /** The host note on the chat's previous turn this turn's request carried (#5690), by its identity. */
+  stopNoteOffered?: { sessionId: string; id: string };
   governedHold?: GovernedTurnHold;
   admissionBudget?: TurnBudgetReceipt;
   worktreeGeneration?: ReferenceWorktreeGeneration;
