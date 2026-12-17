@@ -381,10 +381,51 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "exercised directly by packages/ui-sdk/tests/rtk.test.ts",
   },
   {
-    file: "packages/ui-sdk/src/tool-contracts/blocks.ts",
+    file: "packages/ui-sdk/src/tool-contracts/block-schemas.ts",
     name: "BLOCK_KINDS",
     kind: "test-only",
     reason: "asserted by classification-catalogue and tool-contracts schema tests",
+  },
+  {
+    file: "packages/ui-react/src/components/chat/markdown-content.tsx",
+    name: "MarkdownContent",
+    kind: "test-only",
+    reason:
+      "synchronous-slots markdown wrapper for unit tests; production ChatPage uses MarkdownContentView with lazy slots",
+  },
+  {
+    file: "packages/ui-react/src/components/chat/tool-call-timeline.tsx",
+    name: "ToolCallTimelineCell",
+    kind: "test-only",
+    reason:
+      "synchronous-slots tool timeline wrapper for unit tests; production ChatPage uses ToolCallTimelineCellView with lazy slots",
+  },
+  {
+    file: "packages/ui-react/src/components/layout/desktop-palette.tsx",
+    name: "DesktopPalette",
+    kind: "test-only",
+    reason:
+      "synchronous command-palette wrapper for browser layout tests; production AppShell uses LazyDesktopPalette",
+  },
+  {
+    file: "packages/ui-react/src/components/activity/digest-card.tsx",
+    name: "DigestCard",
+    kind: "test-only",
+    reason:
+      "synchronous digest-card wrapper for unit tests; production ChatPage uses DigestCardGate with lazy DigestCardBody",
+  },
+  {
+    file: "packages/ui-react/src/voice/use-dictation.ts",
+    name: "useDictation",
+    kind: "test-only",
+    reason:
+      "synchronous dictation wrapper for unit tests; production Composer uses useDictationCore with lazy ASR client registration",
+  },
+  {
+    file: "packages/ui-react/src/components/chat/renderers/heavy-loader.ts",
+    name: "resetHeavyRenderers",
+    kind: "test-only",
+    reason: "test seam resetting the module-level heavy tool-renderer loader state between tests",
   },
 
   // #5227 removes the unused Pi config-dir helper unmasked when #5161 deleted scripts/measure-real-provider-dispatch.ts.
@@ -432,13 +473,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
   {
     file: "packages/ui-react/src/lib/graph-helpers.ts",
     name: "nodeSize",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/mermaid.ts",
-    name: "inlineRenderedFences",
     kind: "test-only",
     owner: "#2525",
     reason: "only tests call it; #2525 removes it",

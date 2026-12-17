@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { TriangleAlert } from "../icons.js";
 import { EmptyState, ScreenHeader, TextButton } from "@schlessera/brain-ui-kit";
 
@@ -11,8 +11,8 @@ import {
 } from "../../stores/graph-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
-import { FilePanel } from "../files/file-panel.js";
-import { SettingsPanel } from "../settings/settings-panel.js";
+import { LazyFilePanel, LazySettingsPanel } from "../layout/lazy-panels.js";
+import { GraphCanvas } from "./graph-canvas-lazy.js";
 import { GraphControls, LAPTOP_QUERY, WIDE_QUERY } from "./graph-controls.js";
 import { GraphControlsColumn, MODES } from "./graph-controls-column.js";
 import { GraphEmptyState, Mono } from "./graph-empty-state.js";
@@ -57,6 +57,8 @@ export function GraphPage() {
 
   useEffect(() => {
     let active = true;
+    // Preload the Sigma/Graphology canvas chunk in parallel with fetches.
+    GraphCanvas.preload();
     // Always refetch meta on mount (the view unmounts when hidden, so this
     // also covers "came back after a brain sync"): a changed computedAt is
     // what invalidates every cached scene. Meta must land before the scene
@@ -74,8 +76,8 @@ export function GraphPage() {
   return (
     <div data-graph-page="" className="flex flex-1 flex-col overflow-hidden">
       {/* Panels this view hosts itself (chat page is hidden while we're active) */}
-      <FilePanel open={filePanelOpen} onClose={() => setFilePanelOpen(false)} />
-      <SettingsPanel open={settingsPanelOpen} onClose={() => setSettingsPanelOpen(false)} />
+      <LazyFilePanel open={filePanelOpen} onClose={() => setFilePanelOpen(false)} />
+      <LazySettingsPanel open={settingsPanelOpen} onClose={() => setSettingsPanelOpen(false)} />
 
       {/* Below laptop: the mode tabs in the header */}
       {!laptop && (
@@ -187,7 +189,7 @@ const MODE_LABEL: Record<GraphMode, string> = {
  * has one (Local's centre, Discovery's root), else the mode; the subtitle is
  * the counts the store holds and stays empty until a scene has landed.
  */
-function SceneHeader() {
+const SceneHeader = memo(function SceneHeader() {
   const mode = useGraphStore((s) => s.mode);
   const subgraph = useGraphStore((s) => s.subgraph);
   const findings = useGraphStore((s) => s.findings);
@@ -239,7 +241,7 @@ function SceneHeader() {
       <DiscoveryExpansionSummary />
     </>
   );
-}
+});
 
 function DiscoveryExpansionSummary() {
   const mode = useGraphStore((s) => s.mode);
@@ -292,7 +294,7 @@ const RULE_LABEL: Record<DiscoveryColorBy, string> = {
  * when no topics were computed) — so the caption never claims a rule the
  * scene does not follow.
  */
-function CanvasCaption() {
+const CanvasCaption = memo(function CanvasCaption() {
   const mode = useGraphStore((s) => s.mode);
   const colorBy = useGraphStore((s) => s.discoveryColorBy);
   const hasTopics = useGraphStore((s) => (s.meta?.communities.length ?? 0) > 0);
@@ -309,7 +311,7 @@ function CanvasCaption() {
       canvas is app-drawn · colour = {rule} · click a node to load its card
     </div>
   );
-}
+});
 
 /**
  * An orphan note in Local mode: the centre has no edges in either direction

@@ -14,7 +14,7 @@ import { useStripFocus, useStripSheet } from "../internal/strip-sheet.js";
 import { SheetDialog } from "../internal/sheet-dialog.js";
 import { Icon } from "../primitives/Icon.js";
 import { ListRow } from "../rows/ListRow.js";
-import { accent, color } from "../tokens.js";
+import { accent, color } from "../var-tokens.js";
 
 /**
  * One message the open session has queued and the agent has not received yet

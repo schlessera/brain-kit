@@ -13,7 +13,7 @@ import { warnOnceDevelopment } from "../internal/dev.js";
 import { inertOutside, keepModalLive } from "../internal/inert-outside.js";
 import { isTopmost, registerOverlay } from "../internal/overlay-stack.js";
 import { useSheetSwipe } from "../internal/sheet-swipe.js";
-import { z } from "../tokens.js";
+import { z } from "../var-tokens.js";
 import { BottomSheet } from "./BottomSheet.js";
 import { Icon } from "../primitives/Icon.js";
 import { IconButton } from "../primitives/IconButton.js";

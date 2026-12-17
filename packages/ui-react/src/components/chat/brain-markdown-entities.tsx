@@ -13,11 +13,52 @@ const ENTITY_TAGS: Record<string, string> = {
 
 // Use a unicode marker that won't appear in normal text to wrap entities
 // so they survive markdown parsing without relying on rehypeRaw
-const ENTITY_START = "\u200B\u200B"; // zero-width spaces as delimiter
+export const ENTITY_START = "\u200B\u200B"; // zero-width spaces as delimiter
 const ENTITY_SEP = "\u200B";
 const ENTITY_END = "\u200B\u200B\u200B";
 
+const ENTITY_PATTERN = new RegExp(
+  `${ENTITY_START}(co|p|proj|ev|d|st|f)${ENTITY_SEP}(.*?)${ENTITY_END}`,
+  "g",
+);
+
+const ALLOWED_HTML_TAGS = new Set([
+  "span",
+  "strong",
+  "em",
+  "b",
+  "i",
+  "a",
+  "br",
+  "hr",
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "code",
+  "pre",
+  "blockquote",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "div",
+  "img",
+  "del",
+  "sup",
+  "sub",
+]);
+
 export function renderEntityTags(md: string): string {
+  if (!md.includes("<")) return md;
   // Convert entity tags to marker-based format:
   //   START tag SEP content END  (START/SEP/END are ZWSP runs, see above)
   let result = md.replace(
@@ -29,41 +70,7 @@ export function renderEntityTags(md: string): string {
 
   // Log and strip any remaining non-standard HTML-like tags the LLM may have output
   result = result.replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, (match, tag) => {
-    const allowed = [
-      "span",
-      "strong",
-      "em",
-      "b",
-      "i",
-      "a",
-      "br",
-      "hr",
-      "p",
-      "h1",
-      "h2",
-      "h3",
-      "h4",
-      "h5",
-      "h6",
-      "ul",
-      "ol",
-      "li",
-      "code",
-      "pre",
-      "blockquote",
-      "table",
-      "thead",
-      "tbody",
-      "tr",
-      "th",
-      "td",
-      "div",
-      "img",
-      "del",
-      "sup",
-      "sub",
-    ];
-    if (allowed.includes(tag.toLowerCase())) return match;
+    if (ALLOWED_HTML_TAGS.has(tag.toLowerCase())) return match;
     console.warn("[entity-tags] Stripping unrecognized tag:", match);
     return "";
   });
@@ -80,16 +87,13 @@ export function renderEntitiesInText(
   text: string,
   innerTransform: (s: string) => React.ReactNode = (s) => s,
 ): React.ReactNode[] {
-  const pattern = new RegExp(
-    `${ENTITY_START}(co|p|proj|ev|d|st|f)${ENTITY_SEP}(.*?)${ENTITY_END}`,
-    "g",
-  );
+  ENTITY_PATTERN.lastIndex = 0;
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
-  let match;
+  let match: RegExpExecArray | null;
   let key = 0;
 
-  while ((match = pattern.exec(text)) !== null) {
+  while ((match = ENTITY_PATTERN.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(innerTransform(text.slice(lastIndex, match.index)));
     }
@@ -99,32 +103,30 @@ export function renderEntitiesInText(
         {innerTransform(match[2])}
       </span>,
     );
-    lastIndex = pattern.lastIndex;
+    lastIndex = ENTITY_PATTERN.lastIndex;
   }
   if (lastIndex < text.length) {
     nodes.push(innerTransform(text.slice(lastIndex)));
   }
   return nodes;
 }
+
+function linkifyText(s: string): React.ReactNode {
+  if (!s || (!s.includes("/") && !s.includes("[["))) return s;
+  const parts = renderBarePathsInText(s);
+  if (parts.length === 1 && typeof parts[0] === "string") return parts[0];
+  return <>{parts}</>;
+}
+
 /** Process a text string for entity markers and/or bare file paths. */
 function transformTextString(
   text: string,
   opts: { entityTags: boolean; fileLinks: boolean },
 ): React.ReactNode {
-  const linkify = opts.fileLinks
-    ? (s: string): React.ReactNode => {
-        if (!s) return s;
-        const parts = renderBarePathsInText(s);
-        if (parts.length === 1 && typeof parts[0] === "string") return parts[0];
-        return <>{parts}</>;
-      }
-    : (s: string): React.ReactNode => s;
-
   if (opts.entityTags && text.includes(ENTITY_START)) {
-    return <>{renderEntitiesInText(text, opts.fileLinks ? (s) => linkify(s) : undefined)}</>;
+    return <>{renderEntitiesInText(text, opts.fileLinks ? linkifyText : undefined)}</>;
   }
-
-  return linkify(text);
+  return opts.fileLinks ? linkifyText(text) : text;
 }
 
 /** Recursively process React children to expand entity markers / file paths in text nodes */
@@ -136,13 +138,15 @@ export function processChildText(
     return transformTextString(children, opts);
   }
   if (Array.isArray(children)) {
-    return children.map((child, i) =>
-      typeof child === "string" ? (
-        <React.Fragment key={i}>{transformTextString(child, opts)}</React.Fragment>
-      ) : (
-        child
-      ),
-    );
+    let changed = false;
+    const out = children.map((child, i) => {
+      if (typeof child !== "string") return child;
+      const next = transformTextString(child, opts);
+      if (next === child) return child;
+      changed = true;
+      return <React.Fragment key={i}>{next}</React.Fragment>;
+    });
+    return changed ? out : children;
   }
   return children;
 }

@@ -4,7 +4,7 @@ import { IconButton, QueueItemRow, Receipt } from "@schlessera/brain-ui-kit";
 
 import { useInboxStore } from "../../stores/inbox-store.js";
 import { useNow } from "../../hooks/use-now.js";
-import { formatRelativeTime } from "../chat/tool-views.js";
+import { formatRelativeTime } from "../../lib/format-time.js";
 import { formatWhen, queueSections, queueSubject, type QueueSection } from "./inbox-model.js";
 
 /**

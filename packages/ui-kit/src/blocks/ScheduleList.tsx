@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { Cue } from "../internal/cue.js";
 import { warnOnce } from "../internal/dev.js";
 import { SCHEDULE_CUE } from "../internal/tone-cue.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 type RailTone = Tone | "edge";

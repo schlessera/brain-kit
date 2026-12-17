@@ -3,7 +3,7 @@ import { UntrustedText } from "../evidence/UntrustedText.js";
 import { Icon } from "../primitives/Icon.js";
 import { Surface } from "../primitives/Surface.js";
 import { FilterRow } from "../rows/FilterRow.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import {
   GitHubIdentity,
   GitHubParticipants,

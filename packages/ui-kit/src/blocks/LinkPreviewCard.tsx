@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 
 import { classifyLink, refusalSentence } from "../links.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /**
  * An external thing that arrived from outside the corpus — a shared article, a

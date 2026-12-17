@@ -3,7 +3,7 @@ import { useId, useRef, type ChangeEvent, type CSSProperties, type KeyboardEvent
 import { warnOnce } from "../internal/dev.js";
 import { IconButton } from "../primitives/IconButton.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 /**

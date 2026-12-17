@@ -1,3 +1,4 @@
+import { lazySchema } from "../lazy-schema.js";
 /**
  * The Google operation catalog (plan §4): operation ids, the tools that group
  * them, each operation's base effect class and approval entity, the strict
@@ -74,18 +75,23 @@ export type GoogleOperation = GmailOperation | CalendarOperation;
 export const isGoogleOperation = (value: unknown): value is GoogleOperation =>
   typeof value === "string" && (GOOGLE_OPERATIONS as readonly string[]).includes(value);
 
-export const GMAIL_TOOL_NAMES = Object.freeze({
-  search: "brain_google_gmail_search",
-  read: "brain_google_gmail_read",
-  modify: "brain_google_gmail_modify",
-  trash: "brain_google_gmail_trash",
-  draft: "brain_google_gmail_draft",
-  send: "brain_google_gmail_send",
-} as const);
-export type GmailToolName = (typeof GMAIL_TOOL_NAMES)[keyof typeof GMAIL_TOOL_NAMES];
+import {
+  GMAIL_TOOL_NAMES,
+  GMAIL_RESULT_CHARS,
+  GMAIL_BODY_OVERLAP_CHARS,
+  GMAIL_LIMITS,
+  type GmailToolName,
+} from "./gmail-constants.js";
+export {
+  GMAIL_TOOL_NAMES,
+  GMAIL_RESULT_CHARS,
+  GMAIL_BODY_OVERLAP_CHARS,
+  GMAIL_LIMITS,
+  type GmailToolName,
+};
 
 /** Every tool, in roster order. Each is `brain_google_<service>_<verb>`. */
-export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = Object.freeze([
+export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = /* @__PURE__ */ Object.freeze([
   ...Object.values(GMAIL_TOOL_NAMES),
   ...Object.values(CALENDAR_TOOL_NAMES),
 ]);
@@ -115,7 +121,7 @@ export interface GoogleOperationSpec {
 }
 
 export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOperationSpec>> =
-  Object.freeze({
+  /* @__PURE__ */ Object.freeze({
     "calendar.calendars.list": {
       service: "calendar",
       tool: CALENDAR_TOOL_NAMES.read,
@@ -228,94 +234,6 @@ export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOper
   });
 
 /**
- * The most characters one `brain_google_gmail_read` or
- * `brain_google_gmail_search` result holds, JSON-encoded with its envelope
- * (`{ ok, tool, result }`), as the model receives it (#6012). It is
- * `brain_read_base`'s page budget (`BRAIN_READ_BASE_PAGE_CHARS`,
- * `packages/ui-sdk/src/server/brain-read-base.ts`): under the Claude Agent
- * SDK's 50,000-character tool-result persistence threshold and inside its
- * uncounted MCP pass-through size, so a result is never spilled to a file.
- */
-export const GMAIL_RESULT_CHARS = 40_000;
-
-/**
- * How far a cut body's next slice reaches back into the slice before it, in
- * UTF-16 code units (#6012 review F3): a result's `next_body_offset` is this
- * many units before the end of its `body_text` (one more where that would part
- * a surrogate pair), so consecutive slices overlap, and a run of words copied
- * across the cut lies whole inside the next slice when its words before the
- * cut span at most this many characters. The note rule (`notePrintsOf`,
- * `packages/ui-server/src/google/note-rule.ts`) fingerprints each delivered
- * slice alone, so that run is still caught.
- *
- * Residual: a run whose words before the cut span more than this is not
- * matched across it. A slice shorter than twice this (a body of escapes, or
- * little room beside a message's other fields) overlaps the next by half its
- * own length instead, so every read advances by at least half a slice.
- */
-export const GMAIL_BODY_OVERLAP_CHARS = 2_000;
-
-/**
- * What a message read's result holds besides its text body, at most: the
- * envelope, ids, dates, flags and keys (under 1,000 characters), Gmail's web
- * link (`GMAIL_WEB_LINK_MAX`, 2,024), six header values at
- * `GMAIL_LIMITS.headerChars` (12,000) and the snippet (500), all JSON-escaped:
- * 15,524, rounded up. Labels and attachments are not in it: a message that
- * carries many takes their room from its body.
- */
-const GMAIL_MESSAGE_FRAME_CHARS = 16_000;
-
-/**
- * The bounds every Gmail input and result is held to. The text limits on what
- * a tool call writes (a query, a mailbox, a subject, a draft body) count
- * Unicode code points, the unit zod's string `.max` counts: an emoji such as
- * U+1F600 is one code point but two UTF-16 code units. The read budgets cut a
- * read result's text so that it is at most N characters once JSON-escaped
- * (`"` and `\` count two, a control or an unpaired surrogate six), never
- * inside a surrogate pair. A text within N escaped characters is also within
- * N code units and N code points, so a result schema that counts code points
- * accepts every cut.
- */
-export const GMAIL_LIMITS = Object.freeze({
-  /** Message or thread ids per modify or trash call (plan §4); policy `items_per_call` may be lower. */
-  idsPerCall: 25,
-  /** Label ids added, and removed, per modify call. */
-  labelChangesPerCall: 10,
-  /** Search hits per page: default and maximum (plan §9). */
-  searchDefault: 10,
-  searchMax: 25,
-  /** Search query, Unicode code points, one line. */
-  queryChars: 500,
-  /** Recipients per address field of a draft. */
-  recipientsPerField: 50,
-  /**
-   * One mailbox as written, display name included, Unicode code points. The
-   * address parser also refuses a mailbox over `GOOGLE_MAILBOX_MAX_CHARS`
-   * UTF-16 code units, which a display name of astral characters reaches
-   * first; the tool input refuses that mailbox for its length too.
-   */
-  mailboxChars: 320,
-  /** A draft subject, Unicode code points, in the tool input and on the approval card. The tool input must also be one line. */
-  subjectChars: 500,
-  /** A draft's plain-text body, Unicode code points: in the tool input and on the approval card. */
-  draftBodyChars: 32_768,
-  /**
-   * A read's text body per message, JSON-escaped (plan §9, #6012): what
-   * {@link GMAIL_RESULT_CHARS} leaves beside a message with every header at its
-   * cap. A thread page has no body cap of its own; the result budget bounds it.
-   */
-  messageBodyChars: GMAIL_RESULT_CHARS - GMAIL_MESSAGE_FRAME_CHARS,
-  /** Content-view header values, snippets and attachment names, JSON-escaped. */
-  headerChars: 2_000,
-  snippetChars: 500,
-  attachmentNameChars: 255,
-  /** The sender and Date header each entry of a thread page's `messages_listed` carries in the content view, JSON-escaped. */
-  listedHeaderChars: 80,
-  /** Gmail's own cap on a label name, Unicode code points. */
-  labelNameChars: 225,
-});
-
-/**
  * Refusal codes. The plan names `invalid_input`, `unavailable`,
  * `policy_denied`, `not_found`, `draft_not_displayable`, `draft_locked`,
  * `recording_unavailable` and `transport_incompatible`. `outcome_unknown` is
@@ -372,28 +290,40 @@ const oneLine = (max: number) =>
     .refine((value) => !NOT_ONE_LINE.test(value), "must be one line without control characters")
     .refine((value) => value.trim().length > 0, "must not be blank");
 
-const messageId = z.string().regex(GMAIL_MESSAGE_ID_PATTERN, "must be a Gmail message id");
-const threadId = z.string().regex(GMAIL_THREAD_ID_PATTERN, "must be a Gmail thread id");
-const draftId = z
-  .string()
-  .regex(GMAIL_DRAFT_ID_PATTERN, "must be a Gmail draft id")
-  .describe("A Gmail draft id from an earlier result.");
-const labelId = z
-  .string()
-  .max(80)
-  .refine(isGmailLabelId, "must be a Gmail label id (INBOX, Label_123, …), never a label name");
-const hostCursor = z
-  .string()
-  .regex(GOOGLE_HOST_CURSOR_PATTERN, "must be a next_cursor from an earlier result");
-const view = z
-  .enum(GOOGLE_VIEWS)
-  .default("content")
-  .describe(
-    "structured returns only ids, labels, dates, counts and flags and keeps the session untainted; content adds senders, recipients, subjects, snippets and bodies. Default content.",
-  );
+const messageId = /* @__PURE__ */ lazySchema(() =>
+  z.string().regex(GMAIL_MESSAGE_ID_PATTERN, "must be a Gmail message id"),
+);
+const threadId = /* @__PURE__ */ lazySchema(() =>
+  z.string().regex(GMAIL_THREAD_ID_PATTERN, "must be a Gmail thread id"),
+);
+const draftId = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .regex(GMAIL_DRAFT_ID_PATTERN, "must be a Gmail draft id")
+    .describe("A Gmail draft id from an earlier result."),
+);
+const labelId = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .max(80)
+    .refine(isGmailLabelId, "must be a Gmail label id (INBOX, Label_123, …), never a label name"),
+);
+const hostCursor = /* @__PURE__ */ lazySchema(() =>
+  z.string().regex(GOOGLE_HOST_CURSOR_PATTERN, "must be a next_cursor from an earlier result"),
+);
+const view = /* @__PURE__ */ lazySchema(() =>
+  z
+    .enum(GOOGLE_VIEWS)
+    .default("content")
+    .describe(
+      "structured returns only ids, labels, dates, counts and flags and keeps the session untainted; content adds senders, recipients, subjects, snippets and bodies. Default content.",
+    ),
+);
 
 const ids = <T extends z.ZodString>(id: T) => z.array(id).min(1).max(GMAIL_LIMITS.idsPerCall);
-const labelIds = z.array(labelId).min(1).max(GMAIL_LIMITS.labelChangesPerCall);
+const labelIds = /* @__PURE__ */ lazySchema(() =>
+  z.array(labelId).min(1).max(GMAIL_LIMITS.labelChangesPerCall),
+);
 /**
  * A mailbox has two length checks in two units: `GMAIL_LIMITS.mailboxChars`
  * code points here, and `GOOGLE_MAILBOX_MAX_CHARS` UTF-16 code units in the
@@ -401,35 +331,43 @@ const labelIds = z.array(labelId).min(1).max(GMAIL_LIMITS.labelChangesPerCall);
  * characters reaches the parser's cap first, so its refusal names the length
  * and the unit rather than the address's shape.
  */
-const mailbox = z
-  .string()
-  .min(3)
-  .max(GMAIL_LIMITS.mailboxChars)
-  .superRefine((value, context) => {
-    const parsed = parseGoogleMailbox(value);
-    if (parsed.ok) return;
-    context.addIssue({
-      code: "custom",
-      message:
-        parsed.reason === "too_long"
-          ? `must be at most ${GOOGLE_MAILBOX_MAX_CHARS} UTF-16 code units, display name included (a character above U+FFFF, such as most emoji, counts as two)`
-          : "must be one plain email address (no groups, comments or quoted local parts)",
-    });
-  });
-const recipients = z.array(mailbox).min(1).max(GMAIL_LIMITS.recipientsPerField);
-const subject = oneLine(GMAIL_LIMITS.subjectChars).refine(
-  (value) => !BIDI_CONTROL.test(value),
-  "must not hold bidirectional embedding, override or isolate characters",
+const mailbox = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .min(3)
+    .max(GMAIL_LIMITS.mailboxChars)
+    .superRefine((value, context) => {
+      const parsed = parseGoogleMailbox(value);
+      if (parsed.ok) return;
+      context.addIssue({
+        code: "custom",
+        message:
+          parsed.reason === "too_long"
+            ? `must be at most ${GOOGLE_MAILBOX_MAX_CHARS} UTF-16 code units, display name included (a character above U+FFFF, such as most emoji, counts as two)`
+            : "must be one plain email address (no groups, comments or quoted local parts)",
+      });
+    }),
 );
-const body = z
-  .string()
-  .max(GMAIL_LIMITS.draftBodyChars)
-  .refine((value) => !UNPAIRED_SURROGATE.test(value), "must not hold unpaired UTF-16 surrogates")
-  .refine(
-    (value) => !BODY_CONTROL.test(value),
-    "must be plain text the send card can show (no control or bidirectional embedding, override or isolate characters)",
-  )
-  .describe("The plain-text body. No HTML, no attachments.");
+const recipients = /* @__PURE__ */ lazySchema(() =>
+  z.array(mailbox).min(1).max(GMAIL_LIMITS.recipientsPerField),
+);
+const subject = /* @__PURE__ */ lazySchema(() =>
+  oneLine(GMAIL_LIMITS.subjectChars).refine(
+    (value) => !BIDI_CONTROL.test(value),
+    "must not hold bidirectional embedding, override or isolate characters",
+  ),
+);
+const body = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .max(GMAIL_LIMITS.draftBodyChars)
+    .refine((value) => !UNPAIRED_SURROGATE.test(value), "must not hold unpaired UTF-16 surrogates")
+    .refine(
+      (value) => !BODY_CONTROL.test(value),
+      "must be plain text the send card can show (no control or bidirectional embedding, override or isolate characters)",
+    )
+    .describe("The plain-text body. No HTML, no attachments."),
+);
 
 function duplicates(values: readonly string[] | undefined): string[] {
   const seen = new Set<string>();
@@ -481,166 +419,182 @@ const DRAFT_FIELDS: Record<
   update: { required: ["draft_id"], optional: ["to", "cc", "bcc", "subject", "body"] },
 };
 
-export const GMAIL_SEARCH_INPUT = z.strictObject({
-  query: oneLine(GMAIL_LIMITS.queryChars).describe(
-    "Gmail search syntax, one line, such as category:promotions older_than:30d.",
-  ),
-  view,
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(GMAIL_LIMITS.searchMax)
-    .optional()
-    .describe(
-      `Threads per page, 1 to ${GMAIL_LIMITS.searchMax}; default ${GMAIL_LIMITS.searchDefault}.`,
+export const GMAIL_SEARCH_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    query: oneLine(GMAIL_LIMITS.queryChars).describe(
+      "Gmail search syntax, one line, such as category:promotions older_than:30d.",
     ),
-  cursor: hostCursor.optional().describe("The next_cursor of the previous page."),
-});
-
-export const GMAIL_READ_INPUT = z
-  .strictObject({
-    target: z
-      .enum(GMAIL_READ_TARGETS)
-      .describe("What to read: one thread, one message, one draft, or the account's labels."),
-    id: z
-      .string()
-      .max(64)
-      .optional()
-      .describe("The thread, message or draft id; omitted for labels."),
-    view: view.describe("As for search. The label list is always structured."),
-    cursor: hostCursor
-      .optional()
-      .describe("For a thread: the next_cursor of its previous page, in the same view."),
-    body_offset: z
+    view,
+    limit: z
       .number()
       .int()
-      .min(0)
+      .min(1)
+      .max(GMAIL_LIMITS.searchMax)
       .optional()
       .describe(
-        "For a message: where its text body continues, the next_body_offset of an earlier read of it.",
+        `Threads per page, 1 to ${GMAIL_LIMITS.searchMax}; default ${GMAIL_LIMITS.searchDefault}.`,
       ),
-  })
-  .superRefine((input, context) => {
-    if (input.target === "labels") {
-      if (input.id !== undefined)
-        context.addIssue({ code: "custom", message: "labels take no id", path: ["id"] });
-    } else if (input.id === undefined || !READ_ID[input.target].test(input.id)) {
-      context.addIssue({
-        code: "custom",
-        message: `must be a Gmail ${input.target} id`,
-        path: ["id"],
-      });
-    }
-    if (input.cursor !== undefined && input.target !== "thread")
-      context.addIssue({
-        code: "custom",
-        message: "only a thread takes a cursor",
-        path: ["cursor"],
-      });
-    if (input.body_offset !== undefined && input.target !== "message")
-      context.addIssue({
-        code: "custom",
-        message: "only a message takes a body_offset",
-        path: ["body_offset"],
-      });
-  });
+    cursor: hostCursor.optional().describe("The next_cursor of the previous page."),
+  }),
+);
 
-export const GMAIL_MODIFY_INPUT = z
-  .strictObject({
-    message_ids: ids(messageId).optional(),
-    thread_ids: ids(threadId)
-      .optional()
-      .describe("Threads are resolved to their messages when the call runs."),
-    add_label_ids: labelIds
-      .optional()
-      .describe("Label ids to add. Adding INBOX unarchives, UNREAD marks unread, STARRED stars."),
-    remove_label_ids: labelIds
-      .optional()
-      .describe(
-        "Label ids to remove. Removing INBOX archives, UNREAD marks read, STARRED unstars.",
-      ),
-  })
-  .superRefine((input, context) => {
-    oneTarget(input, context);
-    const add = input.add_label_ids ?? [];
-    const remove = input.remove_label_ids ?? [];
-    if (add.length + remove.length === 0)
-      context.addIssue({ code: "custom", message: "add or remove at least one label", path: [] });
-    if (duplicates([...new Set(add), ...new Set(remove)]).length > 0)
-      context.addIssue({
-        code: "custom",
-        message: "a label cannot be added and removed at once",
-        path: [],
-      });
-    for (const key of ["add_label_ids", "remove_label_ids"] as const) {
-      if (duplicates(input[key]).length > 0)
-        context.addIssue({ code: "custom", message: "label ids must not repeat", path: [key] });
-    }
-  });
-
-export const GMAIL_TRASH_INPUT = z
-  .strictObject({
-    message_ids: ids(messageId).optional(),
-    thread_ids: ids(threadId).optional(),
-  })
-  .superRefine(oneTarget);
-
-export const GMAIL_DRAFT_INPUT = z
-  .strictObject({
-    action: z
-      .enum(GMAIL_DRAFT_ACTIONS)
-      .describe("create a new draft, reply to a message, or update a draft."),
-    draft_id: draftId.optional(),
-    message_id: messageId
-      .optional()
-      .describe(
-        "For reply: the message replied to. The host takes the recipients and subject from it, and Gmail adds a quote of it below the body.",
-      ),
-    reply_all: z
-      .boolean()
-      .optional()
-      .describe("For reply: include every recipient of the message replied to."),
-    quote_message_id: messageId
-      .optional()
-      .describe("For create: a message whose text the draft quotes, as a forward."),
-    to: recipients.optional(),
-    cc: recipients.optional(),
-    bcc: recipients.optional(),
-    subject: subject.optional(),
-    body: body.optional(),
-  })
-  .superRefine((input, context) => {
-    const fields = DRAFT_FIELDS[input.action];
-    const given = Object.keys(input).filter(
-      (key) => key !== "action" && input[key as keyof typeof input] !== undefined,
-    );
-    for (const key of fields.required) {
-      if (!given.includes(key))
-        context.addIssue({ code: "custom", message: `${input.action} needs ${key}`, path: [key] });
-    }
-    for (const key of given) {
-      if (!fields.required.includes(key) && !fields.optional.includes(key)) {
+export const GMAIL_READ_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      target: z
+        .enum(GMAIL_READ_TARGETS)
+        .describe("What to read: one thread, one message, one draft, or the account's labels."),
+      id: z
+        .string()
+        .max(64)
+        .optional()
+        .describe("The thread, message or draft id; omitted for labels."),
+      view: view.describe("As for search. The label list is always structured."),
+      cursor: hostCursor
+        .optional()
+        .describe("For a thread: the next_cursor of its previous page, in the same view."),
+      body_offset: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe(
+          "For a message: where its text body continues, the next_body_offset of an earlier read of it.",
+        ),
+    })
+    .superRefine((input, context) => {
+      if (input.target === "labels") {
+        if (input.id !== undefined)
+          context.addIssue({ code: "custom", message: "labels take no id", path: ["id"] });
+      } else if (input.id === undefined || !READ_ID[input.target].test(input.id)) {
         context.addIssue({
           code: "custom",
-          message: `${input.action} does not take ${key}`,
-          path: [key],
+          message: `must be a Gmail ${input.target} id`,
+          path: ["id"],
         });
       }
-    }
-    if (input.action === "update" && given.length === 1) {
-      context.addIssue({
-        code: "custom",
-        message: "update changes at least one of to, cc, bcc, subject and body",
-        path: [],
-      });
-    }
-  });
+      if (input.cursor !== undefined && input.target !== "thread")
+        context.addIssue({
+          code: "custom",
+          message: "only a thread takes a cursor",
+          path: ["cursor"],
+        });
+      if (input.body_offset !== undefined && input.target !== "message")
+        context.addIssue({
+          code: "custom",
+          message: "only a message takes a body_offset",
+          path: ["body_offset"],
+        });
+    }),
+);
 
-export const GMAIL_SEND_INPUT = z.strictObject({ draft_id: draftId });
+export const GMAIL_MODIFY_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      message_ids: ids(messageId).optional(),
+      thread_ids: ids(threadId)
+        .optional()
+        .describe("Threads are resolved to their messages when the call runs."),
+      add_label_ids: labelIds
+        .optional()
+        .describe("Label ids to add. Adding INBOX unarchives, UNREAD marks unread, STARRED stars."),
+      remove_label_ids: labelIds
+        .optional()
+        .describe(
+          "Label ids to remove. Removing INBOX archives, UNREAD marks read, STARRED unstars.",
+        ),
+    })
+    .superRefine((input, context) => {
+      oneTarget(input, context);
+      const add = input.add_label_ids ?? [];
+      const remove = input.remove_label_ids ?? [];
+      if (add.length + remove.length === 0)
+        context.addIssue({ code: "custom", message: "add or remove at least one label", path: [] });
+      if (duplicates([...new Set(add), ...new Set(remove)]).length > 0)
+        context.addIssue({
+          code: "custom",
+          message: "a label cannot be added and removed at once",
+          path: [],
+        });
+      for (const key of ["add_label_ids", "remove_label_ids"] as const) {
+        if (duplicates(input[key]).length > 0)
+          context.addIssue({ code: "custom", message: "label ids must not repeat", path: [key] });
+      }
+    }),
+);
+
+export const GMAIL_TRASH_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      message_ids: ids(messageId).optional(),
+      thread_ids: ids(threadId).optional(),
+    })
+    .superRefine(oneTarget),
+);
+
+export const GMAIL_DRAFT_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      action: z
+        .enum(GMAIL_DRAFT_ACTIONS)
+        .describe("create a new draft, reply to a message, or update a draft."),
+      draft_id: draftId.optional(),
+      message_id: messageId
+        .optional()
+        .describe(
+          "For reply: the message replied to. The host takes the recipients and subject from it, and Gmail adds a quote of it below the body.",
+        ),
+      reply_all: z
+        .boolean()
+        .optional()
+        .describe("For reply: include every recipient of the message replied to."),
+      quote_message_id: messageId
+        .optional()
+        .describe("For create: a message whose text the draft quotes, as a forward."),
+      to: recipients.optional(),
+      cc: recipients.optional(),
+      bcc: recipients.optional(),
+      subject: subject.optional(),
+      body: body.optional(),
+    })
+    .superRefine((input, context) => {
+      const fields = DRAFT_FIELDS[input.action];
+      const given = Object.keys(input).filter(
+        (key) => key !== "action" && input[key as keyof typeof input] !== undefined,
+      );
+      for (const key of fields.required) {
+        if (!given.includes(key))
+          context.addIssue({
+            code: "custom",
+            message: `${input.action} needs ${key}`,
+            path: [key],
+          });
+      }
+      for (const key of given) {
+        if (!fields.required.includes(key) && !fields.optional.includes(key)) {
+          context.addIssue({
+            code: "custom",
+            message: `${input.action} does not take ${key}`,
+            path: [key],
+          });
+        }
+      }
+      if (input.action === "update" && given.length === 1) {
+        context.addIssue({
+          code: "custom",
+          message: "update changes at least one of to, cc, bcc, subject and body",
+          path: [],
+        });
+      }
+    }),
+);
+
+export const GMAIL_SEND_INPUT = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({ draft_id: draftId }),
+);
 
 /** Each tool's strict input. The host's own checks (policy, hidden labels, pre-reads) apply after these. */
-export const GOOGLE_INPUT_SCHEMAS = Object.freeze({
+export const GOOGLE_INPUT_SCHEMAS = /* @__PURE__ */ Object.freeze({
   [CALENDAR_TOOL_NAMES.read]: CALENDAR_READ_INPUT,
   [CALENDAR_TOOL_NAMES.event]: CALENDAR_EVENT_INPUT,
   [CALENDAR_TOOL_NAMES.respond]: CALENDAR_RESPOND_INPUT,

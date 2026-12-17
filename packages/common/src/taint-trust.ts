@@ -1,7 +1,8 @@
+import { lazySchema } from "./lazy-schema.js";
 /** Data-only trust policy and prospective matching. No transport or authority is established here. */
 import { z } from "zod";
 
-export const TRUST_LIMITS = Object.freeze({
+export const TRUST_LIMITS = /* @__PURE__ */ Object.freeze({
   rules: 256,
   selectorBytes: 1024,
   sectionBytes: 262144,
@@ -13,17 +14,19 @@ const bounded = (max: number) =>
     .string()
     .max(max)
     .refine((value) => utf8(value) <= max, "UTF-8 byte limit exceeded");
-const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
-const providerId = z.string().regex(/^[1-9][0-9]{0,19}$/u);
-const hash = z.string().regex(/^[0-9a-f]{64}$/u);
-const revision = z
-  .string()
-  .regex(/^(0|[1-9][0-9]{0,19})$/u)
-  .refine(
-    (value) => /^(0|[1-9][0-9]{0,19})$/u.test(value) && BigInt(value) <= 18446744073709551615n,
-    "Revision exhausted",
-  );
-const port = z.number().int().min(1).max(65535);
+const id = /* @__PURE__ */ lazySchema(() => z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u));
+const providerId = /* @__PURE__ */ lazySchema(() => z.string().regex(/^[1-9][0-9]{0,19}$/u));
+const hash = /* @__PURE__ */ lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/u));
+const revision = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .regex(/^(0|[1-9][0-9]{0,19})$/u)
+    .refine(
+      (value) => /^(0|[1-9][0-9]{0,19})$/u.test(value) && BigInt(value) <= 18446744073709551615n,
+      "Revision exhausted",
+    ),
+);
+const port = /* @__PURE__ */ lazySchema(() => z.number().int().min(1).max(65535));
 
 /** URL's installed IDNA/IP implementation is used only after rejecting ambiguous input syntax. */
 export function canonicalTrustHost(input: string): string {
@@ -52,66 +55,88 @@ export function canonicalTrustHost(input: string): string {
     throw new Error("Use a valid ASCII/IDNA DNS name");
   return dns;
 }
-const host = bounded(253).refine((value) => {
-  try {
-    return canonicalTrustHost(value) === value;
-  } catch {
-    return false;
-  }
-}, "Use a canonical host");
-const owner = z
-  .string()
-  .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/u)
-  .refine((value) => !value.includes("--"));
-const repository = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(/^[a-z0-9_.-]+$/u)
-  .refine((value) => value !== "." && value !== "..");
-const web = z.strictObject({
-  kind: z.literal("web_origin"),
-  scheme: z.enum(["http", "https"]),
-  host,
-  port,
-});
-const tunnel = z.strictObject({ kind: z.literal("tunnel_authority"), host, port });
+const host = /* @__PURE__ */ lazySchema(() =>
+  bounded(253).refine((value) => {
+    try {
+      return canonicalTrustHost(value) === value;
+    } catch {
+      return false;
+    }
+  }, "Use a canonical host"),
+);
+const owner = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/u)
+    .refine((value) => !value.includes("--")),
+);
+const repository = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[a-z0-9_.-]+$/u)
+    .refine((value) => value !== "." && value !== ".."),
+);
+const web = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("web_origin"),
+    scheme: z.enum(["http", "https"]),
+    host,
+    port,
+  }),
+);
+const tunnel = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({ kind: z.literal("tunnel_authority"), host, port }),
+);
 /** One canonical host on every transport and port: web origins over http or
  * https and opaque tunnels. The name matches exactly, never a subdomain or suffix. */
-const hostOnly = z.strictObject({ kind: z.literal("host"), host });
+const hostOnly = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({ kind: z.literal("host"), host }),
+);
 /** A DNS name of at least two labels: never an IP literal or a single label. */
-const domainName = host.refine(
-  (value) => !value.startsWith("[") && !/^[0-9.]+$/u.test(value) && value.includes("."),
-  "Use a DNS name of at least two labels",
+const domainName = /* @__PURE__ */ lazySchema(() =>
+  host.refine(
+    (value) => !value.startsWith("[") && !/^[0-9.]+$/u.test(value) && value.includes("."),
+    "Use a DNS name of at least two labels",
+  ),
 );
 /** The registrable domain the host computed from the Public Suffix List when
  * the rule was saved, and that list's version (#5976). It matches the domain
  * and every name under it on label boundaries; the list is never read again
  * to widen or move it. */
-const domainScope = z.strictObject({
-  kind: z.literal("domain"),
-  domain: domainName,
-  listVersion: z.string().regex(/^[A-Za-z0-9@._+-]{1,128}$/u),
-});
-const repo = z.strictObject({
-  kind: z.literal("github_repository"),
-  host: z.literal("github.com"),
-  owner,
-  repository,
-  repositoryId: providerId,
-});
-const namespace = z.strictObject({
-  kind: z.literal("github_owner"),
-  host: z.literal("github.com"),
-  owner,
-  ownerId: providerId,
-});
-export const TrustSelectorSchema = z
-  .discriminatedUnion("kind", [web, tunnel, hostOnly, domainScope, repo, namespace])
-  .refine(
-    (value) => utf8(JSON.stringify(value)) <= TRUST_LIMITS.selectorBytes,
-    "Selector byte limit exceeded",
-  );
+const domainScope = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("domain"),
+    domain: domainName,
+    listVersion: z.string().regex(/^[A-Za-z0-9@._+-]{1,128}$/u),
+  }),
+);
+const repo = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("github_repository"),
+    host: z.literal("github.com"),
+    owner,
+    repository,
+    repositoryId: providerId,
+  }),
+);
+const namespace = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("github_owner"),
+    host: z.literal("github.com"),
+    owner,
+    ownerId: providerId,
+  }),
+);
+export const TrustSelectorSchema = /* @__PURE__ */ lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [web, tunnel, hostOnly, domainScope, repo, namespace])
+    .refine(
+      (value) => utf8(JSON.stringify(value)) <= TRUST_LIMITS.selectorBytes,
+      "Selector byte limit exceeded",
+    ),
+);
 export type TrustSelector = z.output<typeof TrustSelectorSchema>;
 
 export function parseTrustOrigin(input: string): z.output<typeof web> {
@@ -155,15 +180,14 @@ export function parseTrustGithub(input: string): {
   const name = parts[1]!.replace(/\.git$/iu, "").toLowerCase();
   return { host: "github.com", owner: canonicalOwner, repository: repository.parse(name) };
 }
-const common = {
+const common = /* @__PURE__ */ lazySchema(() => ({
   id,
   label: bounded(128),
   incomingContent: z.boolean().default(true),
   recipientWhileRestricted: z.boolean().default(false),
-};
-export const TrustRuleSchema = z
-  .strictObject({ ...common, selector: TrustSelectorSchema })
-  .superRefine((rule, ctx) => {
+}));
+export const TrustRuleSchema = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({ ...common, selector: TrustSelectorSchema }).superRefine((rule, ctx) => {
     const git = rule.selector.kind.startsWith("github_");
     if (
       (!rule.incomingContent && !rule.recipientWhileRestricted) ||
@@ -174,7 +198,8 @@ export const TrustRuleSchema = z
         message:
           "Repository rules are incoming-only; origin/tunnel rules need at least one explicit capability",
       });
-  });
+  }),
+);
 export type TrustRule = z.output<typeof TrustRuleSchema>;
 // Stable field order avoids YAML key-order differences hiding duplicate selectors.
 function selectorKey(value: TrustSelector): string {
@@ -200,70 +225,79 @@ function selectorKey(value: TrustSelector): string {
       return JSON.stringify([value.kind, value.host, value.owner, value.ownerId]);
   }
 }
-export const TrustedSourcesSchema = z
-  .array(TrustRuleSchema)
-  .max(TRUST_LIMITS.rules)
-  .superRefine((rules, ctx) => {
-    if (utf8(JSON.stringify(rules)) > TRUST_LIMITS.sectionBytes)
-      ctx.addIssue({ code: "custom", message: "Trust section byte limit exceeded" });
-    const ids = new Set<string>(),
-      selectors = new Set<string>();
-    for (const rule of rules) {
-      const s = rule.selector;
-      const keys =
-        s.kind === "github_repository"
-          ? [`repo-id:${s.repositoryId}`, `repo-name:${s.owner}/${s.repository}`]
-          : s.kind === "github_owner"
-            ? [`owner-id:${s.ownerId}`, `owner-name:${s.owner}`]
-            : [selectorKey(s)];
-      if (ids.has(rule.id) || keys.some((key) => selectors.has(key)))
-        ctx.addIssue({ code: "custom", message: "Duplicate trust rule ID or canonical selector" });
-      ids.add(rule.id);
-      for (const key of keys) selectors.add(key);
-    }
-  });
+export const TrustedSourcesSchema = /* @__PURE__ */ lazySchema(() =>
+  z
+    .array(TrustRuleSchema)
+    .max(TRUST_LIMITS.rules)
+    .superRefine((rules, ctx) => {
+      if (utf8(JSON.stringify(rules)) > TRUST_LIMITS.sectionBytes)
+        ctx.addIssue({ code: "custom", message: "Trust section byte limit exceeded" });
+      const ids = new Set<string>(),
+        selectors = new Set<string>();
+      for (const rule of rules) {
+        const s = rule.selector;
+        const keys =
+          s.kind === "github_repository"
+            ? [`repo-id:${s.repositoryId}`, `repo-name:${s.owner}/${s.repository}`]
+            : s.kind === "github_owner"
+              ? [`owner-id:${s.ownerId}`, `owner-name:${s.owner}`]
+              : [selectorKey(s)];
+        if (ids.has(rule.id) || keys.some((key) => selectors.has(key)))
+          ctx.addIssue({
+            code: "custom",
+            message: "Duplicate trust rule ID or canonical selector",
+          });
+        ids.add(rule.id);
+        for (const key of keys) selectors.add(key);
+      }
+    }),
+);
 
 // A conservative ordinary-ref subset. Runtime transport must additionally use Git's ref validator.
-const gitRef = bounded(1024).refine(
-  (value) =>
-    /^(refs\/heads\/|refs\/tags\/)/u.test(value) &&
-    !/[\s\u0000-\u001f\u007f~^:?*\[\\]/u.test(value) &&
-    !value.includes("..") &&
-    !value.includes("@{") &&
-    value
-      .split("/")
-      .every(
-        (part) =>
-          part.length > 0 &&
-          !part.startsWith(".") &&
-          !part.endsWith(".") &&
-          !part.endsWith(".lock"),
-      ),
-  "Use an ordinary full branch/tag ref",
+const gitRef = /* @__PURE__ */ lazySchema(() =>
+  bounded(1024).refine(
+    (value) =>
+      /^(refs\/heads\/|refs\/tags\/)/u.test(value) &&
+      !/[\s\u0000-\u001f\u007f~^:?*\[\\]/u.test(value) &&
+      !value.includes("..") &&
+      !value.includes("@{") &&
+      value
+        .split("/")
+        .every(
+          (part) =>
+            part.length > 0 &&
+            !part.startsWith(".") &&
+            !part.endsWith(".") &&
+            !part.endsWith(".lock"),
+        ),
+    "Use an ordinary full branch/tag ref",
+  ),
 );
-export const TrustProvenanceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("web_origin"),
-    origin: web,
-    verifiedBy: z.literal("host_transport"),
-  }),
-  z.strictObject({
-    kind: z.literal("tunnel_authority"),
-    authority: tunnel,
-    verifiedBy: z.literal("host_proxy"),
-  }),
-  z.strictObject({
-    kind: z.literal("github_read"),
-    repository: repo,
-    ownerId: providerId,
-    ref: gitRef,
-    commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
-    acquisitionId: id,
-    contentHash: hash,
-    immutable: z.literal(true),
-    verifiedBy: z.literal("managed_acquisition"),
-  }),
-]);
+export const TrustProvenanceSchema = /* @__PURE__ */ lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("web_origin"),
+      origin: web,
+      verifiedBy: z.literal("host_transport"),
+    }),
+    z.strictObject({
+      kind: z.literal("tunnel_authority"),
+      authority: tunnel,
+      verifiedBy: z.literal("host_proxy"),
+    }),
+    z.strictObject({
+      kind: z.literal("github_read"),
+      repository: repo,
+      ownerId: providerId,
+      ref: gitRef,
+      commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+      acquisitionId: id,
+      contentHash: hash,
+      immutable: z.literal(true),
+      verifiedBy: z.literal("managed_acquisition"),
+    }),
+  ]),
+);
 export type TrustProvenance = z.output<typeof TrustProvenanceSchema>;
 /** Supplied only by the independent host verifier, never deserialized from a worker's claims. */
 export type TrustVerification =
@@ -384,7 +418,7 @@ function underTrustDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 /** Honest implementation availability. Parsing/candidate matching enables no host capability. */
-export const TRUST_RUNTIME_CAPABILITIES = Object.freeze({
+export const TRUST_RUNTIME_CAPABILITIES = /* @__PURE__ */ Object.freeze({
   originRules: false,
   repositoryRules: false,
   recipientRules: false,

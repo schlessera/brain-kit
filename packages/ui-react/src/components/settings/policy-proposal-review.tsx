@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { ApprovalCard, Callout, DiffBlock } from "@schlessera/brain-ui-kit";
 import type { PolicyChangeReview } from "@schlessera/brain-ui-sdk/tool-contracts";
 
@@ -12,17 +13,26 @@ export function PolicyProposalReview({
   marker,
   review,
   deciding,
+  autoFocus,
   onApprove,
   onDecline,
 }: {
   marker: "apify" | "google";
   review: PolicyChangeReview;
   deciding: boolean;
+  /** Focus the review container once it mounts (works across async chunk loads). */
+  autoFocus?: boolean;
   onApprove(): void;
   onDecline(): void;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (autoFocus) rootRef.current?.focus();
+  }, [autoFocus, review.requestId]);
+
   return (
     <div
+      ref={rootRef}
       data-approval-card
       {...{ [`data-${marker}-review`]: "" }}
       role="group"

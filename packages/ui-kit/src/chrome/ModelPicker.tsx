@@ -3,7 +3,7 @@ import type { CSSProperties, KeyboardEvent, RefObject } from "react";
 import { Overlay } from "./Overlay.js";
 import { BottomSheet } from "./BottomSheet.js";
 import { ChatProfileGroup, type ChatProfileFacts } from "./ChatProfileGroup.js";
-import { accent, color, z, font, token } from "../tokens.js";
+import { accent, color, z, font, token } from "../var-tokens.js";
 
 export interface ModelPickerProps {
   id?: string;

@@ -4,7 +4,7 @@ import { Cue } from "../internal/cue.js";
 import { VALUE_CUE } from "../internal/tone-cue.js";
 import { DiffBlock } from "../primitives/DiffBlock.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import type { Tone, ValueTone } from "../types.js";
 import { valueInk } from "../internal/tone-ink.js";
 

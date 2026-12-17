@@ -1,4 +1,4 @@
-import { accent, color } from "../tokens.js";
+import { accent, color } from "../var-tokens.js";
 import type { ValueTone } from "../types.js";
 
 /** Every accent's ink, plus the two inks that are not accents. */

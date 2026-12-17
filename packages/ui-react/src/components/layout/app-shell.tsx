@@ -1,13 +1,20 @@
 import type { ReactNode } from "react";
 import { SideRail } from "./side-rail.js";
 import { MobileTabBar } from "./mobile-tab-bar.js";
-import { DesktopPalette } from "./desktop-palette.js";
+import { LazyDesktopPalette } from "./desktop-palette-lazy.js";
 import { useChatStore, activeChat } from "../../stores/chat-store.js";
+import { usePrincipalStore } from "../../stores/principal-store.js";
 import { cn } from "../../lib/utils.js";
 import { OneTimeAgentCredentialDialog } from "../settings/one-time-agent-credential.js";
 import { useApplyTheme } from "./theme.js";
 import { StorageIndicator } from "./storage-indicator.js";
 import { PageBoundary } from "./page-boundary.js";
+
+function OneTimeAgentCredentialGate() {
+  const hasCredential = usePrincipalStore((state) => state.oneTimeCredential !== null);
+  if (!hasCredential) return null;
+  return <OneTimeAgentCredentialDialog />;
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const isStreaming = useChatStore((s) => activeChat(s).isStreaming);
@@ -25,8 +32,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
       <MobileTabBar />
-      <DesktopPalette />
-      <OneTimeAgentCredentialDialog />
+      <LazyDesktopPalette />
+      <OneTimeAgentCredentialGate />
     </div>
   );
 }

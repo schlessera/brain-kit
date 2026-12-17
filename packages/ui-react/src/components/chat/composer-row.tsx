@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useStore } from "zustand";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -8,7 +9,6 @@ import {
   type PendingFollowUp,
   type WorkingSession,
 } from "@schlessera/brain-ui-kit";
-import { useMemo } from "react";
 import { useChatStore } from "../../stores/chat-store.js";
 import {
   useFollowUpStore,
@@ -61,7 +61,7 @@ export function pendingView(f: StoredFollowUp): PendingFollowUp {
  * composer passes three lines the row hides first (R4), so the transcript
  * keeps its height; the summaries return as the composer shrinks.
  */
-export function ChatComposerRow({
+export const ChatComposerRow = memo(function ChatComposerRow({
   wide = false,
   onOpenTracker,
 }: {
@@ -77,10 +77,9 @@ export function ChatComposerRow({
   const voiceReview = useStore(root.connection.conversation.state, (s) => !!s.text);
   const shortScreen = useMediaQuery("(max-height: 580px)");
   const tracked = useWorkingSessions();
-  const now = useNow(AGE_TICK_MS);
   const hidden = keyboard.open && keyboard.composerLines > 3;
   const collapseVoiceRow = voiceActive && voiceReview && shortScreen;
-  const followUps = hidden ? [] : pending.map(pendingView);
+  const followUps = useMemo(() => (hidden ? [] : pending.map(pendingView)), [hidden, pending]);
   const mine = announcement && announcement.sessionId === sessionId ? announcement : null;
   const working: WorkingSession[] = useMemo(
     () =>
@@ -89,6 +88,7 @@ export function ChatComposerRow({
         : tracked.shown.map((s) => ({ ...s, onOpen: () => onOpenTracker(s.id) })),
     [hidden, wide, tracked, onOpenTracker],
   );
+  const now = useNow(working.length > 0 ? AGE_TICK_MS : 0);
   return (
     <div
       className={
@@ -112,4 +112,4 @@ export function ChatComposerRow({
       />
     </div>
   );
-}
+});

@@ -4,7 +4,7 @@ import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { box, head, note, type GoogleReadClosure } from "./GoogleReadApprovalCard.js";
 import { CAPS, META, Field } from "./shared.js";
 

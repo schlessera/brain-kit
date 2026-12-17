@@ -17,6 +17,20 @@
  * Node built-in, spawns nothing and reaches no network (WHATWG globals only),
  * so the browser can read the same definitions.
  */
+export {
+  GMAIL_TOOL_NAMES,
+  GMAIL_RESULT_CHARS,
+  GMAIL_BODY_OVERLAP_CHARS,
+  GMAIL_LIMITS,
+  type GmailToolName,
+} from "./gmail-constants.js";
+export {
+  CALENDAR_LIMITS,
+  CALENDAR_TOOL_NAMES,
+  calendarAddress,
+  calendarAttendees,
+  type CalendarToolName,
+} from "./calendar-constants.js";
 export * from "./catalog.js";
 export * from "./calendar.js";
 export * from "./ids.js";

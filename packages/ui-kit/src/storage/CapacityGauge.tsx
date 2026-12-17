@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from "re
 
 import { Icon } from "../primitives/Icon.js";
 import { warnOnce } from "../internal/dev.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import {
   capacitySegments,
   percentLabel,

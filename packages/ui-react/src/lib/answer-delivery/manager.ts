@@ -23,7 +23,8 @@
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatState } from "../../stores/chat-state.js";
-import { parseQueuedAnswer, type AnswerStorage } from "./storage.js";
+import { parseQueuedAnswer } from "./parse.js";
+import type { AnswerStorage } from "./storage.js";
 import type { TabCoordinator, TabMessage } from "./tabs.js";
 import {
   answerFrame,

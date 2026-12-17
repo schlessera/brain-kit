@@ -1,4 +1,4 @@
-import { accent, color } from "../tokens.js";
+import { accent, color } from "../var-tokens.js";
 
 /**
  * The brain-kit logo (#1423): two hemispheres, yours in ink and the agent's

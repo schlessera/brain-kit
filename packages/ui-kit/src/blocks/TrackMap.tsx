@@ -1,4 +1,4 @@
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { MapView, type MapLand, type MapPath, type MapPin } from "./MapView.js";
 
 export interface TrackMapProps {

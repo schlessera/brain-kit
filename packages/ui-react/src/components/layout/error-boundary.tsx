@@ -14,6 +14,8 @@ interface ErrorBoundaryProps {
   /** Any change (Object.is per element) clears the error and the failure count. */
   resetKeys?: readonly unknown[];
   onError?: (error: unknown, info: ErrorInfo) => void;
+  /** Called once whenever a caught error clears (via `reset()` or `resetKeys`). */
+  onReset?: () => void;
   fallback: (state: ErrorBoundaryFallback) => ReactNode;
 }
 
@@ -65,6 +67,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
   componentDidCatch(error: unknown, info: ErrorInfo) {
     this.setState((s) => ({ info, failures: s.failures + 1 }));
     this.props.onError?.(error, info);
+  }
+
+  componentDidUpdate(_prevProps: ErrorBoundaryProps, prevState: State) {
+    if (prevState.caught && !this.state.caught) {
+      this.props.onReset?.();
+    }
   }
 
   private reset = () => {

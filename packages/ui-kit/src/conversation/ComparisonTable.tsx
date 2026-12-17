@@ -4,7 +4,7 @@ import { Cue } from "../internal/cue.js";
 import { warnOnce } from "../internal/dev.js";
 import { VALUE_CUE } from "../internal/tone-cue.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ValueTone } from "../types.js";
 import { valueInk } from "../internal/tone-ink.js";
 

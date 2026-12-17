@@ -198,7 +198,11 @@ for (const surface of SURFACES) {
     await userEvent.click(opener);
     await frame();
     expect(s.ui.stores.ui.getState()[surface.flag], `${surface.name} opens`).toBe(true);
-    expect(document.querySelector(surface.selector), `${surface.name} is drawn`).not.toBeNull();
+    await expect
+      .poll(() => document.querySelector(surface.selector), {
+        message: `${surface.name} is drawn`,
+      })
+      .not.toBeNull();
     expect(
       document.querySelector(surface.selector)!.matches("dialog:modal"),
       `${surface.name} is non-modal`,

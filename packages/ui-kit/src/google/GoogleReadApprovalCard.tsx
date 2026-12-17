@@ -11,7 +11,7 @@ import { Button } from "../primitives/Button.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { revealInvisibles } from "./reveal-invisibles.js";
 import { accessibleName, CAPS, Field, META, When, type GmailDate } from "./shared.js";
 

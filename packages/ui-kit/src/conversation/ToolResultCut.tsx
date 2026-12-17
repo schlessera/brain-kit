@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { Icon } from "../primitives/Icon.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 /**
  * `ToolResultCut` — a tool result the chat's history could not bring back
