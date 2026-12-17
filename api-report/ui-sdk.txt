@@ -15965,6 +15965,7 @@ signatures (every public export and the types it is made of)
         handoffId: string;
         sourceSessionId: string;
         references: string[];
+        attachmentRefs?: ChatAttachmentReference[];
     }
   HelloState (packages/ui-sdk/src/client/ws-client.ts)
     export type HelloState = "pending" | "received" | "absent";
