@@ -2075,6 +2075,21 @@ Both shipped backends use it to say once that turn temp from an earlier answer
 is gone (`turnTempLeftFact`,
 `packages/host-runtime/src/server/worker-turn-temp-leftovers.ts`).
 
+**Additive (0.46.0, #5713): a message's send time, when it is news.**
+`StartTurnRequest` gains `sendTime` (`@experimental`): the host's receipt time of
+the turn's user message, and whether it reaches the model late, from a retry
+or the session queue. The host stamps it; a client never supplies it, and a
+retry without a stored time has none. `prepare` on the store
+`sessionPromptContext` returns takes an optional third argument,
+`{ sendTime, timeZone }`, and adds a `sent` line after the changed and queued
+facts only when the time is news (a chat's first message, a new local date, a
+gap of an hour or a delayed delivery); the line never enters the delivered
+facts. `@schlessera/brain-ui-sdk/server` exports the rule and its formatting as
+`sendTimeNews`, `formatSendTime`, `SEND_TIME_FACT`, `SEND_TIME_GAP_MS`,
+`TurnSendTime` and `SendTimeMark`, all `@experimental`. Both shipped backends
+pass the request's `sendTime` and the client's zone
+([the ruling](../decisions/send-time-host-fact.md)).
+
 **Additive (0.46.0, #6028): the stale-admission refusal text.**
 `STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
 the reason a tool call gets when safety or authority changed before its
@@ -6221,8 +6236,9 @@ facts. No new extension seam or editor is introduced.
 `BackendActivityEvent.usage` reports cumulative completed-response usage for
 ordinary interactive/voice turns; the existing autonomous variants retain
 their Queue semantics. `budget_backstop` reports Claude's SDK budget stop.
-`StartTurnRequest.maxBudgetUsd` passes the host's remaining turn limit to that
-SDK. `ServerUsage`, `TurnBudgetReceipt`, `BudgetObservation` and `BudgetScope`
+`StartTurnRequest.maxBudgetUsd` sets that SDK stop. The Claude backend forwards
+it when set; the brain-kit host no longer sets it, because the runtime then
+shows the model a USD-budget reminder on every request (#5696). `ServerUsage`, `TurnBudgetReceipt`, `BudgetObservation` and `BudgetScope`
 are the additive public wire types. `TurnJournalSummary.budget` shares the
 existing receipt; its list-price cost never changes the effective billing cost.
 `TurnFailure.budgetScope` supports the reviewed conversation handoff and UTC

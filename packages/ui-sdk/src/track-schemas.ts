@@ -75,8 +75,10 @@ export const sharedFileMetaSchema: z.ZodType<SharedFileMeta> = /* @__PURE__ */ l
 
 /** A stored composer original as the host reports it (#3153). Stored is not read. */
 export const attachmentFileSchema: z.ZodType<import("./protocol.js").AttachmentFile> =
-  /* @__PURE__ */ lazySchema(() =>
-    z.looseObject({
+  /* @__PURE__ */ lazySchema(() => {
+    /** A lowercase token: today's values and any a later host adds. */
+    const openEnumValue = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+    return z.looseObject({
       fileId: z.string().regex(/^[a-f0-9-]{36}$/),
       name: z.string().min(1).max(120),
       incomingName: z.string().max(100).optional(),
@@ -84,9 +86,11 @@ export const attachmentFileSchema: z.ZodType<import("./protocol.js").AttachmentF
       mediaType: z.string().max(130),
       bytes: z.number().int().min(1).max(25_000_000),
       sha256: z.string().regex(/^[a-f0-9]{64}$/),
-      kind: z.enum(["pdf", "text", "track", "image", "archive", "binary"]),
-      reader: z.enum(["pdf", "text", "track", "image", "none"]),
+      // A kind or reader a newer host adds is kept as it was sent, never dropped with its whole list (#5708): a
+      // handoff carries the original by id, and the host reads both from its own record.
+      kind: openEnumValue as z.ZodType<import("./protocol.js").AttachmentKind>,
+      reader: openEnumValue as z.ZodType<import("./protocol.js").AttachmentReader>,
       trackRejected: z.literal(true).optional(),
       track: sharedFileMetaSchema.optional(),
-    }),
-  );
+    });
+  });

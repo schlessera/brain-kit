@@ -138,6 +138,9 @@ test("Retry after reload starts one distinct turn with nonempty original images 
   expect(h.calls[0].thinkingLevel).toBe("max");
   expect(h.calls[1].thinkingLevel).toBe("max");
   expect(h.calls[1].prompt).toBe(h.calls[0].prompt);
+  // #5713: the original carries the host's receipt time; the retry has no stored time, so it carries none.
+  expect(typeof h.calls[0].sendTime?.at).toBe("number");
+  expect(h.calls[1].sendTime, "RETRY_INVENTS_NO_SEND_TIME").toBeUndefined();
   expect(h.calls[1].profileId).toBe(h.calls[0].profileId);
   const results = h.frames.filter((f) => f.type === "result");
   expect((results[0] as { turnId?: string })?.turnId).not.toBe(

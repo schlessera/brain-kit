@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import type { ChatSession } from "@schlessera/brain-ui-sdk/protocol";
+import type { AttachmentFile, ChatSession } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
 
 /**
@@ -46,6 +46,8 @@ interface HandoffSend {
   draftId: string;
   text: string;
   providerId: string;
+  /** The source's originals the destination's first message carries (#5708). */
+  attachmentFiles?: AttachmentFile[];
 }
 
 export interface HandoffLink {
@@ -73,6 +75,12 @@ export interface HandoffState {
   forward: Record<string, HandoffLink[]>;
   /** Source by destination session: the destination's handoff card link. */
   from: Record<string, HandoffLink>;
+  /**
+   * `server_hello.capabilities.handoffAttachments` (#5708): the host carries the source's attachments. Null until
+   * the current socket's hello (or its absence) says, including right after a reconnect.
+   */
+  attachmentsSupported: boolean | null;
+  setAttachmentsSupported(supported: boolean | null): void;
 
   open(
     sourceSessionId: string,
@@ -105,6 +113,8 @@ export function createHandoffStore(_env?: StoreEnvironment) {
     created: null,
     forward: {},
     from: {},
+    attachmentsSupported: null,
+    setAttachmentsSupported: (attachmentsSupported) => set({ attachmentsSupported }),
 
     open: (sourceSessionId, handoffId, options) =>
       set({

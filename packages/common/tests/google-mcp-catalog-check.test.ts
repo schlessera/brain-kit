@@ -3,45 +3,48 @@
  * tool list compared with the allow-list outside any call, through the same
  * discovery a call uses. Names only, and no tool is ever called.
  */
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   checkGoogleMcpCatalog,
   type McpServer,
 } from "@schlessera/brain-common/internal/google-mcp";
 import { accountCall } from "../src/google/mcp/concurrency.js";
-import { fakeMcp, fixture, type Listed, type Scenario } from "./support/google-mcp.js";
+import {
+  calendarCatalog,
+  fakeMcp,
+  fixture,
+  type Listed,
+  type Scenario,
+} from "./support/google-mcp.js";
 
-const open: ReturnType<typeof fakeMcp>[] = [];
-afterEach(async () => {
-  await Promise.all(open.splice(0).map((fake) => fake.stop()));
-});
-function check(scenario?: Scenario, server: McpServer = "gmail") {
+async function check(scenario?: Scenario, server: McpServer = "gmail") {
   const fake = fakeMcp(scenario);
-  open.push(fake);
-  return {
-    fake,
-    result: checkGoogleMcpCatalog({
+  try {
+    const result = await checkGoogleMcpCatalog({
       server,
       fetch: fake.fetch,
       accessToken: () => "loom",
       onInvalidToken: () => true,
-    }),
-  };
+    });
+    return { result, requests: fake.requests, calls: fake.calls };
+  } finally {
+    await fake.stop();
+  }
 }
 const tools = () => structuredClone(fixture.tools) as Listed[];
 const SECRET_DESCRIPTION = "Penelope's suitors gather in the hall";
 
 test("catalog check: Google's list matching the allow-list reports nothing, through tools/list alone", async () => {
-  const { fake, result } = check();
-  expect(await result, "MCP_CATALOG_CHECK_MATCHES").toEqual({
+  const { requests, calls, result } = await check();
+  expect(result, "MCP_CATALOG_CHECK_MATCHES").toEqual({
     ok: true,
     value: { missing: [], incompatible: [], unlisted: [] },
   });
   expect(
-    fake.requests.map((request) => request.method),
+    requests.map((request) => request.method),
     "MCP_CATALOG_CHECK_LISTS_ONLY",
   ).toEqual(["tools/list"]);
-  expect(fake.calls, "MCP_CATALOG_CHECK_CALLS_NO_TOOL").toEqual([]);
+  expect(calls, "MCP_CATALOG_CHECK_CALLS_NO_TOOL").toEqual([]);
 });
 
 test("catalog check: a missing, an incompatible, a doubled and an unknown tool are each named, without Google's descriptions", async () => {
@@ -55,7 +58,13 @@ test("catalog check: a missing, an incompatible, a doubled and an unknown tool a
     { name: "delete_message", inputSchema: { type: "object" }, description: SECRET_DESCRIPTION },
     { name: "create_label", inputSchema: { type: "object" }, description: SECRET_DESCRIPTION },
   );
-  const answer = await check({ tools: listed }).result;
+  // Repeated unknown names should be reported only once, even across pages.
+  const { result: answer } = await check({
+    list: [
+      { result: { tools: listed, nextCursor: "ithaca-2" } },
+      { result: { tools: [{ name: "delete_message" }, null, { name: 42 }] } },
+    ],
+  });
   expect(answer, "MCP_CATALOG_CHECK_DRIFT").toEqual({
     ok: true,
     value: {
@@ -64,35 +73,35 @@ test("catalog check: a missing, an incompatible, a doubled and an unknown tool a
       unlisted: ["create_label", "delete_message"],
     },
   });
-  expect(JSON.stringify(answer).includes("suitors"), "MCP_CATALOG_CHECK_NAMES_ONLY").toBe(false);
+  expect(JSON.stringify(answer), "MCP_CATALOG_CHECK_NAMES_ONLY").not.toContain("suitors");
 });
 
 test("catalog check: every page of the list is read, as a call's discovery reads it", async () => {
   const all = tools();
-  const { fake, result } = check({
+  const { requests, result } = await check({
     tools: [],
     list: [
       { result: { tools: all.slice(0, 4), nextCursor: "ithaca-2" } },
       { result: { tools: [...all.slice(4), { name: "list_filters", inputSchema: {} }] } },
     ],
   });
-  expect(await result, "MCP_CATALOG_CHECK_PAGES").toEqual({
+  expect(result, "MCP_CATALOG_CHECK_PAGES").toEqual({
     ok: true,
     value: { missing: [], incompatible: [], unlisted: ["list_filters"] },
   });
   expect(
-    fake.requests.map((request) => (request.params as { cursor?: string }).cursor ?? null),
+    requests.map((request) => (request.params as { cursor?: string }).cursor ?? null),
     "MCP_CATALOG_CHECK_CURSOR_SENT",
   ).toEqual([null, "ithaca-2"]);
 });
 
 test("catalog check: a list that cannot be read fails with the transport's reason", async () => {
-  expect(await check({ list: [{ status: 403 }] }).result, "MCP_CATALOG_CHECK_REFUSED").toEqual({
+  expect((await check({ list: [{ status: 403 }] })).result, "MCP_CATALOG_CHECK_REFUSED").toEqual({
     ok: false,
     error: { code: "forbidden", reason: "http_403", message: expect.any(String) },
   });
   expect(
-    await check({ list: [{ result: { tools: "the loom" } }] }).result,
+    (await check({ list: [{ result: { tools: "the loom" } }] })).result,
     "MCP_CATALOG_CHECK_SHAPE",
   ).toMatchObject({
     ok: false,
@@ -101,10 +110,9 @@ test("catalog check: a list that cannot be read fails with the transport's reaso
 });
 
 test("catalog check: Calendar reports missing reads and writes and unlisted Gmail tools separately", async () => {
-  expect(
-    await check({ tools: tools().slice(0, 2) }, "calendar").result,
-    "MCP_CATALOG_CHECK_CALENDAR",
-  ).toEqual({
+  const gmail = tools().filter(({ name }) => name === "search_threads" || name === "get_thread");
+  const { result } = await check({ tools: gmail }, "calendar");
+  expect(result, "MCP_CATALOG_CHECK_CALENDAR").toEqual({
     ok: true,
     value: {
       missing: [
@@ -126,31 +134,65 @@ test("catalog check: Calendar reports missing reads and writes and unlisted Gmai
 
 test("catalog check: given an account, the listing waits for one of its read slots, as a call's discovery does (#5604 item 39)", async () => {
   const fake = fakeMcp();
-  open.push(fake);
   const account = "odysseus@example.com";
-  const releases: (() => void)[] = [];
-  // The account's four read slots, each held by a read that has not finished.
-  const held = Array.from({ length: 4 }, () =>
-    accountCall(
-      account,
-      "read",
-      new AbortController().signal,
-      () => new Promise<void>((done) => releases.push(done)),
-    ),
-  );
-  while (releases.length < 4) await Bun.sleep(1);
-  const result = checkGoogleMcpCatalog({
-    account,
-    server: "gmail",
-    fetch: fake.fetch,
-    accessToken: () => "loom",
-    onInvalidToken: () => true,
+  const slots = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  const signal = new AbortController().signal;
+  const held = slots.map((slot) => accountCall(account, "read", signal, () => slot.promise));
+  // Observe the first step of a request. Counting arrivals at the loopback
+  // server alone can miss an early start while the socket is still connecting.
+  const starts: string[] = [];
+  const list = (owner: string) =>
+    checkGoogleMcpCatalog({
+      account: owner,
+      server: "gmail",
+      fetch: fake.fetch,
+      accessToken: () => {
+        starts.push(owner);
+        return "loom";
+      },
+      onInvalidToken: () => true,
+    });
+  const result = list(account);
+  try {
+    const other = "penelope@example.com";
+    expect((await list(other)).ok).toBe(true);
+    expect(starts, "MCP_CATALOG_CHECK_WAITS_FOR_A_READ_SLOT").toEqual([other]);
+    expect(fake.requests.map((request) => request.method)).toEqual(["tools/list"]);
+    slots[0]!.resolve();
+    expect((await result).ok, "MCP_CATALOG_CHECK_RUNS_ONCE_A_SLOT_FREES").toBe(true);
+    expect(starts).toEqual([other, account]);
+    expect(fake.requests.map((request) => request.method)).toEqual(["tools/list", "tools/list"]);
+  } finally {
+    for (const slot of slots) slot.resolve();
+    await Promise.all([...held, result]);
+    await fake.stop();
+  }
+});
+
+test("catalog check: repeated cursors stop discovery before a partial list can look complete", async () => {
+  const page = { result: { tools: [], nextCursor: "ithaca-2" } };
+  const { requests, result } = await check({ list: [page, page] });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "transport_incompatible", reason: "catalog_pagination" },
   });
-  await Bun.sleep(20);
-  expect(fake.requests.length, "MCP_CATALOG_CHECK_WAITS_FOR_A_READ_SLOT").toBe(0);
-  releases.shift()!();
-  expect((await result).ok, "MCP_CATALOG_CHECK_RUNS_ONCE_A_SLOT_FREES").toBe(true);
-  expect(fake.requests.map((request) => request.method)).toEqual(["tools/list"]);
-  for (const release of releases.splice(0)) release();
-  await Promise.all(held);
+  expect(requests.map((request) => request.method)).toEqual(["tools/list", "tools/list"]);
+});
+
+test("catalog check: Calendar recognizes its full list and reports a duplicate across pages", async () => {
+  const all = calendarCatalog();
+  const duplicate = all.find((tool) => tool.name === "list_events")!;
+  const { result } = await check(
+    {
+      list: [
+        { result: { tools: all, nextCursor: "ithaca-2" } },
+        { result: { tools: [duplicate] } },
+      ],
+    },
+    "calendar",
+  );
+  expect(result).toEqual({
+    ok: true,
+    value: { missing: [], incompatible: ["list_events"], unlisted: [] },
+  });
 });

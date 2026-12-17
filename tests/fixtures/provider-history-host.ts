@@ -143,11 +143,14 @@ export function historyHost(brainPath: string, backend: AgentBackend, options: {
     if (typeof audience === "symbol" || (typeof audience === "string" ? audience === principal.id : audience(principal.id))) addressed.push(msg);
     broadcast(msg, audience, options);
   };
+  /** #5713: each hosted turn is received 61 minutes after the last, so every turn carries a send-time line the guards must keep. */
+  let sent = Date.UTC(2026, 6, 12, 6, 14);
+  const sentAt = () => (sent += 61 * 60_000);
   return {
     host, db, principalId: principal.id,
     async turn(text: string, client: ClientEnvironment, sessionId?: string): Promise<string> {
       frames.length = 0;
-      await runSession(host, { authorization, text, client, sessionId, attachments: [], providerId: "fixture" });
+      await runSession(host, { authorization, text, client, sessionId, attachments: [], providerId: "fixture", sentAt: sentAt() });
       const result = frames.findLast(frame => frame.type === "result");
       if (!result || result.outcome !== "success") throw new Error(`Hosted turn failed: ${JSON.stringify(frames)}`);
       return result.sessionId;
@@ -155,7 +158,7 @@ export function historyHost(brainPath: string, backend: AgentBackend, options: {
     /** A turn that may fail (#5612 item 18): the terminal result the host addressed to the owner, or the error frame that ended it. */
     async attempt(text: string, client: ClientEnvironment, sessionId?: string): Promise<ServerMessage | undefined> {
       addressed.length = 0;
-      await runSession(host, { authorization, text, client, sessionId, attachments: [], providerId: "fixture" });
+      await runSession(host, { authorization, text, client, sessionId, attachments: [], providerId: "fixture", sentAt: sentAt() });
       return addressed.findLast(frame => frame.type === "result") ?? addressed.findLast(frame => frame.type === "error");
     },
     /** The owner withdraws every training confirmation, as Settings does. */

@@ -33,12 +33,19 @@ export interface ClaudeSessionRequestShape {
   disallowedTools: string[];
   /** null means the original setting is unknown: retain legacy unpinned behavior. */
   toolSearch: "true" | "false" | null;
+  /**
+   * Present only on sessions created with the runtime's token countdown pinned
+   * off (#5696). A session created before keeps the runtime's own default, so
+   * its system prompt stays byte-identical on resume.
+   */
+  totalTokensReminder?: "off";
 }
 const invalid = () => new Error("Invalid saved Claude session request shape");
 const digest = (
   roster: string[],
   toolSearch: ClaudeSessionRequestShape["toolSearch"],
   brainBridge?: 1,
+  totalTokensReminder?: "off",
 ) =>
   createHash("sha256")
     .update(
@@ -47,9 +54,22 @@ const digest = (
         disallowedTools: roster,
         toolSearch,
         ...(brainBridge ? { brainBridge } : {}),
+        // Absent from the digest of a record that predates it (#5696).
+        ...(totalTokensReminder ? { totalTokensReminder } : {}),
       }),
     )
     .digest("hex");
+const shapeKeys = (shape: ClaudeSessionRequestShape) =>
+  [
+    "disallowedTools",
+    "selectionDigest",
+    "toolSearch",
+    "version",
+    ...(shape.version === 5 ? ["brainBridge"] : []),
+    ...("totalTokensReminder" in shape ? ["totalTokensReminder"] : []),
+  ]
+    .sort()
+    .join(",");
 
 /**
  * The selection and its presence marker live atomically beside the retained
@@ -75,18 +95,21 @@ export function retainSessionRequestShape(
       typeof shape !== "object" ||
       Array.isArray(shape) ||
       ![4, 5].includes(shape.version) ||
-      Object.keys(shape).sort().join(",") !==
-        (shape.version === 5
-          ? "brainBridge,disallowedTools,selectionDigest,toolSearch,version"
-          : "disallowedTools,selectionDigest,toolSearch,version") ||
+      Object.keys(shape).sort().join(",") !== shapeKeys(shape) ||
       (shape.version === 5 && shape.brainBridge !== 1) ||
+      ("totalTokensReminder" in shape && shape.totalTokensReminder !== "off") ||
       !Array.isArray(shape.disallowedTools) ||
       shape.disallowedTools.length === 0 ||
       !shape.disallowedTools.every((name) => typeof name === "string" && name.length > 0) ||
       new Set(shape.disallowedTools).size !== shape.disallowedTools.length ||
       !shape.disallowedTools.includes("AskUserQuestion") ||
       shape.selectionDigest !==
-        digest(shape.disallowedTools, shape.toolSearch, shape.brainBridge) ||
+        digest(
+          shape.disallowedTools,
+          shape.toolSearch,
+          shape.brainBridge,
+          shape.totalTokensReminder,
+        ) ||
       ![null, "true", "false"].includes(shape.toolSearch)
     )
       throw invalid();
@@ -109,12 +132,16 @@ export function retainSessionRequestShape(
       if (!legacy.every((name) => selectedRoster.includes(name))) throw invalid();
       const selectedPin = resumed ? null : toolSearch;
       const bridge = resumed ? undefined : brainBridge;
+      // Only a session this release creates is pinned: a legacy snapshot
+      // already sent the runtime's countdown in its system prompt (#5696).
+      const reminder = resumed ? undefined : ("off" as const);
       selected = validate({
         version: bridge ? 5 : 4,
-        selectionDigest: digest(selectedRoster, selectedPin, bridge),
+        selectionDigest: digest(selectedRoster, selectedPin, bridge, reminder),
         disallowedTools: selectedRoster,
         toolSearch: selectedPin,
         ...(bridge ? { brainBridge: bridge } : {}),
+        ...(reminder ? { totalTokensReminder: reminder } : {}),
       });
       return { claudeRequestShapeInitialized: true, claudeRequestShape: selected };
     },

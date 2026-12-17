@@ -215,6 +215,11 @@ export { TrendChart, type TrendChartProps } from "./blocks/TrendChart.js";
 /* Conversation lifecycle — what wraps an answer, before and after it lands. */
 export { AttachmentRow, type AttachmentRowProps } from "./conversation/AttachmentRow.js";
 export {
+  HandoffAttachmentList,
+  type HandoffAttachmentItem,
+  type HandoffAttachmentListProps,
+} from "./conversation/HandoffAttachmentList.js";
+export {
   ComparisonTable,
   type ComparisonCell,
   type ComparisonColumn,

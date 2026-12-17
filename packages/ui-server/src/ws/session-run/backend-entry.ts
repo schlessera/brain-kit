@@ -22,7 +22,6 @@ import {
   BudgetUnavailable,
   inferenceBudgetContext,
   inferenceBudgetLimits,
-  remainingTurnBudgetUsd,
 } from "../../brain/turn-budgets.js";
 import {
   createSafetyCollector,
@@ -833,7 +832,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     profileId,
     resumeId,
   } = run;
-  const { attachments, client, thinkingLevel, work } = current;
+  const { attachments, client, thinkingLevel, work, sentAt } = current;
   const { governedHold, turnEgress, worktreeGeneration, referenceViews } = held;
   // The session's recorded untrusted input, read live by outward admission and the note (G6).
   const governanceDb = host.activity?.governanceDb;
@@ -905,7 +904,6 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     prompt,
     ...(budget
       ? {
-          maxBudgetUsd: remainingTurnBudgetUsd(budget),
           sessionBudgetLimits: inferenceBudgetLimits(budget),
           budgetContext: inferenceBudgetContext(budget),
         }
@@ -923,6 +921,22 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     bridge: turnEgress?.bridge ?? bridge,
     turnId: turn.turnId,
     ...(client ? { client } : {}),
+    // When the user sent it, and whether it reaches the model late (#5713).
+    ...(sentAt !== undefined
+      ? {
+          sendTime: {
+            at: sentAt,
+            ...(turn.isManualRetry || current.queuedAt !== undefined
+              ? {
+                  delayed: {
+                    reason: turn.isManualRetry ? ("retry" as const) : ("queued" as const),
+                    deliveredAt: Date.now(),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     // A new turn started by voice runs the voice posture: the backend's
     // named voice allowlist, enforced, with no surface that could grant

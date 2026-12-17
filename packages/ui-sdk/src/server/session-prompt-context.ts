@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { SEND_TIME_FACT, sendTimeNews, type SendTimeMark, type TurnSendTime } from "./send-time.js";
 
 export const SESSION_PROMPT_CONTEXT_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -35,6 +36,8 @@ interface OwnedTurn {
   facts?: SessionPromptFacts;
   /** The once-per-chat facts this turn carried; its first acknowledgement latches them (#5715). */
   once?: SessionPromptFacts;
+  /** The send time this turn's message carries; its first acknowledgement latches it (#5713). */
+  sent?: SendTimeMark;
   providerId?: string;
 }
 /**
@@ -54,6 +57,8 @@ interface Snapshot {
   oncePending?: SessionPromptFacts;
   /** Keys of once-per-chat facts already delivered: never queued again in this chat. */
   onceDelivered?: string[];
+  /** The send time of the chat's last delivered user message (#5713). */
+  sent?: SendTimeMark;
   turns: Record<string, OwnedTurn>;
   [carried: string]: unknown;
 }
@@ -62,6 +67,7 @@ const OWN_KEYS = new Set([
   "delivered",
   "oncePending",
   "onceDelivered",
+  "sent",
   "turns",
   "calendarTools",
   "calendarWrites",
@@ -214,7 +220,16 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       write(state);
       return true;
     },
-    prepare(original: string, facts: SessionPromptFacts): { id: string; text: string } {
+    /**
+     * `turn.sendTime` is when the host received this message (#5713). Its line
+     * rides this turn alone, and only when it is news (`sendTimeNews`); it
+     * never enters the delivered facts, so a turn without it says nothing.
+     */
+    prepare(
+      original: string,
+      facts: SessionPromptFacts,
+      turn: { sendTime?: TurnSendTime; timeZone?: string } = {},
+    ): { id: string; text: string } {
       const state = read();
       const changed = Object.entries(facts).filter(
         ([key, value]) => state.delivered[key] !== value,
@@ -226,6 +241,8 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       // A queued fact rides every turn until one carrying it is acknowledged.
       const once = Object.entries(state.oncePending ?? {});
       changed.push(...once);
+      const sent = sendTimeNews(turn.sendTime, turn.timeZone, state.sent);
+      if (sent.fact !== undefined) changed.push([SEND_TIME_FACT, sent.fact]);
       const id = randomUUID();
       const text = changed.length
         ? `${original}${HOST_CONTEXT_OPEN}${changed.map(([key, value]) => `${key}: ${value}`).join("\n")}${HOST_CONTEXT_CLOSE}`
@@ -236,6 +253,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
         wireDigest: digest(text),
         facts,
         ...(once.length ? { once: Object.fromEntries(once) } : {}),
+        ...(sent.mark ? { sent: sent.mark } : {}),
       };
       write(state);
       return { id, text };
@@ -259,6 +277,10 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
         }
         state.onceDelivered = [...latched];
         delete turn.once;
+      }
+      if (turn.sent) {
+        state.sent = turn.sent;
+        delete turn.sent;
       }
       write(state);
     },

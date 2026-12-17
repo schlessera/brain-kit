@@ -94,6 +94,8 @@ export function createAccountServices(
         root.stores.trackers.getState().setRecoverySupported(false);
         // Nor any drafts: the line says so rather than `not saved yet` forever.
         root.stores.drafts.getState().setSupport(false);
+        // Nor carried handoff attachments (#5708).
+        root.stores.handoff.getState().setAttachmentsSupported(false);
       }
       answersReady = true;
       services.answers.connected();
@@ -101,6 +103,8 @@ export function createAccountServices(
     /** The socket is no longer connected: queued answers wait for the next hello. */
     socketDown(): void {
       services.safety.disconnected();
+      // A replacement socket may reach an older host: unknown until its hello says (#5708).
+      root.stores.handoff.getState().setAttachmentsSupported(null);
       if (!answersReady) return;
       answersReady = false;
       services.answers.disconnected();

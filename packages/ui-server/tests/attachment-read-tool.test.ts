@@ -19,6 +19,8 @@ import {
   type AttachmentReadContext,
 } from "../src/attachments/read";
 import { inputTaintSource } from "../src/activity/ingestion-taint";
+import { createProviderMaskGuard } from "../src/brain/provider-mask-refusal";
+import { createAttachmentRead } from "../src/ws/bridge-capabilities/attachments";
 import { storeOriginal } from "./helpers/attachment-fixture";
 import { ithacaPermitPdf, logbookPdf, odysseusPdf, PERMIT_FACT } from "./helpers/odysseus-pdf";
 
@@ -387,4 +389,70 @@ test("a concurrent PDF and Claude text read share the last bytes of a turn", asy
   const pages = await Promise.all([read({ id: pdf!.fileId }), read({ id: text!.fileId })]);
   expect(pages.reduce((bytes, page) => bytes + Buffer.byteLength(page.text ?? ""), 0)).toBe(15);
   expect(budget.used).toBe(ATTACHMENT_READ_MAX_TURN_BYTES);
+});
+
+test("an original in a folder the turn's provider masks hide is refused, and no read is recorded (#6383)", async () => {
+  const h = setup();
+  const [log] = h.send("draft-ithaca", "voyage-1", [["voyage.log", VOYAGE_LOG]]);
+  const refusals: unknown[] = [];
+  // A provider rule can name the attachment store like any other folder.
+  const guard = createProviderMaskGuard({
+    folders: [".brain-ui/attachments"],
+    policy: { providers: [{ paths: [".brain-ui/attachments/**"], allow: ["anthropic"] }] },
+    record: (refusal) => refusals.push(refusal),
+  });
+  const masked = (path: string) => {
+    try {
+      guard.assert("read_attachment", [path]);
+      return null;
+    } catch {
+      return "The governance policy hides this attachment's folder from this turn's model provider.";
+    }
+  };
+  const result = await h.turn("voyage-1", { masked })({ id: log!.fileId });
+  expect(result, "MASKED_ORIGINAL_REFUSED").toMatchObject({
+    id: log!.fileId,
+    outcome: "refused",
+    message:
+      "The governance policy hides this attachment's folder from this turn's model provider.",
+  });
+  expect(result.text).toBeUndefined();
+  expect(refusals).toHaveLength(1);
+  expect(h.store.attachmentReads("voyage-1")).toEqual([]);
+  // Unmasked, the same original reads.
+  expect((await h.turn("voyage-1")({ id: log!.fileId })).outcome).toBe("read");
+});
+
+test("a turn's bridge hands its provider mask guard to the reader (#6383)", async () => {
+  const h = setup();
+  const [log] = h.send("draft-ithaca", "voyage-1", [["voyage.log", VOYAGE_LOG]]);
+  const recorded: Array<{ tool: string }> = [];
+  const maskGuard = createProviderMaskGuard({
+    folders: [".brain-ui/attachments"],
+    policy: { providers: [{ paths: [".brain-ui/attachments/**"], allow: ["anthropic"] }] },
+    record: (refusal) => recorded.push(refusal),
+  });
+  const bridge = (guard?: typeof maskGuard) =>
+    createAttachmentRead(
+      {
+        host: { drafts: h.store, brainPath: h.brain, catalog: {}, sendToCapable() {} } as never,
+        turn: { sessionId: "voyage-1" } as never,
+        turnId: "turn-masked",
+        principalId: h.owner,
+        signal: new AbortController().signal,
+        backendId: "claude",
+        maskGuard: guard,
+        toolName: (name: string) => `mcp__brain-ui__${name}`,
+      },
+      { collectedSessionId: "voyage-1" },
+    ).readAttachment!;
+  expect((await bridge(maskGuard)({ id: log!.fileId })).outcome, "BRIDGE_MASK_WIRED").toBe(
+    "refused",
+  );
+  // Recorded under the name the agent called, as every provider_mask_refusal is.
+  expect(
+    recorded.map((r) => r.tool),
+    "REFUSAL_TOOL_AS_CALLED",
+  ).toEqual(["mcp__brain-ui__read_attachment"]);
+  expect((await bridge()({ id: log!.fileId })).outcome).toBe("read");
 });

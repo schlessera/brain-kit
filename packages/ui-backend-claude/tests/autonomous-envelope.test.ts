@@ -219,6 +219,29 @@ describe("autonomous Claude envelope", () => {
     },
   );
 
+  // #5696: a run that persists nothing has no earlier system prompt to keep, so
+  // both a restricted autonomous run and a handoff summary launch with the
+  // runtime's token countdown off, in the environment and the flag settings.
+  test.each(["restricted", "none"] as const)(
+    "a nonpersistent %s run launches with the token countdown pinned off",
+    (containment) => {
+      const { options } = turn(
+        { billing: "api", env: { ANTHROPIC_API_KEY: "sk-odysseus-real" } },
+        [],
+        containment,
+      );
+      expect(options.persistSession).toBe(false);
+      expect(
+        [
+          (options.env as Record<string, string>).CLAUDE_CODE_TOTAL_TOKENS_REMINDER,
+          (options.settings as { env?: Record<string, string> }).env
+            ?.CLAUDE_CODE_TOTAL_TOKENS_REMINDER,
+        ],
+        "NONPERSISTENT_RUN_PINS_COUNTDOWN_OFF",
+      ).toEqual(["off", "off"]);
+    },
+  );
+
   test("a nonpersistent turn without restricted containment, such as a handoff summary, is unchanged", () => {
     const { options } = turn({ env: {} }, [], "none");
     expect(options.settingSources).toEqual(["project"]);

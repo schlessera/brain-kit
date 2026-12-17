@@ -14,6 +14,7 @@ const screen = {
   },
 };
 
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnError } from "../../src/components/chat/turn-error.js";
@@ -592,5 +593,733 @@ describe("the destination's handoff card", () => {
     expect(screen.q.getByRole("list", { name: "References" }).textContent).toContain(
       "plans/ithaca.md",
     );
+  });
+});
+
+describe("carrying the source's attachments (#5708)", () => {
+  const file = (
+    fileId: string,
+    name: string,
+    kind: string,
+    reader: string,
+    bytes = 18_000,
+  ): NonNullable<ChatMessage["attachmentFiles"]>[number] =>
+    ({
+      fileId,
+      name,
+      path: `.brain-ui/attachments/${fileId}/${name}`,
+      mediaType: "application/octet-stream",
+      bytes,
+      sha256: "a".repeat(64),
+      kind,
+      reader,
+    }) as NonNullable<ChatMessage["attachmentFiles"]>[number];
+  const voyage = file(
+    "11111111-1111-4111-8111-111111111111",
+    "ithaca-voyage.docx",
+    "archive",
+    "none",
+  );
+  const permit = file("22222222-2222-4222-8222-222222222222", "aeolus-permit.pdf", "pdf", "pdf");
+  // A kind and reader this client does not know yet, as a later host might report them.
+  const chart = file("33333333-3333-4333-8333-333333333333", "star-chart.xyz", "document", "docx");
+  const scratch = file("44444444-4444-4444-8444-444444444444", "scratch-notes.txt", "text", "text");
+
+  /**
+   * A host that carries attachments says so, then replays the source through
+   * the real frame parser: a kind and reader this client does not know arrive
+   * unchanged.
+   */
+  function withAttachments(socket: FakeSocket, capable = true) {
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: capable ? { handoffAttachments: true } : {},
+      }),
+    );
+    const entry = (role: "user" | "assistant", content: string, files?: unknown[]) => ({
+      role,
+      content,
+      toolCalls: [],
+      ...(files ? { attachmentFiles: files } : {}),
+    });
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          entry("user", "Plan the return to Ithaca.", [voyage, permit]),
+          // An assistant output naming a file is never offered.
+          entry("assistant", "Here is a draft route.", [scratch]),
+          // The same original sent again is listed once.
+          entry("user", "And the star chart.", [chart, voyage]),
+          entry("assistant", "Noted."),
+        ],
+      }),
+    );
+    // As the host's resume does: history, then the session's status.
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+  }
+  const boxes = () => screen.q.getAllByRole("checkbox");
+
+  test("lists only the user's attachments, all checked, and sends the checked ones by id alone", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root);
+    await flush();
+    const group = screen.q.getByRole("group", { name: "Attached files" });
+    expect(
+      within(group)
+        .getAllByRole("checkbox")
+        .map((box) => box.textContent),
+    ).toEqual([
+      "ithaca-voyage.docxArchive · 18 KB",
+      "aeolus-permit.pdfPDF · 18 KB",
+      "star-chart.xyzFile · 18 KB",
+    ]);
+    expect(boxes().every((box) => box.getAttribute("aria-checked") === "true")).toBe(true);
+    expect(screen.q.queryByText(/scratch-notes/)).toBeNull();
+
+    fireEvent.click(within(group).getByRole("checkbox", { name: /aeolus-permit\.pdf/ }));
+    expect(screen.q.getByText("aeolus-permit.pdf · unchecked")).toBeTruthy();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toEqual([
+      { kind: "attachment", fileId: voyage.fileId },
+      { kind: "attachment", fileId: chart.fileId },
+    ]);
+    expect(sent.attachmentRefs).toBeUndefined();
+    expect(sent.attachments).toBeUndefined();
+    // What the destination's first bubble draws keeps the host's values, unknown ones included.
+    expect(root.stores.handoff.getState().pendingSend!.attachmentFiles).toEqual([voyage, chart]);
+  });
+
+  test("nothing is carried once every attachment is unchecked, and a chat without any lists none", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root);
+    await flush();
+    for (const box of boxes()) fireEvent.click(box);
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toBeUndefined();
+    cleanup();
+    const plain = setup({ summarize: false });
+    open(plain.root, "h-ithaca-0002");
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+  });
+
+  test("a host that does not say it carries attachments is offered none, and sent none", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket, false);
+    open(root);
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toBeUndefined();
+    expect(root.stores.handoff.getState().pendingSend!.attachmentFiles).toBeUndefined();
+  });
+
+  test("a dropped connection forgets that the host carries attachments until the next hello says so", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    expect(root.stores.handoff.getState().attachmentsSupported).toBe(true);
+    act(() => socket.close(1006));
+    expect(root.stores.handoff.getState().attachmentsSupported, "CAPABILITY_RESET").toBeNull();
+    open(root);
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+  });
+
+  test("a reviewed handoff with attachments can't start until the host's hello says whether it carries them", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    // A reconnect: connected again, its hello not here yet.
+    act(() => root.stores.handoff.getState().setAttachmentsSupported(null));
+    open(root);
+    await flush();
+    expect(start().getAttribute("aria-disabled"), "AWAIT_HELLO").toBe("true");
+    expect(screen.q.getByText(/waiting for the host/)).toBeTruthy();
+    fireEvent.click(start());
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    await flush();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toHaveLength(3);
+  });
+
+  test("a source still replaying can't be handed off before its attachments are listed", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    // Opened from Sessions: the source's history has not replayed yet.
+    act(() => root.stores.handoff.getState().open("src", "h-replaying-01", { awaitHistory: true }));
+    await flush();
+    typeInto(textarea(), "Odysseus is sailing home.");
+    expect(start().getAttribute("aria-disabled"), "AWAIT_SOURCE").toBe("true");
+    expect(screen.q.getByText(/loading this chat/)).toBeTruthy();
+    fireEvent.click(start());
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+  });
+
+  test("a chunked replay that pauses between chunks is listed whole, once the host says it is done", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-chunked-0001", { awaitHistory: true }));
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return to Ithaca.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    // The next chunk is slow to arrive.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 450));
+    });
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        append: true,
+        messages: [
+          {
+            role: "user",
+            content: "And the star chart.",
+            toolCalls: [],
+            attachmentFiles: [chart],
+          },
+          { role: "assistant", content: "Noted.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "WHOLE_REPLAY_LISTED",
+    ).toBeTruthy();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toEqual([{ kind: "attachment", fileId: chart.fileId }]);
+  });
+
+  test("a review opened while the open chat is still replaying waits for the whole replay", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return to Ithaca.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    // From the open chat's composer: not awaited, but its replay is not whole yet.
+    open(root, "h-open-replay-01");
+    await flush();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        append: true,
+        messages: [
+          { role: "user", content: "And the star chart.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Noted.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "OPEN_REPLAY_WHOLE",
+    ).toBeTruthy();
+  });
+
+  test("a live progress status before the awaited replay does not count as the replay", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() =>
+      root.stores.handoff.getState().open("src", "h-progress-0001", { awaitHistory: true }),
+    );
+    act(() => socket.deliver({ type: "status", sessionId: "src", status: "thinking" }));
+    await flush();
+    typeInto(textarea(), "Odysseus is sailing home.");
+    expect(screen.q.queryByText(/loading this chat/), "PROGRESS_NOT_REPLAY").toBeTruthy();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ })).toBeTruthy();
+  });
+
+  test("a replay that lands after the wait still lists the source's attachments", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-late-replay1", { awaitHistory: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    expect(screen.q.getByText(/Couldn't load this chat's history/)).toBeTruthy();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "LATE_REPLAY_LISTED",
+    ).toBeTruthy();
+  }, 15_000);
+
+  test("a cached chat refreshed after the review opened lists what the refreshed source holds", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    // The cached buffer from setup() has no attachments; the review snapshots it.
+    open(root, "h-refreshed-001");
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "REFRESHED_SOURCE_LISTED",
+    ).toBeTruthy();
+  });
+
+  test("Start stays held while a replay is open, even past the history wait", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-held-replay1", { awaitHistory: true }));
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+        ],
+      }),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    expect(start().getAttribute("aria-disabled"), "REPLAY_HOLDS_START").toBe("true");
+    fireEvent.click(start());
+    expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
+  }, 15_000);
+
+  test("a replay that lands while the new chat is being started starts no summary", async () => {
+    const { root, socket } = setup({ summarize: true });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: false },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-late-start01", { awaitHistory: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    fireEvent.click(start());
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [{ role: "user", content: "Plan the return.", toolCalls: [] }],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      socket.frames().filter((f) => f.type === "handoff_prepare"),
+      "NO_LATE_SUMMARY",
+    ).toHaveLength(0);
+  }, 15_000);
+
+  test("a source that reads as running for a moment still offers every attachment its user messages sent", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root, "h-running-0001");
+    await flush();
+    // A reconnect's first frame can mark the source running before its history arrives.
+    act(() => root.stores.chat.getState().setRunState("src", "streaming"));
+    await flush();
+    expect(
+      boxes().map((box) => box.textContent?.split(/(Archive|PDF|File) ·/)[0]),
+      "RUNNING_ASK_LISTED",
+    ).toEqual(["ithaca-voyage.docx", "aeolus-permit.pdf", "star-chart.xyz"]);
+    act(() => root.stores.chat.getState().setRunState("src", "idle"));
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toHaveLength(3);
+  });
+
+  test("an attachment kind named like an inherited property reads as a plain file", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    const odd = file("55555555-5555-4555-8555-555555555555", "ship-log.bin", "constructor", "none");
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "The log.", toolCalls: [], attachmentFiles: [odd] },
+          { role: "assistant", content: "Read.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    open(root, "h-odd-kind-0001");
+    await flush();
+    expect(
+      screen.q.getByRole("checkbox", { name: /ship-log\.bin/ }).textContent,
+      "INHERITED_KIND_PLAIN",
+    ).toBe("ship-log.binFile · 18 KB");
+  });
+
+  test("a replay that lands after the owner started writing starts no summary (R1)", async () => {
+    const { root, socket } = setup();
+    act(() => root.stores.handoff.getState().open("src", "h-typed-late01", { awaitHistory: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      socket.frames().filter((f) => f.type === "handoff_prepare"),
+      "TYPED_NO_SUMMARY",
+    ).toHaveLength(0);
+    expect(textarea().value).toBe("Odysseus is sailing home.");
+  }, 15_000);
+
+  test("typing before the history wait ends also keeps a later replay from starting a summary (R1)", async () => {
+    const { root, socket } = setup();
+    act(() => root.stores.handoff.getState().open("src", "h-typed-early1", { awaitHistory: true }));
+    await flush();
+    typeInto(textarea(), "Odysseus is sailing home.");
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      socket.frames().filter((f) => f.type === "handoff_prepare"),
+      "TYPED_EARLY_NO_SUMMARY",
+    ).toHaveLength(0);
+  });
+
+  test("a replay that lands after a refused send is listed, and Try again carries it", async () => {
+    const { root, socket } = setup();
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() =>
+      root.stores.handoff.getState().open("src", "h-refused-late1", { awaitHistory: true }),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    fireEvent.click(start());
+    const first = socket.frames().find((f) => f.type === "chat_message")!;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        message: "Choose an available profile.",
+        requestId: first.requestId,
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "REFUSED_TAKES_REPLAY",
+    ).toBeTruthy();
+    fireEvent.click(screen.q.getByRole("button", { name: "Try again" }));
+    const again = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(again.handoff.attachmentRefs).toEqual([{ kind: "attachment", fileId: chart.fileId }]);
+    expect(socket.frames().filter((f) => f.type === "handoff_prepare")).toHaveLength(0);
+  }, 15_000);
+
+  test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
+    const { root } = setup({ summarize: false });
+    void root;
+    render(
+      <BrainUiProvider root={root}>
+        <HandoffCard content="Odysseus is sailing home." files={<span>ithaca-voyage.docx</span>} />
+      </BrainUiProvider>,
+    );
+    const card = screen.q.getAllByRole("region", { name: "Handoff" }).at(-1)!;
+    expect(within(card).getByText("ithaca-voyage.docx")).toBeTruthy();
+    expect(
+      within(card).getByText(
+        "This chat only knows what is in this card and the files attached to it.",
+      ),
+      "CARD_NAMES_FILES",
+    ).toBeTruthy();
+  });
+
+  test("a destination an earlier send created is not drawn with the files of a later one", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root);
+    await flush();
+    fireEvent.click(start());
+    const first = socket.frames().find((f) => f.type === "chat_message")!;
+    // No acknowledgement: the reader goes back, unchecks a file and sends again under the same key.
+    act(() => root.stores.handoff.getState().setPhase({ kind: "uncertain" }));
+    fireEvent.click(screen.q.getByRole("button", { name: "Back to edit" }));
+    fireEvent.click(screen.q.getByRole("checkbox", { name: /aeolus-permit\.pdf/ }));
+    fireEvent.click(start());
+    const second = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(second.requestId).not.toBe(first.requestId);
+    // The first send's destination announces itself late.
+    act(() =>
+      socket.deliver({
+        type: "session_info",
+        sessionId: "dest-1",
+        isNew: true,
+        draftId: first.draftId,
+        requestId: first.requestId,
+      }),
+    );
+    await flush();
+    expect(
+      root.stores.chat.getState().buffers["dest-1"]?.messages ?? [],
+      "LATE_SEND_NOT_DRAWN",
+    ).toEqual([]);
+  });
+
+  test("the host's refusal of a carried file shows on the sheet, and the review is kept", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(socket);
+    open(root);
+    await flush();
+    fireEvent.click(start());
+    const first = socket.frames().find((f) => f.type === "chat_message")!;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        message: "ithaca-voyage.docx is no longer stored. Uncheck it and try again.",
+        requestId: first.requestId,
+      }),
+    );
+    expect(
+      screen.q.getByText(
+        "Couldn't start the new chat: ithaca-voyage.docx is no longer stored. Uncheck it and try again. Your handoff is kept.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.q.getByRole("button", { name: "Back to edit" }));
+    fireEvent.click(screen.q.getByRole("checkbox", { name: /ithaca-voyage\.docx/ }));
+    fireEvent.click(start());
+    const again = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(again.handoff.handoffId).toBe(first.handoff.handoffId);
+    expect(again.handoff.attachmentRefs).toEqual([
+      { kind: "attachment", fileId: permit.fileId },
+      { kind: "attachment", fileId: chart.fileId },
+    ]);
   });
 });

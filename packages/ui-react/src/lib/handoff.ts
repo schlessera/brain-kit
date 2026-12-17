@@ -8,6 +8,7 @@ import {
   HANDOFF_DRAFT_MESSAGES,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
+  type AttachmentFile,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { awaitsDecision, type ChatMessage, type SessionChat } from "../stores/chat-state.js";
 
@@ -127,6 +128,28 @@ export function suggestedReferences(messages: readonly ChatMessage[]): string[] 
       add(tool.input.file_path);
     }
     for (const path of mentionedPaths(message.content)) add(path);
+  }
+  return out;
+}
+
+/**
+ * The source's user attachments a handoff may carry (#5708): the composer
+ * originals its user messages sent, oldest first, each once. Assistant
+ * output, tool results and scratch files are never among them. Kind and
+ * reader are kept as the host reported them, whatever their value.
+ */
+export function sourceAttachments(
+  messages: readonly Pick<ChatMessage, "role" | "attachmentFiles">[],
+): AttachmentFile[] {
+  const seen = new Set<string>();
+  const out: AttachmentFile[] = [];
+  for (const message of messages) {
+    if (message.role !== "user") continue;
+    for (const file of message.attachmentFiles ?? []) {
+      if (seen.has(file.fileId)) continue;
+      seen.add(file.fileId);
+      out.push(file);
+    }
   }
   return out;
 }

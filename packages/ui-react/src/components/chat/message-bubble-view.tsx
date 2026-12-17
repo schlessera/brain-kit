@@ -188,7 +188,14 @@ export const MessageBubbleView = memo(function MessageBubbleView({
 
       {/* Content */}
       {isUser && message.source === "handoff" ? (
-        <HandoffCard content={message.content} />
+        <HandoffCard
+          content={message.content}
+          files={
+            message.attachmentFiles?.length ? (
+              <SentFiles files={message.attachmentFiles} />
+            ) : undefined
+          }
+        />
       ) : isUser && message.source === "voice-context" ? (
         <ConversationTaskContext
           message={message}
