@@ -467,6 +467,7 @@ for (const site of ["zoom", "mask"] as const)
     const opener = s.host.querySelector<HTMLElement>(`[data-test-${site}]`)!;
     opener.focus();
     await userEvent.click(opener);
+    await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]')).toBeTruthy();
     await frame();
     const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
     const name =
@@ -518,6 +519,7 @@ test("mask fullscreen wraps before and after the native image enables its last c
   const opener = s.host.querySelector<HTMLElement>("[data-test-mask]")!;
   opener.focus();
   await userEvent.click(opener);
+  await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]')).toBeTruthy();
   await frame();
   const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
   const useArea = dialog.querySelector<HTMLElement>("[data-bk-button]")!;
@@ -550,6 +552,9 @@ test("subagent Escape pops one level without remounting and focuses the new Back
   const opener = s.host.querySelector<HTMLElement>("[data-test-subagent]")!;
   opener.focus();
   await userEvent.click(opener);
+  await expect
+    .poll(() => s.overlay('[data-bk-overlay="fullscreen"]')?.querySelector('[aria-label="Back"]'))
+    .toBeTruthy();
   await frame();
   const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
   flushSync(() => s.ui.stores.ui.getState().pushSubagentView("sail"));
@@ -585,7 +590,7 @@ for (const destination of ["files", "settings"] as const)
     await frame();
     const title = destination === "files" ? "Files" : "Settings";
     const pane = () => s.host.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
-    expect(pane(), "pane is open").not.toBeNull();
+    await expect.poll(() => pane(), { message: "pane is open" }).not.toBeNull();
     const prevented = new KeyboardEvent("keydown", {
       key: "Escape",
       bubbles: true,
@@ -605,6 +610,7 @@ for (const destination of ["files", "settings"] as const)
       flushSync(() => s.ui.stores.principal.setState({ mintPending: false }));
     }
     flushSync(() => s.ui.stores.ui.getState().setPaletteOpen(true));
+    await expect.poll(() => s.overlay('[aria-label="Command palette"]')).toBeTruthy();
     await frame();
     const palette = s.overlay('[aria-label="Command palette"]');
     expect(palette.closest("[inert]"), "late palette dialog itself stays live").toBeNull();

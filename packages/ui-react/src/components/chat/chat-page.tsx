@@ -108,6 +108,7 @@ import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { DiscButton, DiscRow, Overlay } from "@schlessera/brain-ui-kit";
 import { useRootStore } from "../../root-context.js";
 import { SessionsPane } from "./sessions-pane.js";
+import { SessionDrawer } from "./session-drawer.js";
 import { trackerLabel, useWorkingSessions } from "../../hooks/use-working-sessions.js";
 import { announcementText } from "../../lib/tracker-announcer.js";
 import type { TrackerState } from "../../lib/trackers.js";
@@ -159,9 +160,6 @@ function UnconfirmedSendsGate() {
     </Suspense>
   );
 }
-const LazySessionDrawer = lazyChunk(() =>
-  import("./session-drawer.js").then((m) => ({ default: m.SessionDrawer })),
-);
 const LazyStreamingPanel = lazyChunk(() =>
   import("../quick-actions/streaming-modal.js").then((m) => ({ default: m.StreamingPanel })),
 );
@@ -1580,7 +1578,7 @@ export function ChatPage() {
 
             {/* Panels */}
             <MountOnOpen open={sessionPanelOpen && !wide}>
-              <LazySessionDrawer
+              <SessionDrawer
                 open={sessionPanelOpen && !wide}
                 returnFocus={!wide}
                 onClose={closeSessionPanel}

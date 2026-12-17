@@ -5,8 +5,6 @@ import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
 import { useSessionListProps } from "./use-session-list-props.js";
 
-export { useSessionListProps };
-
 /**
  * Sessions below 1280: the existing drawer (S7). The container reads the
  * stores through `useSessionListProps`; `SessionList` draws the rows. At
