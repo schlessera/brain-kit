@@ -87,7 +87,9 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     s.retryOutcome &&
     (message.retryOfTurnId
       ? s.retryOutcome.failedTurnId === message.retryOfTurnId
-      : latest && s.retryOutcome.sourceSessionId === sessionId)
+      : latest &&
+        s.retryOutcome.sourceSessionId === sessionId &&
+        message.turnId === s.retryOutcome.failedTurnId)
       ? s.retryOutcome
       : null,
   );

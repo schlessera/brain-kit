@@ -51,7 +51,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function harness() {
+async function harness(options: { piTakesImages?: boolean } = {}) {
   /** Every turn each backend was asked to run. */
   const starts: Record<"claude" | "pi", StartTurnRequest[]> = { claude: [], pi: [] };
   /** What each session's transcript replays: its prompts as user messages, each followed by an answer. */
@@ -85,7 +85,7 @@ async function harness() {
   const backend = (id: "claude" | "pi") =>
     makeFakeBackend({
       id,
-      capabilities: { attachments: true },
+      capabilities: { attachments: id === "claude" || options.piTakesImages !== false },
       getHistory: async (sessionId) => structuredClone(histories.get(sessionId) ?? []),
       startTurn: startTurn(id),
     });
@@ -883,4 +883,56 @@ test("a release whose write fails is tried again by itself, so the request is no
     "the release written on its second try",
   );
   expect(calls).toBe(2);
+});
+
+test("a Retry-on with images is refused for a backend that takes none, and the request stays the source's", async () => {
+  const h = await harness({ piTakesImages: false });
+  const source = await h.failedChat({
+    profile: "claude",
+    text: "What does this chart show?",
+    image: true,
+  });
+  const answer = await h.retryOn({
+    handoffId: "h-council-18",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-after-images");
+  expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+});
+
+test("a host that starts shutting down while the Retry-on is reserved gives the request back and starts nothing", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Hold the council's request." });
+  const host = h.t.app.wsHost;
+  const catalog = host.catalog;
+  const reserve = catalog.reserveRetry!.bind(catalog);
+  catalog.reserveRetry = async (...args) => {
+    const reserved = await reserve(...args);
+    // Shutdown begins while the reservation commits.
+    Object.defineProperty(host, "closing", { configurable: true, get: () => true });
+    return reserved;
+  };
+  try {
+    const answer = await h.retryOn({
+      handoffId: "h-council-19",
+      sourceSessionId: source.sessionId,
+      failedTurnId: source.failedTurnId,
+      providerId: "pi",
+    });
+    expect(answer).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+    await until(
+      () =>
+        h.t.app.db
+          .query("SELECT 1 FROM retry_requests WHERE session_id = ?")
+          .get(source.sessionId) !== null,
+      "the reservation given back as shutdown began",
+    );
+    expect(h.starts.pi).toHaveLength(0);
+  } finally {
+    delete (host as { closing?: boolean }).closing;
+  }
 });

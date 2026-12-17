@@ -429,6 +429,14 @@ export async function startHandoff(
       attachmentFiles = attachmentFiles.map((file) =>
         framed.has(file.fileId) ? { ...file, inline: true } : file,
       );
+    // Image frames go only to a backend that takes them: it would drop them after the request was consumed.
+    if (retained?.request.attachments?.length && !backend.capabilities.attachments)
+      return refuse(
+        host,
+        ws,
+        msg,
+        `${backend.id} can't take this message's images. Choose another profile.`,
+      );
     // One message envelope, as a composer message has (#5692): the checked originals, the retained request's own,
     // its track files and its frames that no original charges.
     if (retained) {
@@ -503,6 +511,12 @@ export async function startHandoff(
         releaseReservation();
         return;
       }
+    }
+    // A host that began shutting down while the reservation committed starts no turn and runs no settle hook: the
+    // request is given back here. Nothing is awaited from here to the turn's start, so this is the last word.
+    if (reserved && host.closing) {
+      releaseReservation();
+      return refuse(host, ws, msg, "The server is shutting down. Try again once it is back.");
     }
     // What the destination inherits, read now: every write of its link records this, never the source's rows later.
     const inherited = handoffProvenance(host, handoff.sourceSessionId);

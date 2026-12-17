@@ -1352,7 +1352,9 @@ describe("retry on another profile (#5692)", () => {
       askImages?: number;
       askTracks?: boolean;
       /** The request the failure names, and the one the row before it was sent as. */
-      requestIds?: { failure: string; ask: string };
+      requestIds?: { failure?: string; ask: string };
+      /** The failure arrived live in this tab. */
+      live?: boolean;
     } = {},
   ) {
     const { root, socket } = setup();
@@ -1403,7 +1405,8 @@ describe("retry on another profile (#5692)", () => {
       failure: LIMIT,
       retryOfTurnId: "turn-failed",
       retrySentAt: Date.parse("2026-07-12T09:14:00Z"),
-      ...(opts.requestIds ? { requestId: opts.requestIds.failure } : {}),
+      ...(opts.requestIds?.failure ? { requestId: opts.requestIds.failure } : {}),
+      ...(opts.live ? { failureLive: true } : {}),
     };
     act(() =>
       root.stores.chat
@@ -1504,7 +1507,9 @@ describe("retry on another profile (#5692)", () => {
     await flush();
     // The host consumed the request for that very Retry-on: the replayed failure has no Retry handle any more.
     cleanup();
-    const { retryOfTurnId: _gone, retrySentAt: _sent, ...replayed } = failed;
+    // The replay proves which turn the answer ended (#964): the failed one, whose handle is gone.
+    const { retryOfTurnId: _gone, retrySentAt: _sent, ...rest } = failed;
+    const replayed: ChatMessage = { ...rest, turnId: "turn-failed" };
     render(
       <BrainUiProvider root={root}>
         <Page />
@@ -1560,8 +1565,35 @@ describe("retry on another profile (#5692)", () => {
     failedChat({ requestIds: { failure: "req-other-tab", ask: "req-earlier" } });
     expect(actionLabels().some((label) => label?.startsWith("Retry on"))).toBe(false);
     cleanup();
-    failedChat({ requestIds: { failure: "req-same", ask: "req-same" } });
+    // Live in this tab without a request id: the row before it is not proven to be its request.
+    failedChat({ live: true, requestIds: { ask: "req-earlier" } });
+    expect(actionLabels().some((label) => label?.startsWith("Retry on"))).toBe(false);
+    cleanup();
+    failedChat({ live: true, requestIds: { failure: "req-same", ask: "req-same" } });
     expect(actionLabels()).toContain("Retry on Codex");
+  });
+
+  test("an old Retry-on's outcome never shows on a later failure of the same chat", async () => {
+    const { root } = failedChat();
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    act(() => root.stores.handoff.getState().setPhase({ kind: "uncertain" }));
+    await flush();
+    cleanup();
+    // A later turn of the same chat failed in a way no Retry handle covers.
+    const later: ChatMessage = {
+      ...message("assistant", ""),
+      failure: { errorClass: "invalid_request", status: 400, message: "Bad request" },
+      turnId: "turn-later",
+    };
+    render(
+      <BrainUiProvider root={root}>
+        <Page />
+        <TurnError message={later} latest />
+      </BrainUiProvider>,
+    );
+    expect(screen.q.queryByText(/Didn't hear back about the new chat/)).toBeNull();
+    expect(screen.q.queryByRole("button", { name: /Check the new chat/ })).toBeNull();
   });
 
   test("a late refusal after the one-click send closed still never lands in the source chat", async () => {
