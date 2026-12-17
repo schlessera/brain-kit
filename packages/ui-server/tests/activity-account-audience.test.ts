@@ -15,6 +15,7 @@
  * the auth guard sets it, so what a socket or a request received is what
  * production sends it.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { Hono } from "hono";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
@@ -29,7 +30,7 @@ import { createTurnLifecycle } from "../src/activity/turn-lifecycle";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import type { AppEnv } from "../src/app-env";
 import { scheduledJobsPrincipal, startCronSpan } from "../src/cron/activity";
-import { createUiDb } from "../src/db/client";
+
 import { getSetting } from "../src/db/settings";
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
 import { sameAccount } from "../src/middleware/account-partition";

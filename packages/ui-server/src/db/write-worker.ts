@@ -623,7 +623,7 @@ function workerWriter(path: string, attach: readonly AttachedDatabase[]): Sqlite
     reference();
     return result;
   }
-  const opened = send<void>({ kind: "open", path, attach: [...attach] });
+  const opened = send<void>({ kind: "open", path, attach: [...attach], poolable });
   opened.catch(() => {});
   const writer: SqliteWriter = {
     offloop: true,

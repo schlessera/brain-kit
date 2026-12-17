@@ -1,6 +1,7 @@
 /** #3071: real socket admission, backend application policy and parent effects.
  * Speech and worker inference are scripted; application/permission/index paths
  * execute production code against an isolated fictional corpus. */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import { createClaudeBackend } from "../../ui-backend-claude/src/backend.js";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import { boundaryPlanner } from "../src/brain/application.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { WsHost } from "../src/ws/host.js";

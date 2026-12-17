@@ -33,6 +33,14 @@ export function setup(
     leakStatement() {
       unfinalized.push(db.prepare("SELECT 1"));
     },
+    /** Prepares and finalizes a statement, reporting whether statement-pool tracking wrapped `finalize`. */
+    prepareAndFinalize() {
+      const stmt = db.prepare("SELECT 1 AS n");
+      const wrappedFinalize = Object.prototype.hasOwnProperty.call(stmt, "finalize");
+      stmt.get();
+      stmt.finalize();
+      return wrappedFinalize;
+    },
     gate(entered:Int32Array,release:Int32Array){enter(entered);if(Atomics.wait(release,0,0,watchdogMs(10000))==='timed-out')throw new Error('Odysseus gate watchdog expired');},
     log(label: string) { return db.transaction(() => insert(label)).immediate(); },
     /** Holds the commit for `ms`, as a slow fsync would; `entered` is set once it holds the write transaction. */

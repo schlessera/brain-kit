@@ -4,6 +4,7 @@
  * unavailable worker host, never refuses boot, and is recorded without a
  * synchronous write on the launch path.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   lstatSync,
@@ -36,7 +37,7 @@ import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-launc
 import { createFixtureMaintenanceHost } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
 import { emitTurnError } from "../src/ws/bridge-capabilities/turn-error";
 import { createActivityRuntime } from "../src/activity/runtime";
-import { createUiDb } from "../src/db/client";
+
 import { createSettingsWrites } from "../src/db/settings-writes";
 import { createFixtureApp, createNativeAppFixture } from "./helpers/native-app-fixture";
 import { testServerConfig } from "./helpers/test-config";

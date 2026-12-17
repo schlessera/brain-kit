@@ -20,6 +20,7 @@ declare const self: Worker;
 let db: Database | undefined;
 let guard: FullSyncGuard | undefined;
 let dirty = false;
+let trackStatements = false;
 const preparedStatements = new Set<WeakRef<Statement>>();
 const channels = new Map<number, WriteProcedures | { failed: unknown }>();
 
@@ -39,8 +40,13 @@ function hasUnfinalizedStatements(): boolean {
   return false;
 }
 
-function open(path: string, attach: { schema: string; path: string }[]): Database {
+function open(
+  path: string,
+  attach: { schema: string; path: string }[],
+  poolable: boolean,
+): Database {
   if (dirty || db) throw new Error("The SQLite write worker is not clean for reuse.");
+  trackStatements = poolable;
   preparedStatements.clear();
   channels.clear();
   const connection = new Database(path, { readwrite: true, create: false });
@@ -58,14 +64,26 @@ function open(path: string, attach: { schema: string; path: string }[]): Databas
     }
     connection.exec("PRAGMA foreign_keys = ON");
     guard = installFullSyncGuard(connection, schemas);
-    // Track every caller-owned `.prepare()` statement so a leaked unfinalized
-    // statement is always detected before close and never pooled (#4369).
-    const guardedPrepare = connection.prepare.bind(connection);
-    connection.prepare = ((...args: Parameters<Database["prepare"]>) => {
-      const statement = Reflect.apply(guardedPrepare, connection, args);
-      preparedStatements.add(new WeakRef(statement));
-      return statement;
-    }) as Database["prepare"];
+    // Only test-pooled workers (`withSqliteWriterPoolForTest`) need statement
+    // lifetime tracking so any leaked unfinalized statement forces termination
+    // instead of reuse (#4369). Production writers always terminate on close()
+    // and never accumulate per-call prepare WeakRefs.
+    if (trackStatements) {
+      const guardedPrepare = connection.prepare.bind(connection);
+      connection.prepare = ((...args: Parameters<Database["prepare"]>) => {
+        const statement = Reflect.apply(guardedPrepare, connection, args);
+        const ref = new WeakRef(statement);
+        preparedStatements.add(ref);
+        const rawFinalize = statement.finalize;
+        if (typeof rawFinalize === "function") {
+          statement.finalize = function (this: Statement, ...finalizeArgs: unknown[]) {
+            preparedStatements.delete(ref);
+            return Reflect.apply(rawFinalize, this, finalizeArgs);
+          } as Statement["finalize"];
+        }
+        return statement;
+      }) as Database["prepare"];
+    }
   } catch (error) {
     dirty = true;
     guard = undefined;
@@ -96,6 +114,7 @@ async function handle(
       db = open(
         message.path as string,
         (message.attach as { schema: string; path: string }[] | undefined) ?? [],
+        message.poolable === true,
       );
       return undefined;
     case "register": {
@@ -189,6 +208,7 @@ async function handle(
       channels.clear();
       const connection = db;
       const clean =
+        trackStatements &&
         Boolean(connection) &&
         !dirty &&
         !closeError &&
@@ -211,6 +231,7 @@ async function handle(
       }
       db = undefined;
       guard = undefined;
+      trackStatements = false;
       preparedStatements.clear();
       if (!reusable) dirty = true;
       return { reusable };

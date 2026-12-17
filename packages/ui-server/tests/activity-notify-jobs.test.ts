@@ -6,6 +6,7 @@
  * failure, then weekly. Pushes are counted through the push-sender double,
  * never by rows.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -17,7 +18,7 @@ import {
 import { redactCredentials } from "../src/activity/runtime-status";
 import { createPushSender } from "../src/activity/push-sender";
 import { createActivityStore, type ActivityStore } from "../src/activity/store";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
 import { setSetting } from "../src/db/settings";
 

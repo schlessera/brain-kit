@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { mockWorkerHostForSdkStream } from "../../ui-backend-claude/tests/helpers/worker-host";
 mockWorkerHostForSdkStream();
 /**
@@ -33,7 +34,7 @@ import { type BrainUiApp } from "../src/app";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config";
 import { until } from "../../../tests/helpers/until";
-import { createUiDb } from "../src/db/client";
+
 import { getSetting } from "../src/db/settings";
 import { resolveAmbientPrincipal } from "../src/db/principals";
 import {

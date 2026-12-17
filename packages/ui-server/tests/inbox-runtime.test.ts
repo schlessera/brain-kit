@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { localNetworkFixture } from "../../../tests/helpers/local-network-fixture";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
@@ -15,7 +16,7 @@ import {
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isIP, Socket } from "node:net";
-import { createUiDb } from "../src/db/client.js";
+
 import { createInboxStore, InboxStore } from "../src/inbox/store.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createInboxRuntime } from "../src/inbox/runtime.js";

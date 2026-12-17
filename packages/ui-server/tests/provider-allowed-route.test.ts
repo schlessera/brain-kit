@@ -7,6 +7,7 @@
  * bubblewrap workers from production admission; the private index is built
  * by the real CLI inside a masked worker.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { afterEach, expect, spyOn, test } from "bun:test";
@@ -24,7 +25,7 @@ import { launchAgentWorker, workerCommand } from "../../host-runtime/src/server/
 import * as startup from "../../host-runtime/src/server/worker-startup-view";
 // Captured before the fixture helper's hooks stand in for it.
 const realRefusal = startup.assertManagedTurnStartupView;
-import { createUiDb } from "../src/db/client";
+
 import { createHostExecution } from "../src/brain/host-execution";
 import { createGovernedTurns, type GovernedTurnRoute } from "../src/brain/governed-turn";
 import { createProviderExposures } from "../src/brain/provider-exposure";

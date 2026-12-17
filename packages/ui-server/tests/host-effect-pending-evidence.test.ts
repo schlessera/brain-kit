@@ -24,6 +24,10 @@
  * vendor and GitHub faked on loopback), and the Pi web broker over its
  * offline fixture executor. The principal's browser approves every card.
  */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, setSystemTime, test, vi } from "bun:test";
 import {
   existsSync,
@@ -52,9 +56,9 @@ import type { TurnJournal } from "../src/brain/turn-journal";
 import { createActivityStore } from "../src/activity/store";
 import { createActivityStream } from "../src/activity/stream";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { notifySafetyChanged, retainSafetyLoss, safetyQueue } from "../src/governance/safety-queue";
 import { safetyCatalogCreated } from "../src/governance/safety-store";

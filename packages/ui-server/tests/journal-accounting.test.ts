@@ -1,8 +1,9 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client.js";
+
 import {
   createJournalAccounting,
   JournalStorageUnavailable,

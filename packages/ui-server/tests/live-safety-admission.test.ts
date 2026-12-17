@@ -1,4 +1,8 @@
 /** Real FULL SQLite writers, loopback transport and backend permission bindings. */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { GOOGLE_CARD } from "./helpers/google-write-fixture.js";
 import { expect, test as bunTest } from "bun:test";
 import { watchdogMs } from "../../../scripts/test-deadlines";
@@ -29,9 +33,9 @@ import {
   type PiWorkerRpcContext,
 } from "../../ui-backend-pi/src/worker-rpc";
 import { bashLockKey } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { createEffectiveSafety } from "../src/governance/effective-safety";
 import { safetyQueue } from "../src/governance/safety-queue";

@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -14,13 +18,13 @@ import { createGitHubReferenceAccess } from "../src/brain/github-reference-acces
 import { githubReferenceRepository } from "../src/brain/github-reference-identity";
 import { createReferenceSources, ReferenceSourceError } from "../src/brain/reference-source";
 import type { ReferenceTransport } from "../src/brain/reference-transport";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants";
 import { fixtureTls } from "./fixtures/fixture-tls";
 import { referencePoolDouble } from "./helpers/reference-pool-double";
 import { createReferenceTools } from "../src/brain/reference-tools";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { registerReferenceWrites } from "../src/brain/reference-writes";
 import { createReferenceWorktrees } from "../src/brain/reference-worktrees";
 import { sourceWrites } from "../src/brain/reference-source-writes";

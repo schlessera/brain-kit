@@ -6,6 +6,10 @@
  * so a call admitted by `begin()` owes its record until it is written, and
  * still owing it when the collection ends is a gap. Installed Claude, a
  * scripted loopback model and the real host ledger; no key, no network. */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import {
   chmodSync,
@@ -21,8 +25,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { createUiDb } from "../src/db/client";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { createSafetyCollector } from "../src/governance/safety-collector";
 import { recoverSafetyRecording, safetyCatalogCreated } from "../src/governance/safety-store";

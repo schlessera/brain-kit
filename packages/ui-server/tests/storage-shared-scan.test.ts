@@ -1,9 +1,10 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { createUiDb } from "../src/db/client.js";
+
 import { createSharedStorageScan } from "../src/storage/shared-scan.js";
 import { createStorageCoordinator } from "../src/storage/coordinator.js";
 import { createStorageHistory } from "../src/storage/history-store.js";

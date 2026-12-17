@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import {
   createPrivateIndexDirectory,
   removePrivateIndexDirectory,
@@ -39,7 +40,7 @@ import {
   prepareFixtureNativeWorkerOutput,
 } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
 import { createClaudeBackend } from "../../ui-backend-claude/src/backend";
-import { createUiDb } from "../src/db/client";
+
 import { createHostExecution } from "../src/brain/host-execution";
 import { createGovernedTurns } from "../src/brain/governed-turn";
 import { contentHash } from "../src/brain/application";

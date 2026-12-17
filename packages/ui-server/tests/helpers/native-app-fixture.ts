@@ -9,6 +9,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import { createNativeJournalFixture } from "./native-journal-fixture.js";
 import { replaceNativeStartupAcquisitionForFixture } from "./fixture-native-startup.js";
+import { seedTestUiDb } from "./seed-ui-db.js";
 import { withSqliteWriterPoolForTest } from "../../src/db/write-worker.js";
 
 /**
@@ -68,6 +69,8 @@ export async function createFixtureApp(options: import("../../src/app.js").Creat
   const native = createNativeAppFixture(config.brainPath);
   generatedNative.add(native.nativeBrain);
   try {
+    const dbPath = options.dbPath ?? config.dbPath;
+    if (dbPath && dbPath !== ":memory:") seedTestUiDb(dbPath);
     const app = await withSqliteWriterPoolForTest(() =>
       createApp({
         ...options,

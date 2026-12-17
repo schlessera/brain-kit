@@ -20,6 +20,7 @@
  * Keyless and offline: the fake MCP server from packages/common/tests/support
  * only, the OAuth fake, and a credential home outside every temp area.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
@@ -48,7 +49,7 @@ import { createWsHandlers } from "../src/ws/connection.js";
 import { WsHost } from "../src/ws/host.js";
 import { runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { testAuthorization } from "./helpers/principal.js";
 import type { GoogleToolsTurn } from "../src/google/host.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";

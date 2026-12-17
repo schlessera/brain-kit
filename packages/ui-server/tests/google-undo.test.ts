@@ -13,6 +13,7 @@
  *
  * Keyless and offline.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -29,7 +30,7 @@ import type { GoogleUndoAnsweredRead } from "@schlessera/brain-ui-sdk/protocol";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { Hono } from "hono";
 import { until } from "../../../tests/helpers/until";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import {

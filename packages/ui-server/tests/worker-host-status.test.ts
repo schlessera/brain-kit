@@ -4,13 +4,14 @@
  * boot, and nothing here admits a turn: every turn runs its own probe, which
  * re-records the outcome (worker-host-gate.test.ts proves the turn half).
  */
+import { openTestSqliteWriter as openSqliteWriter } from "./helpers/seed-ui-db.js";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-launcher.js";
 import { mockQualifiedIdentityHelper } from "./helpers/qualified-identity-helper";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import {
   WorkerStateError,
   workerHostBoundary,

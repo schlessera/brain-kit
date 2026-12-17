@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { piWorkerMessage, safetyResultInput } from "../../ui-backend-pi/src/worker-protocol";
 /** Every exit between a tool running and its result's record either records
  * the result or leaves its chat a permanent gap, in both backends (#3812).
@@ -16,8 +20,8 @@ import { createRequire } from "node:module";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { createEffectiveSafety } from "../src/governance/effective-safety";
-import { createUiDb } from "../src/db/client";
-import { openSqliteWriter, SqliteWriterClosed } from "../src/db/write-worker";
+
+import { SqliteWriterClosed } from "../src/db/write-worker.js";
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { createSafetyCollector } from "../src/governance/safety-collector";
 import {

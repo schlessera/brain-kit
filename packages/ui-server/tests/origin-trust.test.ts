@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { createEffectiveSafety } from "../src/governance/effective-safety.js";
 import { Database } from "bun:sqlite";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
@@ -5,7 +9,7 @@ import { expect, test, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { connect } from "node:net";
 import { request } from "node:http";
 import {
@@ -14,7 +18,7 @@ import {
   type GovernancePolicyInput,
 } from "@schlessera/brain-common/internal/governance-policy";
 import type { BackendBridge, PermissionDecision } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../src/db/client.js";
+
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
 import { queryGovernanceEvents } from "../src/governance/events.js";
 import { occurrence } from "../src/governance/occurrence.js";

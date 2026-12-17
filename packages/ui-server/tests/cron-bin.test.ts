@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -13,7 +14,6 @@ import {
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 
-import { createUiDb } from "../src/db/client";
 import { resolveCronConfig } from "../src/config/env.js";
 import { MAINTENANCE_HOME } from "@schlessera/brain-host-runtime/internal";
 

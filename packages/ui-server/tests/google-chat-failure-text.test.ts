@@ -14,6 +14,7 @@
  * and recording observability, and through the host's real socket handlers
  * (session resume, and the live conversation with a keyless voice provider).
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk";
 import {
@@ -22,7 +23,7 @@ import {
   type BackendCapabilities,
 } from "@schlessera/brain-ui-sdk/server";
 import type { HostWorkOutcome } from "../src/ws/turns.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";

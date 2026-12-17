@@ -819,6 +819,10 @@ test("default production write workers always terminate on close (#4369)", async
     const ch = first.writer.channel(probe, { table: "odysseus_log" });
     await ch.ready;
     await ch.call("log", "Ithaca-prod");
+    expect(
+      await ch.call("prepareAndFinalize"),
+      "PRODUCTION_WORKER_SKIPS_POOL_STATEMENT_TRACKING",
+    ).toBe(false);
     const terminateBefore = terminated.mock.calls.length;
     await first.writer.close();
     expect(terminated.mock.calls.length, "DEFAULT_CLOSE_TERMINATES_WORKER").toBe(

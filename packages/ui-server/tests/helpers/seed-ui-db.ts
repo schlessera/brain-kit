@@ -10,8 +10,14 @@
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../../src/db/client.js";
+import { createUiDb, type CreateUiDbOptions } from "../../src/db/client.js";
 import { journalDatabasePath } from "../../src/db/journal-database.js";
+import {
+  openSqliteWriter,
+  withSqliteWriterPoolForTest,
+  type SqliteWriter,
+} from "../../src/db/write-worker.js";
+import type { Database } from "bun:sqlite";
 
 let seedDir: string | undefined;
 let seedMain: string | undefined;
@@ -53,4 +59,15 @@ export function seedTestUiDb(dbPath: string): void {
   const seed = ensureSeed();
   copyFileSync(seed.main, dbPath);
   copyFileSync(seed.journal, journalPath);
+}
+
+/** Seed a nonexistent file DB from the process's real migrated template, then open via `createUiDb`. */
+export function createTestUiDb(dbPath: string, options?: CreateUiDbOptions): Database {
+  seedTestUiDb(dbPath);
+  return createUiDb(dbPath, options);
+}
+
+/** Open a test write worker inside `withSqliteWriterPoolForTest` so clean closes reuse idle threads. */
+export function openTestSqliteWriter(...args: Parameters<typeof openSqliteWriter>): SqliteWriter {
+  return withSqliteWriterPoolForTest(() => openSqliteWriter(...args));
 }

@@ -12,6 +12,7 @@
  * Keyless and offline: the OAuth token endpoint is a fake `fetch`, and the
  * MCP server the loopback fake from packages/common/tests/support.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
@@ -88,7 +89,7 @@ import {
   type GoogleUnavailableReason,
 } from "../src/google/credential.js";
 import { createGoogleAvailabilityRecord } from "../src/google/availability-record.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events.js";
 import {
   BRAIN_GOOGLE_DEFAULT_DIR,

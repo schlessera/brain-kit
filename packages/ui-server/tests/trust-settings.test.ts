@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { createGovernancePolicyReader } from "../src/brain/governance-policy.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
@@ -24,8 +28,7 @@ import { createKeyedLock, BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server
 import { createTrustSettings, TRUST_PROJECTION_LOCK_KEY } from "../src/brain/trust-settings.js";
 import { SHIPPED_SUFFIX_LIST, suffixList } from "../src/brain/public-suffix.js";
 import { createTrustSettingsRoutes } from "../src/routes/trust-settings.js";
-import { createUiDb } from "../src/db/client.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { authGuard, authRoutes, type AuthRuntime } from "../src/middleware/auth.js";
 import { resolveServerConfig } from "../src/config/env.js";
 import { resolvePrincipal, isUsablePrincipal } from "../src/db/principals.js";

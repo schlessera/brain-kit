@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { frontmatterEngineSentinel } from "../../../tests/helpers/frontmatter-engine-sentinel.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
@@ -20,7 +21,7 @@ import { join } from "node:path";
 import { createKeyedLock, BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server";
 import { parseGovernancePolicy } from "@schlessera/brain/internal";
 import type { PolicyChangeReview } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPolicyProposals, type PolicyProposalTurn } from "../src/brain/policy-proposal.js";
 import { createGovernancePolicyReader } from "../src/brain/governance-policy.js";
 const original =

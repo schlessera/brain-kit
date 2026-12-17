@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import {
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client";
+
 import { createStorageCoordinator } from "../src/storage/coordinator";
 import { createStorageMaintenance } from "../src/storage/maintenance";
 import { createInboxCleanup } from "../src/inbox/cleanup";

@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import {
   existsSync,
@@ -12,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal, revokePrincipal } from "../src/db/principals.js";
 import { createInboxStore } from "../src/inbox/store.js";
 import { createInboxBudget } from "../src/inbox/budget.js";

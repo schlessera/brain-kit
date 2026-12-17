@@ -5,6 +5,7 @@
  * is built by the real CLI inside a masked worker, and each reused or updated
  * one is compared with a clean build and read byte by byte.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { Database } from "bun:sqlite";
@@ -37,7 +38,7 @@ import { parseNativeBrainDelta } from "../../host-runtime/src/server/native-brai
 import { workerCommand } from "../../host-runtime/src/server/worker-launcher";
 import * as startup from "../../host-runtime/src/server/worker-startup-view";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
-import { createUiDb } from "../src/db/client";
+
 import { createHostExecution } from "../src/brain/host-execution";
 import {
   createGovernedTurns,

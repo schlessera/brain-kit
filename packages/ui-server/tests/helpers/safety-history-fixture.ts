@@ -6,8 +6,10 @@ import { join } from "node:path";
 import type { AppEnv } from "../../src/app-env";
 import type { Principal } from "../../src/db/principals";
 import { createPrincipal, resolvePrincipal, isUsablePrincipal } from "../../src/db/principals";
-import { createUiDb } from "../../src/db/client";
-import { openSqliteWriter } from "../../src/db/write-worker";
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./seed-ui-db.js";
 import { registerPrincipalWrites } from "../../src/db/principal-writes";
 import { createAccountPartitionKeys } from "../../src/middleware/account-partition";
 import { createGovernanceWrites } from "../../src/governance/event-writes";

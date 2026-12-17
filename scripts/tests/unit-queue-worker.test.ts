@@ -44,7 +44,7 @@ async function pull(container: string, worker: number, token: string): Promise<R
   }
 }
 
-describe("unit work queue Chrome concurrency cap (#5808 D3)", () => {
+describe("unit work queue Chrome concurrency cap (#6424)", () => {
   test("caps simultaneous browser chunks at two across three workers while ordinary chunks fill the third", async () => {
     const container = makeDir("unit-queue-cap-");
     const chunks = [

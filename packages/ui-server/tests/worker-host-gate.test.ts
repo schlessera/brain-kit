@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
 import { createActivityStore } from "../src/activity/store";
 import { createRuntimeStatus } from "../src/activity/runtime-status";

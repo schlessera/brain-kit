@@ -1,6 +1,7 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client";
+
 import { createJournalAccounting } from "../src/brain/journal-accounting";
 import { expect, spyOn, test } from "bun:test";
 import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";

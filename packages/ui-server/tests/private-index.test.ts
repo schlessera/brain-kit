@@ -4,6 +4,7 @@
  * turn's own filtered index (#1668). Real bubblewrap workers from production
  * admission; the index is built by the real CLI inside a masked worker.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { tmpdir } from "node:os";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
@@ -27,7 +28,7 @@ import { dirname, join, resolve } from "node:path";
 import { launchAgentWorker, workerCommand } from "../../host-runtime/src/server/worker-launcher";
 import * as startup from "../../host-runtime/src/server/worker-startup-view";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
-import { createUiDb } from "../src/db/client";
+
 import { brainCliCommand, workerBrainCliCommand } from "../src/brain/client";
 import { createHostExecution } from "../src/brain/host-execution";
 import { createGovernedTurns } from "../src/brain/governed-turn";

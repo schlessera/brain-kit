@@ -1,4 +1,8 @@
 /** Real FULL SQLite writers, causal admission views, and Claude/Pi host boundaries (#4636). */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -24,9 +28,9 @@ import {
   type PiWorkerRpcContext,
 } from "../../ui-backend-pi/src/worker-rpc";
 import { prepareTurnEgress } from "../src/brain/turn-egress";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createEffectiveSafety } from "../src/governance/effective-safety";
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { queryGovernanceEvents } from "../src/governance/events";

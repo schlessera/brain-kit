@@ -1,4 +1,8 @@
 /** Account/security administration commits on the shared FULL writer (#3002). */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,8 +10,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { serializeSigned } from "hono/utils/cookie";
 import type { AppEnv } from "../src/app-env.js";
-import { createUiDb } from "../src/db/client.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import {
   createPrincipal,
   PrincipalCreatorNotUsableError,

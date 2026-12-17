@@ -6,6 +6,10 @@
  * removal is proven against the installed runtimes in the backend packages.
  * Synthetic Odysseus fixtures only: no provider, network or real transcript.
  */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -24,7 +28,7 @@ import type {
   SessionHistoryRemovalRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import type { AppEnv } from "../src/app-env.js";
-import { createUiDb } from "../src/db/client.js";
+
 import {
   createPrincipal,
   isUsablePrincipal,
@@ -32,7 +36,7 @@ import {
   resolvePrincipal,
   revokePrincipal,
 } from "../src/db/principals.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { createOffloopActivityStore } from "../src/activity/store-writes.js";
 import { createDraftStore, DraftError } from "../src/drafts/store.js";
 import { createSessionCatalog, type SessionCatalog } from "../src/ws/session-catalog.js";

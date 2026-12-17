@@ -1,10 +1,11 @@
 /** Real SQLite plans and projection parity; no clocks, network or Google transport. */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createPrincipal } from "../src/db/principals.js";
 import { cleanChatStore } from "../src/ws/chat-store-cleanup.js";
 import { retireChat, resolveChat } from "../src/ws/chat-lifecycle.js";
-import { createUiDb } from "../src/db/client.js";
+
 import {
   acknowledgeSafety,
   endSafetyCollection,

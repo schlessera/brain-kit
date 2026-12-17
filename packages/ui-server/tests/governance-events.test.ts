@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
@@ -11,7 +12,6 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { createUiDb } from "../src/db/client.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import {

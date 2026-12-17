@@ -7,6 +7,7 @@
  * Through the host with the production write factories, against the fake MCP server and the Ithaca mailbox, and the
  * display and undo routes with stub dependencies or with the host itself. Keyless and offline.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -19,7 +20,7 @@ import {
 import type { GooglePolicy } from "@schlessera/brain-common/internal/google-operations";
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AppEnv } from "../src/app-env.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";

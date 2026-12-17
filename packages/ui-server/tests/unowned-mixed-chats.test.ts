@@ -13,11 +13,12 @@
  * is compared, frame for frame or field for field, with what a never-seen id is told on the same surface. The last
  * tests go through `createApp`, so the wiring that gives the catalog the host's mode is proven too.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
 import { principalAccount } from "../src/middleware/account-partition";
 import type { AuthMode } from "../src/middleware/auth";

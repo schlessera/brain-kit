@@ -10,6 +10,7 @@
  *
  * Keyless and offline.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -43,7 +44,7 @@ import {
   type PermissionDecision,
   type PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";

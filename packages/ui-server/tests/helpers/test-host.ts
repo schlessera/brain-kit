@@ -11,6 +11,7 @@ import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry, type BackendRegistry } from "../../src/agent/backend";
 import { createUiDb } from "../../src/db/client";
+import { seedTestUiDb } from "./seed-ui-db.js";
 import { WsHost, type ToolPermissions } from "../../src/ws/host";
 import { createSessionCatalog } from "../../src/ws/session-catalog";
 import { handleClientMessage as dispatch } from "../../src/ws/dispatch";
@@ -28,6 +29,7 @@ let toolPermissions: ToolPermissions | null = null;
 export function useTestDb(path = ":memory:"): Database {
   if (!db || dbPath !== path) {
     db?.close();
+    seedTestUiDb(path);
     db = createUiDb(path);
     dbPath = path;
   }

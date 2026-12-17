@@ -33,7 +33,7 @@ const UNIT_PARTITIONS = {
   cadence: { confirmation: 16 },
 } as const;
 /**
- * Hosted 4-vCPU unit worker concurrency (#5808 D3,
+ * Hosted 4-vCPU unit worker concurrency (#6424, superseding #5808 D3;
  * docs/decisions/unit-worker-concurrency.md): three workers per runner, with
  * at most two Chrome-driving (`*-runtime.test.ts`) chunks active at once.
  */

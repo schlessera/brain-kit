@@ -68,7 +68,7 @@ test("only hosted single-workspace pack, browser, and prepared unit builds opt i
       .some((command) => command.argv.includes("--jobs=2")),
   ).toBe(false);
   expect(await Bun.file(join(ROOT, "scripts/unit-workers.ts")).text()).not.toContain("--jobs=2");
-  // #5808 D3: hosted 3-worker unit shards opt into one shared prepared overlay tree (--jobs=2 in unit-prepared-tree.ts).
+  // #6424 (superseding #5808 D3): hosted 3-worker unit shards opt into one shared prepared overlay tree (--jobs=2 in unit-prepared-tree.ts).
   const hostedUnit = categoryCommands("unit", plan, ROOT, "1/4")[0]!;
   expect(hostedUnit.argv.slice(1, 4), "HOSTED_UNIT_SHARDS_USE_PREPARED_TREE_3_WORKERS").toEqual([
     join(ROOT, "scripts/unit-workers.ts"),

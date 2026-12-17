@@ -1,7 +1,8 @@
 # Hosted unit worker concurrency: three workers per runner, two Chrome slots
 
-**2026-12-17, maintainer decision D3 on [#5808](https://github.com/schlessera/brain-kit/issues/5808).**
-This record supersedes one sentence of
+**2026-12-17, maintainer ruling on [#6424](https://github.com/schlessera/brain-kit/issues/6424).**
+This record supersedes the 2026-12-10 D3 keep-two ruling on
+[#5808](https://github.com/schlessera/brain-kit/issues/5808) and one sentence of
 [hosted-proof-topology.md](hosted-proof-topology.md), which stays as written:
 
 - "Unit partitions keep two test processes each; D3 of #5808 measures a third
@@ -37,10 +38,22 @@ This record supersedes one sentence of
 
 ## Why
 
-Measured across all 12 hosted `ubuntu-24.04` unit shards (4 vCPU, 16 GiB RAM)
-in schedule run
+The earlier 2026-12-10 D3 trial on [#5808](https://github.com/schlessera/brain-kit/issues/5808)
+(run [48598252005](https://github.com/schlessera/brain-kit/actions/runs/48598252005),
+8 partitions × {2, 3} uncapped processes at `281b4ac939`) kept the cap at two:
+across the four clean comparable partitions, mean partition time dropped 10%
+(509 s → 456 s) while the slowest partition regressed 6% (560 s → 592 s) and
+summed per-file time rose 29% (3,312 s → 4,257 s) because three uncapped
+workers could launch three Chromium instances at once alongside unsplit
+monolithic suites, and that ruling explicitly deferred revisiting three workers
+until the heavy suites were split and balanced.
+
+After splitting the monolithic suites, decoupling write-worker module graphs,
+and introducing test-scoped SQLite/worker reuse, measurements across all 12
+hosted `ubuntu-24.04` unit shards (4 vCPU, 16 GiB RAM) in schedule run
 [49966492223](https://github.com/schlessera/brain-kit/actions/runs/49966492223)
-(attempt 1, commit `5aeca06937ce911689855777e1576645dac7fc1f`):
+(attempt 1, commit `5aeca06937ce911689855777e1576645dac7fc1f`) showed substantial
+unused runner capacity under two workers:
 
 | Metric across 12 hosted unit shards (2 workers) | Observed range | Runner capacity |
 | --- | --- | --- |

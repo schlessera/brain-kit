@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,8 +11,7 @@ import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/gover
 import { startInferenceRelay, startProviderRelay } from "@schlessera/brain-host-runtime/internal";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { prepareTurnEgress } from "../src/brain/turn-egress";
-import { createUiDb } from "../src/db/client";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createEffectiveSafety } from "../src/governance/effective-safety";
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { occurrence } from "../src/governance/occurrence";

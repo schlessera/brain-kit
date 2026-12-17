@@ -17,6 +17,7 @@
  * Keyless and offline: the fake MCP server from packages/common/tests/support
  * only, the OAuth fake, and a credential home outside every temp area.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 import { testPasswordHash } from "../../../tests/helpers/test-password";
 installFixtureNativeStartupViews();
@@ -53,7 +54,7 @@ import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createApp } from "../src/app.js";
 import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createGoogleTrainingConfirmations } from "../src/google/training-confirmations.js";

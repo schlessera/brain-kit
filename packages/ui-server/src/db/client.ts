@@ -45,7 +45,98 @@ export function openSharedUiDb(dbPath: string): Database {
   return openUiDb(dbPath, {}, false);
 }
 
+interface MemoryTemplate {
+  readonly signature: string;
+  readonly mainBytes: Uint8Array;
+  readonly journalDdl: readonly string[];
+  readonly journalRows: readonly {
+    readonly table: string;
+    readonly columns: readonly string[];
+    readonly rows: readonly unknown[][];
+  }[];
+}
+
+const memoryTemplates = new Map<boolean, MemoryTemplate>();
+
+function migrationsDirectorySignature(): string | undefined {
+  const migrationsDir = join(import.meta.dir, "../../migrations");
+  try {
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    return files
+      .map((file) => {
+        const stats = statSync(join(migrationsDir, file));
+        return `${file}:${stats.size}:${stats.mtimeMs}`;
+      })
+      .join("\0");
+  } catch {
+    return undefined;
+  }
+}
+
+function captureMemoryTemplate(db: Database, signature: string): MemoryTemplate {
+  const mainBytes = db.serialize("main");
+  const journalDdl = (
+    db
+      .query(
+        'SELECT sql FROM journal.sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE "sqlite_%" ORDER BY CASE type WHEN "table" THEN 1 WHEN "index" THEN 2 WHEN "trigger" THEN 3 WHEN "view" THEN 4 ELSE 5 END, rowid',
+      )
+      .all() as { sql: string }[]
+  ).map((row) =>
+    row.sql.replace(
+      /^(CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?!journal\.)(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))/i,
+      (_, prefix, quoted, plain) => `${prefix}journal.${quoted ? `"${quoted}"` : plain}`,
+    ),
+  );
+  const journalTables = db
+    .query(
+      'SELECT name FROM journal.sqlite_master WHERE type = "table" AND name NOT LIKE "sqlite_%" ORDER BY name',
+    )
+    .all() as { name: string }[];
+  const journalRows: { table: string; columns: string[]; rows: unknown[][] }[] = [];
+  for (const { name } of journalTables) {
+    const quoted = `"${name.replaceAll('"', '""')}"`;
+    const columns = (
+      db.query(`PRAGMA journal.table_info(${quoted})`).all() as { name: string }[]
+    ).map((col) => col.name);
+    const rows = db.query(`SELECT * FROM journal.${quoted}`).values();
+    if (rows.length > 0 && columns.length > 0) {
+      journalRows.push({ table: name, columns, rows });
+    }
+  }
+  return { signature, mainBytes, journalDdl, journalRows };
+}
+
+function cloneMemoryTemplate(template: MemoryTemplate): Database {
+  const db = Database.deserialize(template.mainBytes, { readonly: false, strict: false });
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec("ATTACH DATABASE ':memory:' AS journal");
+  db.exec("PRAGMA journal.busy_timeout = 5000");
+  db.exec("PRAGMA journal.foreign_keys = ON");
+  db.transaction(() => {
+    for (const sql of template.journalDdl) db.exec(sql);
+    for (const entry of template.journalRows) {
+      const table = `"${entry.table.replaceAll('"', '""')}"`;
+      const cols = entry.columns.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ");
+      const placeholders = entry.columns.map(() => "?").join(", ");
+      const insert = db.query(`INSERT INTO journal.${table} (${cols}) VALUES (${placeholders})`);
+      for (const row of entry.rows) insert.run(...(row as any[]));
+    }
+  })();
+  return db;
+}
+
 function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolean): Database {
+  const memorySignature =
+    dbPath === ":memory:" && !options.log ? migrationsDirectorySignature() : undefined;
+  if (memorySignature !== undefined) {
+    const cached = memoryTemplates.get(serverBoot);
+    if (cached && cached.signature === memorySignature) {
+      return cloneMemoryTemplate(cached);
+    }
+  }
   const db = new Database(dbPath, { create: true });
   // Server and cron can race WAL recovery or startup. Install the existing
   // timeout before journal_mode so that initialization waits for its lock.
@@ -67,6 +158,9 @@ function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolea
       body: "moved journal tables into the journal database",
       attributes: { tables: moved },
     });
+  if (memorySignature !== undefined) {
+    memoryTemplates.set(serverBoot, captureMemoryTemplate(db, memorySignature));
+  }
   return db;
 }
 
