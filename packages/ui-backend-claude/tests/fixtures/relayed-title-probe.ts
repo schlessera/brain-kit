@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createHistory } from "../../src/history.js";
+import { isSessionTitleRequest } from "../helpers/native-model-reply.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { StreamAdapter } from "../../src/stream-adapter.js";
 import { createTurnInput } from "../../src/turn-input.js";
@@ -73,9 +74,8 @@ const relay = Bun.serve({
   unix: join(WORKER_EGRESS_DIR, "inference.sock"),
   async fetch(request) {
     const raw = await request.text();
-    const body = JSON.parse(raw) as { stream?: boolean; model: string; messages: unknown[]; output_config?: { format?: unknown }; output_format?: unknown };
-    // The runtime's title helper asks for a JSON object with one `title`.
-    const title = JSON.stringify(body.output_config?.format ?? body.output_format ?? "").includes('"title"');
+    const body = JSON.parse(raw) as { stream?: boolean; model: string; messages: unknown[] };
+    const title = isSessionTitleRequest(body);
     const session = title ? /<session>\n([\s\S]*)\n<\/session>/.exec(raw.replace(/\\n/g, "\n"))?.[1] : undefined;
     relayed.push({ turn: turnIndex, title, model: body.model, messages: body.messages.length, ...(session !== undefined ? { session } : {}),
       mentionsTitle: raw.includes(PROBE_TITLE) });

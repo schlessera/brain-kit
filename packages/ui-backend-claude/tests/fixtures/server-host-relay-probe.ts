@@ -6,7 +6,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { tmpdir } from "node:os";
 import { createKeyedLock, type ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTurnRunner } from "../../src/turn-runner.js";
-import { nativeModelReply } from "../helpers/native-model-reply.js";
+import { isSessionTitleRequest, nativeModelReply } from "../helpers/native-model-reply.js";
 import { startEgressProxy, prepareNativeWorkerStartupView } from "@schlessera/brain-host-runtime/internal";
 import { createNativeBrainManagerClient } from "../../../host-runtime/src/server/native-brain-manager-client.js";
 import { Database } from "bun:sqlite";
@@ -116,9 +116,9 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request
     refreshes++; return Response.json({ access_token: tokens[2], refresh_token: "odysseus-rotated", expires_in: 3600,
       scope: "user:inference user:profile" });
   }
-  const body = await request.json() as { model: string; messages: unknown[]; output_config?: { format?: unknown } };
+  const body = await request.json() as { model: string; messages: unknown[] };
   const credential = tokens.indexOf(request.headers.get("authorization")?.replace("Bearer ", "") ?? "");
-  if (JSON.stringify(body.output_config?.format ?? "").includes('"title"')) {
+  if (isSessionTitleRequest(body)) {
     titleRequests.push({ credential, model: body.model, apiKey: request.headers.get("x-api-key") });
     return nativeModelReply();
   }
