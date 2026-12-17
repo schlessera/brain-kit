@@ -21,6 +21,7 @@ export async function captureRuntime(
   output: string,
   theme = recipe.theme,
   viewportOverride?: Viewport,
+  clientBundlePath = process.env.BRAIN_CAPTURE_CLIENT_BUNDLE,
 ): Promise<{
   files: Array<{ file: string; bytes: number; sha256: string }>;
   evidence: Record<string, unknown>;
@@ -38,7 +39,11 @@ export async function captureRuntime(
     ],
     {
       cwd: root,
-      env: { PATH: process.env.PATH, TZ: catalogue.environment.timezone },
+      env: {
+        PATH: process.env.PATH,
+        TZ: catalogue.environment.timezone,
+        ...(clientBundlePath ? { BRAIN_CAPTURE_CLIENT_BUNDLE: clientBundlePath } : {}),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

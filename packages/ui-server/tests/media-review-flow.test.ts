@@ -168,10 +168,11 @@ const receiptOf = async (
   return outcome;
 };
 
-// These two flows share a loaded runner with another unit worker. On main
-// the sync case hit Bun's 30 s limit while Persist took 27.5 s (#6302).
-// Give both the maintenance-worker case's hang watchdog.
-const concurrentReviewTimeout = 90_000;
+// Full-server media review flows share a loaded runner with another unit
+// worker. On main the sync case hit Bun's 30 s default while Persist took
+// 27.5 s (#6302), and Move hit 30000.11 ms while Delete took 29937.12 ms
+// (#6427). Give every flow in this file the maintenance-worker hang watchdog.
+const reviewFlowTimeout = 90_000;
 
 test.concurrent(
   "sync reports only the count, and review selects each media finding the CLI selects, with the same count",
@@ -205,7 +206,7 @@ test.concurrent(
       agree(await f.parity(), { pending: COUNTED.length });
       await device.close();
     }),
-  concurrentReviewTimeout,
+  reviewFlowTimeout,
 );
 
 /**
@@ -293,235 +294,261 @@ test.concurrent(
       },
       [SHIELD, ARGUS],
     ),
-  concurrentReviewTimeout,
+  reviewFlowTimeout,
 );
 
-test("capacity: a capture that cannot fit the change journal refuses before any write, and nothing changes in either count", () =>
-  // A 1.4 MB sketch against a 1 MiB journal: its pre-image cannot be captured.
-  withFlow(
-    async (f) => {
-      const device = await f.device();
-      await f.command("start");
-      const before = f.bytes();
-      const card = await reach(f, device, SKETCH);
-      device.resolve(card.id, "media-delete");
-      const receipt = (
+test(
+  "capacity: a capture that cannot fit the change journal refuses before any write, and nothing changes in either count",
+  () =>
+    // A 1.4 MB sketch against a 1 MiB journal: its pre-image cannot be captured.
+    withFlow(
+      async (f) => {
+        const device = await f.device();
+        await f.command("start");
+        const before = f.bytes();
+        const card = await reach(f, device, SKETCH);
+        device.resolve(card.id, "media-delete");
+        const receipt = (
+          await f.until(
+            (r) => r.action?.hygiene?.outcome && r.action.hygiene.outcome.status !== "applying",
+            "a refused outcome",
+          )
+        ).action.hygiene.outcome;
+        expect(receipt, "MEDIA_FLOW_CAPACITY_REFUSED").toMatchObject({
+          status: "refused",
+          reason: "capture-capacity",
+          media: { outcome: "refused", reason: "capture-capacity" },
+        });
+        expect(f.bytes(), "MEDIA_FLOW_CAPACITY_NO_WRITE").toEqual(before);
+        agree(await f.parity({ sync: true, eligibility: true }), { pending: 2 }, "kept");
+        await device.close();
+      },
+      [SKETCH, ARGUS],
+      { capBytes: 1024 * 1024 },
+      undefined,
+      { [SKETCH]: noisePng(700) },
+    ),
+  reviewFlowTimeout,
+);
+
+test.concurrent(
+  "Move into a tracked folder: the file and its reference move together, Undo restores both, and the next sync commits the moved file and the note",
+  () => {
+    // Move adds no rule: the destination is final because the brain already tracks it.
+    const config = '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n';
+    return withFlow(
+      async (f) => {
+        const moved = NOTE_TEXT.replace(
+          "../photos/penelope-loom.png",
+          "../places/ithaca/penelope-loom.png",
+        );
+        const remote = await actionRoundTrip(
+          f,
+          LOOM,
+          "media-move",
+          LOOM_TO,
+          (bytes) => {
+            expect(bytes[LOOM], "MEDIA_FLOW_MOVE_SOURCE").toBeNull();
+            expect(bytes[LOOM_TO], "MEDIA_FLOW_MOVE_DESTINATION").toBe(sha(MEDIA_BYTES[LOOM]!));
+            expect(bytes[NOTE], "MEDIA_FLOW_MOVE_REFERENCE").toBe(sha(moved));
+            expect(bytes[CONFIG], "MEDIA_FLOW_MOVE_CONFIG").toBe(sha(config));
+          },
+          { initial: { pending: 2 }, applied: { pending: 1 } },
+        );
+        expect(remote, "MEDIA_FLOW_MOVE_COMMITTED").toEqual(
+          expect.arrayContaining([LOOM_TO, NOTE]),
+        );
+        expect(remote).not.toContain(LOOM);
+        expect(f.git("show", `origin/main:${NOTE}`) + "\n").toBe(moved);
+      },
+      [LOOM, ARGUS],
+      {},
+      config,
+    );
+  },
+  reviewFlowTimeout,
+);
+
+test.concurrent(
+  "Delete: the file goes, Undo restores its exact bytes, and the next sync has one file fewer to count and nothing to commit for it",
+  () =>
+    withFlow(
+      async (f) => {
+        const remote = await actionRoundTrip(
+          f,
+          SKETCH,
+          "media-delete",
+          undefined,
+          (bytes) => {
+            expect(bytes[SKETCH], "MEDIA_FLOW_DELETE_FILE").toBeNull();
+            expect(bytes[CONFIG], "MEDIA_FLOW_DELETE_CONFIG").toBe(sha(CONFIG_TEXT));
+          },
+          { initial: { pending: 2 }, applied: { pending: 1 } },
+        );
+        expect(remote).not.toContain(SKETCH);
+      },
+      [SKETCH, ARGUS],
+    ),
+  reviewFlowTimeout,
+);
+
+test(
+  "restart and reconnect mid-pass keep the deferrals, set-aside dispositions and counts, and a new pass selects deferred media again",
+  () =>
+    withFlow(
+      async (f) => {
+        const before = f.bytes();
+        let device = await f.device();
+        await f.command("start");
+        // Dismiss one file and snooze another: both set aside, so neither is awaiting review.
+        const dismissed = await f.until((r) => r.action?.status === "pending", "a pending card");
+        device.resolve(dismissed.action.id, "dismiss");
+        const snoozed = await settled(f, dismissed.action.id);
+        device.resolve(snoozed.action.id, "later");
+        const third = await settled(f, snoozed.action.id);
+        agree(await f.parity({ sync: true }), { pending: 2, dismissed: 1, snoozed: 1 });
+        // Leave one pending: it still counts, and is skipped for the rest of the pass.
+        device.resolve(third.action.id, "leave-pending");
+        const fourth = await settled(f, third.action.id);
+        expect(
+          fourth.review.deferred.map((d: { findingId: string }) => d.findingId),
+          "MEDIA_FLOW_DEFERRED",
+        ).toEqual([third.action.hygiene.findingId]);
+        agree(await f.parity({ sync: false }), { pending: 2, dismissed: 1, snoozed: 1 });
+
+        // The host dies mid-pass: nothing is closed. The same state boots again on the same port.
+        const port = Number(new URL(f.url).port);
+        await f.kill();
+        await f.boot({ port });
+        const rebooted = await f.read();
+        expect(rebooted.review.pendingActionId, "MEDIA_FLOW_RESTART_SAME_CARD").toBe(
+          fourth.review.pendingActionId,
+        );
+        expect(rebooted.review.deferred, "MEDIA_FLOW_RESTART_DEFERRALS").toEqual(
+          fourth.review.deferred,
+        );
+        expect(rebooted.review.media, "MEDIA_FLOW_RESTART_COUNTS").toEqual(fourth.review.media);
+        agree(await f.parity({ sync: true }), { pending: 2, dismissed: 1, snoozed: 1 });
+        // A device reconnects and receives the same card; a clean stop and start keep it too.
+        await device.close();
+        device = await f.device();
         await f.until(
-          (r) => r.action?.hygiene?.outcome && r.action.hygiene.outcome.status !== "applying",
-          "a refused outcome",
-        )
-      ).action.hygiene.outcome;
-      expect(receipt, "MEDIA_FLOW_CAPACITY_REFUSED").toMatchObject({
-        status: "refused",
-        reason: "capture-capacity",
-        media: { outcome: "refused", reason: "capture-capacity" },
-      });
-      expect(f.bytes(), "MEDIA_FLOW_CAPACITY_NO_WRITE").toEqual(before);
-      agree(await f.parity({ sync: true, eligibility: true }), { pending: 2 }, "kept");
-      await device.close();
-    },
-    [SKETCH, ARGUS],
-    { capBytes: 1024 * 1024 },
-    undefined,
-    { [SKETCH]: noisePng(700) },
-  ));
+          () => device.item(fourth.review.pendingActionId)?.status === "pending",
+          "the reconnected device holds the pending card",
+        );
+        await f.stop();
+        await f.boot({ port });
+        device = await f.device();
+        expect((await f.read()).review.deferred).toEqual(fourth.review.deferred);
+        device.resolve(fourth.review.pendingActionId, "leave-pending");
+        const finished = await settled(f, fourth.review.pendingActionId);
+        expect(finished.review.status, "MEDIA_FLOW_PASS_COMPLETE").toBe("complete");
+        agree(await f.parity({ sync: true }), { pending: 2, dismissed: 1, snoozed: 1 });
+        // Nothing was written to the brain's media, config or references.
+        expect(withKept(f.bytes(), null), "MEDIA_FLOW_DISPOSITIONS_NO_MEDIA_WRITE").toEqual(before);
 
-test.concurrent("Move into a tracked folder: the file and its reference move together, Undo restores both, and the next sync commits the moved file and the note", () => {
-  // Move adds no rule: the destination is final because the brain already tracks it.
-  const config = '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n';
-  return withFlow(
-    async (f) => {
-      const moved = NOTE_TEXT.replace(
-        "../photos/penelope-loom.png",
-        "../places/ithaca/penelope-loom.png",
-      );
-      const remote = await actionRoundTrip(
-        f,
-        LOOM,
-        "media-move",
-        LOOM_TO,
-        (bytes) => {
-          expect(bytes[LOOM], "MEDIA_FLOW_MOVE_SOURCE").toBeNull();
-          expect(bytes[LOOM_TO], "MEDIA_FLOW_MOVE_DESTINATION").toBe(sha(MEDIA_BYTES[LOOM]!));
-          expect(bytes[NOTE], "MEDIA_FLOW_MOVE_REFERENCE").toBe(sha(moved));
-          expect(bytes[CONFIG], "MEDIA_FLOW_MOVE_CONFIG").toBe(sha(config));
-        },
-        { initial: { pending: 2 }, applied: { pending: 1 } },
-      );
-      expect(remote, "MEDIA_FLOW_MOVE_COMMITTED").toEqual(expect.arrayContaining([LOOM_TO, NOTE]));
-      expect(remote).not.toContain(LOOM);
-      expect(f.git("show", `origin/main:${NOTE}`) + "\n").toBe(moved);
-    },
-    [LOOM, ARGUS],
-    {},
-    config,
-  );
-});
+        // The next pass forgets the deferrals and selects both deferred files again.
+        const next = (await f.command("start")).body;
+        expect(next.review.pass, "MEDIA_FLOW_NEW_PASS").toBe(2);
+        expect(next.review.deferred).toEqual([]);
+        agree(await f.parity({ sync: false }), { pending: 2, dismissed: 1, snoozed: 1 });
+        expect(
+          [third.action.hygiene.findingId, fourth.action.hygiene.findingId],
+          "MEDIA_FLOW_NEW_PASS_RESELECTS",
+        ).toContain(next.action.hygiene.findingId);
+        await device.close();
+      },
+      [LOOM, SHIELD, SKETCH, ARGUS],
+    ),
+  reviewFlowTimeout,
+);
 
-test.concurrent("Delete: the file goes, Undo restores its exact bytes, and the next sync has one file fewer to count and nothing to commit for it", () =>
-  withFlow(
-    async (f) => {
-      const remote = await actionRoundTrip(
-        f,
-        SKETCH,
-        "media-delete",
-        undefined,
-        (bytes) => {
-          expect(bytes[SKETCH], "MEDIA_FLOW_DELETE_FILE").toBeNull();
-          expect(bytes[CONFIG], "MEDIA_FLOW_DELETE_CONFIG").toBe(sha(CONFIG_TEXT));
-        },
-        { initial: { pending: 2 }, applied: { pending: 1 } },
-      );
-      expect(remote).not.toContain(SKETCH);
-    },
-    [SKETCH, ARGUS],
-  ));
+test.concurrent(
+  "Keep a permanent copy of linked, normally ignored scratch: the original, its pins and link stay, Undo removes the copy, rule and kept entry, and the next sync commits only the copy",
+  () =>
+    withFlow(
+      async (f) => {
+        const tracked =
+          '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/ithaca/harbour-dawn.png"] } }\n';
+        const remote = await actionRoundTrip(
+          f,
+          HARBOUR,
+          "media-keep-copy",
+          HARBOUR_TO,
+          (bytes) => {
+            expect(bytes[HARBOUR], "MEDIA_FLOW_KEEP_ORIGINAL").toBe(sha(MEDIA_BYTES[HARBOUR]!));
+            expect(bytes[HARBOUR_TO], "MEDIA_FLOW_KEEP_COPY").toBe(sha(MEDIA_BYTES[HARBOUR]!));
+            expect(bytes[PINS], "MEDIA_FLOW_KEEP_PINS").toBe(sha(PINS_TEXT));
+            expect(bytes[CONFIG], "MEDIA_FLOW_KEEP_CONFIG").toBe(sha(tracked));
+            expect(f.text(KEPT), "MEDIA_FLOW_KEEP_ENTRY").toContain(
+              `- copy: \`${HARBOUR_TO}\`\n- copy-sha256: ${sha(MEDIA_BYTES[HARBOUR]!)}\n`,
+            );
+            // Pinned scratch is review-only (#2780 ruling): its copy never enters the routine count.
+          },
+          { initial: { pending: 1 }, applied: { pending: 1 } },
+        );
+        expect(remote, "MEDIA_FLOW_KEEP_COMMITTED").toEqual(
+          expect.arrayContaining([HARBOUR_TO, CONFIG]),
+        );
+        expect(
+          remote.filter((p) => p.startsWith(".brain/")),
+          "MEDIA_FLOW_KEEP_SCRATCH_UNCOMMITTED",
+        ).toEqual([]);
+        // The conversation link still serves the original through the files route.
+        const served = await fetch(
+          `${f.url}/api/files/content?path=${encodeURIComponent(HARBOUR)}&raw=1`,
+          { headers: { "x-media-flow-principal": "owner" } },
+        );
+        expect(served.status).toBe(200);
+        expect(
+          sha(Buffer.from(await served.arrayBuffer())),
+          "MEDIA_FLOW_KEEP_LINK_SERVES_ORIGINAL",
+        ).toBe(sha(MEDIA_BYTES[HARBOUR]!));
+      },
+      [HARBOUR, ARGUS],
+    ),
+  reviewFlowTimeout,
+);
 
-test("restart and reconnect mid-pass keep the deferrals, set-aside dispositions and counts, and a new pass selects deferred media again", () =>
-  withFlow(
-    async (f) => {
-      const before = f.bytes();
-      let device = await f.device();
-      await f.command("start");
-      // Dismiss one file and snooze another: both set aside, so neither is awaiting review.
-      const dismissed = await f.until((r) => r.action?.status === "pending", "a pending card");
-      device.resolve(dismissed.action.id, "dismiss");
-      const snoozed = await settled(f, dismissed.action.id);
-      device.resolve(snoozed.action.id, "later");
-      const third = await settled(f, snoozed.action.id);
-      agree(await f.parity({ sync: true }), { pending: 2, dismissed: 1, snoozed: 1 });
-      // Leave one pending: it still counts, and is skipped for the rest of the pass.
-      device.resolve(third.action.id, "leave-pending");
-      const fourth = await settled(f, third.action.id);
-      expect(
-        fourth.review.deferred.map((d: { findingId: string }) => d.findingId),
-        "MEDIA_FLOW_DEFERRED",
-      ).toEqual([third.action.hygiene.findingId]);
-      agree(await f.parity({ sync: false }), { pending: 2, dismissed: 1, snoozed: 1 });
-
-      // The host dies mid-pass: nothing is closed. The same state boots again on the same port.
-      const port = Number(new URL(f.url).port);
-      await f.kill();
-      await f.boot({ port });
-      const rebooted = await f.read();
-      expect(rebooted.review.pendingActionId, "MEDIA_FLOW_RESTART_SAME_CARD").toBe(
-        fourth.review.pendingActionId,
-      );
-      expect(rebooted.review.deferred, "MEDIA_FLOW_RESTART_DEFERRALS").toEqual(
-        fourth.review.deferred,
-      );
-      expect(rebooted.review.media, "MEDIA_FLOW_RESTART_COUNTS").toEqual(fourth.review.media);
-      agree(await f.parity({ sync: true }), { pending: 2, dismissed: 1, snoozed: 1 });
-      // A device reconnects and receives the same card; a clean stop and start keep it too.
-      await device.close();
-      device = await f.device();
-      await f.until(
-        () => device.item(fourth.review.pendingActionId)?.status === "pending",
-        "the reconnected device holds the pending card",
-      );
-      await f.stop();
-      await f.boot({ port });
-      device = await f.device();
-      expect((await f.read()).review.deferred).toEqual(fourth.review.deferred);
-      device.resolve(fourth.review.pendingActionId, "leave-pending");
-      const finished = await settled(f, fourth.review.pendingActionId);
-      expect(finished.review.status, "MEDIA_FLOW_PASS_COMPLETE").toBe("complete");
-      agree(await f.parity({ sync: true }), { pending: 2, dismissed: 1, snoozed: 1 });
-      // Nothing was written to the brain's media, config or references.
-      expect(withKept(f.bytes(), null), "MEDIA_FLOW_DISPOSITIONS_NO_MEDIA_WRITE").toEqual(before);
-
-      // The next pass forgets the deferrals and selects both deferred files again.
-      const next = (await f.command("start")).body;
-      expect(next.review.pass, "MEDIA_FLOW_NEW_PASS").toBe(2);
-      expect(next.review.deferred).toEqual([]);
-      agree(await f.parity({ sync: false }), { pending: 2, dismissed: 1, snoozed: 1 });
-      expect(
-        [third.action.hygiene.findingId, fourth.action.hygiene.findingId],
-        "MEDIA_FLOW_NEW_PASS_RESELECTS",
-      ).toContain(next.action.hygiene.findingId);
-      await device.close();
-    },
-    [LOOM, SHIELD, SKETCH, ARGUS],
-  ));
-
-test.concurrent("Keep a permanent copy of linked, normally ignored scratch: the original, its pins and link stay, Undo removes the copy, rule and kept entry, and the next sync commits only the copy", () =>
-  withFlow(
-    async (f) => {
-      const tracked =
-        '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/ithaca/harbour-dawn.png"] } }\n';
-      const remote = await actionRoundTrip(
-        f,
-        HARBOUR,
-        "media-keep-copy",
-        HARBOUR_TO,
-        (bytes) => {
-          expect(bytes[HARBOUR], "MEDIA_FLOW_KEEP_ORIGINAL").toBe(sha(MEDIA_BYTES[HARBOUR]!));
-          expect(bytes[HARBOUR_TO], "MEDIA_FLOW_KEEP_COPY").toBe(sha(MEDIA_BYTES[HARBOUR]!));
-          expect(bytes[PINS], "MEDIA_FLOW_KEEP_PINS").toBe(sha(PINS_TEXT));
-          expect(bytes[CONFIG], "MEDIA_FLOW_KEEP_CONFIG").toBe(sha(tracked));
-          expect(f.text(KEPT), "MEDIA_FLOW_KEEP_ENTRY").toContain(
-            `- copy: \`${HARBOUR_TO}\`\n- copy-sha256: ${sha(MEDIA_BYTES[HARBOUR]!)}\n`,
-          );
-          // Pinned scratch is review-only (#2780 ruling): its copy never enters the routine count.
-        },
-        { initial: { pending: 1 }, applied: { pending: 1 } },
-      );
-      expect(remote, "MEDIA_FLOW_KEEP_COMMITTED").toEqual(
-        expect.arrayContaining([HARBOUR_TO, CONFIG]),
-      );
-      expect(
-        remote.filter((p) => p.startsWith(".brain/")),
-        "MEDIA_FLOW_KEEP_SCRATCH_UNCOMMITTED",
-      ).toEqual([]);
-      // The conversation link still serves the original through the files route.
-      const served = await fetch(
-        `${f.url}/api/files/content?path=${encodeURIComponent(HARBOUR)}&raw=1`,
-        { headers: { "x-media-flow-principal": "owner" } },
-      );
-      expect(served.status).toBe(200);
-      expect(
-        sha(Buffer.from(await served.arrayBuffer())),
-        "MEDIA_FLOW_KEEP_LINK_SERVES_ORIGINAL",
-      ).toBe(sha(MEDIA_BYTES[HARBOUR]!));
-    },
-    [HARBOUR, ARGUS],
-  ));
-
-test.concurrent("stale premise: a config edited after the Move preview makes the apply stale, with nothing moved or rewritten", () => {
-  const config = '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n';
-  return withFlow(
-    async (f) => {
-      const device = await f.device();
-      await f.command("start");
-      const card = await reach(f, device, LOOM);
-      await destination(f, card, "media-move", LOOM_TO);
-      // Penelope adds an unrelated standing rule on another device before Odysseus confirms.
-      const edited =
-        '{ "media": { "ignore": [".brain/scratch/**", "*.psd"], "track": ["places/**"] } }\n';
-      writeFileSync(join(f.root, CONFIG), edited);
-      const before = f.bytes();
-      device.resolve(card.id, "media-move");
-      await f.until(
-        () =>
-          !!device.item(card.id)?.hygiene?.outcome &&
-          device.item(card.id).hygiene.outcome.status !== "applying",
-        "the card's outcome",
-      );
-      const outcome = device.item(card.id).hygiene.outcome;
-      expect(outcome, "MEDIA_FLOW_STALE_OUTCOME").toMatchObject({
-        status: "stale",
-        media: { outcome: "stale", reason: "premise-changed" },
-      });
-      expect(f.bytes(), "MEDIA_FLOW_STALE_NO_WRITE").toEqual(before);
-      expect(f.text(NOTE), "MEDIA_FLOW_STALE_REFERENCE").toBe(NOTE_TEXT);
-      agree(await f.parity({ sync: false, eligibility: true }), { pending: 2 }, "kept");
-      await device.close();
-    },
-    [LOOM, ARGUS],
-    {},
-    config,
-  );
-});
+test.concurrent(
+  "stale premise: a config edited after the Move preview makes the apply stale, with nothing moved or rewritten",
+  () => {
+    const config = '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n';
+    return withFlow(
+      async (f) => {
+        const device = await f.device();
+        await f.command("start");
+        const card = await reach(f, device, LOOM);
+        await destination(f, card, "media-move", LOOM_TO);
+        // Penelope adds an unrelated standing rule on another device before Odysseus confirms.
+        const edited =
+          '{ "media": { "ignore": [".brain/scratch/**", "*.psd"], "track": ["places/**"] } }\n';
+        writeFileSync(join(f.root, CONFIG), edited);
+        const before = f.bytes();
+        device.resolve(card.id, "media-move");
+        await f.until(
+          () =>
+            !!device.item(card.id)?.hygiene?.outcome &&
+            device.item(card.id).hygiene.outcome.status !== "applying",
+          "the card's outcome",
+        );
+        const outcome = device.item(card.id).hygiene.outcome;
+        expect(outcome, "MEDIA_FLOW_STALE_OUTCOME").toMatchObject({
+          status: "stale",
+          media: { outcome: "stale", reason: "premise-changed" },
+        });
+        expect(f.bytes(), "MEDIA_FLOW_STALE_NO_WRITE").toEqual(before);
+        expect(f.text(NOTE), "MEDIA_FLOW_STALE_REFERENCE").toBe(NOTE_TEXT);
+        agree(await f.parity({ sync: false, eligibility: true }), { pending: 2 }, "kept");
+        await device.close();
+      },
+      [LOOM, ARGUS],
+      {},
+      config,
+    );
+  },
+  reviewFlowTimeout,
+);
 
 /** Run until the server halts at its interrupt step, then kill it there and boot it again. */
 async function interrupted(f: MediaFlow, port: number, decide: () => void) {
@@ -534,134 +561,154 @@ async function interrupted(f: MediaFlow, port: number, decide: () => void) {
   return written;
 }
 
-test("interruption: a host killed between the copy and its kept entry is compensated at boot, and nothing is kept or committed", () =>
-  withFlow(
-    async (f) => {
-      const port = Number(new URL(f.url).port);
-      const device = await f.device();
-      await f.command("start");
-      const before = f.bytes();
-      const card = await reach(f, device, HARBOUR);
-      await destination(f, card, "media-keep-copy", HARBOUR_TO);
-      const written = await interrupted(f, port, () => device.resolve(card.id, "media-keep-copy"));
-      // Step 6 wrote the copy and its rule; step 6b, the kept entry, never ran.
-      expect(written[HARBOUR_TO], "MEDIA_FLOW_INTERRUPTED_COPY_WRITTEN").toBe(
-        sha(MEDIA_BYTES[HARBOUR]!),
-      );
-      expect(written[KEPT]).toBeNull();
-      expect(f.bytes(), "MEDIA_FLOW_INTERRUPTED_COPY_COMPENSATED").toEqual(before);
-      const recovered = await f.until(
-        (r) => r.action?.hygiene?.outcome?.media,
-        "the recovered receipt",
-      );
-      expect(recovered.action.hygiene.outcome, "MEDIA_FLOW_INTERRUPTED_COPY_RECEIPT").toMatchObject(
-        {
+test(
+  "interruption: a host killed between the copy and its kept entry is compensated at boot, and nothing is kept or committed",
+  () =>
+    withFlow(
+      async (f) => {
+        const port = Number(new URL(f.url).port);
+        const device = await f.device();
+        await f.command("start");
+        const before = f.bytes();
+        const card = await reach(f, device, HARBOUR);
+        await destination(f, card, "media-keep-copy", HARBOUR_TO);
+        const written = await interrupted(f, port, () =>
+          device.resolve(card.id, "media-keep-copy"),
+        );
+        // Step 6 wrote the copy and its rule; step 6b, the kept entry, never ran.
+        expect(written[HARBOUR_TO], "MEDIA_FLOW_INTERRUPTED_COPY_WRITTEN").toBe(
+          sha(MEDIA_BYTES[HARBOUR]!),
+        );
+        expect(written[KEPT]).toBeNull();
+        expect(f.bytes(), "MEDIA_FLOW_INTERRUPTED_COPY_COMPENSATED").toEqual(before);
+        const recovered = await f.until(
+          (r) => r.action?.hygiene?.outcome?.media,
+          "the recovered receipt",
+        );
+        expect(
+          recovered.action.hygiene.outcome,
+          "MEDIA_FLOW_INTERRUPTED_COPY_RECEIPT",
+        ).toMatchObject({
           status: "check_failed",
           media: { outcome: "compensated", action: "keep-copy" },
-        },
-      );
-      agree(await f.parity({ sync: true, eligibility: true }), { pending: 1 }, "kept");
-      expect(f.remoteFiles(), "MEDIA_FLOW_INTERRUPTED_COPY_UNCOMMITTED").not.toContain(HARBOUR_TO);
-      await device.close().catch(() => {});
-    },
-    [HARBOUR, ARGUS],
-    { interrupt: "keep-copy" },
-  ));
+        });
+        agree(await f.parity({ sync: true, eligibility: true }), { pending: 1 }, "kept");
+        expect(f.remoteFiles(), "MEDIA_FLOW_INTERRUPTED_COPY_UNCOMMITTED").not.toContain(
+          HARBOUR_TO,
+        );
+        await device.close().catch(() => {});
+      },
+      [HARBOUR, ARGUS],
+      { interrupt: "keep-copy" },
+    ),
+  reviewFlowTimeout,
+);
 
-test.concurrent("interruption: a host killed after a Move wrote the file and its reference is compensated at boot and never re-applied", () =>
-  withFlow(
-    async (f) => {
-      const port = Number(new URL(f.url).port);
-      const device = await f.device();
-      await f.command("start");
-      const before = f.bytes();
-      const card = await reach(f, device, LOOM);
-      await destination(f, card, "media-move", LOOM_TO);
-      const written = await interrupted(f, port, () => device.resolve(card.id, "media-move"));
-      expect(written[LOOM_TO], "MEDIA_FLOW_INTERRUPTED_MOVE_WRITTEN").toBe(sha(MEDIA_BYTES[LOOM]!));
-      expect(written[LOOM]).toBeNull();
-      expect(f.bytes(), "MEDIA_FLOW_INTERRUPTED_MOVE_COMPENSATED").toEqual(before);
-      expect(f.text(NOTE)).toBe(NOTE_TEXT);
-      const recovered = await f.until(
-        (r) => r.action?.hygiene?.outcome?.media,
-        "the recovered receipt",
-      );
-      expect(recovered.action.hygiene.outcome, "MEDIA_FLOW_INTERRUPTED_MOVE_RECEIPT").toMatchObject(
-        {
+test.concurrent(
+  "interruption: a host killed after a Move wrote the file and its reference is compensated at boot and never re-applied",
+  () =>
+    withFlow(
+      async (f) => {
+        const port = Number(new URL(f.url).port);
+        const device = await f.device();
+        await f.command("start");
+        const before = f.bytes();
+        const card = await reach(f, device, LOOM);
+        await destination(f, card, "media-move", LOOM_TO);
+        const written = await interrupted(f, port, () => device.resolve(card.id, "media-move"));
+        expect(written[LOOM_TO], "MEDIA_FLOW_INTERRUPTED_MOVE_WRITTEN").toBe(
+          sha(MEDIA_BYTES[LOOM]!),
+        );
+        expect(written[LOOM]).toBeNull();
+        expect(f.bytes(), "MEDIA_FLOW_INTERRUPTED_MOVE_COMPENSATED").toEqual(before);
+        expect(f.text(NOTE)).toBe(NOTE_TEXT);
+        const recovered = await f.until(
+          (r) => r.action?.hygiene?.outcome?.media,
+          "the recovered receipt",
+        );
+        expect(
+          recovered.action.hygiene.outcome,
+          "MEDIA_FLOW_INTERRUPTED_MOVE_RECEIPT",
+        ).toMatchObject({
           status: "check_failed",
           media: { outcome: "compensated", action: "move" },
-        },
-      );
-      agree(await f.parity({ sync: true, eligibility: true }), { pending: 2 }, "kept");
-      expect(f.remoteFiles()).not.toContain(LOOM_TO);
-      await device.close().catch(() => {});
-    },
-    [LOOM, ARGUS],
-    { interrupt: "media" },
-    '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n',
-  ));
+        });
+        agree(await f.parity({ sync: true, eligibility: true }), { pending: 2 }, "kept");
+        expect(f.remoteFiles()).not.toContain(LOOM_TO);
+        await device.close().catch(() => {});
+      },
+      [LOOM, ARGUS],
+      { interrupt: "media" },
+      '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n',
+    ),
+  reviewFlowTimeout,
+);
 
-test.concurrent("isolation: another owner device cannot undo Odysseus's effect, and a delegated agent can neither start, preview, apply nor undo", () =>
-  withFlow(
-    async (f) => {
-      const device = await f.device();
-      await f.command("start");
-      const card = await reach(f, device, SKETCH);
-      device.resolve(card.id, "media-delete");
-      const receipt = await receiptOf(f, device, card.id);
-      expect(receipt.media.outcome).toBe("applied");
-      await settled(f, card.id);
-      const deleted = f.bytes();
-      // Penelope's tablet is an owner too, but the receipt is Odysseus's.
-      expect(
-        (await f.undo(receipt.media.journalId, "penelope")).status,
-        "MEDIA_FLOW_ISOLATION_OTHER_OWNER_UNDO",
-      ).toBe(500);
-      expect(f.bytes(), "MEDIA_FLOW_ISOLATION_OTHER_OWNER_NO_WRITE").toEqual(deleted);
+test.concurrent(
+  "isolation: another owner device cannot undo Odysseus's effect, and a delegated agent can neither start, preview, apply nor undo",
+  () =>
+    withFlow(
+      async (f) => {
+        const device = await f.device();
+        await f.command("start");
+        const card = await reach(f, device, SKETCH);
+        device.resolve(card.id, "media-delete");
+        const receipt = await receiptOf(f, device, card.id);
+        expect(receipt.media.outcome).toBe("applied");
+        await settled(f, card.id);
+        const deleted = f.bytes();
+        // Penelope's tablet is an owner too, but the receipt is Odysseus's.
+        expect(
+          (await f.undo(receipt.media.journalId, "penelope")).status,
+          "MEDIA_FLOW_ISOLATION_OTHER_OWNER_UNDO",
+        ).toBe(500);
+        expect(f.bytes(), "MEDIA_FLOW_ISOLATION_OTHER_OWNER_NO_WRITE").toEqual(deleted);
 
-      // The delegated research agent has no review authority at all.
-      const pending = (await f.until((r) => r.action?.status === "pending", "the next card"))
-        .action;
-      expect((await f.command("start", "agent")).status, "MEDIA_FLOW_ISOLATION_AGENT_START").toBe(
-        403,
-      );
-      expect(
-        (
-          await f.preview(
-            {
-              itemId: pending.id,
-              optionId: "media-delete",
-              expectedVersion: pending.version,
-              input: null,
-            },
-            "agent",
-          )
-        ).status,
-        "MEDIA_FLOW_ISOLATION_AGENT_PREVIEW",
-      ).toBe(403);
-      expect(
-        (await f.undo(receipt.media.journalId, "agent")).status,
-        "MEDIA_FLOW_ISOLATION_AGENT_UNDO",
-      ).toBe(403);
-      const agent = await f.device("agent");
-      agent.resolve(pending.id, "media-delete");
-      // The server answers the agent's decision with a refusal: once it has, the decision is over.
-      await f.until(
-        () => agent.frames.some((m) => m.type === "error" && m.code === "INBOX_DECISION_REFUSED"),
-        "the agent's decision refused",
-      );
-      expect((await f.read()).action, "MEDIA_FLOW_ISOLATION_AGENT_CARD").toEqual(pending);
-      expect(f.bytes(), "MEDIA_FLOW_ISOLATION_AGENT_NO_WRITE").toEqual(deleted);
-      agree(await f.parity({ sync: false }), { pending: 1 });
+        // The delegated research agent has no review authority at all.
+        const pending = (await f.until((r) => r.action?.status === "pending", "the next card"))
+          .action;
+        expect((await f.command("start", "agent")).status, "MEDIA_FLOW_ISOLATION_AGENT_START").toBe(
+          403,
+        );
+        expect(
+          (
+            await f.preview(
+              {
+                itemId: pending.id,
+                optionId: "media-delete",
+                expectedVersion: pending.version,
+                input: null,
+              },
+              "agent",
+            )
+          ).status,
+          "MEDIA_FLOW_ISOLATION_AGENT_PREVIEW",
+        ).toBe(403);
+        expect(
+          (await f.undo(receipt.media.journalId, "agent")).status,
+          "MEDIA_FLOW_ISOLATION_AGENT_UNDO",
+        ).toBe(403);
+        const agent = await f.device("agent");
+        agent.resolve(pending.id, "media-delete");
+        // The server answers the agent's decision with a refusal: once it has, the decision is over.
+        await f.until(
+          () => agent.frames.some((m) => m.type === "error" && m.code === "INBOX_DECISION_REFUSED"),
+          "the agent's decision refused",
+        );
+        expect((await f.read()).action, "MEDIA_FLOW_ISOLATION_AGENT_CARD").toEqual(pending);
+        expect(f.bytes(), "MEDIA_FLOW_ISOLATION_AGENT_NO_WRITE").toEqual(deleted);
+        agree(await f.parity({ sync: false }), { pending: 1 });
 
-      // Odysseus's own Undo still works.
-      expect((await f.undo(receipt.media.journalId)).body.mediaUndo.outcome).toBe("undone");
-      expect(f.bytes()[SKETCH]).toBe(sha(MEDIA_BYTES[SKETCH]!));
-      await agent.close();
-      await device.close();
-    },
-    [SKETCH, ARGUS],
-  ));
+        // Odysseus's own Undo still works.
+        expect((await f.undo(receipt.media.journalId)).body.mediaUndo.outcome).toBe("undone");
+        expect(f.bytes()[SKETCH]).toBe(sha(MEDIA_BYTES[SKETCH]!));
+        await agent.close();
+        await device.close();
+      },
+      [SKETCH, ARGUS],
+    ),
+  reviewFlowTimeout,
+);
 
 test(
   "in maintenance workers: the review's CLI runs behind the native manager boundary, Keep a permanent copy applies and Undo restores, and the counts agree",

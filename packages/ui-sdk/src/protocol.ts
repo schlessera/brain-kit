@@ -2212,6 +2212,34 @@ export interface CronJobStatus {
   lastStatus: "success" | "error" | "running" | null;
   lastDurationMs: number | null;
   lastError: string | null;
+  /**
+   * A job the container crontab was last emitted with, checked against its
+   * runs (#5714). Absent for a job not in that record and while checking is
+   * unavailable (`SystemStatus.cronScheduleCheck`).
+   */
+  schedule?: CronJobSchedule;
+}
+
+/** An expected job's schedule and whether it is being kept (#5714). */
+export interface CronJobSchedule {
+  /**
+   * The five-field schedule its crontab line carries; when two lines run the
+   * job on different schedules, both, separated by `; ` (and `unchecked`).
+   */
+  expression: string;
+  /** The IANA zone cron evaluates it in. */
+  timeZone: string;
+  /**
+   * `missed`: two or more due times at least an hour old have passed since
+   * the later of its last start and the emit time, with no run started.
+   * `unchecked`: its schedule or zone cannot be evaluated, or two crontab
+   * lines run it on different schedules; never missed and never on schedule.
+   */
+  state: "on_schedule" | "missed" | "unchecked";
+  /** When `missed`: the first due time with no run started. */
+  firstMissedAt?: number;
+  /** When `missed`: how many due times have passed since, that one included. */
+  missedCount?: number;
 }
 
 /**
@@ -2365,6 +2393,12 @@ export interface SystemStatus {
   software: { release: string; sourceCommit: string };
   lastSync: CronJobStatus | null;
   cronJobs: CronJobStatus[];
+  /**
+   * Whether scheduled jobs are checked for missed runs (#5714): unavailable
+   * until the crontab has been emitted with its record, so no job is then
+   * reported missed, and nothing is implied about whether they run.
+   */
+  cronScheduleCheck?: { available: boolean; emittedAt: number | null };
   activeSession: boolean;
   /**
    * What the server knows about the agent runtime. Typed here only for the

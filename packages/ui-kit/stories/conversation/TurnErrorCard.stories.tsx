@@ -138,6 +138,35 @@ export const RateLimit = Default.extend({
   },
 });
 export const RateLimitWide = RateLimit.extend({ parameters: { stageWidth: 860 } });
+// A far reset names when it resets rather than counting seconds (#5712); the
+// date form is the longest the label takes.
+export const RateLimitFarReset = RateLimit.extend({
+  args: {
+    actions: [
+      { label: "Retry · resets 12 Jul 09:00", primary: true, disabled: true, onClick: fn() },
+      { label: "Copy details", onClick: fn() },
+    ],
+  },
+  play: async (context) => {
+    await play(context);
+    const retry = [
+      ...context.canvasElement.querySelectorAll<HTMLElement>(
+        '.bk-turn-error-actions [role="button"]',
+      ),
+    ].find((control) => control.textContent?.startsWith("Retry"))!;
+    await expect(retry.getAttribute("aria-disabled")).toBe("true");
+    await expect(retry.scrollWidth, "the reset label is not clipped").toBeLessThanOrEqual(
+      retry.clientWidth,
+    );
+    const text = document.createRange();
+    text.selectNodeContents(retry.querySelector("span")!.firstChild!);
+    const lines = new Set([...text.getClientRects()].map((rect) => Math.round(rect.top)));
+    await expect(lines.size, "the reset label reads on one line").toBe(1);
+  },
+});
+export const RateLimitFarResetWide = RateLimitFarReset.extend({
+  parameters: { stageWidth: 860 },
+});
 
 /**
  * A weekly limit far away, with other runnable profiles (#5692): Retry waits on the reset, and one click retries the

@@ -17,6 +17,7 @@ import {
   redactProviderMessage,
   providerMessageInclusion,
 } from "../../lib/turn-failure.js";
+import { resetMoment } from "../../lib/format-time.js";
 import { DiagnosticReview } from "../report/diagnostic-review.js";
 
 type Review = { mode: "copy" | "report"; initial: string };
@@ -40,7 +41,14 @@ function useResetCountdown(resetsAt: number | undefined) {
     tick();
     return () => clearTimeout(timer);
   }, [resetsAt]);
-  return resetsAt === undefined ? 0 : Math.max(0, Math.ceil((resetsAt - now) / 1000));
+  return { remaining: resetsAt === undefined ? 0 : Math.max(0, resetsAt - now), now };
+}
+
+/** A reset at most an hour away counts down; a farther one says when it resets (#5712). */
+function retryWaitLabel(resetsAt: number, remaining: number, now: number): string {
+  return remaining > 3_600_000
+    ? `Retry · resets ${resetMoment(resetsAt, now)}`
+    : `Retry · in ${Math.ceil(remaining / 1000)}s`;
 }
 
 export function TurnError({ message, latest }: { message: ChatMessage; latest: boolean }) {
@@ -64,7 +72,7 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
     pending?.failedTurnId === message.retryOfTurnId &&
     pending?.state === "unknown";
   const presentation = failurePresentation(failure);
-  const resetSeconds = useResetCountdown(
+  const reset = useResetCountdown(
     latest && presentation.retry && message.retryOfTurnId ? failure.resetsAt : undefined,
   );
   // A failure the host replayed (it carries no `failureLive`) is not the
@@ -184,11 +192,11 @@ export function TurnError({ message, latest }: { message: ChatMessage; latest: b
               ? "Check delivery"
               : busy
                 ? "Retrying…"
-                : resetSeconds > 0
-                  ? `Retry · in ${resetSeconds}s`
+                : reset.remaining > 0
+                  ? retryWaitLabel(failure.resetsAt!, reset.remaining, reset.now)
                   : "Retry",
             primary: true,
-            disabled: busy || (!uncertain && resetSeconds > 0),
+            disabled: busy || (!uncertain && reset.remaining > 0),
             onClick: () => {
               if (uncertain && sessionId) {
                 root.connection.checkRetryDelivery(sessionId);

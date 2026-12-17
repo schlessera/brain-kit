@@ -609,7 +609,7 @@ describe("cron runs jobs through the exec wrapper", () => {
       pathLine: "PATH=/usr/bin:/bin",
       user: "root",
       legacyScraperPresent: false,
-    });
+    }).crontab;
 
   /** Job names of the crontab lines that run a module's `brain` command. */
   const moduleJobNames = (crontab: string) =>

@@ -26,8 +26,10 @@ export const HANDLED_WORKFLOW_JOBS = ["changeset", "build", EARLY_BUILD.job, "pr
 /** Proof categories whose selection runs `.github/workflows/ci.yml`'s shared `build` job (#5257, #5371). */
 export const BUILD_CONSUMERS = [
   "pack",
+  "runtime",
   "browser",
   "layout",
+  "captures",
   "endurance",
   "browser_determinism",
 ] as const;

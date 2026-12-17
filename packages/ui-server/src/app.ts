@@ -2529,6 +2529,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             ? declaredContentRenderers((await brain.modules({ signal })).enabled)
             : undefined,
         getCronStatus: () => cron.getCronStatus(),
+        getCronReport: () => cron.getCronReport(),
         isTurnActive: () => host.coordinator.isTurnActive(),
         // Undefined when the injected consumer cannot be read back (a real OTel
         // SDK exports elsewhere), in which case the field is simply absent.

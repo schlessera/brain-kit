@@ -17,7 +17,9 @@ HOSTED_TIMEOUT = limits.hosted_timeout_seconds(os.environ)
 ROOT = pathlib.Path("/proof")
 STORE = pathlib.Path("/brain-fixture")
 DEVICE = pathlib.Path("/dev/brain-native-proof-loop")
-MINOR = 1790
+MINOR = int(os.environ.get("BRAIN_NATIVE_PROOF_LOOP_MINOR") or "1790")
+if MINOR < 1790 or MINOR > 1899:
+    raise RuntimeError(f"Native proof loop minor out of allowed range: {MINOR}")
 CAPACITY = 4 * 1024 ** 3
 BACKING = pathlib.Path("/native-backing/fixture.img")
 receipts = []
@@ -97,8 +99,8 @@ created = attached = mounted = False
 failure = None
 outer_quota = pathlib.Path("/proc/sys/user/max_user_namespaces").read_text()
 try:
-    if os.getuid() != 0 or pathlib.Path("/sys/block/loop1790").exists():
-        raise RuntimeError("Native proof requires an unused exact loop1790 and its root fixture owner")
+    if os.getuid() != 0 or pathlib.Path(f"/sys/block/loop{MINOR}").exists():
+        raise RuntimeError(f"Native proof requires an unused exact loop{MINOR} and its root fixture owner")
     try: apparmor_label = pathlib.Path("/proc/self/attr/current").read_text().strip()
     except OSError as error: apparmor_label = "unavailable: " + str(error)
     expected_apparmor = json.loads((ROOT / "native-environment.json").read_text())["apparmor"]
@@ -116,7 +118,7 @@ try:
     if info.st_blocks * 512 < CAPACITY: raise RuntimeError("Native proof backing must be fully allocated")
     control = os.open("/dev/loop-control", os.O_RDWR)
     fcntl.ioctl(control, 0x4c80, MINOR); created = True
-    entry = pathlib.Path("/sys/dev/block/7:1790").resolve(strict=True)
+    entry = pathlib.Path(f"/sys/dev/block/7:{MINOR}").resolve(strict=True)
     entry_identity = owned_remove.identity(entry)
     if not stat.S_ISDIR(entry_identity[4]):
         entry_identity = None
