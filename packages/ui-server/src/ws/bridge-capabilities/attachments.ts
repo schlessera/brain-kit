@@ -26,17 +26,18 @@ function attachmentReaderOf(host: object): AttachmentReader {
 export function createAttachmentRead(
   ctx: Pick<
     BridgeContext,
-    "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId" | "maskGuard"
+    "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId" | "maskGuard" | "toolName"
   >,
   transcript: Pick<TurnTranscript, "collectedSessionId">,
 ): Partial<BridgeSlice<"readAttachment">> {
-  const { host, turn, turnId, principalId, signal, backendId, maskGuard } = ctx;
+  const { host, turn, turnId, principalId, signal, backendId, maskGuard, toolName } = ctx;
   // The turn's provider masks apply to originals as to every other host read (#6383): refused, and recorded as the
   // guard records each refusal.
   const masked = maskGuard
     ? (path: string) => {
         try {
-          maskGuard.assert("read_attachment", [path]);
+          // Recorded as the agent called it (`mcp__brain-ui__read_attachment` on Claude).
+          maskGuard.assert(toolName("read_attachment"), [path]);
           return null;
         } catch (error) {
           if (!(error instanceof ProviderMaskRefusedError)) throw error;

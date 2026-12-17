@@ -426,10 +426,11 @@ test("an original in a folder the turn's provider masks hide is refused, and no 
 test("a turn's bridge hands its provider mask guard to the reader (#6383)", async () => {
   const h = setup();
   const [log] = h.send("draft-ithaca", "voyage-1", [["voyage.log", VOYAGE_LOG]]);
+  const recorded: Array<{ tool: string }> = [];
   const maskGuard = createProviderMaskGuard({
     folders: [".brain-ui/attachments"],
     policy: { providers: [{ paths: [".brain-ui/attachments/**"], allow: ["anthropic"] }] },
-    record: () => {},
+    record: (refusal) => recorded.push(refusal),
   });
   const bridge = (guard?: typeof maskGuard) =>
     createAttachmentRead(
@@ -441,11 +442,17 @@ test("a turn's bridge hands its provider mask guard to the reader (#6383)", asyn
         signal: new AbortController().signal,
         backendId: "claude",
         maskGuard: guard,
+        toolName: (name: string) => `mcp__brain-ui__${name}`,
       },
       { collectedSessionId: "voyage-1" },
     ).readAttachment!;
   expect((await bridge(maskGuard)({ id: log!.fileId })).outcome, "BRIDGE_MASK_WIRED").toBe(
     "refused",
   );
+  // Recorded under the name the agent called, as every provider_mask_refusal is.
+  expect(
+    recorded.map((r) => r.tool),
+    "REFUSAL_TOOL_AS_CALLED",
+  ).toEqual(["mcp__brain-ui__read_attachment"]);
   expect((await bridge()({ id: log!.fileId })).outcome).toBe("read");
 });
