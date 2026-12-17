@@ -1,0 +1,496 @@
+// Render tests for settings loading performance: persistent module session,
+// stale-while-revalidate tab rendering, hover prefetch, Voice request
+// deduplication, keyboard focus isolation, and auth-epoch cache clearing.
+//
+// The DOM module import MUST stay first before component module bodies run.
+import { registerSmokeSettingsDom, unregisterSmokeSettingsDom } from "./smoke-settings-dom.js";
+registerSmokeSettingsDom();
+
+import { describe, expect, test } from "bun:test";
+import { act, fireEvent } from "@testing-library/react";
+import type { ConfiguredModule, ModuleSettingsSnapshot } from "@schlessera/brain-ui-sdk";
+import { BrainUiProvider } from "../../src/root-context.js";
+import { createBrainUiRoot } from "../../src/root.js";
+import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
+import { VoiceTab } from "../../src/components/settings/voice-tab.js";
+import { ModelsTab } from "../../src/components/settings/models-tab.js";
+import { SkillsTab } from "../../src/components/settings/skills-tab.js";
+import {
+  changeControlledInput,
+  deferred,
+  flushPromises,
+  installSmokeHarness,
+  render,
+} from "./smoke-harness.js";
+
+installSmokeHarness(unregisterSmokeSettingsDom);
+
+const odysseusModules: ConfiguredModule[] = [
+  {
+    name: "voyages",
+    key: "@schlessera/brain-module-voyages",
+    description: "Routes, landfalls and crews of Ithaca.",
+    state: "active",
+    settings: true,
+  },
+  {
+    name: "council",
+    key: "@schlessera/brain-module-council",
+    description: "Agendas and open questions for the assembly on Ithaca.",
+    state: "active",
+    settings: true,
+  },
+];
+
+function voyagesSnapshot(limit = 3, revision = '"rev-1"'): ModuleSettingsSnapshot {
+  return {
+    module: "voyages",
+    key: "@schlessera/brain-module-voyages",
+    state: "active",
+    canBeDormant: true,
+    dormancyReason: null,
+    schema: {
+      type: "object",
+      properties: {
+        limit: { type: "number", default: 3 },
+      },
+    },
+    values: { limit },
+    inherited: { limit: 3 },
+    overrides: limit === 3 ? {} : { limit },
+    provenance: { limit: limit === 3 ? "brain-config" : "saved" },
+    inheritedProvenance: { limit: "brain-config" },
+    revision,
+    notes: [],
+    ui: {
+      fields: [{ key: "limit", label: "Voyage limit", kind: "number" }],
+      actions: [],
+      migration: null,
+    },
+  };
+}
+
+describe("settings loading and modules optimization", () => {
+  test("persists modules across panel close/reopen without a skeleton flash and revalidates in background", async () => {
+    let listRequests = 0;
+    const secondList = deferred<Response>();
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/modules") {
+          listRequests++;
+          if (listRequests === 1) {
+            return Response.json({ enabled: odysseusModules, available: [] });
+          }
+          return secondList.promise;
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.ui.getState().setSettingsTab("modules");
+    // Pre-resolve lazy chunk so render assertions stay synchronous.
+    await import("../../src/components/settings/modules-tab.js");
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <SettingsPanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(listRequests).toBe(1);
+      expect(view.getByText("Voyages")).toBeTruthy();
+      expect(view.getByText("Council")).toBeTruthy();
+
+      // Close and reopen Settings (simulates closing panel or switching pages).
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <SettingsPanel open={false} onClose={() => {}} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <SettingsPanel open onClose={() => {}} />
+        </BrainUiProvider>,
+      );
+
+      // Modules are visible immediately while the background revalidation is still pending.
+      expect(view.getByText("Voyages")).toBeTruthy();
+      expect(view.getByText("Council")).toBeTruthy();
+      expect(view.queryByLabelText("Loading modules")).toBeNull();
+      expect(listRequests).toBe(2);
+
+      // Background revalidation updates the list smoothly when it resolves.
+      await act(async () => {
+        secondList.resolve(
+          Response.json({
+            enabled: [
+              ...odysseusModules,
+              {
+                name: "herds",
+                key: "@schlessera/brain-module-herds",
+                description: "Eumaeus's count on the hills.",
+                state: "active",
+                settings: true,
+              },
+            ],
+            available: [],
+          }),
+        );
+        await flushPromises();
+      });
+      expect(view.getByText("Herds")).toBeTruthy();
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("pointer hover on Modules tab prefetches list while keyboard focus traversal makes zero API requests", async () => {
+    const requestedPaths: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        requestedPaths.push(path);
+        if (path === "/api/modules") {
+          return Response.json({ enabled: odysseusModules, available: [] });
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.ui.getState().setSettingsTab("appearance");
+    await import("../../src/components/settings/modules-tab.js");
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <SettingsPanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(requestedPaths).toEqual([]);
+
+      // Keyboard focus traversal must not fire any API request.
+      const appearanceTab = view.getByRole("tab", { name: "Appearance & input" });
+      fireEvent.focus(appearanceTab);
+      fireEvent.keyDown(appearanceTab, { key: "ArrowDown" });
+      const modulesTab = view.getByRole("tab", { name: "Modules" });
+      fireEvent.focus(modulesTab);
+      await act(flushPromises);
+      expect(requestedPaths).toEqual([]);
+
+      // Pointer hover warms /api/modules before click.
+      fireEvent.pointerEnter(modulesTab);
+      await act(flushPromises);
+      expect(requestedPaths).toEqual(["/api/modules"]);
+
+      // Clicking Modules renders all modules immediately without waiting for another fetch.
+      fireEvent.click(modulesTab);
+      expect(view.getByText("Voyages")).toBeTruthy();
+      expect(view.getByText("Council")).toBeTruthy();
+      expect(view.queryByLabelText("Loading modules")).toBeNull();
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("hovering a module card prefetches its settings and reopening preserves cached form without clobbering edits", async () => {
+    let settingsRequests = 0;
+    const secondSettings = deferred<Response>();
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/modules") {
+          return Response.json({ enabled: odysseusModules, available: [] });
+        }
+        if (path === "/api/modules/voyages/settings") {
+          settingsRequests++;
+          if (settingsRequests === 1) return Response.json(voyagesSnapshot(4, '"rev-1"'));
+          return secondSettings.promise;
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.ui.getState().setSettingsTab("modules");
+    await import("../../src/components/settings/modules-tab.js");
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <SettingsPanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(settingsRequests).toBe(0);
+
+      // Hovering the Voyages card prefetches its settings snapshot.
+      const configureBtn = view.getByRole("button", { name: "Configure Voyages" });
+      fireEvent.pointerEnter(configureBtn.closest("li")!);
+      await act(flushPromises);
+      expect(settingsRequests).toBe(1);
+
+      // Clicking Configure Voyages shows the form immediately with zero skeleton while revalidating.
+      fireEvent.click(configureBtn);
+      expect(view.queryByLabelText("Loading modules")).toBeNull();
+      const input = view.container.querySelector("#module-setting-limit") as HTMLInputElement;
+      expect(input).toBeTruthy();
+      expect(input.value).toBe("4");
+      expect(settingsRequests).toBe(2);
+
+      // User begins editing before the background revalidation resolves: edits must survive!
+      changeControlledInput(input, "9");
+      await act(async () => {
+        secondSettings.resolve(Response.json(voyagesSnapshot(5, '"rev-2"')));
+        await flushPromises();
+      });
+      expect(
+        (view.container.querySelector("#module-setting-limit") as HTMLInputElement).value,
+      ).toBe("9");
+    } finally {
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("deduplicates /api/settings/voice across VoiceTab sections and keeps SWR cache on ModelsTab & SkillsTab", async () => {
+    const voicePaths: string[] = [];
+    let modelRequests = 0;
+    let skillRequests = 0;
+    const secondModels = deferred<Response>();
+    const secondSkills = deferred<Response>();
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/settings/voice") {
+          voicePaths.push(path);
+          return Response.json({
+            defaultProvider: null,
+            revision: 1,
+            persona: { value: "standard", revision: 1 },
+            livePersona: {
+              selected: "standard",
+              selectedMissing: false,
+              selectedInvalid: false,
+              persona: {
+                id: "standard",
+                name: "Standard",
+                voices: {},
+                instructionBytes: 0,
+                revision: "1",
+                builtIn: true,
+              },
+              personaRef: { id: "standard", revision: "1" },
+              providers: {},
+            },
+          });
+        }
+        if (path === "/api/voice/personas") {
+          return Response.json({
+            personas: [
+              {
+                id: "standard",
+                name: "Standard",
+                voices: {},
+                instructionBytes: 0,
+                revision: "1",
+                builtIn: true,
+              },
+            ],
+          });
+        }
+        if (path === "/api/voice/providers") return Response.json({ providers: [] });
+        if (path === "/api/voice/dictation/settings")
+          return Response.json({ defaultProvider: null, smart: false, revision: 1 });
+        if (path === "/api/voice/overrides") return Response.json({ overrides: [] });
+        if (path === "/api/models") {
+          modelRequests++;
+          if (modelRequests === 1) {
+            return Response.json({
+              models: [
+                {
+                  id: "ithaca/athena",
+                  label: "Athena swift",
+                  provider: "ithaca",
+                  hidden: false,
+                  contextWindow: 128_000,
+                  source: "declared",
+                  billingMode: "api",
+                },
+              ],
+              customModels: [],
+              defaultModelId: null,
+              resolvedDefaultId: "ithaca/athena",
+              refreshedAt: null,
+              stale: false,
+              discovery: { enabled: false },
+            });
+          }
+          return secondModels.promise;
+        }
+        if (path === "/api/skills") {
+          skillRequests++;
+          if (skillRequests === 1) {
+            return Response.json({
+              skills: [
+                {
+                  name: "voyage-log",
+                  description: "Log each landfall.",
+                  source: "custom",
+                  enabled: true,
+                },
+              ],
+            });
+          }
+          return secondSkills.promise;
+        }
+        return Response.json({});
+      },
+    });
+
+    // VoiceTab mounts both LiveServiceGroup and PersonaSettings: only 1 GET /api/settings/voice!
+    const voiceView = render(
+      <BrainUiProvider root={root}>
+        <VoiceTab active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(voicePaths).toHaveLength(1);
+    } finally {
+      voiceView.unmount();
+    }
+
+    // ModelsTab keeps cached roster across unmount/remount while background revalidation runs.
+    const modelsView = render(
+      <BrainUiProvider root={root}>
+        <ModelsTab active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(modelsView.getByRole("switch", { name: "Show Athena swift in picker" })).toBeTruthy();
+      modelsView.unmount();
+
+      const modelsRevisit = render(
+        <BrainUiProvider root={root}>
+          <ModelsTab active />
+        </BrainUiProvider>,
+      );
+      try {
+        // Cached model is already rendered before the background revalidation fires.
+        expect(
+          modelsRevisit.getByRole("switch", { name: "Show Athena swift in picker" }),
+        ).toBeTruthy();
+        await act(flushPromises);
+        expect(modelRequests).toBe(2);
+        expect(
+          modelsRevisit.getByRole("switch", { name: "Show Athena swift in picker" }),
+        ).toBeTruthy();
+      } finally {
+        secondModels.resolve(
+          Response.json({
+            models: [],
+            customModels: [],
+            defaultModelId: null,
+            refreshedAt: null,
+            stale: false,
+            discovery: { enabled: false },
+          }),
+        );
+        modelsRevisit.unmount();
+      }
+    } finally {
+      /* cleaned up above */
+    }
+
+    // SkillsTab keeps cached skills across unmount/remount while background revalidation runs.
+    const skillsView = render(
+      <BrainUiProvider root={root}>
+        <SkillsTab active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(skillsView.getByText("voyage-log")).toBeTruthy();
+      skillsView.unmount();
+
+      const skillsRevisit = render(
+        <BrainUiProvider root={root}>
+          <SkillsTab active />
+        </BrainUiProvider>,
+      );
+      try {
+        expect(skillsRevisit.getByText("voyage-log")).toBeTruthy();
+        expect(skillRequests).toBe(2);
+      } finally {
+        secondSkills.resolve(Response.json({ skills: [] }));
+        skillsRevisit.unmount();
+      }
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("clears cached module session when auth lock expires or root is replaced", async () => {
+    const pendingSecond = deferred<Response>();
+    let calls = 0;
+    const rootA = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        if (new URL(url, "https://ithaca.example").pathname === "/api/modules") {
+          calls++;
+          if (calls === 1) return Response.json({ enabled: odysseusModules, available: [] });
+          return pendingSecond.promise;
+        }
+        return Response.json({});
+      },
+    });
+    const rootB = createBrainUiRoot({
+      storage: null,
+      request: async () => new Promise<Response>(() => {}),
+    });
+    rootA.stores.connection.getState().setVpnStatus("connected", "odysseus");
+    rootA.stores.ui.getState().setSettingsTab("modules");
+    rootB.stores.ui.getState().setSettingsTab("modules");
+    await import("../../src/components/settings/modules-tab.js");
+
+    const view = render(
+      <BrainUiProvider root={rootA}>
+        <SettingsPanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      expect(view.getByText("Voyages")).toBeTruthy();
+
+      // Replacing the root must not leak rootA's cached modules.
+      view.rerender(
+        <BrainUiProvider root={rootB}>
+          <SettingsPanel open onClose={() => {}} />
+        </BrainUiProvider>,
+      );
+      expect(view.queryByText("Voyages")).toBeNull();
+
+      // Expiring auth lock on rootA clears rootA's cached modules too.
+      await act(async () => {
+        await rootA.authLock.expire("signed out", true);
+      });
+      view.rerender(
+        <BrainUiProvider root={rootA}>
+          <SettingsPanel open onClose={() => {}} />
+        </BrainUiProvider>,
+      );
+      expect(view.queryByText("Voyages")).toBeNull();
+    } finally {
+      pendingSecond.resolve(Response.json({ enabled: [], available: [] }));
+      view.unmount();
+      rootA.dispose();
+      rootB.dispose();
+    }
+  });
+});

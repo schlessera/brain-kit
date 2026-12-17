@@ -9,6 +9,7 @@ import { useBrainUiRoot } from "../../root-context.js";
 import type { BrainUiRoot } from "../../root.js";
 import { useProviderStore } from "../../stores/provider-store.js";
 import { ModelsCatalogView } from "./models-list.js";
+import { settingsTabCache } from "./settings-cache.js";
 
 /**
  * The model picker's contents, and which of them to show.
@@ -25,15 +26,16 @@ export function ModelsTab({ active }: { active: boolean }) {
   const root = useBrainUiRoot();
   const api = root.api;
   const lifetime = useRef(0);
-  const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(null);
-  const [loading, setLoading] = useState(active);
+  const cachedCatalog = active ? settingsTabCache(root).models : null;
+  const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(() => cachedCatalog);
+  const [loading, setLoading] = useState(() => active && cachedCatalog === null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scope, setScope] = useState({ active, root, api });
   if (scope.active !== active || scope.root !== root || scope.api !== api) {
     setScope({ active, root, api });
-    setCatalog(null);
-    setLoading(active);
+    setCatalog(cachedCatalog);
+    setLoading(active && cachedCatalog === null);
     setRefreshing(false);
     setError(null);
   }
@@ -51,7 +53,10 @@ export function ModelsTab({ active }: { active: boolean }) {
       void (commitQueues.current.get(root) ?? Promise.resolve())
         .then(() => (current() ? api.models() : null))
         .then((data) => {
-          if (data && current()) setCatalog(data);
+          if (data && current()) {
+            settingsTabCache(root).models = data;
+            setCatalog(data);
+          }
         })
         .catch((err: unknown) => {
           if (current()) setError(err instanceof Error ? err.message : "Could not load models");
@@ -99,6 +104,7 @@ export function ModelsTab({ active }: { active: boolean }) {
     const run = (commitQueues.current.get(root) ?? Promise.resolve()).then(async () => {
       try {
         const confirmed = await commit();
+        settingsTabCache(root).models = confirmed;
         if (isCurrent()) setCatalog(confirmed);
         void loadProviders();
       } catch (err) {
@@ -184,7 +190,10 @@ export function ModelsTab({ active }: { active: boolean }) {
       await (commitQueues.current.get(root) ?? Promise.resolve());
       if (generation !== lifetime.current) return;
       const next = await api.refreshModels();
-      if (current()) setCatalog(next);
+      if (current()) {
+        settingsTabCache(root).models = next;
+        setCatalog(next);
+      }
       // A refresh can surface newly released models — put them in the picker
       // now, not on next load.
       void loadProviders();

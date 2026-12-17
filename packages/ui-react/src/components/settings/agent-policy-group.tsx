@@ -3,6 +3,7 @@ import { Button, Callout, Disclosure, Placeholder, Surface } from "@schlessera/b
 import type { AgentPolicyRead } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
 import { rememberFileEntry } from "../../lib/file-entry-focus.js";
+import { settingsTabCache } from "./settings-cache.js";
 
 /** Read-only facts: the host's admission reader and actual resource-limit report. */
 export function AgentPolicyGroup({
@@ -14,12 +15,15 @@ export function AgentPolicyGroup({
 }) {
   const api = useBrainApi(),
     root = useBrainUiRoot();
+  const cachedPolicy = active ? settingsTabCache(root).agentPolicy : null;
   const [loaded, setLoaded] = useState<{
     facts: AgentPolicyRead;
     refreshKey: number;
     root: object;
     epoch: number;
-  } | null>(null);
+  } | null>(() =>
+    cachedPolicy ? { facts: cachedPolicy, refreshKey, root, epoch: root.authLock.epoch() } : null,
+  );
   const [failure, setFailure] = useState<{ text: string; refreshKey: number } | null>(null);
   const [scope, setScope] = useState({ api, active, root, refreshKey });
   if (
@@ -31,6 +35,13 @@ export function AgentPolicyGroup({
     setScope({ api, active, root, refreshKey });
     setFailure(null);
     if (!active) setLoaded(null);
+    else if (scope.root !== root || scope.api !== api || !scope.active) {
+      setLoaded(
+        cachedPolicy
+          ? { facts: cachedPolicy, refreshKey, root, epoch: root.authLock.epoch() }
+          : null,
+      );
+    }
   }
   const facts =
     loaded?.root === root && loaded.epoch === root.authLock.epoch() ? loaded.facts : null;
@@ -45,8 +56,10 @@ export function AgentPolicyGroup({
     if (active)
       void api.agentPolicy(controller.signal).then(
         (result) => {
-          if (token === generation.current && owner.current === root.authLock.epoch())
+          if (token === generation.current && owner.current === root.authLock.epoch()) {
+            settingsTabCache(root).agentPolicy = result;
             setLoaded({ facts: result, refreshKey, root, epoch: owner.current });
+          }
         },
         () => {
           if (

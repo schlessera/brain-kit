@@ -23,6 +23,7 @@ import { ApiRequestError } from "../../lib/api-client.js";
 import { loadReports, requestFailure } from "../../lib/load-failures.js";
 import type { BrainUiRoot } from "../../root.js";
 import { conversationService } from "../../voice/conversation-client.js";
+import { settingsTabCache } from "./settings-cache.js";
 
 /** What Settings says about a persona file that cannot be used. */
 const PERSONA_REASON: Record<LivePersonaInvalidReason, string> = {
@@ -88,11 +89,18 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const profile = useStore(root.connection.conversation.state, (s) => s.conversationProfile);
   const pushed = useStore(root.connection.conversation.state, (s) => s.livePersona);
   const services = personaServices(profile);
-  const [personas, setPersonas] = useState<LivePersonaSummary[] | null>(null);
-  const [selection, setSelection] = useState<{ value: string; revision: number } | null>(null);
-  const [status, setStatus] = useState<LivePersonaStatus | null>(null);
+  const cachedPersonas = active ? settingsTabCache(root).personas : null;
+  const [personas, setPersonas] = useState<LivePersonaSummary[] | null>(
+    () => cachedPersonas?.personas ?? null,
+  );
+  const [selection, setSelection] = useState<{ value: string; revision: number } | null>(
+    () => cachedPersonas?.selection ?? null,
+  );
+  const [status, setStatus] = useState<LivePersonaStatus | null>(
+    () => cachedPersonas?.status ?? null,
+  );
   const [load, setLoad] = useState<"idle" | "loading" | "failed" | "forbidden">(() =>
-    active ? "loading" : "idle",
+    active && cachedPersonas === null ? "loading" : "idle",
   );
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
@@ -117,6 +125,11 @@ export function PersonaSettings({ active }: { active: boolean }) {
       settings: Awaited<ReturnType<typeof api.voiceSettings>>,
     ) => {
       if (mine !== generation.current) return;
+      settingsTabCache(root).personas = {
+        personas: list.personas,
+        selection: settings.persona,
+        status: settings.livePersona,
+      };
       setPersonas(list.personas);
       setSelection(settings.persona);
       setStatus(settings.livePersona);
@@ -158,7 +171,12 @@ export function PersonaSettings({ active }: { active: boolean }) {
     loadScope.pushed !== pushed
   ) {
     setLoadScope({ active, api, root, pushed });
-    if (active && (load === "idle" || load === "failed")) {
+    if (loadScope.root !== root || loadScope.api !== api) {
+      setPersonas(cachedPersonas?.personas ?? null);
+      setSelection(cachedPersonas?.selection ?? null);
+      setStatus(cachedPersonas?.status ?? null);
+    }
+    if (active && cachedPersonas === null && (load === "idle" || load === "failed")) {
       setLoad("loading");
     }
   }
@@ -216,6 +234,13 @@ export function PersonaSettings({ active }: { active: boolean }) {
     setFailure("");
     try {
       const saved = await api.saveLivePersonaSelection(value, before.revision);
+      if (personas) {
+        settingsTabCache(root).personas = {
+          personas,
+          selection: saved.persona,
+          status: saved.livePersona,
+        };
+      }
       setSelection(saved.persona);
       setStatus(saved.livePersona);
       setNotice("");

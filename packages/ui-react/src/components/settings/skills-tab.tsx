@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SkillDetail, SkillEntry, SkillInstallOutcome } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
+import { settingsTabCache } from "./settings-cache.js";
 import { SkillEditor, SkillsList } from "./skills-list.js";
 
 /**
@@ -34,7 +35,8 @@ export function SkillsTab({ active }: { active: boolean }) {
   const api = root.api;
   const lifetime = useRef(0);
   const listRequest = useRef(0);
-  const [skills, setSkills] = useState<SkillEntry[]>([]);
+  const cachedSkills = active ? settingsTabCache(root).skills : null;
+  const [skills, setSkills] = useState<SkillEntry[]>(() => cachedSkills ?? []);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -57,17 +59,18 @@ export function SkillsTab({ active }: { active: boolean }) {
     try {
       const { skills } = await api.skillsList();
       if (!current()) return;
+      settingsTabCache(root).skills = skills;
       setSkills(skills);
       setError(null);
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : "Could not load skills");
     }
-  }, [api]);
+  }, [api, root]);
 
   const [scope, setScope] = useState({ active, root, api });
   if (scope.active !== active || scope.root !== root || scope.api !== api) {
     setScope({ active, root, api });
-    setSkills([]);
+    setSkills(cachedSkills ?? []);
     setError(null);
     setWarning(null);
     setBusy(null);
@@ -88,6 +91,7 @@ export function SkillsTab({ active }: { active: boolean }) {
         .skillsList()
         .then(({ skills }) => {
           if (!current()) return;
+          settingsTabCache(root).skills = skills;
           setSkills(skills);
           setError(null);
         })

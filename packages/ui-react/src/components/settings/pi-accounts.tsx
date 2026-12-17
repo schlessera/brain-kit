@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PiAuthProviderStatus, PiLoginFlow } from "../../lib/api-client.js";
 import type { BrainUiRoot } from "../../root.js";
 import { AccountsList } from "./pi-accounts-list.js";
+import { settingsTabCache } from "./settings-cache.js";
 
 /**
  * Provider sign-in for the pi backend's OAuth vendors — most importantly
@@ -28,7 +29,8 @@ export function PiAccountsSection({
   const lifetime = useRef(0);
   const listRequest = useRef(0);
   const flowRequest = useRef(0);
-  const [providers, setProviders] = useState<PiAuthProviderStatus[]>([]);
+  const cachedProviders = active ? settingsTabCache(root).piProviders : null;
+  const [providers, setProviders] = useState<PiAuthProviderStatus[]>(() => cachedProviders ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [ownedFlow, setOwnedFlow] = useState<{ root: BrainUiRoot; flow: PiLoginFlow } | null>(null);
@@ -58,6 +60,7 @@ export function PiAccountsSection({
       try {
         const { providers } = await api.piAuthProviders();
         if (current()) {
+          settingsTabCache(root).piProviders = providers;
           setProviders(providers);
           onPresence?.(providers.length > 0);
         }
@@ -65,12 +68,13 @@ export function PiAccountsSection({
         if (!current()) return;
         // Older servers without this endpoint simply hide the initial card.
         if (quiet) {
+          settingsTabCache(root).piProviders = [];
           setProviders([]);
           onPresence?.(false);
         } else setError(err instanceof Error ? err.message : "Could not load accounts");
       }
     },
-    [api, onPresence],
+    [api, onPresence, root],
   );
 
   const [scope, setScope] = useState({ active, root, api, onPresence });
@@ -81,7 +85,7 @@ export function PiAccountsSection({
     scope.onPresence !== onPresence
   ) {
     setScope({ active, root, api, onPresence });
-    setProviders([]);
+    setProviders(cachedProviders ?? []);
     setError(null);
     setBusy(null);
     setOwnedFlow(null);
@@ -89,7 +93,8 @@ export function PiAccountsSection({
 
   useEffect(() => {
     const generation = ++lifetime.current;
-    onPresence?.(null);
+    const cached = active ? settingsTabCache(root).piProviders : null;
+    onPresence?.(cached ? cached.length > 0 : null);
     if (active) {
       const request = ++listRequest.current;
       const current = () => generation === lifetime.current && request === listRequest.current;
@@ -97,6 +102,7 @@ export function PiAccountsSection({
         .piAuthProviders()
         .then(({ providers }) => {
           if (current()) {
+            settingsTabCache(root).piProviders = providers;
             setProviders(providers);
             onPresence?.(providers.length > 0);
           }
@@ -104,6 +110,7 @@ export function PiAccountsSection({
         .catch(() => {
           if (!current()) return;
           // Older servers without this endpoint simply hide the initial card.
+          settingsTabCache(root).piProviders = [];
           setProviders([]);
           onPresence?.(false);
         });

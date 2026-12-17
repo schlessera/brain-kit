@@ -5,6 +5,7 @@ import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
 import { PrincipalList } from "./principal-list.js";
+import { settingsTabCache } from "./settings-cache.js";
 
 const MAX_LABEL_LENGTH = 64;
 const NOT_ENABLED = "Principal management is not enabled";
@@ -24,9 +25,12 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
   const root = useBrainUiRoot();
   const lifetime = useRef(0);
   const request = useRef(0);
-  const [principals, setPrincipals] = useState<PrincipalSummary[]>([]);
-  const [loading, setLoading] = useState(active);
-  const [enabled, setEnabled] = useState(true);
+  const cachedPrincipals = active ? settingsTabCache(root).principals : null;
+  const [principals, setPrincipals] = useState<PrincipalSummary[]>(
+    () => cachedPrincipals?.principals ?? [],
+  );
+  const [loading, setLoading] = useState(() => active && cachedPrincipals === null);
+  const [enabled, setEnabled] = useState(() => cachedPrincipals?.enabled ?? true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
@@ -37,12 +41,12 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
   const mintAgent = usePrincipalStore((state) => state.mintAgent);
 
   const [reloadCount, setReloadCount] = useState(0);
-  const [scope, setScope] = useState({ active, api });
-  if (scope.active !== active || scope.api !== api) {
-    setScope({ active, api });
-    setPrincipals([]);
-    setLoading(active);
-    setEnabled(true);
+  const [scope, setScope] = useState({ active, api, root });
+  if (scope.active !== active || scope.api !== api || scope.root !== root) {
+    setScope({ active, api, root });
+    setPrincipals(cachedPrincipals?.principals ?? []);
+    setLoading(active && cachedPrincipals === null);
+    setEnabled(cachedPrincipals?.enabled ?? true);
     setLoadFailed(false);
     setError(null);
     setLabel("");
@@ -78,6 +82,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
       .principals()
       .then((data) => {
         if (!current()) return;
+        settingsTabCache(root).principals = { principals: data.principals, enabled: true };
         setPrincipals(data.principals);
         setEnabled(true);
       })
@@ -85,6 +90,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
         if (!current()) return;
         setPrincipals([]);
         if (err instanceof Error && err.message === NOT_ENABLED) {
+          settingsTabCache(root).principals = { principals: [], enabled: false };
           setEnabled(false);
         } else {
           setEnabled(true);
@@ -95,7 +101,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
       .finally(() => {
         if (current()) setLoading(false);
       });
-  }, [active, api, reloadCount]);
+  }, [active, api, root, reloadCount]);
 
   function onMint() {
     const trimmed = label.trim();
@@ -117,7 +123,11 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
     try {
       await api.principalRevoke(principal.id);
       if (generation !== lifetime.current) return;
-      setPrincipals((rows) => rows.filter((row) => row.id !== principal.id));
+      setPrincipals((rows) => {
+        const next = rows.filter((row) => row.id !== principal.id);
+        settingsTabCache(root).principals = { principals: next, enabled: true };
+        return next;
+      });
       if (principal.is_own) {
         // This device's principal is gone: its queued answers must not
         // replay under whoever signs in next (#910).
