@@ -901,3 +901,42 @@ test("a host note after a failed bash result keeps its `[exit N]` line a line of
   expect(joined, "PI_EXIT_LINE_STAYS_ITS_OWN_LINE").toMatch(/^\[exit 7\]\s*$/m);
   expect(joined, "PI_NOTE_IS_ITS_OWN_PARAGRAPH").toEndWith(`[exit 7]\n\n${note}`);
 });
+
+test("two bash calls dispatched under one id are two calls: each result gets the count (#5710)", async () => {
+  const { createShellNetworkWindows } =
+    await import("../../ui-server/src/ws/bridge-capabilities/shell-network.js");
+  const windows = createShellNetworkWindows();
+  const { dispatch } = harness(
+    {},
+    {
+      shellNetwork: windows.bridge,
+      inputSafety: {
+        ready: async () => {},
+        begin: async () => {},
+        allowed: async () => {},
+        result: async () => {},
+      } as never,
+    },
+  );
+  const input = { command: "chromium --headless --screenshot island.html" };
+  for (let i = 0; i < 2; i++) {
+    expect(
+      await dispatch(rpc("permission", "bash", input, "oar")),
+      "PI_BASH_ALLOWED",
+    ).toMatchObject({ behavior: "allow" });
+    expect(await dispatch(rpc("admission", "bash", input, "oar")), "PI_BASH_DISPATCHED").toEqual({
+      ok: true,
+    });
+  }
+  windows.cardRaised({ host: "ithaca.example", state: () => "pending" });
+  const count = {
+    ok: true,
+    workspaceNote:
+      "Host note: 1 Network approval card was raised while this and other commands ran.",
+  };
+  for (const label of ["PI_FIRST_CALL_COUNT_ONLY", "PI_SECOND_CALL_COUNT_ONLY"])
+    expect(
+      await dispatch(rpc("safetyResult", "bash", { output: "Written island.png" }, "oar")),
+      label,
+    ).toEqual(count);
+});

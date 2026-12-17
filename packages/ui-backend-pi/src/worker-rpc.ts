@@ -508,6 +508,9 @@ async function apply(
   }
 }
 
+/** How many bash calls each session has dispatched under each id: a second while the first runs is another call (#5710). */
+const shellAdmissions = new WeakMap<PiWorkerRpcContext, Map<string, number>>();
+
 /** One handler per worker RPC method. */
 export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorkerRpcHandler>> = {
   unlock,
@@ -548,7 +551,11 @@ export const PI_WORKER_RPC_HANDLERS: Readonly<Record<PiWorkerRpcMethod, PiWorker
       });
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
       // The command runs from here: its Network card window opens (#5710).
-      bridge.shellNetwork?.begin(msg.toolCallId);
+      let admitted = shellAdmissions.get(context);
+      if (!admitted) shellAdmissions.set(context, (admitted = new Map()));
+      const admission = (admitted.get(msg.toolCallId) ?? 0) + 1;
+      admitted.set(msg.toolCallId, admission);
+      bridge.shellNetwork?.begin(msg.toolCallId, admission);
       return { ok: true };
     } catch (error) {
       forgetPiAdmission(context.turn, msg.toolName, msg.toolCallId);
