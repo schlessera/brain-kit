@@ -1,4 +1,5 @@
 import { createFixtureTurnHost } from "./turn-host-fixture.js";
+import { isSessionTitleRequest, nativeModelReply } from "../../packages/ui-backend-claude/tests/helpers/native-model-reply.js";
 import { replaceNativeStartupAcquisitionForFixture } from "../../packages/ui-server/tests/helpers/fixture-native-startup.js";
 const restoreNativeAcquisition = replaceNativeStartupAcquisitionForFixture();
 process.on("exit", restoreNativeAcquisition);
@@ -388,10 +389,12 @@ async function server(): Promise<void> {
     const path = new URL(request.url).pathname;
     if (path === "/witness") { witnesses.push(await request.json()); return Response.json({}); }
     if (path !== "/v1/messages") return Response.json({});
+    const body = await request.json() as { tools?: Array<{ name: string }>; messages?: Array<{ content: unknown }> };
+    // A new relayed Claude session's title request (#5694) is not a step of the scripted turn.
+    if (isSessionTitleRequest(body)) return nativeModelReply();
     // Executors that start before the first tool event have run by the first request.
     collectWitnesses();
     calls++;
-    const body = await request.json() as { tools?: Array<{ name: string }>; messages?: Array<{ content: unknown }> };
     const tools = body.tools?.map(t => t.name) ?? [];
     const isSub = JSON.stringify(body.messages?.[0]?.content ?? "").includes("SUBAGENT-ODYSSEUS");
     requests.push({ tools, subagent: isSub, results: (body.messages ?? []).flatMap(m => Array.isArray(m.content) ? m.content.filter((c: any) => c.type === "tool_result") : []) });

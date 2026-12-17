@@ -272,6 +272,12 @@ export function createPushSender(
 
       for (const intent of pending) {
         if (closing) break;
+        // Re-read per intent: one acknowledged, resolved or raised again
+        // while an earlier one was being sent is not sent as it was read.
+        const still = notifier
+          .pending()
+          .some((p) => p.id === intent.id && p.pushCount === intent.pushCount);
+        if (!still) continue;
         // Re-read per intent: an endpoint pruned as dead during the previous
         // intent's pass must not be attempted again in this one.
         const subs = deliverableRows(Date.now());
@@ -336,7 +342,11 @@ export function createPushSender(
           ...touched.map((endpoint) => Promise.resolve().then(() => writes.touch(endpoint, at))),
           ...dead.map((endpoint) => Promise.resolve().then(() => writes.drop(endpoint))),
         ]);
-        await notifier.markDelivered(intent.id, delivered > 0 ? "sent" : "send_failed");
+        await notifier.markDelivered(
+          intent.id,
+          delivered > 0 ? "sent" : "send_failed",
+          intent.pushCount,
+        );
         if (delivered === 0) {
           // Every device failed — the all-devices signal (invalid VAPID after
           // a restore, typically). Loud, because it is silent on every phone.

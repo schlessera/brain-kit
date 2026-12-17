@@ -739,9 +739,10 @@ export type BackendActivityEvent =
   | {
       /**
        * The backend refused a permission request instead of putting it to the
-       * bridge (`noGrantSurface`). The host records a user's denial as the
-       * card is answered, inside `requestPermission`; this one never gets
-       * there, so it is reported here rather than left to close as the
+       * bridge (`noGrantSurface`), or refused a call at a safety admission
+       * fence (`reportSafetyRefusal`, #5711). The host records a user's denial
+       * as the card is answered, inside `requestPermission`; this one never
+       * gets there, so it is reported here rather than left to close as the
        * backend's own error tool result.
        */
       kind: "permission_denied";
@@ -1012,6 +1013,16 @@ export interface StartTurnRequest {
   /** Server-only explicit mode. Absent preserves the ordinary session contract. */
   autonomous?: AutonomousTurnOptions;
   prompt: string;
+  /**
+   * When the host received this turn's user message, and whether it reaches
+   * the model late (#5713). The host stamps it; it is never a client's claim.
+   * A backend with per-turn host context passes it to its prompt context's
+   * `prepare`, which tells the model only when it is news. Absent: the turn
+   * carries no send time. An autonomous turn has none.
+   *
+   * @experimental
+   */
+  sendTime?: import("./send-time.js").TurnSendTime;
   attachments?: ChatImageAttachment[];
   /** Resume this session (requires capabilities.resume). Absent = new session. */
   sessionId?: string;

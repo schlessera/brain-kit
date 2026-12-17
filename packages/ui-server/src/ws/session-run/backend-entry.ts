@@ -1,6 +1,11 @@
 import { linkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { googleHistoryRefusal, sameAuthority } from "@schlessera/brain-ui-sdk/internal";
+import {
+  googleHistoryRefusal,
+  SAFETY_ADMISSION_REFUSALS,
+  safetySnapshotCause,
+  sameAuthority,
+} from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
 import {
   PROVIDER_RELAY_KEYS_NAME,
@@ -86,12 +91,13 @@ export function recordDraftExchanges(
 
 /** The message's source, recorded in the order the backend receives its text, which is the order replay counts identical texts in. */
 function recordSource(run: TurnRun, sessionId: string): void {
-  const { text, source, thinkingLevel, files, attachmentFiles } = run.current;
+  const { text, source, thinkingLevel, files, attachmentFiles, retried } = run.current;
   run.host.catalog.recordMessageSource?.(sessionId, text, source ?? "typed", {
     thinkingLevel,
     turnId: run.turn.turnId,
     files,
     ...(attachmentFiles?.length ? { attachmentFiles } : {}),
+    ...(retried ? { retried } : {}),
   });
 }
 
@@ -564,6 +570,38 @@ async function refuseUnrelayedGoogleHistory(run: TurnRun, bridge: BackendBridge)
   if (refusal) throw new GoogleHistoryRefused(refusal.reason ?? refusal.code);
 }
 
+const RELAY_RECORDING_MESSAGE = "Input recording is unavailable; the turn was stopped.";
+
+/**
+ * The relays' recording and safety check before a request: `now` is the live
+ * snapshot, `before` the one the request started from. A `safety_changed`
+ * refusal names its cause with the shared fixed message (#5711): an ended
+ * authority, or another recorder's pending or lost recording while this
+ * turn's own is healthy. This turn's own recording loss is `egress_unavailable`.
+ */
+export function relayRecordingRefusal(
+  now: AdmissionSafetySnapshot | undefined,
+  before: AdmissionSafetySnapshot | undefined,
+  recorderCurrent: () => boolean,
+): { allowed: false; cause?: "safety_changed" | "egress_unavailable"; message: string } | null {
+  const changed = !now
+    ? null
+    : !sameAuthority(now, before)
+      ? ("authority_changed" as const)
+      : !now.recordingAvailable && now.operationRecordingAvailable === true
+        ? safetySnapshotCause(now, before)
+        : null;
+  if (changed)
+    return { allowed: false, cause: "safety_changed", message: SAFETY_ADMISSION_REFUSALS[changed] };
+  if (!recorderCurrent() || (now && !now.recordingAvailable))
+    return {
+      allowed: false,
+      ...(now ? { cause: "egress_unavailable" as const } : {}),
+      message: RELAY_RECORDING_MESSAGE,
+    };
+  return null;
+}
+
 /**
  * A governed or strict Claude or pi turn gets its own proxy and the host
  * inference relay (#1665). Admission already refused a turn whose startup
@@ -695,13 +733,11 @@ export async function prepareRelayedEgress(
   const recorderCurrent = () =>
     !signal.aborted &&
     (!governanceWrites || governanceWrites.recordingAvailable(turn.turnId, turn.sessionId ?? null));
-  const recordingMessage = "Input recording is unavailable; the turn was stopped.";
   const unavailable = {
     allowed: false as const,
     cause: "egress_unavailable" as const,
-    message: recordingMessage,
+    message: RELAY_RECORDING_MESSAGE,
   };
-  const changedMessage = "Safety or authority changed before admission.";
   // Keep the final read in the caller's continuation. The budget check may
   // run before a metered operation exists, and may itself wait for SQLite.
   function* pendingRecording(
@@ -710,22 +746,8 @@ export async function prepareRelayedEgress(
   ) {
     yield* safety?.pendingRecording?.(before, callerSignal) ?? [];
   }
-  const recordingRefusal = (before?: AdmissionSafetySnapshot) => {
-    const now = safety?.read();
-    if (
-      now &&
-      (!sameAuthority(now, before) ||
-        (!now.recordingAvailable && now.operationRecordingAvailable === true))
-    )
-      return { allowed: false as const, cause: "safety_changed" as const, message: changedMessage };
-    if (!recorderCurrent() || (now && !now.recordingAvailable))
-      return {
-        allowed: false as const,
-        ...(now ? { cause: "egress_unavailable" as const } : {}),
-        message: recordingMessage,
-      };
-    return null;
-  };
+  const recordingRefusal = (before?: AdmissionSafetySnapshot) =>
+    relayRecordingRefusal(safety?.read(), before, recorderCurrent);
   // The read service records an immutable read's input itself, with its
   // verified provenance, before returning a byte (#3615).
   const referenceInput = held.referenceTurn ? held.referenceInput : undefined;
@@ -832,7 +854,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     profileId,
     resumeId,
   } = run;
-  const { attachments, client, thinkingLevel, work } = current;
+  const { attachments, client, thinkingLevel, work, sentAt } = current;
   const { governedHold, turnEgress, worktreeGeneration, referenceViews } = held;
   // The session's recorded untrusted input, read live by outward admission and the note (G6).
   const governanceDb = host.activity?.governanceDb;
@@ -921,6 +943,22 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     bridge: turnEgress?.bridge ?? bridge,
     turnId: turn.turnId,
     ...(client ? { client } : {}),
+    // When the user sent it, and whether it reaches the model late (#5713).
+    ...(sentAt !== undefined
+      ? {
+          sendTime: {
+            at: sentAt,
+            ...(turn.isManualRetry || current.queuedAt !== undefined
+              ? {
+                  delayed: {
+                    reason: turn.isManualRetry ? ("retry" as const) : ("queued" as const),
+                    deliveredAt: Date.now(),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     // A new turn started by voice runs the voice posture: the backend's
     // named voice allowlist, enforced, with no surface that could grant

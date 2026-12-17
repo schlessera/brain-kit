@@ -718,4 +718,56 @@ describe("the baseline", () => {
     expect(scanTree(ROOT)).toEqual({ findings: [], miscounted: [], problems: [] });
     for (const listed of readBaseline(ROOT)) expect(listed.reason.length).toBeGreaterThan(10);
   });
+
+  test("lexical pre-filters still catch braceless, nested-try, and JSX deadline/attempt loops", () => {
+    const bracelessAttempt = [
+      "async function braceless(ok: () => boolean) {",
+      "  for (let i = 0; i < 10 && !ok(); i++) await sleep(10);",
+      "}",
+    ].join("\n");
+    expect(
+      scanSource("tests/braceless.test.ts", bracelessAttempt).map((s) => `${s.rule}:${s.name}`),
+      "BRACELESS_ATTEMPT_LOOP",
+    ).toEqual(["polling-helper:braceless"]);
+
+    const nestedTryClock = [
+      "async function nestedTry(items: string[], ok: () => boolean) {",
+      "  const deadline = Date.now() + 2000;",
+      "  for (const item of items)",
+      "    try {",
+      "      if (Date.now() > deadline || ok()) break;",
+      "      await new Promise((r) => setTimeout(r, 10));",
+      "    } catch {}",
+      "}",
+    ].join("\n");
+    expect(
+      scanSource("tests/nested-try.test.ts", nestedTryClock).map((s) => `${s.rule}:${s.name}`),
+      "NESTED_TRY_CLOCK_LOOP",
+    ).toEqual(["polling-helper:nestedTry"]);
+
+    const arrowOnlyNoComparison = [
+      "async function harmless(items: string[]) {",
+      "  const started = Date.now();",
+      "  for (const item of items) {",
+      "    await new Promise((r) => setTimeout(r, 10));",
+      "    void item;",
+      "  }",
+      "  return started;",
+      "}",
+    ].join("\n");
+    expect(
+      scanSource("tests/harmless.test.ts", arrowOnlyNoComparison),
+      "ARROW_ONLY_LOOP_PASSES",
+    ).toEqual([]);
+
+    const dockerStringOnly = [
+      "// playwright image: mcr.microsoft.com/playwright@sha256:0000",
+      'const msg = "playwright launch";',
+      "void msg;",
+    ].join("\n");
+    expect(
+      scanSource("tests/docker-string.test.ts", dockerStringOnly),
+      "COMMENT_AND_STRING_NOT_BROWSER_LAUNCH",
+    ).toEqual([]);
+  });
 });

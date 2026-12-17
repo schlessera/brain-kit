@@ -45,6 +45,14 @@ export type RunSessionInput = {
   /** The client's speed for a NEW session; resumes use the stored one (#4310). */
   outputSpeed?: OutputSpeed;
   client?: ClientEnvironment;
+  /** When the host received the message (#5713); absent when unknown. */
+  sentAt?: number;
+  /**
+   * A Retry-on destination's first message (#5692): where the retained
+   * request starts in `text`, and when it was first sent. Recorded with the
+   * message's source so replay can say so again.
+   */
+  retried?: { offset: number; sentAt?: number };
   source?: MessageSource;
   thinkingLevel?: ThinkingLevel;
   requestId?: string;

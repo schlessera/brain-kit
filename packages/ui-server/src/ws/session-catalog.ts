@@ -42,7 +42,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { stateRoomObservationSchema } from "@schlessera/brain-ui-sdk/schemas";
 
-import { attachMessageSources } from "./message-sources.js";
+import { attachMessageSources, recordsOtherText } from "./message-sources.js";
 import { loadLocalExchanges, type LocalExchangeRecord } from "./local-exchanges.js";
 
 import { loadConversation } from "./conversation-storage.js";
@@ -268,6 +268,8 @@ export interface SessionCatalog {
     request: ClientChatMessage,
     prompt: string,
     failure: TurnFailure,
+    /** When the original was first sent (#5692); absent when unknown. */
+    sentAt?: number,
   ): boolean;
   clearRetryRequest?(sessionId: string): void;
   /** Required to advertise Retry for file-backed requests; reads precede reservation. */
@@ -280,7 +282,17 @@ export interface SessionCatalog {
     requestId: string,
     principalId: string,
     expectedPrompt?: string,
-  ): Promise<{ receipt: ServerRetryReceipt; request?: ClientChatMessage; prompt?: string }>;
+  ): Promise<retries.ReservedRetry>;
+  /**
+   * Give back a reservation whose request never reached a turn (#5692,
+   * `releaseRetry`): a Retry on another profile refused before its
+   * destination existed. Settles once stored.
+   */
+  releaseRetry?(
+    sessionId: string,
+    requestId: string,
+    original: retries.RetainedRetry,
+  ): Promise<void>;
   refuseRetry?(
     sessionId: string,
     requestId: string,
@@ -379,6 +391,8 @@ export interface SessionCatalog {
       turnId: string;
       files?: import("@schlessera/brain-ui-sdk/protocol").SharedFileMeta[];
       attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
+      /** A Retry-on destination's first message (#5692). */
+      retried?: { offset: number; sentAt?: number };
     },
   ): void;
   recordEffectiveThinkingLevel?(sessionId: string, turnId: string, level: ThinkingLevel): void;
@@ -431,6 +445,13 @@ export interface SessionCatalog {
    * Throws when unreadable.
    */
   carriedAttachments?(sessionId: string): { sourceSessionId: string; fileIds: string[] } | null;
+  /**
+   * A Retry-on destination's first message as its turn `turnId` recorded it (#5692): where the retried request
+   * starts and when it was first sent, so a Retry of that turn records the same. Null for any other message.
+   */
+  retriedMessage?(sessionId: string, turnId: string): { offset: number; sentAt?: number } | null;
+  /** Whether the session recorded a user message with any text but `text` (#5692, `recordsOtherText`). */
+  recordsOtherText?(sessionId: string, text: string): boolean;
   /** Mark such a destination as holding Google data from an unknown account. Settles false when not stored. */
   recordUnknownHandoff?(sessionId: string): Promise<boolean>;
   /** The destination already created for a handoff key, or null. */
@@ -955,17 +976,24 @@ export function createSessionCatalog(
         return unreadTurnFailures(messages);
       }
     },
-    saveRetryRequest(sessionId, turnId, principalId, request, prompt, failure) {
+    saveRetryRequest(sessionId, turnId, principalId, request, prompt, failure, sentAt) {
       const generation = retryGenerations.get(sessionId) ?? 0;
       const save = () =>
-        submit("saveRetryRequest", sessionId, turnId, principalId, request, prompt, failure).then(
-          () => {
-            if ((retryGenerations.get(sessionId) ?? 0) === generation) {
-              invalidatedRetries.delete(sessionId);
-              failedRetryClears.delete(sessionId);
-            }
-          },
-        );
+        submit(
+          "saveRetryRequest",
+          sessionId,
+          turnId,
+          principalId,
+          request,
+          prompt,
+          failure,
+          sentAt,
+        ).then(() => {
+          if ((retryGenerations.get(sessionId) ?? 0) === generation) {
+            invalidatedRetries.delete(sessionId);
+            failedRetryClears.delete(sessionId);
+          }
+        });
       // Keep the pending session row ahead of its retry, and do not retain a
       // deferred failure if an accepted input invalidated it meanwhile.
       count(retrySaves, sessionId, 1);
@@ -1018,6 +1046,9 @@ export function createSessionCatalog(
     },
     refuseRetry(sessionId, requestId, principalId, message) {
       return submit("refuseRetry", sessionId, requestId, principalId, message);
+    },
+    releaseRetry(sessionId, requestId, original) {
+      return submit("releaseRetry", sessionId, requestId, original);
     },
     retryReceipt(sessionId, requestId, principalId) {
       return retries.retryReceipt(db(), sessionId, requestId, principalId);
@@ -1464,6 +1495,28 @@ export function createSessionCatalog(
       if (uncertain !== undefined)
         prints.push({ kind: "gap", key: "delivery_unknown", windows: null, recordedAt: uncertain });
       return { marks, prints };
+    },
+
+    recordsOtherText(sessionId, text) {
+      return recordsOtherText(db(), sessionId, text);
+    },
+
+    retriedMessage(sessionId, turnId) {
+      const row = db()
+        .query(
+          "SELECT retried_offset, retried_sent_at FROM message_sources WHERE session_id = ? AND turn_id = ? AND retried_offset IS NOT NULL ORDER BY rowid LIMIT 1",
+        )
+        .get(sessionId, turnId) as {
+        retried_offset: number;
+        retried_sent_at: number | null;
+      } | null;
+      if (!row) return null;
+      return {
+        offset: row.retried_offset,
+        ...(typeof row.retried_sent_at === "number" && row.retried_sent_at > 0
+          ? { sentAt: row.retried_sent_at }
+          : {}),
+      };
     },
 
     carriedAttachments(sessionId) {

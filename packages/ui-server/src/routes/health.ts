@@ -61,6 +61,15 @@ interface StatusDeps {
   /** Git SHA baked at build time (SOURCE_COMMIT), "dev" when unset. */
   sourceCommit: string;
   getCronStatus(): unknown;
+  /**
+   * `cronJobs` with each expected job's schedule state, and whether that can
+   * be checked (#5714), from one evaluation; `getCronStatus` serves a server
+   * without it.
+   */
+  getCronReport?(): {
+    cronJobs: unknown;
+    cronScheduleCheck: { available: boolean; emittedAt: number | null };
+  };
   isTurnActive(): boolean;
   /** Recorded counters; undefined when the consumer cannot be read back. */
   getMetrics?(): MetricSnapshot | undefined;
@@ -154,7 +163,7 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
         uptime: Date.now() - startTime,
         version: deps.sourceCommit,
         software: { release: packageInfo.version, sourceCommit: deps.sourceCommit },
-        cronJobs: deps.getCronStatus(),
+        ...(deps.getCronReport ? deps.getCronReport() : { cronJobs: deps.getCronStatus() }),
         activeSession: deps.isTurnActive(),
         // Counters the server recorded this process lifetime — dropped frames,
         // handler failures. Behind the auth guard with everything else here.

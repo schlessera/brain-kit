@@ -25,7 +25,7 @@ import { PassThrough } from "node:stream";
 import { spawn as spawnProcess } from "node:child_process";
 import { query, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import * as internal from "@schlessera/brain-host-runtime/internal";
-import { STALE_SAFETY_ADMISSION, type PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import { SAFETY_ADMISSION_REFUSALS, type PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 
 import {
   createNativeFileGuards,
@@ -1020,7 +1020,7 @@ describe("each admission of a call has its own first deny (#6055)", () => {
       );
       expect(reasons(later).length, `CLAUDE_REUSED_ID_DENIED ${reuse}`).toBeGreaterThan(0);
       expect(reasons(later), `CLAUDE_REUSED_ID_OWN_REASON ${reuse}`).toEqual(
-        reasons(later).map(() => STALE_SAFETY_ADMISSION),
+        reasons(later).map(() => SAFETY_ADMISSION_REFUSALS.recording_unavailable),
       );
     }
   });
@@ -1046,7 +1046,7 @@ describe("each admission of a call has its own first deny (#6055)", () => {
     );
     expect(reasons(later).length, "CLAUDE_OPEN_LATER_DENIED").toBeGreaterThan(0);
     expect(reasons(later), "CLAUDE_OPEN_LATER_OWN_REASON").toEqual(
-      reasons(later).map(() => STALE_SAFETY_ADMISSION),
+      reasons(later).map(() => SAFETY_ADMISSION_REFUSALS.recording_unavailable),
     );
     release();
     expect(reasons(await Promise.all(open)), "CLAUDE_OPEN_FIRST_KEEPS_THE_RULES_REASON").toEqual(

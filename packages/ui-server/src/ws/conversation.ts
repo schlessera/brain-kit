@@ -102,6 +102,8 @@ interface Work {
   error?: string;
   /** What was handed to `returnWork`, kept so a late native handle can be answered. */
   handedOver?: { ref: ConversationWorkRef; result: ConversationWorkResult };
+  /** When the host admitted the request (#5713); absent for one restored from storage. */
+  receivedAt?: number;
 }
 
 interface ContextFragment {
@@ -1088,6 +1090,7 @@ export class ConversationHost {
       facts: "",
       settled: false,
       sawResult: false,
+      receivedAt: Date.now(),
     };
     conversation.usedRequestIds.add(work.receipt.requestId);
     this.retainReceipt(conversation, work);
@@ -1591,6 +1594,7 @@ export class ConversationHost {
       facts: "",
       settled: false,
       sawResult: false,
+      receivedAt: Date.now(),
     };
     const refuse = (reason: string): void => {
       work.durableReady = true;
@@ -1766,6 +1770,7 @@ export class ConversationHost {
       attachments: [],
       source: work.receipt.provenance === "contextual" ? "voice-context" : "voice-conversation",
       requestId: work.receipt.requestId,
+      ...(work.receivedAt !== undefined ? { sentAt: work.receivedAt } : {}),
       work: this.hostWork(conversation, work),
     }).catch((err) => {
       // What failed before a turn settled this work can be the backend's text (#5612 item 51): in a chat that holds

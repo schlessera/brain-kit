@@ -85,6 +85,17 @@ export interface QueuedFollowUp {
   attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
   /** Device snapshot taken when the message was sent, not when it runs. */
   client?: ClientEnvironment;
+  /**
+   * When the host received the message (#5713), never a client's claim.
+   * Absent when unknown: a retry of a request retained without one.
+   */
+  sentAt?: number;
+  /**
+   * A Retry-on destination's first message (#5692): where the retained
+   * request starts in `text`, and when it was first sent. Recorded with the
+   * message's source so replay can say so again.
+   */
+  retried?: { offset: number; sentAt?: number };
   /** How the user produced the message; absent means typed. */
   source?: MessageSource;
   thinkingLevel?: ThinkingLevel;
@@ -248,6 +259,8 @@ export interface TurnFields {
   /** Exact caller input plus the effective prompt; omitted for native injection. */
   retryRequest?: import("@schlessera/brain-ui-sdk/protocol").ClientChatMessage;
   retryPrompt?: string;
+  /** When `retryRequest` was first sent (#5692), kept with it if it is retained; absent when unknown. */
+  retrySentAt?: number;
   isManualRetry?: boolean;
   /** Activity recorder for the CURRENT turn, once startup reaches the backend. */
   recorder?: TurnRecorder;

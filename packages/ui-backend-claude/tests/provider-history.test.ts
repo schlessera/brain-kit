@@ -211,6 +211,19 @@ test("Claude requests contain no internal budget notes at the backend boundary",
 test("Claude hosted requests contain no internal budget notes (#2051)", () => {
   noInternalNotes(captures.budget!);
 });
+// #5713: the hosted fixture receives each turn an hour after the last, so each
+// opening request's new tail carries its send time while every earlier
+// message keeps its bytes (the ordinary history guard above).
+test("Claude hosted turns carry their send time in the new tail (#5713)", () => {
+  const turns = [...new Set(main(captures.budget!).map((exchange) => exchange.turn))];
+  expect(turns.length, "HOSTED_TURNS").toBeGreaterThan(1);
+  for (const turn of turns) {
+    const opening = main(captures.budget!).find((exchange) => exchange.turn === turn)!;
+    expect(JSON.stringify(newest(opening)), `SEND_TIME_IN_NEW_TAIL ${turn}`).toMatch(
+      /sent: 2026-07-1\d \d\d:\d\d [+-]\d\d:\d\d/,
+    );
+  }
+});
 // #5696: a new session's runtime adds no token countdown, neither to its system
 // prompt nor after a prompt or tool result, on a direct turn and on a relayed one.
 test("new Claude sessions carry no token countdown on direct and relayed turns (#5696)", () => {
@@ -364,19 +377,29 @@ test("Claude tells a chat once that turn temp from its previous answer is gone (
         `NO_FACT_WITHOUT_TURN_TEMP_${name}_${turn}`,
       ).not.toContain(TURN_TEMP_FACT);
 });
-test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052)", () => {
+/**
+ * #5694: hosted turns run on the inference relay, which pins the traffic
+ * opt-out, so a new hosted session asks the runtime for its title explicitly.
+ */
+const RELAYED_TITLE_SCENARIOS = ["budget", ...GMAIL_SCENARIOS, RETAINED_GMAIL_SCENARIO];
+test("title traffic is suppressed only by the explicit disable-nonessential flag (#2052), and a relayed new session asks for it once (#5694)", () => {
   for (const [name, capture] of Object.entries(captures))
-    if (name !== "title" && name !== "subagent")
+    if (name !== "title" && name !== "subagent" && !RELAYED_TITLE_SCENARIOS.includes(name))
       identical(
         [],
         capture.exchanges.filter((e) => !e.main).map(body),
         "auxiliary title requests with explicit suppression",
       );
-  const helpers = captures.title!.exchanges.filter((e) => !e.main);
-  expect(helpers).toHaveLength(1);
-  expect(helpers[0]!.turn).toBe(0);
-  expect(body(helpers[0]!).tools ?? []).toHaveLength(0);
-  expect(body(helpers[0]!).model).toBe(body(main(captures.title!)[0]!).model);
+  for (const name of ["title", ...RELAYED_TITLE_SCENARIOS]) {
+    const capture = captures[name]!;
+    const helpers = capture.exchanges.filter((e) => !e.main);
+    expect(helpers, `ONE_TITLE_HELPER_${name}`).toHaveLength(1);
+    expect(helpers[0]!.turn).toBe(0);
+    expect(helpers[0]!.raw, `TITLE_HELPER_${name}`).toContain("<session>");
+    expect(body(helpers[0]!).tools ?? []).toHaveLength(0);
+    expect(body(helpers[0]!).model).toBe(body(main(capture)[0]!).model);
+  }
+  // The relayed scenarios' main history is held by the tests above.
   for (const [a, b] of pairs(captures.title!)) {
     identical(system(a), system(b), "system with title helper");
     identical(body(a).tools, body(b).tools, "tools with title helper");

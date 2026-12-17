@@ -69,6 +69,7 @@ export function createSessionPool(
       cleanupActivity: req.bridge.activity,
       sessionBudgetLimits: req.sessionBudgetLimits,
       budgetContext: req.budgetContext,
+      ...(req.sendTime && !req.autonomous ? { sendTime: req.sendTime } : {}),
       ...(req.workerStartupView ? { workerStartupView: req.workerStartupView } : {}),
       ...(req.workerStarted ? { workerStarted: req.workerStarted } : {}),
       ...(req.toolExecution ? { toolExecution: req.toolExecution } : {}),

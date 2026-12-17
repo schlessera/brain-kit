@@ -1213,7 +1213,11 @@ records `principalId`, `decision` (`allow` | `always_allow` | `deny`), and
 raises more than one approval. The payload additionally carries `channel`
 (`card` | `voice`, additive in 0.37.0) when the `tool_approval` / `tool_denial`
 frame named the channel the decision was made on; absent means the client did
-not say, and such a decision is stored exactly as before. A `tool_approval`
+not say, and such a decision is stored exactly as before. A backend's
+`permission_denied` refusal also appends an `approval_decision` (`decision:
+"deny"`, no principal), and when its reason is a safety admission refusal text
+the payload carries `safetyCause` (a `SafetyAdmissionCause`, additive in
+0.46.0, #5711); an `approval_expired` event whose reason is one carries it too. A `tool_approval`
 attributed to `voice` is refused — the request stays pending, nothing is
 recorded, and the `tool_approval_request` is sent again to the connection that
 replied, so its next answer is correlated — because the voice channel may deny and never grant
@@ -1838,7 +1842,10 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
 
 ```
 result.retryOfTurnId?: string
+result.retrySentAt?: number                     // epoch ms, #5692
 SessionHistoryMessage.retryOfTurnId?: string
+SessionHistoryMessage.retrySentAt?: number      // epoch ms, #5692
+SessionHistoryMessage.retryText?: string        // #5692, only for a merged row
 client → { type: "retry_turn", sessionId, failedTurnId, requestId }
 client → { type: "retry_status", sessionId, requestId }
 server → { type: "retry_receipt", sessionId, requestId,
@@ -1873,6 +1880,24 @@ to the caller and session; another principal receives `unknown`.
 Unreadable optional handles are dropped while preserving the failure frame.
 Older peers ignore these additions and show the failure without Retry.
 
+The host records when each retained request was first sent (additive,
+#5692): the time it received the original message, never a client's claim.
+`retrySentAt` carries it beside `retryOfTurnId`, and a Retry or a Retry on
+another profile delivers the request with that time. It is absent when the
+host does not know it, including for a request retained before 0.46.0; a
+retry then has no send time and never takes its own time as one. A retained
+request is consumed exactly once across Retry and Retry on another profile
+(below, "Session handoff"): once either is accepted, the other is refused
+with the receipt message "The original request is unavailable or is no
+longer the latest turn." A replayed failure whose host-proven `turnId` is not
+the retained request's turn gets no handle, though its words match. A Retry
+of a Retry-on destination's first turn records `retried` on the resent
+message as the first one had it, and its accepted `retry_receipt` carries the
+same `retried` (additive) for the client's new row. When the user message
+replayed before a retained failure is not exactly the retained request (a
+transcript that merged it with an earlier message), the failure also carries
+`retryText` (additive), the request's text as the host holds it.
+
 <a id="cross-backend-handoff-additive-61"></a>
 
 ### Session handoff (additive, #61, #1621)
@@ -1891,8 +1916,13 @@ it never resumes or mutates the source session.
 HANDOFF_MAX_CHARS = 4000            HANDOFF_MAX_REFERENCES = 8
 HANDOFF_DRAFT_MESSAGES = 6          HANDOFF_REFERENCES_HEADING = "References:"
 chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
-                         attachmentRefs?: ChatAttachmentReference[] }   // ≤ 10, #5708
+                         attachmentRefs?: ChatAttachmentReference[],    // ≤ 10, #5708
+                         retryOfTurnId?: string }                       // #5692
 server_hello.capabilities.handoffAttachments?: true                       // #5708
+server_hello.capabilities.handoffRetry?: true                             // #5692
+HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:"
+HANDOFF_RETRY_NOT_FIRST = "This message wasn't the chat's first. Review the handoff to retry it on another profile."
+SessionHistoryMessage.retried?: { offset: number, sentAt?: number }       // #5692
 client → { type: "handoff_prepare", handoffId, sourceSessionId, turns }
 client → { type: "handoff_prepare_cancel", handoffId }
 client → { type: "handoff_status", handoffId }
@@ -1951,6 +1981,52 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   the source's attachments only when the current socket's hello carries it.
   A handoff from a destination whose reference write failed restores those
   references before it checks them.
+- **Retry on another profile** (additive, #5692,
+  [decision](../decisions/retry-on-profile.md)). `handoff.retryOfTurnId` names
+  the source's retained failed turn (its failure's `retryOfTurnId`). The
+  destination's first user message then carries that retained request by
+  server-side reference: its text, image frames, track files and composer
+  originals, read from what the host retained and never from the client, so
+  `HANDOFF_MAX_CHARS` does not apply to it. Its originals are checked and
+  admitted for the destination as carried attachments are (above), together
+  with any the review also checked. With an empty `text` the message is the
+  retained request alone, verbatim; the host accepts that only when the
+  request was the source's first user message, proven by content: every user
+  message the source replays, and every one the host recorded it was sent, is
+  that request or a Retry of it, no replayed turn answered anything, and an
+  empty text (images only) was sent once. A verbatim request that was itself
+  a handoff destination's first message keeps that message's shape: a Retry-on's
+  keeps its `retried.offset`, and a reviewed handoff takes its whole text as its
+  offset, so it stays a handoff card and still records its send time. A first
+  message whose shape the host cannot read is refused, never guessed. The
+  refusal of a verbatim request that was not the chat's first is exactly
+  `HANDOFF_RETRY_NOT_FIRST`; a client reviews after it and after no other. It then also refuses
+  `references` and `handoff.attachmentRefs`. With a reviewed `text`, the
+  message is `composeRetriedHandoffText(composeHandoffText(text, references),
+  request)`: the handoff, a blank line, `HANDOFF_RETRIED_HEADING`, a blank line
+  and the request's text. The first message is held to one composer
+  message's limits: its originals, the request's track files and its frames
+  that no original charges together at most `SHARE_MAX_FILES` items and
+  `SHARE_MAX_TOTAL_BYTES`, and its text at most `MAX_PROMPT_CHARS`, each refused
+  before anything is reserved, as is a request with image frames for a backend
+  whose `capabilities.attachments` is false. The host refuses the profile the source runs on,
+  which is Retry, and a request that is not the source's latest retained one
+  or not the caller's. Every check runs before the request is reserved;
+  reserving it uses `handoffId` as its retry request id and consumes it exactly
+  as `retry_turn` does. A destination that is then refused before it exists
+  (routing refuses its originals or no longer resolves the chosen profile, or
+  its creation fails) gives the request back: the receipt for `handoffId` is
+  removed, so the key holds nothing and a retry under it is safe, and the
+  request is retained again unless the source accepted another input
+  meanwhile. Routing never falls back to another profile for a Retry-on.
+  Retained image frames go with their originals as they were sent. No
+  summary runs for a Retry-on, on any backend. The destination's turn is
+  delivered as a retry of the original: its send time is the retained one,
+  absent when unknown. The replayed first message carries `retried`:
+  `offset` is where the request's text starts in `content` (0 when it was sent
+  verbatim), and `sentAt` is when the original was first sent, absent when
+  unknown. `server_hello.capabilities.handoffRetry` says the host honors
+  `retryOfTurnId`; a host without it ignores the field.
 - **Attachment kinds and readers stay open** (#5708). A client parses any
   lowercase token (`^[a-z][a-z0-9-]{0,31}$`) as `AttachmentFile.kind` and
   `.reader` and keeps it unchanged, so a value a newer host adds reaches it

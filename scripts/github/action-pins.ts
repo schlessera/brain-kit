@@ -8,6 +8,7 @@
 import { LOCAL_ACTION } from "../merge/workflow-actions";
 
 export const ACTION_PINS = {
+  "actions/cache@v5": "caa296126883cff596d87d8935842f9db880ef25",
   "actions/checkout@v7": "3d3c42e5aac5ba805825da76410c181273ba90b1",
   "actions/create-github-app-token@v3": "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
   "actions/deploy-pages@v5": "368f82528645a54fb793d4d04e342629a3f51346",

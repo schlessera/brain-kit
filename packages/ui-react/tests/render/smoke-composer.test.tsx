@@ -35,6 +35,7 @@ import {
 import {
   HistoryRow,
   IntentCard,
+  intentWhen,
   LiveRunCard,
   RunRollupReceipt,
   toolState,
@@ -138,6 +139,42 @@ describe("activity views", () => {
     );
     expect(stuck.getByText("Stuck")).toBeTruthy();
     stuck.unmount();
+  });
+
+  test("an intent's time is when its job last failed, or when it was raised (#5699)", () => {
+    expect(intentWhen({ createdAt: 10, lastFailedAt: 90 })).toBe(90);
+    expect(intentWhen({ createdAt: 10 })).toBe(10);
+  });
+
+  test("a failing job's intent shows its latest error tail; one without a tail shows none (#5699)", () => {
+    const intent = {
+      id: 2,
+      runId: "cron-loom-2",
+      spanId: null,
+      kind: "failure" as const,
+      tag: "failure:loom",
+      title: "loom failed",
+      body: "Failed 30 times in a row over 29 days. Open to see the run.",
+      status: "sent" as const,
+      acknowledged: false,
+      createdAt: 1,
+      firstFailedAt: 0,
+      failures: 30,
+      lastError: "exit code 2; stderr tail: attempt to write a readonly database",
+    };
+    const view = render(
+      <IntentCard intent={intent} when="1h ago" onOpen={() => {}} onDismiss={() => {}} />,
+    );
+    expect(view.getByLabelText("Latest error").textContent).toBe(
+      "exit code 2; stderr tail: attempt to write a readonly database",
+    );
+    view.unmount();
+    const { lastError: _omitted, ...withoutTail } = intent;
+    const bare = render(
+      <IntentCard intent={withoutTail} when="1h ago" onOpen={() => {}} onDismiss={() => {}} />,
+    );
+    expect(bare.queryByLabelText("Latest error")).toBeNull();
+    bare.unmount();
   });
 
   test("the rollup receipt lists the run's facts and carries the failure reason as its footnote", () => {

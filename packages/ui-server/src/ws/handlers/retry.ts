@@ -123,7 +123,17 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
           original.request.attachments ?? [],
         );
         // A handoff's first message carried its originals in their carried shape; its Retry replays that shape.
-        if (original.request.source === "handoff") attachmentFiles = attachmentFiles.map(asCarried);
+        // One with a frame went inline with it, as a Retry-on's retained image does (#5692), and keeps doing so.
+        if (original.request.source === "handoff") {
+          const framed = new Set(
+            (original.request.attachments ?? []).flatMap((image) =>
+              image.fileId ? [image.fileId] : [],
+            ),
+          );
+          attachmentFiles = attachmentFiles.map((file) =>
+            framed.has(file.fileId) ? file : asCarried(file),
+          );
+        }
         if (attachmentFiles.length && !includesAttachments(original.prompt, attachmentFiles)) {
           await refuse(
             "An attached original changed. Start a new message with the current file instead.",
@@ -156,10 +166,19 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
       await refuse("This server cannot retain the original request for Retry.");
       return;
     }
+    // A Retry-on destination's first message stays one when retried (#5692): its row says so live, as replay will.
+    let retried: { offset: number; sentAt?: number } | null = null;
+    if (reserved.request)
+      try {
+        retried = catalog.retriedMessage?.(msg.sessionId, msg.failedTurnId) ?? null;
+      } catch {
+        retried = null;
+      }
     host.sendMessage(ws, {
       ...reserved.receipt,
       ...(reserved.request
         ? {
+            ...(retried ? { retried } : {}),
             ...(files?.length ? { files } : {}),
             text: reserved.request.text,
             attachmentCount: reserved.request.attachments?.length ?? 0,
@@ -180,6 +199,9 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         replayPrompt: reserved.prompt,
         isRetry: true,
+        ...(retried ? { retried } : {}),
+        // The original's own send time, kept with it (#5692); absent when it was retained without one.
+        ...(reserved.original?.sentAt !== undefined ? { sentAt: reserved.original.sentAt } : {}),
       });
     }
   } catch {

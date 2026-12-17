@@ -33,6 +33,8 @@ const MiB = 1024 * 1024;
 let root: string, brain: string, sessionDir: string, previousAgentDir: string | undefined;
 let launch: ReturnType<typeof spyOn>, probe: ReturnType<typeof spyOn>;
 let receivedInit: any, overflow: boolean, publicationFailure: boolean;
+/** #5713: when set, each prompt is echoed back as a transcript, so the host acknowledges it, and recorded here. */
+let echoedPrompts: string[] | undefined;
 const children: Array<() => void> = [];
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "pi-session-bound-"));
@@ -45,6 +47,7 @@ beforeEach(() => {
   receivedInit = undefined;
   overflow = false;
   publicationFailure = false;
+  echoedPrompts = undefined;
   probe = spyOn(worker.workerHostBoundary, "probe").mockReturnValue({ ok: true });
   launch = spyOn(worker, "launchAgentWorkerAsync").mockImplementation(async () => {
     const stdout = new PassThrough(),
@@ -80,7 +83,33 @@ beforeEach(() => {
                 errorClass: error.errorClass,
               });
             }
-          } else sendPipe(stdout, { type: "done", cost: 0 });
+          } else {
+            if (echoedPrompts) {
+              echoedPrompts.push(message.text);
+              const header = {
+                type: "session",
+                version: 3,
+                id: receivedInit.sessionId,
+                cwd: brain,
+                timestamp: "2026-07-12T00:00:00.000Z",
+              };
+              const prior = receivedInit.entries?.length ? receivedInit.entries : [header];
+              sendPipe(stdout, {
+                type: "snapshot",
+                entries: [
+                  ...prior,
+                  {
+                    type: "message",
+                    id: `odysseus-${echoedPrompts.length}`,
+                    parentId: prior.at(-1)?.type === "message" ? prior.at(-1).id : null,
+                    timestamp: "2026-07-12T00:00:00.000Z",
+                    message: { role: "user", content: message.text, timestamp: 0 },
+                  },
+                ],
+              });
+            }
+            sendPipe(stdout, { type: "done", cost: 0 });
+          }
         }
         callback();
       },
@@ -185,6 +214,59 @@ test("near-bound session with its growth reserve still runs", async () => {
   expect(bytes).toBeGreaterThan(12 * MiB);
   expect(bytes + sessionReserveBytes(bytes)).toBeLessThan(PI_PIPE_MAX_BYTES);
 });
+test("a message's send time reaches the Pi worker only when it is news (#5713)", async () => {
+  echoedPrompts = [];
+  const sailed = Date.UTC(2026, 6, 12, 6, 14);
+  let sessionId: string | undefined;
+  const send = async (at: number, extra: Record<string, unknown> = {}) => {
+    const frames: ServerMessage[] = [];
+    await createPiBackend({ brainPath: brain, sessionDir }).startTurn({
+      sessionId,
+      prompt: "Return to Ithaca",
+      sendTime: { at },
+      client: { formFactor: "phone", timeZone: "Europe/Athens" },
+      signal: new AbortController().signal,
+      bridge: {
+        emit: (frame) => frames.push(frame),
+        requestPermission: async () => ({ behavior: "allow" }),
+      },
+      ...extra,
+    });
+    const result = terminal(frames);
+    expect(result).toMatchObject({ outcome: "success" });
+    if (result.type === "result") sessionId = result.sessionId;
+    return echoedPrompts!
+      .at(-1)!
+      .split("\n")
+      .find((line) => line.startsWith("sent: "));
+  };
+  expect(await send(sailed), "PI_FIRST_MESSAGE_LINE").toBe("sent: 2026-07-12 09:14 +03:00");
+  expect(await send(sailed + 10 * 60_000), "PI_TEN_MINUTES_NO_LINE").toBeUndefined();
+  expect(echoedPrompts!.at(-1), "PI_NO_SEND_TIME_WITHDRAWAL").not.toContain(
+    "No current host notice",
+  );
+  expect(await send(sailed + 71 * 60_000), "PI_GAP_LINE").toBe("sent: 2026-07-12 10:25 +03:00");
+  const lateNight = Date.UTC(2026, 6, 12, 20, 50);
+  expect(await send(lateNight)).toBeDefined();
+  expect(await send(lateNight + 15 * 60_000), "PI_NEW_DATE_LINE").toBe(
+    "sent: 2026-07-13 00:05 +03:00",
+  );
+  expect(
+    await send(lateNight + 4 * 60 * 60_000, {
+      sendTime: {
+        at: lateNight + 20 * 60_000,
+        delayed: { reason: "queued", deliveredAt: lateNight + 4 * 60 * 60_000 },
+      },
+    }),
+    "PI_DELAYED_ORIGINAL_TIME",
+  ).toBe("sent: 2026-07-13 00:10 +03:00 (delivered 03:50 after it waited for the turn before it)");
+  const history = await getPiHistory(brain, sessionId!, sessionDir);
+  expect(
+    history.filter((message) => message.role === "user").map((message) => message.content),
+    "PI_REPLAY_ORIGINAL_TEXT",
+  ).toEqual(Array(6).fill("Return to Ithaca"));
+});
+
 test("a resumed worker sends the checked transcript without serializing its history twice", async () => {
   save(MiB);
   const stringify = spyOn(JSON, "stringify");

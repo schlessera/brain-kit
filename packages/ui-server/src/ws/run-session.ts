@@ -165,6 +165,15 @@ async function runRetainedSession(
       );
       if (refused) throw new Error(refused);
     }
+    // A Retry-on goes to the profile the owner chose or nowhere (#5692): routing's fallback could be the profile that
+    // refused it. Refused here, before any session exists, its reservation is given back.
+    // Keyed on the retry itself, never only on the `retried` marker.
+    if (
+      (initial.retried || (initial.isRetry && initial.handoffHooks)) &&
+      !initial.sessionId &&
+      target.profileId !== initial.providerId
+    )
+      throw new Error("The chosen profile is no longer available. Choose another one.");
     // A resume's stored speed is read here, where a failed read is a routing
     // failure that settles every queued follow-up (#4310, round 3 F9).
     if (initial.sessionId)
@@ -470,6 +479,14 @@ export async function handleChatMessage(
     localExchanges?: LocalExchange[];
     replayPrompt?: string;
     isRetry?: boolean;
+    /**
+     * When the host received the message (#5713). A retry passes its retained
+     * request's stored time and is absent when none was stored; any other
+     * message defaults to now.
+     */
+    sentAt?: number;
+    /** A Retry-on destination's first message (#5692); only on a new conversation. */
+    retried?: { offset: number; sentAt?: number };
     handoffHooks?: HandoffHooks;
     /** Host-orchestrated work (#957); always queues as its own turn. */
     work?: HostWork;
@@ -501,6 +518,8 @@ export async function handleChatMessage(
     return;
   }
   const sendOrder = ++host.nextSendOrder;
+  // A retry never stamps the retry time as its send time (#5713).
+  const sentAt = msg.isRetry ? msg.sentAt : (msg.sentAt ?? Date.now());
   // Exchanges sent with a message to a session that already exists are
   // recorded like `local_exchange` frames: the prompt handed over next
   // carries them, whichever of the paths below hands it over.
@@ -552,6 +571,7 @@ export async function handleChatMessage(
         ...(files?.length ? { files } : {}),
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         ...(client ? { client } : {}),
+        ...(sentAt !== undefined ? { sentAt } : {}),
         ...(source ? { source } : {}),
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(requestId ? { requestId } : {}),
@@ -575,6 +595,7 @@ export async function handleChatMessage(
       ...(files?.length ? { files } : {}),
       ...(attachmentFiles?.length ? { attachmentFiles } : {}),
       ...(client ? { client } : {}),
+      ...(sentAt !== undefined ? { sentAt } : {}),
       ...(source ? { source } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(requestId ? { requestId } : {}),
@@ -610,6 +631,7 @@ export async function handleChatMessage(
       // turn whose system prompt was already built and cannot be revised.
       host.catalog.clearRetryRequest?.(sessionId);
       runningTurn.retryRequest = undefined;
+      runningTurn.retrySentAt = undefined;
       // Recorded at the hand-off, not when followUp() settles: a backend may
       // settle after its turn has ended and the recorder has finished. One the
       // backend refuses keeps this event, since its sender did write during
@@ -737,6 +759,7 @@ export async function handleChatMessage(
     providerId: requestedProviderId,
     ...(msg.outputSpeed && !sessionId ? { outputSpeed: msg.outputSpeed } : {}),
     ...(client ? { client } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {}),
     ...(source ? { source } : {}),
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(requestId ? { requestId } : {}),
@@ -746,6 +769,8 @@ export async function handleChatMessage(
     ...(revision !== undefined ? { revision } : {}),
     ...(!sessionId && localExchanges?.length ? { localExchanges } : {}),
     ...(!sessionId && msg.handoffHooks ? { handoffHooks: msg.handoffHooks } : {}),
+    // A Retry-on's first message, or a Retry of it (#5692).
+    ...((!sessionId || msg.isRetry) && msg.retried ? { retried: msg.retried } : {}),
     ...(work ? { work } : {}),
   });
   if (msg.historyOwnerId)

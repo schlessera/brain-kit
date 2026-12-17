@@ -1,9 +1,12 @@
 import type { BackendBridge, PermissionDecision, PermissionRequest } from "./backend.js";
 import {
+  type AdmissionSafetySnapshot,
+  SAFETY_ADMISSION_REFUSALS,
+  safetyAdmissionRefusalCause,
   sameAuthority,
-  sameSafetyAdmission,
+  safetyChangeCause,
+  safetySnapshotCause,
   safetySnapshotRefusal,
-  STALE_SAFETY_ADMISSION,
 } from "./admission-safety.js";
 import {
   ARCHIVING_UPDATE_REASON,
@@ -300,6 +303,15 @@ export function requestToolPermission(
   return requestGuardedPermission(bridge, request);
 }
 
+/** A Network card's fence refuses only for authority or non-pending recording loss. */
+function networkCardRefusal(now: AdmissionSafetySnapshot, before: AdmissionSafetySnapshot): string {
+  return SAFETY_ADMISSION_REFUSALS[
+    safetySnapshotCause(now, before) === "authority_changed"
+      ? "authority_changed"
+      : "recording_unavailable"
+  ];
+}
+
 async function requestGuardedPermission(
   bridge: Pick<BackendBridge, "requestPermission" | "admissionSafety">,
   request: PermissionRequest,
@@ -321,15 +333,22 @@ async function requestGuardedPermission(
             (!snapshot.recordingPending || snapshot.operationRecordingAvailable === false)) ||
           !sameAuthority(snapshot, before)
         ) {
-          return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+          return Promise.resolve({
+            behavior: "deny",
+            message: networkCardRefusal(snapshot, before),
+          });
         }
-      } else if (safetySnapshotRefusal(snapshot, before)) {
-        return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+      } else {
+        const refusal = safetySnapshotRefusal(snapshot, before);
+        if (refusal) return Promise.resolve({ behavior: "deny", message: refusal });
       }
       guarded = { ...request, admissionSnapshot: snapshot };
     }
   } catch {
-    return Promise.resolve({ behavior: "deny", message: STALE_SAFETY_ADMISSION });
+    return Promise.resolve({
+      behavior: "deny",
+      message: SAFETY_ADMISSION_REFUSALS.recording_unavailable,
+    });
   }
   let latestNetwork = request.network;
   if (networkCard) {
@@ -349,8 +368,13 @@ async function requestGuardedPermission(
     };
   }
   const decision = await bridge.requestPermission(guarded);
+  // The decision is read once, here; the check below and the outcome returned
+  // use the same copy. A host denial that already names its safety cause keeps it (#5711).
+  const answer = snapshotEdit(request, decision, latestNetwork);
+  const classified =
+    answer.behavior === "deny" && safetyAdmissionRefusalCause(answer.message) !== null;
   try {
-    if (bridge.admissionSafety && guarded.admissionSnapshot) {
+    if (bridge.admissionSafety && guarded.admissionSnapshot && !classified) {
       if (networkCard) {
         // Network taint cards own their card-revision & class-set fence (#4966);
         // only authority or non-pending / failed-operation recording loss fails closed here.
@@ -360,21 +384,22 @@ async function requestGuardedPermission(
             (!current.recordingPending || current.operationRecordingAvailable === false)) ||
           !sameAuthority(current, guarded.admissionSnapshot)
         ) {
-          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+          return {
+            behavior: "deny",
+            message: networkCardRefusal(current, guarded.admissionSnapshot),
+          };
         }
       } else {
         const current = bridge.admissionSafety.read();
-        if (
-          safetySnapshotRefusal(current) ||
-          !sameSafetyAdmission(guarded.admissionSnapshot, current)
-        )
-          return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+        // Authority against the card's snapshot first, then recording, then any other change.
+        const cause = safetyChangeCause(guarded.admissionSnapshot, current);
+        if (cause) return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS[cause] };
       }
     }
   } catch {
-    return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+    return { behavior: "deny", message: SAFETY_ADMISSION_REFUSALS.recording_unavailable };
   }
-  return snapshotEdit(request, decision, latestNetwork);
+  return answer;
 }
 
 /**

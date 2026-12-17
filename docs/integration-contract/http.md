@@ -536,6 +536,70 @@ recorded setup step there. The probe's own requirement is unchanged
 ([additive, #3664](../integration-contract.md#setup-timeouts-name-their-step-additive-0450-3664)).
 Clients must tolerate either mode being absent.
 
+<a id="missed-scheduled-jobs-additive-0460-5714"></a>
+
+### Missed scheduled jobs (additive, 0.46.0, #5714)
+
+`brain-ui-cron crontab` records the jobs it emitted, base and module jobs, in
+the UI database it already records module discovery in, under the same rules:
+each job's name and schedule, the time zone this process resolves (a crontab
+without `CRON_TZ` runs in it; a `TZ` that is not an IANA name exactly as
+written, such as a POSIX rule or a name in another case, is recorded as given
+and leaves its jobs `unchecked`), and the emit
+time. Each emit replaces the whole
+set. The write fails open: the crontab is emitted either way, and a failure is
+reported on stderr. A schedule the check cannot evaluate is reported there
+too, once per emit.
+
+Authenticated `GET /api/status` gains `cronScheduleCheck: { available,
+emittedAt }`, typed as `SystemStatus.cronScheduleCheck`. `available` is false
+until that record exists, and then no job carries a schedule state: checking is
+unavailable, which never means the jobs are on schedule. A record older than
+the latest emit's module discovery run (the emit could not replace it) is
+treated the same way. Each `cronJobs[]`
+entry of a recorded job gains `schedule: { expression, timeZone, state,
+firstMissedAt?, missedCount? }` (`CronJobSchedule`), and a recorded job is
+listed before its first run. `state` is:
+
+- `missed` when at least two of the job's due times fall after its baseline
+  and at least an hour before now, with no run started since. The baseline is
+  the later of its last `cron_runs` start (a run still `running` counts) and
+  the emit time, so due times that passed while the container was down never
+  count. `firstMissedAt` is the first such due time and `missedCount` how
+  many there are.
+- `unchecked` when the schedule is outside the numeric five-field grammar,
+  the zone is not an IANA name as written, or two crontab lines run the job name on
+  different schedules (`expression` then lists them, separated by `; `), or
+  its own run history cannot be evaluated. It is never missed and never on
+  schedule.
+- `on_schedule` otherwise.
+
+A job with runs that is not in the record (disabled, removed or renamed) keeps
+its entry as before, without `schedule`, and is never missed. A job added to a
+module after the container started is not in the crontab, nor in the record,
+until the next start.
+
+A missed job raises one Activity inbox item, `kind: "failure"` with the tag
+`missed:<job>` and that tag as its `runId`, on the cadence of a failing job's
+item ([decision](../decisions/failing-job-notifications.md)): a push when it is
+created, at the third missed due time unless acknowledged, then weekly, all
+counted in due times. Its body names the job, its schedule and zone, the first
+missed due time and the count; its push names only the job, the count and the
+age, never error text. It clears as soon as the job starts again, and when the
+job is no longer missed after a restart, becomes unchecked, or is no longer in
+the record. The inbox and the push queue show it only while the current check
+still finds the job missed from the same first due time: a start, a new emit
+or a removal hides it at once, before the notifier resolves it, and while
+checking is unavailable none is shown or pushed; once the check confirms it
+again it comes back as it was, dismissal included; dismissing all leaves it
+standing. A missed spell that starts
+at another first due time is a new item, so an earlier dismissal never hides
+it. `cronJobs` and `cronScheduleCheck` come from one evaluation of one
+database snapshot, and a new crontab emit is checked on the next notifier
+tick. The check
+runs on every status read and every 15 minutes on the server's notifier tick
+([decision](../decisions/missed-scheduled-jobs.md)).
+
 <a id="safety-recording-status-additive-3810"></a>
 
 ### Safety recording status and owner recovery (additive, #3810, #3812)

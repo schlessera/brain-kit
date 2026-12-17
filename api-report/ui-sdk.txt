@@ -175,6 +175,7 @@ export "." (./src/index.ts)
   type ConversationWireEvent
   type ConversationWorkReceipt
   type ConversationWorkState
+  type CronJobSchedule
   type CronJobStatus
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -244,6 +245,9 @@ export "." (./src/index.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -588,6 +592,7 @@ export "." (./src/index.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   composeHandoffText
+  composeRetriedHandoffText
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -877,6 +882,7 @@ export "./client" (./src/client/index.ts)
   type ConversationWireEvent
   type ConversationWorkReceipt
   type ConversationWorkState
+  type CronJobSchedule
   type CronJobStatus
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -1157,6 +1163,9 @@ export "./client" (./src/client/index.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1625,6 +1634,7 @@ export "./client" (./src/client/index.ts)
   apifyOperationOf
   bridgeContractForToolName
   composeHandoffText
+  composeRetriedHandoffText
   createAsrClient
   createAsrClientRegistry
   createContentRendererRegistry
@@ -1704,9 +1714,11 @@ export "./internal" (./src/internal.ts)
   type ProtectedWorkerPath
   type QuestionObservation
   RTK_WORKER_ENV
+  SAFETY_ADMISSION_REFUSALS
   SESSION_PROMPT_CONTEXT_MAX_BYTES
   STALE_SAFETY_ADMISSION
   SUBPROCESS_ENV
+  type SafetyAdmissionCause
   TURN_TEMP_ROOT
   TURN_TEMP_WALK_LIMIT
   type TurnTempEntry
@@ -1788,10 +1800,13 @@ export "./internal" (./src/internal.ts)
   retainSettledAdmission
   rewriteInstalledRtk
   rewriteLinkDestinations
+  safetyAdmissionRefusalCause
   safetyAdmissionSchema
+  safetyChangeCause
   safetyOccurrenceAdmissionSchema
   safetyPageSchema
   safetyRecordSchema
+  safetySnapshotCause
   safetySnapshotRefusal
   sameAuthority
   sameSafetyAdmission
@@ -2135,6 +2150,7 @@ export "./protocol" (./src/protocol.ts)
   type ConversationWireEvent
   type ConversationWorkReceipt
   type ConversationWorkState
+  type CronJobSchedule
   type CronJobStatus
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -2203,6 +2219,9 @@ export "./protocol" (./src/protocol.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -2542,6 +2561,7 @@ export "./protocol" (./src/protocol.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   composeHandoffText
+  composeRetriedHandoffText
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -3129,6 +3149,7 @@ export "./server" (./src/server/index.ts)
   type ConversationWorkState
   type Coord
   type CreateToolPermissionRequestInput
+  type CronJobSchedule
   type CronJobStatus
   DEFAULT_CONFIRM_BASH_PATTERNS
   DOWNSCALE_MAX_EDGE
@@ -3421,6 +3442,9 @@ export "./server" (./src/server/index.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -3624,8 +3648,11 @@ export "./server" (./src/server/index.ts)
   type ReverseGeocodeConfig
   type ReverseGeocodeResult
   type RuntimeNotice
+  SAFETY_ADMISSION_REFUSALS
   SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
+  SEND_TIME_FACT
+  SEND_TIME_GAP_MS
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
   SESSION_RECOVERY_CAPABILITY
@@ -3666,6 +3693,7 @@ export "./server" (./src/server/index.ts)
   STORAGE_PRESSURE_RECOVERY_SPACING_MS
   SUBSCRIPTION_AUTH_INSTRUCTIONS
   SUBSCRIPTION_RELOGIN_PROCEDURE
+  type SafetyAdmissionCause
   type SafetyCapabilities
   type SafetyFutureCommit
   type SafetyFuturePrepare
@@ -3697,6 +3725,7 @@ export "./server" (./src/server/index.ts)
   type SavedAudioTranscription
   type ScopeCapReceipt
   type ScopeDimension
+  type SendTimeMark
   type ServerActivityDelta
   type ServerActivitySnapshot
   type ServerAskAnswerReceipt
@@ -3881,6 +3910,7 @@ export "./server" (./src/server/index.ts)
   type TurnRevertReceipt
   type TurnRevertRequest
   type TurnScopeSummary
+  type TurnSendTime
   type TurnTempAccess
   type TurnTempInput
   type TurnTempPromotionRefusal
@@ -3952,6 +3982,7 @@ export "./server" (./src/server/index.ts)
   closedRings
   compileConfirmPatterns
   composeHandoffText
+  composeRetriedHandoffText
   createKeyedLock
   createToolPermissionRequest
   createTranscriptStore
@@ -3968,6 +3999,7 @@ export "./server" (./src/server/index.ts)
   fetchCoastline
   filterSubprocessEnv
   formatAttachmentRead
+  formatSendTime
   geoConfigSchema
   githubBoundedList
   githubDirectUrl
@@ -4024,12 +4056,16 @@ export "./server" (./src/server/index.ts)
   probeVersionCommand
   projectConversationGuidance
   promptPrefixFingerprint
+  readAdmissionSafety
+  reportSafetyRefusal
   requestToolPermission
   resolveThinkingLevel
   reverseGeocode
   rtkRewriteCommand
   safeStartupTiming
   safetyAdmissionRefusal
+  safetyAdmissionRefusalCause
+  sendTimeNews
   sessionPromptContext
   sessionPromptContextLocation
   sessionReplay
@@ -5130,6 +5166,11 @@ signatures (every public export and the types it is made of)
         status: "pending" | "sent" | "send_failed" | "suppressed";
         acknowledged: boolean;
         createdAt: number;
+        firstFailedAt?: number;
+        failures?: number;
+        lastError?: string;
+        version?: number;
+        lastFailedAt?: number;
     }
   ActivityPrincipalKind (packages/ui-sdk/src/protocol.ts)
     export type ActivityPrincipalKind = "owner" | "agent" | "ambient" | "system";
@@ -5455,6 +5496,7 @@ signatures (every public export and the types it is made of)
         readonly recordingAvailable: boolean;
         readonly recordingPending?: boolean;
         readonly operationRecordingAvailable?: boolean;
+        readonly callAdmissionValid?: boolean;
         readonly authorityCurrent: boolean;
     }
   AgentBackend (packages/ui-sdk/src/server/backend.ts)
@@ -9243,6 +9285,14 @@ signatures (every public export and the types it is made of)
         approval: ToolPermissionApproval;
         outsideEnforcedAllowlist?: boolean;
     }
+  CronJobSchedule (packages/ui-sdk/src/protocol.ts)
+    export interface CronJobSchedule {
+        expression: string;
+        timeZone: string;
+        state: "on_schedule" | "missed" | "unchecked";
+        firstMissedAt?: number;
+        missedCount?: number;
+    }
   CronJobStatus (packages/ui-sdk/src/protocol.ts)
     export interface CronJobStatus {
         name: string;
@@ -9250,6 +9300,7 @@ signatures (every public export and the types it is made of)
         lastStatus: "success" | "error" | "running" | null;
         lastDurationMs: number | null;
         lastError: string | null;
+        schedule?: CronJobSchedule;
     }
   DEFAULT_CONFIRM_BASH_PATTERNS (packages/ui-sdk/src/server/confirm-patterns.ts)
     const DEFAULT_CONFIRM_BASH_PATTERNS: readonly ConfirmPattern[];
@@ -15960,6 +16011,12 @@ signatures (every public export and the types it is made of)
     const HANDOFF_MAX_REFERENCES: 8;
   HANDOFF_REFERENCES_HEADING (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_REFERENCES_HEADING: "References:";
+  HANDOFF_RETRIED_HEADING (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_RETRIED_HEADING: "The message that failed in the earlier chat, sent again:";
+  HANDOFF_RETRY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_RETRY_CAPABILITY: "handoffRetry";
+  HANDOFF_RETRY_NOT_FIRST (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_RETRY_NOT_FIRST: "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
@@ -15972,6 +16029,7 @@ signatures (every public export and the types it is made of)
         sourceSessionId: string;
         references: string[];
         attachmentRefs?: ChatAttachmentReference[];
+        retryOfTurnId?: string;
     }
   HelloState (packages/ui-sdk/src/client/ws-client.ts)
     export type HelloState = "pending" | "received" | "absent";
@@ -17888,10 +17946,16 @@ signatures (every public export and the types it is made of)
         cause: "aborted" | "unspecified";
         message: string;
     }
+  SAFETY_ADMISSION_REFUSALS (packages/ui-sdk/src/server/admission-safety.ts)
+    const SAFETY_ADMISSION_REFUSALS: Readonly<Record<SafetyAdmissionCause, string>>;
   SAFETY_HOST_REVIEW_MAX_INPUTS (packages/ui-sdk/src/safety-capabilities.ts)
     const SAFETY_HOST_REVIEW_MAX_INPUTS: 100;
   SAFETY_READ_CAPABILITIES (packages/ui-sdk/src/safety-capabilities.ts)
     const SAFETY_READ_CAPABILITIES: SafetyCapabilities;
+  SEND_TIME_FACT (packages/ui-sdk/src/server/send-time.ts)
+    const SEND_TIME_FACT: "sent";
+  SEND_TIME_GAP_MS (packages/ui-sdk/src/server/send-time.ts)
+    const SEND_TIME_GAP_MS: number;
   SESSION_DRAFT_LIMITS (packages/ui-sdk/src/protocol.ts)
     const SESSION_DRAFT_LIMITS: Readonly<SessionDraftLimits>;
   SESSION_NOT_FOUND (packages/ui-sdk/src/protocol.ts)
@@ -19361,7 +19425,7 @@ signatures (every public export and the types it is made of)
   SPAN_TOOL_NAME_PREFIX (packages/ui-sdk/src/protocol.ts)
     const SPAN_TOOL_NAME_PREFIX: "execute_tool ";
   STALE_SAFETY_ADMISSION (packages/ui-sdk/src/server/admission-safety.ts)
-    const STALE_SAFETY_ADMISSION: "Safety or authority changed before admission. Nothing ran; a fresh attempt needs a fresh decision.";
+    const STALE_SAFETY_ADMISSION: string;
   STALE_SOCKET_CLOSE_CODE (packages/ui-sdk/src/client/ws-client.ts)
     const STALE_SOCKET_CLOSE_CODE: 4000;
   STANDARD_PERSONA_ID (packages/ui-sdk/src/protocol.ts)
@@ -19394,6 +19458,8 @@ signatures (every public export and the types it is made of)
     const SUBSCRIPTION_AUTH_INSTRUCTIONS: Readonly<Record<SubscriptionAuthAction, string>>;
   SUBSCRIPTION_RELOGIN_PROCEDURE (packages/ui-sdk/src/protocol.ts)
     const SUBSCRIPTION_RELOGIN_PROCEDURE: string;
+  SafetyAdmissionCause (packages/ui-sdk/src/server/admission-safety.ts)
+    export type SafetyAdmissionCause = "recording_pending" | "recording_unavailable" | "authority_changed" | "call_invalid" | "evidence_changed";
   SafetyCapabilities (packages/ui-sdk/src/safety.ts)
     export type SafetyCapabilities = z.infer<typeof safetyCapabilitiesSchema>;
   SafetyFutureCommit (packages/ui-sdk/src/safety.ts)
@@ -19476,6 +19542,11 @@ signatures (every public export and the types it is made of)
     }
   ScopeDimension (packages/ui-sdk/src/turn-journal.ts)
     export type ScopeDimension = "files_changed" | "minutes" | "tool_calls" | "turn_bytes" | "free_space_floor";
+  SendTimeMark (packages/ui-sdk/src/server/send-time.ts)
+    export interface SendTimeMark {
+        at: number;
+        date: string;
+    }
   ServerActivityDelta (packages/ui-sdk/src/protocol.ts)
     export interface ServerActivityDelta {
         lifecycle?: ActivityTurnLifecycle;
@@ -19749,6 +19820,7 @@ signatures (every public export and the types it is made of)
         outcomeDetail?: string;
         failure?: TurnFailure;
         retryOfTurnId?: string;
+        retrySentAt?: number;
         stateRoom?: StateRoomObservation;
     }
   ServerRetryReceipt (packages/ui-sdk/src/protocol.ts)
@@ -19763,6 +19835,10 @@ signatures (every public export and the types it is made of)
         attachmentCount?: number;
         source?: MessageSource;
         thinkingLevel?: ThinkingLevel;
+        retried?: {
+            offset: number;
+            sentAt?: number;
+        };
     }
   ServerSafetyHistory (packages/ui-sdk/src/safety.ts)
     export type ServerSafetyHistory = z.infer<typeof serverSafetyHistorySchema>;
@@ -19963,6 +20039,12 @@ signatures (every public export and the types it is made of)
         failure?: TurnFailure;
         runtimeNotice?: RuntimeNotice;
         retryOfTurnId?: string;
+        retrySentAt?: number;
+        retryText?: string;
+        retried?: {
+            offset: number;
+            sentAt?: number;
+        };
         turnId?: string;
         journal?: import("./turn-journal.js").TurnJournalSummary;
     }
@@ -20181,6 +20263,7 @@ signatures (every public export and the types it is made of)
     export interface StartTurnRequest {
         autonomous?: AutonomousTurnOptions;
         prompt: string;
+        sendTime?: import("./send-time.js").TurnSendTime;
         attachments?: ChatImageAttachment[];
         sessionId?: string;
         profileId?: string;
@@ -20818,6 +20901,10 @@ signatures (every public export and the types it is made of)
         };
         lastSync: CronJobStatus | null;
         cronJobs: CronJobStatus[];
+        cronScheduleCheck?: {
+            available: boolean;
+            emittedAt: number | null;
+        };
         activeSession: boolean;
         runtime?: {
             workerHost?: WorkerHostStatus;
@@ -21226,6 +21313,14 @@ signatures (every public export and the types it is made of)
     export interface TurnScript {
         sessionId: string;
         textDeltas: string[];
+    }
+  TurnSendTime (packages/ui-sdk/src/server/send-time.ts)
+    export interface TurnSendTime {
+        at?: number;
+        delayed?: {
+            reason: "retry" | "queued";
+            deliveredAt: number;
+        };
     }
   TurnTempAccess (packages/ui-sdk/src/server/turn-temp-access.ts)
     export interface TurnTempAccess {
@@ -21850,6 +21945,11 @@ signatures (every public export and the types it is made of)
     export function compileConfirmPatterns(sources: readonly ConfirmPatternSource[], onInvalid: (source: string, message: string) => void): CompiledConfirmPattern[];
   composeHandoffText (packages/ui-sdk/src/protocol.ts)
     export function composeHandoffText(summary: string, references: readonly string[]): string;
+  composeRetriedHandoffText (packages/ui-sdk/src/protocol.ts)
+    export function composeRetriedHandoffText(handoffText: string, retained: string): {
+        text: string;
+        offset: number;
+    };
   contentRendererConformance (packages/ui-sdk/src/testing/content-renderers.ts)
     export function contentRendererConformance(pack: ContentRendererPack, fixtures: ContentRendererFixtures): Promise<void>;
   conversationAudioFormatSchema (packages/ui-sdk/src/schemas.ts)
@@ -21940,6 +22040,13 @@ signatures (every public export and the types it is made of)
     export function filterSubprocessEnv(env: Readonly<Record<string, string | undefined>>, audience: SubprocessEnvAudience, extraNames?: readonly string[]): Record<string, string | undefined>;
   formatAttachmentRead (packages/ui-sdk/src/server/bridge-tools/attachment.ts)
     export function formatAttachmentRead(result: AttachmentReadResult, nonce?: string): string;
+  formatSendTime (packages/ui-sdk/src/server/send-time.ts)
+    export function formatSendTime(at: number, timeZone: string | undefined): {
+        stamp: string;
+        date: string;
+        clock: string;
+        offset: string;
+    };
   geoConfigSchema (packages/geo/src/config.ts) recorded in api-report/geo.txt
   getShareStore (packages/ui-sdk/src/client/share-store.ts)
     export function getShareStore(): ShareStore;
@@ -22214,6 +22321,8 @@ signatures (every public export and the types it is made of)
     const queueAddResultSchema: z.ZodType<QueueAddResult>;
   queuedFollowUpViewSchema (packages/ui-sdk/src/schemas.ts)
     const queuedFollowUpViewSchema: z.ZodType<QueuedFollowUpView>;
+  readAdmissionSafety (packages/ui-sdk/src/server/admission-safety.ts)
+    export function readAdmissionSafety(safety: AdmissionSafety | undefined): AdmissionSafetySnapshot | undefined;
   readShareLaunchParams (packages/ui-sdk/src/client/share-target.ts)
     export function readShareLaunchParams(url: string): {
         shareId?: string;
@@ -22233,6 +22342,8 @@ signatures (every public export and the types it is made of)
     export function registerStaticRenderers(pack: StaticRendererPack): void;
   registerToolRenderers (packages/ui-sdk/src/client/renderers.ts)
     export function registerToolRenderers(pack: RendererPack): void;
+  reportSafetyRefusal (packages/ui-sdk/src/server/admission-safety.ts)
+    export function reportSafetyRefusal(bridge: Pick<import("./backend.js").BackendBridge, "activity"> | null | undefined, toolUseId: string, reason: unknown): void;
   requestToolPermission (packages/ui-sdk/src/server/permission-gate.ts)
     export function requestToolPermission(bridge: Pick<BackendBridge, "requestPermission" | "activity" | "checkpointPermission" | "admissionSafety"> | null | undefined, request: PermissionRequest, options?: RequestToolPermissionOptions): Promise<PermissionDecision>;
   resolutionEffectSchema (packages/ui-sdk/src/schemas.ts)
@@ -22255,6 +22366,8 @@ signatures (every public export and the types it is made of)
     export function safeStartupTiming(timing: StartTurnRequest["startupTiming"]): StartTurnRequest["startupTiming"];
   safetyAdmissionRefusal (packages/ui-sdk/src/server/admission-safety.ts)
     export function safetyAdmissionRefusal(safety: AdmissionSafety | undefined, before?: AdmissionSafetySnapshot): string | null;
+  safetyAdmissionRefusalCause (packages/ui-sdk/src/server/admission-safety.ts)
+    export function safetyAdmissionRefusalCause(reason: unknown): SafetyAdmissionCause | null;
   safetyCapabilitiesSchema (packages/ui-sdk/src/safety.ts)
     const safetyCapabilitiesSchema: z.ZodObject<{
         detectorVersion: z.ZodLiteral<1>;
@@ -24628,6 +24741,11 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   safetyUpdateSchema (packages/ui-sdk/src/schemas.ts)
     const safetyUpdateSchema: z.ZodType<SafetyUpdate>;
+  sendTimeNews (packages/ui-sdk/src/server/send-time.ts)
+    export function sendTimeNews(sent: TurnSendTime | undefined, timeZone: string | undefined, last: SendTimeMark | undefined): {
+        fact?: string;
+        mark?: SendTimeMark;
+    };
   serverActivityDeltaSchema (packages/ui-sdk/src/schemas.ts)
     const serverActivityDeltaSchema: z.ZodType<ServerActivityDelta>;
   serverActivitySnapshotSchema (packages/ui-sdk/src/schemas.ts)
@@ -25137,7 +25255,10 @@ signatures (every public export and the types it is made of)
         append(): string | undefined;
         calendarRoster(): CalendarRoster;
         calendarTools(): boolean;
-        prepare(original: string, facts: SessionPromptFacts): {
+        prepare(original: string, facts: SessionPromptFacts, turn?: {
+            sendTime?: TurnSendTime;
+            timeZone?: string;
+        }): {
             id: string;
             text: string;
         };

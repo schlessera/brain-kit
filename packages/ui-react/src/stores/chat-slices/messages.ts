@@ -11,6 +11,7 @@ type MessagesSliceSlice = Pick<
   ChatState,
   | "setMessageEffort"
   | "setRetryHandle"
+  | "markRetried"
   | "addUserMessage"
   | "startAssistantMessage"
   | "appendText"
@@ -41,8 +42,22 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       }));
     },
 
-    setRetryHandle: (key, retryOfTurnId) =>
-      mutateLastAssistant(key, (last) => ({ ...last, retryOfTurnId })),
+    markRetried(key, requestId, retried, carried) {
+      mutateBuffer(key, (chat) => ({
+        messages: chat.messages.map((message) =>
+          message.role === "user" && message.requestId === requestId
+            ? { ...message, retried, ...carried }
+            : message,
+        ),
+      }));
+    },
+
+    setRetryHandle: (key, retryOfTurnId, retrySentAt) =>
+      mutateLastAssistant(key, (last) => ({
+        ...last,
+        retryOfTurnId,
+        retrySentAt: retryOfTurnId ? retrySentAt : undefined,
+      })),
 
     // createIfMissing: a user-initiated send must never be dropped, even when
     // the active session's buffer hasn't been materialized yet (cold start

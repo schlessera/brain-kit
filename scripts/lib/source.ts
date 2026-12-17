@@ -193,6 +193,16 @@ export function parse(
   return source;
 }
 
+/** Returns the cached `ts.SourceFile` for `file` when `withSourceCache` already holds a parse of the exact same `text`. */
+export function getCachedParse(
+  file: string,
+  text: string,
+  kind: ts.ScriptKind = scriptKind(file),
+): ts.SourceFile | undefined {
+  const hit = cache?.sources.get(`${kind}\u0000${file}`);
+  return hit?.text === text ? hit.source : undefined;
+}
+
 /**
  * A source file for callers that do not read `node.parent`. Reuses a cached
  * parent-bearing parse when one already exists for the identical text; on a
