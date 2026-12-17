@@ -39,8 +39,6 @@ import { cn } from "../../lib/utils.js";
 
 /** How long the sheet waits for an unloaded source's history. */
 const HISTORY_WAIT_MS = 5000;
-/** How long a just-replayed history must stay unchanged before it is snapshotted. */
-const HISTORY_SETTLE_MS = 250;
 /** How long a send may go unacknowledged before it reads as uncertain. */
 const ACK_WAIT_MS = 15000;
 
@@ -178,21 +176,16 @@ function HandoffReview({
   // --- Snapshot, at open (§3): the latest settled turn, once history is here.
   // A source opened just now replays its history in one or more chunks; the
   // snapshot waits until the transcript has stopped growing for a moment.
-  const historyLoaded = useChatStore((s) => s.historyLoads[sourceSessionId] ?? 0);
-  const [loadsAtOpen] = useState(historyLoaded);
-  const ready = !awaitHistory || historyLoaded > loadsAtOpen;
+  // Settled, not merely loaded: a chunked replay can pause between chunks, and a snapshot of its first chunk would
+  // miss the attachments of the rest (#5708). The host's status after the last chunk says it is whole.
+  const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
+  const [settlesAtOpen] = useState(historySettled);
+  const ready = !awaitHistory || historySettled > settlesAtOpen;
   useEffect(() => {
     if (snapshot || historyError) return;
     if (ready && source && source.messages.length > 0) {
-      if (!awaitHistory) {
-        setSnapshot(snapshotSource(source, runState));
-        return;
-      }
-      const timer = setTimeout(
-        () => setSnapshot(snapshotSource(source, runState)),
-        HISTORY_SETTLE_MS,
-      );
-      return () => clearTimeout(timer);
+      setSnapshot(snapshotSource(source, runState));
+      return;
     }
     const timer = setTimeout(() => setHistoryError(true), HISTORY_WAIT_MS);
     return () => clearTimeout(timer);

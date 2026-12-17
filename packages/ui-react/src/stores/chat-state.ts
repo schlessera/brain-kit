@@ -563,6 +563,12 @@ export interface ChatState {
    */
   historyLoads: Record<string, number>;
   noteHistoryLoaded: (sessionId: string) => void;
+  /**
+   * Replays a session has finished: the host's scoped status after the last history chunk (#5708). A view that needs
+   * the whole replay waits for this to move rather than for a quiet moment between chunks.
+   */
+  historySettles: Record<string, number>;
+  noteHistorySettled: (sessionId: string) => void;
   /** The unbound new-conversation buffer, if one is in progress. */
   draft: SessionChat | null;
   /**

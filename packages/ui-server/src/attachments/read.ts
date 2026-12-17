@@ -19,7 +19,7 @@ import type { AwaitableDraftStore } from "../drafts/store.js";
 import { cutUtf8 } from "./extract-protocol.js";
 import type { Extractor } from "./extract.js";
 import { readVerified } from "./files.js";
-import { FILE_ID, type AttachmentRow } from "./store.js";
+import { attachmentPath, FILE_ID, type AttachmentRow } from "./store.js";
 
 /** What one turn's reads have returned so far; the bridge keeps one per turn. */
 interface AttachmentReadBudget {
@@ -36,6 +36,11 @@ export interface AttachmentReadContext {
   signal: AbortSignal;
   budget: AttachmentReadBudget;
   backendId?: string;
+  /**
+   * Why the turn's provider masks hide an original at this brain-relative path from its model provider, or null
+   * (#5708, #6383): the same guard the turn's other host reads assert. Absent when the turn masks nothing.
+   */
+  masked?: (path: string) => string | null;
   /** Test seam for the per-turn bound; defaults to the contract's. */
   maxTurnBytes?: number;
 }
@@ -94,6 +99,9 @@ export function createAttachmentReader(extractor: Extractor) {
     if (!row || !referenced)
       return refused(id, "This conversation was not sent an attachment with this id.");
     if (row.state !== "stored") return refused(id, "This attachment was deleted.", row);
+    // A carried or composer original in a folder the governance policy hides from this turn's provider stays unread.
+    const hidden = ctx.masked?.(attachmentPath(row.file_id, row.stored_name));
+    if (hidden) return refused(id, hidden, row);
     const base = { id, name: row.stored_name, kind: row.kind } as const;
     const textual = row.reader === "text" || row.reader === "track";
     if (input.pages && row.reader !== "pdf")

@@ -1,5 +1,6 @@
 import { ATTACHMENT_READS_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { createExtractor } from "../../attachments/extract.js";
+import { ProviderMaskRefusedError } from "../../brain/provider-mask-refusal.js";
 import { toAttachmentReadEntry } from "../../attachments/store.js";
 import { backendReadsAttachments, restoreCarriedReferences } from "../../attachments/carry.js";
 import {
@@ -23,10 +24,26 @@ function attachmentReaderOf(host: object): AttachmentReader {
  * the call names a file and a scope only. The budget is per turn.
  */
 export function createAttachmentRead(
-  ctx: Pick<BridgeContext, "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId">,
+  ctx: Pick<
+    BridgeContext,
+    "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId" | "maskGuard"
+  >,
   transcript: Pick<TurnTranscript, "collectedSessionId">,
 ): Partial<BridgeSlice<"readAttachment">> {
-  const { host, turn, turnId, principalId, signal, backendId } = ctx;
+  const { host, turn, turnId, principalId, signal, backendId, maskGuard } = ctx;
+  // The turn's provider masks apply to originals as to every other host read (#6383): refused, and recorded as the
+  // guard records each refusal.
+  const masked = maskGuard
+    ? (path: string) => {
+        try {
+          maskGuard.assert("read_attachment", [path]);
+          return null;
+        } catch (error) {
+          if (!(error instanceof ProviderMaskRefusedError)) throw error;
+          return "The governance policy hides this attachment's folder from this turn's model provider.";
+        }
+      }
+    : undefined;
   if (!host.drafts || !host.brainPath || !backendReadsAttachments(backendId)) return {};
   const drafts = host.drafts,
     brainRoot = host.brainPath,
@@ -65,6 +82,7 @@ export function createAttachmentRead(
           turnId,
           signal,
           budget,
+          ...(masked ? { masked } : {}),
         },
         input,
       ),

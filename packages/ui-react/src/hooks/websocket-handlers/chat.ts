@@ -722,6 +722,7 @@ export const chatFrameHandlers = {
         context.key,
         msg.status !== "idle" && msg.status !== "cancelled",
       );
+      if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     // A model call the runtime is retrying: the turn is alive, and says why
     // it is waiting (#575). Any other progress means the retry is behind it.

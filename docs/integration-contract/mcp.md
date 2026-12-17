@@ -1621,7 +1621,7 @@ text was returned, by the text inside an
 | Field | Meaning |
 | --- | --- |
 | `id`, `name`, `kind` | The original, as recorded; `name` and `kind` are absent when the id was refused. |
-| `outcome` | `read`: the requested scope in full. `partial`: an output bound cut it (`truncated`, `next`), or some pages had no text (`pagesWithoutText`). `no_text`: a valid PDF with no extractable text in the scope; no OCR is run. `encrypted`: a password is needed; none is supplied. `malformed`: not a readable PDF, or not valid UTF-8. `failed` (`reason`: `timeout`, `resource_limit`, `crash` or `error`). `unavailable`: no reader for this kind, or none could start. `changed`: the bytes no longer match the recorded digest; nothing is returned. `refused`: unknown id, not sent to this conversation, deleted, a bad range or cursor. |
+| `outcome` | `read`: the requested scope in full. `partial`: an output bound cut it (`truncated`, `next`), or some pages had no text (`pagesWithoutText`). `no_text`: a valid PDF with no extractable text in the scope; no OCR is run. `encrypted`: a password is needed; none is supplied. `malformed`: not a readable PDF, or not valid UTF-8. `failed` (`reason`: `timeout`, `resource_limit`, `crash` or `error`). `unavailable`: no reader for this kind, or none could start. `changed`: the bytes no longer match the recorded digest; nothing is returned. `refused`: unknown id, not sent to this conversation, deleted, hidden by the turn's provider masks, a bad range or cursor. |
 | `scope` | `{ pages: [first, last], pageCount }` for a PDF, `{ bytes: [start, end), totalBytes }` for text. A result never claims more than it covers. |
 | `pagesWithoutText`, `truncated`, `next`, `message`, `reason` | As above; `message` is one sentence. |
 
@@ -1635,8 +1635,11 @@ bytes per call. All reads share the 262,144-byte turn budget. Past that budget t
 Only originals a **message of the calling session** references are readable:
 draft and outgoing bindings are not. Each call rechecks the record, that the
 file is a regular file under the attachment store reached through no link, its
-size and its SHA-256. Session, principal and turn come from the authenticated
-turn and are never inputs. Each call taints the session as `chat_attachment`,
+size and its SHA-256. An original whose path the turn's provider masks hide
+from its model provider (a governance provider rule may name
+`.brain-ui/attachments/**`) is `refused`, and the guard records the refusal as
+for any other host read (#6383). Session, principal and turn come from the
+authenticated turn and are never inputs. Each call taints the session as `chat_attachment`,
 whatever its outcome. The read appends an ordinary tool result; no earlier
 message, tool or system text changes, and the host's read records are UI data
 that never reach the provider. The bounds and reasons are in

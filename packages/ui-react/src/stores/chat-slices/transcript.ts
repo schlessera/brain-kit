@@ -542,7 +542,13 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
 
 type TranscriptSliceSlice = Pick<
   ChatState,
-  "historyLoads" | "noteHistoryLoaded" | "setMessages" | "appendMessages" | "finishHistoryReplay"
+  | "historySettles"
+  | "noteHistorySettled"
+  | "historyLoads"
+  | "noteHistoryLoaded"
+  | "setMessages"
+  | "appendMessages"
+  | "finishHistoryReplay"
 >;
 
 /**
@@ -564,6 +570,14 @@ function markRestoredNetworkApprovals(
 export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSlice {
   const { set, mutateBuffer } = ctx;
   return {
+    historySettles: {},
+    noteHistorySettled: (sessionId) =>
+      set((state) => ({
+        historySettles: {
+          ...state.historySettles,
+          [sessionId]: (state.historySettles[sessionId] ?? 0) + 1,
+        },
+      })),
     historyLoads: {},
     noteHistoryLoaded: (sessionId) =>
       set((state) => ({

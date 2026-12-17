@@ -784,6 +784,64 @@ describe("carrying the source's attachments (#5708)", () => {
     expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
   });
 
+  test("a chunked replay that pauses between chunks is listed whole, once the host says it is done", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-chunked-0001", { awaitHistory: true }));
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return to Ithaca.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    // The next chunk is slow to arrive.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 450));
+    });
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        append: true,
+        messages: [
+          {
+            role: "user",
+            content: "And the star chart.",
+            toolCalls: [],
+            attachmentFiles: [chart],
+          },
+          { role: "assistant", content: "Noted.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "WHOLE_REPLAY_LISTED",
+    ).toBeTruthy();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toEqual([{ kind: "attachment", fileId: chart.fileId }]);
+  });
+
   test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
     const { root } = setup({ summarize: false });
     void root;

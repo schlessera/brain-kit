@@ -94,6 +94,14 @@ Building it at the host as a verified reference from the destination's first
 message to the source's stored originals lets "Retry on another profile"
 (#5692) reuse it unchanged.
 
+## Provider masks apply to what is read
+
+A provider rule may name the attachment store like any other folder. The host
+reader refuses an original whose path the turn's provider masks hide from its
+model provider (#6383). This uses the same guard as every other host read, so a
+carried original is read under the destination's masks, as a composer original
+is under its own chat's masks.
+
 ## What still never transfers
 
 Pending approvals, remembered grants and running work stay on the source, as
