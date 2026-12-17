@@ -291,6 +291,7 @@ import { createModuleMetadataCache } from "./brain/module-cache.js";
 import {
   createContentRendererCache,
   linkRendererInvalidation,
+  moduleInputsStamp,
 } from "./brain/content-renderer-cache.js";
 import { boundedCauseText, failureText } from "./governance/safety-store.js";
 import { boundaryPlanner } from "./brain/application.js";
@@ -1163,6 +1164,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const contentRenderers = brain.modules
       ? createContentRendererCache({
           modules: moduleMetadata,
+          inputs: () => moduleInputsStamp(config.brainPath),
           closing: closeBegun.signal,
           onFailure: (error) =>
             brainLog.emit({

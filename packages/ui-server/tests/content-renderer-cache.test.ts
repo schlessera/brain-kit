@@ -11,6 +11,7 @@ import {
   CONTENT_RENDERER_FAILURE_BACKOFF_MS,
   createContentRendererCache,
   linkRendererInvalidation,
+  moduleInputsStamp,
 } from "../src/brain/content-renderer-cache.js";
 import { createModuleMetadataCache, type ModuleMetadataCache } from "../src/brain/module-cache.js";
 import { createModuleRoutes } from "../src/routes/modules.js";
@@ -73,10 +74,12 @@ function brainDouble(root: string) {
   const brain: BrainClient = {
     async modules() {
       state.launches++;
+      // Like the CLI, it reads its inputs when it starts, not when it answers.
+      const read = enabled();
       const gate = state.gate;
       if (gate) await gate;
       if (state.fail) throw state.fail;
-      return { enabled: enabled(), available: [] };
+      return { enabled: read, available: [] };
     },
     async moduleSettings(_name: string, operation: string) {
       if (!["get", "validate", "preview"].includes(operation)) state.revision++;
@@ -98,6 +101,7 @@ function harness() {
   const metadata = createModuleMetadataCache(brain, root, { now: () => clock.now });
   const cache = createContentRendererCache({
     modules: metadata,
+    inputs: () => moduleInputsStamp(root),
     now: () => clock.now,
     onFailure: (error) => failures.push(error),
   });
@@ -362,6 +366,7 @@ test("a malformed module list is a failed lookup that backs off, not an unhandle
         return {} as Awaited<ReturnType<ModuleMetadataCache["list"]>>;
       },
     },
+    inputs: () => "",
     now: () => 0,
     onFailure: (error) => failures.push(error),
   });
@@ -369,4 +374,26 @@ test("a malformed module list is a failed lookup that backs off, not an unhandle
   expect(await cache.get()).toBeUndefined();
   expect(launches, "MALFORMED_LIST_BACKS_OFF").toBe(1);
   expect(failures).toHaveLength(1);
+});
+
+test("a status after an on-disk edit never joins a lookup that read the inputs before it", async () => {
+  const h = harness();
+  mkdirSync(join(h.root, "settings"));
+  writeFileSync(join(h.root, "settings", "voyage.json"), '{ "enabled": true }\n');
+  const gate = deferred();
+  h.state.gate = gate.promise;
+  // A slow lookup is in flight, as the boot warm behind the writer gate would be.
+  const before = h.status();
+  await Bun.sleep(0);
+  h.state.gate = undefined;
+  // `brain module disable` in a turn, or a pull, rewrites the settings meanwhile.
+  writeFileSync(join(h.root, "settings", "voyage.json"), '{ "enabled": false }\n');
+  const after = h.status();
+  gate.resolve();
+  expect((await before).contentRenderers).toEqual([renderer("voyage")]);
+  expect((await after).contentRenderers, "DISK_EDIT_SUPERSEDES_INFLIGHT_LOOKUP").toEqual([]);
+  expect(h.state.launches).toBe(2);
+  // Once settled, the next status is served from the metadata cache.
+  expect((await h.status()).contentRenderers).toEqual([]);
+  expect(h.state.launches).toBe(2);
 });

@@ -1,3 +1,5 @@
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { ContentRendererDeclaration } from "@schlessera/brain-ui-sdk";
 import { declaredContentRenderers } from "./content-renderers.js";
 import type { ModuleMetadataCache } from "./module-cache.js";
@@ -6,6 +8,48 @@ import type { ModuleMetadataCache } from "./module-cache.js";
 export const CONTENT_RENDERER_FAILURE_BACKOFF_MS = 30_000;
 
 type Declarations = ContentRendererDeclaration[];
+
+// What `brain module list` reads from the brain root: the configuration, the
+// package manifest, the lockfiles, and module state and saved settings in
+// `settings/<name>.json` (`readModuleSettings`, `packages/core/src/lib/module-settings.ts`).
+const ROOT_INPUTS = [
+  "brain.config.ts",
+  "brain.config.json",
+  "package.json",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+];
+
+function stamp(path: string): string {
+  try {
+    const stat = statSync(path);
+    return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  } catch {
+    return "-";
+  }
+}
+
+/**
+ * File metadata of the brain root's module inputs, without reading content or
+ * launching anything. It only decides whether a request may join a lookup
+ * already in flight; the metadata cache decides what is fresh.
+ */
+export function moduleInputsStamp(root: string): string {
+  const parts = ROOT_INPUTS.map((name) => `${name}=${stamp(join(root, name))}`);
+  const settings = join(root, "settings");
+  parts.push(`settings/=${stamp(settings)}`);
+  let names: string[] = [];
+  try {
+    names = readdirSync(settings)
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+  } catch {
+    // No settings directory: its stamp above records that.
+  }
+  for (const name of names) parts.push(`settings/${name}=${stamp(join(settings, name))}`);
+  return parts.join("\n");
+}
 
 /**
  * `/api/status`'s `contentRenderers` (#5698), read through the module metadata
@@ -22,6 +66,12 @@ type Declarations = ContentRendererDeclaration[];
  */
 export function createContentRendererCache(opts: {
   modules: Pick<ModuleMetadataCache, "list">;
+  /**
+   * The module inputs' stamp (`moduleInputsStamp`). A request joins the lookup
+   * in flight only while it is unchanged: an edit on disk, such as
+   * `brain module enable` in a turn or a pull, starts a fresh lookup.
+   */
+  inputs(): string;
   now?(): number;
   failureBackoffMs?: number;
   /** Called for the first failure after a success or boot, not per request or retry. */
@@ -36,7 +86,7 @@ export function createContentRendererCache(opts: {
 } {
   const now = opts.now ?? Date.now;
   const backoffMs = opts.failureBackoffMs ?? CONTENT_RENDERER_FAILURE_BACKOFF_MS;
-  let inflight: Promise<Declarations | undefined> | undefined;
+  let inflight: { inputs: string; run: Promise<Declarations | undefined> } | undefined;
   let failedAt: number | undefined;
   let failing = false;
 
@@ -51,14 +101,14 @@ export function createContentRendererCache(opts: {
       .then((result) => declaredContentRenderers(result.enabled))
       .then(
         (declarations) => {
-          if (inflight === run) {
+          if (inflight?.run === run) {
             failedAt = undefined;
             failing = false;
           }
           return declarations;
         },
         (error: unknown) => {
-          if (inflight === run) {
+          if (inflight?.run === run) {
             failedAt = now();
             if (!failing && !opts.closing?.aborted) opts.onFailure?.(error);
             failing = true;
@@ -67,7 +117,7 @@ export function createContentRendererCache(opts: {
         },
       );
     void run.finally(() => {
-      if (inflight === run) inflight = undefined;
+      if (inflight?.run === run) inflight = undefined;
     });
     return run;
   }
@@ -77,7 +127,10 @@ export function createContentRendererCache(opts: {
       // A request that is already gone starts nothing.
       if (signal?.aborted) return undefined;
       if (!inflight && failedAt !== undefined && now() - failedAt < backoffMs) return undefined;
-      const run = (inflight ??= start());
+      const inputs = opts.inputs();
+      // A lookup that started before an edit to the inputs read the old ones.
+      if (inflight?.inputs !== inputs) inflight = { inputs, run: start() };
+      const run = inflight.run;
       if (!signal) return run;
       return new Promise((resolve) => {
         const detach = () => resolve(undefined);
