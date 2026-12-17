@@ -265,7 +265,9 @@ describe("wiring", () => {
     const aptUpdateAt = setup.search(/sudo apt-get\b[^\n]*\supdate\b/);
     expect(aptUpdateAt, "APT_UPDATE_PRESENT").toBeGreaterThan(0);
     expect(reclaimAt).toBeLessThan(aptUpdateAt);
-    expect(setup.lastIndexOf('if [ "${1:-}" != "--native" ]; then', reclaimAt)).toBeGreaterThan(0);
+    expect(setup.lastIndexOf('if [ "$NATIVE_HOST" = false ]; then', reclaimAt)).toBeGreaterThan(0);
+    expect(setup).toContain("--native-host) NATIVE_HOST=true ;;");
+    expect(setup).toMatch(/--native\)\s+NATIVE_HOST=true/);
     // Overlapping reclaim and apt must wait and propagate non-zero exit from either (#5163).
     expect(setup, "RECLAIM_WAIT_AND_PROPAGATE").toContain('wait "$RECLAIM_PID"');
     expect(setup, "APT_STATUS_PROPAGATE").toContain(
