@@ -11,6 +11,7 @@ import { estimateTokens } from "../../lib/estimate-tokens.js";
 import type { LoadedModule } from "../../lib/module-types.js";
 import { lintModuleRenderers } from "../../lib/module-renderers.js";
 import { ModuleToolNameError } from "../../lib/module-tool-names.js";
+import { moduleCatalogue } from "../../lib/module-catalogue.js";
 
 const HELP = `brain module <list|lint|enable|disable|settings>
 
@@ -92,7 +93,8 @@ function moduleList(cli: CliContext): Record<string, unknown> {
   const { root, modules } = cli.brain;
   const enabled = enabledModuleRows(modules, moduleSkillInventory(root, modules));
   const enabledKeys = new Set(modules.map((m) => m.key));
-  const available = declaredModulePackages(root)
+  const declared = declaredModulePackages(root);
+  const available = declared
     .filter((key) => !enabledKeys.has(key))
     .map((key) => {
       const dir = resolve(root, "node_modules", key);
@@ -103,7 +105,7 @@ function moduleList(cli: CliContext): Record<string, unknown> {
       };
     });
 
-  return { enabled, available };
+  return { enabled, available, catalogue: moduleCatalogue([...declared, ...enabledKeys]) };
 }
 
 /** Recover independent settings without bypassing the loader's name uniqueness. */
@@ -320,9 +322,15 @@ export const moduleCommand: CoreCommand = {
 
     if (sub === "list") {
       // Inspect valid neighbors independently without running commands for a rejected config.
-      const result = cli.configError
-        ? { enabled: (await recoverConfiguredModules(cli)).entries, available: [] }
-        : moduleList(cli);
+      let result: Record<string, unknown>;
+      if (cli.configError) {
+        const { entries } = await recoverConfiguredModules(cli);
+        const known = [
+          ...declaredModulePackages(cli.brain.root),
+          ...entries.map((entry) => String(entry.key)),
+        ];
+        result = { enabled: entries, available: [], catalogue: moduleCatalogue(known) };
+      } else result = moduleList(cli);
       emit(cli.json, result, () => {
         const enabled = result.enabled as Array<{
           name: string;
