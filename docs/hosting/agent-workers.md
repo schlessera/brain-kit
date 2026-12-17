@@ -1176,6 +1176,26 @@ voice profile; dictation remains interactive. Autonomous turns do not load this
 policy. Check an edit with `brain policy check --json`; a valid check does not
 imply budget, scope, network, outward or provider enforcement is active.
 
+### Directories the server cannot read (#5700)
+
+Every maintenance launch collects the brain's `.gitattributes` files before it
+starts. A directory below the brain root that the server's user cannot list or
+search is skipped rather than failing the launch, so one directory created by
+another user (for example by a deployment step) no longer stops the hourly
+scratch prune, the version probe or `brain` commands. Git in the worker reads
+attributes only from the frozen copy, so `.gitattributes` files inside a
+skipped directory apply to nothing; its tracked files are neither masked nor
+read as deleted. An unreadable brain root, or any other error, still refuses
+the launch.
+
+Each launch that skips a directory logs one `WARN` naming every skipped path
+and its error code. While the latest launch in the server process skipped any,
+`/api/status` carries them as `runtime.workerHost.unreadableSubtrees`
+([contract](../integration-contract/http.md#unreadable-brain-subtrees-additive-5700))
+and the app shows a standing notice above the composer. Make the directories
+readable by the server's user; the next launch that skips nothing removes the
+entry.
+
 ## Per-turn scope caps (#1670)
 
 Hosted interactive turns use the frozen admitted policy's scope fields. Built-in

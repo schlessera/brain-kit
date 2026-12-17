@@ -114,6 +114,8 @@ export function createHostExecution(options: {
   workerHost?: () => WorkerHostProbe | undefined;
   /** Launch-qualification diagnostics (#4301). */
   privateStateEvents?: import("./host-boundary.js").HostBoundaryOptions["privateStateEvents"];
+  /** Unreadable subtrees each maintenance launch's attribute walk skipped (#5700). */
+  unreadableSubtrees?: import("./host-boundary.js").HostBoundaryOptions["unreadableSubtrees"];
 }): HostExecution {
   assertOperationalStateOutsideBrain(options);
   let gate: WriterGate | null = null;
@@ -157,6 +159,7 @@ export function createHostExecution(options: {
     ...(options.requireGate ? { requireGate: true } : {}),
     ...(options.workerHost ? { workerHost: options.workerHost } : {}),
     ...(options.privateStateEvents ? { privateStateEvents: options.privateStateEvents } : {}),
+    ...(options.unreadableSubtrees ? { unreadableSubtrees: options.unreadableSubtrees } : {}),
     gate: () => gate,
     history: () => (manifests ? manifests.hasHistory() : history),
   });

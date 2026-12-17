@@ -31,7 +31,11 @@ import {
 
 import type { Logger } from "@opentelemetry/api-logs";
 
+import type { UnreadableSubtree } from "../brain/maintenance-git.js";
 import type { SyncRuntimeStatus } from "./sync-runtime.js";
+
+/** How many skipped paths the status names; the rest are counted (#5700 ruling). */
+const UNREADABLE_SUBTREES_SHOWN = 20;
 
 type RuntimeObserved = Extract<BackendActivityEvent, { kind: "runtime_observed" }>;
 type AuthFailure = Extract<BackendActivityEvent, { kind: "auth_failure" }>;
@@ -150,6 +154,12 @@ export interface RuntimeStatus {
    * warning.
    */
   recordGoverned(status: GovernedStatus): void;
+  /**
+   * The unreadable subtrees a maintenance launch skipped (#5700): replaces
+   * the entry, bounded to the first 20 paths and a count of the rest, and
+   * removes it when the launch skipped nothing. The launch logs the WARN.
+   */
+  recordUnreadableSubtrees(skipped: readonly UnreadableSubtree[], at?: Date): void;
   snapshot(): RuntimeStatusSnapshot;
 }
 
@@ -317,6 +327,19 @@ export function createRuntimeStatus(
             },
       );
     },
+    recordUnreadableSubtrees(skipped, at = now()) {
+      if (!skipped.length) {
+        delete workerHost.unreadableSubtrees;
+        return;
+      }
+      workerHost.unreadableSubtrees = {
+        checkedAt: at.toISOString(),
+        paths: skipped
+          .slice(0, UNREADABLE_SUBTREES_SHOWN)
+          .map(({ path, code }) => ({ path, code })),
+        more: Math.max(0, skipped.length - UNREADABLE_SUBTREES_SHOWN),
+      };
+    },
     snapshot() {
       return {
         boot,
@@ -324,7 +347,8 @@ export function createRuntimeStatus(
         workerHost.restricted ||
         workerHost.rootServer ||
         workerHost.limits ||
-        workerHost.governed
+        workerHost.governed ||
+        workerHost.unreadableSubtrees
           ? { workerHost: { ...workerHost } }
           : {}),
         ...(lastObserved ? { lastObserved } : {}),

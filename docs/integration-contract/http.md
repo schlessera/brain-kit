@@ -915,6 +915,30 @@ server is not refused for running as root
 The app shows a standing notice above the composer while it is present.
 Clients must tolerate it being absent.
 
+<a id="unreadable-brain-subtrees-additive-5700"></a>
+
+### Unreadable brain subtrees (additive, 0.46.0, #5700)
+
+`WorkerHostStatus` gains optional `unreadableSubtrees: { checkedAt, paths,
+more }`. Every maintenance launch collects the brain's `.gitattributes` files
+by walking its startup view. A directory below the brain root that the
+server's user cannot list or search (`EACCES` or `EPERM`) is skipped instead of
+failing the launch, and its subtree contributes no attributes: Git in the
+worker reads them only from the frozen attribute tree. The root itself, and
+any other error, still refuse the launch. Each launch in the server process
+replaces the entry with the subtrees it skipped: `paths` names at most 20, in
+walk order, as `{ path, code }` with `path` relative to the brain root and
+`code` `EACCES` or `EPERM`, and `more` counts the rest. `checkedAt` is the ISO
+time of that launch's walk. A launch that skips nothing removes the entry. It
+is held in memory only: after a restart the next launch reports it again.
+Each launch that skips anything also logs one `WARN` naming every skipped
+path and its code; launches from the cron process log that `WARN` only. It
+appears on `GET /api/status` as `runtime.workerHost.unreadableSubtrees` and in
+the answer of `POST /api/status/worker-host`. No governance event is recorded
+([maintainer ruling](https://github.com/schlessera/brain-kit/issues/5700)).
+The app shows a standing notice above the composer while it is present.
+Clients must tolerate it being absent.
+
 ### Verified worker identity (additive, #1677)
 
 Successful worker-host checks may include `identity: "separate_uid"` and

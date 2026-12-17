@@ -1683,6 +1683,10 @@ Original fragment identities remain available at this entry point.
 
 - [Root server warning (additive, #1638)](integration-contract/http.md#root-server-warning-additive-1638).
 
+<a id="unreadable-brain-subtrees-additive-5700"></a>
+
+- [Unreadable brain subtrees (additive, 0.46.0, #5700)](integration-contract/http.md#unreadable-brain-subtrees-additive-5700).
+
 <a id="governed-availability-additive-1648"></a>
 
 - [Governed availability and host execution (additive, #1648)](integration-contract/http.md#governed-availability-additive-1648).

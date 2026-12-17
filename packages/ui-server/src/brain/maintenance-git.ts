@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -175,11 +176,46 @@ export async function privateGitSources(
   return owned;
 }
 
+/** A subtree the attribute walk skipped: its brain-relative path and the error that hid it (#5700). */
+export interface UnreadableSubtree {
+  path: string;
+  code: "EACCES" | "EPERM";
+}
+
+/**
+ * Called after every attribute walk with the subtrees it skipped, `[]` when
+ * it skipped none, so a reader can replace what it holds.
+ */
+export type UnreadableSubtreesReport = (skipped: readonly UnreadableSubtree[]) => void;
+
+/** One WARN per launch that skipped anything, naming every path; then the report. */
+function reportUnreadableSubtrees(
+  skipped: readonly UnreadableSubtree[],
+  log: import("@opentelemetry/api-logs").Logger | undefined,
+  report: UnreadableSubtreesReport | undefined,
+) {
+  if (skipped.length)
+    log?.emit({
+      severityText: "WARN",
+      body:
+        `maintenance skipped ${skipped.length} unreadable director${skipped.length === 1 ? "y" : "ies"} ` +
+        `in the brain while collecting Git attributes: ${skipped.map(({ path, code }) => `${path} (${code})`).join(", ")}. ` +
+        "Maintenance still runs, but .gitattributes files inside them are not applied. " +
+        "Make them readable by the server's user.",
+      attributes: {
+        "maintenance.unreadable_count": skipped.length,
+        "maintenance.unreadable_paths": skipped.map(({ path }) => path).join(","),
+      },
+    });
+  report?.(skipped);
+}
+
 export async function prepareMaintenanceGit(
   command: MaintenanceCommand,
   outputs: Awaited<ReturnType<typeof prepareMaintenanceOutput>>,
   signal?: AbortSignal,
   log?: import("@opentelemetry/api-logs").Logger,
+  unreadable?: UnreadableSubtreesReport,
 ): Promise<MaintenanceCommand["git"]> {
   signal?.throwIfAborted();
   const binary = Bun.which("git") ?? undefined;
@@ -193,8 +229,11 @@ export async function prepareMaintenanceGit(
       ? !privateInputs.repository
       : !lstatSync(metadata, { throwIfNoEntry: false })?.isDirectory() ||
         !existsSync(join(metadata, "config"))
-  )
+  ) {
+    // Nothing is walked without Git metadata, so this launch skipped nothing.
+    unreadable?.([]);
     return undefined;
+  }
   if (!binary) throw new Error("maintenance needs Git");
   // Every preparation and the final launch must restore this exact selected
   // executable before readonly runtime mounts make missing parents immutable.
@@ -285,17 +324,32 @@ export async function prepareMaintenanceGit(
   // Work-tree attribute bytes come from the private collection or the
   // immutable copy; `.git` and `node_modules` are never entered.
   const attributes = privateInputs ? privateInputs.attributes : [];
+  const skipped: UnreadableSubtree[] = [];
   if (!privateInputs)
     (function collect(path: string, prefix: string) {
-      for (const name of readdirSync(path)) {
-        if (name === ".git" || name === "node_modules") continue;
-        const child = join(path, name),
-          info = lstatSync(child);
+      const children: [name: string, info: Stats][] = [];
+      try {
+        for (const name of readdirSync(path))
+          if (name !== ".git" && name !== "node_modules")
+            children.push([name, lstatSync(join(path, name))]);
+      } catch (error) {
+        // A directory below the root that this user cannot list or search
+        // restricts only its own subtree (#5700). Git in the worker reads
+        // attributes from the frozen tree, so it contributes none. The root
+        // itself and every other failure still refuse the launch.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (!prefix || (code !== "EACCES" && code !== "EPERM")) throw error;
+        skipped.push({ path: prefix.slice(0, -1), code });
+        return;
+      }
+      for (const [name, info] of children) {
+        const child = join(path, name);
         if (name === ".gitattributes" && info.isFile())
           attributes.push({ path: prefix + name, data: readFileSync(child, "utf8") });
         else if (info.isDirectory()) collect(child, `${prefix}${name}/`);
       }
     })(outputs.view.root, "");
+  reportUnreadableSubtrees(skipped, log, unreadable);
   // One launch writes every object through the frozen adapter. Its deadline
   // is the sum of the per-object launches it replaces (#2622).
   const directories = new Set(
