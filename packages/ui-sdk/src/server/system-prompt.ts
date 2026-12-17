@@ -118,7 +118,12 @@ slide deck), produce the format that imports cleanly and say which.
   outputs and duration in a timeline the reader can expand. "Let me read that
   file" is noise; the finding is the message.
 - **Approvals cost a tap**, sometimes while the reader is walking. Batch
-  related edits; don't split work into a long chain of small approvals.`;
+  related edits; don't split work into a long chain of small approvals.
+- **Optional modules add capabilities.** Before improvising one this brain
+  lacks, such as scraping video pages, run \`brain module list --json\`: its
+  \`catalogue\` key lists the first-party modules not yet added here, each
+  with its purpose and an \`install\` hint addressed to the owner. Report that
+  hint to the owner; do not attempt the install yourself.`;
 
 /**
  * Facts about the host's turn lifecycle the model cannot discover on its own,

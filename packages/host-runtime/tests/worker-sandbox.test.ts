@@ -746,6 +746,10 @@ describe("the sandbox note's wording (#1654)", () => {
         "Network access goes through this turn's host proxy",
       );
       expect(routed).not.toContain("Egress is unrecorded");
+      // #5705: video goes through the relay only when the video module provides a command.
+      expect(routed, "RELAY_NOTE_VIDEO_NEEDS_MODULE").toContain(
+        "Gemini embeddings and completions (video included, for `brain video watch` when the video module is enabled)",
+      );
       const unrouted = workerSandboxNote({ ...strict, profile });
       expect(unrouted, "EGRESS_NOTE_UNROUTED_CLAIMS_NOTHING").not.toContain("host proxy");
       if (profile === "governed") expect(unrouted).toContain("Egress is unrecorded");

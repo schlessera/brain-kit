@@ -301,6 +301,7 @@ import { boundaryPlanner } from "./brain/application.js";
 import { createIndexBatch } from "./brain/index-batch.js";
 import { INDEX_READ_ROUTES, indexReadBarrier } from "./routes/index-barrier.js";
 import { createHostExecution } from "./brain/host-execution.js";
+import type { UnreadableSubtree, UnreadableSubtreesReport } from "./brain/maintenance-git.js";
 import { ensureIndexDirectory, retireLegacyIndex } from "./brain/index-directory.js";
 import { createGovernedTurns } from "./brain/governed-turn.js";
 import { createProviderExposures } from "./brain/provider-exposure.js";
@@ -322,6 +323,7 @@ import { createJevClient, createTurnClassifier } from "./classification/index.js
 import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
 import type { KeytermSettings } from "./voice/keyterm-builder.js";
 import { createObservability, type Observability } from "./observability/index.js";
+import { requestLogMiddleware } from "./middleware/request-log.js";
 import { isSameOriginRequest, originPolicy } from "./middleware/origin.js";
 import { compressMiddleware } from "./middleware/compress.js";
 import type { AppEnv } from "./app-env.js";
@@ -844,6 +846,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let onPrivateStateEvent: (event: WorkerPrivateStateEvent, at?: number) => void = (event) => {
       bootPrivateStateEvents.push({ event, at: Date.now() });
     };
+    // Bound once Activity exists, like the events above: a boot launch's walk
+    // is kept and recorded then, so its skipped subtrees are not lost (#5700).
+    let bootUnreadable: { skipped: readonly UnreadableSubtree[]; at: Date } | undefined;
+    let onUnreadableSubtrees: UnreadableSubtreesReport = (skipped) => {
+      bootUnreadable = { skipped, at: new Date() };
+    };
     const hostExecution = createHostExecution({
       nativeManager,
       nativeMaskPaths,
@@ -867,6 +875,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       log: brainLog,
       workerHost: latestOrdinary,
       privateStateEvents: (event) => onPrivateStateEvent(event),
+      unreadableSubtrees: (skipped) => onUnreadableSubtrees(skipped),
     });
     disposal.own("host-execution", () => hostExecution.release());
     // Gate releases commit off the event loop (#2850): every one lands first.
@@ -1297,6 +1306,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       });
     };
     for (const { event, at } of bootPrivateStateEvents.splice(0)) onPrivateStateEvent(event, at);
+    onUnreadableSubtrees = (skipped) => activity.runtime.recordUnreadableSubtrees(skipped);
+    if (bootUnreadable)
+      activity.runtime.recordUnreadableSubtrees(bootUnreadable.skipped, bootUnreadable.at);
+    bootUnreadable = undefined;
     disposal.own("activity", () => activity.close());
     activity.runtime.setBoot(runtimeProbes);
     const cron = createCronScheduler({ db });
@@ -2370,33 +2383,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
 
     // Request logging through the observability layer, so BRAIN_UI_LOG_LEVEL
     // governs it like every other emission (hono's logger() wrote raw console
-    // lines no threshold or consumer swap could touch). Path only — never the
-    // query string or body. /api/health is skipped: the Docker healthcheck
-    // polls it and would drown everything else out.
-    const httpLog = observability.logger("http");
-    app.use("*", async (c, next) => {
-      if (c.req.path === "/api/health") return next();
-      const startedAt = Date.now();
-      await next();
-      const principal = c.get("principal");
-      httpLog.emit({
-        severityText: "INFO",
-        body: "request",
-        attributes: {
-          method: c.req.method,
-          // Never record a bearer URL sent to the wrong listener.
-          path: c.req.path.startsWith("/s/") ? "/s/[redacted]" : c.req.path,
-          status: c.res.status,
-          "duration.ms": Date.now() - startedAt,
-          ...(principal
-            ? {
-                "auth.principal.id": principal.id,
-                "auth.principal.label": principal.label,
-              }
-            : {}),
-        },
-      });
-    });
+    // lines no threshold or consumer swap could touch). A successful, fast
+    // answer on a poll path (/api/health, /api/vpn-check) is not logged: those
+    // polls would drown everything else out (#5701).
+    app.use("*", requestLogMiddleware({ log: observability.logger("http") }));
 
     // A genuine WebSocket upgrade must remain free of response-header middleware:
     // its browser authentication happens inside the route handler below. A plain

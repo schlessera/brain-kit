@@ -977,6 +977,62 @@ export default defineConfig({ modules: { "./modules/stub": {}, "./modules/empty"
         expect(out.available).toEqual([
           { key: "@schlessera/brain-module-example", description: null, enabled: false },
         ]);
+        // No first-party module is declared, so the catalogue lists all of them.
+        expect(out.catalogue.map((entry: { key: string }) => entry.key)).toContain(
+          "@schlessera/brain-module-video",
+        );
+      } finally {
+        cleanup(brain);
+      }
+    }));
+
+  test.concurrent("lists undeclared first-party modules under catalogue, never available", () =>
+    withCliSlot(async () => {
+      const brain = makeTempBrain({ empty: true });
+      try {
+        const video = {
+          key: "@schlessera/brain-module-video",
+          description: "Opt-in Gemini video understanding for brain-kit",
+          install:
+            "In the brain repository, run `bun add @schlessera/brain-module-video`, then use `/brain-module` to configure and enable it.",
+        };
+        writeFileSync(join(brain, "package.json"), JSON.stringify({ dependencies: {} }));
+        const without = await runCli(brain, ["module", "list", "--json"]);
+        expect(without.code, without.stderr).toBe(0);
+        const before = JSON.parse(without.stdout);
+        expect(before.available, "CATALOGUE_NOT_AVAILABLE").toEqual([]);
+        expect(before.catalogue, "UNDECLARED_VIDEO_IN_CATALOGUE").toContainEqual(video);
+        expect(before.catalogue).toHaveLength(7);
+
+        writeFileSync(
+          join(brain, "package.json"),
+          JSON.stringify({ dependencies: { [video.key]: "^1.0.0" } }),
+        );
+        const declared = await runCli(brain, ["module", "list", "--json"]);
+        expect(declared.code, declared.stderr).toBe(0);
+        const after = JSON.parse(declared.stdout);
+        expect(after.available).toMatchObject([{ key: video.key, enabled: false }]);
+        expect(
+          after.catalogue.map((entry: { key: string }) => entry.key),
+          "DECLARED_VIDEO_LEAVES_CATALOGUE",
+        ).not.toContain(video.key);
+        expect(after.catalogue).toHaveLength(6);
+        expect(Object.keys(after)).toEqual(["enabled", "available", "catalogue"]);
+      } finally {
+        cleanup(brain);
+      }
+    }));
+
+  test.concurrent("plain module list output does not show the catalogue", () =>
+    withCliSlot(async () => {
+      const brain = makeTempBrain({ empty: true });
+      try {
+        writeFileSync(join(brain, "package.json"), JSON.stringify({ dependencies: {} }));
+        const { stdout, code, stderr } = await runCli(brain, ["module", "list", "--human"]);
+        expect(code, stderr).toBe(0);
+        expect(stdout, "PLAIN_LIST_UNCHANGED").toBe(
+          "Enabled modules:\n  (none)\n\nAvailable (declared but not enabled):\n  (none)\n",
+        );
       } finally {
         cleanup(brain);
       }
