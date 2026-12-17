@@ -148,11 +148,25 @@ export function proofProblems(
 /** Complete discovery expands unknown/global inputs; root product tests accompany package changes.
  * The tooling root runs only in a global plan, or as the fast tooling tests the plan selected:
  * verify leaves those to unit proof whenever unit proof is selected. */
-export function unitFiles(plan: CheckPlan, root: string, shard = "1/1"): string[] {
+export function unitFiles(
+  plan: CheckPlan,
+  root: string,
+  shard = "1/1",
+  discoveredCache?: Map<string, string[]>,
+): string[] {
   if (!plan.local.fullTests) throw new Error("Unit proof was not selected");
   const explicit = !plan.global && plan.unitTests;
-  const discovered = discoverTests(
-    root,
+  const discover = (roots: readonly string[]) => {
+    if (!discoveredCache) return discoverTests(root, roots);
+    const key = roots.join("\0");
+    let cached = discoveredCache.get(key);
+    if (!cached) {
+      cached = discoverTests(root, roots);
+      discoveredCache.set(key, cached);
+    }
+    return cached;
+  };
+  const discovered = discover(
     explicit || plan.global
       ? TEST_ROOTS
       : ["tests", ...plan.affected.map((dir) => `packages/${dir}`)],
@@ -160,10 +174,12 @@ export function unitFiles(plan: CheckPlan, root: string, shard = "1/1"): string[
   const tooling =
     explicit || plan.global
       ? []
-      : discoverTests(root, [TOOLING_ROOT]).filter((file) => plan.tests.includes(file));
+      : discover([TOOLING_ROOT]).filter((file) => plan.tests.includes(file));
   const files = explicit ? plan.unitTests! : [...discovered, ...tooling].sort();
+  const discoveredSet = new Set(discovered);
+  const toolingSet = new Set(tooling);
   if (
-    files.some((file) => !discovered.includes(file) && !tooling.includes(file)) ||
+    files.some((file) => !discoveredSet.has(file) && !toolingSet.has(file)) ||
     new Set(files).size !== files.length
   )
     throw new Error("Invalid selected unit inventory");

@@ -333,18 +333,740 @@ const functionOf = (node: ts.Node): ts.Node => {
  * loop around it, so a site is the innermost sleeping loop.
  */
 const CLOCK_CALL = /\b(?:Date|performance)(?:\s|\/\*[\s\S]*?\*\/)*\.(?:\s|\/\*[\s\S]*?\*\/)*now\b/;
+const BROWSER_IMPORT_SPEC =
+  /["'`](?:playwright(?:-core)?|@playwright\/test|puppeteer(?:-core)?)["'`]/;
+
+const helperTranspilers = {
+  ts: new Bun.Transpiler({ loader: "ts" }),
+  tsx: new Bun.Transpiler({ loader: "tsx", tsconfig: { compilerOptions: { jsx: "react" } } }),
+};
+
+const isIdentStart = (c: number) =>
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36;
+const isIdentPart = (c: number) =>
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+
+const REGEX_PRE_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "instanceof",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+]);
+
+/** Skips whitespace and JS comments from `pos`, returning the index of the next token. */
+function skipTrivia(text: string, pos: number): number {
+  const n = text.length;
+  let i = pos;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = text.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        i = close === -1 ? n : close + 2;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+const REGEX_PRE_PUNCT = new Set([
+  40, 91, 123, 44, 59, 58, 63, 61, 33, 126, 43, 45, 42, 37, 60, 62, 38, 124, 94,
+]);
+
+function scanRegexEnd(text: string, slashPos: number): number {
+  const n = text.length;
+  let i = slashPos + 1;
+  let inClass = false;
+  while (i < n) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92) {
+      i += 2;
+      continue;
+    }
+    if (ch === 91) inClass = true;
+    else if (ch === 93) inClass = false;
+    else if (ch === 47 && !inClass) {
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      return i;
+    } else if (ch === 10 || ch === 13) return -1;
+    i++;
+  }
+  return -1;
+}
+
+/**
+ * Finds the closing delimiter matching `openChar` (`(` or `{`) at `openPos` in valid JS output
+ * from `Bun.Transpiler.transformSync`, skipping strings, template literals, comments and regexes.
+ * Returns `-1` on any ambiguity so callers fail closed to full `parse()`.
+ */
+function findMatchingDelimiter(
+  text: string,
+  openPos: number,
+  openChar: number,
+  closeChar: number,
+): number {
+  const n = text.length;
+  let depth = 0;
+  let i = openPos;
+  let regexAllowed = true;
+  let prevWasRParen = false;
+  const tplStack: number[] = [];
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c <= 32) {
+      i++;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          i++;
+          break;
+        }
+        if (ch === 10 || ch === 13) return -1;
+        i++;
+      }
+      regexAllowed = false;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 96 || (c === 125 && tplStack.length > 0 && tplStack[tplStack.length - 1] === 0)) {
+      if (c === 125) tplStack.pop();
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          i++;
+          regexAllowed = false;
+          prevWasRParen = false;
+          break;
+        }
+        if (ch === 36 && text.charCodeAt(i + 1) === 123) {
+          tplStack.push(0);
+          i += 2;
+          regexAllowed = true;
+          prevWasRParen = false;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = text.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        if (close === -1) return -1;
+        i = close + 2;
+        continue;
+      }
+      if (regexAllowed) {
+        const end = scanRegexEnd(text, i);
+        if (end < 0) return -1;
+        i = end;
+        regexAllowed = false;
+        prevWasRParen = false;
+        continue;
+      }
+      if (prevWasRParen) return -1;
+      i += next === 61 ? 2 : 1;
+      regexAllowed = true;
+      prevWasRParen = false;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      regexAllowed = i - start <= 10 && REGEX_PRE_KEYWORDS.has(text.slice(start, i));
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 123 && tplStack.length > 0) tplStack[tplStack.length - 1]!++;
+    else if (c === 125 && tplStack.length > 0) tplStack[tplStack.length - 1]!--;
+    if (c === openChar) depth++;
+    else if (c === closeChar) {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    prevWasRParen = c === 41;
+    regexAllowed = REGEX_PRE_PUNCT.has(c);
+    i++;
+  }
+  return -1;
+}
+
+const COMPOUND_STMT_KEYWORDS = new Set(["do", "switch", "with", "function", "class"]);
+
+/**
+ * Whether `text.slice(start, end)` (valid JS from `Bun.Transpiler.transformSync`) contains a
+ * real relational comparison operator (`<`, `<=`, `>`, `>=`) outside strings, templates,
+ * comments, regexes, arrow functions (`=>`), and bit shifts (`<<`, `>>`, `>>>`).
+ * Fails closed to `true` on any lexical ambiguity.
+ */
+function hasRealComparison(text: string, start: number, end: number): boolean {
+  let i = start;
+  let regexAllowed = true;
+  let prevWasRParen = false;
+  const tplStack: number[] = [];
+  while (i < end) {
+    const c = text.charCodeAt(i);
+    if (c <= 32) {
+      i++;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      i++;
+      while (i < end) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          i++;
+          break;
+        }
+        if (ch === 10 || ch === 13) return true;
+        i++;
+      }
+      regexAllowed = false;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 96 || (c === 125 && tplStack.length > 0 && tplStack[tplStack.length - 1] === 0)) {
+      if (c === 125) tplStack.pop();
+      i++;
+      while (i < end) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          i++;
+          regexAllowed = false;
+          prevWasRParen = false;
+          break;
+        }
+        if (ch === 36 && text.charCodeAt(i + 1) === 123) {
+          tplStack.push(0);
+          i += 2;
+          regexAllowed = true;
+          prevWasRParen = false;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = text.indexOf("\n", i + 2);
+        i = nl === -1 || nl >= end ? end : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        if (close === -1 || close >= end) return true;
+        i = close + 2;
+        continue;
+      }
+      if (regexAllowed) {
+        const reEnd = scanRegexEnd(text, i);
+        if (reEnd < 0 || reEnd > end) return true;
+        i = reEnd;
+        regexAllowed = false;
+        prevWasRParen = false;
+        continue;
+      }
+      if (prevWasRParen) return true;
+      i += next === 61 ? 2 : 1;
+      regexAllowed = true;
+      prevWasRParen = false;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      const idStart = i;
+      i++;
+      while (i < end && isIdentPart(text.charCodeAt(i))) i++;
+      regexAllowed = i - idStart <= 10 && REGEX_PRE_KEYWORDS.has(text.slice(idStart, i));
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 123 && tplStack.length > 0) tplStack[tplStack.length - 1]!++;
+    else if (c === 125 && tplStack.length > 0) tplStack[tplStack.length - 1]!--;
+    if (c === 61 /* '=' */ && text.charCodeAt(i + 1) === 62 /* '>' */) {
+      // Arrow function `=>`: not a greater-than comparison.
+      i += 2;
+      regexAllowed = true;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 60 /* '<' */) {
+      if (text.charCodeAt(i + 1) === 60 /* '<<' */) {
+        i += text.charCodeAt(i + 2) === 61 ? 3 : 2;
+        regexAllowed = true;
+        prevWasRParen = false;
+        continue;
+      }
+      return true;
+    }
+    if (c === 62 /* '>' */) {
+      if (text.charCodeAt(i + 1) === 62 /* '>>' or '>>>' */) {
+        i += 2;
+        if (text.charCodeAt(i) === 62) i++;
+        if (text.charCodeAt(i) === 61) i++;
+        regexAllowed = true;
+        prevWasRParen = false;
+        continue;
+      }
+      return true;
+    }
+    prevWasRParen = c === 41;
+    regexAllowed = REGEX_PRE_PUNCT.has(c);
+    i++;
+  }
+  return false;
+}
+
+/**
+ * Finds the end index of a single statement (without outer `{ ... }`) emitted by
+ * `Bun.Transpiler.transformSync` starting at `pos`. Handles simple expression/control
+ * statements ending in `;` at delimiter depth 0, `if (...) <stmt> [else <stmt>]`,
+ * `for (...) <stmt>`, `while (...) <stmt>`, and `try { ... } [catch ...] [finally ...]`.
+ * Returns `-1` on any ambiguity so callers fail closed to full `parse()`.
+ */
+function findSingleStatementEnd(text: string, pos: number, maxDepth = 4): number {
+  const n = text.length;
+  let i = pos;
+  const first = text.charCodeAt(i);
+  if (first === 59 /* ';' */) return i + 1;
+  if (first === 123 /* '{' */) return findMatchingDelimiter(text, i, 123, 125);
+  if (isIdentStart(first)) {
+    let endKw = i + 1;
+    while (endKw < n && isIdentPart(text.charCodeAt(endKw))) endKw++;
+    const kw = text.slice(i, endKw);
+    if (kw === "if") {
+      if (maxDepth <= 0) return -1;
+      const condPos = skipTrivia(text, endKw);
+      if (text.charCodeAt(condPos) !== 40 /* '(' */) return -1;
+      const condEnd = findMatchingDelimiter(text, condPos, 40, 41);
+      if (condEnd < 0) return -1;
+      const thenPos = skipTrivia(text, condEnd);
+      const thenEnd = findSingleStatementEnd(text, thenPos, maxDepth - 1);
+      if (thenEnd < 0) return -1;
+      const after = skipTrivia(text, thenEnd);
+      if (
+        text.charCodeAt(after) === 101 /* 'e' */ &&
+        text.slice(after, after + 4) === "else" &&
+        !isIdentPart(text.charCodeAt(after + 4))
+      ) {
+        const elsePos = skipTrivia(text, after + 4);
+        return findSingleStatementEnd(text, elsePos, maxDepth - 1);
+      }
+      return thenEnd;
+    }
+    if (kw === "for" || kw === "while") {
+      if (maxDepth <= 0) return -1;
+      let headPos = skipTrivia(text, endKw);
+      if (
+        kw === "for" &&
+        text.charCodeAt(headPos) === 97 /* 'a' */ &&
+        text.slice(headPos, headPos + 5) === "await" &&
+        !isIdentPart(text.charCodeAt(headPos + 5))
+      ) {
+        headPos = skipTrivia(text, headPos + 5);
+      }
+      if (text.charCodeAt(headPos) !== 40 /* '(' */) return -1;
+      const headEnd = findMatchingDelimiter(text, headPos, 40, 41);
+      if (headEnd < 0) return -1;
+      return findSingleStatementEnd(text, skipTrivia(text, headEnd), maxDepth - 1);
+    }
+    if (kw === "try") {
+      if (maxDepth <= 0) return -1;
+      const tryBlock = skipTrivia(text, endKw);
+      if (text.charCodeAt(tryBlock) !== 123 /* '{' */) return -1;
+      let cur = findMatchingDelimiter(text, tryBlock, 123, 125);
+      if (cur < 0) return -1;
+      let next = skipTrivia(text, cur);
+      if (
+        text.charCodeAt(next) === 99 /* 'c' */ &&
+        text.slice(next, next + 5) === "catch" &&
+        !isIdentPart(text.charCodeAt(next + 5))
+      ) {
+        let catchBody = skipTrivia(text, next + 5);
+        if (text.charCodeAt(catchBody) === 40 /* '(' */) {
+          const paramEnd = findMatchingDelimiter(text, catchBody, 40, 41);
+          if (paramEnd < 0) return -1;
+          catchBody = skipTrivia(text, paramEnd);
+        }
+        if (text.charCodeAt(catchBody) !== 123 /* '{' */) return -1;
+        cur = findMatchingDelimiter(text, catchBody, 123, 125);
+        if (cur < 0) return -1;
+        next = skipTrivia(text, cur);
+      }
+      if (
+        text.charCodeAt(next) === 102 /* 'f' */ &&
+        text.slice(next, next + 7) === "finally" &&
+        !isIdentPart(text.charCodeAt(next + 7))
+      ) {
+        const finBody = skipTrivia(text, next + 7);
+        if (text.charCodeAt(finBody) !== 123 /* '{' */) return -1;
+        cur = findMatchingDelimiter(text, finBody, 123, 125);
+        if (cur < 0) return -1;
+      }
+      return cur;
+    }
+    if (COMPOUND_STMT_KEYWORDS.has(kw)) return -1;
+  }
+  let depth = 0;
+  let regexAllowed = true;
+  let prevWasRParen = false;
+  const tplStack: number[] = [];
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c <= 32) {
+      i++;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          i++;
+          break;
+        }
+        if (ch === 10 || ch === 13) return -1;
+        i++;
+      }
+      regexAllowed = false;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 96 || (c === 125 && tplStack.length > 0 && tplStack[tplStack.length - 1] === 0)) {
+      if (c === 125) tplStack.pop();
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          i++;
+          regexAllowed = false;
+          prevWasRParen = false;
+          break;
+        }
+        if (ch === 36 && text.charCodeAt(i + 1) === 123) {
+          tplStack.push(0);
+          i += 2;
+          regexAllowed = true;
+          prevWasRParen = false;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = text.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        if (close === -1) return -1;
+        i = close + 2;
+        continue;
+      }
+      if (regexAllowed) {
+        const end = scanRegexEnd(text, i);
+        if (end < 0) return -1;
+        i = end;
+        regexAllowed = false;
+        prevWasRParen = false;
+        continue;
+      }
+      if (prevWasRParen) return -1;
+      i += next === 61 ? 2 : 1;
+      regexAllowed = true;
+      prevWasRParen = false;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      regexAllowed = i - start <= 10 && REGEX_PRE_KEYWORDS.has(text.slice(start, i));
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 123 && tplStack.length > 0) tplStack[tplStack.length - 1]!++;
+    else if (c === 125 && tplStack.length > 0) tplStack[tplStack.length - 1]!--;
+    if (c === 40 || c === 91 || c === 123) depth++;
+    else if (c === 41 || c === 93 || c === 125) {
+      if (depth === 0) return -1;
+      depth--;
+    } else if (c === 59 /* ';' */ && depth === 0) {
+      return i + 1;
+    }
+    prevWasRParen = c === 41;
+    regexAllowed = REGEX_PRE_PUNCT.has(c);
+    i++;
+  }
+  return -1;
+}
+
+/**
+ * Sound lexical pre-filter for `deadlineLoops`: transpiles to clean JS (stripping comments,
+ * types and JSX) and returns `false` only when it proves no `for`/`while`/`do` loop in the
+ * file can match either a clock-bounded deadline loop or an attempt-polling loop. Any
+ * ambiguity or transpile failure fails closed to `true` so full `parse()` runs.
+ */
+function mayHaveDeadlineOrAttemptLoop(file: string, rawText: string, hasClock: boolean): boolean {
+  if (hasAsciiUnicodeEscape(rawText)) return true;
+  let text: string;
+  try {
+    const tx = /\.tsx$/i.test(file) ? helperTranspilers.tsx : helperTranspilers.ts;
+    text = tx.transformSync(rawText);
+  } catch {
+    return true;
+  }
+  if (!SLEEPS.test(text) || !LOOP_KEYWORDS.test(text)) return false;
+  const n = text.length;
+  let i = 0;
+  let prevDot = false;
+  let regexAllowed = true;
+  let prevWasRParen = false;
+  const tplStack: number[] = [];
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          i++;
+          break;
+        }
+        if (ch === 10 || ch === 13) return true;
+        i++;
+      }
+      prevDot = false;
+      regexAllowed = false;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 96 || (c === 125 && tplStack.length > 0 && tplStack[tplStack.length - 1] === 0)) {
+      if (c === 125) tplStack.pop();
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          i++;
+          regexAllowed = false;
+          prevWasRParen = false;
+          break;
+        }
+        if (ch === 36 && text.charCodeAt(i + 1) === 123) {
+          tplStack.push(0);
+          i += 2;
+          regexAllowed = true;
+          prevWasRParen = false;
+          break;
+        }
+        i++;
+      }
+      prevDot = false;
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = text.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        if (close === -1) return true;
+        i = close + 2;
+        continue;
+      }
+      if (regexAllowed) {
+        const end = scanRegexEnd(text, i);
+        if (end < 0) return true;
+        i = end;
+        prevDot = false;
+        regexAllowed = false;
+        prevWasRParen = false;
+        continue;
+      }
+      if (prevWasRParen) return true;
+      i += next === 61 ? 2 : 1;
+      prevDot = false;
+      regexAllowed = true;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 123 && tplStack.length > 0) {
+      tplStack[tplStack.length - 1]!++;
+      i++;
+      prevDot = false;
+      regexAllowed = true;
+      prevWasRParen = false;
+      continue;
+    }
+    if (c === 125 && tplStack.length > 0) {
+      tplStack[tplStack.length - 1]!--;
+      i++;
+      prevDot = false;
+      regexAllowed = false;
+      prevWasRParen = false;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      const len = i - start;
+      if (!prevDot) {
+        if (len === 2 && c === 100 /* 'd' */ && text.slice(start, i) === "do") {
+          if (hasClock) {
+            const nextPos = skipTrivia(text, i);
+            if (text.charCodeAt(nextPos) === 123 /* '{' */) {
+              const blockEnd = findMatchingDelimiter(text, nextPos, 123, 125);
+              if (blockEnd < 0) return true;
+              if (SLEEPS.test(text.slice(start, blockEnd))) return true;
+            } else if (text.charCodeAt(nextPos) !== 58 /* ':' */) {
+              return true;
+            }
+          }
+          regexAllowed = true;
+          prevDot = false;
+          prevWasRParen = false;
+          continue;
+        } else if (
+          (len === 3 && c === 102 /* 'f' */ && text.slice(start, i) === "for") ||
+          (len === 5 && c === 119 /* 'w' */ && text.slice(start, i) === "while")
+        ) {
+          const isFor = len === 3;
+          let headPos = skipTrivia(text, i);
+          if (
+            isFor &&
+            text.charCodeAt(headPos) === 97 /* 'a' */ &&
+            text.slice(headPos, headPos + 5) === "await" &&
+            !isIdentPart(text.charCodeAt(headPos + 5))
+          ) {
+            headPos = skipTrivia(text, headPos + 5);
+          }
+          if (text.charCodeAt(headPos) === 40 /* '(' */) {
+            const headEnd = findMatchingDelimiter(text, headPos, 40, 41);
+            if (headEnd < 0) return true;
+            const bodyPos = skipTrivia(text, headEnd);
+            const bodyEnd =
+              text.charCodeAt(bodyPos) === 123 /* '{' */
+                ? findMatchingDelimiter(text, bodyPos, 123, 125)
+                : findSingleStatementEnd(text, bodyPos);
+            if (bodyEnd < 0) return true;
+            if (SLEEPS.test(text.slice(start, bodyEnd))) {
+              if (hasClock && hasRealComparison(text, start, bodyEnd)) return true;
+              const header = text.slice(headPos + 1, headEnd - 1);
+              if (isFor) {
+                if (header.includes(";") && hasRealComparison(text, headPos + 1, headEnd - 1))
+                  return true;
+              } else if (hasRealComparison(text, headPos + 1, headEnd - 1)) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+      regexAllowed = len <= 10 && REGEX_PRE_KEYWORDS.has(text.slice(start, i));
+      prevDot = false;
+      prevWasRParen = false;
+      continue;
+    }
+    prevDot = c === 46;
+    prevWasRParen = c === 41;
+    regexAllowed = REGEX_PRE_PUNCT.has(c);
+    i++;
+  }
+  return false;
+}
 
 function deadlineLoops(
   file: string,
   text: string,
 ): Array<{ index: number; line: number; name: string }> {
   if (!SLEEPS.test(text) || !LOOP_KEYWORDS.test(text)) return [];
-  const source = parse(file, text);
   const hasClock =
     ((text.includes("Date") || text.includes("performance")) &&
       text.includes("now") &&
       CLOCK_CALL.test(text)) ||
     hasAsciiUnicodeEscape(text);
+  if (!mayHaveDeadlineOrAttemptLoop(file, text, hasClock)) return [];
+  const source = parse(file, text);
   let lines: string[] | undefined;
   const lineText = (line: number) => (lines ??= text.split("\n"))[line - 1]!;
   const found: Array<{ index: number; line: number; name: string }> = [];
@@ -511,6 +1233,7 @@ const BROWSER_LAUNCHES = new Set(["launch", "launchPersistentContext", "launchSe
 function browserLaunches(file: string, text: string): Array<{ line: number; name: string }> {
   if (
     !/playwright|puppeteer/.test(text) ||
+    (!BROWSER_IMPORT_SPEC.test(text) && !hasAsciiUnicodeEscape(text)) ||
     (!text.includes("launch") && !hasAsciiUnicodeEscape(text))
   )
     return [];

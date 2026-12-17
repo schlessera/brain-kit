@@ -98,6 +98,13 @@ jobs:
           HEAD_SHA: ${{ inputs.head_sha }}
           FEEDBACK_PR: ${{ inputs.pr }}
         run: bun scripts/ci-plan.ts
+      - name: Share verified CI plan with downstream jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ci-plan
+          path: tmp/ci-plan-shared.json
+          if-no-files-found: error
+          retention-days: 1
 
   verify:
     # Packaging and verification are independent after cheap rejection gates.
@@ -271,7 +278,7 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: ./.github/actions/setup
       - name: Start runtime setup beside planning
         timeout-minutes: 12
@@ -326,7 +333,7 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: ./.github/actions/setup
       - name: Start native host setup beside planning
         timeout-minutes: 12
@@ -383,7 +390,9 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
+      - name: Start pinned browser image pull beside setup
+        run: bash scripts/ci-browser-image-pull.sh --start
       - uses: ./.github/actions/setup
       - name: Download the shared workspace build
         uses: ./.github/actions/workspace-build
@@ -393,6 +402,9 @@ jobs:
           base-sha: ${{ needs.changeset.outputs.base_sha }}
           head-sha: ${{ inputs.head_sha }}
           feedback-pr: ${{ inputs.pr }}
+      - name: Wait for pinned browser image pull
+        timeout-minutes: 8
+        run: bash scripts/ci-browser-image-pull.sh --wait
       - name: Complete browser proof
         env:
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
@@ -426,7 +438,9 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
+      - name: Start pinned browser image pull beside setup
+        run: bash scripts/ci-browser-image-pull.sh --start
       - uses: ./.github/actions/setup
       - name: Download the shared workspace build
         uses: ./.github/actions/workspace-build
@@ -436,6 +450,9 @@ jobs:
           base-sha: ${{ needs.changeset.outputs.base_sha }}
           head-sha: ${{ inputs.head_sha }}
           feedback-pr: ${{ inputs.pr }}
+      - name: Wait for pinned browser image pull
+        timeout-minutes: 8
+        run: bash scripts/ci-browser-image-pull.sh --wait
       - name: Complete layout proof
         env:
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
@@ -459,7 +476,9 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
+      - name: Start pinned browser image pull beside setup
+        run: bash scripts/ci-browser-image-pull.sh --start
       - uses: ./.github/actions/setup
       - name: Download the shared workspace build
         uses: ./.github/actions/workspace-build
@@ -469,6 +488,9 @@ jobs:
           base-sha: ${{ needs.changeset.outputs.base_sha }}
           head-sha: ${{ inputs.head_sha }}
           feedback-pr: ${{ inputs.pr }}
+      - name: Wait for pinned browser image pull
+        timeout-minutes: 8
+        run: bash scripts/ci-browser-image-pull.sh --wait
       - name: Complete captures proof
         env:
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
@@ -489,7 +511,9 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
+      - name: Start pinned browser image pull beside setup
+        run: bash scripts/ci-browser-image-pull.sh --start
       - uses: ./.github/actions/setup
       - name: Download the shared workspace build
         uses: ./.github/actions/workspace-build
@@ -499,6 +523,9 @@ jobs:
           base-sha: ${{ needs.changeset.outputs.base_sha }}
           head-sha: ${{ inputs.head_sha }}
           feedback-pr: ${{ inputs.pr }}
+      - name: Wait for pinned browser image pull
+        timeout-minutes: 8
+        run: bash scripts/ci-browser-image-pull.sh --wait
       - name: Complete endurance proof
         env:
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
@@ -590,7 +617,9 @@ jobs:
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
+      - name: Start pinned browser image pull beside setup
+        run: bash scripts/ci-browser-image-pull.sh --start
       - uses: ./.github/actions/setup
       - name: Download the shared workspace build
         uses: ./.github/actions/workspace-build
@@ -600,6 +629,9 @@ jobs:
           base-sha: ${{ needs.changeset.outputs.base_sha }}
           head-sha: ${{ inputs.head_sha }}
           feedback-pr: ${{ inputs.pr }}
+      - name: Wait for pinned browser image pull
+        timeout-minutes: 8
+        run: bash scripts/ci-browser-image-pull.sh --wait
       - name: Repeat changed browser, layout and story specs under CPU load
         timeout-minutes: 20
         env:

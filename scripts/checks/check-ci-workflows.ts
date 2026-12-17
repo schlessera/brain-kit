@@ -24,6 +24,9 @@ export const WORKSPACE_BUILD_CONSUMERS = [
 ] as const;
 /** The build job's artifact: a tar uploaded unzipped, so the bins keep their modes. */
 export const WORKSPACE_BUILD_ARTIFACT = "workspace-build.tar";
+/** The metadata job's shared CI plan artifact, strictly bound to checkout, base, event, draft and red-main snapshot. */
+export const CI_PLAN_ARTIFACT = "ci-plan";
+export const CI_PLAN_SHARED_PATH = "tmp/ci-plan-shared.json";
 /** The same build on every event but a pull request, started with the run beside the metadata job (#5808). */
 export const EARLY_BUILD = "build_early";
 /** Its check name: the first word is the build's, so red-main records its failure as pack's (`jobCategory`). */
@@ -192,7 +195,9 @@ const PLAN_RECOMPUTE = {
     BASE_SHA: "${{ github.event.pull_request.base.sha }}",
     BEFORE_SHA: "${{ github.event.before }}",
     HEAD_SHA: "${{ github.event.pull_request.head.sha || github.sha }}",
+    PR_DRAFT: "${{ github.event.pull_request.draft }}",
     RED_MAIN_OID: "${{ needs.changeset.outputs.red_main_oid }}",
+    CI_PLAN_SHARED_PATH,
   } as Record<string, string>,
 };
 
@@ -220,10 +225,26 @@ function sharedStepProblems(raw: Workflow, workflow: Workflow, fail: (message: s
     }
   }
   for (const name of PLAN_RECOMPUTE.jobs) {
-    const step = workflow.jobs?.[name]?.steps?.find((s) => s.run === "bun scripts/ci-plan.ts");
+    const jobSteps = workflow.jobs?.[name]?.steps ?? [];
+    const planIndex = jobSteps.findIndex((s) => s.run === "bun scripts/ci-plan.ts");
+    const step = planIndex >= 0 ? jobSteps[planIndex] : undefined;
     if (!step) {
       fail(`${name}: planner recompute step is missing`);
       continue;
+    }
+    const downloadIndex = jobSteps.findIndex(
+      (s) => s.uses?.startsWith("actions/download-artifact@") && s.with?.name === CI_PLAN_ARTIFACT,
+    );
+    const download = downloadIndex >= 0 ? jobSteps[downloadIndex] : undefined;
+    if (
+      !download ||
+      download.with?.path !== "tmp" ||
+      download["continue-on-error"] !== true ||
+      downloadIndex >= planIndex
+    ) {
+      fail(
+        `${name}: shared ci-plan download must run best-effort into tmp before planner verification`,
+      );
     }
     for (const [key, value] of Object.entries(PLAN_RECOMPUTE.env)) {
       if (!step.env?.[key]) fail(`${name}: planner recompute step lacks ${key}`);
@@ -431,7 +452,11 @@ export function workflowProblems(
         const steps = job?.steps ?? [];
         if (steps.some((step) => /\bbun run build\b|scripts\/build\.ts/.test(step.run ?? "")))
           fail(`${name}: must unpack the shared workspace build, not build again`);
-        const download = steps.find((step) => step.uses?.startsWith("actions/download-artifact@"));
+        const download = steps.find(
+          (step) =>
+            step.uses?.startsWith("actions/download-artifact@") &&
+            step.with?.name !== CI_PLAN_ARTIFACT,
+        );
         if (download?.with?.name !== WORKSPACE_BUILD_ARTIFACT || download.with?.path !== "tmp")
           fail(`${name}: must download the shared workspace build into tmp`);
         const unpacks =
@@ -625,6 +650,62 @@ export function workflowProblems(
       )
         fail(`${name}: job limit must cover setup, proof and 3 minutes of other steps`);
     }
+    // Container proof jobs start the pinned Playwright Docker image pull right after checkout so
+    // it overlaps setup/download/plan, and join (including full pin verification) before proof.
+    for (const name of ["browser", "layout", "captures", "endurance", "browser_determinism"]) {
+      const steps = workflow.jobs?.[name]?.steps ?? [];
+      const checkout = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+      const launch = steps[checkout + 1];
+      const plan = steps.findIndex((step) => step.run === "bun scripts/ci-plan.ts");
+      const waitIndex = steps.findIndex(
+        (step) => step.run === "bash scripts/ci-browser-image-pull.sh --wait",
+      );
+      const waitStep = waitIndex >= 0 ? steps[waitIndex] : undefined;
+      const proof = steps.findIndex((step) =>
+        step.run?.startsWith(`bun scripts/ci-proof.ts ${name}`),
+      );
+      if (
+        checkout < 0 ||
+        launch?.run !== "bash scripts/ci-browser-image-pull.sh --start" ||
+        launch.if !== undefined ||
+        launch["continue-on-error"] !== undefined ||
+        !waitStep ||
+        waitStep.if !== undefined ||
+        waitStep["continue-on-error"] !== undefined ||
+        waitStep["timeout-minutes"] !== 8 ||
+        plan <= checkout + 1 ||
+        waitIndex <= plan ||
+        waitIndex >= proof
+      ) {
+        fail(
+          `${name}: start pinned browser image pull immediately after checkout and join after planning before proof`,
+        );
+      }
+    }
+    // History-requiring jobs keep full history (`fetch-depth: 0`); audited single-commit proof
+    // jobs stay shallow (`fetch-depth: 1`) and unshallow only on fail-closed plan recomputation.
+    for (const name of ["changeset", "verify", "unit", "determinism", "proof"]) {
+      const checkout = workflow.jobs?.[name]?.steps?.find((step) =>
+        step.uses?.startsWith("actions/checkout@"),
+      );
+      if (checkout?.with?.["fetch-depth"] !== 0)
+        fail(`${name}: must keep full git history (fetch-depth: 0)`);
+    }
+    for (const name of [
+      "runtime",
+      "runtime_host",
+      "browser",
+      "layout",
+      "captures",
+      "endurance",
+      "browser_determinism",
+    ]) {
+      const checkout = workflow.jobs?.[name]?.steps?.find((step) =>
+        step.uses?.startsWith("actions/checkout@"),
+      );
+      if (checkout?.with?.["fetch-depth"] !== 1)
+        fail(`${name}: single-commit proof checkout must use shallow fetch-depth: 1`);
+    }
     // Matrices, the merge path and the cost refresh share one shard table; a drifted matrix would strand a partition.
     for (const domain of Object.keys(PROOF_SHARDS) as ShardedDomain[]) {
       const job = workflow.jobs?.[domain] as any;
@@ -776,16 +857,34 @@ export function workflowProblems(
       (step) => step.run === "bun scripts/merge/candidate-proof.ts",
     );
     const planning = metadata.findIndex((step) => step.run === "bun scripts/ci-plan.ts");
-    const discovery = metadata.findIndex((step) => step.run === "bun scripts/proof-inventory.ts");
+    const planUpload = metadata.findIndex(
+      (step) =>
+        step.uses?.startsWith("actions/upload-artifact@") &&
+        step.with?.name === CI_PLAN_ARTIFACT &&
+        step.with?.path === CI_PLAN_SHARED_PATH &&
+        step.with?.["if-no-files-found"] === "error" &&
+        step.with?.["retention-days"] === 1,
+    );
+    const gates = metadata.findIndex((step) => step.run === "bun scripts/ci-changeset-gates.ts");
+    const gatesStep = gates >= 0 ? metadata[gates] : undefined;
+    if (planUpload <= planning || (admission >= 0 && planUpload >= admission))
+      fail("metadata: must upload the verified shared ci-plan artifact immediately after planning");
     if (
       admission <= planning ||
-      discovery <= admission ||
+      gates <= admission ||
       metadata[admission]?.if !== "steps.plan.outputs.cadence == 'confirmation'" ||
       metadata[admission]?.env?.GH_TOKEN !== "${{ github.token }}"
     )
       fail(
         "metadata: confirmation admission must validate identity after planning and before product discovery",
       );
+    if (
+      !gatesStep ||
+      gatesStep.env?.CADENCE !== "${{ steps.plan.outputs.cadence }}" ||
+      gatesStep.env?.BASE_SHA !== "${{ github.event.pull_request.base.sha }}" ||
+      gatesStep.env?.BEFORE_SHA !== "${{ github.event.before }}"
+    )
+      fail("metadata: concurrent metadata gates step must pass CADENCE, BASE_SHA and BEFORE_SHA");
     sharedStepProblems(raw, workflow, fail);
   }
   if (file === "contract.yml") {
@@ -1148,8 +1247,18 @@ export function heavyFeedbackWorkflowProblems(
       step.env?.BASE_SHA === "${{ steps.admit.outputs.base_sha }}" &&
       step.env?.FEEDBACK_PR === "${{ inputs.pr }}",
   );
-  if (gate <= headCheckout || plan <= gate)
-    fail("admission must refuse a head while main is red, then plan it against the admitted base");
+  const planUpload = admission.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/upload-artifact@") &&
+      step.with?.name === CI_PLAN_ARTIFACT &&
+      step.with?.path === CI_PLAN_SHARED_PATH &&
+      step.with?.["if-no-files-found"] === "error" &&
+      step.with?.["retention-days"] === 1,
+  );
+  if (gate <= headCheckout || plan <= gate || planUpload <= plan)
+    fail(
+      "admission must refuse a head while main is red, then plan it against the admitted base and share the verified ci-plan artifact",
+    );
   for (const [name, job] of Object.entries(jobs)) {
     if (job["runs-on"] !== "ubuntu-24.04") fail(`${name}: unmapped GitHub-hosted runner`);
     if (job.permissions !== undefined)

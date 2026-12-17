@@ -1862,11 +1862,18 @@ print(json.dumps(result))`;
           const captured = (await historyResponse.json()) as {
             exchanges: ClaudeCapturedExchange[];
             auxiliaryExchanges: number;
+            titleRequests: number;
           };
           const providerHistory = verifyClaudeProviderHistory(
             captured.exchanges,
             captured.auxiliaryExchanges,
           );
+          // #5694: a new hosted session asks for its generated title, at most once each.
+          expect(captured.titleRequests, "CLAUDE_NEW_SESSION_TITLE_REQUESTED").toBeGreaterThan(0);
+          expect(
+            captured.titleRequests,
+            "CLAUDE_TITLE_REQUEST_AT_MOST_ONCE_PER_SESSION",
+          ).toBeLessThanOrEqual(providerHistory.conversations);
           const firstMcpInit = backendStartup.firstAfterStart?.backendMcpInit ?? [];
           const firstMissingEvidence = backendStartup.firstAfterStart?.backendMissingEvidence ?? [];
           expect(
@@ -2027,11 +2034,18 @@ print(json.dumps(result))`;
         const captured = (await historyResponse.json()) as {
           exchanges: ClaudeCapturedExchange[];
           auxiliaryExchanges: number;
+          titleRequests: number;
         };
         claudeHistoryReceipt = verifyClaudeProviderHistory(
           captured.exchanges,
           captured.auxiliaryExchanges,
         );
+        // #5694: a new hosted session asks for its generated title, at most once each.
+        expect(captured.titleRequests, "CLAUDE_NEW_SESSION_TITLE_REQUESTED").toBeGreaterThan(0);
+        expect(
+          captured.titleRequests,
+          "CLAUDE_TITLE_REQUEST_AT_MOST_ONCE_PER_SESSION",
+        ).toBeLessThanOrEqual(claudeHistoryReceipt.conversations);
         expect(claudeHistoryReceipt.auxiliaryExchanges, "CLAUDE_NO_AUXILIARY_EXCHANGES").toBe(0);
         expect(
           claudeHistoryReceipt.toolSearchObserved,
