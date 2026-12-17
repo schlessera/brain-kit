@@ -1125,6 +1125,39 @@ describe("carrying the source's attachments (#5708)", () => {
     ).toBe("ship-log.binFile · 18 KB");
   });
 
+  test("a replay that lands after the owner started writing starts no summary (R1)", async () => {
+    const { root, socket } = setup();
+    act(() => root.stores.handoff.getState().open("src", "h-typed-late01", { awaitHistory: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    typeInto(textarea(), "Odysseus is sailing home.");
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      socket.frames().filter((f) => f.type === "handoff_prepare"),
+      "TYPED_NO_SUMMARY",
+    ).toHaveLength(0);
+    expect(textarea().value).toBe("Odysseus is sailing home.");
+  }, 15_000);
+
   test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
     const { root } = setup({ summarize: false });
     void root;

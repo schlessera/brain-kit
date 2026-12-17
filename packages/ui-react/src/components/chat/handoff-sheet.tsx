@@ -182,12 +182,18 @@ function HandoffReview({
   const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
   const [settlesAtOpen] = useState(historySettled);
   const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
+  const lateAfterTyping = useRef(false);
+  // Read at the moment a late replay lands, without restarting the history wait on every keystroke.
+  const typed = useRef(false);
+  typed.current = origin === "user";
   // A replay that lands once the new chat is being started is not taken: it would start a second, paid summary.
   const reviewing = useHandoffStore((s) => s.phase.kind === "review");
   useEffect(() => {
     if (snapshot || !reviewing) return;
     if (ready && source && source.messages.length > 0) {
-      // A replay that lands after the wait still gives the review its snapshot and attachments.
+      // A replay that lands after the wait still gives the review its snapshot and attachments, but once the owner
+      // has started writing it starts no summary: typing stops preparation (R1).
+      lateAfterTyping.current = historyError && typed.current;
       setHistoryError(false);
       setSnapshot(snapshotSource(source, runState));
       return;
@@ -276,7 +282,8 @@ function HandoffReview({
     if (!snapshot) return;
     offerText(deterministicDraft(snapshot.messages), "deterministic");
     for (const path of suggestedReferences(snapshot.messages)) checkReference(path);
-    prepare(countTurns(snapshot.messages));
+    if (!lateAfterTyping.current) prepare(countTurns(snapshot.messages));
+    lateAfterTyping.current = false;
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- seed fallback draft, check references and start summary preparation only when a new snapshot arrives.
   }, [snapshot]);
 
