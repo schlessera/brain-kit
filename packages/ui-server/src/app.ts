@@ -299,6 +299,7 @@ import { boundaryPlanner } from "./brain/application.js";
 import { createIndexBatch } from "./brain/index-batch.js";
 import { INDEX_READ_ROUTES, indexReadBarrier } from "./routes/index-barrier.js";
 import { createHostExecution } from "./brain/host-execution.js";
+import type { UnreadableSubtree, UnreadableSubtreesReport } from "./brain/maintenance-git.js";
 import { ensureIndexDirectory, retireLegacyIndex } from "./brain/index-directory.js";
 import { createGovernedTurns } from "./brain/governed-turn.js";
 import { createProviderExposures } from "./brain/provider-exposure.js";
@@ -842,6 +843,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let onPrivateStateEvent: (event: WorkerPrivateStateEvent, at?: number) => void = (event) => {
       bootPrivateStateEvents.push({ event, at: Date.now() });
     };
+    // Bound once Activity exists, like the events above: a boot launch's walk
+    // is kept and recorded then, so its skipped subtrees are not lost (#5700).
+    let bootUnreadable: { skipped: readonly UnreadableSubtree[]; at: Date } | undefined;
+    let onUnreadableSubtrees: UnreadableSubtreesReport = (skipped) => {
+      bootUnreadable = { skipped, at: new Date() };
+    };
     const hostExecution = createHostExecution({
       nativeManager,
       nativeMaskPaths,
@@ -865,6 +872,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       log: brainLog,
       workerHost: latestOrdinary,
       privateStateEvents: (event) => onPrivateStateEvent(event),
+      unreadableSubtrees: (skipped) => onUnreadableSubtrees(skipped),
     });
     disposal.own("host-execution", () => hostExecution.release());
     // Gate releases commit off the event loop (#2850): every one lands first.
@@ -1295,6 +1303,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       });
     };
     for (const { event, at } of bootPrivateStateEvents.splice(0)) onPrivateStateEvent(event, at);
+    onUnreadableSubtrees = (skipped) => activity.runtime.recordUnreadableSubtrees(skipped);
+    if (bootUnreadable)
+      activity.runtime.recordUnreadableSubtrees(bootUnreadable.skipped, bootUnreadable.at);
+    bootUnreadable = undefined;
     disposal.own("activity", () => activity.close());
     activity.runtime.setBoot(runtimeProbes);
     const cron = createCronScheduler({ db });

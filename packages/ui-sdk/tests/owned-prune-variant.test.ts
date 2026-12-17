@@ -182,6 +182,7 @@ test("real original and variant boundary methods preserve owned operation order,
   async function execute(source: string, fail: boolean, publish = true) {
     const signal = new AbortController().signal,
       logger = { emit() {} },
+      unreadableSubtrees = () => {},
       launch = { command: ["/bin/true"] };
     const areas = ["scratch"];
     const enteredCleanup = Promise.withResolvers<void>(),
@@ -238,14 +239,16 @@ test("real original and variant boundary methods preserve owned operation order,
       providerRelayFor: () => undefined,
       // No boot check was deferred (#4301): the run proceeds at once.
       preflight: async () => {},
-      options: { log: logger },
+      options: { log: logger, unreadableSubtrees },
       command: () => launch,
       prepareMaintenanceGit: async (...args: unknown[]) => {
-        expect(args.length, "OWNED_PRUNE_GIT_ARGUMENT_COUNT_PRESERVED").toBe(4);
+        expect(args.length, "OWNED_PRUNE_GIT_ARGUMENT_COUNT_PRESERVED").toBe(5);
         expect(args[0], "OWNED_PRUNE_GIT_COMMAND_IDENTITY_PRESERVED").toBe(launch);
         expect(args[1], "OWNED_PRUNE_GIT_OUTPUT_IDENTITY_PRESERVED").toBe(output);
         expect(args[2], "OWNED_PRUNE_GIT_SIGNAL_IDENTITY_PRESERVED").toBe(signal);
         expect(args[3], "OWNED_PRUNE_GIT_LOGGER_IDENTITY_PRESERVED").toBe(logger);
+        // The unreadable-subtree report (#5700) passes through unchanged.
+        expect(args[4], "OWNED_PRUNE_GIT_UNREADABLE_REPORT_PRESERVED").toBe(unreadableSubtrees);
         calls.push("git");
         return undefined;
       },

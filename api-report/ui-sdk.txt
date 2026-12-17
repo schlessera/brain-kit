@@ -580,6 +580,7 @@ export "." (./src/index.ts)
   type TurnUsage
   type UnavailableProfileInfo
   type UnreadableGoogleApproval
+  type UnreadableSubtreesStatus
   type V1ResolutionEffect
   type VoiceCapabilitiesResponse
   type VoiceKeytermsResponse
@@ -1613,6 +1614,7 @@ export "./client" (./src/client/index.ts)
   type UnavailableProfileInfo
   type UnpinnedReason
   type UnreadableGoogleApproval
+  type UnreadableSubtreesStatus
   type V1ResolutionEffect
   type VoiceCapabilitiesResponse
   type VoiceKeytermsResponse
@@ -2574,6 +2576,7 @@ export "./protocol" (./src/protocol.ts)
   type TurnUsage
   type UnavailableProfileInfo
   type UnreadableGoogleApproval
+  type UnreadableSubtreesStatus
   type V1ResolutionEffect
   type VoiceCapabilitiesResponse
   type VoiceKeytermsResponse
@@ -3968,6 +3971,7 @@ export "./server" (./src/server/index.ts)
   type UnavailableProfile
   type UnavailableProfileInfo
   type UnreadableGoogleApproval
+  type UnreadableSubtreesStatus
   type V1ResolutionEffect
   type VersionProbeOptions
   type VersionProbeResult
@@ -21467,6 +21471,15 @@ signatures (every public export and the types it is made of)
     export type UnreadableGoogleApproval = Pick<ServerToolApprovalRequest, "type" | "toolUseId" | "toolName" | "input" | "sessionId" | "turnId" | "revision"> & {
         kind: "google";
     };
+  UnreadableSubtreesStatus (packages/ui-sdk/src/protocol.ts)
+    export interface UnreadableSubtreesStatus {
+        checkedAt: string;
+        paths: Array<{
+            path: string;
+            code: "EACCES" | "EPERM";
+        }>;
+        more: number;
+    }
   V1ResolutionEffect (packages/ui-sdk/src/protocol.ts)
     export type V1ResolutionEffect = Exclude<ResolutionEffect, {
         kind: "write_policy" | "open_session";
@@ -21763,6 +21776,7 @@ signatures (every public export and the types it is made of)
         };
         limits?: WorkerLimitsStatus;
         governed?: GovernedStatus;
+        unreadableSubtrees?: UnreadableSubtreesStatus;
     }
   WorkerLimitName (packages/ui-sdk/src/protocol.ts)
     export type WorkerLimitName = "processes" | "data" | "file_size" | "open_files" | "memory" | "pids" | "cpu";

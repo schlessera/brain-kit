@@ -625,6 +625,9 @@ export "." (./src/index.ts)
   UncertainWord
   type UncertainWordProps
   UnplayedText
+  type UnreadableFolder
+  UnreadableFoldersNotice
+  type UnreadableFoldersNoticeProps
   UntrustedText
   type UntrustedTextProps
   VOICE_SKINS
@@ -5143,6 +5146,18 @@ signatures (every public export and the types it is made of)
     export function UnplayedText({ children }: {
         children: ReactNode;
     }): import("react").JSX.Element;
+  UnreadableFolder (packages/ui-kit/src/chrome/UnreadableFoldersNotice.tsx)
+    export interface UnreadableFolder {
+        path: string;
+        code: string;
+    }
+  UnreadableFoldersNotice (packages/ui-kit/src/chrome/UnreadableFoldersNotice.tsx)
+    export function UnreadableFoldersNotice({ paths, more = 0 }: UnreadableFoldersNoticeProps): import("react").JSX.Element;
+  UnreadableFoldersNoticeProps (packages/ui-kit/src/chrome/UnreadableFoldersNotice.tsx)
+    export interface UnreadableFoldersNoticeProps {
+        paths: readonly UnreadableFolder[];
+        more?: number;
+    }
   UntrustedText (packages/ui-kit/src/evidence/UntrustedText.tsx)
     export function UntrustedText(p: UntrustedTextProps): import("react").JSX.Element;
   UntrustedTextProps (packages/ui-kit/src/evidence/UntrustedText.tsx)

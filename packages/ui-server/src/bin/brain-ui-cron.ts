@@ -26,6 +26,7 @@ import { runJob } from "../cron/run-job.js";
 import { emitTimeZone, persistExpectedJobs } from "../cron/schedule-check.js";
 import { openSharedUiDb } from "../db/client.js";
 import { createHostExecution } from "../brain/host-execution.js";
+import { unreadableSubtreesWarning } from "../brain/maintenance-git.js";
 import { cronGoogleHomes, cronWorkerMaskPaths } from "../google/home.js";
 import type { Reconciliation } from "../brain/governed-manifest.js";
 
@@ -169,6 +170,11 @@ async function cronHostExecution(config: CronConfig, options: { gate: boolean })
       exec: config.exec,
       maintenanceTemp: config.maintenanceTemp,
       requireGate: options.gate,
+      // The cron process has no status to hold the skips: it logs the WARN only (#5700).
+      unreadableSubtrees: (skipped) => {
+        if (skipped.length)
+          process.stderr.write(`[brain-ui-cron] ${unreadableSubtreesWarning(skipped)}\n`);
+      },
     });
     const report = (results: Reconciliation[]) => {
       for (const result of results) {
