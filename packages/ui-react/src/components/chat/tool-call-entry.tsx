@@ -346,14 +346,6 @@ function ToolCallEntryView({
               !isPending && "rounded-lg p-3 border border-border-subtle bg-surface",
             )}
           >
-            {!isPending &&
-              Input &&
-              (googleRow(toolCall) ? (
-                <PlainInputView input={toolCall.input} />
-              ) : (
-                <Input tool={toolCall} />
-              ))}
-
             {isPending && (
               <ToolPermissionCard
                 toolCall={toolCall}
@@ -363,49 +355,59 @@ function ToolCallEntryView({
               />
             )}
 
-            {toolCall.output &&
-              Output &&
-              (pendingHeavy ? (
-                heavySnap.status === "error" ? (
-                  <div
-                    role="alert"
-                    className="flex flex-wrap items-center gap-2 text-xs text-destructive"
-                  >
-                    <span>Couldn’t load this tool view.</span>
-                    <Button
-                      label="Retry"
-                      tone="ghost"
-                      size="sm"
-                      block={false}
-                      onClick={() => void loadHeavyRenderers(root.renderers)}
-                    />
-                  </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground" role="status">
-                    Loading tool view…
-                  </p>
-                )
-              ) : (
-                <div className="relative">
-                  <span className="absolute right-1 top-1 z-10 flex">
-                    <CopyButton
-                      label="Copy output"
-                      getText={() =>
-                        googleRefusal ?? renderer.copyText?.(toolCall) ?? toolCall.output!
-                      }
-                      size="sm"
-                      tone="overlay"
-                    />
-                  </span>
-                  <EnclosingCopyControl>
-                    {googleRefusal ? (
-                      <ClampedPre text={googleRefusal} isError />
-                    ) : (
-                      <Output tool={toolCall} />
-                    )}
-                  </EnclosingCopyControl>
+            {!isPending && pendingHeavy ? (
+              heavySnap.status === "error" ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center gap-2 text-xs text-destructive"
+                >
+                  <span>Couldn’t load this tool view.</span>
+                  <Button
+                    label="Retry"
+                    tone="ghost"
+                    size="sm"
+                    block={false}
+                    onClick={() => void loadHeavyRenderers(root.renderers)}
+                  />
                 </div>
-              ))}
+              ) : (
+                <p className="text-xs text-muted-foreground" role="status">
+                  Loading tool view…
+                </p>
+              )
+            ) : (
+              <>
+                {!isPending &&
+                  Input &&
+                  (googleRow(toolCall) ? (
+                    <PlainInputView input={toolCall.input} />
+                  ) : (
+                    <Input tool={toolCall} />
+                  ))}
+
+                {toolCall.output && Output && (
+                  <div className="relative">
+                    <span className="absolute right-1 top-1 z-10 flex">
+                      <CopyButton
+                        label="Copy output"
+                        getText={() =>
+                          googleRefusal ?? renderer.copyText?.(toolCall) ?? toolCall.output!
+                        }
+                        size="sm"
+                        tone="overlay"
+                      />
+                    </span>
+                    <EnclosingCopyControl>
+                      {googleRefusal ? (
+                        <ClampedPre text={googleRefusal} isError />
+                      ) : (
+                        <Output tool={toolCall} />
+                      )}
+                    </EnclosingCopyControl>
+                  </div>
+                )}
+              </>
+            )}
 
             {toolCall.outputCut && (
               <ToolResultCut

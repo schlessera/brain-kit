@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /** Every subscribed setter, with the cadence it asked for, when it ticks next and the reading it shows. */
 interface Cadence {
@@ -55,10 +55,18 @@ function tick() {
  */
 export function useNow(intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
+  const pausedRef = useRef(intervalMs <= 0);
   useEffect(() => {
-    if (intervalMs <= 0) return;
+    if (intervalMs <= 0) {
+      pausedRef.current = true;
+      return;
+    }
     const t = Date.now();
-    listeners.set(setNow, { intervalMs, next: nextBeat(intervalMs, t), shown: t });
+    // Resuming from a paused cadence (`intervalMs <= 0`) must refresh `now`
+    // immediately instead of waiting a full interval with the stale timestamp.
+    const next = pausedRef.current ? t : nextBeat(intervalMs, t);
+    pausedRef.current = false;
+    listeners.set(setNow, { intervalMs, next, shown: t });
     schedule();
     return () => {
       listeners.delete(setNow);

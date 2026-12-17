@@ -16,6 +16,7 @@ import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
 import { LAZY_CHAT_SLOTS } from "../../src/components/chat/chat-slots-lazy.js";
 import { loadHeavyRenderers } from "../../src/components/chat/renderers/heavy-loader.js";
 import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
+import { useNow } from "../../src/hooks/use-now.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
@@ -217,7 +218,33 @@ describe("eagerLazyChunk", () => {
       output: "raw-sender-secret \u202e notes/private.md",
       status: "complete",
     };
+    const apifyCall: ToolCall = {
+      id: "t-apify-1",
+      name: "Apify Actor run",
+      input: { query: "notes/untrusted-link.md" },
+      inputJson: '{"query":"notes/untrusted-link.md"}',
+      status: "approved",
+    };
     try {
+      // Settled output-less heavy rows (e.g. Apify approval) must fail closed on Input too.
+      const apifyView = render(
+        <BrainUiProvider root={root}>
+          <ToolCallEntry
+            toolCall={apifyCall}
+            backendId="pi"
+            onApproval={() => {}}
+            slots={LAZY_CHAT_SLOTS}
+            rendererRev={0}
+          />
+        </BrainUiProvider>,
+      );
+      fireEvent.click(apifyView.container.querySelector("button") as HTMLButtonElement);
+      expect(apifyView.container.textContent).not.toContain("notes/untrusted-link.md");
+      expect(apifyView.container.textContent).toContain("Loading tool view");
+      await act(async () => {
+        apifyView.unmount();
+      });
+
       const view = render(
         <BrainUiProvider root={root}>
           <ToolCallEntry
@@ -344,6 +371,29 @@ describe("eagerLazyChunk", () => {
       await Promise.resolve();
     });
     expect(view.container.querySelector("[data-settled]")?.textContent).toBe("ready");
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  test("useNow refreshes immediately when resuming from a paused (intervalMs <= 0) cadence", async () => {
+    function Clock({ intervalMs }: { intervalMs: number }) {
+      const now = useNow(intervalMs);
+      return <span data-now={String(now)} />;
+    }
+
+    const view = render(<Clock intervalMs={0} />);
+    const initial = Number(view.container.querySelector("[data-now]")?.getAttribute("data-now"));
+    await new Promise((r) => setTimeout(r, 25));
+
+    await act(async () => {
+      view.rerender(<Clock intervalMs={30_000} />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    const resumed = Number(view.container.querySelector("[data-now]")?.getAttribute("data-now"));
+    expect(resumed).toBeGreaterThan(initial);
     await act(async () => {
       view.unmount();
     });

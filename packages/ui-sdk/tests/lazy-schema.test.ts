@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { lazySchema, unwrapSchema } from "../src/lazy-schema.js";
+import { calendarRespondComment } from "@schlessera/brain-common/internal/google-operations";
 import { BLOCK_KINDS, BLOCK_SCHEMA } from "../src/tool-contracts/block-schemas.js";
-import { serverMessageSchema } from "../src/schemas.js";
+import { serverConversationWorkSchema, serverMessageSchema } from "../src/schemas.js";
 
 describe("lazySchema", () => {
   test("defers factory execution until first property access and builds once", () => {
@@ -30,6 +31,53 @@ describe("lazySchema", () => {
 
     expect(unwrapSchema(outer)).toBeInstanceOf(z.ZodType);
     expect(z.toJSONSchema(outer)).toEqual(z.toJSONSchema(eager));
+  });
+
+  test("preserves z.toJSONSchema identity and metadata for wrapper schemas and exported lazy schemas", () => {
+    const cases: Array<
+      [string, () => z.ZodTypeAny, Parameters<typeof z.toJSONSchema>[1] | undefined]
+    > = [
+      ["optional+describe", () => z.string().optional().describe("opt desc"), undefined],
+      ["nullable+describe", () => z.string().nullable().describe("null desc"), undefined],
+      ["default+describe", () => z.string().default("ithaca").describe("def desc"), undefined],
+      ["catch+describe", () => z.string().catch("fallback").describe("catch desc"), undefined],
+      ["readonly+describe", () => z.object({ a: z.number() }).readonly().describe("ro"), undefined],
+      ["pipe+input", () => z.string().pipe(z.string().min(1)).describe("pipe"), { io: "input" }],
+      [
+        "transform+input",
+        () =>
+          z
+            .string()
+            .transform((s) => s.length)
+            .describe("tx"),
+        { io: "input" },
+      ],
+      ["record+describe", () => z.record(z.string(), z.number()).describe("rec"), undefined],
+      [
+        "object+meta",
+        () => z.object({ a: z.string() }).meta({ title: "Obj", description: "d" }),
+        undefined,
+      ],
+    ];
+    for (const [label, build, opts] of cases) {
+      const eager = z.toJSONSchema(build(), opts);
+      const lazy = z.toJSONSchema(lazySchema(build), opts);
+      expect(lazy, `direct ${label}`).toEqual(eager);
+      expect(
+        z.toJSONSchema(z.object({ field: lazySchema(build) }), opts),
+        `nested ${label}`,
+      ).toEqual(z.toJSONSchema(z.object({ field: build() }), opts));
+    }
+
+    expect(z.toJSONSchema(serverConversationWorkSchema, { io: "input" })).toEqual(
+      z.toJSONSchema(unwrapSchema(serverConversationWorkSchema), { io: "input" }),
+    );
+    expect(z.toJSONSchema(calendarRespondComment)).toEqual(
+      z.toJSONSchema(unwrapSchema(calendarRespondComment)),
+    );
+    expect(z.toJSONSchema(z.object({ comment: calendarRespondComment }))).toEqual(
+      z.toJSONSchema(z.object({ comment: unwrapSchema(calendarRespondComment) })),
+    );
   });
 
   test("forwards Object.defineProperty and deleteProperty to the real schema", () => {

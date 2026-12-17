@@ -45,6 +45,7 @@ import { useTrackerSeen } from "../../hooks/use-tracker-seen.js";
 import { useMaskStore, type MaskRequest } from "../../stores/mask-store.js";
 import { useMarkupStore, type MarkupRequest } from "../../stores/markup-store.js";
 import { lazyChunk } from "../../lib/lazy-chunk.js";
+import { ErrorBoundary } from "../layout/error-boundary.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
 import { MessageBubbleView } from "./message-bubble-view.js";
 import { ChatSlotsProvider } from "./chat-slots.js";
@@ -88,9 +89,11 @@ const LazyDigestCardBodyInner = lazyChunk(() =>
 
 function LazyDigestCardBody(props: DigestCardBodyProps) {
   return (
-    <Suspense fallback={null}>
-      <LazyDigestCardBodyInner {...props} />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyDigestCardBodyInner {...props} />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 import { LazyFilePanel, LazySettingsPanel } from "../layout/lazy-panels.js";
@@ -136,9 +139,11 @@ function UnconfirmedSendsGate() {
   });
   if (!hasAny) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyUnconfirmedSends />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyUnconfirmedSends />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 const LazyStreamingPanel = lazyChunk(() =>
@@ -170,9 +175,11 @@ function NetworkApprovalReceiptsGate() {
   const hasReceipts = useChatStore((s) => (activeChat(s).networkReceipts?.length ?? 0) > 0);
   if (!hasReceipts) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyNetworkApprovalReceipts />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyNetworkApprovalReceipts />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -202,9 +209,11 @@ function GoogleReadAnsweredOrphansGate() {
   );
   if (!hasRecords) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyGoogleReadAnsweredOrphans />
-    </Suspense>
+    <ErrorBoundary fallback={() => null}>
+      <Suspense fallback={null}>
+        <LazyGoogleReadAnsweredOrphans />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 

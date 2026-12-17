@@ -75,6 +75,7 @@ function unwrapChildren(value: unknown, seen = new Set<unknown>()): void {
  */
 export function lazySchema<T extends object>(build: () => T): T {
   let built: T | undefined;
+  let wrappedZod: object | undefined;
   const get = (): T => {
     if (built === undefined) {
       built = build();
@@ -82,10 +83,104 @@ export function lazySchema<T extends object>(build: () => T): T {
     }
     return built;
   };
-  return new Proxy({} as T, {
+  const proxy: T = new Proxy({} as T, {
     get(_target, prop) {
       if (prop === UNWRAP) return get();
       const real = get();
+      if (prop === "_zod") {
+        const realZod = Reflect.get(real, "_zod", real) as
+          | {
+              def?: { type?: string };
+              processJSONSchema?: (
+                ctx: {
+                  processors?: Record<
+                    string,
+                    (
+                      schema: unknown,
+                      ctx: unknown,
+                      json: Record<string, unknown>,
+                      params: unknown,
+                    ) => void
+                  >;
+                  seen?: Map<unknown, unknown>;
+                  metadataRegistry?: {
+                    get?: (k: unknown) => Record<string, unknown> | undefined;
+                  };
+                },
+                json: Record<string, unknown>,
+                params: unknown,
+              ) => void;
+            }
+          | undefined;
+        if (!realZod || typeof realZod !== "object") return realZod;
+        if (!wrappedZod) {
+          wrappedZod = new Proxy(realZod, {
+            get(target, zProp) {
+              if (zProp === "processJSONSchema" && typeof target.processJSONSchema === "function") {
+                const orig = target.processJSONSchema;
+                return (
+                  ctx: {
+                    processors?: Record<
+                      string,
+                      (
+                        schema: unknown,
+                        ctx: unknown,
+                        json: Record<string, unknown>,
+                        params: unknown,
+                      ) => void
+                    >;
+                    seen?: Map<unknown, unknown>;
+                    metadataRegistry?: {
+                      get?: (k: unknown) => Record<string, unknown> | undefined;
+                    };
+                  },
+                  json: Record<string, unknown>,
+                  params: unknown,
+                ) => {
+                  // Run Zod's processor with `proxy` as schema identity so
+                  // `ctx.seen.get(schema)` (optional/default/catch/readonly/pipe/
+                  // record) matches the key registered by `processSchema`.
+                  const type = target.def?.type;
+                  const processor = type ? ctx?.processors?.[type] : undefined;
+                  if (processor) {
+                    processor(proxy, ctx, json, params);
+                  } else {
+                    const seen = ctx?.seen;
+                    const proxyEntry = seen?.get(proxy);
+                    const hadReal = seen?.has(real) ?? false;
+                    const prevReal = seen?.get(real);
+                    if (seen && proxyEntry !== undefined && !hadReal) {
+                      seen.set(real, proxyEntry);
+                    }
+                    try {
+                      orig.call(target, ctx, json, params);
+                    } finally {
+                      if (seen && proxyEntry !== undefined && !hadReal) {
+                        const updated = seen.get(real);
+                        if (updated !== undefined && updated !== proxyEntry) {
+                          seen.set(proxy, updated);
+                        }
+                        seen.delete(real);
+                      } else if (seen && hadReal && prevReal !== undefined) {
+                        seen.set(real, prevReal);
+                      }
+                    }
+                  }
+                  const realMeta = ctx?.metadataRegistry?.get?.(real);
+                  if (realMeta && !ctx?.metadataRegistry?.get?.(proxy)) {
+                    Object.assign(json, realMeta);
+                  }
+                };
+              }
+              const val = Reflect.get(target, zProp, target);
+              return typeof val === "function"
+                ? (val as (...args: unknown[]) => unknown).bind(target)
+                : val;
+            },
+          });
+        }
+        return wrappedZod;
+      }
       const value = Reflect.get(real, prop, real);
       return typeof value === "function"
         ? (value as (...args: unknown[]) => unknown).bind(real)
@@ -115,4 +210,5 @@ export function lazySchema<T extends object>(build: () => T): T {
       return Reflect.getPrototypeOf(get());
     },
   });
+  return proxy;
 }
