@@ -41,6 +41,7 @@ export interface DeliveredExchangeProps {
 
 export function DeliveredExchangeShell({
   cards,
+  cardReady = true,
   exchange,
   onAskUserSubmit,
   onAskUserCancel,
@@ -48,7 +49,7 @@ export function DeliveredExchangeShell({
   onAskUserListSubmit,
   onAskUserRankSubmit,
   onAskUserFormSubmit,
-}: DeliveredExchangeProps & { cards: DeliveredExchangeCards }) {
+}: DeliveredExchangeProps & { cards: DeliveredExchangeCards; cardReady?: boolean }) {
   const root = useBrainUiRoot();
   const sessionId = useChatStore((s) => s.activeSessionId);
   const delivery = useChatStore((s) => s.deliveries[exchange.requestId]);
@@ -177,7 +178,10 @@ export function DeliveredExchangeShell({
     exchange.order === undefined &&
     exchange.formAnswers === undefined;
   return (
-    <div data-ask-waiting={waiting ? "" : undefined} data-ask-ended={ended ? "" : undefined}>
+    <div
+      data-ask-waiting={waiting && cardReady ? "" : undefined}
+      data-ask-ended={ended ? "" : undefined}
+    >
       {card}
       {delivery ? (
         <AnswerDeliveryStatus

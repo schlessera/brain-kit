@@ -2,13 +2,20 @@ import { registerDom, unregisterDom } from "./dom.js";
 registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Component, useRef, useState, type ReactNode } from "react";
+import { Component, StrictMode, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { eagerLazyChunk, isStaleChunk, StaleChunkError } from "../../src/lib/lazy-chunk.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolCallEntry } from "../../src/components/chat/tool-call-entry.js";
 import { LAZY_CHAT_SLOTS } from "../../src/components/chat/chat-slots-lazy.js";
+import { LazyDeliveredExchangeInner } from "../../src/components/chat/delivered-exchange-lazy.js";
+import { Composer } from "../../src/components/chat/composer.js";
+import {
+  ChatProfileSlotProvider,
+  type ChatProfileSlot,
+} from "../../src/components/chat/chat-policy-state.js";
+import { runStats } from "../../src/components/chat/use-chat-commands.js";
 import { loadHeavyRenderers } from "../../src/components/chat/renderers/heavy-loader.js";
 import { Placeholder } from "@schlessera/brain-ui-kit";
 import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
@@ -1583,6 +1590,129 @@ describe("eagerLazyChunk", () => {
       else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
       if (prevCaf) Object.defineProperty(globalThis, "cancelAnimationFrame", prevCaf);
       else Reflect.deleteProperty(globalThis, "cancelAnimationFrame");
+      root.dispose();
+    }
+  });
+
+  test("LazyDeliveredExchangeInner withholds data-ask-waiting until the lazy ask-user card chunk has mounted its controls", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <LazyDeliveredExchangeInner
+            exchange={{
+              requestId: "req-ask-lazy",
+              questions: [
+                {
+                  header: "Route",
+                  question: "Which harbor should we sail to?",
+                  options: [
+                    { label: "Ithaca", description: "Home port" },
+                    { label: "Pylos", description: "Sandy shore" },
+                  ],
+                  multiSelect: false,
+                },
+              ],
+            }}
+            onAskUserSubmit={() => {}}
+            onAskUserCancel={() => {}}
+            onAskUserListSubmit={() => {}}
+          />
+        </BrainUiProvider>,
+      );
+
+      // Before the lazy card chunk resolves, an empty [data-ask-waiting] wrapper must NOT exist.
+      const before = view.container.querySelector("[data-ask-waiting]");
+      if (before) {
+        // If already cached, controls must already be inside it; never an empty wrapper.
+        expect(
+          before.querySelector("button, [role='button'], [role='radio'], input, textarea"),
+        ).not.toBeNull();
+      } else {
+        expect(before).toBeNull();
+      }
+
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
+      });
+      const after = view.container.querySelector("[data-ask-waiting]");
+      expect(after).not.toBeNull();
+      expect(
+        after!.querySelector("button, [role='button'], [role='radio'], input, textarea"),
+      ).not.toBeNull();
+
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("Composer re-publishes ChatProfileSlot under React StrictMode effect replay", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    let latest: ChatProfileSlot | null = null;
+    const slot = {
+      value: null as ChatProfileSlot | null,
+      publish(next: ChatProfileSlot | null) {
+        latest = next;
+      },
+    };
+    try {
+      const view = render(
+        <StrictMode>
+          <BrainUiProvider root={root}>
+            <ChatProfileSlotProvider value={slot}>
+              <Composer send={() => true} />
+            </ChatProfileSlotProvider>
+          </BrainUiProvider>
+        </StrictMode>,
+      );
+      await act(async () => {
+        for (let i = 0; i < 4; i++) await Promise.resolve();
+      });
+      expect(latest).not.toBeNull();
+      await act(async () => {
+        view.unmount();
+      });
+      expect(latest).toBeNull();
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("runStats and StatsAnswer work synchronously offline without dynamic chunk imports", async () => {
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    try {
+      await runStats(root, null);
+      const draft = root.stores.chat.getState().draft;
+      expect(draft).not.toBeNull();
+      const assistant = draft!.messages.find((m) => m.role === "assistant");
+      expect(assistant).toBeDefined();
+      expect(assistant!.content).not.toContain("**Error:**");
+      expect(assistant!.statsAnswer?.length).toBeGreaterThan(0);
+      const software = assistant!.statsAnswer?.find((s) => s.kind === "software");
+      expect(software).toBeDefined();
+      expect(software!.kind === "software" && software!.details.state).not.toBe("Checking server");
+      expect(assistant!.localExchange?.command).toBe("stats");
+
+      // StatsAnswer must render synchronously on first paint with local software identity (no lazy chunk).
+      const StatsAnswerSlot = LAZY_CHAT_SLOTS.StatsAnswer;
+      const view = render(
+        <BrainUiProvider root={root}>
+          <StatsAnswerSlot sections={assistant!.statsAnswer!} />
+        </BrainUiProvider>,
+      );
+      expect(view.container.textContent).toContain("Software");
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
       root.dispose();
     }
   });

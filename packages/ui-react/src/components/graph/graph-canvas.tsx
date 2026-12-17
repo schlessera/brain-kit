@@ -133,9 +133,9 @@ export interface GraphCanvasProps {
 
 /** Force-layout budget: enough to settle an ego graph, cheap enough for a phone. */
 function forceIterations(nodeCount: number): number {
-  if (nodeCount <= 100) return 25;
-  if (nodeCount <= 200) return 6;
-  return 5;
+  if (nodeCount <= 150) return 300;
+  if (nodeCount <= 500) return 150;
+  return 60;
 }
 
 function displayNodeSize(
@@ -666,7 +666,7 @@ export default function GraphCanvas({
       const settings = forceAtlas2.inferSettings(layoutGraph);
       forceAtlas2.assign(layoutGraph, {
         iterations: forceIterations(nodeCount),
-        settings: { ...settings, barnesHutOptimize: nodeCount > 60, barnesHutTheta: 1.8 },
+        settings: { ...settings, barnesHutOptimize: nodeCount > 300 },
       });
       for (let i = 0; i < nodeCount; i++) {
         const n = preparedNodes[i]!;

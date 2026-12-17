@@ -27,7 +27,11 @@ export class StaleChunkError extends Error {
 export function eagerLazyChunk<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
   fallback?: () => ReactNode,
-): T & { preload(): Promise<void> } {
+): T & {
+  preload(): Promise<void>;
+  isLoaded(): boolean;
+  subscribe(listener: () => void): () => void;
+} {
   let loaded: T | null = null;
   let promise: Promise<T> | null = null;
   const listeners = new Set<() => void>();
@@ -86,13 +90,19 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
     if (mountError) throw mountError;
     if (resolved) return createElement(resolved, props);
     return fallback ? fallback() : null;
-  }) as unknown as T & { preload(): Promise<void> };
+  }) as unknown as T & {
+    preload(): Promise<void>;
+    isLoaded(): boolean;
+    subscribe(listener: () => void): () => void;
+  };
 
   Wrapper.preload = (): Promise<void> =>
     ensure().then(
       () => {},
       () => {},
     );
+  Wrapper.isLoaded = () => loaded !== null;
+  Wrapper.subscribe = subscribe;
   return Wrapper;
 }
 

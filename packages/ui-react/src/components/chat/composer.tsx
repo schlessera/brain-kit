@@ -620,7 +620,14 @@ export const Composer = memo(function Composer({
       refresh: () => profileActions.current.refresh(),
     });
   }, [publishProfile, sessionProfile]);
-  useEffect(() => () => publishProfile?.(null), [publishProfile]);
+  useEffect(
+    () => () => {
+      lastPublishedFacts.current = null;
+      lastPublishFn.current = undefined;
+      publishProfile?.(null);
+    },
+    [publishProfile],
+  );
   const chatRequestAck = useConnectionStore((s) => s.chatRequestAck);
   const followUpQueue = useConnectionStore((s) => s.followUpQueue);
   const vpnStatus = useConnectionStore((s) => s.vpnStatus);

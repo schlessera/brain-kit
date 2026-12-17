@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import type { DeliveredExchangeProps } from "./delivered-exchange.js";
@@ -52,5 +53,17 @@ const LAZY_EXCHANGE_CARDS: DeliveredExchangeCards = {
 };
 
 export function LazyDeliveredExchangeInner(props: DeliveredExchangeProps) {
-  return <DeliveredExchangeShell {...props} cards={LAZY_EXCHANGE_CARDS} />;
+  const activeChunk = props.exchange.form
+    ? LazyAskUserFormInner
+    : props.exchange.rank
+      ? LazyAskUserRankInner
+      : props.exchange.list
+        ? LazyAskUserListInner
+        : LazyAskUserCardInner;
+  const cardReady = useSyncExternalStore(
+    activeChunk.subscribe,
+    activeChunk.isLoaded,
+    activeChunk.isLoaded,
+  );
+  return <DeliveredExchangeShell {...props} cards={LAZY_EXCHANGE_CARDS} cardReady={cardReady} />;
 }

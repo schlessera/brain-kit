@@ -12,6 +12,7 @@ import {
   subscribeHeavyRenderers,
 } from "./renderers/heavy-loader.js";
 import { LazyDeliveredExchangeInner } from "./delivered-exchange-lazy.js";
+import { StatsAnswer } from "./stats/stats-answer.js";
 import { TurnErrorView } from "./turn-error-view.js";
 
 const loadToolCallEntry = () =>
@@ -57,9 +58,6 @@ const LazyBlockCard: ChatSlots["BlockCard"] = (props) => (
     <LazyBlockCardInner {...props} />
   </LazyChunkBoundary>
 );
-const LazyStatsAnswerInner = eagerLazyChunk(() =>
-  import("./stats/stats-answer.js").then((m) => ({ default: m.StatsAnswer })),
-);
 const LazyGoogleReadAnsweredTurnInner = eagerLazyChunk(() =>
   import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredTurn })),
 );
@@ -98,15 +96,6 @@ function useLazyRenderers(
   // re-resolve their renderer even when `heavyModule` was already cached.
   return active && heavyModule ? heavySnap.version + 1 : heavySnap.version;
 }
-
-const LazyStatsAnswer: ChatSlots["StatsAnswer"] = (props) => (
-  <LazyChunkBoundary
-    label="stats-answer"
-    message="Couldn’t load statistics answer. Retry when back online."
-  >
-    <LazyStatsAnswerInner {...props} />
-  </LazyChunkBoundary>
-);
 
 const LazyGoogleReadAnsweredTurn: ChatSlots["GoogleReadAnsweredTurn"] = (props) => {
   const hasAnswers = useChatStore(
@@ -156,7 +145,7 @@ const LazyPolicyChangeCard: ChatSlots["PolicyChangeCard"] = (props) => (
 export const LAZY_CHAT_SLOTS: ChatSlots = {
   BlockCard: LazyBlockCard,
   DeliveredExchange: LazyDeliveredExchangeInner,
-  StatsAnswer: LazyStatsAnswer,
+  StatsAnswer,
   GoogleReadAnsweredTurn: LazyGoogleReadAnsweredTurn,
   ToolPermissionCard: LazyToolPermissionCard,
   GoogleReadApproval: LazyGoogleReadApproval,

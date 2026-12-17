@@ -2,7 +2,12 @@ import { CLIENT_RELEASE, softwareDetails, type SoftwareInput } from "../../lib/s
 import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useCallback } from "react";
-import type { Fetched, StatsSection } from "../../lib/stats/compose-stats.js";
+import {
+  composeStatsAnswer,
+  type Fetched,
+  type StatsSection,
+} from "../../lib/stats/compose-stats.js";
+import { statsContextText } from "../../lib/stats/context-text.js";
 
 /**
  * Slash-command dispatch, shared by the composer's palette and the welcome
@@ -92,15 +97,12 @@ export async function runStats(root: BrainUiRoot, sessionId: string | null): Pro
     },
   ]);
   try {
-    const [corpus, runtime, status, history, { composeStatsAnswer }, { statsContextText }] =
-      await Promise.all([
-        settle(root.api.brainStats(), (v) => typeof v.health === "object" && v.health !== null),
-        settle(root.api.activityStats(), (v) => typeof v.window === "object" && v.window !== null),
-        settle(root.api.status(), () => true),
-        settle(root.api.brainStatsHistory(), (v) => Array.isArray(v.dates)),
-        import("../../lib/stats/compose-stats.js"),
-        import("../../lib/stats/context-text.js"),
-      ]);
+    const [corpus, runtime, status, history] = await Promise.all([
+      settle(root.api.brainStats(), (v) => typeof v.health === "object" && v.health !== null),
+      settle(root.api.activityStats(), (v) => typeof v.window === "object" && v.window !== null),
+      settle(root.api.status(), () => true),
+      settle(root.api.brainStatsHistory(), (v) => Array.isArray(v.dates)),
+    ]);
     if (!current()) return;
     const server: SoftwareInput["server"] = status.ok
       ? {
