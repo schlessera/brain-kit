@@ -478,6 +478,24 @@ export const HANDOFF_DRAFT_MESSAGES = 6;
  * client lists and sends the source's attachments only when it is present.
  */
 export const HANDOFF_ATTACHMENTS_CAPABILITY = "handoffAttachments";
+/**
+ * `server_hello` capability (additive; #5692): the host honors
+ * `chat_message.handoff.retryOfTurnId`, retrying a retained failed request on
+ * another profile. A client offers "Retry on <profile>" only when it is present.
+ */
+export const HANDOFF_RETRY_CAPABILITY = "handoffRetry";
+/**
+ * The line that follows a reviewed handoff and its references when the
+ * destination's first message also carries the source's retained failed
+ * request (#5692): the request's text starts after it.
+ */
+export const HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:";
+/**
+ * The host's refusal of a one-click Retry-on whose request was not the chat's first (#5692): the one refusal after
+ * which a client reviews instead. Any other refusal leaves the next click a one-click retry.
+ */
+export const HANDOFF_RETRY_NOT_FIRST =
+  "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
 /** The heading that opens a handoff's references block in its first message. */
 export const HANDOFF_REFERENCES_HEADING = "References:";
 
@@ -501,6 +519,35 @@ export interface HandoffRequest {
    * `capabilities.handoffAttachments`; a host without it ignores them.
    */
   attachmentRefs?: ChatAttachmentReference[];
+  /**
+   * Retry on another profile (additive; #5692): the source's retained failed
+   * turn, as its failure's `retryOfTurnId` names it. The destination's first
+   * message carries that retained request by server-side reference (its text,
+   * images, files and attachments), never resent by the client, so
+   * `HANDOFF_MAX_CHARS` does not apply to it. With an empty `chat_message.text`
+   * the message is the retained request alone, which the host accepts only
+   * when it was the source's first user message. Otherwise `text` is the
+   * reviewed handoff, and the retained request follows it and its references
+   * (`composeRetriedHandoffText`). No summary runs on the source for it. It
+   * consumes the retained request as `retry_turn` would, with `handoffId` as
+   * its request id: once either is accepted the other is refused. A
+   * destination refused before it exists releases the request again. Only
+   * with `capabilities.handoffRetry`.
+   */
+  retryOfTurnId?: string;
+}
+
+/**
+ * The first user message of a Retry-on destination that was reviewed
+ * (#5692): the handoff text as `composeHandoffText` made it, then
+ * `HANDOFF_RETRIED_HEADING`, then the retained request's text from `offset`.
+ */
+export function composeRetriedHandoffText(
+  handoffText: string,
+  retained: string,
+): { text: string; offset: number } {
+  const head = `${handoffText}\n\n${HANDOFF_RETRIED_HEADING}\n\n`;
+  return { text: `${head}${retained}`, offset: head.length };
 }
 
 /**
@@ -1149,6 +1196,11 @@ export interface ServerRetryReceipt extends SessionScoped {
   attachmentCount?: number;
   source?: MessageSource;
   thinkingLevel?: ThinkingLevel;
+  /**
+   * With `text` (additive; #5692): the retried message is a Retry-on destination's first message, as
+   * `SessionHistoryMessage.retried` replays it.
+   */
+  retried?: { offset: number; sentAt?: number };
 }
 
 // --- Server -> Client ---
@@ -1385,6 +1437,25 @@ export interface SessionHistoryMessage {
   runtimeNotice?: RuntimeNotice;
   /** Host-held exact original request, present only on an eligible latest failure. */
   retryOfTurnId?: string;
+  /**
+   * With `retryOfTurnId` (additive; #5692): when the retained original was
+   * first sent, in epoch milliseconds. Absent when unknown.
+   */
+  retrySentAt?: number;
+  /**
+   * With `retryOfTurnId` (additive; #5692): the retained request's text, only when the user message replayed before
+   * this failure is not exactly it (a transcript that merged it with an earlier message). Absent otherwise.
+   */
+  retryText?: string;
+  /**
+   * On a Retry-on destination's first user message (additive; #5692): it
+   * carries a request that failed in its source chat. `offset` is where that
+   * request's text starts in `content`: 0 when the message is the request
+   * alone, sent verbatim, else past the reviewed handoff and
+   * `HANDOFF_RETRIED_HEADING`. `sentAt` is when the original was first sent,
+   * in epoch milliseconds; absent when unknown, never the retry's own time.
+   */
+  retried?: { offset: number; sentAt?: number };
   /**
    * On an `assistant` message: the host turn whose answer ends here
    * (additive; #964). Present only when the host observed this message
@@ -1658,6 +1729,11 @@ export interface ServerResultMessage {
   failure?: TurnFailure;
   /** Host-retained original request; absent when an exact retry is unavailable. */
   retryOfTurnId?: string;
+  /**
+   * With `retryOfTurnId` (additive; #5692): when the retained original was
+   * first sent, in epoch milliseconds. Absent when unknown.
+   */
+  retrySentAt?: number;
   /** This turn's actual admitted resumed-state observation; absent means unknown. */
   stateRoom?: StateRoomObservation;
   /** The session's context size as this turn left it (#5695); absent means unknown. */

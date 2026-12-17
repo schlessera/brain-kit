@@ -160,6 +160,7 @@ export function firstRequest(initial: RunSessionInput): QueuedFollowUp {
     ...(initial.attachmentFiles?.length ? { attachmentFiles: initial.attachmentFiles } : {}),
     ...(initial.client ? { client: initial.client } : {}),
     ...(initial.sentAt !== undefined ? { sentAt: initial.sentAt } : {}),
+    ...(initial.retried ? { retried: initial.retried } : {}),
     ...(initial.source ? { source: initial.source } : {}),
     ...(initial.thinkingLevel !== undefined ? { thinkingLevel: initial.thinkingLevel } : {}),
     ...(initial.requestId ? { requestId: initial.requestId } : {}),

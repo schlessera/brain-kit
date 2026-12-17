@@ -132,6 +132,16 @@ export interface ChatMessage {
   failure?: TurnFailure;
   /** Host-retained original request available for an exact retry. */
   retryOfTurnId?: string;
+  /** When that retained original was first sent (#5692); absent when unknown. */
+  retrySentAt?: number;
+  /** The retained request's text when the row before this failure is not exactly it (#5692). */
+  retryText?: string;
+  /**
+   * On a Retry-on destination's first user message (#5692): where the retried
+   * request starts in `content` (0 when it was sent verbatim), and when it was
+   * first sent.
+   */
+  retried?: { offset: number; sentAt?: number };
   /** Received live in this client; absent on history replay. */
   failureLive?: boolean;
   /**
@@ -565,7 +575,14 @@ export interface ChatState {
   ): void;
   turnRetries: Record<string, PendingTurnRetry>;
   setTurnRetry(sessionId: string, retry: PendingTurnRetry | null): void;
-  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined): void;
+  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined, retrySentAt?: number): void;
+  /** Mark the user message `requestId` sent as a Retry-on's first message (#5692). */
+  markRetried(
+    key: ChatKey,
+    requestId: string,
+    retried: { offset: number; sentAt?: number },
+    carried?: { files?: SharedFileMeta[]; attachmentCount?: number },
+  ): void;
   /** Per-session transcript buffers, keyed by server sessionId. */
   buffers: Record<string, SessionChat>;
   /**
@@ -649,6 +666,11 @@ export interface ChatState {
    * absence falls back to the deployment default.
    */
   backendIds: Record<string, string>;
+  /**
+   * The profile each session runs on, as its own `session_info` named it (#5692). Unlike the provider store's
+   * `pinnedId`, it never belongs to another chat in view; absent until that frame arrives.
+   */
+  profileIds: Record<string, string>;
   /**
    * Per-session note attached to a `queued` status — the host sends one once a
    * session's follow-up queue grows heavy. Cleared when the session leaves the
@@ -911,6 +933,7 @@ export interface ChatState {
   setRunState: (sessionId: string, state: "streaming" | "queued" | "idle", note?: string) => void;
   /** Record which backend owns a session (idempotent). */
   setSessionBackend: (sessionId: string, backendId: string) => void;
+  setSessionProfile: (sessionId: string, profileId: string) => void;
 
   /**
    * Text waiting to be put into the composer: an answer suggestion the reader

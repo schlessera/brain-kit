@@ -107,7 +107,18 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...(msg.role === "assistant" && msg.journal ? { journal: msg.journal } : {}),
     // The failure that ended the turn (#575), drawn as it was live.
     ...(msg.role === "assistant" && msg.failure
-      ? { failure: msg.failure, retryOfTurnId: msg.retryOfTurnId }
+      ? {
+          failure: msg.failure,
+          retryOfTurnId: msg.retryOfTurnId,
+          ...(msg.retryOfTurnId && msg.retrySentAt !== undefined
+            ? { retrySentAt: msg.retrySentAt }
+            : {}),
+          ...(msg.retryOfTurnId && msg.retryText !== undefined ? { retryText: msg.retryText } : {}),
+        }
+      : {}),
+    // A Retry-on destination's first message (#5692), within its own text.
+    ...(msg.role === "user" && msg.retried && msg.retried.offset <= msg.content.length
+      ? { retried: msg.retried }
       : {}),
     // The runtime's own note that the turn stopped (#3356): a status, never
     // the agent's words, and never a fresh alert on replay.
@@ -604,7 +615,7 @@ export const chatFrameHandlers = {
         msg.failure !== undefined,
       );
     }
-    if (failed) context.state.setRetryHandle(context.key, msg.retryOfTurnId);
+    if (failed) context.state.setRetryHandle(context.key, msg.retryOfTurnId, msg.retrySentAt);
     context.resyncIfNeeded(msg.sessionId);
   },
   // Receipts are connection-wide: they never reach a session's demux.

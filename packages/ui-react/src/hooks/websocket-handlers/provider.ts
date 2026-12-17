@@ -15,6 +15,9 @@ export const providerFrameHandlers = {
     if (ownerBackendId) {
       context.stores.chat.getState().setSessionBackend(msg.sessionId, ownerBackendId);
     }
+    // The session's own profile, for whatever asks which one failed (#5692).
+    if (msg.providerId)
+      context.stores.chat.getState().setSessionProfile(msg.sessionId, msg.providerId);
     // bindDraftSession in the dispatcher handled draft adoption; an info frame
     // may still re-pin the provider picker when it concerns the session in view.
     const current = context.stores.chat.getState();

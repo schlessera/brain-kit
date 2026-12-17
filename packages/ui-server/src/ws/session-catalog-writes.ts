@@ -352,9 +352,19 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       request: ClientChatMessage,
       prompt: string,
       failure: TurnFailure,
+      sentAt?: number,
     ) {
       live(sessionId);
-      retries.saveRetryRequest(db, sessionId, turnId, principalId, request, prompt, failure);
+      retries.saveRetryRequest(
+        db,
+        sessionId,
+        turnId,
+        principalId,
+        request,
+        prompt,
+        failure,
+        sentAt,
+      );
       invalidatedRetries.delete(sessionId);
     },
     clearRetryRequest(sessionId: string) {
@@ -385,6 +395,11 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
           ),
         };
       return retries.reserveRetry(db, sessionId, turnId, requestId, principalId, expectedPrompt);
+    },
+    releaseRetry(sessionId: string, requestId: string, original: retries.RetainedRetry) {
+      live(sessionId);
+      // Invalidated since: an accepted input moved the session on, so only the receipt is given back.
+      retries.releaseRetry(db, sessionId, requestId, original, !invalidatedRetries.has(sessionId));
     },
     upsertSession(row: SessionRow) {
       live(row.id);
@@ -606,6 +621,7 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
             turnId: string;
             files?: SharedFileMeta[];
             attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
+            retried?: { offset: number; sentAt?: number };
           }
         | undefined,
       at: number,

@@ -19,6 +19,8 @@ type StatusSliceSlice = Pick<
   | "runStates"
   | "queueNotes"
   | "backendIds"
+  | "profileIds"
+  | "setSessionProfile"
   | "stateRooms"
   | "stateRoomPreferences"
   | "stateRoomAnnouncements"
@@ -86,6 +88,13 @@ export function createStatusSlice(
     runStates: {},
     queueNotes: {},
     backendIds: {},
+    profileIds: {},
+    setSessionProfile: (sessionId, profileId) =>
+      set((state) =>
+        state.profileIds[sessionId] === profileId
+          ? state
+          : { profileIds: { ...state.profileIds, [sessionId]: profileId } },
+      ),
     stateRooms: {},
     stateRoomPreferences: readStateRoomPreferences(),
     stateRoomAnnouncements: {},

@@ -91,12 +91,13 @@ export function recordDraftExchanges(
 
 /** The message's source, recorded in the order the backend receives its text, which is the order replay counts identical texts in. */
 function recordSource(run: TurnRun, sessionId: string): void {
-  const { text, source, thinkingLevel, files, attachmentFiles } = run.current;
+  const { text, source, thinkingLevel, files, attachmentFiles, retried } = run.current;
   run.host.catalog.recordMessageSource?.(sessionId, text, source ?? "typed", {
     thinkingLevel,
     turnId: run.turn.turnId,
     files,
     ...(attachmentFiles?.length ? { attachmentFiles } : {}),
+    ...(retried ? { retried } : {}),
   });
 }
 
