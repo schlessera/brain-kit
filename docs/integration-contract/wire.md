@@ -1989,7 +1989,10 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   request was the source's first user message, proven by content: every user
   message the source replays, and every one the host recorded it was sent, is
   that request or a Retry of it, no replayed turn answered anything, and an
-  empty text (images only) was sent once. It then also refuses
+  empty text (images only) was sent once. A verbatim request that was itself
+  a handoff destination's first message keeps that message's shape: a Retry-on's
+  keeps its `retried.offset`, and a reviewed handoff carries no `retried`, so it
+  stays a handoff. It then also refuses
   `references` and `handoff.attachmentRefs`. With a reviewed `text`, the
   message is `composeRetriedHandoffText(composeHandoffText(text, references),
   request)`: the handoff, a blank line, `HANDOFF_RETRIED_HEADING`, a blank line
