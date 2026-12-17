@@ -367,12 +367,16 @@ describe("runtime environment setup and proof budgets", () => {
     ["determinism", 40],
   ] as const) {
     const job = ci.jobs[name]!;
-    // Repeated changed tests share the unit job's prerequisites, not the native ones (#4109).
-    const setup = job.steps.find(
-      (s) =>
-        s.run ===
-        `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? " --wait" : " --native"}`,
-    )!;
+    const expectedStart =
+      name === "runtime_host"
+        ? "bash scripts/ci-runtime-setup.sh --start --native-host"
+        : "bash scripts/ci-runtime-setup.sh --start";
+    const expectedWait =
+      name === "runtime_host"
+        ? "bash scripts/ci-runtime-setup.sh --wait --native-image-cache tmp/native-runtime-image-cache"
+        : "bash scripts/ci-runtime-setup.sh --wait";
+    // Repeated changed tests and `runtime` share the unit job's non-native prerequisites (#4109).
+    const setup = job.steps.find((s) => s.run === expectedWait)!;
     const proof = job.steps.find((s) => s.id === "runtime_proof")!;
     test(`${name} retains a full proof budget after bounded environment setup`, () => {
       expect(setup["timeout-minutes"]).toBe(12);
@@ -397,23 +401,50 @@ describe("runtime environment setup and proof budgets", () => {
         return workflowProblems(Bun.YAML.stringify(workflow), "ci.yml");
       };
       expect(workflowProblems(source, "ci.yml")).toEqual([]);
-      if (name === "unit" || name === "determinism") {
-        const start = "bash scripts/ci-runtime-setup.sh --start";
-        expect(job.steps.findIndex((s) => s.run === start)).toBe(
-          job.steps.findIndex(
-            (s) => command(s) === "bun install --frozen-lockfile --backend=copyfile",
-          ) + 1,
-        );
+      expect(job.steps.findIndex((s) => s.run === expectedStart)).toBe(
+        job.steps.findIndex((s) =>
+          name === "unit" || name === "determinism"
+            ? command(s) === "bun install --frozen-lockfile --backend=copyfile"
+            : Boolean(command(s)?.startsWith("bun install --frozen-lockfile")),
+        ) + 1,
+      );
+      expect(
+        mutate((j) => {
+          const [launch] = j.steps.splice(
+            j.steps.findIndex((s) => s.run === expectedStart),
+            1,
+          );
+          j.steps.push(launch!);
+        }),
+      ).toContain(
+        `ci.yml: ${name}: start runtime setup after installation and join after planning before proof`,
+      );
+      if (name === "runtime") {
         expect(
           mutate((j) => {
-            const [launch] = j.steps.splice(
-              j.steps.findIndex((s) => s.run === start),
-              1,
-            );
-            j.steps.push(launch!);
+            j.steps.find((s) => s.run === expectedStart)!.run =
+              "bash scripts/ci-runtime-setup.sh --native";
           }),
         ).toContain(
-          `ci.yml: ${name}: start runtime setup after installation and join after planning before proof`,
+          "ci.yml: runtime: must not install native host prerequisites or build the native image",
+        );
+      }
+      if (name === "runtime_host") {
+        const prefixFallback = {
+          ...ACTIONS,
+          "native-runtime-image": {
+            ...ACTIONS["native-runtime-image"]!,
+            action: Bun.YAML.parse(
+              ACTIONS["native-runtime-image"]!.text +
+                "        restore-keys: native-runtime-image-\n",
+            ) as (typeof ACTIONS)[string]["action"],
+          },
+        };
+        expect(
+          workflowProblems(source, "ci.yml", prefixFallback),
+          "NATIVE_IMAGE_CACHE_REFUSES_PREFIX_FALLBACK",
+        ).toContain(
+          "ci.yml: runtime_host: must restore native runtime image cache by exact Dockerfile key before joining setup",
         );
       }
       expect(
@@ -1573,6 +1604,7 @@ describe("the shared local actions obey the workflow rules (#5259)", () => {
       "determinism-diagnostics",
       "native-host-trace-start",
       "native-host-trace-stop",
+      "native-runtime-image",
       "pack-probe",
       "plan",
       "proof-diagnostics",

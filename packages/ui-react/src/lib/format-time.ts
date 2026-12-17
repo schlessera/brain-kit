@@ -9,6 +9,20 @@ export function clockTime(ms: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+/**
+ * When a far reset happens, in the reader's locale and time zone (#5712):
+ * `Thu 09:00` within six days, and the date instead of the weekday beyond
+ * that (`12 Jul 09:00`), where a bare weekday would name the wrong week.
+ */
+export function resetMoment(ms: number, now: number): string {
+  const date = new Date(ms);
+  const day =
+    ms - now > 6 * 86_400_000
+      ? date.toLocaleDateString(undefined, { day: "numeric", month: "short" })
+      : date.toLocaleDateString(undefined, { weekday: "short" });
+  return `${day} ${clockTime(ms)}`;
+}
+
 /** Relative timestamp for list rows ("3m ago"); dates beyond a week. */
 export function formatRelativeTime(ms: number): string {
   const diff = Date.now() - ms;

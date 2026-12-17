@@ -31,15 +31,26 @@ await writeFile(
 );
 const runner = await mkdtemp(resolve(root, "tmp/.raster-check-"));
 try {
-  const build = await Bun.build({
-    entrypoints: [resolve(root, "scripts/captures/raster-regression.ts")],
-    target: "node",
-    external: ["playwright"],
-    outdir: runner,
-    naming: "raster.mjs",
-  });
+  const [build, clientBuild] = await Promise.all([
+    Bun.build({
+      entrypoints: [resolve(root, "scripts/captures/raster-regression.ts")],
+      target: "node",
+      external: ["playwright"],
+      outdir: runner,
+      naming: "raster.mjs",
+    }),
+    Bun.build({
+      entrypoints: [resolve(root, "scripts/captures/runtime-client.ts")],
+      target: "browser",
+      outdir: runner,
+      naming: "client.js",
+    }),
+  ]);
   if (!build.success)
     throw new Error(`Runtime raster check build failed: ${build.logs.join("; ")}`);
+  if (!clientBuild.success)
+    throw new Error(`Runtime raster client build failed: ${clientBuild.logs.join("; ")}`);
+  const runnerRel = relative(root, runner);
   const child = Bun.spawn(
     [
       "docker",
@@ -60,11 +71,16 @@ try {
       `${output}:/captures`,
       "-v",
       `${bun}:/capture-bun:ro`,
+      "--env",
+      `BRAIN_CAPTURE_CLIENT_BUNDLE=/repo/${runnerRel}/client.js`,
+      ...(process.env.BRAIN_RASTER_CONCURRENCY
+        ? ["--env", `BRAIN_RASTER_CONCURRENCY=${process.env.BRAIN_RASTER_CONCURRENCY}`]
+        : []),
       "-w",
       "/repo",
       pin.image,
       "node",
-      `/repo/${relative(root, runner)}/raster.mjs`,
+      `/repo/${runnerRel}/raster.mjs`,
     ],
     { cwd: root, stdout: "inherit", stderr: "inherit", stdin: "ignore" },
   );
