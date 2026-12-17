@@ -28,10 +28,12 @@ cron evaluates it in its own local time, from `TZ` or `/etc/localtime`. The
 emitter resolves the zone from the same sources
 (`Intl.DateTimeFormat().resolvedOptions().timeZone`). A container that runs
 `brain-ui-cron crontab` and starts the cron daemon in the same environment,
-without setting `CRON_TZ`, gets one zone for both. Cron also reads POSIX
-rules in `TZ` (`UTC-3` is three hours east), which this process would resolve
-to UTC; such a `TZ` is recorded as given, so its jobs stay unchecked rather
-than being evaluated hours off (`emitTimeZone`,
+without setting `CRON_TZ`, gets one zone for both. Cron reads `TZ` through
+libc, which takes POSIX rules (`UTC-3` is three hours east) and reads zone
+names case-sensitively; this process would read such a rule as UTC, or a
+name in another case as the zone it resembles. A `TZ` that is not an IANA
+name exactly as written is recorded as given, so its jobs stay unchecked
+rather than being evaluated hours off (`emitTimeZone`,
 `packages/ui-server/src/cron/schedule-check.ts`).
 
 **Missed means two due times at least an hour old, after the baseline, with no
@@ -65,9 +67,14 @@ acknowledgement covers every due time the item had counted. The push carries
 the job, the count and the age, never error text (#3354). The item clears as
 soon as the job starts again, checked on every notifier tick, and when the job
 is no longer missed after a restart, can no longer be checked, or is no longer
-in the record; while checking is unavailable no item says a job is missed. A
-spell that starts at another first missed due time is another outage and a new
-item, so an earlier dismissal never hides it (`jobMissed`,
+in the record. Between checks the inbox and the push queue show an item only
+while the current check still confirms it (`confirmedMissed`, same file), so a
+start or a new emit hides it at once; while checking is unavailable none is
+shown or pushed, and nothing is resolved, so the same outage returns as it
+was, dismissal included, once the check confirms it again: an unknown never
+ends an outage. A spell that starts at another first missed due time is
+another outage and a new item, so an earlier dismissal never hides it
+(`jobMissed`,
 `packages/ui-server/src/activity/notify.ts`).
 
 ## Rejected

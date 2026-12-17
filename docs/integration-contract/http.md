@@ -543,8 +543,9 @@ Clients must tolerate either mode being absent.
 `brain-ui-cron crontab` records the jobs it emitted, base and module jobs, in
 the UI database it already records module discovery in, under the same rules:
 each job's name and schedule, the time zone this process resolves (a crontab
-without `CRON_TZ` runs in it; a `TZ` that is not an IANA name, such as a POSIX
-rule, is recorded as given and leaves its jobs `unchecked`), and the emit
+without `CRON_TZ` runs in it; a `TZ` that is not an IANA name exactly as
+written, such as a POSIX rule or a name in another case, is recorded as given
+and leaves its jobs `unchecked`), and the emit
 time. Each emit replaces the whole
 set. The write fails open: the crontab is emitted either way, and a failure is
 reported on stderr. A schedule the check cannot evaluate is reported there
@@ -567,7 +568,7 @@ listed before its first run. `state` is:
   count. `firstMissedAt` is the first such due time and `missedCount` how
   many there are.
 - `unchecked` when the schedule is outside the numeric five-field grammar,
-  the zone is not an IANA name, or two crontab lines run the job name on
+  the zone is not an IANA name as written, or two crontab lines run the job name on
   different schedules (`expression` then lists them, separated by `; `). It
   is never missed and never on schedule.
 - `on_schedule` otherwise.
@@ -585,12 +586,15 @@ counted in due times. Its body names the job, its schedule and zone, the first
 missed due time and the count; its push names only the job, the count and the
 age, never error text. It clears as soon as the job starts again, and when the
 job is no longer missed after a restart, becomes unchecked, or is no longer in
-the record; while checking is unavailable no item says a job is missed. A
-missed spell that starts at another first due time is a new item, so an
-earlier dismissal never hides it. `cronJobs` and `cronScheduleCheck` come from
-one evaluation of one database snapshot. A queued push is dropped once the job
-has started or left the record, and a new crontab emit is checked on the next
-notifier tick. The check
+the record. The inbox and the push queue show it only while the current check
+still finds the job missed from the same first due time: a start, a new emit
+or a removal hides it at once, before the notifier resolves it, and while
+checking is unavailable none is shown or pushed; once the check confirms it
+again it comes back as it was, dismissal included. A missed spell that starts
+at another first due time is a new item, so an earlier dismissal never hides
+it. `cronJobs` and `cronScheduleCheck` come from one evaluation of one
+database snapshot, and a new crontab emit is checked on the next notifier
+tick. The check
 runs on every status read and every 15 minutes on the server's notifier tick
 ([decision](../decisions/missed-scheduled-jobs.md)).
 

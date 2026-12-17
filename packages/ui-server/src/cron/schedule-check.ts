@@ -59,6 +59,15 @@ export type CronScheduleCheck =
   | { available: false }
   | { available: true; emittedAt: number; jobs: ExpectedCronJobCheck[] };
 
+/**
+ * The zone exactly as named, or null: libc reads zone names case-sensitively
+ * from its zone files, so a name the parser accepts only by changing it (a
+ * different case, an alias) may mean another zone, or none, to cron.
+ */
+function exactZone(zone: string): string | null {
+  return canonicalTimeZone(zone) === zone ? zone : null;
+}
+
 /** The zone this process resolves, which a crontab without `CRON_TZ` is evaluated in. */
 export function systemTimeZone(): string {
   return new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -73,7 +82,7 @@ export function systemTimeZone(): string {
  */
 export function emitTimeZone(tz: string | undefined): string {
   if (tz === undefined || tz === "") return systemTimeZone();
-  return canonicalTimeZone(tz.startsWith(":") ? tz.slice(1) : tz) ?? tz;
+  return exactZone(tz.startsWith(":") ? tz.slice(1) : tz) ?? tz;
 }
 
 /**
@@ -106,7 +115,7 @@ function uncheckableSchedule(schedule: string, timeZone: string): string | null 
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
-  return canonicalTimeZone(timeZone) === null ? `unknown time zone ${timeZone}` : null;
+  return exactZone(timeZone) === null ? `unknown time zone ${timeZone}` : null;
 }
 
 /** One job's state against its baseline (the later of its last start and the emit time). */
@@ -122,7 +131,7 @@ function checkJobSchedule(
   } catch {
     return { state: "unchecked" };
   }
-  const zone = canonicalTimeZone(timeZone);
+  const zone = exactZone(timeZone);
   if (zone === null) return { state: "unchecked" };
   const end = now - MISSED_GRACE_MS;
   // The common case, a job on schedule, is decided by its next due times alone:
@@ -212,10 +221,14 @@ export function persistExpectedJobs(
   options: { timeZone?: string; emittedAt?: number } = {},
 ): boolean {
   const timeZone = options.timeZone ?? systemTimeZone();
+  const reported = new Set<string>();
   for (const job of jobs) {
     const cause = uncheckableSchedule(job.schedule, timeZone);
-    if (cause !== null)
-      target.report(`schedule of ${job.name} cannot be checked for missed runs: ${cause}`);
+    const line = `schedule of ${job.name} cannot be checked for missed runs: ${cause}`;
+    if (cause !== null && !reported.has(line)) {
+      reported.add(line);
+      target.report(line);
+    }
   }
   for (const name of new Set(jobs.map((job) => job.name))) {
     const schedules = new Set(jobs.filter((job) => job.name === name).map((job) => job.schedule));

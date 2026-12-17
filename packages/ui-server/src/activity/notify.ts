@@ -714,17 +714,22 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * nothing is raised and no item still says a job is missed.
    */
   function missedJobs(now: number): void {
-    // A check that cannot run knows nothing: like no record, it withdraws
-    // every missed item instead of rolling back and leaving them standing.
-    let failure: unknown;
+    // Unknown (no record, a stale one, or a check that cannot run) changes
+    // nothing here: the inbox and the push queue hide every missed item
+    // meanwhile (`confirmedMissed`), and its dismissal survives.
     let check: ReturnType<typeof checkCronSchedules>;
     try {
       check = checkCronSchedules(db, now);
     } catch (error) {
-      failure = error;
-      check = { available: false };
+      log?.emit({
+        severityText: "WARN",
+        body: "missed schedule check failed",
+        attributes: { error: error instanceof Error ? error.message : String(error) },
+      });
+      return;
     }
-    const expected = new Map(check.available ? check.jobs.map((job) => [job.name, job]) : []);
+    if (!check.available) return;
+    const expected = new Map(check.jobs.map((job) => [job.name, job]));
     const open = db
       .query(
         `SELECT * FROM notification_intents
@@ -736,8 +741,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       const job = expected.get(item.tag.slice(MISSED_TAG.length));
       // Not expected any more (disabled, removed, renamed), or no longer
       // missed: a start, a restart whose emit time moved its baseline, or a
-      // schedule that can no longer be checked. Without a current record no
-      // job is reported missed at all. Status then says which.
+      // schedule that can no longer be checked. Status then says which.
       if (!job || job.check.state !== "missed") {
         db.query(
           "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
@@ -747,12 +751,44 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     for (const job of expected.values()) {
       if (job.check.state === "missed") jobMissed(job, job.check, now);
     }
-    if (failure !== undefined)
-      log?.emit({
-        severityText: "WARN",
-        body: "missed schedule check failed",
-        attributes: { error: failure instanceof Error ? failure.message : String(failure) },
-      });
+  }
+
+  /**
+   * Which missed jobs' items may be shown or pushed now: only those the
+   * current check still finds missed from the same first due time. A start,
+   * a new emit, a removal, or a check that is unavailable or cannot run hides
+   * the item at once, between the notifier's checks, without resolving it.
+   * Evaluated once per read, and only when a missed item is among the rows.
+   */
+  function confirmedMissed(rows: IntentDbRow[]): (row: IntentDbRow) => boolean {
+    const isMissed = (row: IntentDbRow) => row.tag.startsWith(MISSED_TAG);
+    if (!rows.some(isMissed)) return () => true;
+    let missed = new Map<string, number>();
+    try {
+      const check = checkCronSchedules(db, Date.now());
+      if (check.available)
+        for (const job of check.jobs)
+          if (job.check.state === "missed") missed.set(job.name, job.check.firstMissedAt);
+    } catch {
+      missed = new Map();
+    }
+    return (row) =>
+      !isMissed(row) || missed.get(row.tag.slice(MISSED_TAG.length)) === row.first_failed_at;
+  }
+
+  /** Rows for the inbox or the push queue: `limit` of them, hidden missed items left out. */
+  function shown(sql: string, params: Array<string | number>, limit: number): IntentDbRow[] {
+    // Room for the missed items a confirmation may leave out.
+    const extra = (
+      db
+        .query(
+          `SELECT COUNT(*) AS n FROM notification_intents
+           WHERE acknowledged = 0 AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
+        )
+        .get(MISSED_TAG) as { n: number }
+    ).n;
+    const rows = db.query(sql).all(...params, limit + extra) as IntentDbRow[];
+    return rows.filter(confirmedMissed(rows)).slice(0, limit);
   }
 
   /**
@@ -1080,14 +1116,12 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     },
 
     inbox(limit = 50) {
-      return (
-        db
-          .query(
-            // An item raised again lists by its latest push, not its creation.
-            `SELECT * FROM notification_intents WHERE acknowledged = 0
-             ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC LIMIT ?`,
-          )
-          .all(limit) as IntentDbRow[]
+      return shown(
+        // An item raised again lists by its latest push, not its creation.
+        `SELECT * FROM notification_intents WHERE acknowledged = 0
+         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC LIMIT ?`,
+        [],
+        limit,
       ).map(rowToIntent);
     },
 
@@ -1095,25 +1129,16 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       // Acknowledged means dismissed in the inbox — never push it later.
       // send_failed is retried with backoff until the attempt budget is
       // spent: one transient push-service failure must not forfeit push.
-      // A missed job's push is dropped once the job has started again or is
-      // no longer expected (#5714), even between the notifier's checks: the
-      // push sender reads this again before each send.
-      return (
-        db
-          .query(
-            `SELECT * FROM notification_intents
-             WHERE acknowledged = 0
-               AND (status = 'pending'
-                    OR (status = 'send_failed' AND send_attempts < ? AND updated_at < ?))
-               AND (substr(tag, 1, ${MISSED_TAG.length}) != '${MISSED_TAG}' OR (
-                 NOT EXISTS (SELECT 1 FROM cron_runs
-                   WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1})
-                     AND started_at >= notification_intents.first_failed_at)
-                 AND EXISTS (SELECT 1 FROM cron_expected_jobs
-                   WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1}))))
-             ORDER BY created_at LIMIT ?`,
-          )
-          .all(MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS, limit) as IntentDbRow[]
+      // A missed job's push waits while the current check does not confirm
+      // it (#5714): the push sender reads this again before each send.
+      return shown(
+        `SELECT * FROM notification_intents
+         WHERE acknowledged = 0
+           AND (status = 'pending'
+                OR (status = 'send_failed' AND send_attempts < ? AND updated_at < ?))
+         ORDER BY created_at LIMIT ?`,
+        [MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS],
+        limit,
       ).map((r) => ({
         ...rowToIntent(r),
         // A job item delivers what its push point earned (#5699).

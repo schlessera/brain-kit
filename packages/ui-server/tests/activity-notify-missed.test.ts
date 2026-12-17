@@ -210,35 +210,56 @@ describe("a missed scheduled job's inbox item", () => {
     expect(pushes).toEqual([]);
   });
 
-  test("without a current emit record nothing is raised, and no item still reports a job missed", async () => {
+  test("while checking is unavailable no missed item is shown or pushed, and nothing is resolved", async () => {
     const { db, notifier, pushes, tick } = stalled();
     await notifier.tick(at(9, 3));
     expect(notifier.pending()).toHaveLength(1);
     // A later emit recorded its module discovery but could not replace the job set.
     ran(db, "modules", at(9, 3, 20));
     await tick(at(9, 3, 30));
-    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 30) }]);
+    expect(items(db, "argos-watch")).toMatchObject([{ acknowledged: 0, resolved_at: null }]);
     expect(notifier.inbox()).toEqual([]);
     expect(pushes).toEqual([]);
     // With no record at all, nothing is raised either.
     db.query("DELETE FROM cron_expected_jobs").run();
     await tick(at(20, 3));
     expect(items(db, "argos-watch")).toHaveLength(1);
+    expect(notifier.inbox()).toEqual([]);
     expect(pushes).toEqual([]);
   });
 
-  test("a check that cannot run withdraws missed items instead of leaving them standing", async () => {
+  test("a check that cannot run hides missed items; the same outage comes back as it was", async () => {
     const { db, notifier, pushes, tick } = stalled();
-    await notifier.tick(at(9, 3));
-    expect(notifier.pending()).toHaveLength(1);
+    await tick(at(9, 3));
+    const [item] = notifier.inbox();
+    await notifier.acknowledge(item!.id, item!.version);
     // An emit time no date can hold: the evaluation throws.
     db.query("UPDATE cron_expected_jobs SET emitted_at = ?").run(9e15);
     await tick(at(9, 3, 1));
-    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 1) }]);
-    expect(pushes).toEqual([]);
+    expect(items(db, "argos-watch")).toMatchObject([{ acknowledged: 1, resolved_at: null }]);
+    // The record is readable again: one item, still dismissed, no new push.
+    db.query("UPDATE cron_expected_jobs SET emitted_at = ?").run(at(1, 0));
+    await tick(at(9, 3, 2));
+    await tick(at(9, 3, 20));
+    expect(items(db, "argos-watch")).toMatchObject([{ acknowledged: 1, resolved_at: null }]);
+    expect(notifier.inbox()).toEqual([]);
+    expect(pushes).toHaveLength(1);
   });
 
-  test("a queued push is dropped once the job starts or leaves the record, before any check", async () => {
+  test("an unreadable record never holds back other pushes", async () => {
+    const { db, notifier, sender, pushes } = stalled();
+    await notifier.tick(at(9, 3));
+    db.query(
+      `INSERT INTO notification_intents (run_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
+       VALUES ('run-ithaca', 'completion', 'completion:ithaca', 'ithaca completed', 'Open to see the run.', 'pending', 0, ?, ?)`,
+    ).run(at(9, 3), at(9, 3));
+    db.exec("DROP TABLE cron_expected_jobs");
+    expect(notifier.pending().map((intent) => intent.tag)).toEqual(["completion:ithaca"]);
+    await sender.deliverPending(notifier);
+    expect(pushes.map((push) => push.title)).toEqual(["ithaca completed"]);
+  });
+
+  test("a queued push is dropped once the job starts, leaves the record or is re-emitted, before any check", async () => {
     const { db, notifier, sender, pushes } = stalled();
     await notifier.tick(at(9, 3));
     ran(db, "argos-watch", at(9, 3, 1), "running");
@@ -250,6 +271,13 @@ describe("a missed scheduled job's inbox item", () => {
     emitted(removed.db, [["sync", "0 2 * * *"]], at(9, 3, 1));
     await removed.sender.deliverPending(removed.notifier);
     expect(removed.pushes).toEqual([]);
+
+    // Re-emitted on a restart: still expected, but on schedule from the new emit time.
+    const reset = stalled();
+    await reset.notifier.tick(at(9, 3));
+    emitted(reset.db, [["argos-watch", "0 2 * * *"]], at(9, 3, 1));
+    await reset.sender.deliverPending(reset.notifier);
+    expect(reset.pushes).toEqual([]);
   });
 
   test("a new crontab emit is checked on the next tick, not 15 minutes later", async () => {

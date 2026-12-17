@@ -222,6 +222,8 @@ describe("missed scheduled jobs on /api/status", () => {
     });
     emitted(db, [["sync", "0 2 * * *"]], at(1, 0), "Mars/Olympus_Mons");
     expect(scheduleAt("sync", at(20, 10))?.state).toBe("unchecked");
+    emitted(db, [["sync", "0 2 * * *"]], at(1, 0), "europe/athens");
+    expect(scheduleAt("sync", at(20, 10))?.state).toBe("unchecked");
   });
 
   test("a record the latest emit could not replace is stale: checking is unavailable", () => {
@@ -419,6 +421,22 @@ describe("the emit record", () => {
     expect(lines[0]).toStartWith("expected cron jobs not recorded: ");
   });
 
+  test("one uncheckable schedule on two identical lines is reported once", () => {
+    const lines: string[] = [];
+    const where = target("identical", lines);
+    persistExpectedJobs(
+      where,
+      [
+        { name: "stepped", schedule: "5/10 * * * *" },
+        { name: "stepped", schedule: "5/10 * * * *" },
+      ],
+      { timeZone: "UTC", emittedAt: at(1, 0) },
+    );
+    expect(lines).toEqual([
+      "schedule of stepped cannot be checked for missed runs: Invalid cron step",
+    ]);
+  });
+
   test("two lines under one name are both recorded, and reported once at emit", () => {
     const lines: string[] = [];
     const where = target("duplicate", lines);
@@ -441,6 +459,8 @@ describe("the emit record", () => {
     expect(emitTimeZone("UTC-3")).toBe("UTC-3");
     expect(emitTimeZone(":Europe/Athens")).toBe("Europe/Athens");
     expect(emitTimeZone("Europe/Athens")).toBe("Europe/Athens");
+    // libc reads zone files case-sensitively: this is no zone to cron.
+    expect(emitTimeZone("europe/athens")).toBe("europe/athens");
     expect(emitTimeZone(undefined)).toBe(systemTimeZone());
     const lines: string[] = [];
     const where = target("posix-zone", lines);
