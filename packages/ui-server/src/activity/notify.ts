@@ -127,8 +127,12 @@ const JOB_REMINDER_MS = 7 * 24 * 60 * 60 * 1000;
 const JOB_CHANGE_QUIET_MS = 24 * 60 * 60 * 1000;
 /** The failure that turns a blip into an outage worth a second push. */
 const JOB_ESCALATE_AT = 3;
-/** How long before its span the wrapper writes a run's `cron_runs` row, at most. */
-const CRON_SPAN_SLACK_MS = 5 * 1000;
+/**
+ * How long before its span the wrapper writes a run's `cron_runs` row, at
+ * most: generous, because opening the span can stall under load, and the run
+ * id already tells the wrapper's runs from another producer's.
+ */
+const CRON_SPAN_SLACK_MS = 60 * 1000;
 /** The error tail an item keeps, in characters, after redaction. */
 const JOB_ERROR_TAIL_CHARS = 500;
 
