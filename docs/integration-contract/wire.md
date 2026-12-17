@@ -1841,6 +1841,7 @@ result.retryOfTurnId?: string
 result.retrySentAt?: number                     // epoch ms, #5692
 SessionHistoryMessage.retryOfTurnId?: string
 SessionHistoryMessage.retrySentAt?: number      // epoch ms, #5692
+SessionHistoryMessage.retryText?: string        // #5692, only for a merged row
 client → { type: "retry_turn", sessionId, failedTurnId, requestId }
 client → { type: "retry_status", sessionId, requestId }
 server → { type: "retry_receipt", sessionId, requestId,
@@ -1888,7 +1889,10 @@ longer the latest turn." A replayed failure whose host-proven `turnId` is not
 the retained request's turn gets no handle, though its words match. A Retry
 of a Retry-on destination's first turn records `retried` on the resent
 message as the first one had it, and its accepted `retry_receipt` carries the
-same `retried` (additive) for the client's new row.
+same `retried` (additive) for the client's new row. When the user message
+replayed before a retained failure is not exactly the retained request (a
+transcript that merged it with an earlier message), the failure also carries
+`retryText` (additive), the request's text as the host holds it.
 
 <a id="cross-backend-handoff-additive-61"></a>
 
@@ -1984,7 +1988,8 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   retained request alone, verbatim; the host accepts that only when the
   request was the source's first user message, proven by content: every user
   message the source replays, and every one the host recorded it was sent, is
-  that request or a Retry of it. It then also refuses
+  that request or a Retry of it, no replayed turn answered anything, and an
+  empty text (images only) was sent once. It then also refuses
   `references` and `handoff.attachmentRefs`. With a reviewed `text`, the
   message is `composeRetriedHandoffText(composeHandoffText(text, references),
   request)`: the handoff, a blank line, `HANDOFF_RETRIED_HEADING`, a blank line
