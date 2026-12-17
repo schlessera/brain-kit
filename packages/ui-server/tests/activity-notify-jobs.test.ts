@@ -8,7 +8,12 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { createActivityNotifier, errorSignature } from "../src/activity/notify";
+import {
+  LEGACY_CRON_RUN,
+  LEGACY_RUN_START,
+  createActivityNotifier,
+  errorSignature,
+} from "../src/activity/notify";
 import { redactCredentials } from "../src/activity/runtime-status";
 import { createPushSender } from "../src/activity/push-sender";
 import { createActivityStore, type ActivityStore } from "../src/activity/store";
@@ -1605,6 +1610,73 @@ describe("review round 6 on #6381 (#5699)", () => {
       run(db, store, "scrape", T0 + 3 * DAY);
       await notifier.tick(T0 + 3 * DAY + 60_000);
       expect(notifier.inbox()[0]!.lastFailedAt).toBe(T0 + 3 * DAY);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("review round 7 on #6381 (#5699)", () => {
+  test("a temp path keeps its brackets and its turn-temp name through redaction", () => {
+    expect(errorSignature("cannot open /tmp/loom[one]/a")).toBe(
+      errorSignature("cannot open /tmp/loom[two]/b"),
+    );
+    expect(
+      errorSignature(
+        "cannot open /srv/state/turn-temp-0b7f6a3e-1c2d-4e5f-8a9b-c0d1e2f3a4b5/one.txt",
+      ),
+    ).toBe(
+      errorSignature(
+        "cannot open /srv/state/turn-temp-9c8d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e6f/two.txt",
+      ),
+    );
+    // Credentials are still redacted, path or not.
+    expect(errorSignature(`token sk-ant-${"x".repeat(24)}`)).toBe("token <redacted>");
+  });
+
+  test("a job-named failure with no cron_runs row of its own keeps its span streak", async () => {
+    const { db, store, notifier, pushes, tick } = setup();
+    try {
+      // A module named ui with a sync entry: its cron job shares the name.
+      run(db, store, "ui-sync", T0, { status: "success", span: false });
+      store.startSpan({
+        spanId: "ui-sync-1:root",
+        runId: "ui-sync-1",
+        name: "cron ui-sync",
+        kind: "cron",
+        origin: "cron",
+        jobName: "ui-sync",
+        startedAt: T0 + HOUR,
+      });
+      store.endSpan("ui-sync-1:root", {
+        outcome: "error",
+        reason: "push rejected",
+        endedAt: T0 + HOUR + 1000,
+      });
+      await tick(T0 + HOUR + 60_000);
+      expect(notifier.inbox().map((i) => i.runId)).toEqual(["ui-sync-1"]);
+      expect(pushes).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("telling a notice's run apart reads an index, never a whole table", () => {
+    const db = createUiDb(":memory:");
+    try {
+      for (const sql of [
+        `SELECT 1 FROM notification_intents WHERE tag = ? AND ${LEGACY_CRON_RUN}`,
+        `SELECT ${LEGACY_RUN_START} FROM notification_intents WHERE tag = ?`,
+      ]) {
+        const plan = (
+          db.query(`EXPLAIN QUERY PLAN ${sql}`).all("failure:scrape") as Array<{
+            detail: string;
+          }>
+        ).map((r) => r.detail);
+        expect(plan.filter((d) => /^SCAN (activity_run_rollups|activity_spans)\b/.test(d))).toEqual(
+          [],
+        );
+      }
     } finally {
       db.close();
     }

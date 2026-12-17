@@ -893,14 +893,16 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
  * When a pre-item failure intent's run started, by its rollup or its retained
  * root span: the old notifier may have written it long after.
  */
-const LEGACY_RUN_START = `COALESCE(
+/** @internal Exported for its query-plan test. */
+export const LEGACY_RUN_START = `COALESCE(
   (SELECT started_at FROM activity_run_rollups WHERE run_id = notification_intents.run_id),
   (SELECT started_at FROM activity_spans
     WHERE run_id = notification_intents.run_id AND parent_span_id IS NULL),
   notification_intents.created_at)`;
 
 /** A pre-item failure intent's run was a scheduled run, by its rollup or its retained root span. */
-const LEGACY_CRON_RUN = `(run_id IN (SELECT run_id FROM activity_run_rollups WHERE origin = 'cron')
+/** @internal Exported for its query-plan test. */
+export const LEGACY_CRON_RUN = `(run_id IN (SELECT run_id FROM activity_run_rollups WHERE origin = 'cron')
   OR run_id IN (SELECT run_id FROM activity_spans WHERE parent_span_id IS NULL AND origin = 'cron'))`;
 
 /** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
