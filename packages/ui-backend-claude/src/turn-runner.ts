@@ -46,6 +46,7 @@ import { TurnInferenceRelay } from "./turn-inference-relay.js";
 import { gatedPrompt, promptGateCheck } from "./turn-prompt-gate.js";
 import { reportTurnRuntime, turnActivityReporter, WorkerLimitReporter } from "./turn-reporting.js";
 import { runTurnStream } from "./turn-stream.js";
+import { sessionTitlePrompt } from "./session-title.js";
 import { TurnFailureEscape, TurnFrames, TurnTerminal } from "./turn-terminal.js";
 
 import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
@@ -494,6 +495,8 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
           )
         : Promise.resolve(undefined)
     ) as Promise<AccountInfo | undefined>;
+    // A new relayed session asks for its generated title (#5694).
+    const titlePrompt = sessionTitlePrompt(req, Boolean(relay?.egress));
     await runTurnStream({
       stream: result,
       input,
@@ -514,6 +517,9 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
       abortController,
       ackGrace,
       ...(sdkTurn.outputSpeed ? { outputSpeed: sdkTurn.outputSpeed } : {}),
+      ...(titlePrompt !== undefined
+        ? { sessionTitle: { prompt: titlePrompt, log: options.log } }
+        : {}),
       adoptSessionId: (sessionId) => adoptSessionId(runner, claim, sessionId),
     });
   } catch (caught) {

@@ -8,6 +8,8 @@ import { isMcpTimingServerName } from "@schlessera/brain-ui-sdk/internal";
 import { safeStartupTiming } from "@schlessera/brain-ui-sdk/server";
 
 import type { StreamAdapter } from "./stream-adapter.js";
+import type { BackendLogFn } from "./options.js";
+import { requestSessionTitle, settleSessionTitle } from "./session-title.js";
 import type { TurnInput } from "./turn-input.js";
 import type { TurnLockBinding } from "./turn-lock.js";
 import type { ReportActivity, WorkerLimitReporter } from "./turn-reporting.js";
@@ -48,6 +50,12 @@ export interface TurnStreamInputs {
   ackGrace: { timer?: ReturnType<typeof setTimeout> };
   /** A new session's SDK-minted id: re-key the turn's slot and retain its observations. */
   adoptSessionId(sessionId: string): void;
+  /**
+   * A new relayed session's first prompt (#5694): the turn asks the runtime
+   * for the session's generated title when it starts, and waits for it before
+   * closing the input.
+   */
+  sessionTitle?: { prompt: string; log: BackendLogFn };
   /** The session's fixed speed: a fast turn that ran any request at standard speed is not a plain success (#4310). */
   outputSpeed?: import("@schlessera/brain-ui-sdk/protocol").OutputSpeed;
 }
@@ -156,6 +164,7 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
   let reported = false;
   let carried: CarriedResult | null = null;
   let fallback: string | undefined;
+  let title: Promise<void> | undefined;
   try {
     for await (const msg of inputs.stream) {
       if (inputs.outputSpeed === "fast") {
@@ -285,6 +294,12 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
         // Every continuation turn re-announces init; the run is reported once.
         if (!reported)
           inputs.reportRuntime(msg.claude_code_version, msg.apiKeySource, await inputs.account);
+        if (!reported && inputs.sessionTitle)
+          title = requestSessionTitle(
+            inputs.stream,
+            inputs.sessionTitle.prompt,
+            inputs.sessionTitle.log,
+          );
         reported = true;
         if (!initMatchesProbe(inputs, msg.claude_code_version)) break;
       }
@@ -325,6 +340,9 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
           }
           continue;
         }
+        // Settle the title first: once its input ends, the runtime may exit
+        // with the request unanswered.
+        await settleSessionTitle(title, inputs.abortController.signal);
         input.close();
         frames = markFastFallback(CarriedResult.carry(carried, frames), fallback, inputs);
         carried = null;

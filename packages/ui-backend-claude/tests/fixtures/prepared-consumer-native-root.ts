@@ -67,7 +67,9 @@ if (process.argv[2] === "--child") {
     expect(proof.cleanupFailures.length, "ACTUAL_NATIVE_RELEASE_FAILURE_RETAINED").toBe(count === 3 ? 0 : 1);
     expect(proof.results.length).toBe(count);
     expect(proof.results.every((result: any) => result.outcome === "success" && result.sessionId === proof.sessionId), "ACTUAL_NATIVE_PREPARED_CONSUMER_SUCCESS").toBe(true);
-    expect(proof.observations.length, "ACTUAL_NATIVE_PREPARED_CONSUMER_OBSERVATIONS").toBe(count);
+    // The new session's title request (#5694) goes through the same relay with the first login.
+    expect(proof.titleRequests, "ACTUAL_NATIVE_PREPARED_CONSUMER_TITLE_REQUEST").toEqual([{ credential: 0, model: "claude-haiku-4-5", apiKey: null }]);
+    expect(proof.observations.length, "ACTUAL_NATIVE_PREPARED_CONSUMER_OBSERVATIONS").toBe(count + 1);
     console.log(output);
     }
   } finally { await service.close(); }

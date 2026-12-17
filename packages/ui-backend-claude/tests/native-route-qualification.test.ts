@@ -90,6 +90,10 @@ test.concurrent("actual ordinary runner preserves stored-login rotation, resume/
     { credential: 1, model: "claude-sonnet-4-6", history: 3 },
     { credential: 2, model: "claude-haiku-4-5", history: 5 },
   ]);
+  // #5694: the new session's title request goes through the same relay, with the same login.
+  expect(proof.titleRequests, "ACTUAL_SERVER_TITLE_REQUEST_THROUGH_THE_RELAY").toEqual([
+    { credential: 0, model: "claude-haiku-4-5", apiKey: null },
+  ]);
   expect(proof.refreshes).toBe(1);
   expect(proof.projectedCredentials, "ACTUAL_SERVER_NO_WORKER_CREDENTIAL_STORE").toBe(false);
   expect(proof.results).toHaveLength(3);
@@ -98,7 +102,8 @@ test.concurrent("actual ordinary runner preserves stored-login rotation, resume/
       (result: any) => result.outcome === "success" && result.sessionId === proof.sessionId,
     ),
   ).toBe(true);
-  expect(proof.observations).toHaveLength(3);
+  // Three turns and the title request, each recorded as inference.
+  expect(proof.observations).toHaveLength(4);
   expect(
     proof.observations.every(
       (event: any) =>
@@ -114,6 +119,7 @@ for (const mode of ["project-aba", "project-custom", "managed-aba", "managed-cus
   test.concurrent(`actual native runner refuses ${mode} before prompt or host credentials`, async () => {
     const proof = await probe("server-host-relay-probe.ts", mode);
     expect(proof.requests, "ACTUAL_NATIVE_CHANGED_ROUTE_NO_CREDENTIAL_FORWARDING").toEqual([]);
+    expect(proof.titleRequests, "ACTUAL_NATIVE_CHANGED_ROUTE_NO_TITLE_REQUEST").toEqual([]);
     expect(proof.refreshes).toBe(0);
     expect(proof.results).toHaveLength(1);
     expect(proof.results[0].failure?.errorClass, "ACTUAL_NATIVE_CHANGED_ROUTE_REFUSAL").toBe(
@@ -134,12 +140,17 @@ test.concurrent("a server-selected custom origin listed for the host login recei
       event.payload.inference,
     ]),
     "CUSTOM_ORIGIN_LISTED_RECORDED",
-  ).toEqual([["gateway.ithaca.invalid", "/anthropic/v1/messages", true]]);
+    // The turn and its new session's title request (#5694).
+  ).toEqual([
+    ["gateway.ithaca.invalid", "/anthropic/v1/messages", true],
+    ["gateway.ithaca.invalid", "/anthropic/v1/messages", true],
+  ]);
 });
 for (const mode of ["server-custom-unlisted", "server-custom-other-port"])
   test.concurrent(`a server-selected custom origin is refused before the host login when ${mode === "server-custom-unlisted" ? "nothing lists it" : "only another port is listed"}`, async () => {
     const proof = await probe("server-host-relay-probe.ts", mode);
     expect(proof.requests, "CUSTOM_ORIGIN_UNLISTED_NO_CREDENTIAL_FORWARDING").toEqual([]);
+    expect(proof.titleRequests).toEqual([]);
     expect(proof.refreshes).toBe(0);
     expect(proof.results).toHaveLength(1);
     expect(proof.results[0].failure, "CUSTOM_ORIGIN_UNLISTED_REFUSED_AT_THE_GATE").toMatchObject({
@@ -205,7 +216,15 @@ for (const [mode, header] of [
         event.payload.outcome,
       ]),
       "API_PROFILE_RELAY_RECORDED",
-    ).toEqual([["api.anthropic.com", "/v1/messages", true, "completed"]]);
+      // The turn and its new session's title request (#5694).
+    ).toEqual([
+      ["api.anthropic.com", "/v1/messages", true, "completed"],
+      ["api.anthropic.com", "/v1/messages", true, "completed"],
+    ]);
+    expect(
+      proof.titleRequests.map((request: any) => request.apiKey),
+      "API_PROFILE_TITLE_REQUEST_RELAYED",
+    ).toEqual([header === "apiKey" ? "odysseus-api-secret-for-ithaca" : null]);
   });
 
 test.concurrent("an API-billed profile whose project settings move its route is refused before its key is sent", async () => {
@@ -234,6 +253,7 @@ for (const [mode, reason] of [
   test.concurrent(`${mode} is refused before the prompt is sent`, async () => {
     const proof = await probe("server-host-relay-probe.ts", mode);
     expect(proof.requests, "RELAY_REFUSAL_SENDS_NOTHING").toEqual([]);
+    expect(proof.titleRequests, "RELAY_REFUSAL_SENDS_NO_TITLE_REQUEST").toEqual([]);
     expect(proof.apiRequests).toEqual([]);
     expect(proof.results[0]?.failure?.message, "RELAY_REFUSAL_NAMES_ITS_REASON").toContain(reason);
   });
@@ -247,6 +267,7 @@ test.concurrent("a turn admitted for one recipient's origin reaches only that or
     { credential: 0, model: "claude-haiku-4-5", history: 1 },
   ]);
   expect(other.requests, "OTHER_RECIPIENT_SENDS_NOTHING").toEqual([]);
+  expect(other.titleRequests, "OTHER_RECIPIENT_SENDS_NO_TITLE_REQUEST").toEqual([]);
   expect(other.refreshes).toBe(0);
   expect(JSON.stringify(other.results), "OTHER_RECIPIENT_REFUSED_BY_NAME").toContain(
     "is not the recipient this turn was admitted for",
