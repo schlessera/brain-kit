@@ -551,6 +551,7 @@ export const chatFrameHandlers = {
       )
     )
       context.state.setStateRoom(context.key, msg.stateRoom);
+    if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
     // The host's hard turn limit ended it (#3356): the conversation says so,
     // and its open questions say why they closed.
     const timedOut =
@@ -727,6 +728,7 @@ export const chatFrameHandlers = {
       // mark this session cold-resumed so idle-status handling doesn't loop.
       context.state.setMessages(context.key, converted);
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
+      if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
       context.markHistoryReplaced(context.key);
     }
     if (context.key !== null) {

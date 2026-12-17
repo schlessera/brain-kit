@@ -23,6 +23,7 @@ import type {
   TurnRetry,
   ThinkingLevel,
   StateRoomObservation,
+  ContextSizeObservation,
   TurnJournalSummary,
   ApprovalDisplay,
   HostStopCause,
@@ -558,6 +559,33 @@ export interface ChatState {
   dismissStateRoom(sessionId: string, allowanceBytes: number): void;
   invalidateStateRoom(sessionId: string, observedAt: number): void;
   markStateRoomAnnounced(sessionId: string, allowanceBytes: number): void;
+  /**
+   * Context-size observations by session (#5695), kept in memory only, with
+   * `localObservedAt`: when it was made on this device's clock (receipt time
+   * − `ageMs`), so the idle check never compares two clocks.
+   */
+  contextSizes: Record<string, { observation: ContextSizeObservation; localObservedAt: number }>;
+  /**
+   * The step at which the long-chat notice was last dismissed, by session
+   * (#5695). Persisted, so a dismissal survives a reload until the next step.
+   */
+  longChatDismissals: Record<string, number>;
+  /** A newer observation replaces an older one; none never erases one. */
+  setContextSize(sessionId: string, observation: ContextSizeObservation | undefined): void;
+  /**
+   * The long-chat notice last announced to assistive technology, by session:
+   * `step:variant`. Kept in memory, so switching sessions or replaying history
+   * does not announce the same notice again (#5695).
+   */
+  longChatAnnouncements: Record<string, string>;
+  markLongChatAnnounced(sessionId: string, key: string): void;
+  /** Either variant's dismissal holds the notice until the next step. */
+  dismissLongChat(sessionId: string, step: number): void;
+  /**
+   * Re-read the saved dismissals, after a warm unlock of the same account:
+   * locking drops them from memory, not from browser storage.
+   */
+  restoreLongChatDismissals(): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */
   scopeDecisionReceipts: Record<
     string,

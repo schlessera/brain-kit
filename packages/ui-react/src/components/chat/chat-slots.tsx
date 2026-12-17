@@ -10,8 +10,13 @@ import type { ApprovalHandler } from "./google-read-approval.js";
 import type { renderMarkdownFallback } from "./markdown-fallback.js";
 import type { ToolCallEntryProps } from "./tool-call-entry.js";
 
+export type BlockCardSlot = ComponentType<ShowBlockPayload> & {
+  readonly isLoaded?: () => boolean;
+  readonly subscribe?: (listener: () => void) => () => void;
+};
+
 export interface ChatSlots {
-  BlockCard: ComponentType<ShowBlockPayload>;
+  BlockCard: BlockCardSlot;
   DeliveredExchange: ComponentType<DeliveredExchangeProps>;
   StatsAnswer: ComponentType<{ sections: NonNullable<ChatMessage["statsAnswer"]> }>;
   GoogleReadAnsweredTurn: ComponentType<{ turnId: string | undefined }>;

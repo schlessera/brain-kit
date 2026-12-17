@@ -144,6 +144,34 @@ describe("the worker host notice", () => {
     );
   });
 
+  test("unreadable folders the latest maintenance run skipped get their own notice, with no re-check (#5700)", async () => {
+    const { view } = mount({
+      status: () => ({
+        ...UP,
+        unreadableSubtrees: {
+          checkedAt: "2026-07-12T08:10:00.000Z",
+          paths: [
+            { path: "archive/sealed", code: "EACCES" },
+            { path: "voyage/cyclops-cave", code: "EPERM" },
+          ],
+          more: 1,
+        },
+      }),
+    });
+    const notice = await waitFor(() => view.getByRole("status"));
+    expect(notice.hasAttribute("data-unreadable-folders-notice"), "UNREADABLE_NOTICE_SHOWN").toBe(
+      true,
+    );
+    expect(notice.textContent).toContain("The server can't read 3 folders in the brain.");
+    expect(
+      [...notice.querySelectorAll("[data-unreadable-path]")].map((el) => el.textContent),
+      "UNREADABLE_NOTICE_NAMES_PATHS",
+    ).toEqual(["archive/sealed", "voyage/cyclops-cave"]);
+    expect(notice.textContent).toContain("(EPERM)");
+    expect(notice.textContent).toContain(", and 1 more");
+    expect(view.queryByRole("button")).toBeNull();
+  });
+
   test("a turn refused for the host re-reads the status, so the notice appears without a reload", async () => {
     let status: WorkerHostStatus = UP;
     const { root, view, calls } = mount({ status: () => status });

@@ -184,6 +184,7 @@ import type {
   SessionRecovery,
   SessionWorkerProfile,
   StateRoomObservation,
+  ContextSizeObservation,
   ToolResolutionExpiryCause,
   TurnBudgetReceipt,
   TurnJournalSummary,
@@ -350,6 +351,7 @@ import {
   serverGoogleCalendarAnsweredSchema as raw_serverGoogleCalendarAnsweredSchema,
   serverGoogleReadAnsweredSchema as raw_serverGoogleReadAnsweredSchema,
   stateRoomObservationSchema as raw_stateRoomObservationSchema,
+  contextSizeObservationSchema as raw_contextSizeObservationSchema,
   serverResultSchema as raw_serverResultSchema,
   serverErrorSchema as raw_serverErrorSchema,
   serverStatusSchema as raw_serverStatusSchema,
@@ -644,6 +646,8 @@ export const serverGoogleReadAnsweredSchema: z.ZodType<ServerGoogleReadAnswered>
   raw_serverGoogleReadAnsweredSchema;
 export const stateRoomObservationSchema: z.ZodType<StateRoomObservation> =
   raw_stateRoomObservationSchema;
+export const contextSizeObservationSchema: z.ZodType<ContextSizeObservation> =
+  raw_contextSizeObservationSchema;
 export const serverResultSchema: z.ZodType<ServerResultMessage> = raw_serverResultSchema;
 export const serverErrorSchema: z.ZodType<ServerError> = raw_serverErrorSchema;
 export const serverStatusSchema: z.ZodType<ServerStatus> = raw_serverStatusSchema;

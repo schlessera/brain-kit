@@ -5,6 +5,7 @@ import {
   hostStopOutcomeDetail,
   stateRoomWarning,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { ContextSizeObservation } from "@schlessera/brain-ui-sdk/protocol";
 import { isHostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { TurnTextCollector } from "../../classification/classify-turn.js";
@@ -39,6 +40,11 @@ export interface TurnTranscript {
   readonly promotedLinks: Map<string, string>;
   collectedSessionId: string | null;
   claudeUsage: ClaudeUsageEvidence | undefined;
+  /**
+   * This turn's main-thread request sizes (#5695): the first (a new session's
+   * baseline), the last (the observation) and the last cache lifetime reported.
+   */
+  context: { first: number; last: number; cacheLifetimeMs?: number } | undefined;
   persistPromotedBlocks(): void;
 }
 
@@ -49,6 +55,7 @@ export function createTurnTranscript(ctx: Pick<BridgeContext, "host" | "turn">):
     promotedLinks: new Map<string, string>(),
     collectedSessionId: turn.sessionId,
     claudeUsage: undefined,
+    context: undefined,
     persistPromotedBlocks: () => {
       if (transcript.collector && transcript.collectedSessionId)
         host.classifier?.rewriteLinks(
@@ -407,6 +414,34 @@ export function createEmission(
     return msg;
   };
 
+  // The session's context size as this turn left it (#5695). Recorded after
+  // the turn's session row, in the same write order. The baseline is the
+  // session's first main-thread request, whichever turn makes it: a turn that
+  // started the session without one marks it pending. A session older than
+  // this record was never marked and stays unknown.
+  const settleContextSize = (sessionId: string): ContextSizeObservation | undefined => {
+    const context = transcript.context;
+    const stored = catalog.readContextSize?.(sessionId);
+    if (!context) {
+      if (!stored && !resumedSession) catalog.markContextBaselinePending?.(sessionId);
+      return undefined;
+    }
+    const firstRequest =
+      !stored && (!resumedSession || catalog.contextBaselinePending?.(sessionId) === true);
+    const baselineTokens = stored?.baselineTokens ?? (firstRequest ? context.first : undefined);
+    if (!baselineTokens) return undefined;
+    const cacheLifetimeMs = context.cacheLifetimeMs ?? stored?.cacheLifetimeMs;
+    const observation: ContextSizeObservation = {
+      promptTokens: context.last,
+      baselineTokens,
+      observedAt: Date.now(),
+      ...(cacheLifetimeMs !== undefined ? { cacheLifetimeMs } : {}),
+    };
+    catalog.recordContextSize?.(sessionId, observation);
+    // Measured just now: a client places it on its own clock (`ageMs`).
+    return { ...observation, ageMs: 0 };
+  };
+
   const onResult = (result: ResultFrame): ResultFrame => {
     let msg = result;
     const { claudeUsage } = transcript;
@@ -487,6 +522,10 @@ export function createEmission(
         catalog.recordStateRoom?.(msg.sessionId, recordStateRoom);
         if (warningEvent) catalog.recordGovernanceEvent?.(warningEvent);
       }
+    }
+    if (turn.turnId === turnId) {
+      const contextSize = settleContextSize(msg.sessionId);
+      if (contextSize) msg = { ...msg, contextSize };
     }
     if (
       turn.turnId === turnId &&

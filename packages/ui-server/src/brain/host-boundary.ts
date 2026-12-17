@@ -122,7 +122,11 @@ import {
   type OperationalStateLayout,
   type WorkerProbeState,
 } from "./operational-state.js";
-import { prepareMaintenanceGit, prepareMaintenanceGitTargets } from "./maintenance-git.js";
+import {
+  prepareMaintenanceGit,
+  prepareMaintenanceGitTargets,
+  type UnreadableSubtreesReport,
+} from "./maintenance-git.js";
 import { createScratchIgnoreQuery } from "./scratch-mask-query.js";
 import type { GoogleMaskedHome } from "../google/home.js";
 
@@ -555,6 +559,11 @@ export interface HostBoundaryOptions {
   history?: () => boolean;
   /** Launch-qualification diagnostics for this brain's layout (#4301); never a verdict another launch reads. */
   privateStateEvents?: (event: WorkerPrivateStateEvent) => void;
+  /**
+   * Every maintenance launch whose Git attribute walk runs reports the
+   * unreadable subtrees it skipped, `[]` when none (#5700). A diagnostic only.
+   */
+  unreadableSubtrees?: UnreadableSubtreesReport;
   /** The latest ordinary worker host probe the server recorded; absent, the boundary probes once itself. */
   workerHost?: () => WorkerHostProbe | undefined;
   /** Refuse gated work while no gate is attached, instead of running it ungated (the cron runner). */
@@ -1565,6 +1574,9 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
                 () =>
                   runMirrorSync({
                     log: options.log,
+                    ...(options.unreadableSubtrees
+                      ? { unreadableSubtrees: options.unreadableSubtrees }
+                      : {}),
                     nativeManager: options.nativeManager,
                     folderPaths: hold?.folderPaths,
                     command: command(execution),
@@ -1605,6 +1617,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
                   outputs,
                   execution.signal,
                   options.log,
+                  options.unreadableSubtrees,
                 );
                 execution.signal?.throwIfAborted();
                 execution.assertAuthorized?.();
@@ -1784,6 +1797,9 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
           execution.signal?.addEventListener("abort", onAbort, { once: true });
           const exited = runMirrorSync({
             log: options.log,
+            ...(options.unreadableSubtrees
+              ? { unreadableSubtrees: options.unreadableSubtrees }
+              : {}),
             nativeManager: options.nativeManager,
             folderPaths: hold?.folderPaths,
             command: selectedCommand,
@@ -1871,7 +1887,13 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
           undefined,
           relay,
         );
-        const git = await prepareMaintenanceGit(launch, outputs, execution.signal, options.log);
+        const git = await prepareMaintenanceGit(
+          launch,
+          outputs,
+          execution.signal,
+          options.log,
+          options.unreadableSubtrees,
+        );
         execution.signal?.throwIfAborted();
         // The caller's abort reaches the closed start gate too (#4301): a cancelled command never starts.
         const maintenance = {

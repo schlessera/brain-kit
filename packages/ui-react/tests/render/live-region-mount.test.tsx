@@ -111,6 +111,31 @@ test("StateRoomNotice mounts its warning live region empty and populates it afte
   expect(finalText.length).toBeGreaterThan(0);
 });
 
+test("the long-chat notice mounts its live region empty and populates it after commit (#5695)", () => {
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => new Response(null, { status: 404 }),
+  });
+  roots.push(root);
+  root.stores.chat.setState({ activeSessionId: "ithaca-session" });
+  root.stores.chat.getState().setContextSize("ithaca-session", {
+    promptTokens: 720_000,
+    baselineTokens: 82_000,
+    observedAt: Date.now(),
+  });
+
+  const { textAtCommit, liveMutations, finalText } = renderWithMountProbe(
+    "[data-long-chat-announcement]",
+    <BrainUiProvider root={root}>
+      <StateRoomNotice onDismissFocus={() => {}} />
+    </BrainUiProvider>,
+  );
+
+  expect(textAtCommit).toBe("");
+  expect(liveMutations.length).toBeGreaterThan(0);
+  expect(finalText).toContain("re-reads about 720K tokens");
+});
+
 test("TurnJournal mounts its live region empty and populates it after commit", () => {
   const root = createBrainUiRoot({
     storage: null,

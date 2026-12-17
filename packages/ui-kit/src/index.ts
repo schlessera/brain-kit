@@ -236,6 +236,7 @@ export {
 } from "./conversation/DigestCard.js";
 export { EmptyState, type EmptyStateProps } from "./conversation/EmptyState.js";
 export { InlineToast, type InlineToastProps } from "./conversation/InlineToast.js";
+export { LongChatNotice, type LongChatNoticeProps } from "./conversation/LongChatNotice.js";
 export {
   TurnErrorCard,
   type TurnErrorCardProps,
@@ -275,6 +276,11 @@ export {
 
 /* Chrome — the frame a screen is assembled inside. */
 export { BottomSheet, type BottomSheetProps } from "./chrome/BottomSheet.js";
+export {
+  UnreadableFoldersNotice,
+  type UnreadableFolder,
+  type UnreadableFoldersNoticeProps,
+} from "./chrome/UnreadableFoldersNotice.js";
 export {
   DiscButton,
   DiscRow,
