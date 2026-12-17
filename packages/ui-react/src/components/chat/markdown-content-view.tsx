@@ -1,9 +1,31 @@
-import { Suspense, type ComponentType } from "react";
-import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
+import { Suspense, useSyncExternalStore } from "react";
 import type { MessageBlock } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainMarkdownView, type FallbackRenderer } from "./brain-markdown-view.js";
+import type { BlockCardSlot } from "./chat-slots.js";
 import { holdOpenLink } from "../../lib/stream-link-hold.js";
 import { MarkdownRangeContext, type MarkdownRange } from "./markdown-range.js";
+
+const noopSubscribe = () => () => {};
+const alwaysLoaded = () => true;
+
+function ClassifiedBlockSlot({
+  Card,
+  block,
+}: {
+  Card: BlockCardSlot;
+  block: MessageBlock["block"];
+}) {
+  const ready = useSyncExternalStore(
+    Card.subscribe ?? noopSubscribe,
+    Card.isLoaded ?? alwaysLoaded,
+    Card.isLoaded ?? alwaysLoaded,
+  );
+  return (
+    <div className="my-3" data-classified-block={ready ? block.kind : undefined}>
+      <Card block={block} />
+    </div>
+  );
+}
 
 interface MarkdownContentViewProps {
   content: string;
@@ -11,7 +33,7 @@ interface MarkdownContentViewProps {
   streaming?: boolean;
   /** Coordinates in the original full text part, never in an arrival substring. */
   range?: MarkdownRange;
-  BlockCard?: ComponentType<ShowBlockPayload>;
+  BlockCard?: BlockCardSlot;
   syncFallback?: FallbackRenderer;
 }
 
@@ -53,9 +75,7 @@ export function MarkdownContentView({
     if (!range || (cut.start >= range.start && cut.start < range.end))
       pieces.push(
         <Suspense key={`block-${i}`} fallback={null}>
-          <div className="my-3" data-classified-block={cut.block.kind}>
-            <Card block={cut.block} />
-          </div>
+          <ClassifiedBlockSlot Card={Card} block={cut.block} />
         </Suspense>,
       );
     cursor = cut.end;

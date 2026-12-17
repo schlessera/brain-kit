@@ -1,4 +1,5 @@
 import { useBrainUiRoot } from "../root-context.js";
+import type { BrainUiRoot } from "../root.js";
 import { useCallback, useEffect, useRef } from "react";
 import { useVoiceStore } from "./voice-store.js";
 import { type AsrClient } from "@schlessera/brain-ui-sdk/client";
@@ -60,12 +61,18 @@ function applyOverrides(text: string, overrides: PronunciationOverride[]): strin
   return out;
 }
 
+type AsrClientsModule = { registerAsrClients: (root?: BrainUiRoot) => void };
+const defaultLoadAsrClients = (): Promise<AsrClientsModule> => import("./asr-clients.js");
+
 /**
  * Shared dictation hook core. When `lazyClients` is true, built-in ASR client
  * modules (Deepgram, Gemini, WebSpeech, PCM capture) are dynamically imported
  * in parallel with the voice session request instead of on initial page load.
  */
-export function useDictationCore(lazyClients: boolean) {
+export function useDictationCore(
+  lazyClients: boolean,
+  loadAsrClients: () => Promise<AsrClientsModule> = defaultLoadAsrClients,
+) {
   const root = useBrainUiRoot();
   const api = root.api;
 
@@ -222,11 +229,15 @@ export function useDictationCore(lazyClients: boolean) {
       // elsewhere from now on changes nothing about it.
       root.stores.voice.getState().setDictationFlow({ dictationTarget: provider });
       prompt = microphonePrompt();
-      // Fetch the dictation session + pronunciation overrides (and lazy ASR
-      // clients when deferred). The AsrClient's start() opens the mic and
-      // buffers audio until its stream is ready, so words spoken during connect
-      // are not lost.
-      const [session, ov, asrClientsMod] = await Promise.all([
+      // Start loading deferred ASR clients in parallel with the session fetch
+      // without blocking pre-registered registries (subsequent takes or test
+      // doubles) on the dynamic import when they can already create the client.
+      const asrClientsLoad = lazyClients ? loadAsrClients() : null;
+      if (asrClientsLoad) void asrClientsLoad.catch(() => {});
+      // Fetch the dictation session + pronunciation overrides. The AsrClient's
+      // start() opens the mic and buffers audio until its stream is ready, so
+      // words spoken during connect are not lost.
+      const [session, ov] = await Promise.all([
         api
           .voiceSession(abort.signal, { providerId: provider.id, smart: target.smart })
           .catch((error: unknown) => {
@@ -240,7 +251,6 @@ export function useDictationCore(lazyClients: boolean) {
         api
           .voiceOverrides(abort.signal)
           .catch(() => ({ overrides: [] as PronunciationOverride[] })),
-        lazyClients ? import("./asr-clients.js") : null,
       ]);
       // Superseded by a Stop/Escape/backdrop/unmount while the session was in
       // flight? Bail before opening the mic — a MediaStream created here would
@@ -288,12 +298,14 @@ export function useDictationCore(lazyClients: boolean) {
         client = root.asr.create(clientOpts);
       } catch (err) {
         if (
-          !asrClientsMod ||
+          !asrClientsLoad ||
           !(err instanceof Error) ||
           !err.message.startsWith("No AsrClient registered")
         ) {
           throw err;
         }
+        const asrClientsMod = await asrClientsLoad;
+        if (!current()) return;
         asrClientsMod.registerAsrClients(root);
         client = root.asr.create(clientOpts);
       }
@@ -350,6 +362,7 @@ export function useDictationCore(lazyClients: boolean) {
     root,
     api,
     lazyClients,
+    loadAsrClients,
     resetCapture,
     setMode,
     setConnecting,

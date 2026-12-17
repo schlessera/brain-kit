@@ -147,29 +147,29 @@ function createEvidence(root: BrainUiRoot) {
           state.setState({ ...empty(epoch), error: "forbidden" }, true);
           return;
         }
-        if (
+        const receivedAt = Date.now();
+        const next: Partial<EvidenceState> =
           guidance.status === "fulfilled" &&
           guidance.value.version === 1 &&
           Array.isArray(guidance.value.capacities)
-        )
-          state.setState({
-            guidance: guidance.value,
-            guidanceReceivedAt: Date.now(),
-            inventory:
-              status.status === "fulfilled" && status.value?.version === 1
-                ? latestInventory(status.value)
-                : null,
-            error: null,
-          });
-        else state.setState({ error: "unavailable" });
+            ? {
+                guidance: guidance.value,
+                guidanceReceivedAt: receivedAt,
+                inventory:
+                  status.status === "fulfilled" && status.value?.version === 1
+                    ? latestInventory(status.value)
+                    : null,
+                error: null,
+              }
+            : { error: "unavailable" };
         if (withHistory) {
           const usable =
             history.status === "fulfilled" &&
             history.value?.version === 1 &&
             Array.isArray(history.value.observations);
-          state.setState({
+          Object.assign(next, {
             history: usable ? history.value : null,
-            historyReceivedAt: usable ? Date.now() : null,
+            historyReceivedAt: usable ? receivedAt : null,
             historyError: !usable,
             // A missing or failed timeline is not an error: the chart keeps its own markers.
             ...(timeline.status === "fulfilled" && timeline.value
@@ -177,6 +177,7 @@ function createEvidence(root: BrainUiRoot) {
               : {}),
           });
         }
+        state.setState(next);
       })
       .finally(() => {
         clearTimeout(deadline);
@@ -217,7 +218,15 @@ function createEvidence(root: BrainUiRoot) {
         window.addEventListener("focus", foreground);
         document.addEventListener("visibilitychange", foreground);
       }
-      void refresh();
+      // Trigger a refresh for the first subscriber, any history-bearing view,
+      // or when no guidance is currently loaded and no read is in flight (e.g.
+      // a route tap-through re-checking authority after a refusal). A deferred
+      // guidance-only indicator attaching after an active subscriber has
+      // already loaded or started a read reuses that shared evidence instead of
+      // issuing a redundant read that can overlap a caller-driven refresh.
+      if (users === 1 || history || (!active && state.getState().guidance === null)) {
+        void refresh();
+      }
       return () => {
         stop();
         users--;

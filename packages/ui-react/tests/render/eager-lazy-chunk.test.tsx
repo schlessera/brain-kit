@@ -3,7 +3,9 @@ registerDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Component, StrictMode, useRef, useState, type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
+import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
+import type { MessageBlock, VoiceProvidersResponse } from "@schlessera/brain-ui-sdk/protocol";
 import {
   eagerLazyChunk,
   isStaleChunk,
@@ -27,6 +29,13 @@ import {
 } from "../../src/components/chat/renderers/heavy-loader.js";
 import { Placeholder } from "@schlessera/brain-ui-kit";
 import { BrainMarkdownView } from "../../src/components/chat/brain-markdown-view.js";
+import { MarkdownContentView } from "../../src/components/chat/markdown-content-view.js";
+import {
+  useStorageGuidance,
+  watchStorageGuidance,
+} from "../../src/components/settings/storage/use-storage-guidance.js";
+import { useDictationCore } from "../../src/voice/use-dictation-core.js";
+import { acknowledge } from "../../src/voice/dictation-providers.js";
 import { DraftIndicator } from "../../src/components/chat/draft-indicator.js";
 import { createGoogleUnknownChangesPanel } from "../../src/components/chat/google-unknown-changes.js";
 import { createGoogleUnknownChangesInner } from "../../src/components/chat/google-unknown-changes-inner.js";
@@ -1877,6 +1886,321 @@ describe("eagerLazyChunk", () => {
       expect(formatRelativeTime(oldMs)).toBe("12.07.2026");
     } finally {
       if (prevDtf) Object.defineProperty(Intl, "DateTimeFormat", prevDtf);
+    }
+  });
+
+  test("MarkdownContentView withholds data-classified-block until lazy BlockCard resolves", async () => {
+    let resolveCard!: (mod: { default: (props: ShowBlockPayload) => ReactNode }) => void;
+    const LazyInner = eagerLazyChunk<(props: ShowBlockPayload) => ReactNode>(
+      () =>
+        new Promise((resolve) => {
+          resolveCard = resolve;
+        }),
+    );
+    const DeferredBlockCard = Object.assign((props: ShowBlockPayload) => <LazyInner {...props} />, {
+      isLoaded: LazyInner.isLoaded,
+      subscribe: LazyInner.subscribe,
+    });
+    const content = "| Island | Host |\n| --- | --- |\n| Aeaea | Circe |";
+    const blocks: MessageBlock[] = [
+      {
+        partIndex: 0,
+        start: 0,
+        end: content.length,
+        confidence: 1,
+        block: {
+          kind: "table",
+          columns: [{ label: "Island" }],
+          rows: [{ cells: [{ v: "Aeaea" }] }],
+        },
+      },
+    ];
+    const view = render(
+      <MarkdownContentView content={content} blocks={blocks} BlockCard={DeferredBlockCard} />,
+    );
+    // Before the chunk resolves, no empty [data-classified-block] wrapper is exposed.
+    expect(view.container.querySelector("[data-classified-block]")).toBeNull();
+
+    await act(async () => {
+      resolveCard({
+        default: ({ block }) => (
+          <div>{block.kind === "table" ? (block.rows[0]?.cells[0]?.v ?? "") : ""}</div>
+        ),
+      });
+      await Promise.resolve();
+    });
+
+    const rendered = view.container.querySelector('[data-classified-block="table"]');
+    expect(rendered).not.toBeNull();
+    expect(rendered?.textContent).toContain("Aeaea");
+    view.unmount();
+
+    // Non-lazy BlockCard renders data-classified-block synchronously on first commit.
+    const syncView = render(
+      <MarkdownContentView
+        content={content}
+        blocks={blocks}
+        BlockCard={({ block }) => (
+          <div>{block.kind === "table" ? (block.rows[0]?.cells[0]?.v ?? "") : ""}</div>
+        )}
+      />,
+    );
+    expect(
+      syncView.container.querySelector('[data-classified-block="table"]')?.textContent,
+    ).toContain("Aeaea");
+    syncView.unmount();
+  });
+
+  test("useStorageGuidance reuses active or loaded evidence when a guidance-only subscriber mounts later", async () => {
+    let guidanceCalls = 0;
+    let historyCalls = 0;
+    let releaseGuidance!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGuidance = resolve;
+    });
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const pathname = new URL(String(url), "http://localhost/").pathname;
+        if (pathname === "/api/storage/guidance") {
+          guidanceCalls++;
+          if (guidanceCalls === 1) await gate;
+          return Response.json({
+            version: 1,
+            generatedAt: 1_783_814_400_000,
+            capacities: [],
+          });
+        }
+        if (pathname === "/api/storage/history") {
+          historyCalls++;
+          return Response.json({
+            version: 1,
+            lastObservedAt: 1_783_814_400_000,
+            observations: [],
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    function HistoryPane() {
+      const value = useStorageGuidance(root, true);
+      return <div data-pane-ready={value.guidance ? "yes" : "no"} />;
+    }
+    function HeaderIndicator() {
+      const value = useStorageGuidance(root, false);
+      return <div data-indicator-ready={value.guidance ? "yes" : "no"} />;
+    }
+    function Host({ showIndicator }: { showIndicator: boolean }) {
+      return (
+        <BrainUiProvider root={root}>
+          <HistoryPane />
+          {showIndicator && <HeaderIndicator />}
+        </BrainUiProvider>
+      );
+    }
+    try {
+      const view = render(<Host showIndicator={false} />);
+      await waitFor(() => {
+        expect(guidanceCalls).toBe(1);
+        expect(historyCalls).toBe(1);
+      });
+
+      // Mounting the deferred indicator while the pane's read is still in flight
+      // must NOT queue a redundant second refresh behind it.
+      view.rerender(<Host showIndicator={true} />);
+      await act(async () => {
+        releaseGuidance();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-pane-ready="yes"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-indicator-ready="yes"]')).not.toBeNull();
+      });
+      expect(guidanceCalls).toBe(1);
+      expect(historyCalls).toBe(1);
+
+      // Remounting the indicator after evidence is already loaded also reuses it.
+      view.rerender(<Host showIndicator={false} />);
+      view.rerender(<Host showIndicator={true} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(guidanceCalls).toBe(1);
+      expect(historyCalls).toBe(1);
+      view.unmount();
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("watchStorageGuidance re-checks authority after a 403 refusal", async () => {
+    let guidanceCalls = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const pathname = new URL(String(url), "http://localhost/").pathname;
+        if (pathname === "/api/storage/guidance") {
+          guidanceCalls++;
+          return new Response(null, { status: 403 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    function Indicator() {
+      const value = useStorageGuidance(root, false);
+      return <div data-error={value.error ?? ""} />;
+    }
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <Indicator />
+        </BrainUiProvider>,
+      );
+      await waitFor(() => {
+        expect(guidanceCalls).toBe(1);
+        expect(view.container.querySelector('[data-error="forbidden"]')).not.toBeNull();
+      });
+      let stop!: () => void;
+      await act(async () => {
+        stop = watchStorageGuidance(root, () => {});
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(guidanceCalls).toBe(2);
+      });
+      stop();
+      view.unmount();
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("useDictationCore(true) does not block pre-registered ASR clients on lazy import and awaits it only when unregistered", async () => {
+    const provider: VoiceProvidersResponse["providers"][number] = {
+      id: "webspeech",
+      label: "Browser speech",
+      destination: "Microphone audio goes to this browser's speech service.",
+      capabilities: {
+        streaming: true,
+        interimResults: true,
+        keyterms: false,
+        endpointing: false,
+        savedAudio: false,
+        smartTranscription: false,
+      },
+    };
+    const makeRoot = () => {
+      const root = createBrainUiRoot({
+        storage: null,
+        request: async (url) => {
+          const pathname = new URL(String(url), "http://localhost/").pathname;
+          if (pathname === "/api/voice/providers") {
+            return Response.json({
+              providers: [provider],
+              dictation: {
+                saved: "webspeech",
+                savedUsable: true,
+                host: null,
+                effective: "webspeech",
+                source: "saved",
+                smart: false,
+                revision: "1",
+              },
+            } satisfies VoiceProvidersResponse);
+          }
+          if (pathname === "/api/voice/session") {
+            return Response.json({
+              providerId: "webspeech",
+              url: "",
+              capabilities: {
+                streaming: true,
+                interimResults: true,
+                keyterms: false,
+                endpointing: false,
+              },
+            });
+          }
+          if (pathname === "/api/voice/overrides") {
+            return Response.json({ overrides: [] });
+          }
+          return new Response(null, { status: 404 });
+        },
+      });
+      acknowledge(root, provider);
+      return root;
+    };
+
+    // Case A: pre-registered client starts immediately even while the lazy module import stays pending.
+    const rootRegistered = makeRoot();
+    let startedRegistered = 0;
+    rootRegistered.asr.register("webspeech", () => ({
+      start: async () => {
+        startedRegistered++;
+      },
+      stop: () => {},
+      drainAndStop: async () => {},
+    }));
+    const neverResolves = () => new Promise<{ registerAsrClients: () => void }>(() => {});
+    try {
+      const { result, unmount } = renderHook(() => useDictationCore(true, neverResolves), {
+        wrapper: ({ children }) => (
+          <BrainUiProvider root={rootRegistered}>{children}</BrainUiProvider>
+        ),
+      });
+      await act(async () => {
+        await result.current.start();
+      });
+      expect(startedRegistered).toBe(1);
+      unmount();
+    } finally {
+      rootRegistered.dispose();
+    }
+
+    // Case B: unregistered provider awaits the parallel lazy import, registers clients, and starts.
+    const rootCold = makeRoot();
+    let startedCold = 0;
+    let resolveLoader!: (mod: { registerAsrClients: (r?: typeof rootCold) => void }) => void;
+    const deferredLoader = () =>
+      new Promise<{ registerAsrClients: (r?: typeof rootCold) => void }>((resolve) => {
+        resolveLoader = resolve;
+      });
+    try {
+      const { result, unmount } = renderHook(() => useDictationCore(true, deferredLoader), {
+        wrapper: ({ children }) => <BrainUiProvider root={rootCold}>{children}</BrainUiProvider>,
+      });
+      let startDone = false;
+      const startPromise = result.current.start().then(() => {
+        startDone = true;
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(startedCold).toBe(0);
+      expect(startDone).toBe(false);
+
+      await act(async () => {
+        resolveLoader({
+          registerAsrClients: (target) => {
+            target?.asr.register("webspeech", () => ({
+              start: async () => {
+                startedCold++;
+              },
+              stop: () => {},
+              drainAndStop: async () => {},
+            }));
+          },
+        });
+        await startPromise;
+      });
+      expect(startedCold).toBe(1);
+      expect(startDone).toBe(true);
+      unmount();
+    } finally {
+      rootCold.dispose();
     }
   });
 });
