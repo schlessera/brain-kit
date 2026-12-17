@@ -1932,7 +1932,10 @@ ChatSession.handoffFrom?: { sessionId, title, backendId?, afterTurns? }
   message carries the originals exactly as a composer message's
   `attachmentRefs` would: the same attachment block after the text, and the
   same `attachmentFiles` on its replayed message, with `kind`, `reader` and
-  `mediaType` from the stored record, never re-detected. Once the destination
+  `mediaType` from the stored record, never re-detected. A carried track
+  travels as its path only, without its parsed `track` block, so its
+  coordinates reach the destination only through `read_attachment` and the
+  turn's provider masks. Once the destination
   is named, it holds its own message reference to each original, so its turns
   may read them. If that write fails or never ran, a `read_attachment` call or
   a Retry that finds a carried original unreferenced writes the reference

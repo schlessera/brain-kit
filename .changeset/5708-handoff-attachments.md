@@ -11,4 +11,4 @@ A handoff carries the source chat's attached files (#5708). The handoff sheet li
 
 `@schlessera/brain-ui-kit` adds `HandoffAttachmentList`, the sheet's checkbox list of attached files.
 
-`read_attachment` now refuses an original whose path the turn's provider masks hide from its model provider (#6383), as every other host read already does.
+`read_attachment` now refuses an original whose path the turn's provider masks hide from its model provider (#6383), as every other host read already does. A carried track travels as its path only, without its parsed coordinates.

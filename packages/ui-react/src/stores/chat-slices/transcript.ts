@@ -544,6 +544,8 @@ type TranscriptSliceSlice = Pick<
   ChatState,
   | "historySettles"
   | "noteHistorySettled"
+  | "historyReplaying"
+  | "noteHistoryChunk"
   | "historyLoads"
   | "noteHistoryLoaded"
   | "setMessages"
@@ -571,13 +573,20 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
   const { set, mutateBuffer } = ctx;
   return {
     historySettles: {},
+    historyReplaying: {},
+    // Only a status that closes a replay settles it: a live progress status with no history before it does not.
     noteHistorySettled: (sessionId) =>
-      set((state) => ({
-        historySettles: {
-          ...state.historySettles,
-          [sessionId]: (state.historySettles[sessionId] ?? 0) + 1,
-        },
-      })),
+      set((state) =>
+        state.historyReplaying[sessionId]
+          ? {
+              historySettles: {
+                ...state.historySettles,
+                [sessionId]: (state.historySettles[sessionId] ?? 0) + 1,
+              },
+              historyReplaying: { ...state.historyReplaying, [sessionId]: false },
+            }
+          : {},
+      ),
     historyLoads: {},
     noteHistoryLoaded: (sessionId) =>
       set((state) => ({
@@ -586,6 +595,12 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           [sessionId]: (state.historyLoads[sessionId] ?? 0) + 1,
         },
       })),
+    noteHistoryChunk: (sessionId) =>
+      set((state) =>
+        state.historyReplaying[sessionId]
+          ? {}
+          : { historyReplaying: { ...state.historyReplaying, [sessionId]: true } },
+      ),
 
     setMessages: (key, messages) =>
       set((state) => {

@@ -44,8 +44,11 @@ No bytes pass through the client.
   carried image.
 - **The first message names them like a composer attachment.** The destination's
   prompt carries the same attachment block `withChatFiles` writes for a composer
-  message, and the message records the same `attachmentFiles`. Kind, reader and
-  media type come from the stored record unchanged. Nothing is re-read or
+  message, and the message records the same `attachmentFiles`, except that a
+  carried track travels without its parsed summary. That summary would put
+  coordinates in the prompt before the destination's provider masks apply
+  (#6386 tracks the composer's own block). Kind, reader and media type come
+  from the stored record unchanged. Nothing is re-read or
   re-classified, so a value a later reader adds passes through.
 - **The destination references them itself.** When the destination is named,
   the host writes a `message` reference from it to each carried original

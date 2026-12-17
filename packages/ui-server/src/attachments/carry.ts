@@ -130,10 +130,12 @@ export async function resolveCarriedAttachments(input: {
   );
   if (refused) throw Error(refused);
   // No image frame travels with a carried original: the agent has its path, as for an image past the frame budget.
-  return rows.map((row) => ({
-    ...toAttachmentFile(row),
-    ...(row.kind === "image" ? { inline: false } : {}),
-  }));
+  // A carried track travels as its path only: its parsed summary would put coordinates in the destination's prompt
+  // before any provider mask applies, so the agent reads it through `read_attachment`, which applies them.
+  return rows.map((row) => {
+    const { track: _track, ...file } = toAttachmentFile(row);
+    return { ...file, ...(row.kind === "image" ? { inline: false } : {}) };
+  });
 }
 
 /**

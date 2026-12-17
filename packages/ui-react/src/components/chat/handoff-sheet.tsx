@@ -174,19 +174,23 @@ function HandoffReview({
   const [unchecked, setUnchecked] = useState<readonly string[]>([]);
 
   // --- Snapshot, at open (§3): the latest settled turn, once history is here.
-  // A source opened just now replays its history in one or more chunks; the
-  // snapshot waits until the transcript has stopped growing for a moment.
-  // Settled, not merely loaded: a chunked replay can pause between chunks, and a snapshot of its first chunk would
-  // miss the attachments of the rest (#5708). The host's status after the last chunk says it is whole.
+  // A replay arrives in one or more chunks and is whole only once the host's
+  // status after the last one arrives (#5708): a snapshot taken between chunks
+  // would miss the attachments of the rest. That holds for a source opened just
+  // now and for one already open that is replaying as the review opens.
   const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
+  const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
   const [settlesAtOpen] = useState(historySettled);
-  const ready = !awaitHistory || historySettled > settlesAtOpen;
+  const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
   useEffect(() => {
-    if (snapshot || historyError) return;
+    if (snapshot) return;
     if (ready && source && source.messages.length > 0) {
+      // A replay that lands after the wait still gives the review its snapshot and attachments.
+      setHistoryError(false);
       setSnapshot(snapshotSource(source, runState));
       return;
     }
+    if (historyError) return;
     const timer = setTimeout(() => setHistoryError(true), HISTORY_WAIT_MS);
     return () => clearTimeout(timer);
   }, [source, snapshot, historyError, ready, awaitHistory, runState]);

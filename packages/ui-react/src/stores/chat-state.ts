@@ -569,6 +569,10 @@ export interface ChatState {
    */
   historySettles: Record<string, number>;
   noteHistorySettled: (sessionId: string) => void;
+  /** Sessions with a history chunk whose replay's closing status has not arrived yet. */
+  historyReplaying: Record<string, boolean>;
+  /** A `session_history` chunk arrived: the session is replaying until its closing status. */
+  noteHistoryChunk: (sessionId: string) => void;
   /** The unbound new-conversation buffer, if one is in progress. */
   draft: SessionChat | null;
   /**

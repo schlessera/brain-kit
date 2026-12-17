@@ -623,3 +623,26 @@ test("a destination handed off again restores the references its first write mis
   expect(second.type, `CHAIN_RESTORED ${JSON.stringify(second)}`).toBe("result");
   expect(h.messageRefs(source.file.fileId)).toEqual([source.sessionId, "voyage-2", "voyage-3"]);
 });
+
+test("a carried track reaches the destination as its path only, never its coordinates", async () => {
+  const h = await harness();
+  const gpx =
+    '<gpx version="1.1"><trk><trkseg><trkpt lat="38.2" lon="20.7"/><trkpt lat="38.2" lon="20.701"/></trkseg></trk></gpx>';
+  const source = await h.sourceChat(
+    "draft-track",
+    "ithaca-shore.gpx",
+    new TextEncoder().encode(gpx),
+  );
+  expect(source.file.kind).toBe("track");
+  // The composer message itself carried the track block.
+  expect(h.starts.at(-1)!.prompt).toContain("38.2");
+  const answer = await h.handoff({
+    handoffId: "handoff-track",
+    sourceSessionId: source.sessionId,
+    fileIds: [source.file.fileId],
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  const prompt = h.starts.at(-1)!.prompt;
+  expect(prompt).toContain(`"kind":"track"`);
+  expect(prompt, "TRACK_PATH_ONLY").not.toContain("38.2");
+});

@@ -842,6 +842,131 @@ describe("carrying the source's attachments (#5708)", () => {
     expect(sent.handoff.attachmentRefs).toEqual([{ kind: "attachment", fileId: chart.fileId }]);
   });
 
+  test("a review opened while the open chat is still replaying waits for the whole replay", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return to Ithaca.", toolCalls: [] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    // From the open chat's composer: not awaited, but its replay is not whole yet.
+    open(root, "h-open-replay-01");
+    await flush();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        append: true,
+        messages: [
+          { role: "user", content: "And the star chart.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Noted.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "OPEN_REPLAY_WHOLE",
+    ).toBeTruthy();
+  });
+
+  test("a live progress status before the awaited replay does not count as the replay", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() =>
+      root.stores.handoff.getState().open("src", "h-progress-0001", { awaitHistory: true }),
+    );
+    act(() => socket.deliver({ type: "status", sessionId: "src", status: "thinking" }));
+    await flush();
+    typeInto(textarea(), "Odysseus is sailing home.");
+    expect(screen.q.queryByText(/loading this chat/), "PROGRESS_NOT_REPLAY").toBeTruthy();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ })).toBeTruthy();
+  });
+
+  test("a replay that lands after the wait still lists the source's attachments", async () => {
+    const { root, socket } = setup({ summarize: false });
+    act(() =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { handoffAttachments: true },
+      }),
+    );
+    act(() => root.stores.handoff.getState().open("src", "h-late-replay1", { awaitHistory: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5_100));
+    });
+    expect(screen.q.getByText(/Couldn't load this chat's history/)).toBeTruthy();
+    act(() =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "src",
+        messages: [
+          { role: "user", content: "Plan the return.", toolCalls: [], attachmentFiles: [chart] },
+          { role: "assistant", content: "Sirens first.", toolCalls: [] },
+        ],
+      }),
+    );
+    act(() =>
+      socket.deliver({
+        type: "status",
+        sessionId: "src",
+        status: "idle",
+        detail: "Session loaded",
+      }),
+    );
+    await flush();
+    expect(
+      screen.q.queryByRole("checkbox", { name: /star-chart\.xyz/ }),
+      "LATE_REPLAY_LISTED",
+    ).toBeTruthy();
+  }, 15_000);
+
   test("the destination's handoff card holds the carried files and says the chat knows them too", () => {
     const { root } = setup({ summarize: false });
     void root;

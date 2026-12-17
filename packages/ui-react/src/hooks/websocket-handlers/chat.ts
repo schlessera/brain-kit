@@ -712,7 +712,10 @@ export const chatFrameHandlers = {
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
       context.markHistoryReplaced(context.key);
     }
-    if (context.key !== null) context.state.noteHistoryLoaded(context.key);
+    if (context.key !== null) {
+      context.state.noteHistoryChunk(context.key);
+      context.state.noteHistoryLoaded(context.key);
+    }
   },
   status: (msg, context) => {
     // Both a resume and the host's connect snapshot send their scoped status
