@@ -18,11 +18,79 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyIndexReleaseReproduction } from "./native-proof/verify-index-release-repro.js";
 import { EXPECTED_FAILURE_PREFIX, runExpectedFailureControl } from "./expected-failure-log.js";
-
+import { runBounded } from "./captures/pool.js";
 import { ownedCleanupComplete } from "./native-proof/verify-owned-remove.js";
 import { repoArtifactMask } from "./native-proof/repo-artifact-mask.js";
 
 export const NATIVE_PROOF_IMAGE = "brain-kit-native-runtime:1";
+export const DEFAULT_NATIVE_HOST_LOOP_MINOR = 1790;
+// Two concurrent containers keep 2 vCPUs per container on 4-vCPU hosted runners
+// so the ~145 s expected-failure control retains comfortable margin under HOSTED_TIMEOUT (180 s).
+export const DEFAULT_NATIVE_HOST_CONCURRENCY = 2;
+export const MAX_NATIVE_HOST_CONCURRENCY = 5;
+
+export interface NativeHostCell {
+  kind: "healthy" | "expected-failure";
+  backend: "claude" | "pi";
+  uid: "0" | "1000";
+  retainIndexNamespace: boolean;
+  loopMinor: number;
+}
+
+/**
+ * Full default matrix ordered longest-first so the 30 s release-deadline cells
+ * overlap with the shorter backend cells on distinct owned loop minors (1790..1794).
+ * Minor 1790 stays on the expected-failure control so optional host tracefs probes cover it.
+ */
+export const DEFAULT_NATIVE_HOST_CELLS: readonly NativeHostCell[] = [
+  {
+    kind: "expected-failure",
+    backend: "pi",
+    uid: "0",
+    retainIndexNamespace: true,
+    loopMinor: 1790,
+  },
+  { kind: "healthy", backend: "pi", uid: "0", retainIndexNamespace: false, loopMinor: 1791 },
+  { kind: "healthy", backend: "claude", uid: "1000", retainIndexNamespace: false, loopMinor: 1792 },
+  { kind: "healthy", backend: "claude", uid: "0", retainIndexNamespace: false, loopMinor: 1793 },
+  { kind: "healthy", backend: "pi", uid: "1000", retainIndexNamespace: false, loopMinor: 1794 },
+];
+
+export function parseNativeHostConcurrency(raw: string | undefined): number {
+  if (!raw) return DEFAULT_NATIVE_HOST_CONCURRENCY;
+  if (!/^[1-9]\d*$/.test(raw)) throw Error(`Invalid BRAIN_NATIVE_HOST_CONCURRENCY: ${raw}`);
+  const value = Number(raw);
+  if (value < 1 || value > MAX_NATIVE_HOST_CONCURRENCY) {
+    throw Error(
+      `BRAIN_NATIVE_HOST_CONCURRENCY must be between 1 and ${MAX_NATIVE_HOST_CONCURRENCY}, got ${raw}`,
+    );
+  }
+  return value;
+}
+
+export function planNativeHostCells(options: {
+  selectedLength: number;
+  backend?: "claude" | "pi";
+  appUid?: "0" | "1000";
+  retainIndexNamespace: boolean;
+}): NativeHostCell[] {
+  if (options.selectedLength === 0) return [...DEFAULT_NATIVE_HOST_CELLS];
+  const uids: ("0" | "1000")[] = options.appUid ? [options.appUid] : ["1000", "0"];
+  const backends: ("claude" | "pi")[] = options.backend ? [options.backend] : ["claude", "pi"];
+  const cells: NativeHostCell[] = [];
+  for (const uid of uids) {
+    for (const backend of backends) {
+      cells.push({
+        kind: options.retainIndexNamespace ? "expected-failure" : "healthy",
+        backend,
+        uid,
+        retainIndexNamespace: options.retainIndexNamespace,
+        loopMinor: DEFAULT_NATIVE_HOST_LOOP_MINOR,
+      });
+    }
+  }
+  return cells;
+}
 
 export function nativeHostDockerArgs(
   root: string,
@@ -36,15 +104,24 @@ export function nativeHostDockerArgs(
   observationTiming = false,
   tree?: ObservationTree,
   runner: NativeRunnerOptions = {},
+  loopMinor = DEFAULT_NATIVE_HOST_LOOP_MINOR,
+  containerName?: string,
 ): string[] {
+  if (!Number.isSafeInteger(loopMinor) || loopMinor < 1790 || loopMinor > 1899) {
+    throw Error(`Invalid native host loop minor: ${loopMinor}`);
+  }
   const lease = join(root, "tmp", "workspace-operation");
   return [
     "docker",
     "run",
+    ...(containerName ? ["--name", containerName] : []),
     "--rm",
     "--pull=never",
     "--network=none",
     ...(runner.cpus ? [`--cpus=${runner.cpus}`] : []),
+    ...(loopMinor !== DEFAULT_NATIVE_HOST_LOOP_MINOR
+      ? [`--env=BRAIN_NATIVE_PROOF_LOOP_MINOR=${loopMinor}`]
+      : []),
     ...(retainIndexNamespace ? ["--env=BRAIN_NATIVE_PROOF_RETAIN_INDEX_NAMESPACE=1"] : []),
     ...(applyTiming ? ["--env=BRAIN_NATIVE_PROOF_APPLY_TIMING=1"] : []),
     ...(observationTiming ? ["--env=BRAIN_NATIVE_PROOF_OBSERVATION_TIMING=1"] : []),
@@ -61,6 +138,9 @@ export function nativeHostDockerArgs(
     !observationTiming
       ? ["--env=BRAIN_NATIVE_PROOF_MEDIA_FLOW=1"]
       : []),
+    // /repo is mounted read-only; concurrent native-host containers take a shared
+    // workspace lease instead of mutually excluding each other on output.lock.
+    "--env=BRAIN_WORKSPACE_ACCESS=read",
     "--cap-drop=ALL",
     ...(uid === "0" ? ["--cap-add=SETFCAP"] : []),
     ...["SYS_ADMIN", "MKNOD", "DAC_OVERRIDE", "FOWNER", "KILL", "CHOWN", "SETUID", "SETGID"].map(
@@ -71,7 +151,7 @@ export function nativeHostDockerArgs(
     ...(apparmor ? ["--security-opt=apparmor=brain-kit-native-proof"] : []),
     "--security-opt=systempaths=unconfined",
     "--device=/dev/loop-control",
-    "--device-cgroup-rule=b 7:1790 rwm",
+    `--device-cgroup-rule=b 7:${loopMinor} rwm`,
     "--mount",
     `type=bind,source=${dirname(artifact)},target=/proof-runs`,
     "--mount",
@@ -136,8 +216,14 @@ if (import.meta.main) {
       throw Error(
         "Usage: prove-native-host.ts [--backend=claude|--backend=pi] [--app-uid=0|--app-uid=1000] [--retain-index-namespace] [--apply-timing|--observation-timing] [--tree=large] [--workspace-entries=N] [--dependency-entries=N] [--journal-objects=N] [--checkouts=N] [--cold-cache] [--cpus=N] [--claude-mcp=bridge|stdio]",
       );
-    const backends = selected.find((value) => value.startsWith("--backend="))?.slice(10);
-    const appUid = selected.find((value) => value.startsWith("--app-uid="))?.slice(10);
+    const backends = selected.find((value) => value.startsWith("--backend="))?.slice(10) as
+      | "claude"
+      | "pi"
+      | undefined;
+    const appUid = selected.find((value) => value.startsWith("--app-uid="))?.slice(10) as
+      | "0"
+      | "1000"
+      | undefined;
     const retainIndexNamespace = selected.includes("--retain-index-namespace");
     // #2835: add one strict turn timing 20 host-applied writes and 20 edits (apply-timing.json).
     const applyTiming = selected.includes("--apply-timing");
@@ -166,111 +252,147 @@ if (import.meta.main) {
     const apparmor = (JSON.parse(new TextDecoder().decode(security.stdout)) as string[]).some(
       (value) => value.startsWith("name=apparmor"),
     );
-    // One owned loop at a time: the first backend must prove cleanup before the next.
-    for (const uid of appUid ? [appUid] : ["1000", "0"])
-      for (const backend of backends ? [backends] : ["claude", "pi"]) {
-        const artifact = mkdtempSync(join(output, `run-${backend}-uid${uid}-`));
-        // The operator may differ from either fixed app UID; cap0 children need traversal.
-        chmodSync(artifact, 0o755);
-        writeFileSync(
-          join(artifact, "native-environment.json"),
-          JSON.stringify({
-            backend,
-            appUid: Number(uid),
-            apparmor,
-            profile: apparmor ? "brain-kit-native-proof" : null,
-            ...(runner.cpus ? { cpus: runner.cpus } : {}),
-            ...(runner.coldCache ? { coldCache: runner.coldCache } : {}),
-            ...(backend === "claude" && runner.claudeMcp ? { claudeMcp: runner.claudeMcp } : {}),
-          }),
+    if (!apparmor)
+      console.log(
+        "AppArmor unavailable: this runtime provides no enforced AppArmor qualification.",
+      );
+
+    const cells = planNativeHostCells({
+      selectedLength: selected.length,
+      backend: backends,
+      appUid,
+      retainIndexNamespace,
+    });
+    const concurrency =
+      selected.length === 0
+        ? parseNativeHostConcurrency(process.env.BRAIN_NATIVE_HOST_CONCURRENCY)
+        : 1;
+    const bunPath = realpathSync(process.execPath);
+    const lease = join(root, "tmp", "workspace-operation");
+    mkdirSync(lease, { recursive: true, mode: 0o700 });
+
+    const runCell = async (cell: NativeHostCell): Promise<void> => {
+      if (cell.kind === "expected-failure" && selected.length === 0) {
+        const before = new Set(readdirSync(output));
+        // #2921: its designed failure reads like the job's, so every line it prints is marked.
+        console.log(
+          `Verifying the deliberately retained index namespace reproduces the expected failure (loop ${cell.loopMinor}). Its lines carry "${EXPECTED_FAILURE_PREFIX.trim()}"; the verdict follows.`,
         );
-        if (!apparmor)
-          console.log(
-            "AppArmor unavailable: this runtime provides no enforced AppArmor qualification.",
+        const code = await runExpectedFailureControl([
+          process.execPath,
+          import.meta.filename,
+          "--backend=pi",
+          "--app-uid=0",
+          "--retain-index-namespace",
+        ]);
+        const created = readdirSync(output, { withFileTypes: true }).filter(
+          (entry) =>
+            entry.isDirectory() &&
+            entry.name.startsWith("run-pi-uid0-repro-") &&
+            !before.has(entry.name),
+        );
+        if (created.length !== 1)
+          throw Error(
+            "Native index-release reproduction did not retain exactly one owned invocation",
           );
-        const lease = join(root, "tmp", "workspace-operation");
-        mkdirSync(lease, { recursive: true, mode: 0o700 });
-        const args = nativeHostDockerArgs(
-          root,
-          artifact,
-          uid,
-          backend,
-          apparmor,
-          retainIndexNamespace,
-          realpathSync(process.execPath),
-          applyTiming,
-          observationTiming,
-          tree,
-          runner,
+        const receipt = verifyIndexReleaseReproduction(join(output, created[0]!.name), code);
+        writeFileSync(
+          join(output, "index-release-reproduction.json"),
+          JSON.stringify(receipt, null, 2),
         );
-        console.log(`Native ${backend} uid ${uid} hosted proof artifacts: ${artifact}`);
-        const runnerQuota = readFileSync("/proc/sys/user/max_user_namespaces", "utf8");
-        // #4284: the one host cache drop an isolated runner's --cold-cache admission asks for.
-        const drops = runner.coldCache === "isolated" ? serveHostCacheDrop(artifact) : undefined;
+        console.log(
+          "Verified expected automatic-index failure, namespace correlation and owned cleanup.",
+        );
+        return;
+      }
+      const prefix = cell.retainIndexNamespace
+        ? `run-${cell.backend}-uid${cell.uid}-repro-`
+        : `run-${cell.backend}-uid${cell.uid}-`;
+      const artifact = mkdtempSync(join(output, prefix));
+      // The operator may differ from either fixed app UID; cap0 children need traversal.
+      chmodSync(artifact, 0o755);
+      writeFileSync(
+        join(artifact, "native-environment.json"),
+        JSON.stringify({
+          backend: cell.backend,
+          appUid: Number(cell.uid),
+          loopMinor: cell.loopMinor,
+          apparmor,
+          profile: apparmor ? "brain-kit-native-proof" : null,
+          ...(runner.cpus ? { cpus: runner.cpus } : {}),
+          ...(runner.coldCache ? { coldCache: runner.coldCache } : {}),
+          ...(cell.backend === "claude" && runner.claudeMcp ? { claudeMcp: runner.claudeMcp } : {}),
+        }),
+      );
+      const containerName = `brain-kit-native-host-${cell.backend}-u${cell.uid}-m${cell.loopMinor}-${crypto.randomUUID().slice(0, 8)}`;
+      const args = nativeHostDockerArgs(
+        root,
+        artifact,
+        cell.uid,
+        cell.backend,
+        apparmor,
+        cell.retainIndexNamespace,
+        bunPath,
+        applyTiming,
+        observationTiming,
+        tree,
+        runner,
+        cell.loopMinor,
+        containerName,
+      );
+      const runnerQuota = readFileSync("/proc/sys/user/max_user_namespaces", "utf8");
+      // #4284: the one host cache drop an isolated runner's --cold-cache admission asks for.
+      const drops = runner.coldCache === "isolated" ? serveHostCacheDrop(artifact) : undefined;
+      let code: number,
+        runnerQuotaChanged = false;
+      try {
+        console.log(
+          `Native ${cell.backend} uid ${cell.uid} (loop ${cell.loopMinor}) hosted proof artifacts: ${artifact}`,
+        );
         const child = Bun.spawn(args, { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
         const signals = ["SIGINT", "SIGTERM"] as const;
         const forward = (signal: NodeJS.Signals) => child.kill(signal);
         for (const signal of signals) process.on(signal, forward);
-        let code: number,
-          runnerQuotaChanged = false;
         try {
           code = await child.exited;
         } finally {
-          drops?.stop();
           for (const signal of signals) process.off(signal, forward);
-          const after = readFileSync("/proc/sys/user/max_user_namespaces", "utf8");
-          writeFileSync(
-            join(artifact, "runner-quota.json"),
-            JSON.stringify({ before: runnerQuota, after, unchanged: runnerQuota === after }),
-          );
-          runnerQuotaChanged = runnerQuota !== after;
         }
-        if (runnerQuotaChanged) throw Error("NATIVE_RUNNER_USERNS_QUOTA_UNCHANGED");
-        if (code !== 0)
-          throw Error(
-            `Native hosted proof failed (${code}); inspect ${artifact}. No skipped or absent runtime is passing proof.`,
-          );
-        const receipt = (await Bun.file(join(artifact, "native-fixture.json")).json()) as {
-          kind: string;
-          mounted?: boolean;
-          attached?: boolean;
-          loopCreated?: boolean;
-          backingExists?: boolean;
-          errors?: string[];
-          removeReceipt?: unknown;
-        }[];
-        const cleanup = receipt.at(-1);
-        requireNativeHostCleanup(cleanup);
-      }
-    if (selected.length === 0) {
-      // Four healthy cells qualify first. This separate negative control must
-      // fail the original index-completion assertion for the measured reason.
-      const before = new Set(readdirSync(output));
-      // #2921: its designed failure reads like the job's, so every line it prints is marked.
-      console.log(
-        `Verifying the deliberately retained index namespace reproduces the expected failure. Its lines carry "${EXPECTED_FAILURE_PREFIX.trim()}"; the verdict follows.`,
-      );
-      const code = await runExpectedFailureControl([
-        process.execPath,
-        import.meta.filename,
-        "--backend=pi",
-        "--app-uid=0",
-        "--retain-index-namespace",
-      ]);
-      const created = readdirSync(output, { withFileTypes: true }).filter(
-        (entry) => entry.isDirectory() && !before.has(entry.name),
-      );
-      if (created.length !== 1)
-        throw Error(
-          "Native index-release reproduction did not retain exactly one owned invocation",
+      } finally {
+        drops?.stop();
+        Bun.spawnSync(["docker", "rm", "--force", containerName], {
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        const after = readFileSync("/proc/sys/user/max_user_namespaces", "utf8");
+        writeFileSync(
+          join(artifact, "runner-quota.json"),
+          JSON.stringify({ before: runnerQuota, after, unchanged: runnerQuota === after }),
         );
-      const receipt = verifyIndexReleaseReproduction(join(output, created[0]!.name), code);
-      writeFileSync(
-        join(output, "index-release-reproduction.json"),
-        JSON.stringify(receipt, null, 2),
-      );
+        runnerQuotaChanged = runnerQuota !== after;
+      }
+      if (runnerQuotaChanged) throw Error("NATIVE_RUNNER_USERNS_QUOTA_UNCHANGED");
+      if (code !== 0)
+        throw Error(
+          `Native hosted proof failed (${code}); inspect ${artifact}. No skipped or absent runtime is passing proof.`,
+        );
+      const receipt = (await Bun.file(join(artifact, "native-fixture.json")).json()) as {
+        kind: string;
+        mounted?: boolean;
+        attached?: boolean;
+        loopCreated?: boolean;
+        backingExists?: boolean;
+        errors?: string[];
+        removeReceipt?: unknown;
+      }[];
+      const cleanup = receipt.at(-1);
+      requireNativeHostCleanup(cleanup);
+    };
+
+    await runBounded(cells, concurrency, runCell);
+    if (selected.length === 0) {
       console.log(
-        "Verified expected automatic-index failure, namespace correlation and owned cleanup; all four healthy cells remain qualified.",
+        "All four healthy native hosted cells and the expected automatic-index failure control passed.",
       );
     }
   } catch (error) {

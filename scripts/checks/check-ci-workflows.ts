@@ -15,8 +15,10 @@ import { expandWorkflow, loadActions, LOCAL_ACTION, type Action } from "../merge
 /** The categories that run built packages and unpack the run's one workspace build (#5257). */
 export const WORKSPACE_BUILD_CONSUMERS = [
   "pack",
+  "runtime",
   "browser",
   "layout",
+  "captures",
   "endurance",
   "browser_determinism",
 ] as const;
@@ -129,11 +131,20 @@ const SHARED_STEPS: Record<string, readonly string[]> = {
     "determinism",
     "browser_determinism",
   ],
-  "workspace-build": ["pack", "browser", "layout", "endurance", "browser_determinism"],
+  "workspace-build": [
+    "pack",
+    "runtime",
+    "browser",
+    "layout",
+    "captures",
+    "endurance",
+    "browser_determinism",
+  ],
   // Started beside setup and waited for before the proof (#5808): the prepared tree reuses what it verifiably built.
   "seed-build": ["unit"],
   "build-workspace": ["build", EARLY_BUILD],
   "pack-probe": ["pack"],
+  "native-runtime-image": ["runtime_host"],
   "runtime-summary": ["unit", "runtime", "runtime_host", "determinism"],
   "native-host-trace-start": ["runtime_host"],
   "native-host-trace-stop": ["runtime_host"],
@@ -557,6 +568,8 @@ export function workflowProblems(
       );
     // Network prerequisites cannot spend proof capacity; measured basis: docs/decisions/ci-utility.md (#2658).
     // Repeated changed tests need the unit job's prerequisites: they may drive real Chrome (#4109).
+    // `runtime` shares the same non-native prerequisites; `runtime_host` starts host native setup
+    // beside planning and restores the content-addressed native image cache before joining.
     for (const [name, proofMinutes] of [
       ["unit", 30],
       ["runtime", 15],
@@ -564,39 +577,61 @@ export function workflowProblems(
       ["determinism", DETERMINISM_PARTITIONS.stepMinutes],
     ] as const) {
       const job = workflow.jobs?.[name];
-      const setup = job?.steps?.find(
-        (step) =>
-          step.run ===
-          `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? " --wait" : " --native"}`,
-      );
+      const expectedStart =
+        name === "runtime_host"
+          ? "bash scripts/ci-runtime-setup.sh --start --native-host"
+          : "bash scripts/ci-runtime-setup.sh --start";
+      const expectedWait =
+        name === "runtime_host"
+          ? "bash scripts/ci-runtime-setup.sh --wait --native-image-cache tmp/native-runtime-image-cache"
+          : "bash scripts/ci-runtime-setup.sh --wait";
+      const setup = job?.steps?.find((step) => step.run === expectedWait);
       const command = `bun scripts/ci-proof.ts ${name}`;
       const proof = job?.steps?.find(
         (step) =>
           (step.run === command || step.run?.startsWith(`${command} `)) &&
           !step.run?.includes("--docker-drivers"),
       );
-      if (name === "unit" || name === "determinism") {
-        const steps = job?.steps ?? [];
-        const install = steps.findIndex((s) => s.run?.startsWith("bun install --frozen-lockfile"));
-        const launch = steps[install + 1];
-        const plan = steps.findIndex((s) => s.run === "bun scripts/ci-plan.ts");
-        const firstProof = steps.findIndex((s) => s.run?.startsWith(command));
+      const steps = job?.steps ?? [];
+      const install = steps.findIndex((s) => s.run?.startsWith("bun install --frozen-lockfile"));
+      const launch = steps[install + 1];
+      const plan = steps.findIndex((s) => s.run === "bun scripts/ci-plan.ts");
+      const firstProof = steps.findIndex((s) => s.run?.startsWith(command));
+      if (
+        launch?.run !== expectedStart ||
+        launch.if !== undefined ||
+        launch["continue-on-error"] !== undefined ||
+        launch["timeout-minutes"] !== 12 ||
+        install < 0 ||
+        !setup ||
+        setup.if !== undefined ||
+        setup["continue-on-error"] !== undefined ||
+        plan <= install + 1 ||
+        steps.indexOf(setup) <= plan ||
+        steps.indexOf(setup) >= firstProof
+      )
+        fail(
+          `${name}: start runtime setup after installation and join after planning before proof`,
+        );
+      if (name === "runtime" && steps.some((step) => /--native\b/.test(step.run ?? "")))
+        fail("runtime: must not install native host prerequisites or build the native image");
+      if (name === "runtime_host") {
+        const keyStep = steps.findIndex((s) => s.run === "bun scripts/native-image-cache.ts key");
+        const cacheStep = steps.findIndex((s) => s.uses?.startsWith("actions/cache@"));
+        const cache = cacheStep >= 0 ? steps[cacheStep] : undefined;
         if (
-          launch?.run !== "bash scripts/ci-runtime-setup.sh --start" ||
-          launch.if !== undefined ||
-          launch["continue-on-error"] !== undefined ||
-          launch["timeout-minutes"] !== 12 ||
-          install < 0 ||
+          keyStep < 0 ||
+          cacheStep <= keyStep ||
           !setup ||
-          setup.if !== undefined ||
-          setup["continue-on-error"] !== undefined ||
-          plan <= install + 1 ||
-          steps.indexOf(setup) <= plan ||
-          steps.indexOf(setup) >= firstProof
-        )
+          cacheStep >= steps.indexOf(setup) ||
+          cache?.with?.path !== "tmp/native-runtime-image-cache" ||
+          cache?.with?.key !== "${{ steps.key.outputs.key }}" ||
+          cache?.with?.["restore-keys"] !== undefined
+        ) {
           fail(
-            `${name}: start runtime setup after installation and join after planning before proof`,
+            "runtime_host: must restore native runtime image cache by exact Dockerfile key before joining setup",
           );
+        }
       }
       if (setup?.["timeout-minutes"] !== 12)
         fail(`${name}: environment setup must have its separate 12-minute limit`);
