@@ -253,6 +253,50 @@ describe("the deterministic fallback draft (R1/R2)", () => {
     expect(pasted.endsWith("… [cut]")).toBe(true);
   });
 
+  test("an ask after the newest reply is cut only when the draft cannot hold it", () => {
+    const failed = msg("assistant", "");
+    const ask = "Polyphemus counts his sheep. ".repeat(87).slice(0, 2500);
+    const draft = deterministicDraft([
+      msg("user", "Plan."),
+      msg("assistant", "Short."),
+      msg("user", ask),
+      failed,
+    ]);
+    expect(draft).toBe(["Asked: Plan.", "Answer: Short.", `Asked: ${ask}`].join("\n\n"));
+  });
+
+  test("cutting a newer ask after the newest reply leaves no gap before it", () => {
+    const failed = msg("assistant", "");
+    const paste = "Polyphemus counts his sheep. ".repeat(345);
+    const draft = deterministicDraft([
+      msg("user", "Plan."),
+      msg("assistant", "Reply."),
+      msg("user", "Ask one"),
+      failed,
+      msg("user", paste),
+      failed,
+    ]);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft).toContain(
+      "Answer: Reply.\n\nAsked: Ask one\n\nAsked: Polyphemus counts his sheep.",
+    );
+    expect(draft.endsWith("… [cut]")).toBe(true);
+
+    // Two long asks there: each keeps its front, marked.
+    const second = "Scylla waits on the left. ".repeat(200);
+    const both = deterministicDraft([
+      msg("assistant", "Reply."),
+      msg("user", paste),
+      failed,
+      msg("user", second),
+      failed,
+    ]);
+    expect(both.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(both).toContain("Answer: Reply.\n\nAsked: Polyphemus counts his sheep.");
+    expect(both).toContain("… [cut]\n\nAsked: Scylla waits on the left.");
+    expect(both.endsWith("… [cut]")).toBe(true);
+  });
+
   test("a cut never splits a character outside the BMP", () => {
     const wave = "\u{1F30A}";
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;

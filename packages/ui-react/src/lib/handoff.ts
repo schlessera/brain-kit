@@ -85,6 +85,8 @@ function cutStart(text: string, start: number): number {
 const CUT_AFTER = " … [cut]";
 const CUT_BEFORE = "[cut] … ";
 const SEPARATOR = "\n\n";
+/** What each ask after the newest reply keeps for itself while a newer one is placed. */
+const ASK_SHARE = 64;
 
 /**
  * A reply's text, its segments apart (#5693). Live, `content` glues the text
@@ -140,9 +142,9 @@ function draftEntries(messages: readonly ChatMessage[]): DraftEntry[] {
  * user's asks verbatim and the first paragraph of each earlier reply.
  *
  * The budget goes newest first (#5693). Asks newer than the newest reply
- * (left by a turn that failed without text) are placed first, within half
- * the budget. Then the newest reply; if it is over what is left it keeps its
- * end. Then each earlier message, newest to oldest, while budget remains: one
+ * (left by a turn that failed without text) are placed first, each leaving
+ * room for the reply (up to half the budget) and the asks before it. Then the
+ * newest reply; if it is over what is left it keeps its end. Then each earlier message, newest to oldest, while budget remains: one
  * that does not fit keeps its front, and older messages are left out. A cut
  * is marked. One long paste never pushes a newer message out. The draft
  * reads in chronological order.
@@ -187,12 +189,23 @@ export function deterministicDraft(messages: readonly ChatMessage[]): string {
     return false;
   };
   // Asks after the newest reply (its turn failed without text) are newer than
-  // it: they go first, held to half the budget so the reply keeps room.
+  // it, so they go first, newest first. Each leaves room for the reply (up to
+  // half the budget) and for every older ask there (up to `ASK_SHARE`), so a
+  // cut is the only loss and never leaves an unmarked gap.
+  const cost = (index: number) =>
+    lines[index]!.prefix.length + lines[index]!.text.length + SEPARATOR.length;
   const end = newest >= 0 ? newest : recent.length;
-  for (let index = recent.length - 1; index > end; index--) {
-    if (!place(index, left - HANDOFF_MAX_CHARS / 2)) break;
+  if (newest >= 0) {
+    const reserve = Math.min(cost(newest), HANDOFF_MAX_CHARS / 2);
+    let older = 0;
+    for (let index = end + 1; index < recent.length; index++)
+      older += Math.min(cost(index), ASK_SHARE);
+    for (let index = recent.length - 1; index > end; index--) {
+      older -= Math.min(cost(index), ASK_SHARE);
+      place(index, left - reserve - older);
+    }
+    place(newest, left);
   }
-  if (newest >= 0) place(newest, left);
   for (let index = end - 1; index >= 0 && left > 0; index--) {
     if (!place(index, left)) break;
   }
