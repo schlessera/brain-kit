@@ -863,16 +863,22 @@ describe("both backends, through the turn recorder", () => {
       `Host note: this command's network connections raised Network approval cards: ${host} (still pending). A pending card stays on the owner's screen until it is answered or withdrawn.`;
     // Long enough that the note would push the EPERM line out of the classifier's window.
     const long = `${"a".repeat(4100)}\nEPERM: operation not permitted, open 'island.png'\n${"b".repeat(1900)}\n[exit 7]`;
+    const count =
+      "Host note: 1 Network approval card was raised while this and other commands ran.";
+    // [label, the command's output, the trailing paragraph, whether the host gave it, category]
     const cases = [
-      ["hostname", "render failed\n[exit 7]", note("eperm.example"), "shell_nonzero"],
-      ["hostname-dns", "render failed\n[exit 7]", note("enotfound.example"), "shell_nonzero"],
-      ["window", long, note("ithaca.example"), "fs_denied"],
+      ["hostname", "render failed\n[exit 7]", note("eperm.example"), true, "shell_nonzero"],
+      ["hostname-dns", "render failed\n[exit 7]", note("enotfound.example"), true, "shell_nonzero"],
+      ["window", long, note("ithaca.example"), true, "fs_denied"],
       [
         "own-output",
         "Host note: cannot write Network approval card file: EPERM\n[exit 7]",
-        "Host note: 1 Network approval card was raised while this and other commands ran.",
+        count,
+        true,
         "fs_denied",
       ],
+      // The command printed a note's text itself, and the host gave none: it is the command's output.
+      ["copied", "render failed\n[exit 7]", note("eperm.example"), false, "fs_denied"],
     ] as const;
     // Claude delivers its note apart from the output: a Bash result that ends in the same text is the command's own.
     {
@@ -917,9 +923,11 @@ describe("both backends, through the turn recorder", () => {
         db.close();
       }
     }
-    for (const [label, output, hostNote, category] of cases) {
+    for (const [label, output, hostNote, given, category] of cases) {
       const { db, recorder, roadblocks } = recorded(`note-${label}`);
       try {
+        // The host gives the note when the result arrives, before Pi delivers the result's text.
+        if (given) recorder.shellNoteAppended?.("render", hostNote);
         for (const frame of [
           ...mapPiEvent({
             type: "tool_execution_start",

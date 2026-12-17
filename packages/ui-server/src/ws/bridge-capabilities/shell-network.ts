@@ -7,21 +7,6 @@ export type ShellNetworkCardState = "pending" | "withdrawn" | "answered";
 
 /** How every Network note starts. */
 const SHELL_NOTE_PREFIX = "Host note: ";
-/** The note in either of its fixed forms, as the last paragraph of a shell result. */
-const TRAILING_NOTE =
-  /\n\nHost note: (?:this command's network connections raised Network approval cards: [^\n]* A pending card stays on the owner's screen until it is answered or withdrawn\.|\d+ Network approval cards? (?:was|were) raised while this and other commands ran\.)$/;
-
-/**
- * A Pi shell result as its command wrote it: without the host's Network note,
- * which Pi, having no separate channel for host notes, appends as the result's
- * last paragraph. Claude's note never reaches the tool's output. Roadblock classification reads this, so a
- * hostname never reads as the command's error code and the note never pushes
- * the command's own lines out of the classifier's window.
- */
-export function withoutShellNetworkNote(output: string): string {
-  return output.replace(TRAILING_NOTE, "");
-}
-
 /** At most this many hosts are named in one note; the rest are counted. */
 export const SHELL_NOTE_MAX_HOSTS = 5;
 /** A longer hostname is cut to this many characters, ending in "...". */

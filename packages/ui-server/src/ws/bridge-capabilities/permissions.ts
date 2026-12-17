@@ -576,7 +576,15 @@ export function createPermissions(
     });
   };
   return {
-    shellNetwork: shellWindows.bridge,
+    shellNetwork: {
+      ...shellWindows.bridge,
+      end(toolUseId) {
+        const note = shellWindows.bridge.end(toolUseId);
+        // Where a backend appends the note to the result's text, the result is classified without it.
+        if (note !== null) recorder?.shellNoteAppended?.(toolUseId, note);
+        return note;
+      },
+    },
     requestPermission: (req) => {
       if (coordinator.drainedReason(turn, turnId) !== undefined) return requestPermission(req);
       if (ctx.sessionBinding.failed)
