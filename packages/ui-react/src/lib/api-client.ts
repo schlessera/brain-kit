@@ -62,6 +62,17 @@ export class ApiRequestError extends Error {
 
 type Request = (url: string, init?: RequestInit) => Promise<Response>;
 
+const coalescingScopeByRequest = new WeakMap<Request, () => string | null>();
+
+/**
+ * @internal Bind an auth-context scope key to a transport so in-flight read
+ * coalescing never crosses auth locks or account epochs. Returning `null`
+ * disables coalescing so locked-state calls reach the transport guard directly.
+ */
+export function bindApiCoalescingScope(request: Request, getScope: () => string | null): void {
+  coalescingScopeByRequest.set(request, getScope);
+}
+
 /**
  * The errors last thrown while reading the body of a 2xx answer (#5464).
  * Each is thrown on as it is; only its stage is remembered here, so a caller
@@ -473,22 +484,38 @@ export function createBrainApi(
 
   // Coalesce overlapping identical reads on this client instance (for example
   // Voice live-service + persona on the same render, or hover prefetch + click)
-  // without holding stale results past settlement.
-  let voiceSettingsInFlight: Promise<VoiceSettingsResponse> | null = null;
-  let modulesListInFlight: Promise<{ enabled: ConfiguredModule[]; available: unknown[] }> | null =
+  // without holding stale results past settlement or crossing auth epochs.
+  const getCoalescingScope = coalescingScopeByRequest.get(request);
+  const currentCoalescingScope = () => (getCoalescingScope ? getCoalescingScope() : "default");
+  let voiceSettingsInFlight: { scope: string; promise: Promise<VoiceSettingsResponse> } | null =
     null;
-  const moduleSettingsInFlight = new Map<string, Promise<ModuleSettingsSnapshot>>();
+  let modulesListInFlight: {
+    scope: string;
+    promise: Promise<{ enabled: ConfiguredModule[]; available: unknown[] }>;
+  } | null = null;
+  const moduleSettingsInFlight = new Map<
+    string,
+    { scope: string; promise: Promise<ModuleSettingsSnapshot> }
+  >();
 
   function sharedVoiceSettings(): Promise<VoiceSettingsResponse> {
-    if (!voiceSettingsInFlight) {
-      const pending = fetchJson<VoiceSettingsResponse>("/settings/voice", {
-        cache: "no-store",
-      }).finally(() => {
-        if (voiceSettingsInFlight === pending) voiceSettingsInFlight = null;
-      });
-      voiceSettingsInFlight = pending;
+    const scope = currentCoalescingScope();
+    if (scope === null) {
+      voiceSettingsInFlight = null;
+      return fetchJson<VoiceSettingsResponse>("/settings/voice", { cache: "no-store" });
     }
-    return voiceSettingsInFlight;
+    if (!voiceSettingsInFlight || voiceSettingsInFlight.scope !== scope) {
+      const entry = {
+        scope,
+        promise: fetchJson<VoiceSettingsResponse>("/settings/voice", {
+          cache: "no-store",
+        }).finally(() => {
+          if (voiceSettingsInFlight === entry) voiceSettingsInFlight = null;
+        }),
+      };
+      voiceSettingsInFlight = entry;
+    }
+    return voiceSettingsInFlight.promise;
   }
 
   function clearModuleInFlight(name: string) {
@@ -1158,27 +1185,44 @@ export function createBrainApi(
     skillsList: () => fetchJson<{ skills: SkillEntry[] }>("/skills"),
 
     modulesList: () => {
-      if (!modulesListInFlight) {
-        const pending = fetchJson<{ enabled: ConfiguredModule[]; available: unknown[] }>(
-          "/modules",
-        ).finally(() => {
-          if (modulesListInFlight === pending) modulesListInFlight = null;
-        });
-        modulesListInFlight = pending;
+      const scope = currentCoalescingScope();
+      if (scope === null) {
+        modulesListInFlight = null;
+        return fetchJson<{ enabled: ConfiguredModule[]; available: unknown[] }>("/modules");
       }
-      return modulesListInFlight;
+      if (!modulesListInFlight || modulesListInFlight.scope !== scope) {
+        const entry = {
+          scope,
+          promise: fetchJson<{ enabled: ConfiguredModule[]; available: unknown[] }>(
+            "/modules",
+          ).finally(() => {
+            if (modulesListInFlight === entry) modulesListInFlight = null;
+          }),
+        };
+        modulesListInFlight = entry;
+      }
+      return modulesListInFlight.promise;
     },
     moduleSettings: (name: string) => {
-      let pending = moduleSettingsInFlight.get(name);
-      if (!pending) {
-        pending = fetchJson<ModuleSettingsSnapshot>(
-          `/modules/${encodeURIComponent(name)}/settings`,
-        ).finally(() => {
-          if (moduleSettingsInFlight.get(name) === pending) moduleSettingsInFlight.delete(name);
-        });
-        moduleSettingsInFlight.set(name, pending);
+      const scope = currentCoalescingScope();
+      if (scope === null) {
+        moduleSettingsInFlight.delete(name);
+        return fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings`);
       }
-      return pending;
+      let entry = moduleSettingsInFlight.get(name);
+      if (!entry || entry.scope !== scope) {
+        const next = {
+          scope,
+          promise: fetchJson<ModuleSettingsSnapshot>(
+            `/modules/${encodeURIComponent(name)}/settings`,
+          ).finally(() => {
+            if (moduleSettingsInFlight.get(name) === next) moduleSettingsInFlight.delete(name);
+          }),
+        };
+        moduleSettingsInFlight.set(name, next);
+        entry = next;
+      }
+      return entry.promise;
     },
     moduleSettingsPreview: (name: string, values: Record<string, unknown>) =>
       fetchJson<ModuleSettingsSnapshot>(`/modules/${encodeURIComponent(name)}/settings/preview`, {

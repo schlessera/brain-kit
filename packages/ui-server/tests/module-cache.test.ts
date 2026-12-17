@@ -8,6 +8,7 @@ import type { HostBoundary } from "../src/brain/host-boundary.js";
 import { createModuleMetadataCache } from "../src/brain/module-cache.js";
 import { createBrainRoutes } from "../src/routes/brain.js";
 import { createModuleRoutes } from "../src/routes/modules.js";
+import { createSkillRoutes } from "../src/routes/skills.js";
 import type { KeytermSettings } from "../src/voice/keyterm-builder.js";
 
 function tempBrain(): string {
@@ -366,11 +367,18 @@ describe("createModuleMetadataCache", () => {
       expect(settingsCallsByModule.harbor).toBe(1);
       rmSync(join(brainPath, "settings", "voyages.json"));
 
-      // Multi-line relative import, bare "."/".." specifiers, and template-literal dynamic import
+      // Multi-line relative import, no-space import, bare "."/".." specifiers,
+      // absolute/file: URLs, createRequire, and template-literal dynamic import
       // in brain.config.ts all fail closed (never cached).
       for (const source of [
         'import { helper } from "./helper.js";\nexport default helper;\n',
         'import {\n  helper,\n} from "./helper.js";\nexport default helper;\n',
+        'import"./helper.js";\nexport default {};\n',
+        'import helper from "/abs/helper.js";\nexport default helper;\n',
+        'import "/abs/helper.js";\nexport default {};\n',
+        'import helper from "file:///tmp/helper.js";\nexport default helper;\n',
+        'export default () => import("file:///tmp/helper.js");\n',
+        'import { createRequire } from "node:module";\nexport default createRequire(import.meta.url)("./helper.js");\n',
         'export * from ".";\n',
         'export {\n  shared,\n} from "..";\n',
         "export default () => import(`./helper.js`);\n",
@@ -531,6 +539,168 @@ describe("createModuleMetadataCache", () => {
       expect(settingsCalls).toBe(2);
     } finally {
       rmSync(brainPath, { recursive: true, force: true });
+    }
+  });
+
+  test("does not coalesce concurrent cold brain.config.ts reads across a mid-flight local module edit", async () => {
+    const brainPath = tempBrain();
+    try {
+      rmSync(join(brainPath, "brain.config.json"));
+      mkdirSync(join(brainPath, "modules", "harbor"), { recursive: true });
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "module.ts"),
+        'export default { name: "harbor", v: 1 };\n',
+      );
+      writeFileSync(
+        join(brainPath, "brain.config.ts"),
+        'export default { modules: { "./modules/harbor": {} } };\n',
+      );
+
+      let listCalls = 0;
+      const firstGate = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const secondGate = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const brain: Pick<BrainClient, "modules" | "moduleSettings"> = {
+        modules: async () => {
+          listCalls++;
+          return listCalls === 1 ? firstGate.promise : secondGate.promise;
+        },
+      };
+
+      const cache = createModuleMetadataCache(brain, brainPath);
+      // Caller 1 starts cold with brain.config.ts before ./modules/harbor is known.
+      const caller1 = cache.list();
+      expect(listCalls).toBe(1);
+
+      // Local module changes on disk while caller 1 is in flight.
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "module.ts"),
+        'export default { name: "harbor", v: 2 };\n',
+      );
+
+      // Caller 2 must NOT coalesce onto caller 1's pre-edit flight.
+      const caller2 = cache.list();
+      expect(listCalls).toBe(2);
+
+      firstGate.resolve({
+        enabled: [{ ...sampleModule, key: "./modules/harbor", description: "v1-stale" }],
+        available: [],
+      });
+      secondGate.resolve({
+        enabled: [{ ...sampleModule, key: "./modules/harbor", description: "v2-fresh" }],
+        available: [],
+      });
+
+      const [r1, r2] = await Promise.all([caller1, caller2]);
+      expect(r1.enabled[0]!.description).toBe("v1-stale");
+      expect(r2.enabled[0]!.description).toBe("v2-fresh");
+    } finally {
+      rmSync(brainPath, { recursive: true, force: true });
+    }
+  });
+
+  test("invalidates module list on .agents/skills edits, custom manifest.skills edits, and skill route writes while tolerating materialized skill symlinks", async () => {
+    const brainPath = tempBrain();
+    const pkgSkillDir = mkdtempSync(join(tmpdir(), "odysseus-pkg-skill-"));
+    try {
+      let listCalls = 0;
+      const brain: Pick<BrainClient, "modules" | "moduleSettings"> = {
+        modules: async () => {
+          listCalls++;
+          return {
+            enabled: [{ ...sampleModule, description: `tokens-${listCalls}` }],
+            available: [],
+          };
+        },
+      };
+      const cache = createModuleMetadataCache(brain, brainPath);
+
+      // Materialized package skill symlink in .agents/skills/ must NOT disable caching.
+      mkdirSync(join(brainPath, ".agents", "skills"), { recursive: true });
+      writeFileSync(join(pkgSkillDir, "SKILL.md"), "---\ndescription: builtin\n---\n");
+      symlinkSync(pkgSkillDir, join(brainPath, ".agents", "skills", "voyage-builtin"));
+
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-1");
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-1");
+      expect(listCalls).toBe(1);
+
+      // Adding and editing a real repo-local skill in .agents/skills/ invalidates list immediately.
+      mkdirSync(join(brainPath, ".agents", "skills", "harbor-brief"), { recursive: true });
+      writeFileSync(
+        join(brainPath, ".agents", "skills", "harbor-brief", "SKILL.md"),
+        "---\ndescription: first\n---\nBody\n",
+      );
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-2");
+      expect(listCalls).toBe(2);
+
+      writeFileSync(
+        join(brainPath, ".agents", "skills", "harbor-brief", "SKILL.md"),
+        "---\ndescription: second\n---\nBody\n",
+      );
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-3");
+      expect(listCalls).toBe(3);
+
+      // Custom manifest.skills directory on a local module is hashed and invalidates on edit.
+      mkdirSync(join(brainPath, "modules", "harbor", "prompts", "landfall"), { recursive: true });
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "module.ts"),
+        'export default { name: "harbor", skills: "prompts" };\n',
+      );
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "prompts", "landfall", "SKILL.md"),
+        "---\ndescription: harbor v1\n---\n",
+      );
+      writeFileSync(
+        join(brainPath, "brain.config.json"),
+        JSON.stringify({ modules: { "./modules/harbor": {} } }),
+      );
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-4");
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-4");
+      expect(listCalls).toBe(4);
+
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "prompts", "landfall", "SKILL.md"),
+        "---\ndescription: harbor v2\n---\n",
+      );
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-5");
+      expect(listCalls).toBe(5);
+
+      // Dynamic `skills:` expression in a local module fails closed (never cached).
+      writeFileSync(
+        join(brainPath, "modules", "harbor", "module.ts"),
+        'const dir = "prompts";\nexport default { name: "harbor", skills: dir };\n',
+      );
+      await cache.list();
+      await cache.list();
+      expect(listCalls).toBe(7);
+
+      // Restore cacheable config and prove createSkillRoutes mutation invalidates moduleCache.
+      writeFileSync(
+        join(brainPath, "brain.config.json"),
+        JSON.stringify({ modules: { "@schlessera/brain-module-voyages": {} } }),
+      );
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-8");
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-8");
+      expect(listCalls).toBe(8);
+
+      const skillRoutes = createSkillRoutes({
+        brainPath,
+        syncSkills: async () => "ok",
+        onSkillsChanged: () => cache.invalidateAll(),
+      });
+      const createSkill = await skillRoutes.request("/skills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "ithaca-notes",
+          content: "---\nname: ithaca-notes\ndescription: Summarize council notes.\n---\n# Notes\n",
+        }),
+      });
+      expect(createSkill.status).toBe(201);
+      expect((await cache.list()).enabled[0]!.description).toBe("tokens-9");
+      expect(listCalls).toBe(9);
+    } finally {
+      rmSync(brainPath, { recursive: true, force: true });
+      rmSync(pkgSkillDir, { recursive: true, force: true });
     }
   });
 

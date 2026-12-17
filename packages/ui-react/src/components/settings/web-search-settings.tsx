@@ -2,7 +2,7 @@ import { Callout } from "@schlessera/brain-ui-kit";
 import { useEffect, useRef, useState } from "react";
 import type { WebSearchConfig } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { settingsTabCache } from "./settings-cache.js";
+import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { WebSearchChain } from "./web-search-chain.js";
 
 /**
@@ -60,11 +60,12 @@ export function WebSearchSection({
     const cached = active ? settingsTabCache(root).webSearch : null;
     onPresence?.(cached ? cached.configured : null);
     if (active) {
+      const epoch = root.authLock.epoch();
       void api
         .webSearchConfig()
         .then((next) => {
           if (generation !== lifetime.current) return;
-          settingsTabCache(root).webSearch = next;
+          writeSettingsTabCache(root, epoch, "webSearch", next);
           setConfig(next);
           onPresence?.(next.configured);
           setError(null);
@@ -89,12 +90,13 @@ export function WebSearchSection({
     clearOverride?: boolean;
   }) {
     const generation = lifetime.current;
+    const epoch = root.authLock.epoch();
     setBusy(true);
     setError(null);
     try {
       const next = await api.webSearchUpdate(change);
       if (generation !== lifetime.current) return;
-      settingsTabCache(root).webSearch = next;
+      writeSettingsTabCache(root, epoch, "webSearch", next);
       setConfig(next);
       if (change.apiKeys) {
         setKeyDraft("");

@@ -56,6 +56,8 @@ function emptyTabCache(): SettingsTabCache {
   };
 }
 
+const EMPTY_TAB_CACHE: Readonly<SettingsTabCache> = Object.freeze(emptyTabCache());
+
 const buckets = new WeakMap<object, RootSettingsBucket>();
 
 function resetBucket(bucket: RootSettingsBucket, epoch: number) {
@@ -102,8 +104,26 @@ export function moduleSettingsSession(root: BrainUiRoot): ModuleSettingsSessionS
 }
 
 /** Root- and auth-epoch-scoped stale-while-revalidate cache for Settings tabs. */
-export function settingsTabCache(root: BrainUiRoot): SettingsTabCache {
+export function settingsTabCache(root: BrainUiRoot): Readonly<SettingsTabCache> {
+  if (root.authLock.state.getState().phase !== "active") return EMPTY_TAB_CACHE;
   return bucketFor(root).tabs;
+}
+
+/**
+ * Write one tab entry only while the root stays active on the auth epoch that
+ * started the request, so an in-flight response or AbortError after lock/expire
+ * can never repopulate a cleared cache.
+ */
+export function writeSettingsTabCache<K extends keyof SettingsTabCache>(
+  root: BrainUiRoot,
+  epoch: number,
+  key: K,
+  value: SettingsTabCache[K],
+): void {
+  if (root.authLock.state.getState().phase !== "active" || root.authLock.epoch() !== epoch) {
+    return;
+  }
+  bucketFor(root).tabs[key] = value;
 }
 
 /**
@@ -130,7 +150,7 @@ export function prefetchModulesList(root: BrainUiRoot): Promise<void> {
         return;
       }
       const state = store.getState();
-      if (state.busy || settingsDirty(state)) return;
+      if (state.loaded || state.busy || settingsDirty(state)) return;
       store.setState({ modules: result.enabled, loaded: true, loading: false, error: null });
     })
     .catch(() => {
@@ -156,6 +176,7 @@ export function prefetchModuleSettings(root: BrainUiRoot, name: string): Promise
   if (existing) return existing;
 
   const epoch = bucket.epoch;
+  const startGeneration = store.getState().generation;
   const run = root.api
     .moduleSettings(name)
     .then((snapshot) => {
@@ -166,9 +187,10 @@ export function prefetchModuleSettings(root: BrainUiRoot, name: string): Promise
       ) {
         return;
       }
-      store.setState((state) => ({
-        snapshots: { ...state.snapshots, [name]: snapshot },
-      }));
+      store.setState((state) => {
+        if (state.generation !== startGeneration || state.snapshots[name]) return state;
+        return { snapshots: { ...state.snapshots, [name]: snapshot } };
+      });
     })
     .catch(() => {
       /* Prefetch failures never surface before explicit open. */

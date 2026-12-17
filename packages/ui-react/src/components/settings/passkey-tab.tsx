@@ -8,7 +8,8 @@ import { LocalWorkDialog } from "../voice/local-work-dialog.js";
 import type { SignOutLoss } from "../../lib/local-work-flow.js";
 import { ToolPermissionsSection } from "./tool-permissions.js";
 import { PasskeyList } from "./passkey-list.js";
-import { settingsTabCache } from "./settings-cache.js";
+import { ApiRequestError } from "../../lib/api-client.js";
+import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { bytesLabelGrew, formatBytes } from "../../lib/format-bytes.js";
 
 /**
@@ -60,18 +61,25 @@ export function PasskeyTab({ active }: { active: boolean }) {
   const refresh = useCallback(async () => {
     const signal = lifetime.current.signal;
     const request = ++listRequest.current;
+    const epoch = root.authLock.epoch();
     const current = () => !signal.aborted && request === listRequest.current;
     setLoading(true);
     try {
       const data = await api.passkeyList();
       if (!current()) return;
-      settingsTabCache(root).passkeys = { credentials: data.credentials, passkeyMode: true };
+      writeSettingsTabCache(root, epoch, "passkeys", {
+        credentials: data.credentials,
+        passkeyMode: true,
+      });
       setCredentials(data.credentials);
       setPasskeyMode(true);
-    } catch {
+    } catch (err) {
       if (!current()) return;
-      // 400 = server not in password mode; anything else degrades the same way.
-      settingsTabCache(root).passkeys = { credentials: [], passkeyMode: false };
+      // 400 = server not in password mode; cache only that explicit server answer,
+      // never a transient 5xx/network failure or auth-lock AbortError.
+      if (err instanceof ApiRequestError && err.status === 400) {
+        writeSettingsTabCache(root, epoch, "passkeys", { credentials: [], passkeyMode: false });
+      }
       setPasskeyMode(false);
       setCredentials([]);
     } finally {
@@ -87,19 +95,26 @@ export function PasskeyTab({ active }: { active: boolean }) {
     if (active) {
       const signal = controller.signal;
       const request = ++listRequest.current;
+      const epoch = root.authLock.epoch();
       const current = () => !signal.aborted && request === listRequest.current;
       void api
         .passkeyList()
         .then((data) => {
           if (!current()) return;
-          settingsTabCache(root).passkeys = { credentials: data.credentials, passkeyMode: true };
+          writeSettingsTabCache(root, epoch, "passkeys", {
+            credentials: data.credentials,
+            passkeyMode: true,
+          });
           setCredentials(data.credentials);
           setPasskeyMode(true);
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (!current()) return;
-          // 400 = server not in password mode; anything else degrades the same way.
-          settingsTabCache(root).passkeys = { credentials: [], passkeyMode: false };
+          // 400 = server not in password mode; cache only that explicit server answer,
+          // never a transient 5xx/network failure or auth-lock AbortError.
+          if (err instanceof ApiRequestError && err.status === 400) {
+            writeSettingsTabCache(root, epoch, "passkeys", { credentials: [], passkeyMode: false });
+          }
           setPasskeyMode(false);
           setCredentials([]);
         })
@@ -131,13 +146,14 @@ export function PasskeyTab({ active }: { active: boolean }) {
   async function onDelete(id: string) {
     if (!window.confirm("Remove this passkey? You can't undo this.")) return;
     const signal = lifetime.current.signal;
+    const epoch = root.authLock.epoch();
     setError(null);
     try {
       await api.passkeyDelete(id);
       if (signal.aborted) return;
       setCredentials((rows) => {
         const next = rows.filter((row) => row.id !== id);
-        settingsTabCache(root).passkeys = { credentials: next, passkeyMode: true };
+        writeSettingsTabCache(root, epoch, "passkeys", { credentials: next, passkeyMode: true });
         return next;
       });
     } catch (err) {
@@ -147,13 +163,14 @@ export function PasskeyTab({ active }: { active: boolean }) {
 
   async function onRename(id: string, label: string) {
     const signal = lifetime.current.signal;
+    const epoch = root.authLock.epoch();
     setError(null);
     try {
       await api.passkeyRename(id, label);
       if (signal.aborted) return;
       setCredentials((rows) => {
         const next = rows.map((row) => (row.id === id ? { ...row, label } : row));
-        settingsTabCache(root).passkeys = { credentials: next, passkeyMode: true };
+        writeSettingsTabCache(root, epoch, "passkeys", { credentials: next, passkeyMode: true });
         return next;
       });
     } catch (err) {

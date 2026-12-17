@@ -3370,6 +3370,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         brainPath: config.brainPath,
         syncSkills: () => brain.skillsSync(),
         log: observability.logger("skills"),
+        onSkillsChanged: () => moduleCache.invalidateAll(),
       }),
     );
     app.route(

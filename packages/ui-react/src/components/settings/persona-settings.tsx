@@ -23,7 +23,7 @@ import { ApiRequestError } from "../../lib/api-client.js";
 import { loadReports, requestFailure } from "../../lib/load-failures.js";
 import type { BrainUiRoot } from "../../root.js";
 import { conversationService } from "../../voice/conversation-client.js";
-import { settingsTabCache } from "./settings-cache.js";
+import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
 /** What Settings says about a persona file that cannot be used. */
 const PERSONA_REASON: Record<LivePersonaInvalidReason, string> = {
@@ -121,15 +121,16 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const applyRefresh = useCallback(
     (
       mine: number,
+      epoch: number,
       list: Awaited<ReturnType<typeof api.livePersonas>>,
       settings: Awaited<ReturnType<typeof api.voiceSettings>>,
     ) => {
       if (mine !== generation.current) return;
-      settingsTabCache(root).personas = {
+      writeSettingsTabCache(root, epoch, "personas", {
         personas: list.personas,
         selection: settings.persona,
         status: settings.livePersona,
-      };
+      });
       setPersonas(list.personas);
       setSelection(settings.persona);
       setStatus(settings.livePersona);
@@ -151,17 +152,18 @@ export function PersonaSettings({ active }: { active: boolean }) {
 
   const refresh = useCallback(async () => {
     const mine = ++generation.current;
+    const epoch = root.authLock.epoch();
     setLoad((current) => (current === "idle" || current === "failed" ? "loading" : current));
     // Both answers came back: a failure from here on is one of using them.
     let answered = false;
     try {
       const [list, settings] = await Promise.all([api.livePersonas(), api.voiceSettings()]);
       answered = true;
-      applyRefresh(mine, list, settings);
+      applyRefresh(mine, epoch, list, settings);
     } catch (error) {
       applyRefreshError(mine, error, answered);
     }
-  }, [api, applyRefresh, applyRefreshError]);
+  }, [api, applyRefresh, applyRefreshError, root]);
 
   const [loadScope, setLoadScope] = useState({ active, api, root, pushed });
   if (
@@ -189,17 +191,18 @@ export function PersonaSettings({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
     const mine = ++generation.current;
+    const epoch = root.authLock.epoch();
     // Both answers came back: a failure from here on is one of using them.
     let answered = false;
     void Promise.all([api.livePersonas(), api.voiceSettings()])
       .then(([list, settings]) => {
         answered = true;
-        applyRefresh(mine, list, settings);
+        applyRefresh(mine, epoch, list, settings);
       })
       .catch((error: unknown) => {
         applyRefreshError(mine, error, answered);
       });
-  }, [active, api, applyRefresh, applyRefreshError, pushed]);
+  }, [active, api, applyRefresh, applyRefreshError, pushed, root]);
   useEffect(() => {
     if (!active) return;
     const again = () => {
@@ -231,6 +234,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const select = async (value: string) => {
     if (!selection) return;
     const before = selection;
+    const epoch = root.authLock.epoch();
     // Shown at once, as the Dictation radios do; a refused save puts it back.
     setSelection({ value, revision: before.revision });
     setStatus((current) => current && { ...current, selectedMissing: false });
@@ -239,11 +243,11 @@ export function PersonaSettings({ active }: { active: boolean }) {
     try {
       const saved = await api.saveLivePersonaSelection(value, before.revision);
       if (personas) {
-        settingsTabCache(root).personas = {
+        writeSettingsTabCache(root, epoch, "personas", {
           personas,
           selection: saved.persona,
           status: saved.livePersona,
-        };
+        });
       }
       setSelection(saved.persona);
       setStatus(saved.livePersona);

@@ -222,8 +222,8 @@ export function ModulesTab({
     try {
       const snapshot = await api.moduleSettings(name);
       store.setState((state) => {
+        if (state.generation !== generation || state.name !== name) return state;
         const snapshots = { ...state.snapshots, [name]: snapshot };
-        if (state.generation !== generation || state.name !== name) return { snapshots };
         // Preserve edits if the user already started modifying the cached form.
         if (state.busy || settingsDirty(state)) return { snapshots, loading: false };
         return { snapshots, snapshot, draft: snapshot.overrides, loading: false, error: null };
@@ -281,6 +281,7 @@ export function ModulesTab({
       snapshot,
       snapshots: { ...current.snapshots, [snapshot.module]: snapshot },
       draft: snapshot.overrides,
+      generation: current.generation + 1,
       busy: null,
       errors: [],
       localErrors: {},
@@ -311,7 +312,12 @@ export function ModulesTab({
       requestAnimationFrame(focusFirstError);
       return;
     }
-    store.setState({ busy: "Saving settings", message: null, errors: [] });
+    store.setState({
+      busy: "Saving settings",
+      message: null,
+      errors: [],
+      generation: current.generation + 1,
+    });
     try {
       accept(
         await api.moduleSettingsSave(
@@ -361,7 +367,11 @@ export function ModulesTab({
   async function applyMigration() {
     const current = store.getState();
     if (!current.name || !current.preview || current.busy || settingsDirty(current)) return;
-    store.setState({ busy: "Moving settings", message: null });
+    store.setState({
+      busy: "Moving settings",
+      message: null,
+      generation: current.generation + 1,
+    });
     try {
       accept(await api.moduleMigrationApply(current.name, current.preview.revision));
     } catch (error) {
@@ -382,31 +392,34 @@ export function ModulesTab({
       settingsDirty(current)
     )
       return;
+    const moduleName = current.name;
     const operation = current.confirm;
     store.setState({
       busy: operation === "state" ? "Changing module state" : "Running action",
       message: null,
+      generation: current.generation + 1,
     });
     try {
       if (operation === "state") {
         const result = await api.moduleState(
-          current.name,
+          moduleName,
           current.snapshot.state === "active" ? "dormant" : "active",
         );
-        const refreshed = await api.moduleSettings(current.name);
-        store.setState({
-          modules: current.modules.map((m) =>
-            m.name === current.name ? { ...m, state: result.state } : m,
+        const refreshed = await api.moduleSettings(moduleName);
+        store.setState((state) => ({
+          modules: state.modules.map((m) =>
+            m.name === moduleName ? { ...m, state: result.state } : m,
           ),
-          snapshots: { ...store.getState().snapshots, [current.name]: refreshed },
+          snapshots: { ...state.snapshots, [moduleName]: refreshed },
           snapshot: refreshed,
           draft: refreshed.overrides,
+          generation: state.generation + 1,
           busy: null,
           confirm: null,
-          message: `${title(current.name)} is ${result.state}. ${result.context.left.length ? `Left context: ${result.context.left.join(", ")}. ` : ""}${result.context.entered.length ? `Entered context: ${result.context.entered.join(", ")}. ` : ""}Running sessions keep their loaded state.`,
-        });
+          message: `${title(moduleName)} is ${result.state}. ${result.context.left.length ? `Left context: ${result.context.left.join(", ")}. ` : ""}${result.context.entered.length ? `Entered context: ${result.context.entered.join(", ")}. ` : ""}Running sessions keep their loaded state.`,
+        }));
       } else {
-        const result = await api.moduleAction(current.name, operation);
+        const result = await api.moduleAction(moduleName, operation);
         store.setState({
           busy: null,
           confirm: null,

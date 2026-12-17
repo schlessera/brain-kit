@@ -9,6 +9,7 @@ registerSmokeSettingsDom();
 import { describe, expect, test } from "bun:test";
 import { act, fireEvent } from "@testing-library/react";
 import type { ConfiguredModule, ModuleSettingsSnapshot } from "@schlessera/brain-ui-sdk";
+import type { LocalWork } from "../../src/lib/local-work.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
@@ -17,6 +18,9 @@ import { ModelsTab } from "../../src/components/settings/models-tab.js";
 import { SkillsTab } from "../../src/components/settings/skills-tab.js";
 import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-group.js";
 import { PersonaSettings } from "../../src/components/settings/persona-settings.js";
+import { PasskeyTab } from "../../src/components/settings/passkey-tab.js";
+import { PiAccountsSection } from "../../src/components/settings/pi-accounts.js";
+import { settingsTabCache } from "../../src/components/settings/settings-cache.js";
 import {
   changeControlledInput,
   deferred,
@@ -523,6 +527,7 @@ describe("settings loading and modules optimization", () => {
         return Response.json({});
       },
     });
+    root.stores.connection.getState().setVpnStatus("connected", "odysseus");
 
     const view = render(
       <BrainUiProvider root={root}>
@@ -690,6 +695,193 @@ describe("settings loading and modules optimization", () => {
       view.unmount();
       rootA.dispose();
       rootB.dispose();
+    }
+  });
+
+  test("stale pre-save module revalidation cannot overwrite saved form values or snapshot cache", async () => {
+    let settingsReads = 0;
+    const staleRevalidation = deferred<Response>();
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/modules") {
+          return Response.json({ enabled: odysseusModules, available: [] });
+        }
+        if (path === "/api/modules/voyages/settings" && init?.method === "PUT") {
+          return Response.json(voyagesSnapshot(9));
+        }
+        if (path === "/api/modules/voyages/settings") {
+          settingsReads++;
+          if (settingsReads === 1) return Response.json(voyagesSnapshot(3));
+          if (settingsReads === 2) return staleRevalidation.promise;
+          return Response.json(voyagesSnapshot(9));
+        }
+        return Response.json({});
+      },
+    });
+    root.stores.ui.getState().setSettingsTab("modules");
+    await import("../../src/components/settings/modules-tab.js");
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <SettingsPanel open onClose={() => {}} />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      // Warm cache via hover so opening Voyages renders cached limit=3 while revalidation is pending.
+      fireEvent.pointerEnter(view.getByRole("button", { name: "Configure Voyages" }));
+      await act(flushPromises);
+
+      fireEvent.click(view.getByRole("button", { name: "Configure Voyages" }));
+      expect(settingsReads).toBe(2);
+      const input = view.container.querySelector("#module-setting-limit") as HTMLInputElement;
+      expect(input.value).toBe("3");
+
+      // Edit to 9 and Save while the pre-save revalidation is still in flight.
+      changeControlledInput(input, "9");
+      fireEvent.click(view.getByRole("button", { name: "Save" }));
+      await act(flushPromises);
+      expect(
+        (view.container.querySelector("#module-setting-limit") as HTMLInputElement).value,
+      ).toBe("9");
+
+      // Now the stale pre-save revalidation resolves with old limit=3: must NOT clobber
+      // either the live form or snapshots["voyages"].
+      staleRevalidation.resolve(Response.json(voyagesSnapshot(3)));
+      await act(flushPromises);
+      expect(
+        (view.container.querySelector("#module-setting-limit") as HTMLInputElement).value,
+      ).toBe("9");
+
+      // Go back and reopen Voyages; cached snapshot must still be 9, not stale 3.
+      fireEvent.click(view.getByRole("button", { name: "Back to modules" }));
+      fireEvent.click(view.getByRole("button", { name: "Configure Voyages" }));
+      expect(
+        (view.container.querySelector("#module-setting-limit") as HTMLInputElement).value,
+      ).toBe("9");
+    } finally {
+      staleRevalidation.resolve(Response.json(voyagesSnapshot(3)));
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("PasskeyTab and PiAccountsSection never poison settingsTabCache on 500 or authLock.expire() AbortError", async () => {
+    const pendingPasskeys = deferred<Response>();
+    const pendingPi = deferred<Response>();
+    let passkeyCalls = 0;
+    let piCalls = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/auth/passkey/list") {
+          passkeyCalls++;
+          if (passkeyCalls === 1) return Response.json({ error: "server error" }, { status: 500 });
+          return pendingPasskeys.promise;
+        }
+        if (path === "/api/pi-auth/providers") {
+          piCalls++;
+          if (piCalls === 1) return Response.json({ error: "server error" }, { status: 500 });
+          return pendingPi.promise;
+        }
+        if (path === "/api/tool-permissions") return Response.json({ tools: [] });
+        return Response.json({});
+      },
+    });
+    root.stores.connection.getState().setVpnStatus("connected", "odysseus");
+
+    const view = render(
+      <BrainUiProvider root={root}>
+        <PasskeyTab active />
+        <PiAccountsSection active />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(flushPromises);
+      // Transient 500 must NOT poison SWR cache with passkeyMode=false or piProviders=[].
+      expect(settingsTabCache(root).passkeys).toBeNull();
+      expect(settingsTabCache(root).piProviders).toBeNull();
+
+      // Trigger a second fetch, then expire authLock while in flight: AbortError must not repopulate cache.
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <PasskeyTab active={false} />
+          <PiAccountsSection active={false} />
+        </BrainUiProvider>,
+      );
+      view.rerender(
+        <BrainUiProvider root={root}>
+          <PasskeyTab active />
+          <PiAccountsSection active />
+        </BrainUiProvider>,
+      );
+      await act(async () => {
+        await root.authLock.expire("signed out", true);
+        pendingPasskeys.resolve(Response.json({ credentials: [] }));
+        pendingPi.resolve(Response.json({ providers: [] }));
+        await flushPromises();
+      });
+      expect(root.authLock.state.getState().phase).toBe("locked");
+      expect(settingsTabCache(root).passkeys).toBeNull();
+      expect(settingsTabCache(root).piProviders).toBeNull();
+    } finally {
+      pendingPasskeys.resolve(Response.json({ credentials: [] }));
+      pendingPi.resolve(Response.json({ providers: [] }));
+      view.unmount();
+      root.dispose();
+    }
+  });
+
+  test("api client in-flight coalescers do not cross authLock.expire() or re-sign-in epochs", async () => {
+    const firstList = deferred<Response>();
+    let transportCalls = 0;
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        const path = new URL(url, "https://ithaca.example").pathname;
+        if (path === "/api/modules") {
+          transportCalls++;
+          if (transportCalls === 1) return firstList.promise;
+          return Response.json({ enabled: odysseusModules, available: [] });
+        }
+        return Response.json({});
+      },
+    });
+    root.localWork = {
+      snapshotNow: async () => {},
+      lock() {},
+      resume: async () => true,
+      dispose() {},
+    } as LocalWork;
+    root.stores.connection.getState().setVpnStatus("connected", "odysseus");
+
+    try {
+      const oldCall = root.api.modulesList();
+      expect(transportCalls).toBe(1);
+
+      await root.authLock.expire("signed out", false);
+      root.authLock.dropContext();
+
+      // While locked, modulesList() must reject with "Sign in again" immediately instead of
+      // reusing the pending pre-lock request.
+      await expect(root.api.modulesList()).rejects.toThrow("Sign in again");
+      expect(transportCalls).toBe(1);
+
+      // After re-signing in on a new epoch, modulesList() must start a fresh fetch and succeed
+      // rather than joining the old-epoch flight (which rejects with "Account context changed").
+      expect(await root.authLock.signedIn("odysseus")).toBe(true);
+      const fresh = await root.api.modulesList();
+      expect(transportCalls).toBe(2);
+      expect(fresh.enabled).toEqual(odysseusModules);
+
+      firstList.resolve(Response.json({ enabled: [], available: [] }));
+      await expect(oldCall).rejects.toThrow("Account context changed");
+    } finally {
+      firstList.resolve(Response.json({ enabled: [], available: [] }));
+      root.dispose();
     }
   });
 });

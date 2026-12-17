@@ -6,7 +6,7 @@ import {
   type ToolRendererRegistry,
 } from "@schlessera/brain-ui-sdk/client";
 import { createBrainUiConfig, type BrainUiConfig } from "./config.js";
-import { createBrainApi, type BrainApi } from "./lib/api-client.js";
+import { bindApiCoalescingScope, createBrainApi, type BrainApi } from "./lib/api-client.js";
 import { apiBaseFor, getBackendUrlFor, getWsUrlFor } from "./lib/backend.js";
 import { createBrainStores, type BrainStores } from "./stores/create-stores.js";
 import {
@@ -174,6 +174,12 @@ export function createRoot(
       },
     });
   };
+  bindApiCoalescingScope(request, () => {
+    if (!authLock) return null;
+    const phase = authLock.state.getState().phase;
+    if (phase !== "active" && phase !== "restoring") return null;
+    return `${phase}:${authLock.epoch()}`;
+  });
   const apiBase = () => apiBaseFor(config);
   // Injected clients (including the legacy default application API) have
   // their own transports. Apply the same lifetime guard at their boundary.

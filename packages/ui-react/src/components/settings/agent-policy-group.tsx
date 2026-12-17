@@ -3,7 +3,7 @@ import { Button, Callout, Disclosure, Placeholder, Surface } from "@schlessera/b
 import type { AgentPolicyRead } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
 import { rememberFileEntry } from "../../lib/file-entry-focus.js";
-import { settingsTabCache } from "./settings-cache.js";
+import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
 /** Read-only facts: the host's admission reader and actual resource-limit report. */
 export function AgentPolicyGroup({
@@ -59,7 +59,7 @@ export function AgentPolicyGroup({
       void api.agentPolicy(controller.signal).then(
         (result) => {
           if (token === generation.current && owner.current === root.authLock.epoch()) {
-            settingsTabCache(root).agentPolicy = result;
+            writeSettingsTabCache(root, owner.current, "agentPolicy", result);
             setLoaded({ facts: result, refreshKey, root, epoch: owner.current });
           }
         },

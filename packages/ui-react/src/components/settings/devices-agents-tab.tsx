@@ -5,7 +5,7 @@ import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
 import { PrincipalList } from "./principal-list.js";
-import { settingsTabCache } from "./settings-cache.js";
+import { settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
 const MAX_LABEL_LENGTH = 64;
 const NOT_ENABLED = "Principal management is not enabled";
@@ -77,12 +77,16 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
     if (!active) return;
     const generation = lifetime.current;
     const token = ++request.current;
+    const epoch = root.authLock.epoch();
     const current = () => generation === lifetime.current && token === request.current;
     void api
       .principals()
       .then((data) => {
         if (!current()) return;
-        settingsTabCache(root).principals = { principals: data.principals, enabled: true };
+        writeSettingsTabCache(root, epoch, "principals", {
+          principals: data.principals,
+          enabled: true,
+        });
         setPrincipals(data.principals);
         setEnabled(true);
       })
@@ -90,7 +94,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
         if (!current()) return;
         setPrincipals([]);
         if (err instanceof Error && err.message === NOT_ENABLED) {
-          settingsTabCache(root).principals = { principals: [], enabled: false };
+          writeSettingsTabCache(root, epoch, "principals", { principals: [], enabled: false });
           setEnabled(false);
         } else {
           setEnabled(true);
@@ -119,13 +123,14 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
     if (!window.confirm(`${consequence} You can't undo this.`)) return;
 
     const generation = lifetime.current;
+    const epoch = root.authLock.epoch();
     setError(null);
     try {
       await api.principalRevoke(principal.id);
       if (generation !== lifetime.current) return;
       setPrincipals((rows) => {
         const next = rows.filter((row) => row.id !== principal.id);
-        settingsTabCache(root).principals = { principals: next, enabled: true };
+        writeSettingsTabCache(root, epoch, "principals", { principals: next, enabled: true });
         return next;
       });
       if (principal.is_own) {

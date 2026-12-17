@@ -162,18 +162,43 @@ function cliFingerprint(brainPath: string): string | null {
 }
 
 /**
- * True when TypeScript/JavaScript source contains a relative, template-literal,
- * absolute, or computed import/export/require. Such files can pull in sibling
- * source files we do not walk, so we fail closed instead of serving stale metadata.
+ * True when TypeScript/JavaScript source contains a relative, absolute, URL,
+ * template-literal, computed, or `createRequire`-based import/export/require.
+ * Such files can pull in sibling source files we do not walk, so we fail closed
+ * instead of serving stale metadata.
  */
 function hasRelativeModuleImport(source: string): boolean {
   return (
-    /\bimport\s+['"]\.\.?(?:\/|['"])/.test(source) ||
-    /\bfrom\s*['"]\.\.?(?:\/|['"])/.test(source) ||
-    /\b(?:import|require(?:\.resolve)?|import\.meta\.resolve)\s*\(\s*(?:['"](?:\.\.?(?:\/|['"])|\/)|`|[^'"\s)])/.test(
+    /\bimport\s*['"](?:\.\.?(?:\/|['"])|\/|file:|data:|https?:)/i.test(source) ||
+    /\bfrom\s*['"](?:\.\.?(?:\/|['"])|\/|file:|data:|https?:)/i.test(source) ||
+    /\b(?:import|require(?:\.resolve)?|import\.meta\.resolve)\s*\(\s*(?:['"](?:\.\.?(?:\/|['"])|\/|file:|data:|https?:)|`|[^'"\s)])/i.test(
       source,
-    )
+    ) ||
+    /\bcreateRequire\b/.test(source)
   );
+}
+
+/**
+ * Extract static string-literal `skills: "..."` paths declared in a local
+ * module source file. Returns `null` (fail closed) if a `skills:` property uses
+ * a dynamic expression we cannot resolve safely.
+ */
+function extractDeclaredSkillDirs(source: string): string[] | null {
+  const dirs: string[] = [];
+  const pattern = /\bskills\s*:\s*/g;
+  for (let match = pattern.exec(source); match !== null; match = pattern.exec(source)) {
+    const rest = source.slice(match.index + match[0].length);
+    const literal = /^(['"])([^'"\r\n]+)\1/.exec(rest);
+    if (literal?.[2]) {
+      dirs.push(literal[2]);
+      continue;
+    }
+    if (/^(?:undefined|null|false)\b/.test(rest)) {
+      continue;
+    }
+    return null;
+  }
+  return dirs;
 }
 
 function isLocalModuleSpecifier(key: string): boolean {
@@ -189,16 +214,18 @@ function hashLocalModuleDir(
   const dir = resolve(root, key);
   if (verifyDirectoryChainNoSymlinks(root, dir) !== "dir") return false;
   hash.update(`local:${key}\0`);
+  const skillRelDirs = new Set<string>(["skills"]);
   for (const file of ["package.json", "module.ts", "module.js", "index.ts", "index.js"]) {
     const outcome = readRegularFileBounded(join(dir, file));
     if (outcome.kind === "uncacheable") return false;
     hash.update(`${file}:`);
     if (outcome.kind === "file") {
-      if (
-        (file.endsWith(".ts") || file.endsWith(".js")) &&
-        hasRelativeModuleImport(outcome.content.toString("utf8"))
-      ) {
-        return false;
+      if (file.endsWith(".ts") || file.endsWith(".js")) {
+        const text = outcome.content.toString("utf8");
+        if (hasRelativeModuleImport(text)) return false;
+        const declaredSkills = extractDeclaredSkillDirs(text);
+        if (declaredSkills === null) return false;
+        for (const rel of declaredSkills) skillRelDirs.add(rel);
       }
       hash.update(outcome.content);
     } else {
@@ -207,10 +234,15 @@ function hashLocalModuleDir(
     hash.update("\0");
   }
   // Module skill descriptions affect `contextTokens` in `brain module list`.
-  const skillsDir = join(dir, "skills");
-  const skillsState = verifyDirectoryChainNoSymlinks(dir, skillsDir, { allowMissing: true });
-  if (skillsState === "uncacheable") return false;
-  if (skillsState === "dir") {
+  for (const relDir of [...skillRelDirs].sort()) {
+    const skillsDir = resolve(dir, relDir);
+    const skillsState = verifyDirectoryChainNoSymlinks(root, skillsDir, { allowMissing: true });
+    if (skillsState === "uncacheable") return false;
+    hash.update(`skills-dir:${relDir}:`);
+    if (skillsState === "missing") {
+      hash.update("missing\0");
+      continue;
+    }
     let entries;
     try {
       entries = readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) =>
@@ -454,6 +486,47 @@ function computeListFingerprint(
     hash.update("settings:missing\0");
   }
 
+  // Hash repo-local `.agents/skills/*/SKILL.md` because local skills shadow
+  // module skills and change `contextTokens` in `brain module list`.
+  // Package-materialized symlinks inside `.agents/skills/` are skipped by
+  // skill discovery, so record their names without failing closed on them.
+  const agentsSkillsDir = join(brainPath, ".agents", "skills");
+  const agentsSkillsState = verifyDirectoryChainNoSymlinks(brainPath, agentsSkillsDir, {
+    allowMissing: true,
+  });
+  if (agentsSkillsState === "uncacheable") return null;
+  if (agentsSkillsState === "missing") {
+    hash.update("agents-skills:missing\0");
+  } else {
+    let entries;
+    try {
+      entries = readdirSync(agentsSkillsDir, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+    } catch {
+      return null;
+    }
+    for (const entry of entries) {
+      const entryPath = join(agentsSkillsDir, entry.name);
+      let lst;
+      try {
+        lst = lstatSync(entryPath);
+      } catch {
+        return null;
+      }
+      if (lst.isSymbolicLink()) {
+        hash.update(`agents-skill-link:${entry.name}\0`);
+        continue;
+      }
+      if (!lst.isDirectory()) continue;
+      const skillFile = readRegularFileBounded(join(entryPath, "SKILL.md"));
+      if (skillFile.kind === "uncacheable") return null;
+      hash.update(`agents-skill:${entry.name}:`);
+      hash.update(skillFile.kind === "file" ? skillFile.content : "missing");
+      hash.update("\0");
+    }
+  }
+
   return { fp: hash.digest("hex"), hashedLocalKeys, configTsHash };
 }
 
@@ -483,6 +556,47 @@ function computeSettingsFingerprint(
 
   // `getModuleSettings` checks git history for migration provenance.
   if (!hashGitHead(hash, brainPath)) return null;
+  // Hash repo-local `.agents/skills/*/SKILL.md` because local skills shadow
+  // module skills and change `contextTokens` in `brain module list`.
+  // Package-materialized symlinks inside `.agents/skills/` are skipped by
+  // skill discovery, so record their names without failing closed on them.
+  const agentsSkillsDir = join(brainPath, ".agents", "skills");
+  const agentsSkillsState = verifyDirectoryChainNoSymlinks(brainPath, agentsSkillsDir, {
+    allowMissing: true,
+  });
+  if (agentsSkillsState === "uncacheable") return null;
+  if (agentsSkillsState === "missing") {
+    hash.update("agents-skills:missing\0");
+  } else {
+    let entries;
+    try {
+      entries = readdirSync(agentsSkillsDir, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+    } catch {
+      return null;
+    }
+    for (const entry of entries) {
+      const entryPath = join(agentsSkillsDir, entry.name);
+      let lst;
+      try {
+        lst = lstatSync(entryPath);
+      } catch {
+        return null;
+      }
+      if (lst.isSymbolicLink()) {
+        hash.update(`agents-skill-link:${entry.name}\0`);
+        continue;
+      }
+      if (!lst.isDirectory()) continue;
+      const skillFile = readRegularFileBounded(join(entryPath, "SKILL.md"));
+      if (skillFile.kind === "uncacheable") return null;
+      hash.update(`agents-skill:${entry.name}:`);
+      hash.update(skillFile.kind === "file" ? skillFile.content : "missing");
+      hash.update("\0");
+    }
+  }
+
   return { fp: hash.digest("hex"), hashedLocalKeys, configTsHash };
 }
 
@@ -595,6 +709,8 @@ export function createModuleMetadataCache(
   let cachedList: CacheEntry<ModuleListResult> | null = null;
   let inFlightList: InFlight<ModuleListResult> | null = null;
   let knownConfigTsHash: string | null = null;
+  let knownListConfigTsHash: string | null = null;
+  const knownSettingsConfigTsHash = new Map<string, string>();
   let knownLocalKeys = new Set<string>();
 
   const cachedSettings = new Map<string, CacheEntry<unknown>>();
@@ -606,7 +722,6 @@ export function createModuleMetadataCache(
   }
 
   function rememberLocalKeys(configTsHash: string, keys: readonly string[]) {
-    if (keys.length === 0) return;
     if (knownConfigTsHash !== configTsHash) {
       knownConfigTsHash = configTsHash;
       knownLocalKeys = new Set();
@@ -625,6 +740,8 @@ export function createModuleMetadataCache(
       cachedSettings.clear();
       inFlightSettings.clear();
       knownConfigTsHash = null;
+      knownListConfigTsHash = null;
+      knownSettingsConfigTsHash.clear();
       knownLocalKeys.clear();
     }
   }
@@ -649,7 +766,10 @@ export function createModuleMetadataCache(
       return brain.modules({ signal: opts?.signal });
     }
 
+    const canCoalesce =
+      base.configTsHash === "missing" || knownListConfigTsHash === base.configTsHash;
     if (
+      canCoalesce &&
       inFlightList &&
       inFlightList.generation === generation &&
       inFlightList.fp === base.fp &&
@@ -661,8 +781,37 @@ export function createModuleMetadataCache(
       });
     }
 
-    const controller = new AbortController();
     const startedGeneration = generation;
+    const settleList = (value: ModuleListResult) => {
+      if (startedGeneration === generation) {
+        const localKeys = localKeysFromList(value);
+        rememberLocalKeys(base.configTsHash, localKeys);
+        knownListConfigTsHash = base.configTsHash;
+        // Fail closed if any discovered local module was not already hashed
+        // before the CLI started, since a mid-flight edit could not be detected.
+        if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
+          const post = computeListFingerprint(brainPath, preExtra);
+          if (post !== null && post.fp === base.fp) {
+            cachedList = {
+              fp: post.fp,
+              at: now(),
+              localKeys: [...post.hashedLocalKeys].sort(),
+              value: structuredClone(value),
+            };
+          }
+        }
+      }
+      return value;
+    };
+
+    if (!canCoalesce) {
+      // Until brain.config.ts local modules have been discovered for this config
+      // hash, avoid coalescing concurrent callers so a mid-flight local module
+      // edit cannot be served to a later caller.
+      return brain.modules({ signal: opts?.signal }).then(settleList);
+    }
+
+    const controller = new AbortController();
     const flight: InFlight<ModuleListResult> = {
       fp: base.fp,
       generation: startedGeneration,
@@ -670,26 +819,7 @@ export function createModuleMetadataCache(
       waiters: new Set(),
       promise: brain
         .modules({ signal: controller.signal })
-        .then((value) => {
-          if (startedGeneration === generation) {
-            const localKeys = localKeysFromList(value);
-            rememberLocalKeys(base.configTsHash, localKeys);
-            // Fail closed if any discovered local module was not already hashed
-            // before the CLI started, since a mid-flight edit could not be detected.
-            if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
-              const post = computeListFingerprint(brainPath, preExtra);
-              if (post !== null && post.fp === base.fp) {
-                cachedList = {
-                  fp: post.fp,
-                  at: now(),
-                  localKeys: [...post.hashedLocalKeys].sort(),
-                  value: structuredClone(value),
-                };
-              }
-            }
-          }
-          return value;
-        })
+        .then(settleList)
         .finally(() => {
           if (inFlightList === flight) inFlightList = null;
         }),
@@ -723,8 +853,13 @@ export function createModuleMetadataCache(
       return brain.moduleSettings(name, "get");
     }
 
+    const canCoalesce =
+      base.configTsHash === "missing" ||
+      knownListConfigTsHash === base.configTsHash ||
+      knownSettingsConfigTsHash.get(name) === base.configTsHash;
     const existing = inFlightSettings.get(name);
     if (
+      canCoalesce &&
       existing &&
       existing.generation === generation &&
       existing.fp === base.fp &&
@@ -735,8 +870,33 @@ export function createModuleMetadataCache(
       });
     }
 
-    const controller = new AbortController();
     const startedGeneration = generation;
+    const settleSettings = (value: unknown) => {
+      if (startedGeneration === generation && isCacheableSettingsResult(value)) {
+        const localKeys = localKeysFromSettings(value);
+        rememberLocalKeys(base.configTsHash, localKeys);
+        knownSettingsConfigTsHash.set(name, base.configTsHash);
+        // Fail closed if the module's local directory was not hashed pre-flight.
+        if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
+          const post = computeSettingsFingerprint(brainPath, name, preExtra);
+          if (post !== null && post.fp === base.fp) {
+            cachedSettings.set(name, {
+              fp: post.fp,
+              at: now(),
+              localKeys: [...post.hashedLocalKeys].sort(),
+              value: structuredClone(value),
+            });
+          }
+        }
+      }
+      return value;
+    };
+
+    if (!canCoalesce) {
+      return brain.moduleSettings(name, "get").then(settleSettings);
+    }
+
+    const controller = new AbortController();
     const flight: InFlight<unknown> = {
       fp: base.fp,
       generation: startedGeneration,
@@ -744,25 +904,7 @@ export function createModuleMetadataCache(
       waiters: new Set(),
       promise: brain
         .moduleSettings(name, "get")
-        .then((value) => {
-          if (startedGeneration === generation && isCacheableSettingsResult(value)) {
-            const localKeys = localKeysFromSettings(value);
-            rememberLocalKeys(base.configTsHash, localKeys);
-            // Fail closed if the module's local directory was not hashed pre-flight.
-            if (localKeys.every((key) => base.hashedLocalKeys.has(key))) {
-              const post = computeSettingsFingerprint(brainPath, name, preExtra);
-              if (post !== null && post.fp === base.fp) {
-                cachedSettings.set(name, {
-                  fp: post.fp,
-                  at: now(),
-                  localKeys: [...post.hashedLocalKeys].sort(),
-                  value: structuredClone(value),
-                });
-              }
-            }
-          }
-          return value;
-        })
+        .then(settleSettings)
         .finally(() => {
           if (inFlightSettings.get(name) === flight) inFlightSettings.delete(name);
         }),
