@@ -138,10 +138,14 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
       // #5696: a subagent's requests open with the prompt its Agent call gave it.
       const subagent =
         scenario === "subagent" && JSON.stringify(body.messages?.[0]).includes(SUBAGENT_PROMPT);
-      const main = !subagent && body.tools?.some((tool: any) => tool.name === "Read") === true;
+      const main =
+        !subagent &&
+        (scenario === "handoff" || body.tools?.some((tool: any) => tool.name === "Read") === true);
       const discoveryStep = scenario === "discovery" && main ? discoveryQueue.shift() : undefined;
       const tool =
-        scenario === "discovery"
+        scenario === "handoff"
+          ? false
+          : scenario === "discovery"
           ? discoveryStep !== undefined
           : main &&
             // #5715: every promotion turn writes turn temp, so a later turn's leftovers show.
@@ -458,6 +462,86 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
     }
     return capture;
   } finally {
+    server.stop();
+  }
+}
+
+/**
+ * #5696: a handoff summary is a nonpersistent autonomous run without restricted
+ * containment. One real run through its worker, as handoff preparation starts it.
+ */
+async function runHandoffScenario(): Promise<HistoryCapture> {
+  const brain = fixtureBrain(scratch, "handoff");
+  const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [] };
+  const server = createScenarioServer("handoff", brain, capture);
+  const home = join(scratch, "home-handoff");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const controller = new AbortController();
+  const view = createFixtureWorkerStartupView(brain);
+  const timer = setTimeout(() => controller.abort(), watchdogMs(30_000));
+  let turn: ReturnType<typeof createClaudeSdkTurn> | undefined;
+  try {
+    server.beginTurn(0);
+    turn = createClaudeSdkTurn({
+      backend: { brainPath: brain },
+      req: {
+        prompt: "Summarize Odysseus's voyage for the next chat.",
+        signal: controller.signal,
+        turnId: "odysseus-handoff",
+        enforceAllowedTools: true,
+        noGrantSurface: true,
+        workerStartupView: view,
+        workerSandbox: prepareFixtureWorkerSandbox(brain, { profile: "strict", areas: [] }),
+        autonomous: {
+          origin: "autonomous",
+          persistence: "none",
+          allowedTools: [],
+          systemPromptAppend: "Odysseus handoff summary brief.",
+        },
+        bridge: {
+          emit() {},
+          checkpointPermission() {},
+          async requestPermission() {
+            return { behavior: "deny" as const, message: "A handoff summary uses no tools." };
+          },
+        },
+      },
+      profile: {
+        id: "fixture",
+        label: "Fixture",
+        model: PRODUCTION_MODEL,
+        billing: "api",
+        requiredEnvKeys: [],
+        buildEnv: () => ({
+          HOME: home,
+          CLAUDE_CONFIG_DIR: join(home, ".claude"),
+          ANTHROPIC_BASE_URL: server.origin,
+          ANTHROPIC_API_KEY: "offline-odysseus",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        }),
+      },
+      abortController: controller,
+      allowedTools: [],
+      confirmPatterns: [],
+      turnLock: { acquire: () => undefined, release: () => undefined } as never,
+      log() {},
+    });
+    capture.appends.push(turn.options.systemPrompt);
+    capture.qualification = { persistSession: turn.options.persistSession ?? null };
+    let success = false;
+    for await (const message of query({ prompt: turn.prompt, options: turn.options }))
+      if (message.type === "result") {
+        if (message.subtype !== "success") throw new Error(JSON.stringify(message));
+        capture.sessions.push(message.session_id);
+        success = true;
+      }
+    if (!success) throw new Error("Missing successful SDK handoff result");
+    return capture;
+  } finally {
+    clearTimeout(timer);
+    await turn?.finishWorker();
+    view.cleanup();
     server.stop();
   }
 }
@@ -834,6 +918,7 @@ const STANDARD_SCENARIOS = [
 const ALL_SCENARIOS = [
   ...STANDARD_SCENARIOS,
   "budget",
+  "handoff",
   ...GMAIL_SCENARIOS,
   RETAINED_GMAIL_SCENARIO,
   "discovery",
@@ -852,6 +937,8 @@ if (process.argv[3] === "--shard") {
         shardCaptures[scenario] =
           scenario === "budget"
             ? await runBudgetScenario()
+            : scenario === "handoff"
+              ? await runHandoffScenario()
             : scenario === "discovery"
               ? await runDiscoveryScenario()
               : await runStandardScenario(scenario);
@@ -869,7 +956,7 @@ if (process.argv[3] === "--shard") {
   const workers = Math.min(6, Math.max(2, availableParallelism()), ALL_SCENARIOS.length);
   const buckets: string[][] = Array.from({ length: workers }, () => []);
   // Place heavier scenarios (discovery, budget, gmail) first so buckets finish evenly.
-  const ordered = ["discovery", "budget", "gmail", ...STANDARD_SCENARIOS];
+  const ordered = ["discovery", "budget", "gmail", "handoff", ...STANDARD_SCENARIOS];
   ordered.forEach((name, index) => buckets[index % workers]!.push(name));
   const shardOutputs = buckets.map((_, index) => join(scratch, `requests-shard-${index}.json`));
   await Promise.all(

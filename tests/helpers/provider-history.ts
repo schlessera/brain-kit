@@ -240,12 +240,18 @@ const INTERNAL_NOTES: ReadonlyArray<[RegExp, string]> = [
     /Host inference capabilities|list-price usage limits|unpriced token stop/,
     "internal budget note in provider request (#2051)",
   ],
-  [/USD budget:|<total_tokens>/, "runtime budget reminder in provider request (#5696)"],
+  [/USD budget:/, "runtime budget reminder in provider request (#5696)"],
+  [/<total_tokens>/, "runtime token countdown in provider request (#5696)"],
 ];
-export function noInternalNotes(capture: HistoryCapture): void {
+/** `runtimeCountdown` exempts only the countdown of a Claude session created before its pin. */
+export function noInternalNotes(
+  capture: HistoryCapture,
+  { runtimeCountdown = false }: { runtimeCountdown?: boolean } = {},
+): void {
   for (const exchange of capture.exchanges) {
     const raw = bytes(body(exchange));
     for (const [pattern, label] of INTERNAL_NOTES) {
+      if (runtimeCountdown && pattern.source === "<total_tokens>") continue;
       const match = pattern.exec(raw);
       if (match) compareBytes(raw.slice(0, match.index), raw, label);
     }

@@ -53,6 +53,8 @@ const PLAIN_SCENARIOS = [
  * runtime's countdown so its system stays byte-identical on resume.
  */
 const LEGACY_REMINDER = "legacy_reminder";
+/** #5696: one nonpersistent handoff-summary run, launched through its worker. */
+const HANDOFF = "handoff";
 /** First-party relayed bridged scenarios with tool discovery on the managed worker path (#4306). */
 const RELAY_SCENARIOS = ["discovery"];
 
@@ -71,6 +73,7 @@ test("Claude captures three real resumed interactive turns and a tool result", (
       ...GMAIL_SCENARIOS,
       RETAINED_GMAIL_SCENARIO,
       ...RELAY_SCENARIOS,
+      HANDOFF,
     ].sort(),
   );
   for (const [name, capture] of Object.entries(captures)) {
@@ -78,7 +81,8 @@ test("Claude captures three real resumed interactive turns and a tool result", (
       TOOL_SCENARIOS.includes(name) ||
       GMAIL_SCENARIOS.includes(name) ||
       name === RETAINED_GMAIL_SCENARIO ||
-      RELAY_SCENARIOS.includes(name)
+      RELAY_SCENARIOS.includes(name) ||
+      name === HANDOFF
     )
       continue;
     expect(capture.sessions).toHaveLength(3);
@@ -149,7 +153,8 @@ const GOOGLE_TOOLS = [
 ];
 test("Claude lists all nine Google tools throughout sessions opened with the current roster", () => {
   for (const [name, capture] of Object.entries(captures))
-    for (const exchange of main(capture)) {
+    // A handoff summary is a nonpersistent run with no interactive roster.
+    for (const exchange of name === HANDOFF ? [] : main(capture)) {
       const names = (body(exchange).tools as { name: string }[]).map((tool) => tool.name);
       expect(
         GOOGLE_TOOLS.filter((tool) => !names.includes(`mcp__brain-ui__${tool}`)),
@@ -199,7 +204,9 @@ test("a Claude session retained before the Gmail tools keeps its append and gain
 });
 test("Claude requests contain no internal budget notes at the backend boundary", () => {
   for (const [name, capture] of Object.entries(captures))
-    if (name !== "budget" && name !== LEGACY_REMINDER) noInternalNotes(capture);
+    if (name !== "budget")
+      // The session from before the pin keeps the countdown, and nothing else.
+      noInternalNotes(capture, name === LEGACY_REMINDER ? { runtimeCountdown: true } : {});
 });
 test("Claude hosted requests contain no internal budget notes (#2051)", () => {
   noInternalNotes(captures.budget!);
@@ -242,6 +249,49 @@ test("a Claude session created before the token-reminder pin resumes with its sy
       `LEGACY_REMINDER_NOT_PINNED_ON_RESUME ${turn}`,
     ).toBeGreaterThan(countdowns(main(capture).findLast((exchange) => exchange.turn === turn - 1)));
 });
+test("the countdown exemption for a pre-pin session exempts the countdown and nothing else (#5696)", () => {
+  const capture = (text: string) => ({
+    sessions: [],
+    appends: [],
+    exchanges: [
+      {
+        turn: 0,
+        path: "/v1/messages",
+        main: true,
+        raw: JSON.stringify({ messages: [{ role: "user", content: text }] }),
+        answer: { role: "assistant", content: [] },
+      },
+    ],
+  });
+  const countdown = "<total_tokens>15000000 tokens left</total_tokens>";
+  expect(() => noInternalNotes(capture(countdown), { runtimeCountdown: true })).not.toThrow();
+  expect(() => noInternalNotes(capture(countdown)), "COUNTDOWN_REFUSED_WITHOUT_EXEMPTION").toThrow(
+    "runtime token countdown in provider request (#5696)",
+  );
+  expect(
+    () =>
+      noInternalNotes(capture(`${countdown} USD budget: $0/$200; $200 remaining`), {
+        runtimeCountdown: true,
+      }),
+    "USD_REMINDER_REFUSED_UNDER_EXEMPTION",
+  ).toThrow("runtime budget reminder in provider request (#5696)");
+  expect(
+    () => noInternalNotes(capture("list-price usage limits"), { runtimeCountdown: true }),
+    "HOST_NOTE_REFUSED_UNDER_EXEMPTION",
+  ).toThrow("internal budget note in provider request (#2051)");
+});
+test("a Claude handoff summary run launches with no runtime budget reminder (#5696)", () => {
+  const capture = captures[HANDOFF]!;
+  expect(capture.qualification, "HANDOFF_RUN_IS_NONPERSISTENT").toEqual({ persistSession: false });
+  expect(capture.exchanges.length, "HANDOFF_REQUESTS_CAPTURED").toBeGreaterThan(0);
+  for (const exchange of capture.exchanges) {
+    expect(exchange.raw, "HANDOFF_REQUEST_IS_THE_SUMMARY_RUN").toContain(
+      "Odysseus handoff summary brief.",
+    );
+    expect(exchange.raw, "HANDOFF_NO_TOKEN_COUNTDOWN").not.toContain("<total_tokens>");
+  }
+  noInternalNotes(capture);
+});
 test("a Claude subagent's requests carry no runtime budget reminder (#5696)", () => {
   const capture = captures.subagent!;
   const children = capture.exchanges.filter((exchange) => !exchange.main);
@@ -269,7 +319,8 @@ test("Claude system stays identical across device and sandbox changes on resume 
 test("Claude system-prompt option stays identical on resume", () => {
   for (const [name, capture] of Object.entries(captures)) {
     // Four turns start in the retained Gmail session; its own test below holds them (#5612 item 32).
-    if (name === RETAINED_GMAIL_SCENARIO) continue;
+    // A handoff summary is one nonpersistent run: it has no resume.
+    if (name === RETAINED_GMAIL_SCENARIO || name === HANDOFF) continue;
     identicalSystemPromptOptions(capture.appends, `systemPrompt option ${name}`);
   }
 });

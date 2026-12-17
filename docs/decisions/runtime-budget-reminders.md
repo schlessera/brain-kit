@@ -87,11 +87,12 @@ refused for it.
 
 `noInternalNotes` now also fails on `USD budget:` and `<total_tokens>` in any
 captured request, auxiliary and subagent requests included. The Claude
-provider-history guard adds three scenarios. A direct, a hosted-budget and a
+provider-history guard adds four scenarios. A direct, a hosted-budget and a
 relayed new session carry neither string. A session created before the pin
-keeps its countdown and its system on resume. A subagent's requests carry
-neither string. The autonomous containment proof checks the restricted run
-and its subagent for both strings.
+keeps its countdown and its system on resume; only the countdown is exempt
+there. A subagent's requests carry neither string, and neither does a handoff
+summary run launched through its worker. The autonomous containment proof
+checks the restricted run and its subagent for both strings.
 
 The breakpoint carrier changes role. While the runtime ended each request
 with a system-role reminder, that reminder carried the moving cache
