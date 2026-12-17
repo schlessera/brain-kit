@@ -77,6 +77,8 @@ async function openHarness(
   options: {
     taintSources?: Array<"web_fetch" | "egress_connection" | "staged_share">;
     withTrust?: boolean;
+    policy?: Parameters<typeof resolveGovernancePolicy>[0];
+    recorder?: Parameters<typeof makeBridge>[2]["recorder"];
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "brain-net-4966-"));
@@ -173,6 +175,7 @@ async function openHarness(
   const bridge: BackendBridge = await makeBridge(host, turn, {
     promptText: "Odysseus charts four islands.",
     backendId: backend.id,
+    ...(options.recorder ? { recorder: options.recorder } : {}),
     ...(trust ? { trust } : {}),
   });
   bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: true });
@@ -213,7 +216,7 @@ async function openHarness(
     model: () => "claude-haiku-4-5",
     origin: "interactive",
     profile: "governed",
-    policy: resolveGovernancePolicy({ schema_version: 1 }),
+    policy: resolveGovernancePolicy(options.policy ?? { schema_version: 1 }),
     policyHash,
     bridge,
     ...(trust ? { trust } : {}),
@@ -1046,7 +1049,15 @@ describe("network approval stability (#4966)", () => {
 
 describe("Network cards raised by a worker command that exits (#5688)", () => {
   test("three cards expire as operation_cancelled when the worker's command exits; a child's card lives as long as the child", async () => {
-    const h = await openHarness({ taintSources: ["web_fetch"] });
+    // 127.0.0.4 is a taint-allowed outward host: its card is the outward approval, not the taint one.
+    const h = await openHarness({
+      taintSources: ["web_fetch"],
+      policy: {
+        schema_version: 1,
+        outward: { hosts: ["127.0.0.4"] },
+        taint: { egress: { allow: ["127.0.0.4"] } },
+      },
+    });
     const islands = ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"].map((hostname) =>
       Bun.serve({ hostname, port: 0, fetch: () => new Response("unreached") }),
     );
@@ -1224,7 +1235,18 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
   };
 
   test("a successful Bash call's result names each host with its pending or withdrawn card", async () => {
-    const h = await openHarness({ taintSources: ["web_fetch"] });
+    // The turn's recorder learns the note it gave, so a backend that appends it is classified without it.
+    const given: Array<[string, string]> = [];
+    const recorder = new Proxy(
+      {},
+      {
+        get: (_, key) =>
+          key === "shellNoteAppended"
+            ? (id: string, note: string) => given.push([id, note])
+            : () => undefined,
+      },
+    ) as never;
+    const h = await openHarness({ taintSources: ["web_fetch"], recorder });
     const islands = ["127.0.0.2", "127.0.0.3"].map((hostname) =>
       Bun.serve({ hostname, port: 0, fetch: () => new Response("unreached") }),
     );
@@ -1260,6 +1282,13 @@ describe("a shell call's result names the Network cards it raised (#5710)", () =
             "Host note: this command's network connections raised Network approval cards: 127.0.0.2 (still pending), 127.0.0.3 (withdrawn). A pending card stays on the owner's screen until it is answered or withdrawn.",
         },
       });
+      expect(given, "RECORDER_KNOWS_THE_NOTE_IT_GAVE").toEqual([
+        [
+          "render",
+          (answer as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput
+            .additionalContext,
+        ],
+      ]);
     } finally {
       for (const client of clients) client.destroy();
       for (const island of islands) island.stop(true);
