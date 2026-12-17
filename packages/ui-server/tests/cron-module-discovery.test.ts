@@ -43,7 +43,7 @@ function crontab(modules: BrainModuleListPayload | null): string {
     pathLine: "PATH=/usr/bin:/bin",
     user: "root",
     legacyScraperPresent: false,
-  });
+  }).crontab;
 }
 
 /** A host boundary that answers `brain module list` from a script of results. */

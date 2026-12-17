@@ -175,6 +175,7 @@ export "." (./src/index.ts)
   type ConversationWireEvent
   type ConversationWorkReceipt
   type ConversationWorkState
+  type CronJobSchedule
   type CronJobStatus
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -877,6 +878,7 @@ export "./client" (./src/client/index.ts)
   type ConversationWireEvent
   type ConversationWorkReceipt
   type ConversationWorkState
+  type CronJobSchedule
   type CronJobStatus
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -2135,6 +2137,7 @@ export "./protocol" (./src/protocol.ts)
   type ConversationWireEvent
   type ConversationWorkReceipt
   type ConversationWorkState
+  type CronJobSchedule
   type CronJobStatus
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
@@ -3129,6 +3132,7 @@ export "./server" (./src/server/index.ts)
   type ConversationWorkState
   type Coord
   type CreateToolPermissionRequestInput
+  type CronJobSchedule
   type CronJobStatus
   DEFAULT_CONFIRM_BASH_PATTERNS
   DOWNSCALE_MAX_EDGE
@@ -9254,6 +9258,14 @@ signatures (every public export and the types it is made of)
         approval: ToolPermissionApproval;
         outsideEnforcedAllowlist?: boolean;
     }
+  CronJobSchedule (packages/ui-sdk/src/protocol.ts)
+    export interface CronJobSchedule {
+        expression: string;
+        timeZone: string;
+        state: "on_schedule" | "missed" | "unchecked";
+        firstMissedAt?: number;
+        missedCount?: number;
+    }
   CronJobStatus (packages/ui-sdk/src/protocol.ts)
     export interface CronJobStatus {
         name: string;
@@ -9261,6 +9273,7 @@ signatures (every public export and the types it is made of)
         lastStatus: "success" | "error" | "running" | null;
         lastDurationMs: number | null;
         lastError: string | null;
+        schedule?: CronJobSchedule;
     }
   DEFAULT_CONFIRM_BASH_PATTERNS (packages/ui-sdk/src/server/confirm-patterns.ts)
     const DEFAULT_CONFIRM_BASH_PATTERNS: readonly ConfirmPattern[];
@@ -20839,6 +20852,10 @@ signatures (every public export and the types it is made of)
         };
         lastSync: CronJobStatus | null;
         cronJobs: CronJobStatus[];
+        cronScheduleCheck?: {
+            available: boolean;
+            emittedAt: number | null;
+        };
         activeSession: boolean;
         runtime?: {
             workerHost?: WorkerHostStatus;

@@ -1,0 +1,221 @@
+/**
+ * A missed scheduled job's inbox item (#5714): one durable item per job under
+ * `missed:<job>`, raised by the notifier's schedule check (every 15 minutes),
+ * pushed on #5699's cadence (created, the third missed due time unless
+ * acknowledged, then weekly) and cleared when the job next starts. Pushes
+ * are counted through the push-sender double, never by rows.
+ */
+import { describe, expect, test } from "bun:test";
+
+import { createActivityNotifier } from "../src/activity/notify";
+import { createPushSender } from "../src/activity/push-sender";
+import { createActivityStore } from "../src/activity/store";
+import { createUiDb } from "../src/db/client";
+import { createPrincipal } from "../src/db/principals";
+
+const MINUTE = 60 * 1000;
+/** July 2026, UTC. */
+const at = (day: number, hour: number, minute = 0) => Date.UTC(2026, 6, day, hour, minute);
+/** What the cron wrapper recorded on the job's last run: never pushed. */
+const LAST_ERROR = "exit code 2; stderr tail: token=sk-ant-oat01-polyphemus the loom is unstrung";
+
+type Db = ReturnType<typeof createUiDb>;
+
+function setup() {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db, { writer: "test" });
+  const notifier = createActivityNotifier({
+    db,
+    store,
+    isWatched: () => false,
+  });
+  const pushes: Array<{
+    title: string;
+    body: string;
+    tag: string;
+    url: string;
+  }> = [];
+  const sender = createPushSender(db, {
+    send: async (_sub, payload) => {
+      pushes.push(JSON.parse(payload));
+    },
+  });
+  const owner = createPrincipal(db, {
+    authMethod: "password",
+    label: "Penelope",
+    ttlSeconds: 3600,
+  });
+  sender.subscribe(
+    {
+      endpoint: "https://push.example.test/ithaca",
+      keys: { p256dh: "p".repeat(20), auth: "a".repeat(10) },
+    },
+    owner.id,
+  );
+  /** One tick at `now`, then one delivery pass: what the server's loop does. */
+  async function tick(now: number) {
+    await notifier.tick(now);
+    await sender.deliverPending(notifier);
+  }
+  return { db, notifier, pushes, tick };
+}
+
+function emitted(db: Db, jobs: Array<[string, string]>, emittedAt: number) {
+  db.query("DELETE FROM cron_expected_jobs").run();
+  for (const [name, schedule] of jobs)
+    db.query(
+      "INSERT INTO cron_expected_jobs (job_name, schedule, time_zone, emitted_at) VALUES (?, ?, 'UTC', ?)",
+    ).run(name, schedule, emittedAt);
+}
+
+function ran(db: Db, job: string, startedAt: number, status = "success", error?: string) {
+  db.query(
+    "INSERT INTO cron_runs (job_name, started_at, finished_at, status, error_message) VALUES (?, ?, ?, ?, ?)",
+  ).run(job, startedAt, startedAt + MINUTE, status, error ?? null);
+}
+
+function items(db: Db, job: string) {
+  return db
+    .query(
+      `SELECT kind, run_id, acknowledged, failures, first_failed_at, resolved_at
+       FROM notification_intents WHERE tag = ? ORDER BY id`,
+    )
+    .all(`missed:${job}`) as Array<{
+    kind: string;
+    run_id: string;
+    acknowledged: number;
+    failures: number;
+    first_failed_at: number;
+    resolved_at: number | null;
+  }>;
+}
+
+/** A daily job last run on the 7th, failing, then never again. */
+function stalled() {
+  const t = setup();
+  emitted(t.db, [["argos-watch", "0 2 * * *"]], at(1, 0));
+  ran(t.db, "argos-watch", at(7, 2), "error", LAST_ERROR);
+  return t;
+}
+
+describe("a missed scheduled job's inbox item", () => {
+  test("raises one item and one push naming the job, never the error text", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await tick(at(8, 10));
+    expect(items(db, "argos-watch")).toEqual([]);
+    expect(pushes).toEqual([]);
+
+    await tick(at(9, 3));
+    expect(items(db, "argos-watch")).toEqual([
+      {
+        kind: "failure",
+        run_id: "missed:argos-watch",
+        acknowledged: 0,
+        failures: 2,
+        first_failed_at: at(8, 2),
+        resolved_at: null,
+      },
+    ]);
+    expect(pushes).toEqual([
+      {
+        title: "argos-watch missed its schedule",
+        body: "No run started for 2 due times in a row over 1 day. Open to see it.",
+        tag: "brain-activity:missed:argos-watch",
+        url: "/#/activity/missed%3Aargos-watch",
+      },
+    ]);
+    for (const push of pushes) expect(JSON.stringify(push)).not.toContain("loom");
+    const [item] = notifier.inbox();
+    expect(item).toMatchObject({
+      title: "argos-watch missed its schedule",
+      body:
+        'Scheduled "0 2 * * *" (UTC). No run has started since the one due 2026-07-08 02:00; ' +
+        "2 due times have passed. Open to see it.",
+      firstFailedAt: at(8, 2),
+      failures: 2,
+      version: 1,
+    });
+    expect(item!.lastError).toBeUndefined();
+
+    // The next checks find nothing new: still one item, no second push.
+    await tick(at(9, 3, 15));
+    await tick(at(9, 4));
+    expect(items(db, "argos-watch")).toHaveLength(1);
+    expect(pushes).toHaveLength(1);
+  });
+
+  test("pushes again at the third missed due time, then weekly", async () => {
+    const { db, pushes, tick } = stalled();
+    await tick(at(9, 3));
+    await tick(at(10, 3));
+    expect(pushes).toHaveLength(2);
+    expect(items(db, "argos-watch")).toMatchObject([{ failures: 3, first_failed_at: at(8, 2) }]);
+    for (let day = 11; day <= 16; day++) await tick(at(day, 3));
+    expect(pushes).toHaveLength(2);
+    // A week after the due time that last pushed (the 10th).
+    await tick(at(17, 3));
+    expect(pushes).toHaveLength(3);
+    expect(pushes[2]!.body).toBe(
+      "No run started for 10 due times in a row over 9 days. Open to see it.",
+    );
+    expect(items(db, "argos-watch")).toHaveLength(1);
+  });
+
+  test("an acknowledged item holds back the escalation; the weekly reminder brings it back", async () => {
+    const { notifier, pushes, tick } = stalled();
+    await tick(at(9, 3));
+    const [item] = notifier.inbox();
+    expect(await notifier.acknowledge(item!.id, item!.version)).toBe(true);
+    for (let day = 10; day <= 15; day++) await tick(at(day, 3));
+    expect(pushes).toHaveLength(1);
+    expect(notifier.inbox()).toEqual([]);
+    await tick(at(16, 3));
+    expect(pushes).toHaveLength(2);
+    expect(notifier.inbox()).toHaveLength(1);
+  });
+
+  test("clears as soon as the job next starts, between schedule checks", async () => {
+    const { db, notifier, tick } = stalled();
+    await tick(at(9, 3));
+    expect(notifier.inbox()).toHaveLength(1);
+    ran(db, "argos-watch", at(9, 3, 5), "running");
+    await tick(at(9, 3, 6));
+    expect(items(db, "argos-watch")).toMatchObject([{ acknowledged: 1, resolved_at: at(9, 3, 6) }]);
+    expect(notifier.inbox()).toEqual([]);
+  });
+
+  test("a job no longer emitted resolves its item, and is never raised", async () => {
+    const { db, notifier, pushes, tick } = stalled();
+    await tick(at(9, 3));
+    emitted(db, [["sync", "0 2 * * *"]], at(9, 3, 20));
+    await tick(at(9, 3, 30));
+    expect(items(db, "argos-watch")).toMatchObject([{ resolved_at: at(9, 3, 30) }]);
+    await tick(at(20, 3));
+    expect(items(db, "argos-watch")).toHaveLength(1);
+    expect(notifier.inbox().map((intent) => intent.tag)).toEqual(["missed:sync"]);
+    expect(pushes.map((push) => push.title)).toEqual([
+      "argos-watch missed its schedule",
+      "sync missed its schedule",
+    ]);
+  });
+
+  test("without an emit record nothing is raised, and an open item is left as it is", async () => {
+    const { db, pushes, tick } = stalled();
+    await tick(at(9, 3));
+    db.query("DELETE FROM cron_expected_jobs").run();
+    await tick(at(20, 3));
+    expect(items(db, "argos-watch")).toMatchObject([{ failures: 2, resolved_at: null }]);
+    expect(pushes).toHaveLength(1);
+  });
+
+  test("a failing job's item and a missed job's item never resolve each other", async () => {
+    const { db, tick } = setup();
+    // `missed:jobs-scrape` read as a failure tag would name `obs-scrape`.
+    emitted(db, [["jobs-scrape", "0 2 * * *"]], at(1, 0));
+    await tick(at(3, 3));
+    expect(items(db, "jobs-scrape")).toMatchObject([{ resolved_at: null }]);
+    ran(db, "obs-scrape", at(3, 4));
+    await tick(at(3, 4, 1));
+    expect(items(db, "jobs-scrape")).toMatchObject([{ resolved_at: null }]);
+  });
+});

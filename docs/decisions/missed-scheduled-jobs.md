@@ -1,0 +1,75 @@
+# Decision — a scheduled job that silently stops running is reported
+
+The maintainer's [2026-12-09 ruling on #5714](https://github.com/schlessera/brain-kit/issues/5714)
+adds the check this record describes. The failure notices of
+[failing-job-notifications.md](failing-job-notifications.md) fire only when a
+run happens and fails.
+
+## Why
+
+On a self-hosted instance one module's scheduled job recorded no `cron_runs`
+row for about three weeks, then resumed and failed every day. Nothing reported
+the gap: a job that does not run leaves no span, no run row and no failure, so
+it looks the same as a job that is not configured. The cause was never found.
+This check notices such a gap, whatever its cause.
+
+## What is chosen
+
+**Expected jobs are a record written when the crontab is emitted.**
+`brain-ui-cron crontab` runs once at container start. Beside the module
+discovery outcome it records every job it emitted, base and module jobs: name,
+schedule, the time zone it resolves and the emit time. Each emit replaces the
+set. The jobs come from the lines as they are built (`emitCrontab`,
+`packages/ui-server/src/cron/emit.ts`), so the record cannot drift from the
+crontab. The write fails open like the discovery outcome's (`writeCronRecord`,
+`packages/ui-server/src/cron/record.ts`).
+
+**The zone is the emitting process's own.** The crontab sets no `CRON_TZ`, so
+cron evaluates it in its own local time, from `TZ` or `/etc/localtime`. The
+emitter resolves the zone from the same sources
+(`Intl.DateTimeFormat().resolvedOptions().timeZone`). A container that runs
+`brain-ui-cron crontab` and starts the cron daemon in the same environment,
+without setting `CRON_TZ`, gets one zone for both.
+
+**Missed means two due times at least an hour old, after the baseline, with no
+run started.** The baseline is the later of the job's last `cron_runs` start
+and the emit time: a job that never runs after a fresh start is caught, and due
+times that passed while the container was down never count, as nothing catches
+up a missed run. A `running` row is a start. One missed due time alone (a
+restart during its minute) is not reported. Due times come from the same
+numeric five-field parser the scheduled tasks use (`parseCron`,
+`cronInstantsBetween`, `packages/ui-server/src/schedules/time.ts`), so
+irregular schedules need no special case (`checkJobSchedule`,
+`packages/ui-server/src/cron/schedule-check.ts`).
+
+**Unknowns stay unknown.** Without a record, checking is reported unavailable
+and no job is missed: never "on schedule". A schedule or zone the parser
+rejects leaves that job unchecked, reported once when the crontab is emitted.
+A job with runs that is not in the record is listed as before and never
+missed.
+
+**Status, inbox and push.** `/api/status` reports each recorded job's state on
+every read ([contract](../integration-contract/http.md#missed-scheduled-jobs-additive-0460-5714)).
+The notifier compares schedules with runs every 15 minutes and keeps one item
+per missed job, tagged `missed:<job>`, beside the job's failure item: the two
+describe different things and resolve differently. It reuses the failure
+item's columns and cadence: a push when it is created, at the third missed due
+time unless acknowledged, then weekly, all counted in due times. An
+acknowledgement covers every due time the item had counted. The push carries
+the job, the count and the age, never error text (#3354). The item clears as
+soon as the job starts again, checked on every notifier tick, and when the job
+is on schedule again after a restart or no longer in the record (`jobMissed`,
+`packages/ui-server/src/activity/notify.ts`).
+
+## Rejected
+
+- **Sharing the failure item.** A failure item resolves on a success and
+  carries an error tail; a missed job has neither, and resolves on any start.
+- **Counting from the last start alone.** A job that never runs after a fresh
+  deployment would never be caught, and every restart would report the due
+  times it was down for.
+- **One missed due time.** A restart during the due minute would page.
+
+Out of scope, by the ruling: finding the cause of a gap, catching up a missed
+run, and jobs added to a module after the container started (not in the
+crontab until the next start).

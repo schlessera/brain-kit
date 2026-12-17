@@ -28,11 +28,21 @@
  * item carries the redacted error tail for the authenticated inbox. It pushes
  * on an escalating cadence instead of every day: the first failure, a changed
  * error signature (at most once a day), the third failure, then weekly.
+ *
+ * A scheduled job that stops running at all (#5714) gets the same kind of
+ * item under its own tag, `missed:<job>`: raised once two of its due times
+ * have passed with no run started (`cron/schedule-check.ts`), on the same
+ * cadence, and cleared when the job next starts.
  */
 import type { Database } from "bun:sqlite";
 import type { Logger } from "@opentelemetry/api-logs";
 import { isFailureOutcome } from "@schlessera/brain-ui-sdk/protocol";
 
+import {
+  checkCronSchedules,
+  type CronScheduleState,
+  type ExpectedCronJobCheck,
+} from "../cron/schedule-check.js";
 import { getSetting, setSetting } from "../db/settings.js";
 import { LABEL_RUN_NAME } from "../labels/labeller.js";
 import { redactCredentials } from "./runtime-status.js";
@@ -135,6 +145,10 @@ const JOB_ESCALATE_AT = 3;
 const CRON_SPAN_SLACK_MS = 60 * 1000;
 /** The error tail an item keeps, in characters, after redaction. */
 const JOB_ERROR_TAIL_CHARS = 500;
+/** How often the tick compares expected jobs' schedules with their runs (#5714). */
+const SCHEDULE_CHECK_MS = 15 * 60 * 1000;
+/** A missed job's item tag, and the synthetic run id it carries: it has no run to open. */
+const MISSED_TAG = "missed:";
 
 export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNotifier {
   const { db, store, isWatched, log } = deps;
@@ -145,6 +159,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * intent still refuses a second stuck notice for it.
    */
   const stuckFlagged = new Set<string>();
+  /** When this notifier last compared schedules with runs; the first tick always does. */
+  let lastScheduleCheck = -Infinity;
 
   function latestCursor(database: Database): number {
     const row = database
@@ -688,6 +704,142 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     ).run(now, `failure:${span.jobName}`, span.startedAt);
   }
 
+  /**
+   * Missed scheduled jobs (#5714): one item per job, under `missed:<job>`,
+   * raised and updated from the schedule check and resolved once the job is
+   * no longer missed. Without an emit record nothing is known: nothing is
+   * raised and nothing resolved. An unchecked job's item stays as it is.
+   */
+  function missedJobs(now: number): void {
+    const check = checkCronSchedules(db, now);
+    if (!check.available) return;
+    const expected = new Map(check.jobs.map((job) => [job.name, job]));
+    const open = db
+      .query(
+        `SELECT * FROM notification_intents
+         WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
+           AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
+      )
+      .all(MISSED_TAG) as IntentDbRow[];
+    for (const item of open) {
+      const job = expected.get(item.tag.slice(MISSED_TAG.length));
+      // Not expected any more (disabled, removed, renamed), or on schedule
+      // again: a start, or a restart whose emit time moved its baseline.
+      if (!job || job.check.state === "on_schedule") {
+        db.query(
+          "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
+        ).run(now, now, item.id);
+      }
+    }
+    for (const job of check.jobs) {
+      if (job.check.state === "missed") jobMissed(job, job.check, now);
+    }
+  }
+
+  /**
+   * A missed job's item, on #5699's cadence: pushed when created, at the third
+   * missed due time unless acknowledged, then weekly. Times are due times, so
+   * the cadence follows the job's schedule. An acknowledgement covers every
+   * due time the item had counted when it was given.
+   */
+  function jobMissed(
+    job: ExpectedCronJobCheck,
+    missed: Extract<CronScheduleState, { state: "missed" }>,
+    now: number,
+  ): void {
+    const tag = `${MISSED_TAG}${job.name}`;
+    const at = missed.lastMissedAt;
+    const title = `${job.name} missed its schedule`;
+    const body = missedBody(job, missed);
+    // Payload minimisation (#3354): the job, an outcome word, count and age.
+    const pushBody = `No run started for ${missed.missedCount} due times in a row over ${ageLabel(
+      at - missed.firstMissedAt,
+    )}. Open to see it.`;
+    const open = db
+      .query(
+        `SELECT * FROM notification_intents
+         WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NOT NULL
+           AND resolved_at IS NULL ORDER BY id DESC LIMIT 1`,
+      )
+      .get(tag) as IntentDbRow | null;
+    const pushed = (
+      db
+        .query(
+          `SELECT MAX(last_pushed_at) AS at FROM notification_intents
+           WHERE tag = ? AND kind = 'failure' AND first_failed_at IS NOT NULL`,
+        )
+        .get(tag) as { at: number | null }
+    ).at;
+    if (open) {
+      // Nothing new since the last check: no write.
+      if (open.failures === missed.missedCount && open.first_failed_at === missed.firstMissedAt)
+        return;
+      const acknowledged = open.acknowledged === 1;
+      const reminder = at - (pushed ?? open.first_failed_at ?? open.created_at) >= JOB_REMINDER_MS;
+      const escalation =
+        !acknowledged &&
+        (open.failures ?? 0) < JOB_ESCALATE_AT &&
+        missed.missedCount >= JOB_ESCALATE_AT;
+      const push =
+        (pushed === null || at > pushed) &&
+        !(acknowledged && open.acknowledged_through !== null && at <= open.acknowledged_through) &&
+        (reminder || escalation);
+      db.query(
+        `UPDATE notification_intents SET
+           title = ?, body = ?, first_failed_at = ?, failures = ?, last_failed_at = ?,
+           updated_at = CASE WHEN status = 'send_failed' THEN updated_at ELSE ? END
+         WHERE id = ?`,
+      ).run(title, body, missed.firstMissedAt, missed.missedCount, at, now, open.id);
+      if (push) {
+        db.query(
+          `UPDATE notification_intents SET
+             status = 'pending', send_attempts = 0, acknowledged = 0,
+             push_run_id = run_id, push_title = ?, push_body = ?,
+             last_pushed_at = ?, push_count = push_count + 1
+           WHERE id = ?`,
+        ).run(title, pushBody, at, open.id);
+        log?.emit({
+          severityText: "INFO",
+          body: "notification intent raised again",
+          attributes: { kind: "failure", tag, reason: reminder ? "reminder" : "escalated" },
+        });
+      }
+      return;
+    }
+    const recent = db
+      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
+      .get(now - 60 * 60 * 1000) as { n: number };
+    const push = recent.n < MAX_INTENTS_PER_HOUR;
+    db.query(
+      `INSERT INTO notification_intents
+         (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
+          first_failed_at, failures, last_failed_at, last_pushed_at,
+          push_count, push_run_id, push_title, push_body)
+       VALUES (?, NULL, 'failure', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      tag,
+      tag,
+      title,
+      body,
+      push ? "pending" : "suppressed",
+      now,
+      now,
+      missed.firstMissedAt,
+      missed.missedCount,
+      at,
+      push ? at : null,
+      push ? 1 : 0,
+      push ? tag : null,
+      push ? title : null,
+      push ? pushBody : null,
+    );
+    log?.emit({
+      severityText: "INFO",
+      body: "notification intent created",
+      attributes: { kind: "failure", tag, status: push ? "pending" : "suppressed" },
+    });
+  }
+
   function intentForSpan(span: SpanRow, now: number): void {
     if (span.parentSpanId || isPillLabel(span)) return;
     // A scheduled job: cron runs and the jobs that record like one (ui-sync,
@@ -774,6 +926,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           db.query(
             `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
+               AND substr(tag, 1, ${"failure:".length}) = 'failure:'
                AND (EXISTS (SELECT 1 FROM cron_runs
                    WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
                      AND status = 'success' AND started_at > notification_intents.last_failed_at)
@@ -781,6 +934,16 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
                    WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
                      AND origin = 'cron' AND outcome = 'success'
                      AND started_at > notification_intents.last_failed_at))`,
+          ).run(now, now);
+          // A missed job's item clears as soon as the job starts again (#5714):
+          // any run recorded since its first missed due time.
+          db.query(
+            `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
+             WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
+               AND substr(tag, 1, ${MISSED_TAG.length}) = '${MISSED_TAG}'
+               AND EXISTS (SELECT 1 FROM cron_runs
+                 WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1})
+                   AND started_at >= notification_intents.first_failed_at)`,
           ).run(now, now);
           // And the job's live notices from before items.
           db.query(
@@ -851,6 +1014,20 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           body: "notifier tick failed",
           attributes: { error: err instanceof Error ? err.message : String(err) },
         });
+      }
+      // Missed schedules (#5714), every 15 minutes: their own transaction, so
+      // a failure here holds back neither detection nor the watchdog.
+      if (now - lastScheduleCheck >= SCHEDULE_CHECK_MS) {
+        lastScheduleCheck = now;
+        try {
+          db.transaction(() => missedJobs(now)).immediate();
+        } catch (err) {
+          log?.emit({
+            severityText: "WARN",
+            body: "missed schedule check failed",
+            attributes: { error: err instanceof Error ? err.message : String(err) },
+          });
+        }
       }
     },
 
@@ -964,8 +1141,11 @@ export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
 /**
  * For a job's item, the start of the job's latest run already recorded when
  * the owner dismissed it: the dismissal covers that run and every one before.
+ * For a missed job's item (#5714), its latest missed due time when dismissed:
+ * the dismissal covers that due time and every one before.
  */
-const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL ELSE (
+const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL
+  WHEN substr(tag, 1, ${MISSED_TAG.length}) = '${MISSED_TAG}' THEN last_failed_at ELSE (
   SELECT MAX(at) FROM (
     SELECT MAX(started_at) AS at FROM cron_runs
       WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
@@ -1000,6 +1180,41 @@ function streakBody(streak: JobStreak, at: number): string {
   return `Failed ${streak.failures} times in a row over ${ageLabel(
     at - streak.firstFailedAt,
   )}.${limit} Open to see the run.`;
+}
+
+/**
+ * A missed job's inbox text (#5714): the job's schedule and zone, the first
+ * due time with no run started, and how many have passed since.
+ */
+function missedBody(
+  job: ExpectedCronJobCheck,
+  missed: Extract<CronScheduleState, { state: "missed" }>,
+): string {
+  return `Scheduled "${job.schedule}" (${job.timeZone}). No run has started since the one due ${wallTime(
+    missed.firstMissedAt,
+    job.timeZone,
+  )}; ${missed.missedCount} due times have passed. Open to see it.`;
+}
+
+/** `YYYY-MM-DD HH:MM` in the zone, falling back to UTC for a zone it cannot format. */
+function wallTime(ms: number, zone: string): string {
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  }
+  const parts: Record<string, string> = {};
+  for (const part of format.formatToParts(new Date(ms))) parts[part.type] = part.value;
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
 const ISO_TIME =

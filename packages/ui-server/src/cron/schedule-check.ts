@@ -1,0 +1,185 @@
+/**
+ * A scheduled job that silently stops running (#5714).
+ *
+ * The container crontab owns scheduling, and a job it never starts leaves no
+ * `cron_runs` row, no span and no failure: it looks like a job that is not
+ * configured. `brain-ui-cron crontab` therefore records the jobs it emitted
+ * (`cron_expected_jobs`), and the server compares each one's schedule with its
+ * run history.
+ *
+ * A job is missed when at least two of its due times fall after its baseline
+ * and at least an hour before now, with no run started since. The baseline is
+ * the later of its last recorded start and the emit time, so a job that never
+ * runs after a fresh start is still caught, and due times that passed while
+ * the container was down do not count. Without a record nothing is missed:
+ * checking is unavailable, never "on schedule". A schedule or zone the parser
+ * rejects leaves that job unchecked.
+ */
+import type { Database } from "bun:sqlite";
+
+import {
+  canonicalTimeZone,
+  cronInstantsBetween,
+  nextCronInstant,
+  parseCron,
+} from "../schedules/time.js";
+import type { EmittedCronJob } from "./emit.js";
+import { writeCronRecord, type CronRecordTarget } from "./record.js";
+
+/** A due time counts only once it is this old: a run may start a little late. */
+const MISSED_GRACE_MS = 60 * 60 * 1000;
+/** Due times missed in a row before a job is reported: one alone may be a restart. */
+const MISSED_AFTER_DUE_TIMES = 2;
+
+/** One expected job's schedule state, as `/api/status` and the notifier read it. */
+export type CronScheduleState =
+  | { state: "on_schedule" }
+  | {
+      state: "missed";
+      /** The first due time after the baseline with no run started. */
+      firstMissedAt: number;
+      /** The latest due time that counts (at least an hour old). */
+      lastMissedAt: number;
+      /** How many due times have passed since the baseline, the first one included. */
+      missedCount: number;
+    }
+  /** Its schedule or zone cannot be evaluated: never missed, never on schedule. */
+  | { state: "unchecked" };
+
+/** One job of the emit record, with its evaluated state. */
+export interface ExpectedCronJobCheck {
+  name: string;
+  schedule: string;
+  timeZone: string;
+  check: CronScheduleState;
+}
+
+/** The whole check: unavailable without an emit record. */
+export type CronScheduleCheck =
+  | { available: false }
+  | { available: true; emittedAt: number; jobs: ExpectedCronJobCheck[] };
+
+/** The zone this process resolves, which a crontab without `CRON_TZ` is evaluated in. */
+export function systemTimeZone(): string {
+  return new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+/**
+ * Replace the emit record with this set, in one transaction. A crontab is
+ * emitted whether or not this lands; the caller logs a failure.
+ */
+function recordExpectedJobs(
+  db: Database,
+  jobs: readonly EmittedCronJob[],
+  timeZone: string,
+  emittedAt: number,
+): void {
+  db.transaction(() => {
+    db.query("DELETE FROM cron_expected_jobs").run();
+    const insert = db.query(
+      "INSERT OR REPLACE INTO cron_expected_jobs (job_name, schedule, time_zone, emitted_at) VALUES (?, ?, ?, ?)",
+    );
+    for (const job of jobs) insert.run(job.name, job.schedule, timeZone, emittedAt);
+  }).immediate();
+}
+
+/**
+ * Why a job's schedule cannot be checked, or null when it can: a schedule
+ * outside the numeric five-field grammar, or a zone that is not a valid IANA
+ * name.
+ */
+function uncheckableSchedule(schedule: string, timeZone: string): string | null {
+  try {
+    parseCron(schedule);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return canonicalTimeZone(timeZone) === null ? `unknown time zone ${timeZone}` : null;
+}
+
+/** One job's state against its baseline (the later of its last start and the emit time). */
+function checkJobSchedule(
+  schedule: string,
+  timeZone: string,
+  baseline: number,
+  now: number,
+): CronScheduleState {
+  let spec: ReturnType<typeof parseCron>;
+  try {
+    spec = parseCron(schedule);
+  } catch {
+    return { state: "unchecked" };
+  }
+  const zone = canonicalTimeZone(timeZone);
+  if (zone === null) return { state: "unchecked" };
+  const end = now - MISSED_GRACE_MS;
+  // The common case, a job on schedule, is decided by its next due times alone:
+  // the one that would make it missed is still in the future or within the hour.
+  const first = nextCronInstant(spec, zone, baseline);
+  let deciding = first;
+  for (let n = 1; n < MISSED_AFTER_DUE_TIMES && deciding !== null && deciding <= end; n++)
+    deciding = nextCronInstant(spec, zone, deciding);
+  if (first === null || deciding === null || deciding > end) return { state: "on_schedule" };
+  const due = cronInstantsBetween(spec, zone, first, end);
+  return {
+    state: "missed",
+    firstMissedAt: due[0]!,
+    lastMissedAt: due.at(-1)!,
+    missedCount: due.length,
+  };
+}
+
+/** Every expected job's state at `now`, from the emit record and `cron_runs`. */
+export function checkCronSchedules(db: Database, now: number): CronScheduleCheck {
+  const rows = db
+    .query(
+      `SELECT e.job_name, e.schedule, e.time_zone, e.emitted_at,
+              (SELECT MAX(started_at) FROM cron_runs WHERE job_name = e.job_name) AS last_start
+       FROM cron_expected_jobs e ORDER BY e.job_name`,
+    )
+    .all() as Array<{
+    job_name: string;
+    schedule: string;
+    time_zone: string;
+    emitted_at: number;
+    last_start: number | null;
+  }>;
+  if (rows.length === 0) return { available: false };
+  return {
+    available: true,
+    emittedAt: Math.max(...rows.map((row) => row.emitted_at)),
+    jobs: rows.map((row) => ({
+      name: row.job_name,
+      schedule: row.schedule,
+      timeZone: row.time_zone,
+      check: checkJobSchedule(
+        row.schedule,
+        row.time_zone,
+        Math.max(row.emitted_at, row.last_start ?? -Infinity),
+        now,
+      ),
+    })),
+  };
+}
+
+/**
+ * Record the emitted job set for `brain-ui-cron crontab` (#5714), where module
+ * discovery records its outcome and under the same rules. A schedule the
+ * check cannot evaluate is reported here, once per container start; the
+ * server lists that job as unchecked.
+ */
+export function persistExpectedJobs(
+  target: CronRecordTarget,
+  jobs: readonly EmittedCronJob[],
+  options: { timeZone?: string; emittedAt?: number } = {},
+): boolean {
+  const timeZone = options.timeZone ?? systemTimeZone();
+  for (const job of jobs) {
+    const cause = uncheckableSchedule(job.schedule, timeZone);
+    if (cause !== null)
+      target.report(`schedule of ${job.name} cannot be checked for missed runs: ${cause}`);
+  }
+  return writeCronRecord(target, "expected cron jobs", (db) =>
+    recordExpectedJobs(db, jobs, timeZone, options.emittedAt ?? Date.now()),
+  );
+}
