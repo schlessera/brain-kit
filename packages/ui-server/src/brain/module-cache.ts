@@ -27,6 +27,8 @@ export interface ModuleMetadataCache {
   settings(name: string, opts?: { signal?: AbortSignal }): Promise<unknown>;
   invalidate(name?: string): void;
   invalidateAll(): void;
+  /** Wait for every underlying CLI flight started through this cache to settle. */
+  drain(): Promise<void>;
 }
 
 interface ModuleMetadataCacheOptions {
@@ -565,47 +567,6 @@ function computeSettingsFingerprint(
 
   // `getModuleSettings` checks git history for migration provenance.
   if (!hashGitHead(hash, brainPath)) return null;
-  // Hash repo-local `.agents/skills/*/SKILL.md` because local skills shadow
-  // module skills and change `contextTokens` in `brain module list`.
-  // Package-materialized symlinks inside `.agents/skills/` are skipped by
-  // skill discovery, so record their names without failing closed on them.
-  const agentsSkillsDir = join(brainPath, ".agents", "skills");
-  const agentsSkillsState = verifyDirectoryChainNoSymlinks(brainPath, agentsSkillsDir, {
-    allowMissing: true,
-  });
-  if (agentsSkillsState === "uncacheable") return null;
-  if (agentsSkillsState === "missing") {
-    hash.update("agents-skills:missing\0");
-  } else {
-    let entries;
-    try {
-      entries = readdirSync(agentsSkillsDir, { withFileTypes: true }).sort((a, b) =>
-        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-      );
-    } catch {
-      return null;
-    }
-    for (const entry of entries) {
-      const entryPath = join(agentsSkillsDir, entry.name);
-      let lst;
-      try {
-        lst = lstatSync(entryPath);
-      } catch {
-        return null;
-      }
-      if (lst.isSymbolicLink()) {
-        hash.update(`agents-skill-link:${entry.name}\0`);
-        continue;
-      }
-      if (!lst.isDirectory()) continue;
-      const skillFile = readRegularFileBounded(join(entryPath, "SKILL.md"));
-      if (skillFile.kind === "uncacheable") return null;
-      hash.update(`agents-skill:${entry.name}:`);
-      hash.update(skillFile.kind === "file" ? skillFile.content : "missing");
-      hash.update("\0");
-    }
-  }
-
   return { fp: hash.digest("hex"), hashedLocalKeys, configTsHash };
 }
 
@@ -646,11 +607,21 @@ function waitWithSignal<T>(
       if (settled) return;
       settled = true;
       cleanup();
+      const err = abortError(signal!);
       if (flight.waiters.size === 0) {
         onAllAborted();
-        flight.controller.abort(abortError(signal!));
+        flight.controller.abort(err);
+        // Queued workers reject immediately on abort; already-admitted workers
+        // (and non-cancellable moduleSettings reads) must finish draining before
+        // the caller returns so app.close() never disposes db while a worker
+        // still holds the maintenance output lock.
+        void flight.promise.then(
+          () => rejectPromise(err),
+          () => rejectPromise(err),
+        );
+        return;
       }
-      rejectPromise(abortError(signal!));
+      rejectPromise(err);
     };
 
     if (signal) {
@@ -724,6 +695,22 @@ export function createModuleMetadataCache(
 
   const cachedSettings = new Map<string, CacheEntry<unknown>>();
   const inFlightSettings = new Map<string, InFlight<unknown>>();
+  const activeFlights = new Set<Promise<unknown>>();
+
+  function trackFlight<T>(promise: Promise<T>): Promise<T> {
+    const tracked = promise.finally(() => {
+      activeFlights.delete(tracked);
+    });
+    tracked.catch(() => {});
+    activeFlights.add(tracked);
+    return tracked;
+  }
+
+  async function drain(): Promise<void> {
+    while (activeFlights.size > 0) {
+      await Promise.allSettled([...activeFlights]);
+    }
+  }
 
   function knownExtraLocal(): ExtraLocalKeys | undefined {
     if (knownConfigTsHash === null || knownLocalKeys.size === 0) return undefined;
@@ -774,7 +761,7 @@ export function createModuleMetadataCache(
     const preExtra = knownExtraLocal();
     const base = computeListFingerprint(brainPath, preExtra);
     if (base === null) {
-      return brain.modules({ signal: opts?.signal });
+      return trackFlight(brain.modules({ signal: opts?.signal }));
     }
 
     const canCoalesce =
@@ -820,7 +807,7 @@ export function createModuleMetadataCache(
       // Until brain.config.ts local modules have been discovered for this config
       // hash, avoid coalescing concurrent callers so a mid-flight local module
       // edit cannot be served to a later caller.
-      return brain.modules({ signal: opts?.signal }).then(settleList);
+      return trackFlight(brain.modules({ signal: opts?.signal }).then(settleList));
     }
 
     const controller = new AbortController();
@@ -829,12 +816,14 @@ export function createModuleMetadataCache(
       generation: startedGeneration,
       controller,
       waiters: new Set(),
-      promise: brain
-        .modules({ signal: controller.signal })
-        .then(settleList)
-        .finally(() => {
-          if (inFlightList === flight) inFlightList = null;
-        }),
+      promise: trackFlight(
+        brain
+          .modules({ signal: controller.signal })
+          .then(settleList)
+          .finally(() => {
+            if (inFlightList === flight) inFlightList = null;
+          }),
+      ),
     };
     // Prevent unhandled rejection if all waiters detach before settlement.
     flight.promise.catch(() => {});
@@ -862,7 +851,7 @@ export function createModuleMetadataCache(
     const preExtra = knownExtraLocal();
     const base = computeSettingsFingerprint(brainPath, name, preExtra);
     if (base === null) {
-      return brain.moduleSettings(name, "get");
+      return trackFlight(brain.moduleSettings(name, "get"));
     }
 
     const canCoalesce =
@@ -906,7 +895,7 @@ export function createModuleMetadataCache(
     };
 
     if (!canCoalesce) {
-      return brain.moduleSettings(name, "get").then(settleSettings);
+      return trackFlight(brain.moduleSettings(name, "get").then(settleSettings));
     }
 
     const controller = new AbortController();
@@ -915,12 +904,14 @@ export function createModuleMetadataCache(
       generation: startedGeneration,
       controller,
       waiters: new Set(),
-      promise: brain
-        .moduleSettings(name, "get")
-        .then(settleSettings)
-        .finally(() => {
-          if (inFlightSettings.get(name) === flight) inFlightSettings.delete(name);
-        }),
+      promise: trackFlight(
+        brain
+          .moduleSettings(name, "get")
+          .then(settleSettings)
+          .finally(() => {
+            if (inFlightSettings.get(name) === flight) inFlightSettings.delete(name);
+          }),
+      ),
     };
     flight.promise.catch(() => {});
     inFlightSettings.set(name, flight);
@@ -934,5 +925,6 @@ export function createModuleMetadataCache(
     settings,
     invalidate,
     invalidateAll: () => invalidate(),
+    drain,
   };
 }

@@ -178,6 +178,35 @@ describe("createModuleMetadataCache", () => {
       currentGate.resolve({ enabled: [sampleModule], available: [] });
       const result = await p2;
       expect(result.enabled).toEqual([sampleModule]);
+
+      // 4. Aborting the last waiter after admission (when the worker ignores abort and must drain)
+      // holds both the caller promise and cache.drain() until the worker settles.
+      const admittedGate = makeGate<{ enabled: ConfiguredModule[]; available: unknown[] }>();
+      const admittedBrain: Pick<BrainClient, "modules" | "moduleSettings"> = {
+        modules: async () => admittedGate.promise,
+      };
+      const admittedCache = createModuleMetadataCache(admittedBrain, brainPath);
+      const disconnect = new AbortController();
+      let callerSettled = false;
+      let drained = false;
+      const callerPromise = admittedCache.list({ signal: disconnect.signal }).catch((err) => {
+        callerSettled = true;
+        return err;
+      });
+      const drainPromise = admittedCache.drain().then(() => {
+        drained = true;
+      });
+      disconnect.abort(new DOMException("Client disconnected", "AbortError"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(callerSettled).toBe(false);
+      expect(drained).toBe(false);
+      admittedGate.resolve({ enabled: [sampleModule], available: [] });
+      const err = await callerPromise;
+      await drainPromise;
+      expect(callerSettled).toBe(true);
+      expect(drained).toBe(true);
+      expect((err as Error).message).toBe("Client disconnected");
     } finally {
       rmSync(brainPath, { recursive: true, force: true });
     }
@@ -820,6 +849,18 @@ describe("createModuleMetadataCache", () => {
       expect(skillsChangedCalls).toBeGreaterThan(0);
       expect((await cache.list()).enabled[0]!.description).toBe(`tokens-${beforeRestore + 2}`);
       expect(listCalls).toBe(beforeRestore + 2);
+      expect(((await cache.settings("voyages")) as { revision: string }).revision).toBe('"rev-2"');
+      expect(settingsCalls).toBe(2);
+
+      // Unhashable .agents/skills file (symlinked SKILL.md) fails closed for list()
+      // while leaving per-module settings() cached because module settings never reads skills.
+      const extSkillFile = join(pkgSkillDir, "SKILL.md");
+      mkdirSync(join(brainPath, ".agents", "skills", "bad-skill"), { recursive: true });
+      symlinkSync(extSkillFile, join(brainPath, ".agents", "skills", "bad-skill", "SKILL.md"));
+      const beforeBadSkillList = listCalls;
+      await cache.list();
+      await cache.list();
+      expect(listCalls).toBe(beforeBadSkillList + 2);
       expect(((await cache.settings("voyages")) as { revision: string }).revision).toBe('"rev-2"');
       expect(settingsCalls).toBe(2);
     } finally {

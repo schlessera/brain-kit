@@ -3552,6 +3552,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     disposal.own("requests", async () => {
       await Promise.allSettled([...httpRequests.keys()]);
+      await moduleCache.drain();
     });
     let closing: Promise<void> | undefined;
     markAppPhase(db, "serving");
