@@ -16,8 +16,10 @@
  *   pre-image is retained before the write. The copy goes to a private file
  *   in the destination folder and is linked (new) or renamed (replace) into
  *   place, then the journal observes and finishes the turn. Nothing is
- *   committed: the copy is a working-tree change like any other owner edit,
- *   and `brain sync` commits it. A Markdown copy is indexed once the locks
+ *   committed: the copy is a working-tree change like any other owner edit.
+ *   `brain sync` commits a text file such as Markdown or HTML; it holds a
+ *   media file (an image, a PDF) or one over the tracked-size limit for media
+ *   review, as it does any new media file, until the owner tracks it. A Markdown copy is indexed once the locks
  *   are released.
  *
  * Every refusal names one cause, and nothing is written for it. The gate is
@@ -120,7 +122,8 @@ const MESSAGES: Record<ScratchKeepRefusal, string> = {
   source_too_large: "This file is too large to keep in the brain this way.",
   destination_invalid: "Choose a folder and a file name inside the brain.",
   destination_outside_brain: "The destination must be inside the brain.",
-  destination_brain_internal: "That folder holds the brain's own data. Choose another folder.",
+  destination_brain_internal:
+    "That folder holds the brain's own data or another repository. Choose another folder.",
   destination_protected:
     "That path is protected: it holds settings, secrets or the brain's governance. Choose another.",
   destination_symlink: "A folder on that path is a link. Choose a folder that is not a link.",
@@ -170,6 +173,15 @@ function segments(value: string): string[] | "outside" | null {
 const under = (path: string, entry: string) =>
   isWithin(entry.replace(/\/+$/, "").toLowerCase(), path.toLowerCase());
 
+/**
+ * Folders that are not a final home for a kept file: the brain's and the
+ * host's own state, other repositories' checkouts and hygiene state. The same
+ * list the media review's Keep a permanent copy refuses (`NOT_FINAL`,
+ * `packages/core/src/lib/media-effects.ts`), less `.git/` and
+ * `node_modules/`, which are refused as protected.
+ */
+const INTERNAL = [".brain", ".brain-ui", INDEX_DIR, CACHE_DIR, "workspaces", "context/hygiene"];
+
 /** The destination refusal a path's name alone earns, before the file system is read. */
 function destinationRefusal(
   destination: string,
@@ -178,8 +190,6 @@ function destinationRefusal(
   const parts = segments(destination);
   if (parts === "outside") return "destination_outside_brain";
   if (parts === null) return "destination_invalid";
-  if ([".brain", INDEX_DIR, CACHE_DIR].some((dir) => under(destination, dir)))
-    return "destination_brain_internal";
   // Any repository's internals, the brain's own or a nested checkout's: a `.git` folder holds
   // configuration that runs code, and the change journal records nothing under one.
   if (
@@ -190,6 +200,7 @@ function destinationRefusal(
     )
   )
     return "destination_protected";
+  if (INTERNAL.some((dir) => under(destination, dir))) return "destination_brain_internal";
   return null;
 }
 

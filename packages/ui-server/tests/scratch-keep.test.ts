@@ -389,6 +389,10 @@ test.each([
   [".brain/scratch/raft.html", "destination_brain_internal"],
   [".brain-index/raft.html", "destination_brain_internal"],
   [".brain-cache/raft.html", "destination_brain_internal"],
+  [".brain-ui/inbox/raft.html", "destination_brain_internal"],
+  [".brain-ui/model-pricing.json", "destination_brain_internal"],
+  ["workspaces/argo/raft.html", "destination_brain_internal"],
+  ["context/hygiene/kept.md", "destination_brain_internal"],
 ])("destination %s is refused as %s", async (destination, error) => {
   const f = await shared();
   const r = await f.keepAs({ source: BRIEF, destination });

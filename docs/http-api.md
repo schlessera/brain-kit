@@ -1761,8 +1761,9 @@ guarantee, but its authority, refusals and write path are pinned by
   a FIFO or a device) or 413 `source_too_large` with `limit`.
 - `destination` is a repo-relative brain path. It is refused with 422 when it
   leaves the brain (`destination_outside_brain`), is malformed
-  (`destination_invalid`), lies under `.brain/`, `.brain-index/` or
-  `.brain-cache/` (`destination_brain_internal`), or under any `.git` folder at any depth (the brain's own or a nested checkout's, which the change journal does not record), a root
+  (`destination_invalid`), lies under `.brain/`, `.brain-ui/`, `.brain-index/`,
+  `.brain-cache/`, `workspaces/` or `context/hygiene/` (`destination_brain_internal`, the
+  locations the media review's Keep a permanent copy also refuses), or under any `.git` folder at any depth (the brain's own or a nested checkout's, which the change journal does not record), a root
   `.env*` name, any `PROTECTED_TIER_A` or `PROTECTED_TIER_B` entry or the
   policy's `protect` entries (`destination_protected`, compared without
   case; the `protect` entries come from the policy reader turns are admitted
@@ -1781,8 +1782,11 @@ guarantee, but its authority, refusals and write path are pinned by
   covers the destination; a replaced file's pre-image is retained first, and
   a journal that cannot record it is 503 `journal_unavailable`. The copy is
   written beside the destination and linked into place (a rename when
-  replacing), then observed and the turn finished. It is not committed: the
-  next `brain sync` commits it like any other working-tree change. A Markdown
+  replacing), then observed and the turn finished. It is not committed by the
+  route: it is a working-tree change like any other owner edit. The next
+  `brain sync` commits a text file such as Markdown or HTML, and holds a media
+  file (an image, a PDF) or one over the tracked-size limit for media review,
+  as it does any new media file, until the owner tracks it there. A Markdown
   copy is indexed after the locks are released; the answer waits at most 20
   seconds for that index, which carries on if it takes longer.
 - Success is 201 `{ path, bytes, sha256, replaced, journal, indexed }`, where
