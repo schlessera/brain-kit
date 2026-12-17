@@ -172,6 +172,9 @@ describe("renderFastMarkdown", () => {
     expect(renderHtml("# ##")).toBe("<h1></h1>");
     expect(renderHtml("## ###")).toBe("<h2></h2>");
     expect(renderHtml("hello \nworld")).toBe("<p>hello\nworld</p>");
+    // CommonMark §2.2: non-ASCII NBSP (`\u00a0`) is preserved, never stripped as indentation or blank line.
+    expect(renderHtml("\u00a0leading nbsp\u00a0")).toBe("<p>\u00a0leading nbsp\u00a0</p>");
+    expect(renderHtml("` \u00a0 `")).toBe("<p><code>\u00a0</code></p>");
 
     // Case-insensitive GFM autolink trigger in needsGfm.
     expect(needsGfm("WWW.EXAMPLE.COM")).toBe(true);
@@ -241,13 +244,24 @@ describe("renderFastMarkdown", () => {
       "> quote\n| a | b |\n| - | - |\n| 1 | 2 |",
       "- item\n| a | b |\n| - | - |\n| 1 | 2 |",
       "a | b\n- | -\n1 | 2",
-      // Unicode punctuation before _, overlapping **/*, uppercase GFM autolinks
+      // Unicode punctuation before _, overlapping **/*, unmatched **/* or ~~/~, uppercase/1-char-TLD/underscored GFM autolinks, multi-line code spans
       "“_foo_”",
       "—_foo_—",
       "**foo *bar** baz*",
+      "**foo*",
+      "a **foo* b",
+      "[**foo*](https://example.com)",
+      "~~foo~",
+      "a ~~foo~ b",
+      "`foo \n bar`",
+      "` \n `",
       "HTTP://EXAMPLE.COM",
       "HTTPS://EXAMPLE.COM",
       "WWW.EXAMPLE.COM",
+      "a@b.c",
+      "mailto:a@b.c",
+      "xmpp:foo@bar.x/res",
+      "foo@a_b.com",
       // 1-3 space indented headings, lists, and blockquotes
       "  # Indented heading",
       "  - Indented bullet",

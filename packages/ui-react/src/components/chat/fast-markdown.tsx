@@ -17,13 +17,15 @@ type MarkdownComponents = NonNullable<React.ComponentProps<typeof Markdown>["com
  * faster than `micromark` + `unified`.
  */
 
-const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|\t/;
+const UNSUPPORTED_LINE_RE = /\[\^|\]\s*[:[]|~~~|[\t\f\v]/;
 // Only actual HTML character references (`&amp;`, `&#39;`, `&#x27;`) require
 // react-markdown decoding; plain ampersands like `Hull & Rigging` stay fast.
 const HTML_ENTITY_RE = /&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/;
 const UNSUPPORTED_PLAIN_RE =
   /[<\\]|&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});|(?:^|[\s\p{P}\p{S}])_+(?=[^\s_])/u;
-const BARE_AUTOLINK_RE = /(?:https?:\/\/|www\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i;
+// Superset of GFM §6.5 autolink literals (http/https, www., and emails including 1-letter TLDs and underscored labels).
+const BARE_AUTOLINK_RE =
+  /(?:https?:\/\/|www\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)/i;
 // Matches react-markdown's `defaultUrlTransform` protocol allowlist.
 const SAFE_URL_PROTOCOL_RE = /^(?:https?|ircs?|mailto|xmpp):/i;
 // CommonMark §4.2: `#` sequence followed by end-of-line or space(s); closing `#` stripped separately.
@@ -90,12 +92,18 @@ function createTag(
     : React.createElement(Comp, finalProps);
 }
 
+const ASCII_BLANK_RE = /^[ ]*$/;
+const isBlankLine = (s: string): boolean => ASCII_BLANK_RE.test(s);
+const trimAscii = (s: string): string => s.replace(/^[ ]+|[ ]+$/g, "");
+const trimStartAscii = (s: string): string => s.replace(/^[ ]+/, "");
+const trimEndAscii = (s: string): string => s.replace(/[ ]+$/, "");
+
 function splitTableRow(line: string): string[] {
-  let s = line.trim();
+  let s = trimAscii(line);
   if (s.startsWith("|")) s = s.slice(1);
   if (s.endsWith("|")) s = s.slice(0, -1);
   const cells = s.split("|");
-  for (let i = 0; i < cells.length; i++) cells[i] = cells[i]!.trim();
+  for (let i = 0; i < cells.length; i++) cells[i] = trimAscii(cells[i]!);
   return cells;
 }
 
@@ -103,7 +111,7 @@ function parseTableAlignments(line: string): Align[] | null {
   // A leading `- ` (without `|` or `:`) starts an unordered list in remark-gfm,
   // never a table delimiter row (e.g. `a | b\n- | -\n1 | 2`).
   if (/^[ ]{0,3}-[ ]/.test(line)) return null;
-  if (!line.includes("|") || !TABLE_SEP_RE.test(line.trim())) return null;
+  if (!line.includes("|") || !TABLE_SEP_RE.test(trimAscii(line))) return null;
   const cols = splitTableRow(line);
   if (cols.length === 0) return null;
   const aligns: Align[] = [];
@@ -180,7 +188,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
           code.length >= 2 &&
           code.startsWith(" ") &&
           code.endsWith(" ") &&
-          code.trim().length > 0
+          !ASCII_BLANK_RE.test(code)
         ) {
           code = code.slice(1, -1);
         }
@@ -237,7 +245,7 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
           k++;
         }
         if (pDepth === 0) {
-          const destRaw = text.slice(j + 1, k - 1).trim();
+          const destRaw = trimAscii(text.slice(j + 1, k - 1));
           // Delegate empty, titled, angle-bracket, escaped, entity-encoded, or
           // non-allowlisted-protocol destinations to react-markdown.
           if (
@@ -302,9 +310,11 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
             plainStart = i;
             continue;
           }
-          const openBefore = i > 0 ? text[i - 1]! : " ";
-          const openAfter = i + 2 < len ? text[i + 2]! : " ";
-          if (!(openBefore === " " && openAfter === " ")) return null;
+        }
+        const openBefore = i > 0 ? text[i - 1]! : " ";
+        const openAfter = i + 2 < len ? text[i + 2]! : " ";
+        if (!(openBefore === " " && openAfter === " ")) {
+          if (close !== -1 || text.indexOf("~", i + 2) !== -1) return null;
         }
         i += 2;
         continue;
@@ -342,9 +352,11 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
             plainStart = i;
             continue;
           }
-          const openBefore = i > 0 ? text[i - 1]! : " ";
-          const openAfter = i + 2 < len ? text[i + 2]! : " ";
-          if (!(openBefore === " " && openAfter === " ")) return null;
+        }
+        const openBefore = i > 0 ? text[i - 1]! : " ";
+        const openAfter = i + 2 < len ? text[i + 2]! : " ";
+        if (!(openBefore === " " && openAfter === " ")) {
+          if (close !== -1 || text.indexOf("*", i + 2) !== -1) return null;
         }
         i += 2;
         continue;
@@ -392,13 +404,13 @@ function parseInline(text: string, components: MarkdownComponents): React.ReactN
  */
 function isParagraphInterruptingBlockStart(lines: string[], idx: number): boolean {
   const line = lines[idx]!;
-  if (!line.trim()) return true;
+  if (isBlankLine(line)) return true;
   if (line.startsWith("    ")) return true;
   if (FENCE_ANY_OPEN_RE.test(line)) return true;
   const unindented = line.replace(/^[ ]{1,3}/, "");
   if (ATX_HEADING_RE.test(unindented)) return true;
   if (unindented.startsWith(">")) return true;
-  if (HR_RE.test(unindented.trim())) return true;
+  if (HR_RE.test(trimAscii(unindented))) return true;
   if (/^[-*+][ ]+\S/.test(unindented)) return true;
   if (/^1[.)][ ]+\S/.test(unindented)) return true;
   if (
@@ -413,14 +425,14 @@ function isParagraphInterruptingBlockStart(lines: string[], idx: number): boolea
 
 /** True when a list item's body after the marker's single separator space starts a nested block. */
 function startsNestedListBlock(rawAfterSpace: string): boolean {
-  if (rawAfterSpace.trim() === "") return true;
+  if (isBlankLine(rawAfterSpace)) return true;
   // 4+ spaces after the marker's separator space (5+ after marker) = indented code block.
   if (rawAfterSpace.startsWith("    ")) return true;
-  const trimmed = rawAfterSpace.trimStart();
+  const trimmed = trimStartAscii(rawAfterSpace);
   if (FENCE_ANY_OPEN_RE.test(trimmed)) return true;
   if (ATX_HEADING_RE.test(trimmed)) return true;
   if (trimmed.startsWith(">")) return true;
-  if (HR_RE.test(trimmed.trim())) return true;
+  if (HR_RE.test(trimAscii(trimmed))) return true;
   if (EMPTY_LIST_MARKER_RE.test(trimmed)) return true;
   if (UL_ITEM_RE.test(trimmed) || OL_ITEM_RE.test(trimmed)) return true;
   return false;
@@ -434,7 +446,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
 
   while (i < count) {
     const line = lines[i]!;
-    if (!line.trim()) {
+    if (isBlankLine(line)) {
       i++;
       continue;
     }
@@ -482,11 +494,11 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
     const heading = ATX_HEADING_RE.exec(line);
     if (heading) {
       const level = heading[1]!.length as 1 | 2 | 3 | 4 | 5 | 6;
-      let raw = (heading[2] ?? "").trim();
+      let raw = trimAscii(heading[2] ?? "");
       if (/^#+$/.test(raw)) {
         raw = "";
       } else {
-        raw = raw.replace(/[ ]+#+$/, "").trimEnd();
+        raw = trimEndAscii(raw.replace(/[ ]+#+$/, ""));
       }
       const children = raw ? parseInline(raw, components) : [];
       if (!children) return null;
@@ -500,7 +512,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
     }
 
     // Thematic break --- / *** / ___
-    if (HR_RE.test(line.trim())) {
+    if (HR_RE.test(trimAscii(line))) {
       if (nodes.length > 0) nodes.push("\n");
       nodes.push(createTag(components, "hr", null, undefined, key++));
       i++;
@@ -521,7 +533,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       }
       // Tight non-blank line immediately after a blockquote (lazy continuation or
       // tightly-abutted block): delegate to react-markdown for exact CommonMark/GFM rules.
-      if (i < count && lines[i]!.trim() !== "") return null;
+      if (i < count && !isBlankLine(lines[i]!)) return null;
       const inner = parseBlocks(quoteLines, components);
       if (!inner) return null;
       if (nodes.length > 0) nodes.push("\n");
@@ -557,13 +569,13 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         i += 2;
         const bodyRows: React.ReactNode[] = [];
         let rowKey = 0;
-        while (i < count && lines[i]!.trim() !== "" && lines[i]!.includes("|")) {
+        while (i < count && !isBlankLine(lines[i]!) && lines[i]!.includes("|")) {
           const rowLine = lines[i]!;
           if (
             FENCE_ANY_OPEN_RE.test(rowLine) ||
             ATX_HEADING_RE.test(rowLine) ||
             rowLine.startsWith(">") ||
-            HR_RE.test(rowLine.trim()) ||
+            HR_RE.test(trimAscii(rowLine)) ||
             UL_ITEM_RE.test(rowLine) ||
             OL_ITEM_RE.test(rowLine)
           ) {
@@ -598,7 +610,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         }
         // Tight non-blank line immediately after pipe rows (GFM §4.10 continuation
         // without `|` or tightly-abutted block): delegate to react-markdown.
-        if (i < count && lines[i]!.trim() !== "") return null;
+        if (i < count && !isBlankLine(lines[i]!)) return null;
         const tableChildren = [
           React.createElement("thead", { key: "h" }, React.createElement("tr", null, thNodes)),
           ...(bodyRows.length > 0 ? [React.createElement("tbody", { key: "b" }, bodyRows)] : []),
@@ -621,10 +633,10 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
 
       while (i < count) {
         const cur = lines[i]!;
-        if (!cur.trim()) {
+        if (isBlankLine(cur)) {
           // Check if the list continues after blank line (loose list)
           let probe = i + 1;
-          while (probe < count && !lines[probe]!.trim()) probe++;
+          while (probe < count && isBlankLine(lines[probe]!)) probe++;
           if (probe < count) {
             const nextCur = lines[probe]!;
             const nextM = isOrdered ? OL_ITEM_RE.exec(nextCur) : UL_ITEM_RE.exec(nextCur);
@@ -642,7 +654,7 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         if (cur.startsWith(" ")) return null;
         if (UNSUPPORTED_LINE_RE.test(cur)) return null;
         // Tight thematic break or empty list marker immediately after list -> react-markdown.
-        if (HR_RE.test(cur.trim()) || EMPTY_LIST_MARKER_RE.test(cur)) return null;
+        if (HR_RE.test(trimAscii(cur)) || EMPTY_LIST_MARKER_RE.test(cur)) return null;
         const m = isOrdered ? OL_ITEM_RE.exec(cur) : UL_ITEM_RE.exec(cur);
         if (!m) {
           // Any non-blank line interrupting or lazily continuing a list -> react-markdown.
@@ -653,14 +665,14 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
         const rawAfterSpace = isOrdered ? m[3]! : m[2]!;
         // Nested block inside a list item (`- # H`, `- > Q`, `- - sub`, `-     code`, empty `- `).
         if (startsNestedListBlock(rawAfterSpace)) return null;
-        const trimmedItem = rawAfterSpace.trimStart();
+        const trimmedItem = trimStartAscii(rawAfterSpace);
         if (TASK_EMPTY_RE.test(trimmedItem)) return null;
-        let itemText = trimmedItem.trimEnd();
+        let itemText = trimEndAscii(trimmedItem);
         let task: boolean | undefined;
         const taskM = TASK_RE.exec(trimmedItem);
         if (taskM) {
           task = taskM[1] !== " ";
-          itemText = taskM[2]!.trimEnd();
+          itemText = trimEndAscii(taskM[2]!);
         }
         items.push({ text: itemText, task });
         i++;
@@ -723,11 +735,11 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
     }
 
     // Paragraph (contiguous non-blank, non-block-start lines)
-    const paraLines: string[] = [line.trimStart()];
+    const paraLines: string[] = [trimStartAscii(line)];
     i++;
     while (i < count) {
       const next = lines[i]!;
-      if (!next.trim()) break;
+      if (isBlankLine(next)) break;
       // Setext heading underline right under paragraph text -> delegate to react-markdown
       if (SETEXT_RE.test(next)) return null;
       // Indented continuation line inside a paragraph (CommonMark does not start an indented code block here)
@@ -745,11 +757,21 @@ function parseBlocks(lines: string[], components: MarkdownComponents): React.Rea
       if (UNSUPPORTED_LINE_RE.test(next)) return null;
       // Hard line break via two trailing spaces -> delegate to react-markdown
       if (paraLines[paraLines.length - 1]!.endsWith("  ")) return null;
-      paraLines[paraLines.length - 1] = paraLines[paraLines.length - 1]!.trimEnd();
-      paraLines.push(next.trimStart());
+      paraLines.push(next);
       i++;
     }
-    paraLines[paraLines.length - 1] = paraLines[paraLines.length - 1]!.trimEnd();
+    // Multi-line paragraphs with backticks can hold multi-line code spans whose
+    // spaces adjacent to line breaks must be preserved per CommonMark §6.1.
+    if (paraLines.length > 1) {
+      for (let p = 0; p < paraLines.length; p++) {
+        if (paraLines[p]!.includes("`")) return null;
+      }
+      for (let p = 0; p < paraLines.length; p++) {
+        paraLines[p] = trimAscii(paraLines[p]!);
+      }
+    } else {
+      paraLines[0] = trimEndAscii(paraLines[0]!);
+    }
     const paraText = paraLines.join("\n");
     const children = parseInline(paraText, components);
     if (!children) return null;
