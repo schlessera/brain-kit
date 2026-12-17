@@ -1,8 +1,13 @@
 import { useBrainUiRoot } from "../../root-context.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { PiAuthProviderStatus, PiLoginFlow } from "../../lib/api-client.js";
+import {
+  ApiRequestError,
+  type PiAuthProviderStatus,
+  type PiLoginFlow,
+} from "../../lib/api-client.js";
 import type { BrainUiRoot } from "../../root.js";
 import { AccountsList } from "./pi-accounts-list.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
 /**
  * Provider sign-in for the pi backend's OAuth vendors — most importantly
@@ -28,7 +33,8 @@ export function PiAccountsSection({
   const lifetime = useRef(0);
   const listRequest = useRef(0);
   const flowRequest = useRef(0);
-  const [providers, setProviders] = useState<PiAuthProviderStatus[]>([]);
+  const cachedProviders = active ? settingsTabCache(root).piProviders : null;
+  const [providers, setProviders] = useState<PiAuthProviderStatus[]>(() => cachedProviders ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [ownedFlow, setOwnedFlow] = useState<{ root: BrainUiRoot; flow: PiLoginFlow } | null>(null);
@@ -54,23 +60,29 @@ export function PiAccountsSection({
     async (quiet = false) => {
       const generation = lifetime.current;
       const request = ++listRequest.current;
+      const cacheScope = settingsCacheScope(root);
       const current = () => generation === lifetime.current && request === listRequest.current;
       try {
         const { providers } = await api.piAuthProviders();
         if (current()) {
+          writeSettingsTabCache(root, cacheScope, "piProviders", providers);
           setProviders(providers);
           onPresence?.(providers.length > 0);
         }
       } catch (err) {
         if (!current()) return;
-        // Older servers without this endpoint simply hide the initial card.
+        // Older servers without this endpoint simply hide the initial card; cache only
+        // explicit endpoint-absent responses, never transient errors or auth-lock aborts.
         if (quiet) {
+          if (err instanceof ApiRequestError && (err.status === 404 || err.status === 501)) {
+            writeSettingsTabCache(root, cacheScope, "piProviders", []);
+          }
           setProviders([]);
           onPresence?.(false);
         } else setError(err instanceof Error ? err.message : "Could not load accounts");
       }
     },
-    [api, onPresence],
+    [api, onPresence, root],
   );
 
   const [scope, setScope] = useState({ active, root, api, onPresence });
@@ -81,7 +93,7 @@ export function PiAccountsSection({
     scope.onPresence !== onPresence
   ) {
     setScope({ active, root, api, onPresence });
-    setProviders([]);
+    setProviders(cachedProviders ?? []);
     setError(null);
     setBusy(null);
     setOwnedFlow(null);
@@ -89,21 +101,28 @@ export function PiAccountsSection({
 
   useEffect(() => {
     const generation = ++lifetime.current;
-    onPresence?.(null);
+    const cached = active ? settingsTabCache(root).piProviders : null;
+    onPresence?.(cached ? cached.length > 0 : null);
     if (active) {
       const request = ++listRequest.current;
+      const cacheScope = settingsCacheScope(root);
       const current = () => generation === lifetime.current && request === listRequest.current;
       void api
         .piAuthProviders()
         .then(({ providers }) => {
           if (current()) {
+            writeSettingsTabCache(root, cacheScope, "piProviders", providers);
             setProviders(providers);
             onPresence?.(providers.length > 0);
           }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (!current()) return;
-          // Older servers without this endpoint simply hide the initial card.
+          // Older servers without this endpoint simply hide the initial card; cache only
+          // explicit endpoint-absent responses, never transient errors or auth-lock aborts.
+          if (err instanceof ApiRequestError && (err.status === 404 || err.status === 501)) {
+            writeSettingsTabCache(root, cacheScope, "piProviders", []);
+          }
           setProviders([]);
           onPresence?.(false);
         });
@@ -182,6 +201,7 @@ export function PiAccountsSection({
 
   async function disconnect(providerId: string) {
     const generation = lifetime.current;
+    listRequest.current++;
     const current = () => generation === lifetime.current;
     setBusy(providerId);
     setError(null);

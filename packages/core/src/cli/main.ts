@@ -21,10 +21,9 @@ import { CONFIG_FILENAMES } from "../lib/config.js";
 import { existsSync } from "fs";
 import { initContext } from "../lib/context.js";
 import type { BrainContext } from "../lib/context.js";
-import { createEnrichment } from "../lib/enrichment.js";
 import type { Enrichment } from "../lib/enrichment.js";
 import { packageVersion } from "../package-version.js";
-import { resolveProviders, type ResolvedProviders } from "../lib/registry.js";
+import type { ResolvedProviders } from "../lib/registry.js";
 
 import { logMcpStaticPhase, timeMcpStartup } from "./mcp-startup-timing.js";
 import { buildRegistry, helpText } from "./registry.js";
@@ -63,9 +62,13 @@ function beforeTerminator(args: string[]): string[] {
  * Providers for a command, with availability decided by the registry. Each
  * unresolvable seam is reported on stderr rather than crashing the CLI.
  */
-function cliProviders(
+async function cliProviders(
   brain: BrainContext,
-): Omit<ResolvedProviders, "warnings"> & { enrichment?: Enrichment } {
+): Promise<Omit<ResolvedProviders, "warnings"> & { enrichment?: Enrichment }> {
+  const [{ resolveProviders }, { createEnrichment }] = await Promise.all([
+    import("../lib/registry.js"),
+    import("../lib/enrichment.js"),
+  ]);
   const { warnings, ...providers } = resolveProviders(brain.config);
   for (const warning of [warnings.embeddings, warnings.completions, warnings.agentRunner]) {
     if (warning) console.error(`Warning: ${warning}`);
@@ -253,7 +256,15 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  const providers = command === "mcp" ? {} : cliProviders(brain);
+  const moduleRunsAction =
+    command === "module" &&
+    beforeTerminator(argv.slice(1)).some(
+      (arg) => arg === "--action" || arg.startsWith("--action="),
+    );
+  const providers =
+    command === "mcp" || (command === "module" && !moduleRunsAction)
+      ? {}
+      : await cliProviders(brain);
   const cli: CliContext = { brain, json, configError, configCause, ...providers };
 
   try {

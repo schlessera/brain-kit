@@ -41,6 +41,8 @@ interface SkillRoutesDeps {
   fetcher?: Fetcher;
   /** Test seam — token source; default reads GITHUB_TOKEN at call time. */
   githubToken?: () => string | undefined;
+  /** Called after a skill mutation so derived caches (e.g. module contextTokens) invalidate. */
+  onSkillsChanged?: () => void;
 }
 
 /**
@@ -61,6 +63,7 @@ export function createSkillRoutes(deps: SkillRoutesDeps): Hono {
   }
 
   async function syncAfterMutation(): Promise<string | undefined> {
+    deps.onSkillsChanged?.();
     try {
       await deps.syncSkills();
       return undefined;
@@ -72,6 +75,8 @@ export function createSkillRoutes(deps: SkillRoutesDeps): Hono {
         attributes: { error: message },
       });
       return `Skill saved, but \`brain skills sync\` failed: ${message}`;
+    } finally {
+      deps.onSkillsChanged?.();
     }
   }
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineModule, type ModuleManifest, repoRelativePathSchema } from "@schlessera/brain";
 import type { AuditIssue, HygieneContext } from "@schlessera/brain";
-import { checkSync, type FinanceOptions } from "./finance.js";
+import type { FinanceOptions } from "./finance.js";
 
 /** User config block for the finance module (validated at load). */
 export const configSchema = z
@@ -28,7 +28,10 @@ function optionsFrom(ctx: HygieneContext<FinanceConfig>): FinanceOptions {
 }
 
 /** Hygiene: flag ledgers whose generated table block lags behind their frontmatter. */
-function checkLedgerBlocksUpToDate(ctx: HygieneContext<FinanceConfig>): AuditIssue[] {
+async function checkLedgerBlocksUpToDate(
+  ctx: HygieneContext<FinanceConfig>,
+): Promise<AuditIssue[]> {
+  const { checkSync } = await import("./finance.js");
   return checkSync(optionsFrom(ctx)).map((path) => ({
     path,
     severity: "warning" as const,
