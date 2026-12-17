@@ -274,6 +274,11 @@ export {
 /* Chrome — the frame a screen is assembled inside. */
 export { BottomSheet, type BottomSheetProps } from "./chrome/BottomSheet.js";
 export {
+  UnreadableFoldersNotice,
+  type UnreadableFolder,
+  type UnreadableFoldersNoticeProps,
+} from "./chrome/UnreadableFoldersNotice.js";
+export {
   DiscButton,
   DiscRow,
   type DiscButtonProps,
