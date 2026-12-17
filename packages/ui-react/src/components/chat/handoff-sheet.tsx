@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Overlay, Label, Button, IconButton, TextButton } from "@schlessera/brain-ui-kit";
 import {
+  Overlay,
+  Label,
+  Button,
+  HandoffAttachmentList,
+  IconButton,
+  TextButton,
+} from "@schlessera/brain-ui-kit";
+import {
+  ATTACHMENT_MAX_FILES,
   composeHandoffText,
   HANDOFF_DRAFT_MESSAGES,
   HANDOFF_MAX_CHARS,
@@ -20,9 +28,12 @@ import {
   countTurns,
   deterministicDraft,
   snapshotSource,
+  sourceAttachments,
   suggestedReferences,
   type HandoffSnapshot,
 } from "../../lib/handoff.js";
+import { fileKindLabel } from "../../lib/attachment-queue.js";
+import { formatBytes } from "../../lib/format-bytes.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
 import { cn } from "../../lib/utils.js";
 
@@ -161,6 +172,8 @@ function HandoffReview({
   const [confirmReplace, setConfirmReplace] = useState<null | { text: string; origin: Origin }>(
     null,
   );
+  // The source's user attachments (#5708): every one is carried unless unchecked here.
+  const [unchecked, setUnchecked] = useState<readonly string[]>([]);
 
   // --- Snapshot, at open (§3): the latest settled turn, once history is here.
   // A source opened just now replays its history in one or more chunks; the
@@ -368,6 +381,12 @@ function HandoffReview({
     setOrigin("user");
   }
 
+  const attachable = useMemo(
+    () => (snapshot ? sourceAttachments(snapshot.messages) : []),
+    [snapshot],
+  );
+  const carried = attachable.filter((file) => !unchecked.includes(file.fileId));
+  const left = attachable.filter((file) => unchecked.includes(file.fileId));
   const readable = references.filter((r) => r.state === "readable");
   const excluded = references.filter((r) => r.state === "missing" || r.state === "unreadable");
   const checking = references.some((r) => r.state === "checking");
@@ -382,7 +401,9 @@ function HandoffReview({
           ? "write the handoff"
           : checking
             ? "checking references"
-            : undefined));
+            : carried.length > ATTACHMENT_MAX_FILES
+              ? `carry at most ${ATTACHMENT_MAX_FILES} attached files`
+              : undefined));
 
   function start() {
     if (why || busy || !destination) return;
@@ -396,6 +417,7 @@ function HandoffReview({
       draftId: handoffId,
       text: composeHandoffText(text, paths),
       providerId: destination.id,
+      ...(carried.length ? { attachmentFiles: carried } : {}),
     });
     const sent = send({
       type: "chat_message",
@@ -405,7 +427,20 @@ function HandoffReview({
       draftId: handoffId,
       client: detectClientEnvironment(),
       source: "handoff",
-      handoff: { handoffId, sourceSessionId, references: paths },
+      handoff: {
+        handoffId,
+        sourceSessionId,
+        references: paths,
+        // By reference only: the host checks each against the source and attaches the stored original.
+        ...(carried.length
+          ? {
+              attachmentRefs: carried.map((file) => ({
+                kind: "attachment" as const,
+                fileId: file.fileId,
+              })),
+            }
+          : {}),
+      },
     });
     if (sent === false) store.setPhase({ kind: "uncertain" });
   }
@@ -657,6 +692,27 @@ function HandoffReview({
           </p>
         </div>
 
+        {/* The source's user attachments, carried by reference (#5708) */}
+        {attachable.length ? (
+          <div className="flex flex-col gap-1.5">
+            <Label text="Attached files" />
+            <HandoffAttachmentList
+              items={attachable.map((file) => ({
+                id: file.fileId,
+                name: file.incomingName || file.name,
+                detail: `${fileKindLabel(file)} · ${formatBytes(file.bytes)}`,
+              }))}
+              checked={carried.map((file) => file.fileId)}
+              disabled={busy}
+              onToggle={(id) =>
+                setUnchecked((current) =>
+                  current.includes(id) ? current.filter((x) => x !== id) : [...current, id],
+                )
+              }
+            />
+          </div>
+        ) : null}
+
         {/* Not carried over, always visible */}
         <div className="flex flex-col gap-1">
           <Label text="Not carried over" />
@@ -679,6 +735,9 @@ function HandoffReview({
               <li key={r.path}>
                 {r.path} · {r.state === "missing" ? "missing" : "not readable"}
               </li>
+            ))}
+            {left.map((file) => (
+              <li key={file.fileId}>{file.incomingName || file.name} · unchecked</li>
             ))}
           </ul>
         </div>

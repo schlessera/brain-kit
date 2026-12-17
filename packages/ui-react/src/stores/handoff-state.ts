@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import type { ChatSession } from "@schlessera/brain-ui-sdk/protocol";
+import type { AttachmentFile, ChatSession } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
 
 /**
@@ -46,6 +46,8 @@ interface HandoffSend {
   draftId: string;
   text: string;
   providerId: string;
+  /** The source's originals the destination's first message carries (#5708). */
+  attachmentFiles?: AttachmentFile[];
 }
 
 export interface HandoffLink {

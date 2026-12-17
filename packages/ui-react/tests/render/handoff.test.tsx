@@ -594,3 +594,117 @@ describe("the destination's handoff card", () => {
     );
   });
 });
+
+describe("carrying the source's attachments (#5708)", () => {
+  const file = (
+    fileId: string,
+    name: string,
+    kind: string,
+    reader: string,
+    bytes = 18_000,
+  ): NonNullable<ChatMessage["attachmentFiles"]>[number] =>
+    ({
+      fileId,
+      name,
+      path: `.brain-ui/attachments/${fileId}/${name}`,
+      mediaType: "application/octet-stream",
+      bytes,
+      sha256: "a".repeat(64),
+      kind,
+      reader,
+    }) as NonNullable<ChatMessage["attachmentFiles"]>[number];
+  const voyage = file("11111111-1111-4111-8111-111111111111", "ithaca-voyage.docx", "archive", "none");
+  const permit = file("22222222-2222-4222-8222-222222222222", "aeolus-permit.pdf", "pdf", "pdf");
+  // A kind and reader this client does not know yet, as a later host might report them.
+  const chart = file("33333333-3333-4333-8333-333333333333", "star-chart.xyz", "document", "docx");
+  const scratch = file("44444444-4444-4444-8444-444444444444", "scratch-notes.txt", "text", "text");
+
+  function withAttachments(root: BrainUiRoot) {
+    act(() =>
+      root.stores.chat.getState().setMessages("src", [
+        { ...message("user", "Plan the return to Ithaca."), attachmentFiles: [voyage, permit] },
+        // An assistant output naming a file is never offered.
+        { ...message("assistant", "Here is a draft route."), attachmentFiles: [scratch] },
+        // The same original sent again is listed once.
+        { ...message("user", "And the star chart."), attachmentFiles: [chart, voyage] },
+        message("assistant", "Noted."),
+      ]),
+    );
+  }
+  const boxes = () => screen.q.getAllByRole("checkbox");
+
+  test("lists only the user's attachments, all checked, and sends the checked ones by id alone", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(root);
+    open(root);
+    await flush();
+    const group = screen.q.getByRole("group", { name: "Attached files" });
+    expect(within(group).getAllByRole("checkbox").map((box) => box.textContent)).toEqual([
+      "ithaca-voyage.docxArchive · 18 KB",
+      "aeolus-permit.pdfPDF · 18 KB",
+      "star-chart.xyzFile · 18 KB",
+    ]);
+    expect(boxes().every((box) => box.getAttribute("aria-checked") === "true")).toBe(true);
+    expect(screen.q.queryByText(/scratch-notes/)).toBeNull();
+
+    fireEvent.click(within(group).getByRole("checkbox", { name: /aeolus-permit\.pdf/ }));
+    expect(screen.q.getByText("aeolus-permit.pdf · unchecked")).toBeTruthy();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toEqual([
+      { kind: "attachment", fileId: voyage.fileId },
+      { kind: "attachment", fileId: chart.fileId },
+    ]);
+    expect(sent.attachmentRefs).toBeUndefined();
+    expect(sent.attachments).toBeUndefined();
+    // What the destination's first bubble draws keeps the host's values, unknown ones included.
+    expect(root.stores.handoff.getState().pendingSend!.attachmentFiles).toEqual([voyage, chart]);
+  });
+
+  test("nothing is carried once every attachment is unchecked, and a chat without any lists none", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(root);
+    open(root);
+    await flush();
+    for (const box of boxes()) fireEvent.click(box);
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs).toBeUndefined();
+    cleanup();
+    const plain = setup({ summarize: false });
+    open(plain.root, "h-ithaca-0002");
+    await flush();
+    expect(screen.q.queryByRole("group", { name: "Attached files" })).toBeNull();
+  });
+
+  test("the host's refusal of a carried file shows on the sheet, and the review is kept", async () => {
+    const { root, socket } = setup({ summarize: false });
+    withAttachments(root);
+    open(root);
+    await flush();
+    fireEvent.click(start());
+    const first = socket.frames().find((f) => f.type === "chat_message")!;
+    act(() =>
+      socket.deliver({
+        type: "error",
+        code: "HANDOFF_REJECTED",
+        message: "ithaca-voyage.docx is no longer stored. Uncheck it and try again.",
+        requestId: first.requestId,
+      }),
+    );
+    expect(
+      screen.q.getByText(
+        "Couldn't start the new chat: ithaca-voyage.docx is no longer stored. Uncheck it and try again. Your handoff is kept.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.q.getByRole("button", { name: "Back to edit" }));
+    fireEvent.click(screen.q.getByRole("checkbox", { name: /ithaca-voyage\.docx/ }));
+    fireEvent.click(start());
+    const again = socket.frames().filter((f) => f.type === "chat_message")[1]!;
+    expect(again.handoff.handoffId).toBe(first.handoff.handoffId);
+    expect(again.handoff.attachmentRefs).toEqual([
+      { kind: "attachment", fileId: permit.fileId },
+      { kind: "attachment", fileId: chart.fileId },
+    ]);
+  });
+});

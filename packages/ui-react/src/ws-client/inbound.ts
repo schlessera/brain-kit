@@ -439,9 +439,15 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       const handoff = root.stores.handoff.getState();
       const sent = handoff.pendingSend!;
       state.setMessages(frameSessionId, []);
-      state.addUserMessage(frameSessionId, sent.text, "handoff", undefined, {
-        requestId: sent.requestId,
-      });
+      state.addUserMessage(
+        frameSessionId,
+        sent.text,
+        "handoff",
+        undefined,
+        { requestId: sent.requestId },
+        undefined,
+        sent.attachmentFiles,
+      );
       state.startAssistantMessage(frameSessionId, undefined, sent.requestId);
       handoff.noteCreated(sent.handoffId, frameSessionId, true);
       return frameSessionId;
