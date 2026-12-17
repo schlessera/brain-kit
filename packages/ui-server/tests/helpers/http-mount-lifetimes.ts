@@ -658,6 +658,18 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     effects:
       "Reads the live-service default and persona selection and refreshes the in-process persona status.",
   },
+  "GET /api/secrets": {
+    shared: true,
+    effects: "Reads the unconfigured host secret store's status; no file or database write.",
+  },
+  "PUT /api/secrets/:name": {
+    shared: false,
+    effects: "Refused by the unconfigured host secret store before any write.",
+  },
+  "DELETE /api/secrets/:name": {
+    shared: false,
+    effects: "Refused by the unconfigured host secret store before any write.",
+  },
   "PUT /api/settings/voice": {
     shared: false,
     effects:

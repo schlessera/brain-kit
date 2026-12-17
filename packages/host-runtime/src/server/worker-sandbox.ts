@@ -328,7 +328,13 @@ export function workerProfile(sandbox: WorkerSandbox): WorkerProfile {
 
 /** What the worker can read of the brain's secrets and the host's provider keys (#1666). */
 const secretsNote = (kept: readonly string[], relayed: boolean) =>
-  `**Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys${kept.length ? ` except ${kept.map((name) => `\`${name}\``).join(", ")}` : ""}. ${relayed ? RELAY_NOTE : `A \`brain\` command that needs ${kept.length ? "another" : "an"} embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results.`} Do not look for keys elsewhere; say which provider was unavailable.`;
+  `**Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys${kept.length ? ` except ${kept.map((name) => `\`${name}\``).join(", ")}` : ""}. ${relayed ? RELAY_NOTE : `A \`brain\` command that needs ${kept.length ? "another" : "an"} embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results.`} Do not look for keys elsewhere; say which provider was unavailable. ${CREDENTIALS_NOTE}`;
+/**
+ * Where a credential must not go, and what a pasted one means (#5703). Fixed
+ * text: it names no live fact, so the note moves only when its facts do.
+ */
+export const CREDENTIALS_NOTE =
+  "Never write an API token, password or other credential into the brain, a skill's directory or turn temp, and never put a credential value in a command. A skill that needs a third-party token uses one the owner stored on the host, through the secret relay when this turn names it in `$BRAIN_SECRET_RELAY_SOCKET` (headers `x-brain-secret: NAME` and `x-brain-secret-origin: <origin>`); the host adds the value, and no value reaches this worker. If the owner pastes a credential into the chat, it is in the conversation's history for good: do not use or repeat it; ask the owner to rotate it and store the new one on the host.";
 /** What the CLI provider relay meters (#1673). Fixed text: it names no live fact. */
 const RELAY_NOTE =
   "The `brain` CLI's Gemini embeddings and completions (video included, for `brain video watch` when the video module is enabled), Anthropic completions, OpenAI and Gemini images, and the JeV reranker go through the host's metered provider relay: the host adds their keys, records their usage on this turn and counts it toward its budgets, and refuses a request with `budget_exceeded` once a budget is blocked. `brain search` falls back to keyword results when its embedding provider is unavailable, and to lifecycle order when its reranker is.";

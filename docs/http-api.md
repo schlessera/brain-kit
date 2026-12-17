@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 240 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 243 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -244,6 +244,9 @@ client code has a gap. Source owners are listed after the table.
 | DELETE | `/api/voice/personas/:id` | S | Delete a persona at its current revision | Human owner/ambient only; a selected persona's selection becomes Standard first. |
 | GET | `/api/settings/voice` | S | Read the live-service default and the live persona selection, each with its revision | Human owner/ambient only; independent of the model and dictation defaults. |
 | PUT | `/api/settings/voice` | S | Save the live-service default and/or the live persona selection at their revisions | Owner human session or ambient human only, 403 empty body otherwise; stale writes return 409 `LIVE_SETTINGS_CHANGED` or `LIVE_PERSONA_CHANGED`. |
+| GET | `/api/secrets` | S | List the host secret store's status and each secret's name, bound origins, placement and timestamps; never a value | Human owner/ambient only (#5703); `private, no-store`. See [host secrets](integration-contract/http.md#host-secrets). |
+| PUT | `/api/secrets/:name` | S | Create or replace a host secret, or narrow an existing secret's origins without its value | Human owner/ambient only, exact Origin; widening without the value is 409 `value_required`; an unusable store is 503. |
+| DELETE | `/api/secrets/:name` | S | Delete a host secret | Human owner/ambient only, exact Origin; 404 `not_found`. |
 | GET | `/api/voice/providers` | S | Read registered dictation providers and effective selection; never mint | Authenticated discovery, no-store. |
 | GET | `/api/voice/dictation/settings` | S | Read brain-wide dictation choice, SMART mode and revision | Independent of live conversation settings. |
 | PUT | `/api/voice/dictation/settings` | S | Save dictation choice with If-Match revision | Human owner/ambient only; stale writes never overwrite. |
@@ -273,7 +276,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 240 declared endpoints are mounted regardless of backend, renderer or
+All 243 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 

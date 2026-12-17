@@ -22,6 +22,7 @@ import {
 import { join, resolve } from "node:path";
 import { workerCommand } from "../src/server/worker-launcher";
 import {
+  CREDENTIALS_NOTE,
   resolveScratchMount,
   resolveWorkspacesMount,
   scanForOutsideLinks,
@@ -739,6 +740,23 @@ describe("the sandbox note's wording (#1654)", () => {
   );
 
   test.each(["governed", "strict"] as const)(
+    "%s capabilities say where credentials must not go and what a pasted one means (#5703)",
+    (profile) => {
+      for (const facts of [{}, { egress: true }, { providerKeys: ["ANTHROPIC_API_KEY"] }]) {
+        const note = workerSandboxNote({ ...strict, profile }, facts);
+        expect(note, "CREDENTIALS_NOTE_FIXED_TEXT").toContain(CREDENTIALS_NOTE);
+      }
+      expect(CREDENTIALS_NOTE).toContain(
+        "Never write an API token, password or other credential into the brain, a skill's directory or turn temp, and never put a credential value in a command.",
+      );
+      expect(CREDENTIALS_NOTE).toContain("`$BRAIN_SECRET_RELAY_SOCKET`");
+      expect(CREDENTIALS_NOTE).toContain(
+        "If the owner pastes a credential into the chat, it is in the conversation's history for good: do not use or repeat it; ask the owner to rotate it",
+      );
+    },
+  );
+
+  test.each(["governed", "strict"] as const)(
     "%s capabilities state recorded egress only for a worker routed through its turn proxy",
     (profile) => {
       const routed = workerSandboxNote({ ...strict, profile }, { egress: true });
@@ -776,7 +794,7 @@ describe("the sandbox note's wording (#1654)", () => {
       The brain's packaged CLI directory \`/srv/ithaca/brain/node_modules/.bin\` is first on PATH.
       The packaged \`brain\` CLI is missing. Install \`@schlessera/brain\` in the brain repository and run \`bun install\` there before using \`brain\` commands.
 
-      **Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys. A \`brain\` command that needs an embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results. Do not look for keys elsewhere; say which provider was unavailable."
+      **Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys. A \`brain\` command that needs an embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results. Do not look for keys elsewhere; say which provider was unavailable. Never write an API token, password or other credential into the brain, a skill's directory or turn temp, and never put a credential value in a command. A skill that needs a third-party token uses one the owner stored on the host, through the secret relay when this turn names it in \`$BRAIN_SECRET_RELAY_SOCKET\` (headers \`x-brain-secret: NAME\` and \`x-brain-secret-origin: <origin>\`); the host adds the value, and no value reaches this worker. If the owner pastes a credential into the chat, it is in the conversation's history for good: do not use or repeat it; ask the owner to rotate it and store the new one on the host."
     `);
   });
 

@@ -27,10 +27,10 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
     const work = current.work;
     if (!held.egressSettled) {
       const egressEnd =
-        held.providerRelay || held.turnEgress
+        held.providerRelay || held.secretRelay || held.turnEgress
           ? lifecycle?.timer("closing")("egress_settle")
           : undefined;
-      await held.providerRelay?.stop();
+      await Promise.all([held.providerRelay?.stop(), held.secretRelay?.stop()]);
       held.turnEgress?.stop();
       // The session's next turn reads these hosts back as contacted (G6).
       await held.turnEgress?.settled();

@@ -10,9 +10,11 @@ import { type AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
 import {
   PROVIDER_RELAY_KEYS_NAME,
   PROVIDER_RELAY_SOCKET_NAME,
+  SECRET_RELAY_SOCKET_NAME,
   egressWorkerReadPaths,
   heldCustomProviderKeys,
   startProviderRelay,
+  startSecretRelay,
   workerProfile,
   type ProviderRelayReceipt,
 } from "@schlessera/brain-host-runtime/internal";
@@ -829,6 +831,23 @@ export async function prepareRelayedEgress(
     writeFileSync(join(egress.dir, PROVIDER_RELAY_KEYS_NAME), `${customKeys.join("\n")}\n`, {
       mode: 0o640,
     });
+  // The secret relay (#5703): interactive turns only, where an outward card
+  // can ask the owner. Autonomous and voice turns get none.
+  const secrets = host.secretRelay;
+  if (secrets && origin === "interactive") {
+    let allowRanges: readonly string[] = [];
+    try {
+      allowRanges = secrets.allowRanges();
+    } catch {
+      /* An unreadable host config allows no private range. */
+    }
+    held.secretRelay = startSecretRelay({
+      egress,
+      allowRanges,
+      secret: (name) => secrets.store.relaySecret(name),
+    });
+    linkSync(held.secretRelay.socketPath, join(egress.dir, SECRET_RELAY_SOCKET_NAME));
+  }
 }
 
 /**

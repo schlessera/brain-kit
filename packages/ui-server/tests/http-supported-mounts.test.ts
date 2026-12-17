@@ -976,6 +976,26 @@ const checks: Record<string, Check> = {
       livePersona: { selected: "standard", selectedMissing: false },
     },
   },
+  // The fixture configures no secret store (#5703): each handler answers its unavailable status.
+  "GET /api/secrets": {
+    body: { status: { available: false, reason: "home_unset" }, secrets: [] },
+  },
+  "PUT /api/secrets/:name": {
+    path: "/api/secrets/ITHACA_HARBOUR",
+    init: json("PUT", {
+      value: "odysseus-fixture-value",
+      origins: ["https://api.ithaca.invalid"],
+      placement: "bearer",
+    }),
+    status: 503,
+    body: { reason: "home_unset" },
+  },
+  "DELETE /api/secrets/:name": {
+    path: "/api/secrets/ITHACA_HARBOUR",
+    init: { method: "DELETE" },
+    status: 503,
+    body: { reason: "home_unset" },
+  },
   "PUT /api/settings/voice": {
     init: json("PUT", {
       defaultProvider: null,

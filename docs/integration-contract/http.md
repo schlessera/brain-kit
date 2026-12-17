@@ -753,6 +753,34 @@ mode.
 
 <a id="account-bound-safety-history-additive-3952"></a>
 
+### Host secrets
+
+Since 0.46.0 (#5703, [decision](../decisions/host-secret-relay.md)), the owner
+manages the host secret store. Only the human owner reaches these routes: an
+owner login, or the operator under `none` and `tailscale`. Every other
+principal, a delegated agent included, gets `403`. Writes need the browser's
+exact `Origin`. Responses are `private, no-store`.
+
+- `GET /api/secrets` returns `{ status, secrets }`.
+  - `status` is `{ available: true }`, or
+    `{ available: false, reason, detail }`. `reason` is one of `home_unset`,
+    `home_refused`, `key_unset`, `key_short`, `store_unreadable` or
+    `store_key_mismatch`; `detail` names the setting, never a path.
+  - `secrets[]` is `{ name, origins, placement, createdAt, updatedAt }`. A
+    value is never returned.
+- `PUT /api/secrets/:name` with `{ value?, origins, placement }` creates (`201`)
+  or replaces (`200`) a secret and returns `{ secret, created }`.
+  - `origins` holds 1 to 8 exact `https:` origins.
+  - `placement` is `bearer`, `token`, `x-api-key`, `api-key`, `x-auth-token`,
+    `x-access-token` or `private-token`.
+  - Without `value`, only an existing secret's origins may shrink, with its
+    placement kept. Anything else is `409` `value_required`.
+  - Other refusals are `400`: `value_line_break`, `value_too_long`,
+    `value_too_short`, `value_characters`, `name_invalid` and
+    `binding_invalid`. A full store is `409` `store_full`, and an unusable
+    store is `503` with the status reason.
+- `DELETE /api/secrets/:name` returns `204`, or `404` `not_found`.
+
 ### A chat's safety history belongs to its account (additive, #3952)
 
 A turn, a safety read (`GET /api/sessions/:id/safety`, WS `safety_read`) and

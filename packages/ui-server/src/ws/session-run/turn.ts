@@ -286,10 +286,10 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     held.indexSettled = true;
     // Every relayed attempt reports before the turn's accounting closes.
     const egressEnd =
-      held.providerRelay || held.turnEgress
+      held.providerRelay || held.secretRelay || held.turnEgress
         ? lifecycle?.timer("closing")("egress_settle")
         : undefined;
-    await held.providerRelay?.stop();
+    await Promise.all([held.providerRelay?.stop(), held.secretRelay?.stop()]);
     held.turnEgress?.stop();
     // Every egress record commits, or fails the turn, before its outcome (#2850).
     await held.turnEgress?.settled();

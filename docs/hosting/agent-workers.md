@@ -1857,6 +1857,41 @@ A relayed Claude API-key turn holds the inference placeholder under
 the CLI's `anthropic-haiku` reaches the host's key through the relay instead of
 sending the placeholder.
 
+### Host secrets and the secret relay (#5703)
+
+**What it is.** A way for a skill to use a third-party API token that no
+worker, prompt or transcript holds
+([decision](../decisions/host-secret-relay.md)). The owner stores a named
+secret, bound to exact `https:` origins and one header, on the masked
+`request_secret` card or through `/api/secrets`. An interactive governed or
+strict turn that runs on the turn egress proxy gets a relay, linked beside the
+proxy at `/run/brain-egress/secrets.sock` and named in
+`BRAIN_SECRET_RELAY_SOCKET`. A script sends its request there with
+`x-brain-secret` and `x-brain-secret-origin`
+([CLI contract](../integration-contract/cli.md#secret-relay)). Voice,
+autonomous and restricted turns get no relay.
+
+**Setting it up.** Set `BRAIN_UI_SECRETS_HOME` to a directory created before
+the server starts, mode 0700, owned by the server's user and placed as the
+Google home must be: outside the brain, the database directory, every host
+path workers see and every temp area. Set `BRAIN_UI_SECRETS_KEY` to at least
+32 characters (`openssl rand -base64 32`) and keep it: the store is sealed
+with it. Without both, `GET /api/secrets` reports why secrets are unavailable,
+the card refuses with that reason, and everything else runs as usual.
+
+**What each request does.**
+
+1. The worker's credentials are stripped.
+2. The request asks the owner on an outward card. Every secret-bearing request
+   asks, even when its origin is bound and `outward.allow` would admit the
+   call.
+3. The request goes out as one of the turn's recorded connections, under its
+   deny and allow lists, taint narrowing and byte ceiling.
+4. A redirect is not followed.
+5. A host that resolves to a non-public address is refused unless the owner's
+   `ssrf.allowRanges` lists it.
+6. The response is scrubbed of the secret before the worker reads it.
+
 ### Metered provider relay (#1673)
 
 **What it is.** A host-owned Unix socket for the `brain` CLI's own paid

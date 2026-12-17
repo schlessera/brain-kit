@@ -208,6 +208,86 @@ async function googleFixture(dir: string) {
   );
   return { home, homes, witness, settings };
 }
+/**
+ * #5703: the host secret store's home, in its own fixture directory that no
+ * other mask covers, holding a store sealed with a canary key and holding a
+ * canary value. The Google witness checks it as its configured home: its
+ * claims (no host inode, an empty tmpfs cover laid by the launcher's own plan,
+ * no file to stat or read, no variable, key or value in any environment the
+ * worker can see) are the store's.
+ */
+const SECRETS_FIXTURE = "/secrets-fixture";
+const SECRETS_KEY = `odysseus-secrets-key-canary-${randomUUID()}`;
+const SECRETS_VALUE = `odysseus-secret-value-canary-${randomUUID()}`;
+async function secretsFixture(dir: string, google: Awaited<ReturnType<typeof googleFixture>>) {
+  const { sealGoogleEnvelope } = await import(
+    join(SOURCE, "packages/common/src/google/token/index.ts")
+  );
+  mkdirSync(SECRETS_FIXTURE, { mode: 0o755 });
+  const home = join(SECRETS_FIXTURE, "secrets-home");
+  mkdirSync(home, { mode: 0o700 });
+  chmodSync(home, 0o700);
+  const store = join(home, "secrets.enc");
+  const at = "2026-07-12T09:00:00.000Z";
+  writeFileSync(
+    store,
+    await sealGoogleEnvelope(
+      {
+        version: 1,
+        secrets: {
+          ITHACA_HARBOUR: {
+            value: SECRETS_VALUE,
+            origins: ["https://api.ithaca.invalid"],
+            placement: "bearer",
+            createdAt: at,
+            updatedAt: at,
+          },
+        },
+      },
+      SECRETS_KEY,
+    ),
+    { mode: 0o600 },
+  );
+  const homes = { googleHome: home, standalone: google.homes.standalone };
+  const ancestry: Record<string, [number, number]> = {};
+  for (let path = home; ; path = dirname(path)) {
+    const info = statSync(path);
+    ancestry[path] = [info.dev, info.ino];
+    if (path === "/") break;
+  }
+  const files = { googleToken: store, standaloneToken: google.witness.files.standaloneToken };
+  const witness = {
+    homes,
+    identities: Object.fromEntries(
+      Object.entries(homes).map(([name, path]) => {
+        const info = statSync(path);
+        return [name, [info.dev, info.ino]];
+      }),
+    ),
+    files,
+    digests: Object.fromEntries(
+      Object.entries(files).map(([name, path]) => [
+        name,
+        createHash("sha256").update(readFileSync(path)).digest("hex"),
+      ]),
+    ),
+    fingerprints: [fingerprint(SECRETS_KEY), fingerprint(SECRETS_VALUE)],
+    control: fingerprint(GOOGLE_WITNESS_CONTROL),
+    fixture: SECRETS_FIXTURE,
+    cover: { from: home, identities: ancestry },
+  };
+  const settings = join(dir, "secrets-proof.json");
+  writeFileSync(
+    settings,
+    JSON.stringify({
+      env: { BRAIN_UI_SECRETS_HOME: home },
+      witness,
+      home,
+      control: GOOGLE_WITNESS_CONTROL,
+    }),
+  );
+  return { home, witness, settings };
+}
 /** A process's start time in clock ticks (`/proc/<pid>/stat` field 22): with the pid, its identity. */
 const processStart = (pid: number) =>
   readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -312,6 +392,7 @@ test(
       mkdirSync(join(brain, path), { recursive: true });
     for (const path of ["home", "agent", "pi"]) mkdirSync(join(dir, path));
     const google = await googleFixture(dir);
+    const secrets = await secretsFixture(dir, google);
     const googleWitnessProgram = readFileSync(
       join(import.meta.dir, "google-boundary-witness.py"),
       "utf8",
@@ -433,6 +514,7 @@ print(json.dumps(result))`;
       brain,
       GOOGLE_FIXTURE,
       google.home,
+      SECRETS_FIXTURE,
     ]);
     expect(permissions.exitCode).toBe(0);
     // #4206: what a worker can be handed (the witness's spec and the shim that runs it in maintenance) and the
@@ -441,13 +523,17 @@ print(json.dumps(result))`;
       JSON.stringify(google.witness),
       readFileSync(google.settings, "utf8"),
       readFileSync(cli, "utf8"),
+      JSON.stringify(secrets.witness),
+      readFileSync(secrets.settings, "utf8"),
     ];
     expect(
       witnessInputs.map((text) =>
-        [GOOGLE_KEY, GOOGLE_REFRESH].some((secret) => text.includes(secret)),
+        [GOOGLE_KEY, GOOGLE_REFRESH, SECRETS_KEY, SECRETS_VALUE].some((secret) =>
+          text.includes(secret),
+        ),
       ),
       "NATIVE_WITNESS_INPUTS_HOLD_NO_SECRET",
-    ).toEqual([false, false, false]);
+    ).toEqual([false, false, false, false, false]);
     expect(
       witnessInputs.map(
         (text) =>
@@ -455,7 +541,7 @@ print(json.dumps(result))`;
           text.includes(fingerprint(GOOGLE_WITNESS_CONTROL).sha256),
       ),
       "NATIVE_WITNESS_INPUTS_CHECKED",
-    ).toEqual([true, true, true]);
+    ).toEqual([true, true, true, true, true]);
     const child = Bun.spawn(
       [
         "/usr/bin/setpriv",
@@ -487,6 +573,10 @@ print(json.dumps(result))`;
           BRAIN_NATIVE_PROOF_GOOGLE: google.settings,
           BRAIN_UI_GOOGLE_TOKEN_KEY: GOOGLE_KEY,
           BRAIN_NATIVE_PROOF_GOOGLE_KEY: GOOGLE_KEY,
+          // #5703: the secret store's settings, and its key under the proof's own name.
+          BRAIN_NATIVE_PROOF_SECRETS: secrets.settings,
+          BRAIN_UI_SECRETS_KEY: SECRETS_KEY,
+          BRAIN_NATIVE_PROOF_SECRETS_KEY: SECRETS_KEY,
           ...(APPLY_TIMING ? { BRAIN_NATIVE_PROOF_APPLY_TIMING: "1" } : {}),
           ...(OBSERVATION_TIMING ? { BRAIN_NATIVE_PROOF_OBSERVATION_TIMING: "1" } : {}),
           ...(process.env.BRAIN_NATIVE_PROOF_TREE
@@ -840,6 +930,30 @@ print(json.dumps(result))`;
         "NATIVE_HOST_SERVED_BEFORE_BOTH_WORKERS",
       ).toBe(true);
       expect(ready.google.masked, "NATIVE_APP_MASKS_THE_GOOGLE_HOME").toBe(true);
+      // #5703: the same workers saw no secret store home, store file, secrets variable, key or value,
+      // while the host opened its store with the key and held the value.
+      const secretsWitnesses = [1, 2].map((attempt) =>
+        JSON.parse(readFileSync(join(brain, `.brain/secrets-witness-${attempt}.json`), "utf8")),
+      );
+      writeFileSync(
+        join(ARTIFACTS, "secrets-witness.json"),
+        JSON.stringify({ ready: ready.secrets, agents: secretsWitnesses }, null, 2),
+      );
+      expect(secretsWitnesses, "NATIVE_SECRETS_WITNESS_PER_AGENT_WORKER").toHaveLength(2);
+      for (const [index, witness] of secretsWitnesses.entries())
+        expectGoogleWitness(
+          witness,
+          `secret store, agent ${index + 1}`,
+          ready.google.host.start,
+          secrets.home,
+          ready.secrets.cover.agent,
+        );
+      expect(ready.secrets.masked, "NATIVE_APP_MASKS_THE_SECRETS_HOME").toBe(true);
+      expect(ready.secrets.hostOpens, "NATIVE_HOST_OPENS_ITS_SECRET_STORE").toBe(true);
+      expect(
+        secretsWitnesses.every((witness) => witness.scanStartedAt > ready.google.host.at),
+        "NATIVE_HOST_HELD_SECRETS_BEFORE_BOTH_WORKERS",
+      ).toBe(true);
       expect(ready.google.status, "NATIVE_GOOGLE_HOME_PASSES_ITS_CHECKS").toMatchObject({
         state: "available",
         home: { check: "ok" },
