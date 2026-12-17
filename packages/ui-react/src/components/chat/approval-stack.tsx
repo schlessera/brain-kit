@@ -276,6 +276,8 @@ export function ChatApprovalStack({
     if (!keys) return;
     const key = singleKey(event);
     if (key !== "a" && key !== "d") return;
+    // The rule confirm (#5687) draws neither Allow once nor Deny: a key there makes no choice (#5579).
+    if (ruleView(group.oldest)?.state === "confirm") return;
     event.preventDefault();
     if (key === "a") {
       // Keyboard shortcut `a` picks the narrowest choice the card draws: once < origin < session (#3595),

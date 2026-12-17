@@ -166,6 +166,41 @@ describe("Always allow this host in the network stack (#5687)", () => {
     }
   });
 
+  test("with the confirm open, `a` and `d` make no choice: the card draws neither Allow once nor Deny (#5579)", () => {
+    const { root, sent, view } = openStack();
+    root.stores.ui.getState().setSingleKeyShortcuts(true);
+    try {
+      fireEvent.click(view.getByText("Always allow this host"));
+      act(() => {
+        root.stores.chat.getState().applyNetworkRuleReview({
+          type: "network_rule_review",
+          toolUseId: "net-1",
+          review,
+        });
+      });
+      const group = view.container.querySelector("[data-network-approval-group]") as HTMLElement;
+      fireEvent.keyDown(group, { key: "a" });
+      fireEvent.keyDown(group, { key: "d" });
+      expect(sent, "KEYS_ON_THE_CONFIRM_SEND_NOTHING").toEqual([
+        {
+          type: "network_rule_prepare",
+          toolUseId: "net-1",
+          turnId: "turn-1",
+          revision: "card-rev-1",
+        },
+      ]);
+      // Back from the confirm, `a` makes the card's narrowest drawn choice again.
+      fireEvent.click(view.getByText("Cancel"));
+      fireEvent.keyDown(group, { key: "a" });
+      expect(sent.at(-1), "KEYS_RETURN_WITH_THE_CHOICES").toMatchObject({
+        type: "tool_approval",
+        networkScope: "once",
+      });
+    } finally {
+      root.dispose();
+    }
+  });
+
   test("a card the host does not offer it on draws no choice, and an unasked review is dropped", () => {
     const { root, sent, view } = openStack({ recipientRule: undefined });
     try {

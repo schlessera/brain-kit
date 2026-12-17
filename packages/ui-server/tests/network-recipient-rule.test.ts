@@ -85,7 +85,12 @@ function fetchViaProxy(socketPath: string, url: URL): Promise<number> {
 }
 
 async function openRuleHarness(
-  options: { originEnforcement?: boolean; checkpoint?: (stage: string) => void } = {},
+  options: {
+    originEnforcement?: boolean;
+    checkpoint?: (stage: string) => void;
+    /** The host's sign-in mode, read by the real Settings authority. */
+    authMode?: string;
+  } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "brain-rule-5687-"));
   mkdirSync(join(root, "context/policies"), { recursive: true });
@@ -107,7 +112,9 @@ async function openRuleHarness(
     writer,
     lock: createKeyedLock(),
     ...(options.originEnforcement === false ? {} : { originEnforcement: true as const }),
-    authority: (id) => (owner && id === principal.id ? "owner-epoch" : null),
+    // The host's own Settings authority, and a switch that ends this owner's sign-in.
+    authority: (id) =>
+      owner ? trustSettingsAuthority(db, options.authMode ?? "password")(id) : null,
     observe: async (_id, operation) => {
       await operation();
     },
@@ -596,9 +603,13 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
   });
 
   test("where Settings cannot publish, the choice is not offered and a forged confirm is refused with the card pending", async () => {
-    for (const where of ["non-owner", "no-origin-enforcement"] as const) {
+    for (const where of ["non-owner", "non-password", "no-origin-enforcement"] as const) {
       const h = await openRuleHarness(
-        where === "no-origin-enforcement" ? { originEnforcement: false } : {},
+        where === "no-origin-enforcement"
+          ? { originEnforcement: false }
+          : where === "non-password"
+            ? { authMode: "token" }
+            : {},
       );
       const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
       try {
@@ -639,6 +650,39 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
         island.stop(true);
         await h.close();
       }
+    }
+  });
+
+  test("a confirm whose principal may no longer publish is refused at answer time, and the card stays answerable", async () => {
+    const h = await openRuleHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    try {
+      const a = await h.openTurn("turn-a", "chat-a");
+      await h.taint("turn-a", "chat-a");
+      await h.writer.idle();
+      const waiting = connectViaProxy(a.egress.socketPath, `127.0.0.2:${island.port}`);
+      await waitFor(() => h.cards().length === 1, "card");
+      const card = h.cards()[0]!;
+      expect(card.network?.recipientRule, "OFFERED_WHILE_THE_OWNER_MAY_PUBLISH").toBe(true);
+      const review = (await h.prepare(card)).review!;
+      // The sign-in ends between the review and its confirm.
+      h.setOwner(false);
+      const redelivered = h.cards().length;
+      await h.confirm(card, review);
+      expect(h.policyRules(), "ANSWER_TIME_REFUSAL_PUBLISHES_NOTHING").toEqual([]);
+      expect(
+        h.host.coordinator.pendingApprovals.has(card.toolUseId),
+        "ANSWER_TIME_REFUSAL_LEAVES_THE_CARD_PENDING",
+      ).toBe(true);
+      expect(h.cards().length, "ANSWER_TIME_REFUSAL_REDELIVERS_THE_CARD").toBe(redelivered + 1);
+      // Signed in again, the same reviewed confirm applies.
+      h.setOwner(true);
+      await h.confirm(card, review);
+      expect(await waiting, "SAME_CARD_STILL_ANSWERABLE").toStartWith("HTTP/1.1 200");
+      expect(h.policyRules()).toHaveLength(1);
+    } finally {
+      island.stop(true);
+      await h.close();
     }
   });
 
