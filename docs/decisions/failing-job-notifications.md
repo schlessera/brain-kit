@@ -32,8 +32,8 @@ without finishing and counts as a failure; the job's latest row, while
 running, is in progress and counts as neither. Such a run changes the item
 only by the failures before it that nothing raised yet, such as processes that
 died one after another, each swept before the next began. A job-named failure with no `cron_runs` history (ui-sync, the journal
-scrub) keeps the span streak, and its item says it counts only the retained
-days of activity, even for a single failure. Pruned span detail never splits
+scrub) keeps the span streak, and its item says older failures may be
+missing because activity keeps only days of detail, even for a single failure. Pruned span detail never splits
 such an item or lowers its count; only a success resolves it, including one
 known only from the rollup that outlived its span. Only the job's own scheduled runs
 count: a compute job with the same name is neither its failure nor its
@@ -59,7 +59,8 @@ signature change or weekly reminder, which brings it back. The count and tail
 keep updating meanwhile.
 
 **A watched failure** (the owner was looking at the run live) updates the item
-but is no push and does not move the weekly anchor.
+but is no push and does not move the weekly anchor. Whether it was watched is
+asked of the run the item opens.
 
 **The error signature** is the first line of the redacted error, with ISO
 timestamps, UUIDs, hex ids (`0x…`, mixed digits and letters, or eight or more

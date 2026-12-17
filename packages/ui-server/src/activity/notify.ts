@@ -63,6 +63,8 @@ interface NotificationIntent {
   lastError?: string;
   /** A scheduled job's failure item: changes at each push point; acknowledge names it. */
   version?: number;
+  /** A scheduled job's failure item: when its latest failing run started. */
+  lastFailedAt?: number;
   /**
    * The pending queue's delivery version. A push point since this read makes
    * a `markDelivered` that passes it a no-op, so the newer push stays queued.
@@ -172,14 +174,16 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     const live = db
       .query(
         `SELECT MAX(created_at) AS at FROM notification_intents
-         WHERE tag = ? AND acknowledged = 0 AND first_failed_at IS NULL`,
+         WHERE tag = ? AND acknowledged = 0 AND first_failed_at IS NULL
+           AND NOT ${LEGACY_CRON_RUN}`,
       )
       .get(input.tag) as { at: number | null };
     if (live.at !== null && now - live.at < REPEAT_AFTER_MS) return;
     if (live.at !== null) {
       db.query(
         `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
-         WHERE tag = ? AND acknowledged = 0 AND first_failed_at IS NULL`,
+         WHERE tag = ? AND acknowledged = 0 AND first_failed_at IS NULL
+           AND NOT ${LEGACY_CRON_RUN}`,
       ).run(now, input.tag);
     }
     // Global creation rate cap.
@@ -338,7 +342,11 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * stays the name, an outcome word and the streak's count and age; the error
    * tail lives on the item for the authenticated inbox only.
    */
-  function jobFailure(span: SpanRow & { jobName: string }, now: number, watched: boolean): void {
+  function jobFailure(
+    span: SpanRow & { jobName: string },
+    now: number,
+    watchedRun: (runId: string) => boolean,
+  ): void {
     const tag = `failure:${span.jobName}`;
     // Replay (a lost cursor, a first upgrade) must neither resurrect an
     // acknowledged item nor roll an item back to an older run.
@@ -366,24 +374,6 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     // In `cron_runs` this run is still in progress, not a failure. The runs
     // before it may be failures nothing raised yet (processes that died, each
     // swept before the next began): those count, this one does not.
-    if (!streak.counted && streak.failures <= (open?.failures ?? 0)) return;
-    const at = streak.runAt;
-    const redacted = streak.lastError ? redactCredentials(streak.lastError) : null;
-    const lastError = redacted ? redacted.slice(-JOB_ERROR_TAIL_CHARS) : null;
-    const signature = errorSignature(redacted);
-    const previousSignature = errorSignature(
-      streak.previousError ? redactCredentials(streak.previousError) : null,
-    );
-    // The run the item opens: this one, or, for a run still in progress, the
-    // failure before it that the streak counted.
-    const target = (!streak.counted && countedRun(span.jobName, at)) || {
-      runId: span.runId,
-      spanId: span.spanId,
-      outcome: span.outcome,
-    };
-    const failedTitle = `${span.jobName} ${
-      target.outcome === "interrupted" ? "was interrupted" : "failed"
-    }`;
     // An open item older than this streak missed the success between them:
     // one recorded anywhere (`cron_runs`, a span, a rollup that outlived its
     // span), or a `cron_runs` streak that starts after the item's last
@@ -393,6 +383,28 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       open !== null &&
       (recoveredSince(span.jobName, open.last_failed_at ?? open.created_at) ||
         (!streak.limited && streak.firstFailedAt > (open.last_failed_at ?? open.created_at)));
+    // An outage that ended since starts the count over.
+    if (!streak.counted && streak.failures <= (open && !restarted ? (open.failures ?? 0) : 0))
+      return;
+    const at = streak.runAt;
+    const redacted = streak.lastError ? redactCredentials(streak.lastError) : null;
+    const lastError = redacted ? redacted.slice(-JOB_ERROR_TAIL_CHARS) : null;
+    const signature = errorSignature(redacted);
+    const previousSignature = errorSignature(
+      streak.previousError ? redactCredentials(streak.previousError) : null,
+    );
+    // The run the item opens: this one, or, for a run still in progress, the
+    // failure before it that the streak counted.
+    const target = (!streak.counted && countedRun(span.jobName, at, span)) || {
+      runId: span.runId,
+      spanId: span.spanId,
+      outcome: span.outcome,
+    };
+    const failedTitle = `${span.jobName} ${
+      target.outcome === "interrupted" ? "was interrupted" : "failed"
+    }`;
+    // Watched is asked of the run the item opens.
+    const watched = watchedRun(target.runId);
     if (open && restarted) {
       db.query(
         "UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ? WHERE id = ?",
@@ -554,18 +566,38 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     });
   }
 
-  /** The job's scheduled run whose `cron_runs` row started at `at`: its span opens a moment later. */
+  /**
+   * The job's scheduled run whose `cron_runs` row started at `at`, before the
+   * run in progress: its span opens a moment later, and its rollup outlives a
+   * pruned span.
+   */
   function countedRun(
     jobName: string,
     at: number,
-  ): { runId: string; spanId: string; outcome: string | null } | null {
+    current: SpanRow,
+  ): { runId: string; spanId: string | null; outcome: string | null } | null {
     const row = db
       .query(
-        `SELECT run_id, span_id, outcome FROM activity_spans
-         WHERE job_name = ? AND origin = 'cron' AND parent_span_id IS NULL AND started_at >= ?
+        `SELECT run_id, span_id, outcome FROM (
+           SELECT run_id, span_id, outcome, started_at FROM activity_spans
+             WHERE job_name = ? AND origin = 'cron' AND parent_span_id IS NULL
+               AND started_at >= ? AND started_at < ? AND run_id != ?
+           UNION ALL
+           SELECT run_id, NULL, outcome, started_at FROM activity_run_rollups
+             WHERE job_name = ? AND origin = 'cron'
+               AND started_at >= ? AND started_at < ? AND run_id != ?)
          ORDER BY started_at LIMIT 1`,
       )
-      .get(jobName, at) as { run_id: string; span_id: string; outcome: string | null } | null;
+      .get(
+        jobName,
+        at,
+        current.startedAt,
+        current.runId,
+        jobName,
+        at,
+        current.startedAt,
+        current.runId,
+      ) as { run_id: string; span_id: string | null; outcome: string | null } | null;
     return row && { runId: row.run_id, spanId: row.span_id, outcome: row.outcome };
   }
 
@@ -626,7 +658,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         ...(span.sessionId ? { sessionId: span.sessionId } : {}),
       });
       if (job) {
-        jobFailure(job, now, watched);
+        jobFailure(job, now, (runId) => (runId === span.runId ? watched : isWatched({ runId })));
         return;
       }
       const label = span.jobName ?? span.name;
@@ -709,9 +741,13 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
             `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NULL AND acknowledged = 0
                AND ${LEGACY_CRON_RUN}
-               AND EXISTS (SELECT 1 FROM cron_runs
-                 WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
-                   AND status = 'success' AND started_at > ${LEGACY_RUN_START})`,
+               AND (EXISTS (SELECT 1 FROM cron_runs
+                   WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
+                     AND status = 'success' AND started_at > ${LEGACY_RUN_START})
+                 OR EXISTS (SELECT 1 FROM activity_run_rollups
+                   WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
+                     AND origin = 'cron' AND outcome = 'success'
+                     AND started_at > ${LEGACY_RUN_START}))`,
           ).run(now);
           const lastSeen = rows.length > 0 ? rows[rows.length - 1]!.changeId : cursor;
           // Commit intents and progress together. A crash retries the entire
@@ -886,7 +922,7 @@ interface JobStreak {
 /** Count and age only — never error text, because lock screens show the body. */
 function streakBody(streak: JobStreak, at: number): string {
   const limit = streak.limited
-    ? ` Counted from the last ${ACTIVITY_DETAIL_RETENTION_DAYS} days of activity.`
+    ? ` Activity keeps ${ACTIVITY_DETAIL_RETENTION_DAYS} days of detail, so older failures may be missing.`
     : "";
   if (streak.failures < 2)
     return streak.limited ? `Failed once.${limit} Open to see the run.` : "Open to see the run.";
@@ -932,7 +968,7 @@ export function errorSignature(error: string | null): string | null {
     .replace(ABSOLUTE_PATH, (path) => (TEMP_SEGMENT.test(path) ? "<path>" : path))
     .replace(UUID, "<id>")
     .replace(HEX_ID, "<id>")
-    .replace(/\d{4,}(?:[.,]\d+)?/g, "<n>")
+    .replace(/\d{4,}(?:[.,]\d+)?/g, "<id>")
     .replace(/\s+/g, " ");
 }
 
@@ -988,5 +1024,6 @@ function rowToIntent(r: IntentDbRow): NotificationIntent {
     ...(r.failures !== null ? { failures: r.failures } : {}),
     ...(r.last_error !== null ? { lastError: r.last_error } : {}),
     ...(r.first_failed_at !== null ? { version: r.push_count } : {}),
+    ...(r.last_failed_at !== null ? { lastFailedAt: r.last_failed_at } : {}),
   };
 }

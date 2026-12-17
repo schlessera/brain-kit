@@ -158,7 +158,7 @@ describe("activity notifier", () => {
       const first = notifier.inbox();
       expect(first).toHaveLength(1);
       expect(first[0]!.body).toBe(
-        "Failed once. Counted from the last 7 days of activity. Open to see the run.",
+        "Failed once. Activity keeps 7 days of detail, so older failures may be missing. Open to see the run.",
       );
       // Delivered by push, never acknowledged in Activity.
       notifier.markDelivered(first[0]!.id, "sent");
@@ -177,7 +177,7 @@ describe("activity notifier", () => {
       expect(inbox[0]!.title).toBe("sync failed");
       // No cron_runs history here: the span streak, which says how far it sees.
       expect(inbox[0]!.body).toBe(
-        "Failed 3 times in a row over 2 days. Counted from the last 7 days of activity. Open to see the run.",
+        "Failed 3 times in a row over 2 days. Activity keeps 7 days of detail, so older failures may be missing. Open to see the run.",
       );
       expect(inbox[0]!.body).not.toContain("token");
       expect(
@@ -192,7 +192,7 @@ describe("activity notifier", () => {
       notifier.tick(day1 + 3 * DAY + 60_000);
       expect(notifier.inbox()[0]!.runId).toBe("after-ok");
       expect(notifier.inbox()[0]!.body).toBe(
-        "Failed once. Counted from the last 7 days of activity. Open to see the run.",
+        "Failed once. Activity keeps 7 days of detail, so older failures may be missing. Open to see the run.",
       );
       expect(notifier.inbox()).toHaveLength(1);
     } finally {

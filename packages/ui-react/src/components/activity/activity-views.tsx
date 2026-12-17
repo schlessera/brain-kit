@@ -91,6 +91,11 @@ export function HistoryRow(p: HistoryRowProps) {
   );
 }
 
+/** When an intent happened: a failing job's latest failure (#5699), else when it was raised. */
+export function intentWhen(intent: Pick<ActivityIntent, "createdAt" | "lastFailedAt">): number {
+  return intent.lastFailedAt ?? intent.createdAt;
+}
+
 interface IntentCardProps {
   intent: ActivityIntent;
   /** When it was raised, already formatted. */

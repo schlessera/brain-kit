@@ -23,13 +23,13 @@ const T0 = Date.UTC(2026, 5, 1);
 
 type Db = ReturnType<typeof createUiDb>;
 
-function setup(options?: { watched?: () => boolean }) {
+function setup(options?: { watched?: (scope: { runId?: string; sessionId?: string }) => boolean }) {
   const db = createUiDb(":memory:");
   const store = createActivityStore(db, { writer: "test" });
   const notifier = createActivityNotifier({
     db,
     store,
-    isWatched: () => options?.watched?.() ?? false,
+    isWatched: (scope) => options?.watched?.(scope) ?? false,
   });
   const pushes: Array<{
     title: string;
@@ -189,7 +189,7 @@ describe("scheduled job failure items (#5699)", () => {
       expect(inbox[0]!.failures).toBe(3);
       expect(inbox[0]!.lastError).toBe("push rejected");
       expect(inbox[0]!.body).toBe(
-        "Failed 3 times in a row over 2 days. Counted from the last 7 days of activity. Open to see the run.",
+        "Failed 3 times in a row over 2 days. Activity keeps 7 days of detail, so older failures may be missing. Open to see the run.",
       );
     } finally {
       db.close();
@@ -281,7 +281,7 @@ describe("error signature (#5699)", () => {
       "exit code 2; stderr tail: [2026-07-13T04:00:07.004Z]  pid 51007 run 0c41ee9a88: cannot open /tmp/brain-scrape.Qz02/state.db",
     );
     expect(a).toBe(b);
-    expect(a).toBe("exit code 2; stderr tail: [<time>] pid <n> run <id>: cannot open <path>");
+    expect(a).toBe("exit code 2; stderr tail: [<time>] pid <id> run <id>: cannot open <path>");
     expect(errorSignature("exit code 128; stderr tail: fatal")).not.toBe(
       errorSignature("exit code 1; stderr tail: fatal"),
     );
@@ -643,7 +643,7 @@ describe("review findings on #6381 (#5699)", () => {
       });
       await tick(T0 + 60_000);
       expect(notifier.inbox()[0]!.body).toBe(
-        "Failed once. Counted from the last 7 days of activity. Open to see the run.",
+        "Failed once. Activity keeps 7 days of detail, so older failures may be missing. Open to see the run.",
       );
     } finally {
       db.close();
@@ -1540,6 +1540,20 @@ describe("review round 6 on #6381 (#5699)", () => {
       await tick(T0 + HOUR + 60_000);
       expect(acknowledgedOf(db, id)).toBe(0);
       expect(notifier.inbox().map((i) => i.runId)).toContain("compute-1");
+      // A later one, past the quiet window, supersedes only its own.
+      store.startSpan({
+        spanId: "compute-2",
+        runId: "compute-2",
+        name: "compute",
+        kind: "tool",
+        origin: "compute",
+        sessionId: "voyage",
+        jobName: "scrape",
+        startedAt: T0 + DAY,
+      });
+      store.endSpan("compute-2", { outcome: "error", endedAt: T0 + DAY + 1000 });
+      await tick(T0 + DAY + 60_000);
+      expect(acknowledgedOf(db, id)).toBe(0);
     } finally {
       db.close();
     }

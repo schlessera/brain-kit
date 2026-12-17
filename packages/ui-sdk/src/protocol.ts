@@ -4755,6 +4755,8 @@ export interface ActivityIntent {
   lastError?: string;
   /** A scheduled job's failure item: changes each time it is raised; acknowledging names it. */
   version?: number;
+  /** A scheduled job's failure item: when its latest failing run started. */
+  lastFailedAt?: number;
 }
 
 // ============================================================
