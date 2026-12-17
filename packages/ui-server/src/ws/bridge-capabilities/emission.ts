@@ -1,4 +1,5 @@
 import {
+  FIRST_PARTY_FAILURE_CLASSES,
   HOST_TIMEOUT_OUTCOME_DETAIL,
   hostStopFromOutcomeDetail,
   hostStopOutcomeDetail,
@@ -511,9 +512,37 @@ export function createEmission(
     }
   };
 
+  // This turn's tool calls and relay refusal, for the next turn's host note (#5690).
+  const ledger = () => {
+    if (turn.stopLedger?.turnId !== turnId)
+      turn.stopLedger = { turnId, calls: new Map(), hostRefused: false };
+    return turn.stopLedger;
+  };
+  const noteForStop = (msg: ReturnType<typeof normalizeFrame>) => {
+    if (
+      (msg.type === "tool_use_start" || msg.type === "tool_use_complete") &&
+      !msg.parentToolUseId
+    ) {
+      const { calls } = ledger();
+      if (!calls.has(msg.toolUseId))
+        calls.set(msg.toolUseId, { name: msg.toolName, finished: false });
+    } else if (msg.type === "tool_result") {
+      const call =
+        turn.stopLedger?.turnId === turnId ? turn.stopLedger.calls.get(msg.toolUseId) : undefined;
+      // A result that arrives as an error once the turn was stopped is the stop's, not the tool's.
+      if (call && !(msg.isError && (controller.signal.aborted || turn.cancelled)))
+        call.finished = true;
+    } else if (
+      msg.type === "result" &&
+      msg.failure?.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused
+    )
+      ledger().hostRefused = true;
+  };
+
   return {
     emit: (message) => {
       let msg = normalizeFrame(ctx, thinkingLevel, message);
+      if (turn.turnId === turnId) noteForStop(msg);
       if (
         (msg.type === "tool_use_start" || msg.type === "tool_use_complete") &&
         turn.turnId === turnId

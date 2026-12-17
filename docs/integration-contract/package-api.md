@@ -2090,6 +2090,16 @@ facts. `@schlessera/brain-ui-sdk/server` exports the rule and its formatting as
 pass the request's `sendTime` and the client's zone
 ([the ruling](../decisions/send-time-host-fact.md)).
 
+**Additive (0.46.0, #5690): a next-turn note.** The store
+`sessionPromptContext` returns gains `queueNote(key, text)`. It queues a note
+for the next prepared turn, replacing one pending under that key. `prepare`
+adds it after the changed and once-per-chat facts until a turn carrying it is
+acknowledged, which drops it; unlike `queueOnce` the key is never latched, so
+a later note can use it again. A note never enters the delivered facts. The
+Claude backend queues the host's account of how the previous turn ended there
+([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains
+`hostRefusal?: string` ([wire](wire.md#host-stops-additive-in-0450)).
+
 **Additive (0.46.0, #6028): the stale-admission refusal text.**
 `STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
 the reason a tool call gets when safety or authority changed before its

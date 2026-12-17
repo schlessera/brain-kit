@@ -281,6 +281,10 @@ export interface TurnFields {
    * ended the turn first. Keyed like `timedOutTurnId`.
    */
   hostStop?: { readonly turnId: string; readonly cause: HostStopCause };
+  /** The turn the owner cancelled (#5690): set by the owner's cancel, never by a host-side one. Keyed like `hostStop`. */
+  ownerCancelledTurnId?: string;
+  /** The turn's tool calls and relay refusal, for the next turn's host note (#5690). Keyed by its own `turnId`. */
+  stopLedger?: import("./stop-note.js").TurnStopLedger;
   /**
    * Terminal disposition of the CURRENT turn's `result` frame, when one has
    * streamed. Backends RESOLVE startTurn for runtime failures (the failure
@@ -591,6 +595,9 @@ const ASK_KINDS: readonly AskKind[] = [
   "ask_user_form",
 ];
 
+/** Chats whose host note about a stopped turn waits for their next turn (#5690): far more than run at once. */
+const STOP_NOTES_KEPT = 1024;
+
 /**
  * Mutable turn state for one ws host: the running session slots and every
  * pending interactive round-trip. This used to be six module-level globals
@@ -632,6 +639,8 @@ export class TurnCoordinator {
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
+  /** Each chat's host note about how its last turn ended, until its next turn request takes it (#5690). */
+  readonly #stopNotes = new Map<string, string>();
 
   constructor(options: TurnCoordinatorOptions = {}) {
     this.#log = options.log;
@@ -1399,8 +1408,29 @@ export class TurnCoordinator {
     turn.abortController.abort();
   }
 
+  /**
+   * Keep the host note about how `sessionId`'s last turn ended for its next turn request (#5690), replacing any
+   * earlier one; undefined clears it, since a later turn's ending supersedes it. Bounded: the oldest chat's drops.
+   */
+  setStopNote(sessionId: string, note: string | undefined): void {
+    this.#stopNotes.delete(sessionId);
+    if (note === undefined) return;
+    this.#stopNotes.set(sessionId, note);
+    if (this.#stopNotes.size > STOP_NOTES_KEPT)
+      this.#stopNotes.delete(this.#stopNotes.keys().next().value!);
+  }
+
+  /** The host note `sessionId`'s next turn carries, handed over once (#5690). */
+  takeStopNote(sessionId: string): string | undefined {
+    const note = this.#stopNotes.get(sessionId);
+    this.#stopNotes.delete(sessionId);
+    return note;
+  }
+
   /** Record now, or retain the actor across the pre-recorder startup window. */
   recordCancellation(turn: RunningTurn, principalId: string): void {
+    // The owner's own Stop (#5690): its note never says the host stopped the turn.
+    turn.ownerCancelledTurnId = turn.turnId;
     if (turn.recorder) turn.recorder.recordCancellation(principalId);
     else turn.pendingCancellationPrincipalIds.push(principalId);
   }

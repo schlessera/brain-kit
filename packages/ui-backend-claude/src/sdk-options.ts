@@ -724,6 +724,9 @@ function prepareSandboxNote(
   };
 }
 
+/** The owned new-tail fact that carries how the chat's previous turn ended (#5690). */
+const PREVIOUS_TURN_FACT = "previousTurn";
+
 /**
  * The system prompt append and, for an interactive turn, the prompt context
  * its first user message carries (#2519). The append is snapshotted once per
@@ -818,6 +821,9 @@ export function assemblePromptContext(
     append = brief ? `${brief}\n\n${sandboxNote}` : sandboxNote;
   }
   if (context) sandboxNote = beforePrepare?.(contextId) ?? sandboxNote;
+  // How the previous turn ended, once, in the new tail (#5690): queued in the owned store, so a turn that never
+  // reaches the provider leaves it for the next one, and replay strips it by ownership.
+  if (context && req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote);
   const available = (name: string) =>
     toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
   const prepare = context

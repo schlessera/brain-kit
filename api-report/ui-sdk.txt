@@ -19894,6 +19894,7 @@ signatures (every public export and the types it is made of)
         output: string;
         isError: boolean;
         hostStop?: HostStopCause;
+        hostRefusal?: string;
     }
   ServerToolUseComplete (packages/ui-sdk/src/protocol.ts)
     export interface ServerToolUseComplete extends SessionScoped {
@@ -25180,6 +25181,7 @@ signatures (every public export and the types it is made of)
             id: string;
             text: string;
         };
+        queueNote(key: string, text: string): void;
         queueOnce(key: string, value: () => string | undefined): boolean;
         retainAppend(candidate: string, initialFacts?: SessionPromptFacts, calendarTools?: boolean): string;
         retained(keys: readonly string[], update: (values: Record<string, unknown>) => Record<string, unknown> | undefined): void;

@@ -515,3 +515,48 @@ test("a once-per-chat key is matched as an own key, never an inherited one", () 
     "toString: toString fact",
   );
 });
+
+// #5690: a next-turn note (how the previous turn ended) rides the next turns
+// until one carrying it is acknowledged, then is gone; unlike a once-per-chat
+// fact the key is never latched, so a later stop's note uses it again.
+test("a next-turn note is delivered once, recognised on replay by ownership, and its key stays usable", () => {
+  const { store } = fixture();
+  const stopped =
+    "The owner stopped the previous turn. Do not resume the interrupted calls unless asked.";
+  // The facts were delivered on an earlier turn, so only the note is new.
+  store().acknowledge(store().prepare("Sail", FACTS).id);
+  store().queueNote("previousTurn", stopped);
+  const told = store().prepare("Row on", FACTS);
+  expect(told.text, "NOTE_IN_NEW_TAIL").toBe(`Row on${block([`previousTurn: ${stopped}`])}`);
+  // A send that was never acknowledged keeps it: the retry carries it again.
+  const retry = store().prepare("Row on", FACTS);
+  expect(retry.text, "UNACKNOWLEDGED_NOTE_RETRIED").toContain(`previousTurn: ${stopped}`);
+  store().acknowledge(retry.id, "native-row-on");
+  expect(store().userText("native-row-on", retry.text), "OWNED_NOTE_STRIPPED_ON_REPLAY").toBe(
+    "Row on",
+  );
+  // A user's own message that repeats the note's words is never stripped.
+  const lookalike = `Row on${block([`previousTurn: ${stopped}`])}`;
+  expect(store().userText("native-user-typed", lookalike), "LOOKALIKE_PRESERVED").toBe(lookalike);
+  const after = store().prepare("Anchor", FACTS);
+  expect(after.text, "NOTE_DELIVERED_ONCE").toBe("Anchor");
+  expect(after.text, "NO_WITHDRAWAL_NOTICE_FOR_NOTE").not.toContain("No current host notice");
+  store().acknowledge(after.id);
+  // A later stop in the same chat: the same key carries its own note.
+  store().queueNote("previousTurn", "The host stopped the previous turn.");
+  expect(store().prepare("Beach", FACTS).text, "KEY_NOT_LATCHED").toBe(
+    `Beach${block(["previousTurn: The host stopped the previous turn."])}`,
+  );
+});
+
+test("acknowledging a turn that carried an older note keeps a newer one pending", () => {
+  const { store } = fixture();
+  store().queueNote("previousTurn", "The host stopped the previous turn.");
+  const carried = store().prepare("Sail", {});
+  store().queueNote("previousTurn", "The owner stopped the previous turn.");
+  store().acknowledge(carried.id);
+  // A fresh store reads the same file, as after a server restart.
+  expect(store().prepare("Row", {}).text, "NEWER_NOTE_SURVIVES").toBe(
+    `Row${block(["previousTurn: The owner stopped the previous turn."])}`,
+  );
+});

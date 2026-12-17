@@ -21,6 +21,7 @@ import {
   UNCLASSIFIED_OUTCOME,
   type TurnOutcome,
 } from "./outcome.js";
+import { previousTurnNote } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
@@ -372,7 +373,29 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     outcome = failed;
     recorder?.finish(failed.recorder, failed.recorderReason);
   } finally {
+    keepStopNote(run);
     await teardownTurn(run, outcome);
   }
   return outcome;
+}
+
+/**
+ * How this turn ended, for the chat's next turn (#5690): a host stop, the owner's cancel or the host relay's refusal
+ * leaves one host note, sampled with the same facts its outcome was classified from. Any other ending leaves an
+ * earlier note in place: a turn that never reached the model is not the model's previous turn.
+ */
+function keepStopNote(run: TurnRun): void {
+  const { host, turn, turnId } = run;
+  try {
+    const sessionId = turn.sessionId;
+    if (!sessionId || turn.turnId !== turnId) return;
+    const note = previousTurnNote({
+      ...abortFacts(run),
+      ownerCancelled: turn.ownerCancelledTurnId === turnId,
+      ledger: turn.stopLedger?.turnId === turnId ? turn.stopLedger : undefined,
+    });
+    if (note) host.coordinator.setStopNote(sessionId, note);
+  } catch {
+    /* A note is advice to the model: losing it never fails the turn's teardown. */
+  }
 }

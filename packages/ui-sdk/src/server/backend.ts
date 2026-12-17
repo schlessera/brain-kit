@@ -941,6 +941,11 @@ export interface StartTurnRequest {
   sessionBudgetLimits?: string;
   /** @internal Actionable threshold notices, delivered only as owned new tail context. */
   budgetContext?: string;
+  /**
+   * @internal How the chat's previous turn ended, when the host stopped it, the owner cancelled it or the host relay
+   * refused its model request (#5690): one host note, delivered once as owned new tail context, never in the append.
+   */
+  hostNote?: string;
   /** @internal Host-prepared native immutable input owner; non-governed workers retain one reference per child. */
   workerStartupView?: import("./host-types.js").WorkerStartupView;
   /** @internal Parent-owned lifecycle control; never serialized into a worker. */
