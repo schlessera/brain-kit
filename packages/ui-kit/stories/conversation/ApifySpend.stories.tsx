@@ -174,7 +174,7 @@ export const StoppedUnconfirmed320 = meta.story({
     // Inference and Apify stay two figures in the header, never one exact sum.
     const header = body.getByRole("button", { name: /\$0\.8900 \+ Apify estimate \$1\.15/ });
     await userEvent.click(header);
-    await userEvent.click(body.getByRole("button", { name: "Turn facts" }));
+    await userEvent.click(await body.findByRole("button", { name: "Turn facts" }));
     const cost = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-apify-turn-cost="known"]');
       if (!found) throw new Error("cost");
@@ -182,7 +182,7 @@ export const StoppedUnconfirmed320 = meta.story({
     });
     await expect(cost.textContent).toContain("Estimated Apify liability this turn: $1.15");
     await expect(cost.textContent).toContain("Model inference: $0.89 observed lower bound");
-    await expect(cost.textContent).toContain("Abort sent · not confirmed");
+    await waitFor(() => expect(cost.textContent).toContain("Abort sent · not confirmed"));
     const activity = document.querySelector<HTMLElement>('[data-apify-activity="unresolved"]')!;
     await expect(activity.textContent).toContain("$1.15 held estimate");
     await expect(document.body.textContent).not.toContain("$0.00");
@@ -211,7 +211,7 @@ export const LedgerUnavailable320 = meta.story({
     const body = within(document.body);
     const header = await body.findByRole("button", { name: /\+ Apify unknown/ });
     await userEvent.click(header);
-    await userEvent.click(body.getByRole("button", { name: "Turn facts" }));
+    await userEvent.click(await body.findByRole("button", { name: "Turn facts" }));
     const cost = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-apify-turn-cost="unknown"]');
       if (!found) throw new Error("cost");

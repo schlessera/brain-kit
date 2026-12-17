@@ -142,6 +142,7 @@ for (const width of [320, 1280])
       const target = row()!.children[1] as HTMLElement;
       expect(target.scrollWidth).toBeLessThanOrEqual(target.clientWidth + 1);
       expect(getComputedStyle(target).textOverflow).not.toBe("ellipsis");
+      await expect.poll(() => host!.querySelector("[data-approval-card]")).not.toBeNull();
       const approval = host!.querySelector("[data-approval-card]")!;
       await expect
         .poll(() => row()!.getBoundingClientRect().top - approval.getBoundingClientRect().bottom)

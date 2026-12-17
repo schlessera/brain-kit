@@ -3,7 +3,7 @@ import { useEffect, useRef, type CSSProperties } from "react";
 import { BrandMark } from "../primitives/BrandMark.js";
 import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ButtonTone, EmptyTone, EmptyVariant } from "../types.js";
 
 /**

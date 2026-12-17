@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import { warnOnce } from "../internal/dev.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 /**

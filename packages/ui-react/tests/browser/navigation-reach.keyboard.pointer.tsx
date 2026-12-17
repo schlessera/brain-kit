@@ -29,10 +29,10 @@ for (const width of DESKTOP)
       for (let i = 0; i < 3; i++) await userEvent.tab();
       expect(document.activeElement, "Tab reaches All commands").toBe(all);
       await userEvent.keyboard("{Enter}");
-      await settle(s);
       const dialog = () =>
         s.host.querySelector<HTMLElement>('[role="dialog"][aria-label="Command palette"]');
-      expect(dialog(), "Enter opens the palette").not.toBeNull();
+      await expect.poll(dialog, { message: "Enter opens the palette" }).not.toBeNull();
+      await settle(s);
       expect(document.activeElement, "focus enters the query").toBe(
         dialog()!.querySelector("input"),
       );
@@ -41,6 +41,7 @@ for (const width of DESKTOP)
       expect(dialog()).toBeNull();
       expect(document.activeElement, "Esc returns focus to All commands").toBe(all);
       await userEvent.keyboard("{Enter}");
+      await expect.poll(dialog, { message: "Enter reopens the palette" }).not.toBeNull();
       await settle(s);
       const enabled = [
         ...dialog()!.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled="true"])'),

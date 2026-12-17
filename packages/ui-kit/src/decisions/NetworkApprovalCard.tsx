@@ -4,7 +4,7 @@ import { Button } from "../primitives/Button.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /** Lifecycle state of one network approval card (#4967). */
 export type NetworkApprovalState =

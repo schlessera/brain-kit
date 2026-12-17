@@ -16,16 +16,10 @@ import type {
   ApifySpendRead,
   ApifySpendScopeRead,
   ApifyUnresolvedRunRead,
-  BudgetObservation,
-  TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { receiptApify, usd } from "./apify-receipt.js";
 
-/** Dollars with cents, or four places below a cent so a small charge never rounds to zero. */
-export function usd(value: number): string {
-  if (!Number.isFinite(value)) return "unknown";
-  if (value > 0 && value < 0.01) return `$${value.toFixed(4)}`;
-  return `$${value.toFixed(2)}`;
-}
+export { receiptApify, usd };
 
 function shortTime(iso: string | null | undefined): string {
   if (!iso) return "an unknown time";
@@ -219,32 +213,6 @@ export function scopeSummary(scope: ApifySpendScopeRead): string {
 
 export const COVERAGE_NOTE =
   "Actor charges and estimated platform operations, transfer and storage share the Apify budget. Pending and delayed costs may change the total. Free credits offset payment, not metered usage.";
-
-/**
- * The Apify share of a turn receipt (#3307). `apifyUsd` is already inside
- * `costUsd`; without it a receipt that names Apify accounting as unavailable
- * means unknown spend, not zero.
- */
-export function receiptApify(
-  receipt: TurnBudgetReceipt | undefined,
-  scope: BudgetObservation["scope"] = "turn",
-):
-  | { state: "none" }
-  | { state: "unknown" }
-  | { state: "known"; apifyUsd: number; inferenceUsd: number | null } {
-  if (!receipt) return { state: "none" };
-  if (receipt.coverage.includes("Apify accounting is unavailable")) return { state: "unknown" };
-  const entry = receipt.scopes.find((item) => item.scope === scope);
-  if (!entry || entry.apifyUsd === undefined) return { state: "none" };
-  return {
-    state: "known",
-    apifyUsd: entry.apifyUsd,
-    inferenceUsd:
-      entry.costUsd === null
-        ? null
-        : Math.max(0, Math.round((entry.costUsd - entry.apifyUsd) * 1e6) / 1e6),
-  };
-}
 
 /** Machine refusal codes from the Apify envelope, mapped to owner copy that names the limiting fact. */
 interface ApifyRefusal {

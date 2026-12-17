@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { TextButton } from "../primitives/TextButton.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { EventList } from "./EventList.js";
 import {
   HISTORY_COPY,

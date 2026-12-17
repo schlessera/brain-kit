@@ -1,23 +1,31 @@
-import {
-  startAuthentication,
-  startRegistration,
-  browserSupportsWebAuthn,
-  browserSupportsWebAuthnAutofill,
-} from "@simplewebauthn/browser";
 import type { BrainApi } from "./api-client.js";
 
 /**
  * Thin ceremony wrappers around @simplewebauthn/browser. All server calls go
  * through the supplied API. Cancellation prevents starting a stale prompt or
  * submitting its result; the browser library owns the page-wide prompt itself.
+ *
+ * The WebAuthn library is imported on demand only when an authentication or
+ * registration ceremony starts, keeping it out of the initial page bundle.
  */
 
 export function supportsPasskeys(): boolean {
-  return browserSupportsWebAuthn();
+  return (
+    typeof globalThis !== "undefined" &&
+    globalThis.PublicKeyCredential !== undefined &&
+    typeof globalThis.PublicKeyCredential === "function"
+  );
 }
 
 export function supportsAutofill(): Promise<boolean> {
-  return browserSupportsWebAuthnAutofill();
+  if (!supportsPasskeys()) return Promise.resolve(false);
+  const pkc = globalThis.PublicKeyCredential as unknown as {
+    isConditionalMediationAvailable?: () => Promise<boolean>;
+  };
+  if (typeof pkc.isConditionalMediationAvailable !== "function") {
+    return Promise.resolve(false);
+  }
+  return pkc.isConditionalMediationAvailable();
 }
 
 /** True for the user dismissing/cancelling the OS passkey prompt. */
@@ -37,7 +45,10 @@ export async function loginWithPasskey(
   },
 ): Promise<void> {
   opts?.signal?.throwIfAborted();
-  const optionsJSON = await api.passkeyLoginOptions();
+  const [optionsJSON, { startAuthentication }] = await Promise.all([
+    api.passkeyLoginOptions(),
+    import("@simplewebauthn/browser"),
+  ]);
   opts?.signal?.throwIfAborted();
   const response = await startAuthentication({
     optionsJSON,
@@ -54,7 +65,10 @@ export async function registerPasskey(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const optionsJSON = await api.passkeyRegisterOptions();
+  const [optionsJSON, { startRegistration }] = await Promise.all([
+    api.passkeyRegisterOptions(),
+    import("@simplewebauthn/browser"),
+  ]);
   signal?.throwIfAborted();
   const response = await startRegistration({ optionsJSON });
   signal?.throwIfAborted();

@@ -1,4 +1,11 @@
-import { Button, Callout, SpokenTurn, TextButton, UncertainWord } from "@schlessera/brain-ui-kit";
+import {
+  Button,
+  Callout,
+  ConversationEndDivider,
+  SpokenTurn,
+  TextButton,
+  UncertainWord,
+} from "@schlessera/brain-ui-kit";
 import { TranscriptQualifiers, TranscriptSymbols } from "@schlessera/brain-ui-kit/internal";
 import { transcriptTimelineFor } from "../../lib/transcript-timeline.js";
 import {
@@ -383,11 +390,15 @@ export function ConversationRecognitionRow({
  * The end divider's label: `Live`, then the retained duration (#3729). The
  * persona joins it once a conversation carries one (#3617); none is guessed.
  */
-export function conversationEndLabel(durationMs?: number) {
+function conversationEndLabel(durationMs?: number) {
   if (durationMs === undefined) return "Live";
   const total = Math.round(durationMs / 1000);
   const h = Math.floor(total / 3600),
     m = Math.floor(total / 60) % 60,
     sec = String(total % 60).padStart(2, "0");
   return `Live · ${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${sec}`;
+}
+
+export function ConversationEndDividerRow({ durationMs }: { durationMs?: number }) {
+  return <ConversationEndDivider label={conversationEndLabel(durationMs)} />;
 }

@@ -1,10 +1,11 @@
-import { useRef, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Button, StatusIndicator, type StatusIndicatorFact } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import { useLocalWorkStatus } from "../../hooks/use-local-work.js";
-import { draftIndicatorView, type DraftIndicatorView } from "../../lib/draft-indicator.js";
-import type { QueuedFile } from "../../lib/attachment-queue.js";
+import { draftIndicatorView } from "../../lib/draft-indicator.js";
 import { CompareDrafts, openOtherVersion } from "./draft-save-line.js";
+import type { QueuedFile } from "../../lib/attachment-queue.js";
 
 type CheckResult = "saved" | "not_saved" | "changed" | "unreachable" | "none";
 
@@ -32,7 +33,7 @@ const CHECKED: Record<Exclude<CheckResult, "saved">, string> = {
  * Its live region is off: like the line it replaces, saving is silent, and
  * upload outcomes have the composer's own announcement.
  */
-export function DraftIndicator({
+export const DraftIndicator = memo(function DraftIndicator({
   draftId,
   queued,
   online,
@@ -42,15 +43,7 @@ export function DraftIndicator({
   online: boolean;
 }) {
   const root = useBrainUiRoot();
-  const draft = useRootStore("drafts", (s) => s.drafts[draftId]);
-  const supported = useRootStore("drafts", (s) => s.supported);
-  const limits = useRootStore("drafts", (s) => s.limits);
   const localFailed = useLocalWorkStatus((s) => s.failed);
-  const switchNote = useRootStore("drafts", (s) =>
-    s.versionSwitch?.draftId === draftId && s.versionSwitch.outcome !== "unattached"
-      ? s.versionSwitch.outcome
-      : null,
-  );
   // Remounting the indicator closes its details: an action that moves the reader elsewhere does.
   const [epoch, setEpoch] = useState(0);
   const [comparing, setComparing] = useState(false);
@@ -59,9 +52,6 @@ export function DraftIndicator({
     edit: number;
     result: Exclude<CheckResult, "saved">;
   } | null>(null);
-  if (!draft?.conflict && comparing) {
-    setComparing(false);
-  }
   const [prevDraftId, setPrevDraftId] = useState(draftId);
   if (prevDraftId !== draftId) {
     setPrevDraftId(draftId);
@@ -69,14 +59,61 @@ export function DraftIndicator({
     setChecking(false);
   }
 
-  const view: DraftIndicatorView = draftIndicatorView({
-    draft,
-    store: { supported, limits },
-    queued,
-    online,
-    localFailed,
-    switchNote,
-  });
+  // Subscribe only to the derived visual fields so ordinary typing does not
+  // re-render the indicator when its status remains unchanged.
+  const snapshot = useRootStore(
+    "drafts",
+    useShallow((s) => {
+      const d = s.drafts[draftId];
+      const switchNote =
+        s.versionSwitch?.draftId === draftId && s.versionSwitch.outcome !== "unattached"
+          ? s.versionSwitch.outcome
+          : null;
+      const view = draftIndicatorView({
+        draft: d,
+        store: { supported: s.supported, limits: s.limits },
+        queued,
+        online,
+        localFailed,
+        switchNote,
+      });
+      const hasConflict = Boolean(d?.conflict);
+      const deviceOtherId = d?.deviceConflict?.otherId ?? null;
+      const checkedMatches = Boolean(checked && d && checked.edit === d.edit);
+      if (view.key === "none") {
+        return {
+          key: "none" as const,
+          state: undefined,
+          stateLabel: "",
+          summary: "",
+          explanation: undefined,
+          action: undefined,
+          factsKey: "",
+          hasConflict,
+          deviceOtherId,
+          checkedMatches,
+        };
+      }
+      const factsKey = view.facts.length > 0 ? JSON.stringify(view.facts) : "";
+      return {
+        key: view.key,
+        state: view.state,
+        stateLabel: view.stateLabel,
+        summary: view.summary,
+        explanation: view.explanation,
+        action: view.action,
+        factsKey,
+        hasConflict,
+        deviceOtherId,
+        checkedMatches,
+      };
+    }),
+  );
+
+  if (!snapshot.hasConflict && comparing) {
+    setComparing(false);
+  }
+
   const triggerRef = useRef<HTMLButtonElement>(null);
   const compareButton = useRef<HTMLDivElement>(null);
   const trigger = () => triggerRef.current;
@@ -84,15 +121,15 @@ export function DraftIndicator({
   const check = async () => {
     if (checking) return;
     setChecking(true);
-    const edit = draft?.edit ?? 0;
-    const epoch = root.authLock.epoch();
+    const edit = root.stores.drafts.getState().drafts[draftId]?.edit ?? 0;
+    const authEpoch = root.authLock.epoch();
     try {
       const result = await root.connection.drafts.checkSave(draftId);
       // A sign-in that ended while the read was out: the sign-in flow takes
       // over, and the check says nothing. Only the root's own auth state says
       // so (#5429); a failed read alone does not.
       const signedOut =
-        epoch !== root.authLock.epoch() || root.authLock.state.getState().phase !== "active";
+        authEpoch !== root.authLock.epoch() || root.authLock.state.getState().phase !== "active";
       setChecked(result === "saved" || signedOut ? null : { edit, result });
     } finally {
       setChecking(false);
@@ -120,8 +157,8 @@ export function DraftIndicator({
     </span>
   );
   let actions: ReactNode;
-  if (view.key !== "none") {
-    if (view.action === "check")
+  if (snapshot.key !== "none") {
+    if (snapshot.action === "check")
       actions = act(
         "check",
         checking ? "Checking…" : "Check again",
@@ -130,31 +167,37 @@ export function DraftIndicator({
         },
         { disabled: checking },
       );
-    else if (view.action === "storage")
+    else if (snapshot.action === "storage")
       actions = act("storage", "Open Storage", () => {
         setEpoch((n) => n + 1);
         root.stores.ui.getState().openSettings("storage");
       });
-    else if (view.action === "compare")
+    else if (snapshot.action === "compare")
       actions = act("compare", "Compare drafts", () => setComparing(true));
-    else if (view.action === "other_version")
+    else if (snapshot.action === "other_version")
       actions = act("other_version", "Open other version", () => {
         setEpoch((n) => n + 1);
-        openOtherVersion(root, draft!.deviceConflict!.otherId, draftId);
+        const otherId = snapshot.deviceOtherId;
+        if (otherId) void openOtherVersion(root, otherId, draftId);
       });
   }
-  const facts: StatusIndicatorFact[] = view.key === "none" ? [] : [...view.facts];
-  if (view.key === "unconfirmed" && checked && checked.edit === draft?.edit)
-    facts.push({ key: "Checked", value: CHECKED[checked.result] });
+  const baseFacts = useMemo<readonly StatusIndicatorFact[]>(
+    () => (snapshot.key !== "none" && snapshot.factsKey ? JSON.parse(snapshot.factsKey) : []),
+    [snapshot.key, snapshot.factsKey],
+  );
+  const facts: StatusIndicatorFact[] =
+    snapshot.key === "unconfirmed" && checked && snapshot.checkedMatches
+      ? [...baseFacts, { key: "Checked", value: CHECKED[checked.result] }]
+      : [...baseFacts];
 
   return (
     <span
       className="contents"
       data-draft-indicator=""
-      data-draft-save={view.key}
+      data-draft-save={snapshot.key}
       data-draft-id={draftId}
-      data-draft-summary={view.key === "none" ? undefined : view.summary}
-      data-device-conflict={view.key === "device_conflict" ? "" : undefined}
+      data-draft-summary={snapshot.key === "none" ? undefined : snapshot.summary}
+      data-device-conflict={snapshot.key === "device_conflict" ? "" : undefined}
     >
       <StatusIndicator
         key={epoch}
@@ -163,23 +206,23 @@ export function DraftIndicator({
         announce={false}
         returnFocus={trigger}
         triggerRef={triggerRef}
-        summary={view.key === "none" ? "" : view.summary}
+        summary={snapshot.key === "none" ? "" : snapshot.summary}
         operations={
-          view.key === "none"
+          snapshot.key === "none"
             ? []
             : [
                 {
                   id: draftId,
-                  state: view.state,
-                  stateLabel: view.stateLabel,
-                  explanation: view.explanation,
+                  state: snapshot.state!,
+                  stateLabel: snapshot.stateLabel,
+                  explanation: snapshot.explanation,
                   facts,
                   actions,
                 },
               ]
         }
       />
-      {comparing && draft?.conflict ? (
+      {comparing && snapshot.hasConflict ? (
         <CompareDrafts
           draftId={draftId}
           onClose={() => {
@@ -193,4 +236,4 @@ export function DraftIndicator({
       ) : null}
     </span>
   );
-}
+});

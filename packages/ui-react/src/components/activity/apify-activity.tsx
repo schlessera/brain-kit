@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Button } from "@schlessera/brain-ui-kit";
 import type { ApifySettingsRead } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -10,7 +10,11 @@ import { ApifySpendBody } from "../settings/apify-view.js";
  * charges are not final, from the same owner read as Settings. Shown only
  * where Apify has something to say; agents and hosts without it see nothing.
  */
-export function ApifyActivity({ only }: { only: "unresolved" | "today" }) {
+export const ApifyActivity = memo(function ApifyActivity({
+  only,
+}: {
+  only: "unresolved" | "today";
+}) {
   const root = useBrainUiRoot();
   const [read, setRead] = useState<ApifySettingsRead | null>(null);
   const [prevRoot, setPrevRoot] = useState(root);
@@ -67,4 +71,4 @@ export function ApifyActivity({ only }: { only: "unresolved" | "today" }) {
       </div>
     </section>
   );
-}
+});

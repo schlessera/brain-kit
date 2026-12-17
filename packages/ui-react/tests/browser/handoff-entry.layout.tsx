@@ -283,10 +283,14 @@ for (const c of cases) {
         flushSync(() => root.stores.ui.getState().setSessionPanelOpen(true));
         await settle();
       }
-      const more = [
-        ...document.querySelectorAll<HTMLElement>(`button[aria-label="More for ${SESSION.title}"]`),
-      ].find(visible)!;
-      expect(more, "the row offers its overflow").toBeTruthy();
+      const findMore = () =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            `button[aria-label="More for ${SESSION.title}"]`,
+          ),
+        ].find(visible);
+      await expect.poll(findMore, { message: "the row offers its overflow" }).toBeTruthy();
+      const more = findMore()!;
       more.click();
       await settle();
       const menu = document.querySelector<HTMLElement>(
@@ -304,10 +308,12 @@ for (const c of cases) {
         const { ui: root, socket } = await mount(c.width, c.height, c.theme, unavailable);
         flushSync(() => root.stores.ui.getState().setPaletteOpen(true));
         await settle();
-        const entry = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((row) =>
-          row.textContent?.includes("Continue on another backend"),
-        )!;
-        expect(entry, "the palette offers the entry").toBeTruthy();
+        const findEntry = () =>
+          [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((row) =>
+            row.textContent?.includes("Continue on another backend"),
+          );
+        await expect.poll(findEntry, { message: "the palette offers the entry" }).toBeTruthy();
+        const entry = findEntry()!;
         const why = [...entry.querySelectorAll<HTMLElement>("span")].find(
           (s) => s.textContent === COPY[count],
         )!;
@@ -371,11 +377,12 @@ for (const width of [1280, 320])
     opener.focus();
     const handoffId = "h-ithaca-entry-0001";
     flushSync(() => root.stores.handoff.getState().open(SESSION.id, handoffId));
+    await expect
+      .poll(() => host!.querySelector('[role="dialog"][aria-modal="true"]'), {
+        message: "real handoff review opens",
+      })
+      .not.toBeNull();
     await settle();
-    expect(
-      host!.querySelector('[role="dialog"][aria-modal="true"]'),
-      "real handoff review opens",
-    ).not.toBeNull();
     root.stores.chat.getState().setSessionBackend("ogygia", "pi");
     root.stores.chat.getState().addUserMessage("ogygia", "Review the mast and yard.", "typed");
     flushSync(() => root.stores.handoff.getState().noteCreated(handoffId, "ogygia", true));

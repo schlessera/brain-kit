@@ -2,7 +2,15 @@ import { TurnTiming } from "./turn-timing.js";
 import { HygieneFinding, HygieneReviewStrip, useHygieneReview } from "./hygiene-review.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Activity as ActivityIcon, RefreshCw } from "../icons.js";
 import type {
@@ -44,9 +52,9 @@ import {
   googleChoiceAllows,
   type GoogleReadChoice,
 } from "../../lib/tool-approval.js";
-import { useActiveChatTainted } from "../chat/chat-policy.js";
+import { useActiveChatTainted } from "../chat/chat-policy-state.js";
 import { useUIStore } from "../../stores/ui-store.js";
-import { formatRelativeTime } from "../chat/tool-views.js";
+import { formatRelativeTime } from "../../lib/format-time.js";
 import { RollupCards } from "./activity-rollups.js";
 import { ApifyActivity } from "./apify-activity.js";
 import { LiveRow, RunRow } from "./activity-run-list.js";
@@ -55,10 +63,20 @@ import { IntentCard, intentWhen } from "./activity-views.js";
 import { focusAfterDecision, isEditableTarget, singleKey } from "../../lib/single-key.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { PushToggle } from "./push-toggle.js";
-import { ActivityReportSheet, type ActivityReportRequest } from "./activity-report.js";
-import { SettingsPanel } from "../settings/settings-panel.js";
+import type { ActivityReportRequest } from "./activity-report.js";
+import { LazySettingsPanel } from "../layout/lazy-panels.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
+
+const ActivityReportSheet = eagerLazyChunk(() =>
+  import("./activity-report.js").then((m) => ({ default: m.ActivityReportSheet })),
+);
+const OFFSCREEN_HISTORY_STYLE: CSSProperties = {
+  contentVisibility: "auto",
+  containIntrinsicSize: "auto 68px",
+};
 
 /**
  * The Actions surface (D37): one queue, three lenses — `needs you` (pending
@@ -285,31 +303,41 @@ export function ActivityPage() {
   );
   // Rows that replace a card in place: an answer's outcome, including a
   // confirmed snooze, whose card has moved under Later.
-  const receiptIds = Object.keys(outcomes).filter((id) => {
-    // Hide the matching row even if its terminal Action has left the mirror.
-    // The authoritative receipt and Done note stay in the inbox store.
-    if (
-      hygiene.read.review.status === "paused" &&
-      hygiene.read.review.pauseReason?.retiredActionId === id
-    )
-      return false;
-    // Other hygiene receipts retain their existing dedicated presentation.
-    if (
-      (inboxItems[id]?.queue === "actions" && (inboxItems[id] as InboxActionItem).hygiene) ||
-      inboxItems[id]?.queue === "queue" ||
-      openDecisions.some((d) => d.id === id)
-    )
-      return false;
-    const o = outcomes[id];
-    return (
-      !snoozedDecisions.some((d) => d.id === id) ||
-      (o?.kind === "receipt" && o.status === "snoozed")
-    );
-  });
+  const retiredActionId =
+    hygiene.read.review.status === "paused"
+      ? hygiene.read.review.pauseReason?.retiredActionId
+      : undefined;
+  const receiptIds = useMemo(
+    () =>
+      Object.keys(outcomes).filter((id) => {
+        // Hide the matching row even if its terminal Action has left the mirror.
+        // The authoritative receipt and Done note stay in the inbox store.
+        if (retiredActionId !== undefined && retiredActionId === id) return false;
+        // Other hygiene receipts retain their existing dedicated presentation.
+        if (
+          (inboxItems[id]?.queue === "actions" && (inboxItems[id] as InboxActionItem).hygiene) ||
+          inboxItems[id]?.queue === "queue" ||
+          openDecisions.some((d) => d.id === id)
+        )
+          return false;
+        const o = outcomes[id];
+        return (
+          !snoozedDecisions.some((d) => d.id === id) ||
+          (o?.kind === "receipt" && o.status === "snoozed")
+        );
+      }),
+    [outcomes, retiredActionId, inboxItems, openDecisions, snoozedDecisions],
+  );
   const busy = Object.keys(inFlight).length > 0;
   const stable = useStableOrder(sortedOpen, receiptIds, busy);
-  const rankOf = new Map(
-    stable.order.filter((id) => openDecisions.some((d) => d.id === id)).map((id, i) => [id, i + 1]),
+  const rankOf = useMemo(
+    () =>
+      new Map(
+        stable.order
+          .filter((id) => openDecisions.some((d) => d.id === id))
+          .map((id, i) => [id, i + 1]),
+      ),
+    [stable.order, openDecisions],
   );
   function decisionContext(item: InboxActionItem, compact: boolean): DecisionContext {
     return {
@@ -325,48 +353,55 @@ export function ActivityPage() {
     const token = ++request.current;
     const current = () => token === request.current;
     setError(null);
+    // Coalesce snapshot fetches settling in the same microtask turn into one
+    // commit without blocking earlier responses on slower or optional endpoints.
+    let pendingFlush = false;
+    const pendingUpdates: Array<() => void> = [];
+    const enqueue = (update: () => void) => {
+      pendingUpdates.push(update);
+      if (pendingFlush) return;
+      pendingFlush = true;
+      queueMicrotask(() => {
+        pendingFlush = false;
+        const batch = pendingUpdates.splice(0);
+        if (!current()) return;
+        for (const apply of batch) apply();
+      });
+    };
     api
       .activityRuns({ limit: 100 })
-      .then((runs) => {
-        if (current()) setRuns(runs);
-      })
-      .catch((err) => {
-        if (current()) setError(err instanceof Error ? err.message : String(err));
-      });
+      .then((runs) => enqueue(() => setRuns(runs)))
+      .catch((err) => enqueue(() => setError(err instanceof Error ? err.message : String(err))));
     api
       .activityRollups(7)
-      .then((rollups) => {
-        if (current()) setRollups(rollups);
-      })
+      .then((rollups) => enqueue(() => setRollups(rollups)))
       .catch(() => {});
     // A stale table is only a warning while refreshes are failing. Older
     // servers have no pricing route, so a rejection remains a quiet state.
     api
       .pricingState()
-      .then((s) => {
-        if (current()) setPricingStale(Boolean(s.stale && s.error));
-      })
-      .catch(() => {
-        if (current()) setPricingStale(false);
-      });
+      .then((s) => enqueue(() => setPricingStale(Boolean(s.stale && s.error))))
+      .catch(() => enqueue(() => setPricingStale(false)));
     // Read here, never when a report opens: a report names the server's
     // release and commit only when this authorized read already succeeded.
     api
       .status()
       .then((s) => {
-        if (!current()) return;
         const sw = s.software;
-        setSoftware(
-          sw && typeof sw.release === "string" && typeof sw.sourceCommit === "string" ? sw : null,
+        enqueue(() =>
+          setSoftware(
+            sw && typeof sw.release === "string" && typeof sw.sourceCommit === "string" ? sw : null,
+          ),
         );
       })
-      .catch(() => {
-        if (current()) setSoftware(null);
-      });
+      .catch(() => enqueue(() => setSoftware(null)));
     void loadInbox();
   }, [api, loadInbox]);
 
+  const previousRoot = useRef(root);
   useEffect(() => {
+    if (previousRoot.current === root) return;
+    previousRoot.current = root;
     setRuns(null);
     setRollups(null);
     setError(null);
@@ -406,14 +441,14 @@ export function ActivityPage() {
     return () => window.removeEventListener("hashchange", applyHash);
   }, []);
 
-  function showDetail(runId: string | null) {
+  const showDetail = useCallback((runId: string | null) => {
     setDetailRunId(runId);
     const target = runId ? `#/activity/${encodeURIComponent(runId)}` : "#/activity";
     if (window.location.hash !== target) {
       // window-qualified: `history` is the run list in this scope.
       window.history.replaceState(null, "", target);
     }
-  }
+  }, []);
 
   // Live open roots from the stream override/extend the REST snapshot.
   const liveRoots = useMemo(() => {
@@ -477,20 +512,22 @@ export function ActivityPage() {
   // before rows already listed takes its place among them, not the top.
   const history = [...ended, ...restHistory].sort((a, b) => b.startedAt - a.startedAt);
 
-  function openRun(row: {
-    runId: string;
-    origin: string;
-    sessionId?: string | null;
-    running?: boolean;
-  }) {
-    if (row.origin === "session" && row.sessionId) {
-      // Chat is the residence — a session run opens its session.
-      setActiveSession(row.sessionId);
-      setActiveView("chat");
-      return;
-    }
-    showDetail(row.runId);
-  }
+  const openRun = useCallback(
+    (row: { runId: string; origin: string; sessionId?: string | null; running?: boolean }) => {
+      if (row.origin === "session" && row.sessionId) {
+        // Chat is the residence — a session run opens its session.
+        setActiveSession(row.sessionId);
+        setActiveView("chat");
+        return;
+      }
+      showDetail(row.runId);
+    },
+    [setActiveSession, setActiveView, showDetail],
+  );
+
+  const reportRunRow = useCallback((row: ActivityRunSummary) => {
+    setReport({ runId: row.runId, run: row, from: "row" });
+  }, []);
 
   /** An inbox tap routes like any run row: chat for session runs, detail otherwise. */
   function openIntent(intent: ActivityIntent) {
@@ -888,7 +925,7 @@ export function ActivityPage() {
       {/* Hosted here like GraphPage does: the chat page (the usual host) is
           hidden while this view is active, so the staleness deep-link below
           needs its own panel mount. */}
-      <SettingsPanel open={settingsPanelOpen} onClose={() => setSettingsPanelOpen(false)} />
+      <LazySettingsPanel open={settingsPanelOpen} onClose={() => setSettingsPanelOpen(false)} />
       {/* The list column. Below `laptop:` it is the whole page and an open
           detail replaces it; from `laptop:` it is 360px beside the detail. */}
       <section
@@ -1236,6 +1273,7 @@ export function ActivityPage() {
                           run={run}
                           selected={run.runId === detailRunId}
                           onOpen={openRun}
+                          lifecycle={streamedLifecycles[run.runId] ?? run.lifecycle ?? null}
                         />
                       ))}
                     </div>
@@ -1303,16 +1341,19 @@ export function ActivityPage() {
                       <p className="text-xs text-muted-foreground/70">No recorded runs yet.</p>
                     ) : (
                       <div className="space-y-1">
-                        {history.map((run) => (
-                          <RunRow
+                        {history.map((run, idx) => (
+                          <div
                             key={run.runId}
-                            run={run}
-                            selected={run.runId === detailRunId}
-                            onOpen={openRun}
-                            onReport={(row) =>
-                              setReport({ runId: row.runId, run: row, from: "row" })
-                            }
-                          />
+                            style={idx >= 12 ? OFFSCREEN_HISTORY_STYLE : undefined}
+                          >
+                            <RunRow
+                              run={run}
+                              selected={run.runId === detailRunId}
+                              onOpen={openRun}
+                              onReport={reportRunRow}
+                              lifecycle={streamedLifecycles[run.runId] ?? run.lifecycle ?? null}
+                            />
+                          </div>
                         ))}
                       </div>
                     )}
@@ -1396,7 +1437,15 @@ export function ActivityPage() {
       </div>
 
       {report && (
-        <ActivityReportSheet request={report} server={software} onClose={() => setReport(null)} />
+        <LazyChunkBoundary
+          label="activity-report"
+          variant="dialog"
+          title="Activity report"
+          message="Couldn’t load the report dialog. Retry when back online."
+          onDismiss={() => setReport(null)}
+        >
+          <ActivityReportSheet request={report} server={software} onClose={() => setReport(null)} />
+        </LazyChunkBoundary>
       )}
 
       {/* The evidence rail, `wide:` only: the run's trace as a record, and

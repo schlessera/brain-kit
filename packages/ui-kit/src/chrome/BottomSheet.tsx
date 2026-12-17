@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { IconButton } from "../primitives/IconButton.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { color, font, accent } from "../tokens.js";
+import { color, font, accent } from "../var-tokens.js";
 
 /**
  * The modal surface for a single decision: a dismissal reason, a share intake,

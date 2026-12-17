@@ -9,7 +9,7 @@ import {
 import { getDomain } from "tldts";
 import { Overlay } from "../chrome/Overlay.js";
 import { classifyLink } from "../links.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { parseUntrusted, inlineText, type Block, type Inline } from "./untrusted-markdown.js";
 
 /**

@@ -637,6 +637,15 @@ const CITATION_EXCEPTIONS: Record<string, CitationException> = {
     "cron writing spans with no principal; it now sets one",
   "docs/decisions/session-principals.md|src/index.ts:44-45":
     "root exports of bumpSessionsEpoch, which was removed",
+  "docs/decisions/answer-delivery.md|packages/ui-react/src/components/chat/message-bubble.tsx":
+    "message-bubble.tsx now delegates to message-bubble-view.tsx for lazy chat slots; const [endedDismissed lives in message-bubble-view.tsx",
+  "docs/decisions/design-kit/follow-ups.md|packages/ui-react/src/components/chat/message-bubble.tsx":
+    'message-bubble.tsx now delegates to message-bubble-view.tsx for lazy chat slots; payload?.block.kind === "suggestions" lives in message-bubble-view.tsx',
+  "docs/decisions/design-kit/links.md|packages/ui-react/src/components/chat/brain-markdown.tsx": {
+    reason:
+      "brain-markdown.tsx now delegates to brain-markdown-view.tsx for lazy markdown fallback; a: ({ and withTextProcessing live in brain-markdown-view.tsx",
+    occurrences: 2,
+  },
 };
 
 /** Every markdown file under `docs/`, including plans and investigations. */

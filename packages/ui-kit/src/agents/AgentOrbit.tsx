@@ -3,7 +3,7 @@ import { warnOnce } from "../internal/dev.js";
 import { layoutOrbit, type OrbitSize } from "../internal/orbit-layout.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { StatusDot } from "../primitives/StatusDot.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { RunState, Tone } from "../types.js";
 
 /** State rings, never completion: needs you, running, ended. No orbit spins. */

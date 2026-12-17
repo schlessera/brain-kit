@@ -10,7 +10,7 @@ import {
   type GhostSpec,
 } from "../internal/GhostText.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 /**

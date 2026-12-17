@@ -283,6 +283,8 @@ export "./internal/google-operations" (./src/google/index.ts)
   calendarQuery
   calendarRange
   calendarReadOperations
+  calendarRespondChoice
+  calendarRespondComment
   calendarScopeFor
   classifyGoogleCall
   contentGmailDraft

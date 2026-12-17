@@ -1,5 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { Field, initials, type GitHubPerson } from "./shared.js";
 
 /**

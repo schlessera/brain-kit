@@ -40,16 +40,26 @@ export interface StorageFormat {
   /** A day: "20 Jul". */
   day: (at: number) => string;
 }
-const parts = (at: number, timeZone?: string) =>
-  Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+function dateFormatter(timeZone?: string): Intl.DateTimeFormat {
+  const key = timeZone ?? "";
+  let fmt = dateFormatters.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-GB", {
       day: "numeric",
       month: "short",
       hour: "2-digit",
       minute: "2-digit",
       hourCycle: "h23",
       timeZone,
-    })
+    });
+    dateFormatters.set(key, fmt);
+  }
+  return fmt;
+}
+const parts = (at: number, timeZone?: string) =>
+  Object.fromEntries(
+    dateFormatter(timeZone)
       .formatToParts(at)
       .map((part) => [part.type, part.value]),
   );

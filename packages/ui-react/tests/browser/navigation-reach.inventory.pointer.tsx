@@ -25,6 +25,9 @@ for (const width of [320, 390, ...DESKTOP])
           expect(s.host.querySelector("[data-palette]"), "no hidden modal below 480").toBeNull();
           return;
         }
+        await expect
+          .poll(() => paletteRows(s).length, { message: "palette rows loaded" })
+          .toBeGreaterThan(0);
         const rows = paletteRows(s);
         expect([...rows].sort(), `the palette at ${width} lists the routed commands`).toEqual(
           [...PALETTE_ROWS].sort(),
