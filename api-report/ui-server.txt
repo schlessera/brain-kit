@@ -2730,6 +2730,7 @@ signatures (every public export and the types it is made of)
             offset: number;
             sentAt?: number;
         } | null;
+        recordsOtherText?(sessionId: string, text: string): boolean;
         recordUnknownHandoff?(sessionId: string): Promise<boolean>;
         findHandoff?(handoffId: string): string | null;
         addSessionCost?(sessionId: string, costUsd: number): void;

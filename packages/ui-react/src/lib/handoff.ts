@@ -227,8 +227,12 @@ export function failedAsk(
     )
       return null;
     if (requestId && messages[index]!.requestId !== requestId) return null;
-    const first = !messages.slice(0, index).some((message) => message.role === "user");
-    return { ask: messages[index]!, first };
+    // Earlier failed attempts of the same request (a Retry that failed again) are that request, not another one.
+    const ask = messages[index]!;
+    const first = !messages
+      .slice(0, index)
+      .some((message) => message.role === "user" && message.content !== ask.content);
+    return { ask, first };
   }
   return null;
 }
@@ -240,5 +244,19 @@ export function failedAsk(
  */
 export function withoutFailedAsk(messages: readonly ChatMessage[]): ChatMessage[] {
   const last = messages.map((message) => message.role).lastIndexOf("user");
-  return last >= 0 ? messages.slice(0, last) : [...messages];
+  if (last < 0) return [...messages];
+  const text = messages[last]!.content;
+  let end = last;
+  // An earlier attempt of the same request that failed too (a Retry that failed again) leaves with it.
+  for (;;) {
+    const ask = messages
+      .slice(0, end)
+      .map((message) => message.role)
+      .lastIndexOf("user");
+    if (ask < 0 || messages[ask]!.content !== text) break;
+    const between = messages.slice(ask + 1, end);
+    if (!between.every((message) => message.role === "assistant" && message.failure)) break;
+    end = ask;
+  }
+  return messages.slice(0, end);
 }

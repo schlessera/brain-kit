@@ -166,10 +166,19 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
       await refuse("This server cannot retain the original request for Retry.");
       return;
     }
+    // A Retry-on destination's first message stays one when retried (#5692): its row says so live, as replay will.
+    let retried: { offset: number; sentAt?: number } | null = null;
+    if (reserved.request)
+      try {
+        retried = catalog.retriedMessage?.(msg.sessionId, msg.failedTurnId) ?? null;
+      } catch {
+        retried = null;
+      }
     host.sendMessage(ws, {
       ...reserved.receipt,
       ...(reserved.request
         ? {
+            ...(retried ? { retried } : {}),
             ...(files?.length ? { files } : {}),
             text: reserved.request.text,
             attachmentCount: reserved.request.attachments?.length ?? 0,
@@ -190,15 +199,7 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
         ...(attachmentFiles?.length ? { attachmentFiles } : {}),
         replayPrompt: reserved.prompt,
         isRetry: true,
-        // A Retry-on destination's first message stays one when retried (#5692).
-        ...(() => {
-          try {
-            const retried = catalog.retriedMessage?.(msg.sessionId, msg.failedTurnId);
-            return retried ? { retried } : {};
-          } catch {
-            return {};
-          }
-        })(),
+        ...(retried ? { retried } : {}),
         // The original's own send time, kept with it (#5692); absent when it was retained without one.
         ...(reserved.original?.sentAt !== undefined ? { sentAt: reserved.original.sentAt } : {}),
       });

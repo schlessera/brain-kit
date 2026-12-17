@@ -408,6 +408,7 @@ async function harness(options: { piTakesImages?: boolean } = {}) {
       { type: "server_hello" }
     >,
     script,
+    histories,
     uploadMany,
     vanishPi: () => {
       roster.armed = true;
@@ -853,6 +854,8 @@ test("Retry of a Retry-on destination's failed first turn replays its framed ima
   );
   const receipt = await h.retrySource(failed.sessionId, failed.retryOfTurnId!, "retry-destination");
   expect(receipt.state, JSON.stringify(receipt)).toBe("accepted");
+  // The live row of the resent message is the retried one too, as its replay will be.
+  expect(receipt.retried).toEqual({ offset: 0, sentAt: source.sentAt! });
   await until(() => h.starts.pi.length === 2);
   expect(h.starts.pi[1]!.prompt).toBe(h.starts.pi[0]!.prompt);
   expect(h.starts.pi[1]!.attachments).toEqual(h.starts.pi[0]!.attachments);
@@ -970,4 +973,76 @@ test("a replayed failure of another proven turn never takes the retained request
     ]).at(-1)!.retryOfTurnId;
   expect(replay("turn-of-another-request")).toBeUndefined();
   expect(replay(source.failedTurnId)).toBe(source.failedTurnId);
+});
+
+test("a transcript that merged an earlier message into the failed one's row is not proof that it was first", async () => {
+  const h = await harness();
+  const source = await h.failedChat({
+    profile: "claude",
+    earlier: "Who called the council?",
+    text: "Draft a pre-call brief.",
+  });
+  // As a transcript that merges consecutive user entries replays them: one row holding both.
+  h.histories.set(source.sessionId, [
+    { role: "user", content: "Who called the council?\n\nDraft a pre-call brief.", toolCalls: [] },
+    { role: "assistant", content: "", toolCalls: [] },
+  ]);
+  const merged = await h.retryOn({
+    handoffId: "h-council-20",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(merged).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  // A transcript that lost the earlier message entirely is not proof either: the host recorded it.
+  h.histories.set(source.sessionId, [
+    { role: "user", content: "Draft a pre-call brief.", toolCalls: [] },
+    { role: "assistant", content: "", toolCalls: [] },
+  ]);
+  const lost = await h.retryOn({
+    handoffId: "h-council-21",
+    sourceSessionId: source.sessionId,
+    failedTurnId: source.failedTurnId,
+    providerId: "pi",
+  });
+  expect(lost).toMatchObject({ type: "error", code: "HANDOFF_REJECTED" });
+  expect(h.starts.pi).toHaveLength(0);
+});
+
+test("a first message whose Retry failed again is still the chat's first, and goes over verbatim", async () => {
+  const h = await harness();
+  const source = await h.failedChat({ profile: "claude", text: "Summon the council." });
+  h.script.failNext.add("claude");
+  const seen = h.frames.length;
+  const receipt = await h.retrySource(source.sessionId, source.failedTurnId, "retry-fails-again");
+  expect(receipt.state).toBe("accepted");
+  let again: { retryOfTurnId?: string } | undefined;
+  await until(() => {
+    again = h.frames
+      .slice(seen)
+      .find((f) => f.type === "result" && f.sessionId === source.sessionId) as typeof again;
+    return again !== undefined;
+  });
+  expect(again!.retryOfTurnId).toBeDefined();
+  await until(
+    () =>
+      (
+        h.t.app.db
+          .query("SELECT turn_id FROM retry_requests WHERE session_id = ?")
+          .get(source.sessionId) as { turn_id: string } | null
+      )?.turn_id === again!.retryOfTurnId,
+  );
+  await until(() =>
+    h.frames
+      .slice(seen)
+      .some((f) => f.type === "status" && f.status === "idle" && f.sessionId === source.sessionId),
+  );
+  const answer = await h.retryOn({
+    handoffId: "h-council-22",
+    sourceSessionId: source.sessionId,
+    failedTurnId: again!.retryOfTurnId!,
+    providerId: "pi",
+  });
+  expect(answer.type, JSON.stringify(answer)).toBe("result");
+  expect(h.starts.pi[0]!.prompt).toBe("Summon the council.");
 });

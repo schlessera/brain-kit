@@ -2585,6 +2585,13 @@ export const serverRetryReceiptSchema = z.looseObject({
   attachmentCount: z.number().int().min(0).optional(),
   source: optionalMessageSource,
   thinkingLevel: thinkingLevelSchema.optional().catch(undefined),
+  retried: z
+    .looseObject({
+      offset: z.number().int().nonnegative(),
+      sentAt: z.number().int().nonnegative().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 }) satisfies z.ZodType<ServerRetryReceipt>;
 
 export const serverHandoffDraftSchema = z.looseObject({

@@ -19801,6 +19801,10 @@ signatures (every public export and the types it is made of)
         attachmentCount?: number;
         source?: MessageSource;
         thinkingLevel?: ThinkingLevel;
+        retried?: {
+            offset: number;
+            sentAt?: number;
+        };
     }
   ServerSafetyHistory (packages/ui-sdk/src/safety.ts)
     export type ServerSafetyHistory = z.infer<typeof serverSafetyHistorySchema>;

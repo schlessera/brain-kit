@@ -89,6 +89,18 @@ export function saveMessageSource(
   }).immediate();
 }
 
+/**
+ * Whether the session recorded a user message with any text but `text` (#5692): a Retry-on is sent verbatim only
+ * when the request, or a Retry of it, is all the chat ever sent.
+ */
+export function recordsOtherText(db: Database, sessionId: string, text: string): boolean {
+  return (
+    db
+      .query("SELECT 1 FROM message_sources WHERE session_id = ? AND text_hash != ? LIMIT 1")
+      .get(sessionId, messageTextHash(text)) !== null
+  );
+}
+
 export function saveEffectiveThinkingLevel(
   db: Database,
   sessionId: string,

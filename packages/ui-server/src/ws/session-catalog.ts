@@ -42,7 +42,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { stateRoomObservationSchema } from "@schlessera/brain-ui-sdk/schemas";
 
-import { attachMessageSources } from "./message-sources.js";
+import { attachMessageSources, recordsOtherText } from "./message-sources.js";
 import { loadLocalExchanges, type LocalExchangeRecord } from "./local-exchanges.js";
 
 import { loadConversation } from "./conversation-storage.js";
@@ -450,6 +450,8 @@ export interface SessionCatalog {
    * starts and when it was first sent, so a Retry of that turn records the same. Null for any other message.
    */
   retriedMessage?(sessionId: string, turnId: string): { offset: number; sentAt?: number } | null;
+  /** Whether the session recorded a user message with any text but `text` (#5692, `recordsOtherText`). */
+  recordsOtherText?(sessionId: string, text: string): boolean;
   /** Mark such a destination as holding Google data from an unknown account. Settles false when not stored. */
   recordUnknownHandoff?(sessionId: string): Promise<boolean>;
   /** The destination already created for a handoff key, or null. */
@@ -1493,6 +1495,10 @@ export function createSessionCatalog(
       if (uncertain !== undefined)
         prints.push({ kind: "gap", key: "delivery_unknown", windows: null, recordedAt: uncertain });
       return { marks, prints };
+    },
+
+    recordsOtherText(sessionId, text) {
+      return recordsOtherText(db(), sessionId, text);
     },
 
     retriedMessage(sessionId, turnId) {

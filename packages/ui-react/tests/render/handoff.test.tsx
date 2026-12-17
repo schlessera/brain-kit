@@ -27,6 +27,7 @@ import { TurnError } from "../../src/components/chat/turn-error.js";
 import { HandoffSheet } from "../../src/components/chat/handoff-sheet.js";
 import { HandoffCard, sentAtLabel } from "../../src/components/chat/handoff-links.js";
 import { retryLength } from "../../src/components/chat/handoff-sheet.js";
+import { failedAsk, withoutFailedAsk } from "../../src/lib/handoff.js";
 import { clockTime } from "../../src/lib/format-time.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
@@ -1816,5 +1817,72 @@ describe("a retried first message (#5692)", () => {
       "This chat only knows what is in this card and the message below.",
     );
     expect(screen.q.getByText("Draft a pre-call brief.")).toBeTruthy();
+  });
+});
+
+describe("a request that failed again on Retry (#5692)", () => {
+  const LIMIT = { errorClass: "rate_limit", status: 429, message: "You've hit your weekly limit" };
+  const failed = (): ChatMessage => ({ ...message("assistant", ""), failure: LIMIT });
+
+  test("is one request: the draft leaves out every failed attempt of it, and it is still the chat's first", () => {
+    const messages = [
+      message("user", "Summon the council."),
+      failed(),
+      message("user", "Summon the council."),
+      failed(),
+    ];
+    expect(withoutFailedAsk(messages)).toEqual([]);
+    expect(failedAsk(messages, messages[3]!.id)).toMatchObject({ first: true });
+    const later = [
+      message("user", "Who called the council?"),
+      message("assistant", "Telemachus."),
+      ...messages,
+    ];
+    expect(withoutFailedAsk(later).map((m) => m.content)).toEqual([
+      "Who called the council?",
+      "Telemachus.",
+    ]);
+    expect(failedAsk(later, later[5]!.id)).toMatchObject({ first: false });
+  });
+
+  test("a resent Retry-on first message reads as the retried one live, as its replay will", async () => {
+    const { root, socket } = setup();
+    const first: ChatMessage = {
+      ...message("user", "Summon the council."),
+      source: "handoff",
+      retried: { offset: 0, sentAt: 1_000 },
+    };
+    const failure: ChatMessage = { ...failed(), retryOfTurnId: "turn-dst" };
+    act(() => {
+      root.stores.chat.getState().setActiveSession("dst");
+      root.stores.chat.getState().setMessages("dst", [first, failure]);
+    });
+    act(() => {
+      root.connection.retryTurn("turn-dst");
+    });
+    const sent = socket
+      .frames()
+      .filter((f) => f.type === "retry_turn")
+      .at(-1)!;
+    act(() =>
+      socket.deliver({
+        type: "retry_receipt",
+        sessionId: "dst",
+        requestId: sent.requestId,
+        state: "accepted",
+        text: "Summon the council.",
+        source: "handoff",
+        retried: { offset: 0, sentAt: 1_000 },
+      }),
+    );
+    await flush();
+    const resent = root.stores.chat
+      .getState()
+      .buffers.dst!.messages.filter((m) => m.role === "user")
+      .at(-1)!;
+    expect(resent).toMatchObject({
+      content: "Summon the council.",
+      retried: { offset: 0, sentAt: 1_000 },
+    });
   });
 });

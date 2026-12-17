@@ -1157,6 +1157,11 @@ export interface ServerRetryReceipt extends SessionScoped {
   attachmentCount?: number;
   source?: MessageSource;
   thinkingLevel?: ThinkingLevel;
+  /**
+   * With `text` (additive; #5692): the retried message is a Retry-on destination's first message, as
+   * `SessionHistoryMessage.retried` replays it.
+   */
+  retried?: { offset: number; sentAt?: number };
 }
 
 // --- Server -> Client ---

@@ -459,18 +459,35 @@ export async function startHandoff(
     // Where the source stood, so its forward marker keeps its place as the
     // source continues. Unreadable history is not a reason to refuse.
     let sourceTurns: number | null = null;
+    /** Every user message the source replays is the retained request, or a Retry of it. */
+    let onlyRequest = false;
     try {
       const sourceBackend = await host.registry.getBackendForSession(sourceBackendId);
       const history = await sourceBackend.getHistory(handoff.sourceSessionId);
       await host.historySettled();
-      sourceTurns = host
+      const asks = host
         .prepareHistory(handoff.sourceSessionId, history)
-        .filter((message) => message.role === "user").length;
+        .filter((message) => message.role === "user");
+      sourceTurns = asks.length;
+      onlyRequest =
+        retained !== null &&
+        asks.length > 0 &&
+        asks.every((message) => message.content === retained!.request.text);
     } catch {
       /* the marker goes at the end */
     }
-    // Only a chat's first message goes over verbatim: any later one needs the earlier chat's context reviewed.
-    if (verbatim && sourceTurns !== 1)
+    // Only a chat's first message goes over verbatim: any later one needs the earlier chat's context reviewed. Proven
+    // by content, never by a count: a transcript may merge consecutive messages into one row, and the host's own
+    // record of what was sent must hold nothing else either.
+    let recordedOther = true;
+    try {
+      recordedOther = retained
+        ? (catalog.recordsOtherText?.(handoff.sourceSessionId, retained.request.text) ?? true)
+        : true;
+    } catch {
+      /* unreadable: not proven first */
+    }
+    if (verbatim && (!onlyRequest || recordedOther))
       return refuse(
         host,
         ws,

@@ -97,6 +97,8 @@ export function createTurnRetries(
         { requestId: msg.requestId, thinkingLevel: msg.thinkingLevel },
         msg.files,
       );
+      // A Retry-on destination's first message, resent, still reads as the retried one (#5692).
+      if (msg.retried) chat.markRetried(sessionId, msg.requestId, msg.retried);
       if (msg.attachmentCount) {
         const current = chatStore.getState().buffers[sessionId];
         const messages = [...current.messages];
