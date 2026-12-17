@@ -347,6 +347,10 @@ export "." (./src/index.ts)
   ItemCard
   type ItemCardAction
   type ItemCardProps
+  KEEP_IN_BRAIN_SHARE_OPTION
+  KeepInBrainForm
+  type KeepInBrainFormProps
+  type KeepInBrainState
   LAYERS
   Label
   type LabelProps
@@ -506,6 +510,8 @@ export "." (./src/index.ts)
   type ScheduleItem
   ScheduleList
   type ScheduleListProps
+  ScratchFileNotice
+  type ScratchFileNoticeProps
   ScreenBody
   type ScreenBodyProps
   ScreenHeader
@@ -680,6 +686,7 @@ export "." (./src/index.ts)
   googleOperationWords
   googleUnknownCount
   invisibleSegments
+  keepInBrainPath
   markupBytesLabel
   markupNotes
   markupReceiptRows
@@ -3322,6 +3329,41 @@ signatures (every public export and the types it is made of)
         notice?: ReactNode;
         children?: ReactNode;
     }
+  KEEP_IN_BRAIN_SHARE_OPTION (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    const KEEP_IN_BRAIN_SHARE_OPTION: {
+        readonly hint: "Copy it out of scratch before it is cleared";
+        readonly label: "Keep in brain…";
+    };
+  KeepInBrainForm (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export function KeepInBrainForm(p: KeepInBrainFormProps): import("react").JSX.Element;
+  KeepInBrainFormProps (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export interface KeepInBrainFormProps {
+        source: string;
+        folder: string;
+        name: string;
+        state: KeepInBrainState;
+        onFolderChange: (folder: string) => void;
+        onNameChange: (name: string) => void;
+        onKeep: () => void;
+        onReplace: () => void;
+        onCancel: () => void;
+        onOpen?: () => void;
+    }
+  KeepInBrainState (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export type KeepInBrainState = {
+        kind: "editing";
+    } | {
+        kind: "saving";
+    } | {
+        kind: "exists";
+    } | {
+        kind: "refused";
+        message: string;
+    } | {
+        kind: "kept";
+        path: string;
+        note?: string;
+    };
   LAYERS (packages/ui-kit/src/var-tokens.ts)
     const LAYERS: {
         readonly banner: 50;
@@ -4424,6 +4466,13 @@ signatures (every public export and the types it is made of)
         groups?: ScheduleGroup[];
         timeWidth?: number;
     }
+  ScratchFileNotice (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export function ScratchFileNotice({ days = 7, onKeep }: ScratchFileNoticeProps): import("react").JSX.Element;
+  ScratchFileNoticeProps (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export interface ScratchFileNoticeProps {
+        days?: number;
+        onKeep: () => void;
+    }
   ScreenBody (packages/ui-kit/src/chrome/ScreenBody.tsx)
     export function ScreenBody(p: ScreenBodyProps): import("react").JSX.Element;
   ScreenBodyProps (packages/ui-kit/src/chrome/ScreenBody.tsx)
@@ -5421,6 +5470,8 @@ signatures (every public export and the types it is made of)
   highlyRestrictive (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
   invisibleSegments (packages/ui-kit/src/google/reveal-invisibles.ts)
     export function invisibleSegments(text: string): InvisibleSegment[];
+  keepInBrainPath (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export function keepInBrainPath(folder: string, name: string): string;
   markupBytesLabel (packages/ui-kit/src/images/markup-bytes.ts)
     export function markupBytesLabel(bytes: number): string;
   markupNotes (packages/ui-kit/src/images/markup.ts)
