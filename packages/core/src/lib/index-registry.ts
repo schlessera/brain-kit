@@ -29,7 +29,7 @@ import {
 } from "./generated-regions.js";
 import { frontmatterLength } from "./document-parts.js";
 import { writeFileSafely } from "./safe-path.js";
-import { getMarkdownFiles } from "./indexer.js";
+import { getMarkdownFiles } from "./indexer/scan.js";
 import type { Taxonomy } from "./taxonomy.js";
 
 export const REGISTRY_REGION = "registry";

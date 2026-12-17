@@ -1,7 +1,12 @@
 import { z } from "zod";
-import { defineModule, type ModuleManifest, repoRelativePathSchema } from "@schlessera/brain";
+import {
+  type AuditIssue,
+  defineModule,
+  type HygieneContext,
+  type ModuleManifest,
+  repoRelativePathSchema,
+} from "@schlessera/brain";
 
-import { checkOpportunityStages } from "./pipeline.js";
 import { jobsSettings, scoringSourceSchema } from "./settings.js";
 import { SOURCES } from "./types.js";
 import { boardNameSchema } from "./board-selection.js";
@@ -53,6 +58,10 @@ export const configSchema = z
   .strict();
 
 export type JobsConfig = z.infer<typeof configSchema>;
+
+// Core loads this manifest in every brain process; the pipeline check loads only when an audit runs it.
+const checkOpportunityStages = async (ctx: HygieneContext<JobsConfig>): Promise<AuditIssue[]> =>
+  (await import("./pipeline.js")).checkOpportunityStages(ctx);
 
 // Annotated so the public signature report records the manifest type.
 const jobsModule: ModuleManifest<JobsConfig> = defineModule({

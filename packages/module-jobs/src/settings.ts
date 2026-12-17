@@ -7,18 +7,22 @@ import {
   type ModuleSettingsField,
   type ModuleSettingsMigrationPlan,
 } from "@schlessera/brain";
-import { safeResolve } from "@schlessera/brain/module";
-import { parseFrontmatter } from "@schlessera/brain/module";
 import { parseScoringConfig, scoreMaxes } from "./score.js";
 import { getAdapterOptions } from "./boards.js";
 
-// The source-span parser serves only the one-time scoring migration. The
-// manifest builds these settings in every brain process, and
-// `ModuleSettings.migration.plan` is synchronous, so `yaml` loads on the
-// migration's first call through `require` rather than at import.
+// The source-span parser and `@schlessera/brain/module` helpers serve only the
+// one-time scoring migration. The manifest builds these settings in every brain
+// process, and `ModuleSettings.migration.plan` is synchronous, so both load on
+// the migration's first call through `require` rather than at import.
+const moduleRequire = createRequire(import.meta.url);
 let yamlModule: typeof import("yaml") | undefined;
 const loadYaml = (): typeof import("yaml") =>
-  (yamlModule ??= createRequire(import.meta.url)("yaml") as typeof import("yaml"));
+  (yamlModule ??= moduleRequire("yaml") as typeof import("yaml"));
+let brainModuleHelpers: typeof import("@schlessera/brain/module") | undefined;
+const loadBrainModule = (): typeof import("@schlessera/brain/module") =>
+  (brainModuleHelpers ??= moduleRequire(
+    "@schlessera/brain/module",
+  ) as typeof import("@schlessera/brain/module"));
 
 // Preserve parser input, including numeric coercion, odd match values, both
 // forms and unknown keys. The engine remains the final validator; no defaults
@@ -352,6 +356,7 @@ export function planScoringMigration(
   root: string,
   config: { criteria: string; scoring?: unknown },
 ): ModuleSettingsMigrationPlan {
+  const { safeResolve, parseFrontmatter } = loadBrainModule();
   const path = safeResolve(root, config.criteria);
   if (!path) throw new Error("Criteria document escapes the brain root; no changes made");
   const before = readFileSync(path, "utf8");

@@ -1,4 +1,4 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import { createElement, lazy, type ComponentProps, type ComponentType } from "react";
 
 /**
  * A lazy chunk that could not be downloaded. After a deploy, the chunk names
@@ -13,15 +13,44 @@ export class StaleChunkError extends Error {
   }
 }
 
-/** `lazy()`, with every load failure marked as a stale chunk. */
+/**
+ * `lazy()`, with every load failure marked as a stale chunk and a `.preload()`
+ * hook so already-preloaded chunks render synchronously without suspending.
+ */
 export function lazyChunk<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
-): LazyExoticComponent<T> {
-  return lazy(() =>
-    load().catch((error: unknown) => {
-      throw new StaleChunkError(error);
-    }),
-  );
+): ComponentType<ComponentProps<T>> & { preload(): Promise<void> } {
+  let resolved: T | null = null;
+  let pending: Promise<{ default: T }> | null = null;
+
+  const start = () => {
+    if (!pending) {
+      pending = load()
+        .then((mod) => {
+          resolved = mod.default;
+          return mod;
+        })
+        .catch((error: unknown) => {
+          throw new StaleChunkError(error);
+        });
+    }
+    return pending;
+  };
+
+  const Lazy = lazy(start);
+
+  function Chunk(props: ComponentProps<T>) {
+    if (resolved) return createElement(resolved, props);
+    return createElement(Lazy, props);
+  }
+  Chunk.preload = (): Promise<void> =>
+    start().then(
+      () => {},
+      () => {
+        if (!resolved) pending = null;
+      },
+    );
+  return Chunk;
 }
 
 // What browsers and bundlers say when a dynamic import fails, for failures
