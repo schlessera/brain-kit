@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DEADLINE_FACTOR_ENV, deadlineFactor, watchdogMs } from "../../../scripts/test-deadlines.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const CUPS = "/var/snap/cups/common/run/cups.sock";
@@ -12,8 +13,9 @@ const WALK_CONTROL = "/opt/odysseus-var-fixture/inherited/walk-control.sock";
 const FILE_BOUND_CONTROL = "/opt/odysseus-file-bound/walk-control.sock";
 // The fixture's own deadline, inside the test's. A fixture that has not exited
 // by then is killed, and the test fails naming the phase it was in rather than
-// timing out with nothing to show (#3545).
-const FIXTURE_DEADLINE_MS = 165_000;
+// timing out with nothing to show (#3545). It sits above the fixture's own
+// baseline walk budget, which follows the host's filesystem (#5316).
+const FIXTURE_DEADLINE_MS = watchdogMs(420_000);
 
 /** A stream's text so far, and all of it once the stream ends. */
 function collect(stream: ReadableStream<Uint8Array>) {
@@ -71,7 +73,13 @@ test("all worker profiles hide every /var socket while explicit runtime files st
         join(ROOT, "scripts/test-network-child-preload.ts"),
         join(import.meta.dir, "fixtures/worker-var-sockets.ts"),
       ],
-      { cwd: ROOT, env: { PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "pipe" },
+      // The fixture's phase watchdogs scale with this run's deadline factor.
+      {
+        cwd: ROOT,
+        env: { PATH: "/usr/bin:/bin", [DEADLINE_FACTOR_ENV]: String(deadlineFactor()) },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
     );
     const out = collect(child.stdout),
       err = collect(child.stderr);
@@ -171,4 +179,4 @@ test("all worker profiles hide every /var socket while explicit runtime files st
     rmSync(root, { recursive: true, force: true });
     rmSync(source, { recursive: true, force: true });
   }
-}, 180_000);
+}, 450_000);
