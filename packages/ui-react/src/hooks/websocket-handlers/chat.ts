@@ -3,10 +3,11 @@ import {
   HOST_TIMEOUT_OUTCOME_DETAIL,
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { hostStopToolOutput } from "../../lib/host-stop.js";
+import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   ASK_USER_FORM_INPUT_SCHEMA,
+  isAskDeferredOutput,
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -107,7 +108,18 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...(msg.role === "assistant" && msg.journal ? { journal: msg.journal } : {}),
     // The failure that ended the turn (#575), drawn as it was live.
     ...(msg.role === "assistant" && msg.failure
-      ? { failure: msg.failure, retryOfTurnId: msg.retryOfTurnId }
+      ? {
+          failure: msg.failure,
+          retryOfTurnId: msg.retryOfTurnId,
+          ...(msg.retryOfTurnId && msg.retrySentAt !== undefined
+            ? { retrySentAt: msg.retrySentAt }
+            : {}),
+          ...(msg.retryOfTurnId && msg.retryText !== undefined ? { retryText: msg.retryText } : {}),
+        }
+      : {}),
+    // A Retry-on destination's first message (#5692), within its own text.
+    ...(msg.role === "user" && msg.retried && msg.retried.offset <= msg.content.length
+      ? { retried: msg.retried }
       : {}),
     // The runtime's own note that the turn stopped (#3356): a status, never
     // the agent's words, and never a fresh alert on replay.
@@ -182,7 +194,40 @@ function answerWithheld(tc: SessionHistoryMessage["toolCalls"][number]): boolean
   return tc.outputCut === true && tc.output === undefined && !tc.isError;
 }
 
+/**
+ * A card whose ask returned the deferred result (#5691). Drawn as ended, with
+ * Send as message, until the host re-sends it as still awaiting or a later
+ * message carries its answer (`joinAskAnswers`).
+ */
+function deferredExchange(exchange: AskUserExchange): AskUserExchange {
+  const {
+    answers: _a,
+    annotations: _n,
+    notes: _o,
+    order: _r,
+    unchanged: _u,
+    formAnswers: _f,
+    visibleNodes: _v,
+    cancelled: _c,
+    ...rest
+  } = exchange;
+  return { ...rest, deferred: true, terminal: true };
+}
+
 function reconstructAskUserExchanges(
+  toolCalls: SessionHistoryMessage["toolCalls"],
+): AskUserExchange[] | undefined {
+  const built = reconstructAskExchanges(toolCalls);
+  if (!built) return undefined;
+  return built.map((exchange) => {
+    const call = toolCalls.find((tc) => tc.id === exchange.requestId);
+    return call && !call.isError && isAskDeferredOutput(call.output)
+      ? deferredExchange(exchange)
+      : exchange;
+  });
+}
+
+function reconstructAskExchanges(
   toolCalls: SessionHistoryMessage["toolCalls"],
 ): AskUserExchange[] | undefined {
   const exchanges: AskUserExchange[] = [];
@@ -466,17 +511,26 @@ export const chatFrameHandlers = {
   },
   tool_result: (msg, context) => {
     // A tool the host cut short shows the host's stop, not the runtime's
-    // refusal text (#4565); the model already received that text as written.
+    // refusal text (#4565), and a tool whose result is the host relay's
+    // refusal shows the host's account (#5690); the model already received
+    // that text as written.
     context.state.setToolResult(
       context.key,
       msg.toolUseId,
-      msg.hostStop ? hostStopToolOutput(msg.hostStop) : msg.output,
+      msg.hostStop
+        ? hostStopToolOutput(msg.hostStop)
+        : msg.hostRefusal
+          ? hostRefusalToolOutput(msg.hostRefusal)
+          : msg.output,
       msg.isError,
       msg.policyChange,
       msg.hostStop,
     );
     // A subagent's step that caused a session-grant card: the grant list reads again (#5215).
     context.state.noteGoogleGrantCallResult(context.key, msg.toolUseId);
+    // A question whose grace window passed: its card awaits the answer (#5691).
+    if (!msg.isError && isAskDeferredOutput(msg.output))
+      context.state.deferAskExchange(context.key, msg.toolUseId);
     // Once the agent receives the ask_user tool result, the exchange is
     // complete — drop any leftover ask_user UI state.
     const chat = context.buffer();
@@ -492,6 +546,7 @@ export const chatFrameHandlers = {
   // The request frame's turn is the binding the answer must carry (#910).
   ask_user_request: (msg, context) => {
     context.state.setAskUserRequest(context.key, msg.requestId, msg.questions, context.frameTurnId);
+    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   ask_user_list_request: (msg, context) => {
     const { prompt, scale, items, allowSkip, notes } = msg;
@@ -507,6 +562,7 @@ export const chatFrameHandlers = {
       },
       context.frameTurnId,
     );
+    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   ask_user_rank_request: (msg, context) => {
     const { prompt, items, cutoff } = msg;
@@ -516,6 +572,7 @@ export const chatFrameHandlers = {
       { prompt, items, ...(cutoff !== undefined ? { cutoff } : {}) },
       context.frameTurnId,
     );
+    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   ask_user_form_request: (msg, context) => {
     context.state.setAskUserFormRequest(
@@ -524,6 +581,7 @@ export const chatFrameHandlers = {
       formSpecFromInput({ prompt: msg.prompt, nodes: msg.nodes }),
       context.frameTurnId,
     );
+    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   result: (msg, context) => {
     if (
@@ -534,6 +592,7 @@ export const chatFrameHandlers = {
       )
     )
       context.state.setStateRoom(context.key, msg.stateRoom);
+    if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
     // The host's hard turn limit ended it (#3356): the conversation says so,
     // and its open questions say why they closed.
     const timedOut =
@@ -542,6 +601,9 @@ export const chatFrameHandlers = {
     // questions it closed, name that instead of an unexplained end.
     const hostStop =
       msg.outcome === "cancelled" ? hostStopFromOutcomeDetail(msg.outcomeDetail) : undefined;
+    // A later turn ended: the chat's earlier deferred questions are no longer
+    // answerable as themselves (#5691), as the host ends them.
+    if (context.frameTurnId) context.state.endAwaitingQuestions(context.key, context.frameTurnId);
     // Only a result that names its turn can say why that turn's questions closed.
     context.state.endTurnQuestions(
       context.key,
@@ -603,7 +665,7 @@ export const chatFrameHandlers = {
         msg.failure !== undefined,
       );
     }
-    if (failed) context.state.setRetryHandle(context.key, msg.retryOfTurnId);
+    if (failed) context.state.setRetryHandle(context.key, msg.retryOfTurnId, msg.retrySentAt);
     context.resyncIfNeeded(msg.sessionId);
   },
   // Receipts are connection-wide: they never reach a session's demux.
@@ -704,12 +766,15 @@ export const chatFrameHandlers = {
     });
     if (msg.append) {
       context.state.appendMessages(context.key, converted);
+      context.state.joinAskAnswers(context.key);
     } else {
       // First (replacing) chunk = fresh authoritative transcript. Cancel any
       // pending reconnect resync so we don't redundantly re-fetch it, and
       // mark this session cold-resumed so idle-status handling doesn't loop.
       context.state.setMessages(context.key, converted);
+      context.state.joinAskAnswers(context.key);
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
+      if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
       context.markHistoryReplaced(context.key);
     }
     if (context.key !== null) {

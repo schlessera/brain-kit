@@ -34,7 +34,11 @@ import {
 import { decidePiToolPermission } from "./permission-gate.js";
 import { pendingPiAdmission, revalidatePiAdmission, forgetPiAdmission } from "./tool-admission.js";
 import { workspaceWriteRefusal } from "@schlessera/brain-host-runtime";
-import { safetyAdmissionRefusal } from "@schlessera/brain-ui-sdk/server";
+import {
+  readAdmissionSafety,
+  reportSafetyRefusal,
+  safetyAdmissionRefusal,
+} from "@schlessera/brain-ui-sdk/server";
 
 import { syncPiAuth } from "./session-storage.js";
 import type { TurnContext } from "./turn-context.js";
@@ -204,8 +208,19 @@ async function fileObservation(
   ) {
     throw new Error("Native file observation has no matching granted operation");
   }
+  // After the file operation (`read_end`, `write_end`) it already happened, so a
+  // safety failure says what it did stands; the cause texts say nothing ran (#5711).
+  const afterEffect = phase === "read_end" || phase === "write_end";
+  const settled = <T>(read: () => T): T => {
+    try {
+      return read();
+    } catch (error) {
+      if (afterEffect) throw new Error(SAFETY_UNSETTLED_AFTER_EFFECT);
+      throw error;
+    }
+  };
   const safety = context.turn.bridge?.admissionSafety,
-    before = safety?.read();
+    before = settled(() => readAdmissionSafety(safety));
   const observed = observeFile(input.path);
   if (!observed) throw new Error("Native file observation is outside the worker file view");
   if (phase === "read_start")
@@ -218,12 +233,22 @@ async function fileObservation(
     await nativeVersions.beginWrite(observed.key);
   } else await nativeVersions.finishWrite(observed.key, observed.version);
   executed(msg).phases.add(phase as string);
-  for (const pending of safety?.pendingRecording?.(before, context.turn.signal ?? undefined) ?? [])
-    await pending;
+  try {
+    for (const pending of safety?.pendingRecording?.(before, context.turn.signal ?? undefined) ??
+      [])
+      await pending;
+  } catch (error) {
+    if (afterEffect) throw new Error(SAFETY_UNSETTLED_AFTER_EFFECT);
+    throw error;
+  }
   const unavailable = safetyAdmissionRefusal(safety, before);
-  if (unavailable) throw new Error(unavailable);
+  if (unavailable) throw new Error(afterEffect ? SAFETY_UNSETTLED_AFTER_EFFECT : unavailable);
   return { ok: true };
 }
+
+/** A safety check that failed after a native file operation ran (#5711): what it did stands. */
+export const SAFETY_UNSETTLED_AFTER_EFFECT =
+  "Safety recording could not be confirmed after this call ran, so its result is withheld. Whatever it changed stands; read the file again before changing it.";
 
 /** Writes the worker's refreshed native login back to the host's store. */
 async function syncAuth(
@@ -261,6 +286,10 @@ async function permission(
     live,
   } = context;
   admitTool(msg.toolName);
+  // A question of this turn deferred its answer (#5691): nothing outside its
+  // batch runs, and a batch of such refusals ends the worker's turn.
+  const deferred = turnContext.askDeferral?.refusal(msg.toolCallId);
+  if (deferred) return { behavior: "deny", message: deferred.reason, terminate: true };
   if (isCompletedAutonomousToolCall(turnContext.autonomous, msg.toolName, msg.input)) {
     return {
       behavior: "deny",
@@ -276,7 +305,7 @@ async function permission(
   if (application && bridge.applyBrain) {
     // Exact application authorization belongs to the server route.
     const safety = bridge.admissionSafety,
-      before = safety?.read();
+      before = readAdmissionSafety(safety);
     await bridge.inputSafety?.begin(msg.toolCallId, msg.toolName, msg.input);
     live();
     return permit(msg, bridge, context, { behavior: "allow" }, () =>
@@ -657,6 +686,31 @@ export function createPiWorkerRpcDispatcher(
     // never allowed, it discharges the call's result obligation. A rejection
     // proves nothing (#3812).
     const permission = msg.method === "permission" && safety?.refused ? safety : undefined;
+    // Every safety admission refusal a call gets before it runs is reported once,
+    // here, with its exact text, whatever raised it and whether or not a collector
+    // is attached (#5711). A file check after the operation ran is no admission refusal.
+    const reportable =
+      ["permission", "admission", "lock", "fileObservation"].includes(msg.method) &&
+      !(
+        msg.method === "fileObservation" &&
+        (msg.input.phase === "read_end" || msg.input.phase === "write_end")
+      );
+    const report = (reason: unknown) => {
+      if (reportable) reportSafetyRefusal(context.turn.bridge, msg.toolCallId, reason);
+    };
+    const reported = <T>(outcome: Promise<T>): Promise<T> =>
+      outcome.then(
+        (answer) => {
+          const decision = answer as { behavior?: string; message?: unknown } | null;
+          if (decision?.behavior === "deny") report(decision.message);
+          return answer;
+        },
+        (error) => {
+          const cause = error instanceof DeniedBeforeLiveError ? error.cause : error;
+          report(cause instanceof Error ? cause.message : null);
+          throw error;
+        },
+      );
     const done = permission?.trackHook?.(msg.toolCallId);
     const refuse = <T>(outcome: Promise<T>): Promise<T> =>
       (!permission
@@ -690,9 +744,11 @@ export function createPiWorkerRpcDispatcher(
       const answer = handler(msg, bridge, context);
       return result && safety
         ? answer.catch((error) => keepResultLoss(safety, msg, error))
-        : refuse(answer);
+        : refuse(reported(answer));
     } catch (error) {
-      return result && safety ? keepResultLoss(safety, msg, error) : refuse(Promise.reject(error));
+      return result && safety
+        ? keepResultLoss(safety, msg, error)
+        : refuse(reported(Promise.reject(error)));
     }
   };
 }

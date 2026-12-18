@@ -1,6 +1,7 @@
 import {
   PROPOSE_POLICY_CHANGE_CONTRACT,
   PROPOSE_POLICY_CHANGE_INPUT_SCHEMA,
+  isAskDeferredPayload,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   APIFY_TOOL_CONTRACTS,
@@ -19,7 +20,9 @@ import {
   handleInboxTool,
   handleReadAttachment,
   handleReferenceTool,
+  handleRequestSecret,
   handleWebTool,
+  REQUEST_SECRET_CONTRACT,
 } from "@schlessera/brain-ui-sdk/server";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -132,6 +135,8 @@ export interface PiBridgeToolOptions {
     /** The host Gmail tools (#4207). */
     google?: boolean;
     calendarTools?: CalendarRoster;
+    /** The secret capture card (#5703), in sessions opened with it. */
+    secretTools?: boolean;
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
@@ -167,6 +172,7 @@ export function piBridgeToolNames(capabilities?: PiBridgeToolOptions["capabiliti
   if (capabilities?.web) for (const contract of WEB_TOOL_CONTRACTS) names.add(contract.name);
   if (capabilities?.github) for (const contract of GITHUB_TOOL_CONTRACTS) names.add(contract.name);
   for (const contract of googleContracts(capabilities)) names.add(contract.name);
+  if (capabilities?.secretTools) names.add(REQUEST_SECRET_CONTRACT.name);
   return names;
 }
 
@@ -217,6 +223,11 @@ export function createRequestImageMaskTool(
 
 export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinition[] {
   const { brainPath, turn, capabilities } = options;
+  /** Note an ask that deferred its answer, so the turn's later calls are refused (#5691). */
+  const deferral = <T>(id: string, payload: T): T => {
+    if (isAskDeferredPayload(payload)) turn.askDeferral?.deferred(id);
+    return payload;
+  };
 
   const askUser = {
     name: ASK_USER_TOOL_NAME,
@@ -228,7 +239,11 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
         throw new Error("The host does not support ask_user in this session.");
       }
       const parsed = ASK_USER_INPUT_SCHEMA.parse(input);
-      const payload = await handleAskUser(parsed, turn.bridge, id);
+      const payload = deferral(
+        id,
+        await handleAskUser(parsed, turn.bridge, id, turn.askDeferral?.options),
+      );
+      if ("deferred" in payload) return textResult(JSON.stringify(payload), payload);
       const details: AskUserResult = {
         answers: payload.answers,
         ...(payload.annotations ? { annotations: payload.annotations } : {}),
@@ -255,7 +270,10 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
         );
       }
       const parsed = ASK_USER_LIST_INPUT_SCHEMA.parse(input);
-      const payload = await handleAskUserList(parsed, turn.bridge, id);
+      const payload = deferral(
+        id,
+        await handleAskUserList(parsed, turn.bridge, id, turn.askDeferral?.options),
+      );
       return textResult(JSON.stringify(payload), payload);
     },
   } satisfies ToolDefinition;
@@ -278,7 +296,10 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
         );
       }
       const parsed = ASK_USER_RANK_INPUT_SCHEMA.parse(input);
-      const payload = await handleAskUserRank(parsed, turn.bridge, id);
+      const payload = deferral(
+        id,
+        await handleAskUserRank(parsed, turn.bridge, id, turn.askDeferral?.options),
+      );
       return textResult(JSON.stringify(payload), payload);
     },
   } satisfies ToolDefinition;
@@ -301,7 +322,10 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
         );
       }
       const parsed = ASK_USER_FORM_INPUT_SCHEMA.parse(input);
-      const payload = await handleAskUserForm(parsed, turn.bridge, id);
+      const payload = deferral(
+        id,
+        await handleAskUserForm(parsed, turn.bridge, id, turn.askDeferral?.options),
+      );
       return textResult(JSON.stringify(payload), payload);
     },
   } satisfies ToolDefinition;
@@ -548,6 +572,26 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
       parameters: toPiParameters(contract),
       async execute(id: string, input: unknown) {
         const result = await handleGoogleTool(contract.name, input, turn.bridge ?? {}, id);
+        if (result.isError) throw new Error(result.text);
+        return textResult(result.text);
+      },
+    });
+  // The secret capture card (#5703) runs on the host, which shows the card,
+  // stores what the owner enters and composes the result; a refusal is a tool
+  // error. Checked at execute time, like the mask editor: the tool set
+  // outlives the turn, and a turn with no grant surface has nobody to type.
+  if (capabilities?.secretTools)
+    tools.push({
+      name: REQUEST_SECRET_CONTRACT.name,
+      label: "Request secret",
+      description: REQUEST_SECRET_CONTRACT.description,
+      parameters: toPiParameters(REQUEST_SECRET_CONTRACT),
+      async execute(_id: string, input: unknown) {
+        if (turn.noGrantSurface || turn.posture === "voice")
+          throw new Error(
+            "This turn has no way to show anyone a card, so request_secret cannot be used in it.",
+          );
+        const result = await handleRequestSecret(input, turn.bridge ?? {});
         if (result.isError) throw new Error(result.text);
         return textResult(result.text);
       },

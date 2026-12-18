@@ -79,6 +79,15 @@ import type { ImportedTrack, TrackFormat, TrackSummary } from "@schlessera/brain
 import type { AskUserFormSpec } from "./tool-contracts/form.js";
 import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
+export {
+  LONG_CHAT_STEP_TOKENS,
+  CACHE_LIFETIME_FALLBACK_MS,
+  longChatStep,
+  longChatIdle,
+  longChatCopy,
+  approximateTokens,
+  longChatNotice,
+} from "./long-chat.js";
 
 /** One host observation from actual resumed-state admission, never live free space. */
 export interface StateRoomObservation {
@@ -86,6 +95,36 @@ export interface StateRoomObservation {
   allowanceBytes: number;
   /** Server wall-clock milliseconds when these bytes were measured. */
   observedAt: number;
+}
+
+/**
+ * How large a conversation's provider requests have become (#5695): one host
+ * observation at the end of a settled turn, never a live estimate.
+ */
+export interface ContextSizeObservation {
+  /**
+   * Prompt-side tokens (input + cache read + cache creation) of the final
+   * main-thread provider request of the last settled turn. A subagent's
+   * request is never the observation.
+   */
+  promptTokens: number;
+  /** Prompt-side tokens of the session's first main-thread provider request. */
+  baselineTokens: number;
+  /** Server wall-clock milliseconds when that turn settled. */
+  observedAt: number;
+  /**
+   * The provider cache lifetime last observed for this session, from the
+   * provider's cache-creation split. Absent means unreported; a client then
+   * uses {@link CACHE_LIFETIME_FALLBACK_MS}.
+   */
+  cacheLifetimeMs?: number;
+  /**
+   * How long before the frame was sent the observation was made, on the
+   * host's clock. A client places `observedAt` on its own clock with it
+   * (receipt time − `ageMs`), so a skewed device clock cannot call a warm
+   * cache expired. Absent: compare `observedAt` directly.
+   */
+  ageMs?: number;
 }
 
 export interface SessionScoped {
@@ -204,6 +243,37 @@ export interface NetworkApprovalOffer {
   suspendedGrant?: boolean;
   /** Untrusted-input classes active when this card revision was built. */
   classes?: string[];
+  /**
+   * True when this card may also save its exact destination as a standing
+   * recipient rule ("Always allow this host", additive, #5687). The choice is
+   * a two-step confirm: `network_rule_prepare` returns the review, and a
+   * `tool_approval` echoing it in `networkRule` publishes the rule.
+   */
+  recipientRule?: boolean;
+}
+
+/**
+ * The reviewed request a `tool_approval` echoes to save a Network card's
+ * destination as a standing recipient rule (additive, #5687): exactly the
+ * identity `network_rule_review` returned for that card.
+ */
+export interface NetworkRuleConfirm {
+  requestId: string;
+  reviewId: string;
+  reviewedBytesHash: string;
+}
+
+/**
+ * The rule a `network_rule_prepare` reviewed (additive, #5687): the confirm's
+ * own identity, the canonical (punycode, lower-case) `host:port` it allows,
+ * the selector kind saved, and when the review expires.
+ */
+export interface NetworkRuleReview extends NetworkRuleConfirm {
+  authority: string;
+  selector: "tunnel_authority" | "web_origin";
+  /** Present for a `web_origin` rule. */
+  scheme?: "http" | "https";
+  expiresAt: number;
 }
 
 /** One active network grant for a chat session (#3595). */
@@ -231,6 +301,20 @@ export interface ServerNetworkGrants {
   type: "network_grants";
   sessionId: string;
   grants: NetworkGrantView[];
+}
+
+/**
+ * Server → Client (additive, #5687): the answer to `network_rule_prepare`,
+ * sent only to the socket that asked. `review` is what the confirm shows and
+ * echoes; `refused` names why nothing can be saved. The card stays pending
+ * either way.
+ */
+export interface ServerNetworkRuleReview {
+  type: "network_rule_review";
+  toolUseId: string;
+  turnId?: string;
+  review?: NetworkRuleReview;
+  refused?: { code: string };
 }
 
 /** `error.code` for an ask answer the host refused because it carried no `submissionId`. */
@@ -263,6 +347,7 @@ export type ClientMessage =
   | ClientCancelRequest
   | ClientSessionResume
   | ClientApprovalResend
+  | ClientNetworkRulePrepare
   | ClientAskUserResponse
   | ClientAskUserCancel
   | ClientAskUserListResponse
@@ -435,6 +520,14 @@ export interface ClientChatMessage {
 
 /** Most characters a reviewed handoff summary may carry (#61). */
 export const HANDOFF_MAX_CHARS = 4000;
+
+/**
+ * What a handoff draft ends with when its source chat still awaits the answer
+ * to a deferred question (#5691): fixed words that quote nothing. The
+ * question does not move with the handoff.
+ */
+export const HANDOFF_UNANSWERED_NOTE =
+  "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
 /** Most brain files a handoff may reference (#61). */
 export const HANDOFF_MAX_REFERENCES = 8;
 /** Settled messages the deterministic fallback draft is built from (#61). */
@@ -445,6 +538,24 @@ export const HANDOFF_DRAFT_MESSAGES = 6;
  * client lists and sends the source's attachments only when it is present.
  */
 export const HANDOFF_ATTACHMENTS_CAPABILITY = "handoffAttachments";
+/**
+ * `server_hello` capability (additive; #5692): the host honors
+ * `chat_message.handoff.retryOfTurnId`, retrying a retained failed request on
+ * another profile. A client offers "Retry on <profile>" only when it is present.
+ */
+export const HANDOFF_RETRY_CAPABILITY = "handoffRetry";
+/**
+ * The line that follows a reviewed handoff and its references when the
+ * destination's first message also carries the source's retained failed
+ * request (#5692): the request's text starts after it.
+ */
+export const HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:";
+/**
+ * The host's refusal of a one-click Retry-on whose request was not the chat's first (#5692): the one refusal after
+ * which a client reviews instead. Any other refusal leaves the next click a one-click retry.
+ */
+export const HANDOFF_RETRY_NOT_FIRST =
+  "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
 /** The heading that opens a handoff's references block in its first message. */
 export const HANDOFF_REFERENCES_HEADING = "References:";
 
@@ -468,6 +579,35 @@ export interface HandoffRequest {
    * `capabilities.handoffAttachments`; a host without it ignores them.
    */
   attachmentRefs?: ChatAttachmentReference[];
+  /**
+   * Retry on another profile (additive; #5692): the source's retained failed
+   * turn, as its failure's `retryOfTurnId` names it. The destination's first
+   * message carries that retained request by server-side reference (its text,
+   * images, files and attachments), never resent by the client, so
+   * `HANDOFF_MAX_CHARS` does not apply to it. With an empty `chat_message.text`
+   * the message is the retained request alone, which the host accepts only
+   * when it was the source's first user message. Otherwise `text` is the
+   * reviewed handoff, and the retained request follows it and its references
+   * (`composeRetriedHandoffText`). No summary runs on the source for it. It
+   * consumes the retained request as `retry_turn` would, with `handoffId` as
+   * its request id: once either is accepted the other is refused. A
+   * destination refused before it exists releases the request again. Only
+   * with `capabilities.handoffRetry`.
+   */
+  retryOfTurnId?: string;
+}
+
+/**
+ * The first user message of a Retry-on destination that was reviewed
+ * (#5692): the handoff text as `composeHandoffText` made it, then
+ * `HANDOFF_RETRIED_HEADING`, then the retained request's text from `offset`.
+ */
+export function composeRetriedHandoffText(
+  handoffText: string,
+  retained: string,
+): { text: string; offset: number } {
+  const head = `${handoffText}\n\n${HANDOFF_RETRIED_HEADING}\n\n`;
+  return { text: `${head}${retained}`, offset: head.length };
 }
 
 /**
@@ -1044,6 +1184,12 @@ export interface ClientToolApproval {
   revision?: string;
   /** Explicit scope chosen on a tainted Network card (additive, #3595). */
   networkScope?: NetworkApprovalScope;
+  /**
+   * The confirm of "Always allow this host" on a Network card that offers
+   * `network.recipientRule` (additive, #5687): echoes the review
+   * `network_rule_review` returned. Never sent with `networkScope`.
+   */
+  networkRule?: NetworkRuleConfirm;
 }
 
 export interface ClientToolDenial {
@@ -1088,6 +1234,21 @@ export interface ClientApprovalResend {
   toolUseId: string;
 }
 
+/**
+ * Client → Server (additive, #5687): ask the host to review saving a pending
+ * Network card's destination as a standing recipient rule. The host answers
+ * this socket alone with `network_rule_review`. It saves nothing and leaves
+ * the card pending; only a `tool_approval` echoing the review publishes.
+ */
+export interface ClientNetworkRulePrepare {
+  type: "network_rule_prepare";
+  toolUseId: string;
+  /** Echo of the card's turnId. */
+  turnId?: string;
+  /** Echo of the card's `revision`; a stale one is refused. */
+  revision?: string;
+}
+
 /** Exact retry of a host-retained failed request. A repeated requestId never starts another turn. */
 export interface ClientRetryTurn {
   type: "retry_turn";
@@ -1116,6 +1277,11 @@ export interface ServerRetryReceipt extends SessionScoped {
   attachmentCount?: number;
   source?: MessageSource;
   thinkingLevel?: ThinkingLevel;
+  /**
+   * With `text` (additive; #5692): the retried message is a Retry-on destination's first message, as
+   * `SessionHistoryMessage.retried` replays it.
+   */
+  retried?: { offset: number; sentAt?: number };
 }
 
 // --- Server -> Client ---
@@ -1150,6 +1316,8 @@ export type ServerMessage =
   | ServerLocationRequest
   | ServerMaskRequest
   | ServerMarkupRequest
+  | ServerSecretRequest
+  | ServerSecretRequestClosed
   | ServerActivitySnapshot
   | ServerActivityDelta
   | ServerMessageBlocks
@@ -1174,7 +1342,8 @@ export type ServerMessage =
   | ServerChatRetired
   | ServerAttachmentRead
   | ServerLiveSettings
-  | ServerNetworkGrants;
+  | ServerNetworkGrants
+  | ServerNetworkRuleReview;
 
 /**
  * The frames `BrainUiClient` hands its consumer: every {@link ServerMessage}
@@ -1260,6 +1429,8 @@ export interface ServerSessionHistory extends SessionScoped {
   messages: SessionHistoryMessage[];
   /** Latest retained admission observation; replay is historical, not a new measurement. */
   stateRoom?: StateRoomObservation;
+  /** Latest retained context-size observation (#5695); absent means unknown. */
+  contextSize?: ContextSizeObservation;
   /**
    * Chunked replay: a large history is split into byte-bounded frames so one
    * oversized frame can't exceed the socket's per-message limit. The first
@@ -1350,6 +1521,25 @@ export interface SessionHistoryMessage {
   runtimeNotice?: RuntimeNotice;
   /** Host-held exact original request, present only on an eligible latest failure. */
   retryOfTurnId?: string;
+  /**
+   * With `retryOfTurnId` (additive; #5692): when the retained original was
+   * first sent, in epoch milliseconds. Absent when unknown.
+   */
+  retrySentAt?: number;
+  /**
+   * With `retryOfTurnId` (additive; #5692): the retained request's text, only when the user message replayed before
+   * this failure is not exactly it (a transcript that merged it with an earlier message). Absent otherwise.
+   */
+  retryText?: string;
+  /**
+   * On a Retry-on destination's first user message (additive; #5692): it
+   * carries a request that failed in its source chat. `offset` is where that
+   * request's text starts in `content`: 0 when the message is the request
+   * alone, sent verbatim, else past the reviewed handoff and
+   * `HANDOFF_RETRIED_HEADING`. `sentAt` is when the original was first sent,
+   * in epoch milliseconds; absent when unknown, never the retry's own time.
+   */
+  retried?: { offset: number; sentAt?: number };
   /**
    * On an `assistant` message: the host turn whose answer ends here
    * (additive; #964). Present only when the host observed this message
@@ -1502,6 +1692,14 @@ export interface ServerToolResult extends SessionScoped {
    * means the host did not stop the turn while the tool ran.
    */
   hostStop?: HostStopCause;
+  /**
+   * The host's account, in its own words, when this tool's result is a refusal by the turn's host inference relay
+   * (additive; #5690): the relay's own record shows it refused a model request while the tool was in progress, and the
+   * result repeats the relay's refusal. Display only: `output` is still the runtime's text (for a Claude turn,
+   * "Failed to authenticate. API Error: 403 …"), which the model received as written. Never set from the result
+   * text alone. Absent means no such refusal is bound to this result.
+   */
+  hostRefusal?: string;
 }
 
 export interface ServerToolApprovalRequest extends SessionScoped {
@@ -1623,8 +1821,15 @@ export interface ServerResultMessage {
   failure?: TurnFailure;
   /** Host-retained original request; absent when an exact retry is unavailable. */
   retryOfTurnId?: string;
+  /**
+   * With `retryOfTurnId` (additive; #5692): when the retained original was
+   * first sent, in epoch milliseconds. Absent when unknown.
+   */
+  retrySentAt?: number;
   /** This turn's actual admitted resumed-state observation; absent means unknown. */
   stateRoom?: StateRoomObservation;
+  /** The session's context size as this turn left it (#5695); absent means unknown. */
+  contextSize?: ContextSizeObservation;
 }
 
 /**
@@ -2142,6 +2347,34 @@ export interface CronJobStatus {
   lastStatus: "success" | "error" | "running" | null;
   lastDurationMs: number | null;
   lastError: string | null;
+  /**
+   * A job the container crontab was last emitted with, checked against its
+   * runs (#5714). Absent for a job not in that record and while checking is
+   * unavailable (`SystemStatus.cronScheduleCheck`).
+   */
+  schedule?: CronJobSchedule;
+}
+
+/** An expected job's schedule and whether it is being kept (#5714). */
+export interface CronJobSchedule {
+  /**
+   * The five-field schedule its crontab line carries; when two lines run the
+   * job on different schedules, both, separated by `; ` (and `unchecked`).
+   */
+  expression: string;
+  /** The IANA zone cron evaluates it in. */
+  timeZone: string;
+  /**
+   * `missed`: two or more due times at least an hour old have passed since
+   * the later of its last start and the emit time, with no run started.
+   * `unchecked`: its schedule or zone cannot be evaluated, or two crontab
+   * lines run it on different schedules; never missed and never on schedule.
+   */
+  state: "on_schedule" | "missed" | "unchecked";
+  /** When `missed`: the first due time with no run started. */
+  firstMissedAt?: number;
+  /** When `missed`: how many due times have passed since, that one included. */
+  missedCount?: number;
 }
 
 /**
@@ -2192,6 +2425,27 @@ export interface WorkerHostStatus {
    * governed turn can have changed the brain.
    */
   governed?: GovernedStatus;
+  /**
+   * Present while the latest maintenance attribute walk skipped directories
+   * in the brain that the server's user cannot list or search (#5700). Each
+   * walk replaces it, one that skips nothing removes it, and a launch that
+   * walks nothing leaves it unchanged.
+   */
+  unreadableSubtrees?: UnreadableSubtreesStatus;
+}
+
+/**
+ * Directories below the brain root the latest maintenance attribute walk
+ * skipped while collecting Git attributes (#5700): the launch ran, and their
+ * `.gitattributes` files applied to nothing. `paths` holds at most 20, in
+ * walk order, each brain-relative with the error that hid it; `more` counts
+ * the rest. In memory: after a restart the next walk reports it again.
+ */
+export interface UnreadableSubtreesStatus {
+  /** ISO time the launch's walk finished. */
+  checkedAt: string;
+  paths: Array<{ path: string; code: "EACCES" | "EPERM" }>;
+  more: number;
 }
 
 /**
@@ -2295,6 +2549,12 @@ export interface SystemStatus {
   software: { release: string; sourceCommit: string };
   lastSync: CronJobStatus | null;
   cronJobs: CronJobStatus[];
+  /**
+   * Whether scheduled jobs are checked for missed runs (#5714): unavailable
+   * until the crontab has been emitted with its record, so no job is then
+   * reported missed, and nothing is implied about whether they run.
+   */
+  cronScheduleCheck?: { available: boolean; emittedAt: number | null };
   activeSession: boolean;
   /**
    * What the server knows about the agent runtime. Typed here only for the
@@ -2330,7 +2590,13 @@ export type MessageSource =
   | "voice-dictate"
   | "voice-conversation"
   | "voice-context"
-  | "handoff";
+  | "handoff"
+  /**
+   * Host-written (#5691): the late answer to a question whose turn ended
+   * while it waited, sent by the host as the next turn's message. A client
+   * never sends it; the host reads it as `typed` when one does.
+   */
+  | "ask_answer";
 
 export type VoiceMode = "idle" | "dictate" | "conversation";
 
@@ -3436,9 +3702,17 @@ export interface ChatAttachmentReference {
  * a newer host adds reaches it unchanged (#5708); it shows one it does not know
  * as a plain file.
  */
-export type AttachmentKind = "pdf" | "text" | "track" | "image" | "archive" | "binary";
-/** Which reader applies. `none` means the agent has the file but no reader here. */
-export type AttachmentReader = "pdf" | "text" | "track" | "image" | "none";
+export type AttachmentKind =
+  | "pdf"
+  | "text"
+  | "track"
+  | "image"
+  /** A Word (.docx) document (#5702): a ZIP whose directory names its parts. Any other ZIP is `archive`. */
+  | "document"
+  | "archive"
+  | "binary";
+/** Which reader applies. `none` means the agent has the file but no reader here. `docx` since #5702. */
+export type AttachmentReader = "pdf" | "text" | "track" | "image" | "docx" | "none";
 
 /** `201` of `POST /api/drafts/:draftId/files`, and each entry of `Draft.files`. Stored is not read. */
 export interface AttachmentFile {
@@ -3476,6 +3750,14 @@ export const ATTACHMENT_READS_CAPABILITY = "attachmentReads";
  * client declares it, and refuses `request_image_markup` otherwise.
  */
 export const IMAGE_MARKUP_CAPABILITY = "imageMarkup";
+
+/**
+ * `client_hello` capability (#5703): this client shows the secret capture
+ * card for a `secret_request` and posts the owner's value to the host's
+ * secret request route. A host asks only when a connected client of the
+ * turn's principal declares it, and `request_secret` refuses otherwise.
+ */
+export const SECRET_CAPTURE_CAPABILITY = "secretCapture";
 
 /**
  * One recorded `read_attachment` call of a session (#3589): what the agent
@@ -3610,10 +3892,20 @@ export interface AskUserAnnotation {
  * Server → Client. The agent wants to ask the user 1-4 questions.
  * The client must reply with ClientAskUserResponse using the same requestId.
  */
-export interface ServerAskUserRequest extends SessionScoped {
+export interface ServerAskUserRequest extends SessionScoped, AskAwaiting {
   type: "ask_user_request";
   requestId: string;
   questions: AskUserQuestion[];
+}
+
+/**
+ * On a re-sent ask request (additive, #5691): the question deferred its
+ * answer. Its turn ended or is ending, and the card stays answerable as
+ * "awaiting your answer": an answer sent to it starts the session's next
+ * turn. Absent on a question still waiting inside its turn.
+ */
+export interface AskAwaiting {
+  awaiting?: true;
 }
 
 /**
@@ -3756,7 +4048,7 @@ export interface AskUserListSpec {
  * answered in one card. Reply with ClientAskUserListResponse (or
  * ClientAskUserCancel to dismiss) using the same requestId.
  */
-export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec {
+export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec, AskAwaiting {
   type: "ask_user_list_request";
   requestId: string;
 }
@@ -3790,7 +4082,7 @@ export interface AskUserRankSpec {
   cutoff?: number;
 }
 /** Reply with ClientAskUserRankResponse, or dismiss with ClientAskUserCancel. */
-export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec {
+export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec, AskAwaiting {
   type: "ask_user_rank_request";
   requestId: string;
 }
@@ -3939,6 +4231,54 @@ export interface ServerMarkupRequest extends SessionScoped {
    * the request is open and the source still has the hash the server bound.
    */
   sourcePath: string;
+}
+
+/**
+ * Server → Client (#5703). The agent called `request_secret`: show the masked
+ * capture card. Only the turn's principal's connections that declared
+ * {@link SECRET_CAPTURE_CAPABILITY} receive it.
+ *
+ * The value never travels on the socket. The browser posts it as
+ * `{ "value": "..." }` to `submitPath` (`POST`, relative to the API base, with
+ * this frame's `turnId` as a query parameter) and declines with a `POST` to
+ * `declinePath`. Only the host's human owner may store; the host composes the
+ * tool's result itself. The host sends `secret_request_closed` once the
+ * request is answered, declined or withdrawn, to every connection it sent
+ * the card to.
+ */
+export interface ServerSecretRequest extends SessionScoped {
+  type: "secret_request";
+  requestId: string;
+  /** The secret's name, `^[A-Z][A-Z0-9_]{0,63}$`. */
+  name: string;
+  /** One line from the agent: what the secret is for. Untrusted text. */
+  purpose: string;
+  /** The exact `https:` origins the secret will be bound to. */
+  origins: string[];
+  /** The header the host will place it in (`bearer`, `token`, `x-api-key`, ...). */
+  placement: string;
+  /**
+   * The binding of a secret the host already holds under this name, which
+   * storing replaces; null when there is none or the store could not say.
+   * Never a value.
+   */
+  existing: { origins: string[]; placement: string; updatedAt: string } | null;
+  /** Relative to the API base: `/secret-requests/<requestId>`. */
+  submitPath: string;
+  /** Relative to the API base: `/secret-requests/<requestId>/decline`. */
+  declinePath: string;
+}
+
+/**
+ * Server → Client (#5703). The secret request is over: the owner stored a
+ * value (`stored`), declined it (`declined`), or the host withdrew it
+ * because the turn ended or no client could answer (`withdrawn`). The card
+ * closes; it carries no value.
+ */
+export interface ServerSecretRequestClosed extends SessionScoped {
+  type: "secret_request_closed";
+  requestId: string;
+  outcome: "stored" | "declined" | "withdrawn";
 }
 
 /** Client → Server (#3975). The user closed the markup editor, or it could not run. */
@@ -5292,7 +5632,7 @@ export type {
   AskUserFormScaleAnswer,
   AskUserFormRankAnswer,
 } from "./tool-contracts/form.js";
-export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec {
+export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec, AskAwaiting {
   type: "ask_user_form_request";
   requestId: string;
 }

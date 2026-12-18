@@ -23,12 +23,15 @@ import type {
   TurnRetry,
   ThinkingLevel,
   StateRoomObservation,
+  ContextSizeObservation,
   TurnJournalSummary,
   ApprovalDisplay,
   HostStopCause,
   NetworkApprovalOffer,
   NetworkApprovalScope,
   NetworkGrantView,
+  NetworkRuleReview,
+  ServerNetworkRuleReview,
   ServerToolResolution,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
@@ -131,6 +134,16 @@ export interface ChatMessage {
   failure?: TurnFailure;
   /** Host-retained original request available for an exact retry. */
   retryOfTurnId?: string;
+  /** When that retained original was first sent (#5692); absent when unknown. */
+  retrySentAt?: number;
+  /** The retained request's text when the row before this failure is not exactly it (#5692). */
+  retryText?: string;
+  /**
+   * On a Retry-on destination's first user message (#5692): where the retried
+   * request starts in `content` (0 when it was sent verbatim), and when it was
+   * first sent.
+   */
+  retried?: { offset: number; sentAt?: number };
   /** Received live in this client; absent on history replay. */
   failureLive?: boolean;
   /**
@@ -309,6 +322,18 @@ export interface AskUserExchange {
    */
   endedBy?: "timeout" | "host_stop";
   /**
+   * The ask returned the deferred result (#5691): nobody answered within its
+   * grace window, so its turn ended without the answer. Rebuilt from history
+   * too, where the card reads as ended until the host re-sends it as awaiting.
+   */
+  deferred?: true;
+  /**
+   * The deferred question still takes an answer (#5691): Submit answers it,
+   * and the answer starts the chat's next turn. Cleared when a later ask in
+   * the chat or the end of a later turn ends it.
+   */
+  awaiting?: true;
+  /**
    * The host turn that raised the request, from the request frame. A card
    * rebuilt from history has none until the host re-delivers the request.
    */
@@ -377,7 +402,19 @@ export interface PendingNetworkApproval {
   sendingScope?: NetworkApprovalScope;
   restored?: true;
   readOnly?: RestoredApprovalClosure;
+  /**
+   * "Always allow this host" (#5687) on this card: the review being prepared,
+   * the review the confirm shows, or why none could be prepared. Display
+   * state only; the host owns what is saved.
+   */
+  rule?: NetworkRuleFlow;
 }
+
+/** One card's "Always allow this host" step (#5687). */
+export type NetworkRuleFlow =
+  | { state: "preparing" }
+  | { state: "confirm"; review: NetworkRuleReview }
+  | { state: "refused"; code: string };
 
 /** One-line terminal receipt left in the transcript after a Network approval settles (#4967, #3595). */
 export interface NetworkApprovalReceipt {
@@ -534,6 +571,33 @@ export interface ChatState {
   dismissStateRoom(sessionId: string, allowanceBytes: number): void;
   invalidateStateRoom(sessionId: string, observedAt: number): void;
   markStateRoomAnnounced(sessionId: string, allowanceBytes: number): void;
+  /**
+   * Context-size observations by session (#5695), kept in memory only, with
+   * `localObservedAt`: when it was made on this device's clock (receipt time
+   * − `ageMs`), so the idle check never compares two clocks.
+   */
+  contextSizes: Record<string, { observation: ContextSizeObservation; localObservedAt: number }>;
+  /**
+   * The step at which the long-chat notice was last dismissed, by session
+   * (#5695). Persisted, so a dismissal survives a reload until the next step.
+   */
+  longChatDismissals: Record<string, number>;
+  /** A newer observation replaces an older one; none never erases one. */
+  setContextSize(sessionId: string, observation: ContextSizeObservation | undefined): void;
+  /**
+   * The long-chat notice last announced to assistive technology, by session:
+   * `step:variant`. Kept in memory, so switching sessions or replaying history
+   * does not announce the same notice again (#5695).
+   */
+  longChatAnnouncements: Record<string, string>;
+  markLongChatAnnounced(sessionId: string, key: string): void;
+  /** Either variant's dismissal holds the notice until the next step. */
+  dismissLongChat(sessionId: string, step: number): void;
+  /**
+   * Re-read the saved dismissals, after a warm unlock of the same account:
+   * locking drops them from memory, not from browser storage.
+   */
+  restoreLongChatDismissals(): void;
   /** Ephemeral correlated chat acknowledgements; never written to browser storage. */
   scopeDecisionReceipts: Record<
     string,
@@ -553,7 +617,14 @@ export interface ChatState {
   ): void;
   turnRetries: Record<string, PendingTurnRetry>;
   setTurnRetry(sessionId: string, retry: PendingTurnRetry | null): void;
-  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined): void;
+  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined, retrySentAt?: number): void;
+  /** Mark the user message `requestId` sent as a Retry-on's first message (#5692). */
+  markRetried(
+    key: ChatKey,
+    requestId: string,
+    retried: { offset: number; sentAt?: number },
+    carried?: { files?: SharedFileMeta[]; attachmentCount?: number },
+  ): void;
   /** Per-session transcript buffers, keyed by server sessionId. */
   buffers: Record<string, SessionChat>;
   /**
@@ -638,6 +709,11 @@ export interface ChatState {
    */
   backendIds: Record<string, string>;
   /**
+   * The profile each session runs on, as its own `session_info` named it (#5692). Unlike the provider store's
+   * `pinnedId`, it never belongs to another chat in view; absent until that frame arrives.
+   */
+  profileIds: Record<string, string>;
+  /**
    * Per-session note attached to a `queued` status — the host sends one once a
    * session's follow-up queue grows heavy. Cleared when the session leaves the
    * queued state, so a stale warning cannot outlive the queue it described.
@@ -703,6 +779,10 @@ export interface ChatState {
     scope?: NetworkApprovalScope,
   ) => void;
   resetNetworkApprovalSending: (key: ChatKey, toolUseId: string) => void;
+  /** Set or clear one Network card's "Always allow this host" step (#5687). */
+  setNetworkRule: (key: ChatKey, toolUseId: string, rule: NetworkRuleFlow | null) => void;
+  /** Apply the host's `network_rule_review` to the card it names, in whichever chat holds it. */
+  applyNetworkRuleReview: (msg: ServerNetworkRuleReview) => void;
   applyToolResolution: (msg: ServerToolResolution) => void;
   requestToolApproval: (
     key: ChatKey,
@@ -820,6 +900,24 @@ export interface ChatState {
    */
   endTurnQuestions: (key: ChatKey, turnId?: string, endedBy?: "timeout" | "host_stop") => void;
   /**
+   * The ask's tool result was the deferred result (#5691), or the host re-sent
+   * the request as awaiting (`fromHost`): the card awaits its answer.
+   */
+  deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean) => void;
+  /**
+   * End every awaiting question of the chat except those `keepTurnId`
+   * deferred (#5691): a later turn ended, so they offer Send as message.
+   */
+  endAwaitingQuestions: (key: ChatKey, keepTurnId?: string) => void;
+  /** Put each replayed late answer onto the deferred card it answers (#5691). */
+  joinAskAnswers: (key: ChatKey) => void;
+  /**
+   * The host accepted the answer to an awaiting question (#5691): the card is
+   * no longer awaiting, and the answer's message, which starts the next turn,
+   * joins the transcript.
+   */
+  answeredAwaiting: (key: ChatKey, requestId: string) => void;
+  /**
    * Record how a turn stopped (#3356) on its assistant message, as
    * `failAssistantMessage` finds it. A turn that already shows a failure
    * keeps that, the fuller account; the same notice twice is one notice.
@@ -899,6 +997,7 @@ export interface ChatState {
   setRunState: (sessionId: string, state: "streaming" | "queued" | "idle", note?: string) => void;
   /** Record which backend owns a session (idempotent). */
   setSessionBackend: (sessionId: string, backendId: string) => void;
+  setSessionProfile: (sessionId: string, profileId: string) => void;
 
   /**
    * Text waiting to be put into the composer: an answer suggestion the reader

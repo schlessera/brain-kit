@@ -25,6 +25,7 @@ import {
   createMaskApplicationSlice,
 } from "./bridge-capabilities/location-mask.js";
 import { createMarkupSlice } from "./bridge-capabilities/markup.js";
+import { createSecretCaptureSlice } from "./bridge-capabilities/secret.js";
 import { createPolicyProposal } from "./bridge-capabilities/policy-proposal.js";
 import { createApplication } from "./bridge-capabilities/application.js";
 import { createScratch } from "./bridge-capabilities/scratch.js";
@@ -157,6 +158,9 @@ export async function makeBridge(
     bridge.referenceAccess = (call) =>
       host.referenceTools!.call(ctx.turnId, ctx.principalId, call, ctx.signal);
   applyExternalServices(ctx, bridge, transcript, options.governance, options.trainingRecipient);
+  // The secret capture card (#5703): the host stores what the owner enters and answers the tool itself.
+  if ((ctx.backendId === "claude" || ctx.backendId === "pi") && host.secretStore)
+    Object.assign(bridge, createSecretCaptureSlice(ctx));
   Object.assign(bridge, createAttachmentRead(ctx, transcript));
   Object.assign(
     bridge,
@@ -495,6 +499,7 @@ export function applyLiveAuthority(
     "queryActivity",
     "requestMask",
     "requestImageMarkup",
+    "requestSecret",
     "pruneScratch",
     "inboxList",
     "inboxGet",
@@ -539,6 +544,7 @@ export function applyLiveAuthority(
                 "askUserForm",
                 "requestMask",
                 "requestImageMarkup",
+                "requestSecret",
                 "pruneScratch",
               ].includes(name)
             )

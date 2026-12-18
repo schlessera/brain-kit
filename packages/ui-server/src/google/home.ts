@@ -256,12 +256,21 @@ export interface GoogleHomeCheckOptions extends WorkerFilesystemReads {
    * views end (#5612 item 59).
    */
   mask?: GoogleHomeMask;
+  /**
+   * The setting a refusal names. Default `BRAIN_UI_GOOGLE_HOME`; the host
+   * secret store's home (`BRAIN_UI_SECRETS_HOME`, #5703) passes its own.
+   */
+  setting?: string;
 }
 
-const refuse = (reason: GoogleHomeReason, detail: string): GoogleHomeCheck => ({
+const refuse = (
+  reason: GoogleHomeReason,
+  detail: string,
+  setting = "BRAIN_UI_GOOGLE_HOME",
+): GoogleHomeCheck => ({
   ok: false,
   reason,
-  detail: `BRAIN_UI_GOOGLE_HOME ${detail}`,
+  detail: `${setting} ${detail}`,
 });
 const RESTART = "so no worker view covers it. Restart the server.";
 
@@ -288,13 +297,14 @@ export function checkGoogleHome(
   areas: readonly GoogleHomeArea[],
   options: GoogleHomeCheckOptions = {},
 ): GoogleHomeCheck {
-  if (!home) return refuse("home_unset", "is not set.");
-  if (!isAbsolute(home)) return refuse("home_relative", "is not an absolute path.");
+  const no = (reason: GoogleHomeReason, detail: string) => refuse(reason, detail, options.setting);
+  if (!home) return no("home_unset", "is not set.");
+  if (!isAbsolute(home)) return no("home_relative", "is not an absolute path.");
   let path: string;
   try {
     path = canonical(home);
   } catch {
-    return refuse(
+    return no(
       "home_unresolvable",
       "cannot be resolved: a component is unreadable or links too deeply.",
     );
@@ -304,7 +314,7 @@ export function checkGoogleHome(
     const where = within(area.path, path)
       ? `is inside ${AREA_NAME[area.kind]}`
       : `holds ${AREA_NAME[area.kind]}`;
-    return refuse(
+    return no(
       AREA_REASON[area.kind],
       `${where}, where a worker may already have read it: treat any token stored there as exposed. ` +
         "Move the home to a directory of its own outside the brain, the database directory, every worker mount and every temp area, restart the server, and connect the account again.",
@@ -314,36 +324,35 @@ export function checkGoogleHome(
   try {
     stats = lstatSync(path, { throwIfNoEntry: false });
   } catch {
-    return refuse(
+    return no(
       "home_unresolvable",
       "cannot be inspected: the server may not look at it, or it changed while it was checked.",
     );
   }
   if (!stats) {
-    return refuse(
+    return no(
       "home_missing",
       "does not exist. Worker views cover only a home that exists when the server starts: " +
         "create it with mode 0700, owned by the user the server runs as, restart the server, then connect an account from the host's shell.",
     );
   }
-  if (!stats.isDirectory()) return refuse("home_not_directory", "is not a directory.");
+  if (!stats.isDirectory()) return no("home_not_directory", "is not a directory.");
   if ((stats.mode & 0o7777) !== 0o700)
-    return refuse(
+    return no(
       "home_mode",
       `has mode ${(stats.mode & 0o7777).toString(8).padStart(4, "0")}; it must be 0700.`,
     );
   const uid = options.hostUid ?? process.getuid?.();
-  if (stats.uid !== uid)
-    return refuse("home_owner", "is not owned by the user the server runs as.");
+  if (stats.uid !== uid) return no("home_owner", "is not owned by the user the server runs as.");
   const mask = options.mask;
   if (mask) {
     if (mask.path === null && mask.absentAtBoot)
-      return refuse("home_created_after_boot", `did not exist when the server started, ${RESTART}`);
+      return no("home_created_after_boot", `did not exist when the server started, ${RESTART}`);
     if (mask.path !== path)
-      return refuse("home_moved", `is not where the worker views were laid at boot, ${RESTART}`);
+      return no("home_moved", `is not where the worker views were laid at boot, ${RESTART}`);
     const stands = mask.unreachable ? separation(path, areas, options) : undefined;
     if (stands === "reachable") {
-      return refuse(
+      return no(
         "home_moved",
         "is no longer behind a directory workers cannot pass, and no worker view covers it: treat any token stored there as exposed. " +
           "Restart the server, and connect the account again.",
@@ -351,7 +360,7 @@ export function checkGoogleHome(
     }
     // The launches that hold it refuse, so the check does too (#5612).
     if (stands === "unverified") {
-      return refuse(
+      return no(
         "home_unverified_barrier",
         "is behind a directory the worker identity may not search, on a filesystem the server cannot verify enforces that, " +
           "and that directory also holds the brain or a place workers need, so no worker view can mask the home there: " +
@@ -362,7 +371,7 @@ export function checkGoogleHome(
     }
     // The root bind lays the home's own mask through a directory an access ACL may open, not known to hold (#5612 item 49).
     if (stands === "acl_unverified") {
-      return refuse(
+      return no(
         "home_unverified_acl",
         "is behind a directory whose mode bits close it to the worker identity, but whose access ACL may let that identity search it, or cannot be read, " +
           "on a filesystem the server cannot verify enforces either, and that directory also holds the brain or a place workers need, " +
@@ -374,7 +383,7 @@ export function checkGoogleHome(
     }
     // A live view built behind a directory that no longer keeps the identity out has no mask there (#5612 item 59).
     if (stands === "lapsed") {
-      return refuse(
+      return no(
         "home_barrier_lapsed",
         "is behind a directory that kept the worker identity out when a running worker started, so that worker's view lays no mask over the home, " +
           "and that directory no longer keeps the identity out: Google stays unavailable until every such worker has ended. " +
@@ -383,7 +392,7 @@ export function checkGoogleHome(
     }
     // Only a directory held open since boot can be told from one put in its place.
     if (typeof mask.descriptor !== "number")
-      return refuse(
+      return no(
         "home_unresolvable",
         `was not held open from the server's start, so a directory put in its place could not be told from it. Restart the server.`,
       );
@@ -391,13 +400,13 @@ export function checkGoogleHome(
     try {
       held = fstatSync(mask.descriptor);
     } catch {
-      return refuse(
+      return no(
         "home_unresolvable",
         "cannot be compared with the directory the server held open at its start. Restart the server.",
       );
     }
     if (held.dev !== stats.dev || held.ino !== stats.ino)
-      return refuse("home_created_after_boot", `was replaced after the server started, ${RESTART}`);
+      return no("home_created_after_boot", `was replaced after the server started, ${RESTART}`);
   }
   return { ok: true, path };
 }
@@ -726,7 +735,7 @@ export function googleWorkerMasks(
 export function cronWorkerMaskPaths(
   config: Pick<
     CronConfig,
-    "googleHome" | "brainPath" | "dbPath" | "moduleDiscoveryEnv" | "childEnv"
+    "googleHome" | "secretsHome" | "brainPath" | "dbPath" | "moduleDiscoveryEnv" | "childEnv"
   >,
   privatePaths: readonly string[],
   serverIdentity = false,
@@ -742,16 +751,34 @@ export function cronGoogleHomes(
   return cronGoogleMasks(config).homes;
 }
 
-/** The cron runner's Google masks for its brain, database and HOME. */
+/** How a refusal names the host secret store's home (#5703): by its setting, never its path. */
+export const SECRETS_HOME_NAME = "the host secret store home BRAIN_UI_SECRETS_HOME names";
+
+/**
+ * The cron runner's Google masks for its brain, database and HOME, with the
+ * host secret store's home (#5703) laid by the same rules.
+ */
 function cronGoogleMasks(config: Parameters<typeof cronWorkerMaskPaths>[0]): GoogleWorkerMasks {
   // A sync job's SSH transport gets the job's environment.
-  return googleWorkerMasks(
-    config.googleHome,
-    googleHostLayout({
-      brainPath: config.brainPath,
-      dbPath: config.dbPath,
-      serverHome: config.moduleDiscoveryEnv.HOME,
-      transportEnv: config.childEnv,
-    }),
-  );
+  const layout = googleHostLayout({
+    brainPath: config.brainPath,
+    dbPath: config.dbPath,
+    serverHome: config.moduleDiscoveryEnv.HOME,
+    transportEnv: config.childEnv,
+  });
+  const google = googleWorkerMasks(config.googleHome, layout);
+  let secrets: GoogleHomeMask = { path: null };
+  try {
+    secrets = googleHomeMask(config.secretsHome, googleHomeAreas(layout));
+  } catch {
+    /* No mask: the server's own check refuses the home. */
+  }
+  const path = secrets.path;
+  if (!path) return google;
+  return {
+    ...google,
+    paths: [...new Set([...google.paths, ...(secrets.unreachable ? [] : [path])])],
+    serverPaths: [...new Set([...google.serverPaths, path])],
+    homes: [...google.homes, { path, name: SECRETS_HOME_NAME }],
+  };
 }

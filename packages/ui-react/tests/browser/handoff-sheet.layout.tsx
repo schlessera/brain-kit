@@ -141,9 +141,13 @@ async function mount(width: number, height: number, theme: "dark" | "light") {
   host.append(opener);
   opener.focus();
   flushSync(() => ui!.stores.handoff.getState().open("ithaca", "h-ithaca-layout-0001"));
+  await expect
+    .poll(() => document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]'), {
+      message: "the review sheet is open",
+    })
+    .not.toBeNull();
   for (let i = 0; i < 5; i++) await nextFrame();
   const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')!;
-  expect(dialog, "the review sheet is open").not.toBeNull();
   return { dialog, opener };
 }
 

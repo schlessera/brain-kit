@@ -117,7 +117,7 @@ applies one:
 |------|--------|
 | `brain_search` | `query`, `type?`, `tag?`, `relevance?`, `mode?` (`fts`\|`vector`\|`hybrid`\|`grep`\|`semantic-grep`, default `hybrid`; the last two additive in 0.46.0), `regex?` (default `false`; `grep` only, additive in 0.46.0), `rerank?` (`none`\|`heuristic`\|`jev`; omitted → the configured provider when `reranker.enabled` is true and available, otherwise local heuristic. An explicit `jev` cannot enable judgment while off; it warns and falls back. 0.39.0 added `jev` and dropped the schema default of `heuristic`), `include_archived?` (default `false`), `assets_only?` (default `false`), `limit?` (default `10`), `updated_since?`, `updated_before?`, `deadline_from?`, `deadline_to?` (`YYYY-MM-DD`, inclusive), `sort?` (`score`\|`updated`\|`deadline`, default `score`), `upcoming?` (default `false`) — the six date inputs added in 0.38.0, additively; an invalid date is a tool error |
 | `brain_context` | `query`, `max_tokens?` (default `4000`), `include_identity?` (default `true`), `include_current_focus?` (default `true`), `include?`, `exclude?` (each at most 64 paths of 1 to 512 characters; additive in 0.45.0, see [Scoped context](#scoped-context-additive-0450-3644)) |
-| `brain_read` | `path`, `section?` (a heading's visible text, compared under Unicode canonical caseless matching (full case folding); the body is parsed as GFM, and only top-level ATX and setext headings count, never one inside code, HTML, a table, a list or a blockquote; the section runs to the next heading of the same or higher level; of two equal headings the first is returned; an unknown one is an error naming the document's headings), `max_tokens?` (positive safe integer; the threshold for the outline, not an output cap; no default, so the whole file comes back unless it is given). Both additive in 0.38.0 |
+| `brain_read` | `path`, `section?` (a heading's visible text, compared under Unicode canonical caseless matching (full case folding); the body is parsed as GFM, and only top-level ATX and setext headings count, never one inside code, HTML, a table, a list or a blockquote; the section runs to the next heading of the same or higher level; of two equal headings the first is returned; with no equal heading, a non-empty `section` that leads one or more headings' text selects one when they all share one text: keys are compared by code point after canonical decomposition, and the code point after the label must not be a letter, a combining mark or a digit unless the label itself ends in something else, so `J` selects `J. Logistics` but not `Jobs`, `2` not `20. …`, `E` not `École` (additive in 0.46.0, #5706); a label that leads headings of different text is an error naming only those headings; an unknown one is an error naming the document's headings), `max_tokens?` (positive safe integer; the threshold for the outline, not an output cap; no default, so the whole file comes back unless it is given). Both additive in 0.38.0 |
 | `brain_list` | `type?`, `tag?`, `status?`, `relevance?`, `limit?` (integer `1`–`100`, default `20`; the schema says `"type": "integer", "minimum": 1, "maximum": 100`. A fraction, `0`, a negative or a value over `100` is rejected as invalid input, a tool result with `isError: true` and no `structuredContent`, the convention every schema violation follows. **Breaking in 0.41.0 (#1351):** the schema was a plain `number` and the server clamped the value into 1–100, so `0` listed 1 and `500` listed 100), `path_prefix?`, `overview?` (boolean), `cursor?` (the three additive in 0.45.0, #3643) |
 | `brain_graph` | `path`, `depth?` (default `1`), `direction?` (`outgoing`\|`incoming`\|`both`, default `both`) |
 | `brain_read_many` | `requests` (1–20 of `{ path, section?, offset?, column?, expected_sha256? }`; no other key), `max_total_chars?` (integer `2000`–`40000`; `24000` when omitted), `max_item_chars?` (integer `512`–`40000` and at most `max_total_chars`; `8000`, or `max_total_chars` if smaller, when omitted). Additive in 0.45.0; see [Bounded multi-read](#bounded-multi-read-additive-0450-3642) |
@@ -330,7 +330,8 @@ threshold are what they were, and so is the hosted `brain_read_base`.
     each time and joining every page's `text` reproduces the scope exactly.
   - `duplicate`: `of`, the index of an earlier request that resolves to the
     same file (through spelling and in-root links) with the same section
-    (compared as `section` matches headings), `offset`, `column` and
+    (compared as `section` text matches a heading's text, so a leading label
+    and the full heading it selects are not duplicates), `offset`, `column` and
     `expected_sha256`. That item stands for both, whatever its kind.
   - `error`: `code`, `message` (fixed text, never a host path), and `sha256`
     and `headings` where noted.
@@ -339,7 +340,11 @@ threshold are what they were, and so is the hosted `brain_read_base`.
   `not_found`, `not_a_file`, `too_large` (over 4 MiB, checked again after the
   read), `work_limit` (the call has read 16 MiB of distinct files),
   `read_failed`, `section_not_found` (with `sha256` and as many of the
-  document's heading texts as fit in `headings`), `source_changed` (the file's
+  document's heading texts as fit in `headings`; for a leading label that
+  selects headings of different text, `brain_read`'s rule, only those
+  headings, with the message "Several sections match; headings lists them."
+  or, when not all fit, "Several sections match; headings lists N of the M
+  that match.", additive in 0.46.0, #5706), `source_changed` (the file's
   SHA-256 is not `expected_sha256`; carries the current `sha256`),
   `bad_offset` (past the last line, past the end of the offset line, or a
   `column` that splits a surrogate pair; carries `sha256`) and
@@ -807,6 +812,20 @@ tool's result is meant to be rendered as a component rather than read as text:
 | `query_activity` | **none** | prose in a nonce-delimited data block |
 | `turn_temp` (0.42.0) | **none** | JSON usage or purge receipt |
 | `show_block` | `{ block }`, the validated input echoed | the block, inline at the call's position in the answer; `suggestions` alone is drawn under the answer instead |
+
+**A deferred ask (additive, 0.46.0, #5691).** Each of the four ask tools may
+instead return `ASK_DEFERRED_PAYLOAD`, the one fixed result
+`{ deferred: true, message }`, when nobody answered within the host's grace
+window (`ASK_GRACE_WINDOW_MS`, two minutes, from
+`@schlessera/brain-ui-sdk/tool-contracts`). The message tells the model to end
+its turn; a further tool call in that turn is refused with
+`ASK_DEFERRED_GUARD_REASON`, and a batch of such calls ends the turn. The
+answer arrives as the next user message, labelled with the call's id
+([wire](wire.md#deferred-questions-additive-5691)). A client that switches on
+the payload must accept this shape (`isAskDeferredPayload`,
+`isAskDeferredOutput`) and draw the card as awaiting its answer, not as
+answered or dismissed. The four tool descriptions end with the fixed
+`ASK_DEFERRAL_DESCRIPTION`.
 
 #### `turn_temp` (additive in 0.42.0, #1703)
 
@@ -1621,16 +1640,32 @@ text was returned, by the text inside an
 | Field | Meaning |
 | --- | --- |
 | `id`, `name`, `kind` | The original, as recorded; `name` and `kind` are absent when the id was refused. |
-| `outcome` | `read`: the requested scope in full. `partial`: an output bound cut it (`truncated`, `next`), or some pages had no text (`pagesWithoutText`). `no_text`: a valid PDF with no extractable text in the scope; no OCR is run. `encrypted`: a password is needed; none is supplied. `malformed`: not a readable PDF, or not valid UTF-8. `failed` (`reason`: `timeout`, `resource_limit`, `crash` or `error`). `unavailable`: no reader for this kind, or none could start. `changed`: the bytes no longer match the recorded digest; nothing is returned. `refused`: unknown id, not sent to this conversation, deleted, hidden by the turn's provider masks, a bad range or cursor. |
-| `scope` | `{ pages: [first, last], pageCount }` for a PDF, `{ bytes: [start, end), totalBytes }` for text. A result never claims more than it covers. |
+| `outcome` | `read`: the requested scope in full. `partial`: an output bound cut it (`truncated`, `next`), or some pages had no text (`pagesWithoutText`). `no_text`: a valid PDF with no extractable text in the scope, or a Word document whose body and comments have none; no OCR is run. `encrypted`: a password is needed; none is supplied. `malformed`: not a readable PDF or Word document, or not valid UTF-8. `failed` (`reason`: `timeout`, `resource_limit`, `crash` or `error`; a Word document whose parts inflate past the reader's cap is `resource_limit`). `unavailable`: no reader for this kind, or none could start. `changed`: the bytes no longer match the recorded digest; nothing is returned. `refused`: unknown id, not sent to this conversation, deleted, hidden by the turn's provider masks, a bad range or cursor. |
+| `scope` | `{ pages: [first, last], pageCount }` for a PDF, `{ bytes: [start, end), totalBytes }` for text and for a Word document's extracted text. A result never claims more than it covers. |
 | `pagesWithoutText`, `truncated`, `next`, `message`, `reason` | As above; `message` is one sentence. |
 
 Every outcome except `read` and `partial` is a tool error. Text pages open with
 `[page N]`, or `[page N, continued]` when a cursor resumes inside a page. Text
-is cut on a code-point boundary. Claude text-file results allow 40,000 UTF-8
+is cut on a code-point boundary. Claude text-file and Word results allow 40,000 UTF-8
 bytes per call so that the cursor stays inline. Other reads allow 65,536
 bytes per call. All reads share the 262,144-byte turn budget. Past that budget the result is `partial` with an empty text and a
 `next` for a later turn.
+
+**Word documents (additive, 0.46.0, #5702).** An original with `reader: "docx"`
+is read in the extractor child. Of the ZIP it inflates only `word/document.xml`
+and, when present, `word/comments.xml`. A recorded size past 32 MiB each or
+40 MiB together is `failed`/`resource_limit` before anything is inflated, and
+a member that inflates past its recorded size stops at once as `malformed`; it
+never starts, lists or returns another member. A ZIP64 archive, a member whose local header disagrees with
+the central directory, an encrypted member or one that does not match its
+recorded size and CRC-32 is `malformed`. The text has one line per paragraph:
+`#` to `######` for `Heading1`–`Heading6`, `- ` for a list item, and
+`| a | b |` for a table row. Tracked insertions are plain text, deletions and
+moved-away text are dropped, and one line `[tracked changes: N insertions, M
+deletions]` follows the body when either is non-zero. Comments come last, one
+`[comment N] text` line each. Headers, footers, footnotes, endnotes, text boxes,
+images, link targets and the `mc:Fallback` copy of alternate content are not
+read. A cursor is a `next` over the extracted text, as for a text file.
 
 Only originals a **message of the calling session** references are readable:
 draft and outgoing bindings are not. Each call rechecks the record, that the
@@ -1643,7 +1678,8 @@ authenticated turn and are never inputs. Each call taints the session as `chat_a
 whatever its outcome. The read appends an ordinary tool result; no earlier
 message, tool or system text changes, and the host's read records are UI data
 that never reach the provider. The bounds and reasons are in
-[the attachment decision](../decisions/chat-attachments.md#what-3154-built).
+[the attachment decision](../decisions/chat-attachments.md#what-3154-built)
+and, for Word documents, [the DOCX reader decision](../decisions/docx-reader.md).
 
 ## Host GitHub tools (additive, 0.45.0, #3797)
 
@@ -1900,6 +1936,36 @@ once, tells the model to use the GitHub tools and not `gh`, `curl` or
 WebFetch. When the tools answer `unavailable` or `policy_denied`, the model is
 to tell the user what they said and stop. A session retained before #3799
 keeps its earlier append. No wire shape changes.
+
+## Secret capture tool
+
+Since 0.46.0 (#5703, [decision](../decisions/host-secret-relay.md)), new
+interactive sessions on both backends register `request_secret` (Claude:
+`mcp__brain-ui__request_secret`). The host pins it per session, as it pins the
+Calendar tools: a session opened before it keeps its roster and retained
+append on resume. The tool is in a new session's roster whether or not any
+secret is stored. Voice and no-grant turns refuse it at call time, and
+autonomous turns do not register it.
+
+- **Input.** `{ name, purpose, origins, placement? }`.
+  - `name` matches `^[A-Z][A-Z0-9_]{0,63}$`.
+  - `purpose` is 1 to 300 characters.
+  - `origins` holds 1 to 8 exact `https:` origins.
+  - `placement` is `bearer` (the default), `token`, `x-api-key`, `api-key`,
+    `x-auth-token`, `x-access-token` or `private-token`.
+- **What it does.** The owner sees a masked capture card
+  ([wire](wire.md#secret-requests)) and enters the value, which goes straight
+  to the host store over the
+  [secret request route](http.md#secret-capture-answers). Only the host's owner can store a
+  value: a turn that is not the owner's (a proxy user, a delegated agent)
+  opens no card and is refused.
+- **Result.** The host composes it, never the client: `{"name","stored":true}`
+  or `{"name","stored":false,"reason":"declined"}`. It never holds the value.
+  An unusable store, a turn without a capable client, or a withdrawn request
+  is a tool error naming the reason.
+- **Brief.** A new session's retained append gains the fixed
+  credentials text. It names the tool and the secret relay, says where a
+  credential must not go, and says what to do when one is pasted.
 
 ## Host Calendar tools (additive, 0.46.0, #4222)
 
@@ -2485,7 +2551,9 @@ Google's own approval requests are described under **Google approval** below.
 thread, message and draft ids, label ids from the closed system list or
 `Label_<n>`, the owner's label names (escaped, ruling 5; only where the
 policy admits `gmail.labels.list`, since they come from that list, else
-`null`), RFC 3339
+`null`; also `null` when that list cannot be read, its approval declined or
+held included, and the host's log then says the answer named no labels,
+#6121), RFC 3339
 timestamps, counts, size buckets (`under_10kb`, `under_100kb`, `under_1mb`,
 `1mb_or_more`), unread, starred and attachment flags, host cursors, and
 Gmail's web link to a message (additive, #5612): Gmail's own
@@ -2795,7 +2863,10 @@ where it cannot wait, sends Google nothing, and the read refuses
 did not run. You may call again once." (`GOOGLE_READ_HELD`,
 `packages/ui-server/src/google/read-approvals.ts`), never
 `approval_denied/approval`. The call's audit records that approval's reason as
-`brain_busy`. While a label is hidden, a thread, message or draft read whose
+`brain_busy`. A read's label-list approval the hold keeps from an answer
+leaves only the label names out (`null`, as above): the read answers as it
+otherwise ends, and an owner's denial of its own card answers
+`approval_denied/approval`, never `brain_busy` (#6121). While a label is hidden, a thread, message or draft read whose
 approval, its own or its label pre-read's, the hold keeps from an answer
 refuses the same way, never `not_found`: a hold does not depend on the
 target, so answering it says nothing about a hidden label (#6110).

@@ -221,7 +221,13 @@ export interface EgressProxyOptions {
   outwardPorts?: readonly number[];
   /** Host authority for this connection. An observation of a tool is not a grant. */
   approveOutward?(
-    destination: { host: string; port: number; method: string },
+    destination: {
+      host: string;
+      port: number;
+      method: string;
+      /** The host-held secret a secret-relay request carries (#5703): a name, never a value. */
+      secret?: string;
+    },
     signal: AbortSignal,
   ): Promise<boolean>;
   /**
@@ -394,6 +400,12 @@ export interface EgressProxyOptions {
   }): void;
   signal?: AbortSignal;
   /**
+   * Whether the turn already ended without its signal firing yet (#5690): the owner cancelled it. A request the
+   * turn's lost authority refuses is then recorded as that stop (`turn_cancelled`), like one after `signal` fired,
+   * never as a change of safety. A throw reads as not ended, so the refusal keeps its safety cause.
+   */
+  turnEnded?(): boolean;
+  /**
    * Destination address policy (#3687). When set, the proxy resolves every
    * destination itself, refuses one with any loopback, private, link-local,
    * shared, multicast or reserved address, or an unlisted port, and connects
@@ -462,7 +474,8 @@ function unmapped(address: string): { address: string; family: "ipv4" | "ipv6" }
   if (mapped) return { address: mapped[1]!, family: "ipv4" };
   return { address, family: isIP(address) === 6 ? "ipv6" : "ipv4" };
 }
-function rangeList(ranges: readonly string[]): BlockList {
+/** CIDR ranges as a `BlockList`; throws on a malformed range. */
+export function rangeList(ranges: readonly string[]): BlockList {
   const list = new BlockList();
   for (const range of ranges) {
     const [network, bits] = range.trim().split("/");
@@ -740,6 +753,15 @@ export async function startEgressProxy(options: EgressProxyOptions) {
   const inputs = new Map<string, () => void>();
   let usedBytes = 0,
     stopped = false;
+  /** The turn stopped (the proxy's own stop, its signal) or was cancelled before its signal fired (#5690). */
+  const turnEnded = () => {
+    if (stopped || options.signal?.aborted) return true;
+    try {
+      return options.turnEnded?.() === true;
+    } catch {
+      return false;
+    }
+  };
   const server = createServer();
   server.maxHeadersCount = 100;
   server.headersTimeout = 10_000;
@@ -760,10 +782,18 @@ export async function startEgressProxy(options: EgressProxyOptions) {
    * CONNECT traffic has none and cannot claim one, whatever its destination.
    */
   const inferenceControllers = new Set<AbortController>();
-  function operation(method: string, url: URL, relay?: "inference" | "provider" | "reference") {
+  function operation(
+    method: string,
+    url: URL,
+    relay?: "inference" | "provider" | "reference" | "secret",
+    secretName?: string,
+  ) {
     const inference = relay === "inference",
       provider = relay === "provider",
-      managedReference = relay === "reference";
+      managedReference = relay === "reference",
+      // A secret-relay request (#5703) is an ordinary connection for every
+      // check, and always outward: it carries a host-held secret.
+      secret = relay === "secret";
     const connectionId = crypto.randomUUID();
     let snapshot: AdmissionSafetySnapshot | undefined;
     const started = performance.now();
@@ -954,7 +984,9 @@ export async function startEgressProxy(options: EgressProxyOptions) {
       grantRevision: string | undefined,
       outwardRevision: string | undefined;
     const isOutwardTarget = () =>
-      matches(host, options.outwardHosts) || options.outwardPorts?.includes(port) === true;
+      secret ||
+      matches(host, options.outwardHosts) ||
+      options.outwardPorts?.includes(port) === true;
     const allowPendingWrites = () =>
       !inference &&
       !provider &&
@@ -1028,7 +1060,10 @@ export async function startEgressProxy(options: EgressProxyOptions) {
     // Bound once at admission, for the connection's whole life: a call that
     // ends later never unbinds its card (#4351).
     let cardBound = false;
+    // A secret-bearing request is never covered by a call in progress: binding
+    // a destination approves nothing, so each one asks (#5703).
     const outwardCovered = () => {
+      if (secret) return false;
       try {
         return options.outwardCovered?.({ host, port, method }) === true;
       } catch {
@@ -1189,6 +1224,11 @@ export async function startEgressProxy(options: EgressProxyOptions) {
       before?: AdmissionSafetySnapshot,
       allowPending = false,
     ) => {
+      // A turn that already ended lost its authority by that stop, not by a change of safety (#5690).
+      if (turnEnded()) {
+        finish("cancelled", "turn_cancelled");
+        return true;
+      }
       if (allowPending && current) {
         if (!current.recordingAvailable) {
           if (!current.recordingPending && current.operationRecordingAvailable === true) {
@@ -1306,7 +1346,15 @@ export async function startEgressProxy(options: EgressProxyOptions) {
               (await approval(
                 approveOutward
                   ? ({ host, port, method }, signal) =>
-                      approveOutward({ host, port, method }, signal)
+                      approveOutward(
+                        {
+                          host,
+                          port,
+                          method,
+                          ...(secret && secretName ? { secret: secretName } : {}),
+                        },
+                        signal,
+                      )
                   : undefined,
                 () => {
                   outwardRevision = approvalRevision(false, true);
@@ -2121,6 +2169,15 @@ export async function startEgressProxy(options: EgressProxyOptions) {
     relayed(method: string, target: URL, signal: AbortSignal) {
       return relayedOperation(method, target, signal, "provider");
     },
+    /**
+     * The secret relay's validated requests (#5703): the host sends them with
+     * a host-held secret, so unlike the provider relay each is an ordinary
+     * connection for the turn's rules, taint narrowing and taint, and always
+     * an outward action that asks, whatever a call in progress covers.
+     */
+    secretRelayed(method: string, target: URL, signal: AbortSignal, name: string) {
+      return relayedOperation(method, target, signal, "secret", name);
+    },
     /** Host-only fixed GitHub acquisition channel. No worker header can select it. */
     managedReference(target: URL, signal: AbortSignal) {
       if (
@@ -2140,7 +2197,8 @@ export async function startEgressProxy(options: EgressProxyOptions) {
     method: string,
     target: URL,
     signal: AbortSignal,
-    relay: "inference" | "provider" | "reference",
+    relay: "inference" | "provider" | "reference" | "secret",
+    secretName?: string,
   ) {
     validatedEgressProvenance({
       method,
@@ -2148,7 +2206,7 @@ export async function startEgressProxy(options: EgressProxyOptions) {
       host: target.hostname,
       port: Number(target.port || (target.protocol === "https:" ? 443 : 80)),
     });
-    const op = operation(method, new URL(target), relay);
+    const op = operation(method, new URL(target), relay, secretName);
     const abort = () => op.finish("cancelled", "client_disconnected");
     signal.addEventListener("abort", abort, { once: true });
     op.ownCleanup(() => signal.removeEventListener("abort", abort));

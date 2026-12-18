@@ -143,12 +143,12 @@ describe("carried attachments (#5708)", () => {
   });
 
   test("a replayed original keeps a kind and reader this client does not know, unchanged", () => {
-    const parsed = parseServerMessage(history(original("document", "docx")));
+    const parsed = parseServerMessage(history(original("spreadsheet", "xlsx")));
     expect(
       parsed.ok &&
         parsed.message.type === "session_history" &&
         parsed.message.messages[0]!.attachmentFiles,
-    ).toEqual([original("document", "docx") as never]);
+    ).toEqual([original("spreadsheet", "xlsx") as never]);
   });
 
   test("a malformed kind is still refused, and drops only that message's list", () => {

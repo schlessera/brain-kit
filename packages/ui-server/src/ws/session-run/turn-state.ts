@@ -43,13 +43,18 @@ export function takeNextRequest(turn: RunningTurn, entry: QueuedFollowUp | null)
     // Assigned at turn start, at admission or by the backend entry.
     abortController: turn.abortController,
     timeoutHandle: turn.timeoutHandle,
+    deadlineAt: turn.deadlineAt,
     // The previous turn's request and prompt are not this one's (#4982).
     retryRequest: undefined,
     retryPrompt: undefined,
+    retrySentAt: undefined,
     isManualRetry: turn.isManualRetry,
     // Keyed by turn id: a reader compares the id, so a stale value never applies to this turn.
     timedOutTurnId: turn.timedOutTurnId,
     hostStop: turn.hostStop,
+    ownerCancelledTurnId: turn.ownerCancelledTurnId,
+    deferredTurnId: turn.deferredTurnId,
+    stopLedger: turn.stopLedger,
   };
   for (const key of Object.keys(next) as Array<keyof TurnFields>) {
     if (!Object.is(turn[key], next[key])) (turn as TurnFields)[key] = next[key] as never;

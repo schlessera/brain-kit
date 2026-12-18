@@ -1,53 +1,51 @@
-import { useMemo } from "react";
-import { Button, type IconName } from "@schlessera/brain-ui-kit";
-import { useBrainUiRoot } from "../../root-context.js";
-import { useStorageGuidance } from "../settings/storage/use-storage-guidance.js";
-import { storageVolumes } from "../settings/storage/storage-volumes.js";
-import { storageIndicator } from "../settings/storage/storage-indicator-model.js";
+import { useEffect, useState } from "react";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "./lazy-chunk-boundary.js";
+
+const LazyStorageIndicatorInner = eagerLazyChunk(() =>
+  import("./storage-indicator-inner.js").then((m) => ({ default: m.StorageIndicatorInner })),
+);
+
 /**
  * A persistent status control opens the existing Settings pane; it adds no
  * destination. It names the worst volume as the pane's volume card does (#4547).
+ * Deferred past the first two paint frames so initial boot avoids loading
+ * storage guidance code and firing an eager background request.
+ *
+ * Contained inside its own `ErrorBoundary` because `AppShell` renders it
+ * outside `PageBoundary`: a stale or offline chunk degrades to null rather
+ * than crashing the shell and wiping the active transcript or unsent drafts.
  */
 export function StorageIndicator() {
-  const root = useBrainUiRoot(),
-    view = useStorageGuidance(root);
-  const indicator = useMemo(
-    () =>
-      view.guidance
-        ? storageIndicator(
-            storageVolumes({ guidance: view.guidance, inventory: view.inventory }),
-            view.guidance,
-            view.error,
-          )
-        : null,
-    [view.guidance, view.inventory, view.error],
-  );
-  if (!view.guidance || !indicator || view.error === "forbidden") return null;
-  const icon: IconName = indicator.severity
-    ? "failed"
-    : indicator.uncertain
-      ? "unverified"
-      : "ledger";
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    if (typeof requestAnimationFrame === "function") {
+      raf1 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        raf2 = requestAnimationFrame(() => {
+          if (!cancelled) setReady(true);
+        });
+      });
+    } else {
+      timerId = setTimeout(() => {
+        if (!cancelled) setReady(true);
+      }, 0);
+    }
+    return () => {
+      cancelled = true;
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, []);
+  if (!ready) return null;
   return (
-    <div
-      className="shrink-0 border-b border-border px-2"
-      data-storage-indicator=""
-      data-storage-severity={indicator.severity ?? undefined}
-    >
-      <Button
-        tone="quiet"
-        size="sm"
-        icon={icon}
-        style={{
-          minHeight: 44,
-          border: 0,
-          borderRadius: 0,
-          overflowWrap: "anywhere",
-        }}
-        ariaLabel={indicator.ariaLabel}
-        label={indicator.text}
-        onClick={() => root.stores.ui.getState().openSettings("storage")}
-      />
-    </div>
+    <LazyChunkBoundary label="storage-indicator" silent>
+      <LazyStorageIndicatorInner />
+    </LazyChunkBoundary>
   );
 }

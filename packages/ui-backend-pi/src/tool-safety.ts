@@ -93,7 +93,13 @@ export function installPiToolSafety(
         context.toolCall.id,
         context.args as Record<string, unknown>,
       );
-      if (decision.behavior === "deny") return { block: true, reason: decision.message };
+      // A host refusal may end the turn with its batch: a deferred question (#5691).
+      if (decision.behavior === "deny")
+        return {
+          block: true,
+          reason: decision.message,
+          ...((decision as { terminate?: unknown }).terminate === true ? { terminate: true } : {}),
+        };
       if (decision.updatedInput) {
         const input = context.args as Record<string, unknown>;
         for (const key of Object.keys(input)) delete input[key];

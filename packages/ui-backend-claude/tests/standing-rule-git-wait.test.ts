@@ -11,7 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { WorkerSandbox } from "@schlessera/brain-host-runtime/internal";
-import { retainSettledAdmission, STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import {
+  retainSettledAdmission,
+  SAFETY_ADMISSION_REFUSALS,
+} from "@schlessera/brain-ui-sdk/internal";
 import {
   createKeyedLock,
   type AdmissionSafety,
@@ -299,7 +302,7 @@ describe("Claude standing-rule Git admission across final waits (#4638)", () => 
       expect(oracle.oracleLines(), "CLAUDE_STANDING_GIT_PREPARE_WAIT_NO_DISPATCH").toEqual([]);
       expect(result, "CLAUDE_STANDING_GIT_PREPARE_WAIT_NO_DISPATCH").toEqual({
         behavior: "deny",
-        message: STALE_SAFETY_ADMISSION,
+        message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
       });
       expect(log).toEqual(["prepare:wait-prepare-1", "cancel", "refused:wait-prepare-1:true"]);
     } finally {
@@ -408,7 +411,7 @@ describe("Claude standing-rule Git admission across final waits (#4638)", () => 
       expect(oracle.oracleLines(), "CLAUDE_STANDING_GIT_PENDING_WAIT_NO_DISPATCH").toEqual([]);
       expect(result, "CLAUDE_STANDING_GIT_PENDING_WAIT_NO_DISPATCH").toEqual({
         behavior: "deny",
-        message: STALE_SAFETY_ADMISSION,
+        message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
       });
       expect(log).toEqual([
         "prepare:wait-pending-1",
@@ -662,7 +665,7 @@ describe("Claude standing-rule Git admission across final waits (#4638)", () => 
       } as never);
       expect(standingResult, "CLAUDE_STANDING_RULE_REJECTS_SETTLED_RESTRICTION").toEqual({
         behavior: "deny",
-        message: STALE_SAFETY_ADMISSION,
+        message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
       });
       expect(standingOracle.bareHead(standingOracle.allowedBare)).toBeNull();
     } finally {
@@ -761,7 +764,7 @@ describe("Claude standing-rule Git admission across final waits (#4638)", () => 
     });
     expect(trustChanged.result).toEqual({
       behavior: "deny",
-      message: STALE_SAFETY_ADMISSION,
+      message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
     });
     expect(trustChanged.pushed).toBe(false);
   });
@@ -849,7 +852,7 @@ describe("Claude standing-rule Git admission across final waits (#4638)", () => 
       expect(specific, "CLAUDE_FENCED_PARALLEL_HOOK_NO_DISPATCH").toMatchObject({
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: STALE_SAFETY_ADMISSION,
+        permissionDecisionReason: SAFETY_ADMISSION_REFUSALS.evidence_changed,
       });
     } finally {
       turnLock.close();

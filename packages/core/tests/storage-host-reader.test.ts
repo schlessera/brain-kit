@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,4 +94,84 @@ test("public host reader resolves approved worktree markers and refuses redirect
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The metadata reader refuses an unapproved root in three places: the `.git`
+// location marker, the `commondir` marker and the per-store loop that also sees
+// alternates. Each case below reaches exactly one of them, so removing that
+// check alone turns its case red (#3862). Hand-made metadata is enough: this
+// mode never runs Git.
+describe("each unapproved-root check refuses on its own", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "odysseus-storage-approval-"));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const store = (path: string) => mkdirSync(join(path, "objects"), { recursive: true });
+  const brainAt = (path: string, gitMarker?: string) => {
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "Ithaca.md"), "Odysseus returns to Ithaca.\n");
+    if (gitMarker !== undefined) writeFileSync(join(path, ".git"), `gitdir: ${gitMarker}\n`);
+  };
+  const read = async (brainPath: string, gitRoots: string[]) => {
+    const { readStorageInventory } = await import("../src/storage");
+    return readStorageInventory({ brainPath, gitRoots });
+  };
+  const refused = [{ path: "git", reason: "external-git-root-not-approved" }];
+
+  test("an unapproved gitdir marker contributes nothing, even when its commondir is approved", async () => {
+    const brainPath = join(root, "brain"),
+      outside = join(root, "outside", "voyage"),
+      approved = join(root, "store");
+    store(approved);
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "commondir"), `${approved}\n`);
+    brainAt(brainPath, outside);
+    const result = await read(brainPath, [approved]);
+    expect(result.errors, "GITDIR_MARKER_REFUSED").toEqual(refused);
+    expect(result.roots.map((value) => value.path)).toEqual([brainPath]);
+    const control = await read(brainPath, [approved, join(root, "outside")]);
+    expect(control.status, JSON.stringify(control.errors)).toBe("complete");
+    expect(control.roots.map((value) => value.path)).toEqual([brainPath, outside, approved]);
+  });
+
+  test("an approved gitdir whose commondir points outside every approved root is refused whole", async () => {
+    const brainPath = join(root, "brain"),
+      approved = join(root, "store"),
+      linked = join(approved, "worktrees", "voyage"),
+      elsewhere = join(root, "elsewhere");
+    store(elsewhere);
+    mkdirSync(linked, { recursive: true });
+    writeFileSync(join(linked, "commondir"), "../../../elsewhere\n");
+    brainAt(brainPath, linked);
+    const result = await read(brainPath, [approved]);
+    expect(result.errors, "COMMONDIR_REFUSED").toEqual(refused);
+    expect(result.roots.map((value) => value.path)).toEqual([brainPath]);
+    const control = await read(brainPath, [approved, elsewhere]);
+    expect(control.status, JSON.stringify(control.errors)).toBe("complete");
+    expect(control.roots.map((value) => value.path)).toEqual([brainPath, elsewhere, linked]);
+  });
+
+  test("an alternate outside every approved root is refused while the approved store is read", async () => {
+    const brainPath = join(root, "brain"),
+      elsewhere = join(root, "elsewhere");
+    store(elsewhere);
+    brainAt(brainPath);
+    mkdirSync(join(brainPath, ".git", "objects", "info"), { recursive: true });
+    writeFileSync(
+      join(brainPath, ".git", "objects", "info", "alternates"),
+      `${join(elsewhere, "objects")}\n`,
+    );
+    const result = await read(brainPath, []);
+    expect(result.errors, "ALTERNATE_REFUSED").toEqual(refused);
+    expect(result.roots.map((value) => value.path)).toEqual([brainPath]);
+    const control = await read(brainPath, [elsewhere]);
+    expect(control.status, JSON.stringify(control.errors)).toBe("complete");
+    expect(control.roots.map((value) => value.path)).toEqual([
+      brainPath,
+      join(elsewhere, "objects"),
+    ]);
+  });
 });

@@ -42,7 +42,7 @@ type DraftIndicatorKey =
 /** A detail action the view renders. Each is the reader's choice; opening details runs none. */
 type DraftIndicatorAction = "check" | "storage" | "compare" | "other_version";
 
-export type DraftIndicatorView =
+type DraftIndicatorView =
   | { key: "none" }
   | {
       key: Exclude<DraftIndicatorKey, "none">;

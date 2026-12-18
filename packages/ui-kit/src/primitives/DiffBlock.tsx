@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 
 /**
  * Machine evidence, monochrome by default — the design's reasoning: "the +/-

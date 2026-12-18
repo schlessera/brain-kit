@@ -564,6 +564,12 @@ function scrollers(root: HTMLElement): HTMLElement[] {
  * 1000ms budget: Files' viewer and tree (#2677), Settings' Models tab (#5869).
  */
 async function lazyPanes(s: Scene, start: Start) {
+  if (start === "chat-approval") {
+    await Promise.all([
+      import("../../src/components/chat/tool-call-entry.js"),
+      import("../../src/components/chat/tool-permission-card.js"),
+    ]);
+  }
   if (start.startsWith("files")) {
     await import("../../src/components/files/file-viewer.js");
     if (start === "files-tree" || isWide(s))

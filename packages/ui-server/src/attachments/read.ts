@@ -2,8 +2,8 @@
  * The host half of `read_attachment` (#3154, docs/plans/chat-attachments.md
  * §7.2–7.3). One shared, bounded, local path serves both backends: a turn may
  * read only originals a message of its own session references, re-checked
- * against the record and the digest on every call. PDFs go to the extractor
- * child; text is a bounded byte-range read here. Every result says exactly
+ * against the record and the digest on every call. PDFs and Word documents
+ * (#5702) go to the extractor child; text is a bounded byte-range read here. Every result says exactly
  * what it covers, and a cut-short one carries the cursor for the rest. No
  * extracted text is kept, and nothing here reaches the provider except the
  * tool result itself.
@@ -104,6 +104,7 @@ export function createAttachmentReader(extractor: Extractor) {
     if (hidden) return refused(id, hidden, row);
     const base = { id, name: row.stored_name, kind: row.kind } as const;
     const textual = row.reader === "text" || row.reader === "track";
+    const docx = row.reader === "docx";
     if (input.pages && row.reader !== "pdf")
       return refused(
         id,
@@ -112,7 +113,7 @@ export function createAttachmentReader(extractor: Extractor) {
       );
     if (input.cursor && !(row.reader === "pdf" ? PDF_CURSOR : TEXT_CURSOR).test(input.cursor))
       return refused(id, "This cursor does not belong to this attachment.", row);
-    if (row.reader !== "pdf" && !textual) {
+    if (row.reader !== "pdf" && !textual && !docx) {
       return record(ctx, row, {
         ...base,
         outcome: "unavailable",
@@ -135,7 +136,7 @@ export function createAttachmentReader(extractor: Extractor) {
       });
     }
     const sha = row.sha256.slice(0, 12);
-    // PDF extraction awaits a worker. Settle each read's actual bytes before
+    // PDF and DOCX extraction await a worker. Settle each read's actual bytes before
     // the next read of this turn takes its allowance.
     const preceding = ctx.budget.pending;
     const slot = Promise.withResolvers<void>();
@@ -147,13 +148,15 @@ export function createAttachmentReader(extractor: Extractor) {
       // Claude persists large formatted tool results. Leave room below its
       // 50,000-character inline boundary for the metadata and data delimiter.
       const callLimit =
-        textual && ctx.backendId === "claude" ? 40_000 : ATTACHMENT_READ_MAX_CALL_BYTES;
+        (textual || docx) && ctx.backendId === "claude" ? 40_000 : ATTACHMENT_READ_MAX_CALL_BYTES;
       const maxBytes = Math.max(0, Math.min(callLimit, remaining));
       const budgetCut = remaining <= callLimit;
       const result =
         row.reader === "pdf"
           ? await readPdf(ctx, row, base, original.bytes, input, sha, maxBytes, budgetCut)
-          : readText(row, base, original.bytes, input, sha, maxBytes, budgetCut);
+          : docx
+            ? await readDocx(ctx, row, base, original.bytes, input, sha, maxBytes, budgetCut)
+            : readText(row, base, original.bytes, input, sha, maxBytes, budgetCut);
       if (result.outcome === "refused") return result;
       ctx.budget.used += Buffer.byteLength(result.text ?? "");
       return record(ctx, row, result);
@@ -228,6 +231,16 @@ export function createAttachmentReader(extractor: Extractor) {
         };
       case "malformed":
         return { ...base, outcome: "malformed", message: "This file is not a readable PDF." };
+      // Only a DOCX request answers these; a PDF one that did came from a broken child.
+      case "document":
+      case "no_text":
+      case "bad_cursor":
+        return {
+          ...base,
+          outcome: "failed",
+          reason: "error",
+          message: "The PDF reader failed on this document.",
+        };
       case "out_of_range":
         return refused(
           base.id,
@@ -276,6 +289,83 @@ export function createAttachmentReader(extractor: Extractor) {
       ...(next ? { truncated: true, next } : {}),
       ...(notes.length ? { message: notes.join(" ") } : {}),
       text: done.text,
+    };
+  }
+
+  /** A Word document's extracted text by byte range, as `readText` reads a text file's bytes (#5702). */
+  async function readDocx(
+    ctx: AttachmentReadContext,
+    row: AttachmentRow,
+    base: Pick<AttachmentReadResult, "id" | "name" | "kind">,
+    bytes: Uint8Array,
+    input: ReadAttachmentInput,
+    sha: string,
+    maxBytes: number,
+    budgetCut: boolean,
+  ): Promise<AttachmentReadResult> {
+    let start = 0;
+    if (input.cursor) {
+      const [, digest, at] = TEXT_CURSOR.exec(input.cursor)!;
+      if (digest !== sha)
+        return refused(base.id, "This cursor does not belong to this attachment.", row);
+      start = Number(at);
+    }
+    const done = await extractor.extract(
+      bytes,
+      { format: "docx", offset: start, maxBytes },
+      ctx.signal,
+    );
+    if (done.outcome === "cancelled" || ctx.signal.aborted) throw new AttachmentReadCancelled();
+    switch (done.outcome) {
+      case "unavailable":
+        return {
+          ...base,
+          outcome: "unavailable",
+          message: "The document reader could not start on this host.",
+        };
+      case "failed":
+        return {
+          ...base,
+          outcome: "failed",
+          reason: done.reason,
+          message:
+            done.reason === "timeout"
+              ? "Reading this document took too long and was stopped."
+              : done.reason === "resource_limit"
+                ? "Reading this document hit the reader's size, CPU or memory limit."
+                : "The document reader failed on this document.",
+        };
+      case "bad_cursor":
+        return refused(base.id, "This cursor does not belong to this attachment.", row);
+      case "no_text":
+        return {
+          ...base,
+          outcome: "no_text",
+          message:
+            "This document has no extractable text in its body or comments. Images, text boxes, headers, footers and footnotes are not read.",
+        };
+      case "document":
+        break;
+      default:
+        return {
+          ...base,
+          outcome: "malformed",
+          message: "This file is not a readable Word document.",
+        };
+    }
+    const scope = { bytes: done.bytes, totalBytes: done.totalBytes };
+    const end = done.bytes[1];
+    if (end >= done.totalBytes) return { ...base, outcome: "read", scope, text: done.text };
+    return {
+      ...base,
+      outcome: "partial",
+      scope,
+      truncated: true,
+      next: `t.${sha}.${end}`,
+      text: done.text,
+      message: budgetCut
+        ? "This turn's reading budget is spent; continue with next in a later turn."
+        : "The output bound was reached; continue with next.",
     };
   }
 

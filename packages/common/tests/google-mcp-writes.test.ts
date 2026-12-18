@@ -28,6 +28,7 @@ import {
 import { GoogleTokenError } from "@schlessera/brain-common/internal/google-token";
 import { inputFor, readCatalog, type McpWriteTool } from "../src/google/mcp/tools.js";
 import { outputs } from "../src/google/mcp/codecs.js";
+import { GOOGLE_HELD_ANSWER_WAITS } from "../src/google/mcp/client.js";
 import {
   fakeMcp,
   fixture,
@@ -1998,4 +1999,37 @@ test("an allowed answer held refuses is never made again: it is reported unsent 
     "CONFIRMATION_HELD_THROWS_REFUSAL_STANDS",
   ).toEqual({ ok: false, error: BRAIN_BUSY, dispatched: false });
   expect([thrown.writes().length, t.seen.unsent]).toEqual([1, [BRAIN_BUSY]]);
+});
+
+test("an allowed answer whose check keeps refusing while held answers null is made again at most GOOGLE_HELD_ANSWER_WAITS times, then refuses unsent (#6121)", async () => {
+  const s = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  const h = hooks({ confirm: () => null, answer: () => BRAIN_BUSY });
+  // An inconsistent pair: the check refuses for a hold that `held` says has cleared. The double stops itself after many
+  // more waits than the cap, so a loop with no cap ends in this watchdog's refusal instead of spinning without end.
+  const WATCHDOG: GoogleError = {
+    code: "unavailable",
+    reason: "watchdog",
+    message: "The loom ran past the test's own bound.",
+  };
+  let waits = 0;
+  const answer = await s.client.write(
+    "update_message_labels",
+    { messageId: HALL, removeLabelIds: ["INBOX"] },
+    new AbortController().signal,
+    {
+      ...h.value,
+      held: async () => (++waits > GOOGLE_HELD_ANSWER_WAITS * 50 ? WATCHDOG : null),
+    },
+  );
+  expect(answer, "CONFIRMATION_HELD_LOOP_CAPPED_REFUSES").toEqual({
+    ok: false,
+    error: BRAIN_BUSY,
+    dispatched: false,
+  });
+  // Each wait made the answer again and its check refused it once more; past the last wait the refusal stood.
+  expect(
+    [waits, h.seen.answers, s.writes().length, h.seen.unsent],
+    "CONFIRMATION_HELD_LOOP_CAPPED_NOTHING_SENT",
+  ).toEqual([GOOGLE_HELD_ANSWER_WAITS, GOOGLE_HELD_ANSWER_WAITS + 1, 1, [BRAIN_BUSY]]);
+  expect(s.mailbox.messages.get(HALL)!.labelIds).toContain("INBOX");
 });

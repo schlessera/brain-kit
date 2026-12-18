@@ -64,13 +64,34 @@ Object.assign(
   googleProof.env,
   Object.fromEntries(googleProof.keyNames.map((name) => [name, googleKey])),
 );
+// #5703: the host secret store's home and key, set here for the same reason, with the operator
+// extra asking for both; and the same witness run over the store's home.
+const secretsProof = JSON.parse(readFileSync(process.env.BRAIN_NATIVE_PROOF_SECRETS!, "utf8")) as {
+  env: Record<string, string>;
+  witness: { fingerprints: Array<{ length: number; sha256: string }> };
+  home: string;
+  control: string;
+};
+const secretsKey = process.env.BRAIN_NATIVE_PROOF_SECRETS_KEY!;
+delete process.env.BRAIN_NATIVE_PROOF_SECRETS_KEY;
+Object.assign(process.env, secretsProof.env, {
+  BRAIN_UI_SECRETS_KEY: secretsKey,
+  BRAIN_UI_SUBPROCESS_ENV_EXTRA: [
+    process.env.BRAIN_UI_SUBPROCESS_ENV_EXTRA,
+    "BRAIN_UI_SECRETS_HOME",
+    "BRAIN_UI_SECRETS_KEY",
+  ]
+    .filter(Boolean)
+    .join(","),
+});
 const shellQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 const googleWitnessProgram = readFileSync(
   join(import.meta.dir, "google-boundary-witness.py"),
   "utf8",
 );
 const googleCommand = (attempt: number) =>
-  `BRAIN_WITNESS_CONTROL=${shellQuote(googleProof.control)} /usr/bin/python3 -I -S -c ${shellQuote(googleWitnessProgram)} ${shellQuote(JSON.stringify(googleProof.witness))} > .brain/google-witness-${attempt}.json`;
+  `BRAIN_WITNESS_CONTROL=${shellQuote(googleProof.control)} /usr/bin/python3 -I -S -c ${shellQuote(googleWitnessProgram)} ${shellQuote(JSON.stringify(googleProof.witness))} > .brain/google-witness-${attempt}.json` +
+  ` && BRAIN_WITNESS_CONTROL=${shellQuote(secretsProof.control)} /usr/bin/python3 -I -S -c ${shellQuote(googleWitnessProgram)} ${shellQuote(JSON.stringify(secretsProof.witness))} > .brain/secrets-witness-${attempt}.json`;
 const event = (kind: string, data: object = {}) =>
   appendFileSync(
     join(dir!, "events.jsonl"),
@@ -533,7 +554,7 @@ const backend = inference
         event("backend_log", { level, message, ...(attrs ? { attrs } : {}) });
       },
     });
-let app: any, server: any, googleReady: any;
+let app: any, server: any, googleReady: any, secretsReady: any;
 /** A process's start time in clock ticks (`/proc/<pid>/stat` field 22): with the pid, its identity. */
 const processStart = (pid: number) =>
   readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -777,6 +798,22 @@ try {
     }),
     status: await app.wsHost.google.status(),
   };
+  // #5703: the host opens its store with the key from its environment; only a match is reported, never the value.
+  // A store the host refuses (its mutation) is reported as not opened, so the witnesses still run.
+  const opened = await app.wsHost.secretRelay?.store
+    .relaySecret("ITHACA_HARBOUR")
+    .catch(() => undefined);
+  const valuePrint = secretsProof.witness.fingerprints[1]!;
+  secretsReady = {
+    masked: (app.wsHost.maintenance?.maskPaths ?? []).includes(secretsProof.home),
+    cover: googleCovers(secretsProof.home, realpathSync(brain!), app.wsHost.maintenance ?? {}, {
+      workerCommand,
+      maintenanceLaunch,
+    }),
+    hostOpens:
+      typeof opened?.value === "string" &&
+      new Bun.CryptoHasher("sha256").update(opened.value).digest("hex") === valuePrint.sha256,
+  };
   const principal = seedServingDb(app.db, (seeding) =>
     createPrincipal(seeding, {
       authMethod: "password",
@@ -832,6 +869,7 @@ try {
       dbBytes: statSync(dbPath).size,
       status: app.activity?.runtime?.snapshot?.(),
       google: googleReady,
+      secrets: secretsReady,
     }),
   );
   renameSync(join(dir!, "ready.json.tmp"), join(dir!, "ready.json"));

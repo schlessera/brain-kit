@@ -3,10 +3,11 @@ import { realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
-import type {
-  ActivityQuery,
-  BackendActivityEvent,
-  BackendBridge,
+import {
+  safetyAdmissionRefusalCause,
+  type ActivityQuery,
+  type BackendActivityEvent,
+  type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { ProviderRecordsRefusedError } from "../../brain/provider-mask-refusal.js";
 import { withTurnScope } from "../frames.js";
@@ -156,8 +157,11 @@ export function createActivity(
   return {
     // Always present: a promotion also reaches the live view (#1698).
     activity: (event: Parameters<NonNullable<BackendBridge["activity"]>>[0]) => {
+      // A safety admission refusal is not the voice posture's (#5711): it raises
+      // no posture outcome, and its own refusal record carries its cause.
       if (
         event.kind === "permission_denied" &&
+        safetyAdmissionRefusalCause(event.reason) === null &&
         work?.posture === "voice" &&
         !signal.aborted &&
         principalIsAuthorized() &&
@@ -189,6 +193,21 @@ export function createActivity(
           ...transcript.claudeUsage,
           title: { receipts: event.receipts, coverage: event.coverage },
         };
+      } else if (event.kind === "main_request_context" && turn.turnId === turnId) {
+        // A backend's numbers are checked before they become an observation (#5695).
+        const tokens = event.promptTokens;
+        if (Number.isSafeInteger(tokens) && tokens >= 0) {
+          const lifetime = event.cacheLifetimeMs;
+          const cacheLifetimeMs =
+            lifetime !== undefined && Number.isSafeInteger(lifetime) && lifetime > 0
+              ? lifetime
+              : transcript.context?.cacheLifetimeMs;
+          transcript.context = {
+            first: transcript.context?.first ?? tokens,
+            last: tokens,
+            ...(cacheLifetimeMs !== undefined ? { cacheLifetimeMs } : {}),
+          };
+        }
       } else if (event.kind === "claude_session_usage" && turn.turnId === turnId) {
         transcript.claudeUsage = {
           ...transcript.claudeUsage,

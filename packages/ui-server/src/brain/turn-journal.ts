@@ -285,6 +285,34 @@ function parseMissingObservations(raw: string): {
   return { entries: [], malformed: true };
 }
 
+/**
+ * The level a journal scrub pass is logged at (#5701). The pass is also
+ * recorded as an Activity span with its result, so a routine pass is logged
+ * only at DEBUG:
+ *
+ * - `corrupt` or `pending` set: WARN;
+ * - a pass skipped because the journal is busy: DEBUG;
+ * - `quarantined` or `unaccounted` set, or another sign the quarantine is held
+ *   up (a read failure, a capacity block, `reason: "quarantine_pending"`):
+ *   INFO, so it stays visible at the default level;
+ * - otherwise a clean pass: DEBUG. That includes a `partial` pass with no
+ *   reason, which only means the listing continues on the next pass: a pass
+ *   reads at most a batch of the directory, so most clean passes are partial.
+ */
+export function journalScrubSeverity(result: JournalScrubResult): "WARN" | "INFO" | "DEBUG" {
+  if (result.corrupt || result.pending) return "WARN";
+  if (result.state === "skipped" && result.reason === "journal_busy") return "DEBUG";
+  if (
+    result.quarantined ||
+    result.unaccounted ||
+    result.capacityBlocked ||
+    result.readFailures?.length ||
+    result.reason === "quarantine_pending"
+  )
+    return "INFO";
+  return "DEBUG";
+}
+
 export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   const now = options.now ?? Date.now;
   const traceFor = (kind: JournalTraceKind, turnId: string | null, toolUseId?: string) =>
@@ -1632,7 +1660,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       });
       await cleanupActivity.rollupRun(span.runId);
       options.log?.emit({
-        severityText: result.corrupt || result.pending ? "WARN" : "INFO",
+        severityText: journalScrubSeverity(result),
         body: "Journal maintenance scrub",
         attributes: { "maintenance.journal_scrub": JSON.stringify(result) },
       });

@@ -177,3 +177,17 @@ describe("subprocess environment descriptor", () => {
     }
   });
 });
+
+test("the secret relay's socket reaches the agent's tools, as the provider relay's does (#5703)", () => {
+  const source = {
+    BRAIN_SECRET_RELAY_SOCKET: "/run/brain-egress/secrets.sock",
+    BRAIN_PROVIDER_RELAY_SOCKET: "/run/brain-egress/providers.sock",
+    BRAIN_UI_SECRETS_KEY: "odysseus-secrets-key-0123456789abcdefghij",
+  };
+  const agent = filterSubprocessEnv(source, "agent");
+  expect(agent.BRAIN_SECRET_RELAY_SOCKET, "SECRET_SOCKET_REACHES_AGENT_TOOLS").toBe(
+    "/run/brain-egress/secrets.sock",
+  );
+  expect(agent.BRAIN_PROVIDER_RELAY_SOCKET).toBe("/run/brain-egress/providers.sock");
+  expect(agent.BRAIN_UI_SECRETS_KEY, "SECRETS_KEY_NEVER_REACHES_AGENT").toBeUndefined();
+});

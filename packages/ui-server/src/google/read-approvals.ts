@@ -20,7 +20,8 @@ import { waitForAuthority } from "../brain/authority-hold.js";
 import type { GoogleAvailabilityStatus, GoogleCredential } from "./credential.js";
 import type { GoogleToolsTurn } from "./host.js";
 import type { GoogleReadGrantContext, GoogleReadGrants } from "./read-grants.js";
-import { errorClass, type GoogleItemGaps } from "./read-items.js";
+import type { GoogleItemGaps } from "./read-items.js";
+import { googleFailureClass } from "./call-log.js";
 
 /**
  * What an approval needs of the read Google asks about: a turn's call, or the owner's message-body display route
@@ -300,9 +301,21 @@ export const GOOGLE_READ_HELD: GoogleError = {
     "The brain was busy recording changes, so this read did not run. You may call again once.",
 };
 
-/** Whether a plain read's approvals declined or withheld one of its answers for a hold it could not wait out (#6061). */
-export const googleReadHeld = (audit: readonly GoogleReadApprovalAudit[]): boolean =>
-  audit.some((entry) => entry.reason === GOOGLE_READ_HELD.reason);
+/**
+ * Whether a plain read's approvals declined or withheld one of its answers for a hold it could not wait out (#6061),
+ * other than a label list's (`list_labels`) the read did not make as its own (`labelsOwn`: a read of the label list,
+ * `gmail.labels.list`). A read survives a label list it reads on the side that fails, a hold included, and answers
+ * without label names (#6121), so that hold says nothing about how the rest of the read ended: an owner who denied the
+ * read's own card is answered as a denial, never as `brain_busy`.
+ */
+export const googleReadHeld = (
+  audit: readonly GoogleReadApprovalAudit[],
+  labelsOwn = false,
+): boolean =>
+  audit.some(
+    (entry) =>
+      entry.reason === GOOGLE_READ_HELD.reason && (labelsOwn || entry.tool !== "list_labels"),
+  );
 
 /** A read the write engine could not check: refused, never sent. */
 const READ_UNCHECKED: GoogleError = {
@@ -710,7 +723,7 @@ export function createGoogleReadApprovals(options: {
       return !item.known && held ? { known: false, reason: "unavailable" } : item;
     } catch (error) {
       report(
-        `Google read card in chat ${sessionId} cannot name its mail: the chat's record of its results could not be read (${errorClass(error)}).`,
+        `Google read card in chat ${sessionId} cannot name its mail: the chat's record of its results could not be read (${googleFailureClass(error)}).`,
       );
       return { known: false, reason: "unavailable" };
     }

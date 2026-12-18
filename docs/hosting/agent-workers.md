@@ -1176,6 +1176,28 @@ voice profile; dictation remains interactive. Autonomous turns do not load this
 policy. Check an edit with `brain policy check --json`; a valid check does not
 imply budget, scope, network, outward or provider enforcement is active.
 
+### Directories the server cannot read (#5700)
+
+Every maintenance launch collects the brain's `.gitattributes` files before it
+starts. A directory below the brain root that the server's user cannot list or
+search is skipped rather than failing the launch, so one directory created by
+another user (for example by a deployment step) no longer stops the hourly
+scratch prune, the version probe or `brain` commands. Git in the worker reads
+attributes only from the frozen copy, so `.gitattributes` files inside a
+skipped directory apply to nothing; its tracked files are neither masked nor
+read as deleted. An unreadable brain root, or any other error, still refuses
+the launch.
+
+Each launch that skips a directory logs one `WARN` naming every skipped path
+and its error code. While the latest walk in the server process skipped any,
+`/api/status` carries them as `runtime.workerHost.unreadableSubtrees`
+([contract](../integration-contract/http.md#unreadable-brain-subtrees-additive-5700))
+and the app shows a standing notice above the composer. Make the directories
+readable by the server's user; the next walk that skips nothing removes the
+entry. A launch that walks nothing (Git inputs collected privately under a
+separate worker identity) leaves the entry as the last walk found it. The cron
+process has no status of its own: its launches log the `WARN` only.
+
 ## Per-turn scope caps (#1670)
 
 Hosted interactive turns use the frozen admitted policy's scope fields. Built-in
@@ -1834,6 +1856,41 @@ A relayed Claude API-key turn holds the inference placeholder under
 `ANTHROPIC_API_KEY`; the launcher names that key in `BRAIN_WITHHELD_KEYS`, and
 the CLI's `anthropic-haiku` reaches the host's key through the relay instead of
 sending the placeholder.
+
+### Host secrets and the secret relay (#5703)
+
+**What it is.** A way for a skill to use a third-party API token that no
+worker, prompt or transcript holds
+([decision](../decisions/host-secret-relay.md)). The owner stores a named
+secret, bound to exact `https:` origins and one header, on the masked
+`request_secret` card or through `/api/secrets`. The host owner's interactive
+governed or strict turn that runs on the turn egress proxy gets a relay, linked beside the
+proxy at `/run/brain-egress/secrets.sock` and named in
+`BRAIN_SECRET_RELAY_SOCKET`. A script sends its request there with
+`x-brain-secret` and `x-brain-secret-origin`
+([CLI contract](../integration-contract/cli.md#secret-relay)). Voice,
+autonomous and restricted turns get no relay.
+
+**Setting it up.** Set `BRAIN_UI_SECRETS_HOME` to a directory created before
+the server starts, mode 0700, owned by the server's user and placed as the
+Google home must be: outside the brain, the database directory, every host
+path workers see and every temp area. Set `BRAIN_UI_SECRETS_KEY` to at least
+32 characters (`openssl rand -base64 32`) and keep it: the store is sealed
+with it. Without both, `GET /api/secrets` reports why secrets are unavailable,
+the card refuses with that reason, and everything else runs as usual.
+
+**What each request does.**
+
+1. The worker's credentials are stripped.
+2. The request asks the owner on an outward card. Every secret-bearing request
+   asks, even when its origin is bound and `outward.allow` would admit the
+   call.
+3. The request goes out as one of the turn's recorded connections, under its
+   deny and allow lists, taint narrowing and byte ceiling.
+4. A redirect is not followed.
+5. A host that resolves to a non-public address is refused unless the owner's
+   `ssrf.allowRanges` lists it.
+6. The response is scrubbed of the secret before the worker reads it.
 
 ### Metered provider relay (#1673)
 

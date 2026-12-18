@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { Icon, type IconName } from "./Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { CalloutVariant, Tone } from "../types.js";
 
 /**

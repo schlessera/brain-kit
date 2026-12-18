@@ -9,6 +9,7 @@ import {
   WITHHELD_KEYS_ENV,
 } from "@schlessera/brain-common/internal/provider-unavailable";
 import { PROVIDER_RELAY_SOCKET_ENV } from "@schlessera/brain-common/internal/provider-relay";
+import { SECRET_RELAY_SOCKET_ENV } from "./secret-relay.js";
 import {
   HOST_GIT_CREDENTIAL_ENV,
   WORKER_PROVIDER_CREDENTIAL_ENV,
@@ -37,6 +38,8 @@ export interface WorkerEnvironmentInput {
   readonly dataTree?: { readonly root: string; readonly configRoot: string };
   /** The module GitHub relay's socket inside the worker, when one is mounted. */
   readonly githubSocket?: string;
+  /** The secret relay's socket inside the worker, when one is mounted (#5703). */
+  readonly secretRelaySocket?: string;
 }
 
 /** The worker's `--setenv` arguments, in the order its sandbox command carries them. */
@@ -55,6 +58,8 @@ export function workerEnvironmentArgs(input: WorkerEnvironmentInput): string[] {
       continue;
     // Only the server's own relay may name the socket: never a value carried from the host environment.
     if (key === PROVIDER_RELAY_SOCKET_ENV) continue;
+    // Only a mounted secret relay names its socket (#5703).
+    if (key === SECRET_RELAY_SOCKET_ENV) continue;
     // No worker of any kind, transports included, holds a host-only secret or a
     // BRAIN_UI_GOOGLE_* or BRAIN_GOOGLE_* name (#4206), whatever its caller passed.
     if (isHostOnlyEnv(key)) continue;
@@ -95,5 +100,7 @@ export function workerEnvironmentArgs(input: WorkerEnvironmentInput): string[] {
   if (input.providerRelaySocket)
     args.push("--setenv", PROVIDER_RELAY_SOCKET_ENV, input.providerRelaySocket);
   if (input.githubSocket) args.push("--setenv", MODULE_GITHUB_SOCKET_ENV, input.githubSocket);
+  if (input.secretRelaySocket)
+    args.push("--setenv", SECRET_RELAY_SOCKET_ENV, input.secretRelaySocket);
   return args;
 }

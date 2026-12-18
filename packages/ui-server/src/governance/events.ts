@@ -96,6 +96,16 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         "grant_storage_failed",
         "operation_cancelled",
       ]),
+      // Additive (#5711): which safety admission cause withdrew the card.
+      safetyCause: z
+        .enum([
+          "recording_pending",
+          "recording_unavailable",
+          "authority_changed",
+          "call_invalid",
+          "evidence_changed",
+        ])
+        .optional(),
     }),
   ),
   /** Completed or refused connection, using the proxy's actual visibility. */

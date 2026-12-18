@@ -163,6 +163,8 @@ signatures (every public export and the types it is made of)
         requestId: string;
         terminal?: true;
         endedBy?: "timeout" | "host_stop";
+        deferred?: true;
+        awaiting?: true;
         turnId?: string;
         questions: AskUserQuestion[];
         list?: AskUserListSpec;
@@ -297,6 +299,12 @@ signatures (every public export and the types it is made of)
         localExchange?: LocalExchangeState;
         failure?: TurnFailure;
         retryOfTurnId?: string;
+        retrySentAt?: number;
+        retryText?: string;
+        retried?: {
+            offset: number;
+            sentAt?: number;
+        };
         failureLive?: boolean;
         runtimeNotice?: TurnNotice;
         runtimeNoticeLive?: boolean;
@@ -648,7 +656,17 @@ signatures (every public export and the types it is made of)
         reason?: string;
         at: number;
     }
-  PartitionId (packages/ui-react/src/lib/local-partitions.ts)
+  NetworkRuleFlow (packages/ui-react/src/stores/chat-state.ts)
+    export type NetworkRuleFlow = {
+        state: "preparing";
+    } | {
+        state: "confirm";
+        review: NetworkRuleReview;
+    } | {
+        state: "refused";
+        code: string;
+    };
+  PartitionId (packages/ui-react/src/lib/local-partitions-types.ts)
     export type PartitionId = `account:${string}` | "unassigned";
   PendingNetworkApproval (packages/ui-react/src/stores/chat-state.ts)
     export interface PendingNetworkApproval {
@@ -668,6 +686,7 @@ signatures (every public export and the types it is made of)
         sendingScope?: NetworkApprovalScope;
         restored?: true;
         readOnly?: RestoredApprovalClosure;
+        rule?: NetworkRuleFlow;
     }
   PiAuthProviderStatus (packages/ui-react/src/lib/api-client.ts)
     export interface PiAuthProviderStatus {

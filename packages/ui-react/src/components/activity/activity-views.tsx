@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ActionCard, AgentRunCard, Button, ListRow, Receipt } from "@schlessera/brain-ui-kit";
 import type { AgentRunTool, ReceiptRow, RunToolState } from "@schlessera/brain-ui-kit";
 import {
@@ -39,7 +40,7 @@ interface LiveRunCardProps {
  * draws it as a monitor — so the row is a native button around it, named
  * for what opening it does.
  */
-export function LiveRunCard(p: LiveRunCardProps) {
+export const LiveRunCard = memo(function LiveRunCard(p: LiveRunCardProps) {
   return (
     <button
       // raw-button: surface — AgentRunCard itself is the full hit area
@@ -59,7 +60,7 @@ export function LiveRunCard(p: LiveRunCardProps) {
       />
     </button>
   );
-}
+});
 
 interface HistoryRowProps {
   name: string;
@@ -73,7 +74,7 @@ interface HistoryRowProps {
   onOpen: () => void;
 }
 
-export function HistoryRow(p: HistoryRowProps) {
+export const HistoryRow = memo(function HistoryRow(p: HistoryRowProps) {
   const failed = isFailureOutcome(p.outcome);
   return (
     <ListRow
@@ -89,7 +90,7 @@ export function HistoryRow(p: HistoryRowProps) {
       onClick={p.onOpen}
     />
   );
-}
+});
 
 /** When an intent happened: a failing job's latest failure (#5699), else when it was raised. */
 export function intentWhen(intent: Pick<ActivityIntent, "createdAt" | "lastFailedAt">): number {
@@ -111,7 +112,7 @@ interface IntentCardProps {
  * failing scheduled job's card also shows its latest error tail (#5699),
  * which the push never carries.
  */
-export function IntentCard(p: IntentCardProps) {
+export const IntentCard = memo(function IntentCard(p: IntentCardProps) {
   const kind = p.intent.kind;
   const lastError = kind === "failure" ? p.intent.lastError : undefined;
   return (
@@ -146,7 +147,7 @@ export function IntentCard(p: IntentCardProps) {
       </div>
     </ActionCard>
   );
-}
+});
 
 interface RunRollupReceiptProps {
   origin: string;

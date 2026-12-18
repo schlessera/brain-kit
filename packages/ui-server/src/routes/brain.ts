@@ -65,6 +65,8 @@ interface BrainRoutesDeps {
   boundary?: HostBoundary;
   /** The app's configured exec wrapper; the streaming sync spawns through it. */
   exec: ExecWrapperConfig;
+  /** Called after a sync run completes so derived caches can drop stale entries. */
+  onBrainChanged?: () => void;
 }
 
 class SyncLaunchTimeout extends Error {
@@ -564,6 +566,7 @@ export function createBrainRoutes(deps: BrainRoutesDeps): Hono<AppEnv> {
               failure = `Sync failed (exit ${exitCode}): ${opened.message}`;
             }
 
+            deps.onBrainChanged?.();
             await send({
               type: "done",
               success: exitCode === 0,
@@ -581,6 +584,7 @@ export function createBrainRoutes(deps: BrainRoutesDeps): Hono<AppEnv> {
           } finally {
             clearInterval(keepalive);
             syncingRoots.delete(syncRoot);
+            deps.onBrainChanged?.();
             run.end(failure, output, paused);
           }
         });

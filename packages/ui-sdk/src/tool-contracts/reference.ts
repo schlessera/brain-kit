@@ -1,3 +1,4 @@
+import { lazySchema } from "../lazy-schema.js";
 /**
  * Shared reference source and managed worktrees (#2432). Inputs carry the
  * repository, revision or worktree identity only: principal, profile, brain,
@@ -14,59 +15,64 @@ export const REFERENCE_READ_TOOL_NAME = "reference_read";
 /** Worktrees one `list` result names; `truncated` says when there are more. */
 export const REFERENCE_WORKTREE_LIST_LIMIT = 20;
 
-const repository = z
-  .string()
-  .trim()
-  .min(1)
-  .max(2048)
-  .describe(
-    "Repository location: an https URL without credentials, a loopback http URL, or an absolute file:// path.",
-  );
-const revision = z
-  .string()
-  .trim()
-  .min(1)
-  .max(200)
-  .describe(
-    "Branch or tag name. A raw commit id is refused; for one fixed commit, request a worktree.",
-  );
-const worktreeId = z
-  .string()
-  .trim()
-  .min(1)
-  .max(64)
-  .describe("Worktree identity from an earlier result.");
+const repository = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .describe(
+      "Repository location: an https URL without credentials, a loopback http URL, or an absolute file:// path.",
+    ),
+);
+const revision = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe(
+      "Branch or tag name. A raw commit id is refused; for one fixed commit, request a worktree.",
+    ),
+);
+const worktreeId = /* @__PURE__ */ lazySchema(() =>
+  z.string().trim().min(1).max(64).describe("Worktree identity from an earlier result."),
+);
 
-export const REFERENCE_SOURCE_INPUT_SCHEMA = z.strictObject({ repository, revision });
+export const REFERENCE_SOURCE_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({ repository, revision }),
+);
 export type ReferenceSourceInput = z.infer<typeof REFERENCE_SOURCE_INPUT_SCHEMA>;
 
-export const REFERENCE_READ_INPUT_SCHEMA = z.strictObject({
-  repository: repository.describe(
-    "Canonical GitHub owner/repository or its HTTPS URL. Other Git transports are unavailable for immutable reads.",
-  ),
-  revision,
-  path: z
-    .string()
-    .min(1)
-    .max(4096)
-    .describe(
-      "Literal repository-relative path of a regular file. No traversal, symlink, directory or submodule.",
+export const REFERENCE_READ_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    repository: repository.describe(
+      "Canonical GitHub owner/repository or its HTTPS URL. Other Git transports are unavailable for immutable reads.",
     ),
-  offset: z
-    .number()
-    .int()
-    .min(0)
-    .max(4 * 1024 * 1024)
-    .default(0)
-    .describe("Starting byte offset, including EOF."),
-  maximum: z
-    .number()
-    .int()
-    .min(1)
-    .max(65_536)
-    .default(65_536)
-    .describe("Maximum returned bytes. The whole file must fit within 4 MiB."),
-});
+    revision,
+    path: z
+      .string()
+      .min(1)
+      .max(4096)
+      .describe(
+        "Literal repository-relative path of a regular file. No traversal, symlink, directory or submodule.",
+      ),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .max(4 * 1024 * 1024)
+      .default(0)
+      .describe("Starting byte offset, including EOF."),
+    maximum: z
+      .number()
+      .int()
+      .min(1)
+      .max(65_536)
+      .default(65_536)
+      .describe("Maximum returned bytes. The whole file must fit within 4 MiB."),
+  }),
+);
 export type ReferenceReadInput = z.infer<typeof REFERENCE_READ_INPUT_SCHEMA>;
 
 /** Content and pagination only. Acquisition, digests and delivery receipts stay on the host. */
@@ -91,45 +97,47 @@ export const REFERENCE_WORKTREE_ACTIONS = [
 ] as const;
 export type ReferenceWorktreeAction = (typeof REFERENCE_WORKTREE_ACTIONS)[number];
 /** One strict object for every action; which fields an action takes is checked here, not by the host. */
-export const REFERENCE_WORKTREE_INPUT_SCHEMA = z
-  .strictObject({
-    action: z
-      .enum(REFERENCE_WORKTREE_ACTIONS)
-      .describe(
-        "request: a new worktree. access: make one available to this turn, resuming it if it expired. renew: reset its inactivity clock. release: give it up for good. list: your worktrees.",
-      ),
-    repository: repository
-      .optional()
-      .describe(
-        "request only. Repository location: an https URL without credentials, a loopback http URL, or an absolute file:// path.",
-      ),
-    revision: revision
-      .optional()
-      .describe("request only. Branch or tag whose current commit the worktree starts from."),
-    worktreeId: worktreeId.optional().describe("access, renew and release only."),
-  })
-  .superRefine((input, context) => {
-    const wants =
-      input.action === "request"
-        ? ["repository", "revision"]
-        : input.action === "list"
-          ? []
-          : ["worktreeId"];
-    for (const key of ["repository", "revision", "worktreeId"] as const) {
-      if (wants.includes(key) && input[key] === undefined)
-        context.addIssue({
-          code: "custom",
-          path: [key],
-          message: `action "${input.action}" needs ${key}`,
-        });
-      if (!wants.includes(key) && input[key] !== undefined)
-        context.addIssue({
-          code: "custom",
-          path: [key],
-          message: `action "${input.action}" takes no ${key}`,
-        });
-    }
-  });
+export const REFERENCE_WORKTREE_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      action: z
+        .enum(REFERENCE_WORKTREE_ACTIONS)
+        .describe(
+          "request: a new worktree. access: make one available to this turn, resuming it if it expired. renew: reset its inactivity clock. release: give it up for good. list: your worktrees.",
+        ),
+      repository: repository
+        .optional()
+        .describe(
+          "request only. Repository location: an https URL without credentials, a loopback http URL, or an absolute file:// path.",
+        ),
+      revision: revision
+        .optional()
+        .describe("request only. Branch or tag whose current commit the worktree starts from."),
+      worktreeId: worktreeId.optional().describe("access, renew and release only."),
+    })
+    .superRefine((input, context) => {
+      const wants =
+        input.action === "request"
+          ? ["repository", "revision"]
+          : input.action === "list"
+            ? []
+            : ["worktreeId"];
+      for (const key of ["repository", "revision", "worktreeId"] as const) {
+        if (wants.includes(key) && input[key] === undefined)
+          context.addIssue({
+            code: "custom",
+            path: [key],
+            message: `action "${input.action}" needs ${key}`,
+          });
+        if (!wants.includes(key) && input[key] !== undefined)
+          context.addIssue({
+            code: "custom",
+            path: [key],
+            message: `action "${input.action}" takes no ${key}`,
+          });
+      }
+    }),
+);
 export type ReferenceWorktreeInput = z.infer<typeof REFERENCE_WORKTREE_INPUT_SCHEMA>;
 
 /** One shared source as this turn sees it. Times are ISO 8601. */
@@ -204,7 +212,7 @@ export type ReferenceToolCall =
   | { tool: typeof REFERENCE_WORKTREE_TOOL_NAME; input: ReferenceWorktreeInput }
   | { tool: typeof REFERENCE_READ_TOOL_NAME; input: ReferenceReadInput; toolCallId?: string };
 
-export const REFERENCE_SOURCE_CONTRACT = defineToolContract({
+export const REFERENCE_SOURCE_CONTRACT = /* @__PURE__ */ defineToolContract({
   name: REFERENCE_SOURCE_TOOL_NAME,
   input: REFERENCE_SOURCE_INPUT_SCHEMA,
   description:
@@ -213,7 +221,7 @@ export const REFERENCE_SOURCE_CONTRACT = defineToolContract({
     `- **Reference source is shared and moves.** Read another repository with \`${name}\`; read only under the path it returns. Its files are read-only and a later read may see a newer commit.`,
 });
 
-export const REFERENCE_WORKTREE_CONTRACT = defineToolContract({
+export const REFERENCE_WORKTREE_CONTRACT = /* @__PURE__ */ defineToolContract({
   name: REFERENCE_WORKTREE_TOOL_NAME,
   input: REFERENCE_WORKTREE_INPUT_SCHEMA,
   description:
@@ -222,7 +230,7 @@ export const REFERENCE_WORKTREE_CONTRACT = defineToolContract({
     `- **Edit reference source only in a managed worktree.** Use \`${name}\` to request, access, renew, release or list one; work only under the path it returns, and release it when you are done.`,
 });
 
-export const REFERENCE_READ_CONTRACT = defineToolContract({
+export const REFERENCE_READ_CONTRACT = /* @__PURE__ */ defineToolContract({
   name: REFERENCE_READ_TOOL_NAME,
   input: REFERENCE_READ_INPUT_SCHEMA,
   description:

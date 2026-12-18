@@ -1,0 +1,229 @@
+/**
+ * A deferred question in the client (#5691): the card awaits its answer after
+ * its turn ended, ends as the host ends it, and is rebuilt from history as
+ * answered from the late answer's message, or as ended until the host says it
+ * still awaits.
+ */
+import { beforeEach, describe, expect, test } from "bun:test";
+import type {
+  AskUserQuestion,
+  ServerMessage,
+  SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_DEFERRED_PAYLOAD, askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { useChatStore } from "../src/stores/chat-store";
+import { defaultRoot } from "../src/default-root";
+import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed";
+
+const { flushChatDeltas, handleServerMessage } = defaultRoot.connection;
+const SID = "odysseus-harbour";
+const QUESTIONS: AskUserQuestion[] = [
+  {
+    question: "Which harbour first?",
+    header: "Harbour",
+    multiSelect: false,
+    options: [
+      { label: "Ithaca", description: "Home" },
+      { label: "Pylos", description: "Nestor’s court" },
+    ],
+  },
+];
+const DEFERRED = JSON.stringify(ASK_DEFERRED_PAYLOAD);
+
+function reset() {
+  flushChatDeltas();
+  useChatStore.setState({
+    buffers: {},
+    draft: null,
+    pendingDraftId: null,
+    activeSessionId: null,
+    runStates: {},
+    deliveries: {},
+  });
+  useChatStore.getState().setActiveSession(SID);
+}
+const frame = (msg: Record<string, unknown>) =>
+  handleServerMessage({ sessionId: SID, ...msg } as ServerMessage);
+const exchange = (requestId: string) =>
+  useChatStore
+    .getState()
+    .buffers[SID]!.messages.flatMap((m) => m.askUserExchanges ?? [])
+    .find((e) => e.requestId === requestId);
+const result = (turnId: string) =>
+  frame({ type: "result", turnId, outcome: "success", durationMs: 1, numTurns: 1, isError: false });
+
+/** A live turn asks, the window passes, and the model ends its turn. */
+function deferredLive(requestId = "toolu_ask", turnId = "turn-1") {
+  frame({ type: "text_delta", turnId, text: "Before we sail: " });
+  frame({
+    type: "tool_use_start",
+    turnId,
+    toolUseId: requestId,
+    toolName: "mcp__brain-ui__ask_user",
+  });
+  frame({
+    type: "tool_use_complete",
+    turnId,
+    toolUseId: requestId,
+    toolName: "mcp__brain-ui__ask_user",
+    input: { questions: QUESTIONS },
+  });
+  frame({ type: "ask_user_request", turnId, requestId, questions: QUESTIONS });
+  frame({ type: "tool_result", turnId, toolUseId: requestId, output: DEFERRED, isError: false });
+  frame({ type: "text_delta", turnId, text: "I will wait for your answer." });
+  result(turnId);
+  flushChatDeltas();
+}
+
+describe("a deferred question, live", () => {
+  beforeEach(reset);
+
+  test("outlives its turn's end as awaiting, and takes no composer text", () => {
+    deferredLive();
+    expect(exchange("toolu_ask")).toMatchObject({ deferred: true, awaiting: true });
+    expect(exchange("toolu_ask")?.terminal).toBeUndefined();
+    expect(exchange("toolu_ask")?.cancelled).toBeUndefined();
+    // An idle status after the result ends nothing either.
+    frame({ type: "status", turnId: "turn-1", status: "idle" });
+    expect(exchange("toolu_ask")).toMatchObject({ awaiting: true });
+    const sent: unknown[] = [];
+    const state = useChatStore.getState();
+    expect(takeComposerTextAsAnswer(state, SID, "Ithaca", (a) => sent.push(a))).toBe(false);
+    expect(sent, "COMPOSER_TEXT_IS_AN_ORDINARY_MESSAGE").toEqual([]);
+  });
+
+  test("ends when a later turn in the chat ends", () => {
+    deferredLive();
+    frame({ type: "text_delta", turnId: "turn-2", text: "Sailing on." });
+    result("turn-2");
+    expect(exchange("toolu_ask")).toMatchObject({ terminal: true, cancelled: true });
+    expect(exchange("toolu_ask")?.awaiting).toBeUndefined();
+  });
+
+  test("ends when a later turn asks again", () => {
+    deferredLive();
+    frame({ type: "text_delta", turnId: "turn-2", text: "One more." });
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-2",
+      requestId: "toolu_ask_2",
+      questions: QUESTIONS,
+    });
+    expect(exchange("toolu_ask")).toMatchObject({ terminal: true });
+    expect(exchange("toolu_ask_2")?.awaiting).toBeUndefined();
+  });
+
+  test("an accepted answer marks the turn it starts and stops awaiting", () => {
+    deferredLive();
+    useChatStore
+      .getState()
+      .submitAskUserAnswers(SID, "toolu_ask", { [QUESTIONS[0]!.question]: "Ithaca" });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      state: "accepted",
+      turnId: "turn-1",
+    });
+    const messages = useChatStore.getState().buffers[SID]!.messages;
+    expect(messages.at(-1)).toMatchObject({ role: "user", source: "ask_answer" });
+    expect(exchange("toolu_ask")?.awaiting).toBeUndefined();
+    // A replayed receipt adds nothing.
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      state: "accepted",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().buffers[SID]!.messages).toHaveLength(messages.length);
+    // The answer turn's end leaves the answered card answered.
+    frame({ type: "text_delta", turnId: "turn-2", text: "Ithaca it is." });
+    result("turn-2");
+    expect(exchange("toolu_ask")).toMatchObject({
+      answers: { [QUESTIONS[0]!.question]: "Ithaca" },
+    });
+    expect(exchange("toolu_ask")?.terminal).toBeUndefined();
+  });
+});
+
+describe("a deferred question, replayed", () => {
+  beforeEach(reset);
+  const asked: SessionHistoryMessage[] = [
+    { role: "user", content: "Ask me where to sail", toolCalls: [] },
+    {
+      role: "assistant",
+      content: "I will wait for your answer.",
+      toolCalls: [
+        {
+          id: "toolu_ask",
+          name: "mcp__brain-ui__ask_user",
+          input: { questions: QUESTIONS },
+          output: DEFERRED,
+          isError: false,
+        },
+      ],
+    },
+  ];
+
+  test("reads as ended until the host re-sends it as awaiting", () => {
+    handleServerMessage({ type: "session_history", sessionId: SID, messages: asked });
+    expect(exchange("toolu_ask")).toMatchObject({ deferred: true, terminal: true });
+    expect(exchange("toolu_ask")?.answers).toBeUndefined();
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask")).toMatchObject({
+      deferred: true,
+      awaiting: true,
+      turnId: "turn-1",
+    });
+    expect(exchange("toolu_ask")?.terminal).toBeUndefined();
+  });
+
+  test("is answered from the late answer's message, which draws as the answer's turn", () => {
+    handleServerMessage({
+      type: "session_history",
+      sessionId: SID,
+      messages: [
+        ...asked,
+        {
+          role: "user",
+          content: askAnswerMessage("toolu_ask", {
+            kind: "ask_user",
+            answers: { q1: "Pylos" },
+            notes: { q1: "Ask Nestor" },
+          }),
+          source: "ask_answer",
+          toolCalls: [],
+        },
+        { role: "assistant", content: "Pylos it is.", toolCalls: [] },
+      ],
+    });
+    expect(exchange("toolu_ask")).toMatchObject({
+      answers: { [QUESTIONS[0]!.question]: "Pylos" },
+      annotations: { [QUESTIONS[0]!.question]: { notes: "Ask Nestor" } },
+    });
+    expect(exchange("toolu_ask")?.terminal).toBeUndefined();
+  });
+
+  test("a typed message shaped like an answer answers nothing", () => {
+    handleServerMessage({
+      type: "session_history",
+      sessionId: SID,
+      messages: [
+        ...asked,
+        {
+          role: "user",
+          content: askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Pylos" } }),
+          toolCalls: [],
+        },
+      ],
+    });
+    expect(exchange("toolu_ask")?.answers).toBeUndefined();
+  });
+});

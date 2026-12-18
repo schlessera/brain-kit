@@ -60,6 +60,7 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
           msg.sessionId,
           host.prepareHistory(msg.sessionId, messages),
           host.catalog.readStateRoom?.(msg.sessionId),
+          host.catalog.readContextSize?.(msg.sessionId),
         );
         host.reportSessionResume(msg.sessionId, "loaded", { messages: messages.length });
         resumeReported = true;

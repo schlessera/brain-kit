@@ -1,10 +1,16 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import {
+  createElement,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 
 /**
  * A lazy chunk that could not be downloaded. After a deploy, the chunk names
  * the running page knows about no longer exist on the server, so the import
- * rejects and React rethrows the rejection on every render (#1377). Only a
- * reload helps: React caches the rejected promise.
+ * rejects (#1377).
  */
 export class StaleChunkError extends Error {
   override name = "StaleChunkError";
@@ -13,19 +19,95 @@ export class StaleChunkError extends Error {
   }
 }
 
-/** `lazy()`, with every load failure marked as a stale chunk. */
-export function lazyChunk<T extends ComponentType<any>>(
+/**
+ * Code-split component loader with `StaleChunkError` handling that reveals on
+ * the next frame after the chunk resolves rather than waiting through React's
+ * Suspense fallback throttle when a panel or view first opens.
+ */
+export function eagerLazyChunk<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
-): LazyExoticComponent<T> {
-  return lazy(() =>
-    load().catch((error: unknown) => {
-      throw new StaleChunkError(error);
-    }),
-  );
+  fallback?: () => ReactNode,
+): T & {
+  preload(): Promise<void>;
+  isLoaded(): boolean;
+  subscribe(listener: () => void): () => void;
+} {
+  let loaded: T | null = null;
+  let promise: Promise<T> | null = null;
+  const listeners = new Set<() => void>();
+
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getSnapshot(): T | null {
+    return loaded;
+  }
+
+  function notify(): void {
+    for (const listener of listeners) listener();
+  }
+
+  function ensure(): Promise<T> {
+    if (loaded) return Promise.resolve(loaded);
+    if (!promise) {
+      promise = load().then(
+        (mod) => {
+          loaded = mod.default;
+          notify();
+          return loaded;
+        },
+        (error: unknown) => {
+          promise = null;
+          throw new StaleChunkError(error);
+        },
+      );
+    }
+    return promise;
+  }
+
+  const Wrapper = ((props: Record<string, unknown>) => {
+    const resolved = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const [mountError, setMountError] = useState<StaleChunkError | null>(null);
+    useEffect(() => {
+      if (resolved) return;
+      let live = true;
+      ensure().then(
+        () => {},
+        (error: unknown) => {
+          if (live) {
+            setMountError(error instanceof StaleChunkError ? error : new StaleChunkError(error));
+          }
+        },
+      );
+      return () => {
+        live = false;
+      };
+    }, [resolved]);
+    if (mountError) throw mountError;
+    if (resolved) return createElement(resolved, props);
+    return fallback ? fallback() : null;
+  }) as unknown as T & {
+    preload(): Promise<void>;
+    isLoaded(): boolean;
+    subscribe(listener: () => void): () => void;
+  };
+
+  Wrapper.preload = (): Promise<void> =>
+    ensure().then(
+      () => {},
+      () => {},
+    );
+  Wrapper.isLoaded = () => loaded !== null;
+  Wrapper.subscribe = subscribe;
+  return Wrapper;
 }
 
 // What browsers and bundlers say when a dynamic import fails, for failures
-// that did not go through `lazyChunk` (Chrome, Firefox, Safari, Vite's CSS
+// that did not go through `eagerLazyChunk` (Chrome, Firefox, Safari, Vite's CSS
 // preload and webpack-style chunk names).
 const CHUNK_MESSAGE =
   /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|Loading (CSS )?chunk [\w-]+ failed/i;

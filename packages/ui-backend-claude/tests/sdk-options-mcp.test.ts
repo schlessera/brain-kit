@@ -13,6 +13,7 @@ import {
   GITHUB_TOOL_NAME_LIST,
   GITHUB_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
+  REQUEST_SECRET_TOOL_NAME,
   toolInputJsonSchema,
 } from "@schlessera/brain-ui-sdk/server";
 import * as sdkServer from "@schlessera/brain-ui-sdk/server";
@@ -32,6 +33,7 @@ const GOOGLE_NAMES = [
 ];
 
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
+import { claudePromptContext } from "../src/prompt-context.js";
 
 /**
  * D44's guard at the production call site.
@@ -119,6 +121,8 @@ describe("the SDK options a turn is built with", () => {
           READ_ATTACHMENT_TOOL_NAME,
           ...GITHUB_TOOL_NAME_LIST,
           ...GOOGLE_NAMES,
+          // A new session lists the secret capture card (#5703).
+          REQUEST_SECRET_TOOL_NAME,
         ].sort(),
       );
       for (const tool of tools) {
@@ -602,4 +606,108 @@ test("Claude startup forwards host maintenance admission without adding it to wo
     capture.mockRestore();
     rmSync(brain, { recursive: true, force: true });
   }
+});
+
+// #5703: the secret capture card is in every new interactive session's roster,
+// with or without a host handler or a stored secret, and its credentials brief
+// is in that session's retained append; it is auto-allowed only where the host
+// can show the card. A session retained before it keeps its roster and append.
+// An autonomous roster never lists it.
+describe("the secret capture card's roster", () => {
+  async function listed(turn: ReturnType<typeof createClaudeSdkTurn>): Promise<string[]> {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "secret-roster", version: "0.1.0" }, {});
+    await (
+      turn.options.mcpServers!["brain-ui"] as { instance: { connect(t: unknown): Promise<void> } }
+    ).instance.connect(serverTransport);
+    await client.connect(clientTransport);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    await client.close();
+    return names;
+  }
+  function secretTurn(
+    brain: string,
+    options: {
+      handler?: boolean;
+      mode?: "typed" | "no-grant" | "voice" | "autonomous";
+      sessionId?: string;
+    },
+  ) {
+    const mode = options.mode ?? "typed";
+    return createClaudeSdkTurn({
+      backend: { brainPath: brain } as never,
+      req: {
+        prompt: "Odysseus wires the harbour skill.",
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        posture: mode === "voice" ? "voice" : undefined,
+        noGrantSurface: mode === "no-grant" || mode === "voice",
+        enforceAllowedTools: mode === "no-grant" || mode === "voice",
+        ...(mode === "autonomous"
+          ? { autonomous: { allowedTools: [], systemPromptAppend: "Autonomous." } }
+          : {}),
+        turnBudgetMs: 180_000,
+        bridge: options.handler
+          ? {
+              requestSecret: async () => {
+                throw new Error("not invoked while enumerating");
+              },
+            }
+          : {},
+        client: undefined,
+      } as never,
+      profile: { requiredEnvKeys: [], buildEnv: () => ({}) } as never,
+      abortController: new AbortController(),
+      allowedTools: [],
+      confirmPatterns: [],
+      turnLock: { acquire: () => undefined, release: () => undefined } as never,
+      log: () => undefined,
+    });
+  }
+  const NAME = "mcp__brain-ui__request_secret";
+
+  for (const mode of ["typed", "no-grant", "voice", "autonomous"] as const)
+    for (const handler of [true, false])
+      test(`${mode} ${handler ? "with" : "without"} a host handler`, async () => {
+        const brain = mkdtempSync(join(tmpdir(), "secret-roster-"));
+        const turn = secretTurn(brain, { handler, mode });
+        try {
+          const names = await listed(turn);
+          expect(names.includes("request_secret"), "SECRET_IN_NEW_INTERACTIVE_ROSTER").toBe(
+            mode !== "autonomous",
+          );
+          expect(
+            (turn.options.allowedTools ?? []).includes(NAME),
+            "SECRET_AUTO_ALLOWED_ONLY_WITH_A_CARD",
+          ).toBe(handler && mode === "typed");
+          expect(JSON.stringify(turn.options.systemPrompt).includes("**Credentials.**")).toBe(
+            mode !== "autonomous",
+          );
+        } finally {
+          await turn.finishWorker();
+          rmSync(brain, { recursive: true, force: true });
+        }
+      });
+
+  test("a session retained before the card keeps its roster and its append", async () => {
+    const brain = mkdtempSync(join(tmpdir(), "secret-retained-"));
+    const sessionId = crypto.randomUUID();
+    // The pre-card snapshot format: an append and the Calendar pins, no secret pin.
+    claudePromptContext(brain, sessionId).retainAppend("Odysseus keeps the old brief.", {}, true);
+    const turn = secretTurn(brain, { handler: true, sessionId });
+    try {
+      const names = await listed(turn);
+      expect(names, "SECRET_RETAINED_ROSTER_UNCHANGED").not.toContain("request_secret");
+      expect(names, "the session keeps the rest of its roster").toContain(
+        "brain_google_calendar_read",
+      );
+      expect(turn.options.allowedTools ?? []).not.toContain(NAME);
+      expect(JSON.stringify(turn.options.systemPrompt)).toContain("Odysseus keeps the old brief.");
+      expect(JSON.stringify(turn.options.systemPrompt)).not.toContain("**Credentials.**");
+    } finally {
+      await turn.finishWorker();
+      rmSync(brain, { recursive: true, force: true });
+    }
+  });
 });

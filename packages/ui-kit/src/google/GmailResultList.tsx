@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
 import { Surface } from "../primitives/Surface.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { GmailLabels } from "./GmailLabels.js";
 import { mailboxLabel } from "./mail-text.js";
 import {

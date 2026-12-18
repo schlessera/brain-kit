@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import { Meter } from "../primitives/Meter.js";
 import { StatusDot } from "../primitives/StatusDot.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import type { RunState, RunToolState, Tone } from "../types.js";
 
 /**

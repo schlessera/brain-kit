@@ -65,6 +65,18 @@ See [the wire component](integration-contract/wire.md#stable-scoped-network-appr
 and [the package API](integration-contract/package-api.md#stable-scoped-network-approvals-additive-0450-4966-3595-4967).
 This ships in a minor.
 
+## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
+
+A tainted interactive `Network` card may offer "Always allow this host"
+(`recipientRule: true` on its `network` offer). The client asks for a review
+with `network_rule_prepare`, the host answers `network_rule_review`, and only a
+`tool_approval` echoing that review in `networkRule` publishes an exact
+`tunnel_authority` or `web_origin` recipient rule (`incomingContent: false`)
+through the protected Settings writer. `NetworkApprovalScope` is unchanged.
+See [the wire component](integration-contract/wire.md#standing-recipient-rule-from-a-network-card-additive-0460-5687)
+and [the package API](integration-contract/package-api.md#standing-recipient-rule-from-a-network-card-additive-0460-5687).
+This ships in a minor.
+
 ## Turn rule helpers (additive, 0.45.0, #4721)
 
 `@schlessera/brain-ui-sdk/server` exports the `@experimental` backend toolkit
@@ -841,6 +853,16 @@ host fetches with its sync credential into a private mirror, and the job's
 worker reads the mirror through a Git URL rewrite without any credential. See
 [the package API component](integration-contract/package-api.md#module-repositories).
 This ships in a minor; no breaking ruling is required.
+
+## First-party module catalogue (additive, 0.46.0, #5705)
+
+`brain module list --json` adds `catalogue: [{ key, description, install }]`:
+the first-party modules the brain neither declares in `package.json` nor
+configures, from a static table in core. `install` is addressed to the brain's
+owner. `enabled` and `available` are unchanged, and human output does not show
+the catalogue. The hosted system prompt gains one fixed line pointing at this
+key. See [the CLI component](integration-contract/cli.md). This ships in a
+minor; no breaking ruling is required.
 
 ## Module GitHub relay (additive, 0.45.0, #4259)
 
@@ -1682,6 +1704,10 @@ Original fragment identities remain available at this entry point.
 <a id="root-server-warning-additive-1638"></a>
 
 - [Root server warning (additive, #1638)](integration-contract/http.md#root-server-warning-additive-1638).
+
+<a id="unreadable-brain-subtrees-additive-5700"></a>
+
+- [Unreadable brain subtrees (additive, 0.46.0, #5700)](integration-contract/http.md#unreadable-brain-subtrees-additive-5700).
 
 <a id="governed-availability-additive-1648"></a>
 

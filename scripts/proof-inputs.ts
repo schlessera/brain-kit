@@ -50,8 +50,19 @@ export function checkout(root: string, ref = "HEAD"): Checkout {
   if (!sha || !tree) throw new Error("Missing immutable checkout identity");
   return { sha, tree, parents };
 }
+/**
+ * Bounds on a browser discovery listing (#6464). They stop a runaway or malformed
+ * listing, not ordinary growth: the repository listed 633 specs in 59,924 JSON
+ * characters (longest file path 76, longest project 19) when a fixed 60,000-character
+ * total refused the next story file. Each entry is bounded on its own, and the total
+ * leaves room for several thousand specs of today's typical path length.
+ */
+const MAX_DISCOVERY_SPECS = 5000,
+  MAX_DISCOVERY_FILE_CHARS = 256,
+  MAX_DISCOVERY_PROJECT_CHARS = 64,
+  MAX_DISCOVERY_INVENTORY_CHARS = 500_000;
 export function normalizeInventory(value: unknown, root?: string): Spec[] {
-  if (!Array.isArray(value) || !value.length || value.length > 5000)
+  if (!Array.isArray(value) || !value.length || value.length > MAX_DISCOVERY_SPECS)
     throw new Error("Missing or unbounded browser discovery");
   const specs = value
     .map((item: { project?: unknown; projectName?: unknown; file?: unknown }) => {
@@ -69,6 +80,8 @@ export function normalizeInventory(value: unknown, root?: string): Spec[] {
         /[\r\n\0]/.test(file + project)
       )
         throw new Error("Invalid browser discovery identity");
+      if (file.length > MAX_DISCOVERY_FILE_CHARS || project.length > MAX_DISCOVERY_PROJECT_CHARS)
+        throw new Error("Unbounded browser discovery inventory");
       return { project, file };
     })
     .sort((a, b) =>
@@ -84,7 +97,7 @@ export function normalizeInventory(value: unknown, root?: string): Spec[] {
     );
   if (new Set(specs.map((s) => `${s.project}::${s.file}`)).size !== specs.length)
     throw new Error("Duplicate browser discovery");
-  if (JSON.stringify(specs).length > 120000)
+  if (JSON.stringify(specs).length > MAX_DISCOVERY_INVENTORY_CHARS)
     throw new Error("Unbounded browser discovery inventory");
   return specs;
 }

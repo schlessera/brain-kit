@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Surface } from "../primitives/Surface.js";
 import { FilterRow } from "../rows/FilterRow.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { GitHubIdentity } from "./GitHubIdentity.js";
 import { GitHubMergeEvent, type GitHubMergeEventProps } from "./GitHubMergeEvent.js";
 import type { GitHubReviewState } from "./GitHubReview.js";

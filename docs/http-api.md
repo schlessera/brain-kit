@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 240 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 246 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -97,6 +97,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
 | GET | `/api/files/html` | I | Serve an HTML file for the sandboxed, script-running preview | React file viewer iframe and "Open in new tab" link (#1084); browser-rendered UI transport. Its isolation headers are specified below. |
+| POST | `/api/files/keep` | I | Copy one scratch file to a brain path the owner chose | Owner-only Keep in brain (#5704) in the file viewer; paired UI transport. Its authority, refusals and write path are specified below. |
 | GET | `/api/files/links` | I | Discover sharing or list active links | Owner-only Files controls. |
 | POST | `/api/files/links` | I | Publish one reviewed HTML snapshot | Owner-only Files confirmation. |
 | DELETE | `/api/files/links/:id` | I | Revoke a public link | Owner-only Files controls, independent of the source file. |
@@ -244,6 +245,11 @@ client code has a gap. Source owners are listed after the table.
 | DELETE | `/api/voice/personas/:id` | S | Delete a persona at its current revision | Human owner/ambient only; a selected persona's selection becomes Standard first. |
 | GET | `/api/settings/voice` | S | Read the live-service default and the live persona selection, each with its revision | Human owner/ambient only; independent of the model and dictation defaults. |
 | PUT | `/api/settings/voice` | S | Save the live-service default and/or the live persona selection at their revisions | Owner human session or ambient human only, 403 empty body otherwise; stale writes return 409 `LIVE_SETTINGS_CHANGED` or `LIVE_PERSONA_CHANGED`. |
+| GET | `/api/secrets` | S | List the host secret store's status and each secret's name, bound origins, placement and timestamps; never a value | Host owner only (never a proxy user or delegated agent) (#5703); `private, no-store`. See [host secrets](integration-contract/http.md#host-secrets). |
+| PUT | `/api/secrets/:name` | S | Create or replace a host secret, or narrow an existing secret's origins without its value | Host owner only (never a proxy user or delegated agent), exact Origin; widening without the value is 409 `value_required`; an unusable store is 503. |
+| DELETE | `/api/secrets/:name` | S | Delete a host secret | Host owner only (never a proxy user or delegated agent), exact Origin; 404 `not_found`. |
+| POST | `/api/secret-requests/:requestId` | S | Store the value the owner entered on an open `secret_request` card | Secret capture card (#5703); the request's own principal and turn, human owner/ambient only, exact Origin, `{ "value" }` JSON; a refused value leaves the card open; the response and the tool result never hold the value. |
+| POST | `/api/secret-requests/:requestId/decline` | S | Decline an open `secret_request` card | Secret capture card (#5703); the request's own principal and turn, exact Origin; the tool answers `stored: false`. |
 | GET | `/api/voice/providers` | S | Read registered dictation providers and effective selection; never mint | Authenticated discovery, no-store. |
 | GET | `/api/voice/dictation/settings` | S | Read brain-wide dictation choice, SMART mode and revision | Independent of live conversation settings. |
 | PUT | `/api/voice/dictation/settings` | S | Save dictation choice with If-Match revision | Human owner/ambient only; stale writes never overwrite. |
@@ -273,7 +279,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 240 declared endpoints are mounted regardless of backend, renderer or
+All 246 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -432,16 +438,27 @@ It never exposes release, source commit, runtime, credentials or session state;
 healthy does not certify upstream model or brain CLI availability.
 
 **GET /api/status** is protected, accepts no inputs, and returns
-`{ healthy: boolean, uptime, version, software, cronJobs, activeSession, metrics,
+`{ healthy: boolean, uptime, version, software, cronJobs, cronScheduleCheck?, activeSession, metrics,
 runtime?, subscription?, backendAvailability?, nativeRecovery? }`. `version` is the configured source commit (default
 `"dev"`), not a release; `software` is `{ release, sourceCommit }`. `cronJobs`
-contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError }`, nullable
-when a job has not run; it includes recorded jobs and configured in-process
-jobs. `activeSession` means any active turn, not simply an open socket.
+contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError, schedule? }`, nullable
+when a job has not run; it includes recorded jobs, configured in-process
+jobs and the jobs the crontab was last emitted with. `schedule` and
+`cronScheduleCheck` report jobs that silently stopped running
+([contract](integration-contract/http.md#missed-scheduled-jobs-additive-0460-5714)). `activeSession` means any active turn, not simply an open socket.
 `metrics` is the recorded metric-series snapshot, or `[]` without a reader;
 series have name, kind (counter/updowncounter/histogram/gauge), numeric
 value and scalar attributes; histogram value is the observation count.
 Operational reads can fail with the common 500.
+
+`contentRenderers` ([contract](integration-contract/http.md#content-renderer-bootstrap-declarations-additive-2087))
+is read through the module metadata cache that also serves `GET /api/modules`,
+so a warm status read launches no `brain module list` (#5698). The host warms
+it once after boot without holding readiness. Concurrent requests share one
+lookup that runs for the app's lifetime: a requester that disconnects gets no
+field and cancels nothing. A failed lookup omits the field and is retried 30
+seconds later rather than on every request, or at once after a module route,
+a sync or a skills change invalidates module metadata.
 
 `backendAvailability` contains `unavailable` (this boot's excluded backends) and
 `lastFailures` (the latest persisted failure per backend, retained after repair).
@@ -487,6 +504,13 @@ While the server runs as uid 0, `workerHost` also carries
 read root-owned files and connect to root-owned and abstract Unix sockets.
 The server is not refused for it
 ([contract](integration-contract/http.md#root-server-warning-additive-1638)).
+While the latest maintenance attribute walk skipped directories in the brain
+that the server's user cannot read, `workerHost` also carries
+`unreadableSubtrees: { checkedAt, paths, more }` (#5700): at most 20
+brain-relative `{ path, code }` entries and a count of the rest. The launch
+still ran; Git attributes inside those directories do not apply. The next
+walk that skips nothing removes it
+([contract](integration-contract/http.md#unreadable-brain-subtrees-additive-5700)).
 `workerHost.limits` (#1660) lists the resource limits every worker runs
 under: `enforced` entries `{ limit, source, value }` and `absent` entries
 `{ limit, source, reason }`
@@ -1294,8 +1318,13 @@ counting and hashing them, detects the kind from the stored bytes and
 publishes the file read-only at `.brain-ui/attachments/<fileId>/<name>` by one
 atomic rename. Detection is by signature first (`%PDF-`; JPEG, PNG, GIF,
 WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR), then strict UTF-8 text, then the shared
-track parser for text up to 20 MiB. Anything else is `binary`. A name or MIME
-type is only a hint: it never makes a file a track or a PDF.
+track parser for text up to 20 MiB. Anything else is `binary`. A ZIP whose
+central directory names both `[Content_Types].xml` and `word/document.xml` is
+a Word document (`kind: "document"`, `reader: "docx"`, since 0.46.0, #5702);
+detection reads at most 4,096 directory entries and 1 MiB of directory, never
+inflates a member, and leaves any other ZIP an `archive`, including a
+macro-enabled package that names a VBA project part. A name or MIME
+type is only a hint: it never makes a file a track, a PDF or a document.
 `trackRejected: true` says a track hint did not parse. Upload never claims the
 contents were read.
 
@@ -1721,6 +1750,60 @@ recipients to read in full. Its scripts can navigate the tab, including to a
 destination carrying the link, its contents or text entered into the page.
 Anyone with the URL can forward it. Revocation stops future access and cannot
 erase copies someone has already saved.
+
+<a id="keep-in-brain-internal-0460-5704"></a>
+
+## Keep in brain (internal, 0.46.0, #5704)
+
+`POST /api/files/keep` is protected, internal UI transport for the file
+viewer's Keep in brain action: its payload carries no independent-client
+guarantee, but its authority, refusals and write path are pinned by
+`packages/ui-server/tests/scratch-keep.test.ts`.
+
+- Only the host's owner may call it (`requireHostOwner`, the public-link
+  routes' rule); a delegated agent, a proxy user or no principal gets 403.
+  The body is JSON `{ source, destination, replace? }` up to 8 KiB; an unknown
+  field is 400 `invalid_request`. Responses send `Cache-Control: no-store`.
+- `source` is a repo-relative path under `.brain/scratch/`, reached without
+  following a link, of a regular file no larger than 25 MiB (26,214,400
+  bytes). Anything else is refused: 400 `source_not_scratch`, 404
+  `source_missing` (a pruned file), 422 `source_not_file` (a link, a folder,
+  a FIFO or a device) or 413 `source_too_large` with `limit`.
+- `destination` is a repo-relative brain path. It is refused with 422 when it
+  leaves the brain (`destination_outside_brain`), is malformed
+  (`destination_invalid`), lies under `.brain/`, `.brain-ui/`, `.brain-index/`,
+  `.brain-cache/`, `workspaces/` or `context/hygiene/` (`destination_brain_internal`, the
+  locations the media review's Keep a permanent copy also refuses), or under any `.git` folder at any depth (the brain's own or a nested checkout's, which the change journal does not record), a root
+  `.env*` name, any `PROTECTED_TIER_A` or `PROTECTED_TIER_B` entry or the
+  policy's `protect` entries (`destination_protected`, compared without
+  case; the `protect` entries come from the policy reader turns are admitted
+  with, so an invalid edit keeps the last valid policy's entries). A link anywhere on the path is `destination_symlink`; a file where a
+  folder belongs is `destination_parent_not_folder`; a folder or other
+  non-file at the destination is `destination_not_file`.
+- An existing regular file at `destination` is 409 `destination_exists`
+  unless `replace: true`, which the viewer sends only after the owner
+  confirms; the existing file is never read to decide this. A file the change
+  journal cannot retain before it is replaced (over its 64 MiB recovery copy
+  bound, or kept only as facts) is 422 `destination_not_retainable` and is
+  left as it is. A change under the write is 409 `destination_changed`.
+- The write holds the writer gate exclusively, as the media review effects
+  do, then the brain and git locks. It waits at most 15 seconds for the gate
+  and is otherwise 503 `busy`. A user journal turn with the owner's principal
+  covers the destination; a replaced file's pre-image is retained first, and
+  a journal that cannot record it is 503 `journal_unavailable`. The copy is
+  written beside the destination and linked into place (a rename when
+  replacing), then observed and the turn finished. It is not committed by the
+  route: it is a working-tree change like any other owner edit. The next
+  `brain sync` commits a text file such as Markdown or HTML, and holds a media
+  file (an image, a PDF) or one over the tracked-size limit for media review,
+  as it does any new media file, until the owner tracks it there. A Markdown
+  copy is indexed after the locks are released; the answer waits at most 20
+  seconds for that index, which carries on if it takes longer.
+- Success is 201 `{ path, bytes, sha256, replaced, journal, indexed }`, where
+  `journal` is `recorded` or `incomplete` and `indexed` is a boolean for
+  Markdown (`false` when the index failed or had not finished within the
+  bound) and `null` otherwise. Every refusal is `{ error, message }` and
+  writes nothing.
 
 <a id="gmail-message-body-internal-0460-4207"></a>
 
@@ -2233,7 +2316,7 @@ read by any authenticated principal.
 
 | Kind | Version | Fields | Meaning |
 | --- | --- | --- | --- |
-| `safety_admission_expired` | 1 | `toolUseId`, `evidenceRevision`, `trustRevision`, `authorityEpoch`, `reason` | A waiting or claimed safety-bound approval was withdrawn before dispatch. The server commits this terminal fact before settling the backend wait or publishing the coordinator's `expired` result. Revisions describe the card's original root host snapshot (never the causal view's local revision); `reason` is `safety_changed`, `turn_ended`, `grant_storage_failed` or `operation_cancelled` (the underlying network connection closed before the user answered, #4966). Storage failure stops the turn with an explicit failed terminal outcome, without claiming durable withdrawal. This grants no replay and changes no historical approval. |
+| `safety_admission_expired` | 1 | `toolUseId`, `evidenceRevision`, `trustRevision`, `authorityEpoch`, `reason`, `safetyCause` | A waiting or claimed safety-bound approval was withdrawn before dispatch. The server commits this terminal fact before settling the backend wait or publishing the coordinator's `expired` result. Revisions describe the card's original root host snapshot (never the causal view's local revision); `reason` is `safety_changed`, `turn_ended`, `grant_storage_failed` or `operation_cancelled` (the underlying network connection closed before the user answered, #4966). A `safety_changed` withdrawal adds the optional `safetyCause` (`recording_pending`, `recording_unavailable`, `authority_changed`, `call_invalid` or `evidence_changed`) when its reason is a safety admission refusal text (additive in 0.46.0, #5711). Storage failure stops the turn with an explicit failed terminal outcome, without claiming durable withdrawal. This grants no replay and changes no historical approval. |
 | `egress_connection` | 1 | `connectionId` (optional), `dispatched` (optional), `failureReason` (optional), `recipientAdmission` (optional), `recipientApproved` (optional), `approvalScope` (optional, #3595), `standingRecipient` (optional), `trustedSource` (optional), `host`, `port`, `method`, `path` (optional), `bytes`, `accounting`, `durationMs`, optional inference clocks (`admitMs`, `bodyMs`, `credentialMs`, `dispatchMs`, `headersMs`, `firstChunkMs`, `loopLagMaxMs`), optional provider usage (`inputTokens`, `cacheReadTokens`, `cacheCreationTokens`), `outcome`, `inference` (optional), `provider` (optional, #3246), `managedReference` (optional, #3613), `reason` (optional) | A completed, denied, failed or cancelled proxy connection. HTTP has a path and conservative wire accounting; opaque CONNECT has no path or plaintext claim. Only the concrete inference relay sets `inference: true`, only a validated provider-relay operation sets `provider: true`, and only the fixed host GitHub acquisition wire sets `managedReference: true`. Optional `approvalScope` (`once`, `origin`, `session` or `legacy`) records which tainted-destination approval scope admitted the connection; a connection admitted with `once`, `origin` or `session` does not pollute `contactedHosts`. Each operation supplies its own exclusive tag. These host records grant no contacted-host authority to a tainted session's worker traffic. Managed acquisition retains ordinary recipient restrictions and claims no model-content delivery or repository trust. Headers, query strings and content are absent. |
 | `network_grant` | 1 | `grantId`, `scope`, `origin` (optional), `transport` (optional), `scheme` (optional), `host` (optional), `port` (optional), `grantedClasses`, `historyGeneration`, `toolUseId`, `principalId` | A host-owned standing `origin` or `session` network grant created by approving a tainted-destination `Network` card while safety coverage is complete (#3595). Active for the chat's current `historyGeneration` while safety coverage remains complete (`coverage.state === "complete"`), unresolved taint classes remain a subset of `grantedClasses` and no `network_grant_revoked` event exists for `grantId`. Never overrides `network.deny`, voice restrictions or managed GitHub acquisition isolation. |
 | `network_grant_revoked` | 1 | `grantId`, `principalId` | Explicit owner revocation of a session's standing network grant via `DELETE /api/sessions/:id/network-grants/:grantId` (#3595). Affects later connections only. |
@@ -2265,7 +2348,7 @@ read by any authenticated principal.
 | `google_availability` | 1 | `state`, `reason`, `previous` | Additively since #5612 item 60: the host's Google availability changed into, between or out of a refusal by the Google home's check, a `home_*` reason other than `home_unset` (no home is configured, so no check ran; a host that does not use Google records nothing) (`GET /api/status`'s [Google availability](integration-contract/http.md#google-status)). `state` (`available` or `unavailable`) and `reason` are what it changed to, `reason` `null` when available and otherwise the reason `/api/status` reports, a home reason or, where the refusal ended while Google stays unavailable for another reason, that one (for example `token_missing`); `previous` is the home reason it left, or `null` when it entered one. One event per change: the host compares each change with the last one this brain recorded, so a restart that finds the home as it was records nothing, and one that finds it fixed records the refusal's end. `actor` `server`, no session or turn, so it is kept for the unbound retention, except that the newest one stays past it as that comparison's baseline (#5612 item 67); the event's `at` is when the change was seen. The host-log WARN for the change stays, and a failure to record the event is a host-log WARN of its own, once per change. Since #5612 item 67 a change that could not be recorded stays queued in the host's memory and is tried again, in the order the changes were seen and before any later one, at the next change or after a growing wait of at most five minutes; a restart drops what is still queued, which the host log holds. Since #5612 item 72 a retry whose dedupe key already holds another change, or the same change with another `at`, is refused as a conflict and recorded under a fresh key; a retry of the same change stays one row. Since #5612 item 74 a last recorded change that cannot be read is read again at each later change and after a growing wait, never taken as none: until it is, a change into a refusal is recorded with `previous` `null` (which may repeat a begin recorded before the start) and any other change waits for the read, with one host-log WARN when the last change becomes unreadable and one when it is known again. Since #5612 item 80 at most 32 changes stay queued, the one that cannot be recorded included: past that, those between it and the newest are collapsed into one change from it to the newest (`previous` its home reason, or nothing at all where the newest leaves Google as it does), with one WARN, and a stop that drops queued changes logs a WARN naming them. |
 | `provider_unavailable` | 1 | `provider`, `capability`, `command`, `degradedTo` | A worker command needed a provider whose key the host withheld from the worker. Recorded from the token the CLI prints ([CLI contract](integration-contract/cli.md#withheld-provider-keys-additive-0440-1666)), one event per distinct token in a tool result and at most 20 per turn. `capability` is `embeddings`, `completions`, `reranking` or `image`; `command` is the shell command, or the tool's name for any other tool; `degradedTo` names the fallback used (`keyword_search`, `keyword_index`, `lifecycle_order`) or is `null`. The token is text in tool output, so the event is a diagnostic, not proof. |
 | `resource_limit` | 1 | `limits`, `fatal` | A worker hit a resource limit. Each limit is `{ limit, source, value, events }`: `limit` is `processes`, `memory`, `pids`, `file_size`, `data`, `cpu` or `open_files`; `source` is `rlimit` or `cgroup`; `value` is the configured limit; `events` counts the hits the source reported, or is `null`. `fatal` says whether the worker died of it. |
-| `roadblock` | 1 | `category`, `family`, `signature`, `failures`, `resolution`, `remedy`, `waste`, `eventIds` | One classified roadblock episode, written when its turn ends ([classification](decisions/governed-writable-workers.md#roadblocks)). An episode opens at a failed step and closes at the next successful call of the same `family`, or at turn end. `family` is the tool family: `shell:<program>` (with the subcommand for multi-command programs, such as `shell:git push`), `file_write`, `file_read`, `search`, `web`, `brain_write`, `subagent`, `mcp:<server>:<tool>` or `tool:<name>`; a governance event with no call has `budget`, `scope`, `network`, `policy` or `outward`. `category` is `tool_error`, `shell_nonzero`, `fs_denied`, `permission_denied`, `policy_block`, `budget`, `scope_cap`, `network_refused` or `retry`. It is `retry` when the episode repeated a near-identical failed input, and otherwise the first failure's category. `signature` is the grouping key `<family>\|<target>\|<category> <detail>` of the first failure, for example `file_write\|.brain/*\|fs_denied EROFS .brain/*`. The target is the command's program and, for multi-command programs, its subcommand (`<script>` for a program run by path); the directory a path sits in, by its last name, when that is one of the brain's structural or write areas (`<dir>` otherwise); or a URL's scheme (`https-url`). A signature therefore never carries file names, arguments, hosts, user-chosen directory names or absolute roots. The detail after the category is the error code and target area, `exit <code>`, or the deciding rule or limit, so equal signatures mean the same roadblock. Each failure is `{ toolCallId, signature, category }`, where `toolCallId` is `null` for a governance event with no call. `resolution` is `{ toolCallId, signature }` or `null`. `remedy` is `guidance` when a call the turn could already make resolved the episode. It is `abandoned` for exactly one unresolved failure with no retry followed by an eligible later success; repeated unresolved failures or turn-temp workarounds remain `capability`. `waste` is `{ tokens, costUsd, ms }`, measured from the first failed call's start to the resolving call's start; unresolved waste stops at the first successful call starting strictly after the last failure was known, otherwise at turn end. That accounting boundary does not create semantic resolution. Usage is sampled at that boundary; final usage cannot fill an earlier bound. Unknown tokens or cost are `null`, never 0. `eventIds` names the governance events the episode drew on. |
+| `roadblock` | 1 | `category`, `family`, `signature`, `failures`, `resolution`, `remedy`, `waste`, `eventIds` | One classified roadblock episode, written when its turn ends ([classification](decisions/governed-writable-workers.md#roadblocks)). An episode opens at a failed step and closes at the next successful call of the same `family`, or at turn end. `family` is the tool family: `shell:<program>` (with the subcommand for multi-command programs, such as `shell:git push`), `file_write`, `file_read`, `search`, `web`, `brain_write`, `subagent`, `mcp:<server>:<tool>` or `tool:<name>`; a governance event with no call has `budget`, `scope`, `network`, `policy` or `outward`. `category` is `tool_error`, `shell_nonzero`, `fs_denied`, `permission_denied`, `policy_block`, `budget`, `scope_cap`, `network_refused` or `retry`. It is `retry` when the episode repeated a near-identical failed input, and otherwise the first failure's category. `signature` is the grouping key `<family>\|<target>\|<category> <detail>` of the first failure, for example `file_write\|.brain/*\|fs_denied EROFS .brain/*`. The target is the command's program and, for multi-command programs, its subcommand (`<script>` for a program run by path); the directory a path sits in, by its last name, when that is one of the brain's structural or write areas (`<dir>` otherwise); or a URL's scheme (`https-url`). A signature therefore never carries file names, arguments, hosts, user-chosen directory names or absolute roots. The detail after the category is the error code and target area, `exit <code>`, or the deciding rule or limit, so equal signatures mean the same roadblock. A denied call's detail is `denied`, or `safety <cause>` when it was a safety admission refusal, naming its `SafetyAdmissionCause` (additive in 0.46.0, #5711); a governance record attached to such a call adds its event id without replacing that detail. Each failure is `{ toolCallId, signature, category }`, where `toolCallId` is `null` for a governance event with no call. `resolution` is `{ toolCallId, signature }` or `null`. `remedy` is `guidance` when a call the turn could already make resolved the episode. It is `abandoned` for exactly one unresolved failure with no retry followed by an eligible later success; repeated unresolved failures or turn-temp workarounds remain `capability`. `waste` is `{ tokens, costUsd, ms }`, measured from the first failed call's start to the resolving call's start; unresolved waste stops at the first successful call starting strictly after the last failure was known, otherwise at turn end. That accounting boundary does not create semantic resolution. Usage is sampled at that boundary; final usage cannot fill an earlier bound. Unknown tokens or cost are `null`, never 0. `eventIds` names the governance events the episode drew on. |
 
 ## Policy proposal receipts (additive, #1662)
 

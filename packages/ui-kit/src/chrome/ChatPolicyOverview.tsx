@@ -4,7 +4,7 @@ import type { CSSProperties, FocusEvent, KeyboardEvent, PointerEvent, ReactNode,
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Meter } from "../primitives/Meter.js";
 import { TextButton } from "../primitives/TextButton.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import { CHAT_POLICY_GLYPH, type ChatPolicyState } from "./chat-policy-state.js";
 
 /**

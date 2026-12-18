@@ -94,6 +94,7 @@ const KIND_LABEL: Record<AttachmentFile["kind"], string> = {
   text: "Text",
   track: "Track",
   image: "Image",
+  document: "Document",
   archive: "Archive",
   binary: "File",
 };
@@ -123,7 +124,7 @@ export function storedFileCopy(
       status: `Track · ${size} · ${trackStatus({ id: "", file: new File([], ""), name: "", state: "ready", meta: file.track })}`,
     };
   }
-  if (file.reader === "pdf" || file.reader === "text") {
+  if (file.reader === "pdf" || file.reader === "text" || file.reader === "docx") {
     return {
       status: `${fileKindLabel(file)} · ${size} · not read yet`,
       detail: "Your agent opens it when it needs the contents.",

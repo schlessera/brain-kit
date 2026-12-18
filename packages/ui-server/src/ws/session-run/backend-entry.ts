@@ -1,13 +1,22 @@
-import { linkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { googleHistoryRefusal, sameAuthority } from "@schlessera/brain-ui-sdk/internal";
+import {
+  googleHistoryRefusal,
+  SAFETY_ADMISSION_REFUSALS,
+  safetySnapshotCause,
+  sameAuthority,
+} from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
 import {
   PROVIDER_RELAY_KEYS_NAME,
   PROVIDER_RELAY_SOCKET_NAME,
+  SECRET_RELAY_SOCKET_NAME,
+  conformingPrivateSocket,
   egressWorkerReadPaths,
   heldCustomProviderKeys,
   startProviderRelay,
+  startSecretRelay,
+  workerIdentityHelper,
   workerProfile,
   type ProviderRelayReceipt,
 } from "@schlessera/brain-host-runtime/internal";
@@ -86,12 +95,13 @@ export function recordDraftExchanges(
 
 /** The message's source, recorded in the order the backend receives its text, which is the order replay counts identical texts in. */
 function recordSource(run: TurnRun, sessionId: string): void {
-  const { text, source, thinkingLevel, files, attachmentFiles } = run.current;
+  const { text, source, thinkingLevel, files, attachmentFiles, retried } = run.current;
   run.host.catalog.recordMessageSource?.(sessionId, text, source ?? "typed", {
     thinkingLevel,
     turnId: run.turn.turnId,
     files,
     ...(attachmentFiles?.length ? { attachmentFiles } : {}),
+    ...(retried ? { retried } : {}),
   });
 }
 
@@ -564,6 +574,38 @@ async function refuseUnrelayedGoogleHistory(run: TurnRun, bridge: BackendBridge)
   if (refusal) throw new GoogleHistoryRefused(refusal.reason ?? refusal.code);
 }
 
+const RELAY_RECORDING_MESSAGE = "Input recording is unavailable; the turn was stopped.";
+
+/**
+ * The relays' recording and safety check before a request: `now` is the live
+ * snapshot, `before` the one the request started from. A `safety_changed`
+ * refusal names its cause with the shared fixed message (#5711): an ended
+ * authority, or another recorder's pending or lost recording while this
+ * turn's own is healthy. This turn's own recording loss is `egress_unavailable`.
+ */
+export function relayRecordingRefusal(
+  now: AdmissionSafetySnapshot | undefined,
+  before: AdmissionSafetySnapshot | undefined,
+  recorderCurrent: () => boolean,
+): { allowed: false; cause?: "safety_changed" | "egress_unavailable"; message: string } | null {
+  const changed = !now
+    ? null
+    : !sameAuthority(now, before)
+      ? ("authority_changed" as const)
+      : !now.recordingAvailable && now.operationRecordingAvailable === true
+        ? safetySnapshotCause(now, before)
+        : null;
+  if (changed)
+    return { allowed: false, cause: "safety_changed", message: SAFETY_ADMISSION_REFUSALS[changed] };
+  if (!recorderCurrent() || (now && !now.recordingAvailable))
+    return {
+      allowed: false,
+      ...(now ? { cause: "egress_unavailable" as const } : {}),
+      message: RELAY_RECORDING_MESSAGE,
+    };
+  return null;
+}
+
 /**
  * A governed or strict Claude or pi turn gets its own proxy and the host
  * inference relay (#1665). Admission already refused a turn whose startup
@@ -634,6 +676,7 @@ export async function prepareRelayedEgress(
     controller: abortController,
     stop: (error) =>
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
+    cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
@@ -662,6 +705,17 @@ export async function prepareRelayedEgress(
       });
     },
     trust: host.originTrust,
+    // "Always allow this host" (#5687): interactive turns only, offered while the
+    // turn's principal may publish a recipient rule; voice never.
+    ...(host.networkRecipientRules && origin === "interactive" && turn.principalId
+      ? {
+          recipientRule: {
+            available: () => host.networkRecipientRules!.available(turn.principalId!),
+            commit: (principalId, confirm, binding, check) =>
+              host.networkRecipientRules!.commit(principalId, confirm, binding, check),
+          },
+        }
+      : {}),
     profile: heldProfile(run),
     origin,
     policyHash: governedHold.policy.hash,
@@ -695,13 +749,11 @@ export async function prepareRelayedEgress(
   const recorderCurrent = () =>
     !signal.aborted &&
     (!governanceWrites || governanceWrites.recordingAvailable(turn.turnId, turn.sessionId ?? null));
-  const recordingMessage = "Input recording is unavailable; the turn was stopped.";
   const unavailable = {
     allowed: false as const,
     cause: "egress_unavailable" as const,
-    message: recordingMessage,
+    message: RELAY_RECORDING_MESSAGE,
   };
-  const changedMessage = "Safety or authority changed before admission.";
   // Keep the final read in the caller's continuation. The budget check may
   // run before a metered operation exists, and may itself wait for SQLite.
   function* pendingRecording(
@@ -710,22 +762,8 @@ export async function prepareRelayedEgress(
   ) {
     yield* safety?.pendingRecording?.(before, callerSignal) ?? [];
   }
-  const recordingRefusal = (before?: AdmissionSafetySnapshot) => {
-    const now = safety?.read();
-    if (
-      now &&
-      (!sameAuthority(now, before) ||
-        (!now.recordingAvailable && now.operationRecordingAvailable === true))
-    )
-      return { allowed: false as const, cause: "safety_changed" as const, message: changedMessage };
-    if (!recorderCurrent() || (now && !now.recordingAvailable))
-      return {
-        allowed: false as const,
-        ...(now ? { cause: "egress_unavailable" as const } : {}),
-        message: recordingMessage,
-      };
-    return null;
-  };
+  const recordingRefusal = (before?: AdmissionSafetySnapshot) =>
+    relayRecordingRefusal(safety?.read(), before, recorderCurrent);
   // The read service records an immutable read's input itself, with its
   // verified provenance, before returning a byte (#3615).
   const referenceInput = held.referenceTurn ? held.referenceInput : undefined;
@@ -795,6 +833,62 @@ export async function prepareRelayedEgress(
     writeFileSync(join(egress.dir, PROVIDER_RELAY_KEYS_NAME), `${customKeys.join("\n")}\n`, {
       mode: 0o640,
     });
+  // The secret relay (#5703): the owner's interactive turns only, where an
+  // outward card can ask the owner. Autonomous and voice turns, and every
+  // other principal's (a proxy user, a delegated agent), get none.
+  const secrets = host.secretRelay;
+  let ownerTurn = false;
+  try {
+    ownerTurn = !!turn.principalId && secrets?.owner(turn.principalId) === true;
+  } catch {
+    /* An owner rule that cannot be read gives this turn no relay. */
+  }
+  if (secrets && origin === "interactive" && ownerTurn) {
+    let allowRanges: readonly string[] = [];
+    try {
+      allowRanges = secrets.allowRanges();
+    } catch {
+      /* An unreadable host config allows no private range. */
+    }
+    // A relay that cannot start leaves this turn without secrets; the turn itself runs.
+    try {
+      held.secretRelay = startSecretRelay({
+        egress,
+        allowRanges,
+        secret: (name) => secrets.store.relaySecret(name),
+        // Every refusal, admitted or not, is kept in the host log with its cause: a name, never a value.
+        refused: (refusal) =>
+          host.log?.emit({
+            severityText: "WARN",
+            body: `secret relay refused a request: ${refusal.reason}`,
+            attributes: {
+              "secret.reason": refusal.reason,
+              "secret.status": refusal.status,
+              ...(refusal.cause ? { "secret.cause": refusal.cause } : {}),
+              ...(refusal.name ? { "secret.name": refusal.name } : {}),
+              "turn.id": turn.turnId,
+            },
+          }),
+      });
+      const linked = join(egress.dir, SECRET_RELAY_SOCKET_NAME);
+      linkSync(held.secretRelay.socketPath, linked);
+      // The launcher withholds a socket that fails this same check; say so here, where it can be seen.
+      if (!conformingPrivateSocket(lstatSync(linked), Boolean(workerIdentityHelper())))
+        throw new Error("the linked secret relay socket is not private to the server");
+    } catch (error) {
+      await held.secretRelay?.stop();
+      held.secretRelay = undefined;
+      host.log?.emit({
+        severityText: "WARN",
+        body: "secret relay unavailable for this turn; its skills cannot reach host secrets",
+        attributes: {
+          "error.class": error instanceof Error ? error.name : "unknown",
+          "error.message": error instanceof Error ? error.message : String(error),
+          "turn.id": turn.turnId,
+        },
+      });
+    }
+  }
 }
 
 /**
@@ -852,6 +946,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
   const budget = governedHold && (held.admissionBudget ?? host.budgets?.receipt(turn.turnId));
+  // How the chat's previous turn ended, for this turn's owned new tail (#5690): offered until a turn's backend took it.
+  const hostNote = resumeId ? host.coordinator.peekStopNote(resumeId) : undefined;
+  if (resumeId && hostNote) held.stopNoteOffered = { sessionId: resumeId, id: hostNote.id };
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,
@@ -902,6 +999,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
         }
       : {}),
     prompt,
+    ...(hostNote ? { hostNote } : {}),
     ...(budget
       ? {
           sessionBudgetLimits: inferenceBudgetLimits(budget),

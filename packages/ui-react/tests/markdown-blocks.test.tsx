@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
-import { REMARK_PLUGINS } from "../src/components/chat/use-markdown-highlight.js";
+import { REMARK_PLUGINS } from "../src/components/chat/markdown-fallback.js";
 import * as blocks from "../src/components/chat/markdown-blocks.js";
 import { MAX_TAIL_LAG_MS, tailText } from "../src/components/chat/markdown-blocks.js";
 import { BrainMarkdown } from "../src/components/chat/brain-markdown.js";

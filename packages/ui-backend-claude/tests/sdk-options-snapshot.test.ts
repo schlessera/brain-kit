@@ -92,6 +92,10 @@ afterEach(() => {
  * for new interactive sessions. Both autonomous modes stay byte-identical.
  * #4227 updates the Calendar brief and the event and response descriptions
  * for new interactive sessions. Both autonomous modes stay byte-identical.
+ * #5691 updates the tool digest in the four interactive modes for the ask
+ * tools' fixed deferral sentence, and adds the deferred-question guard (one
+ * PreToolUse group) and backstop (PostToolBatch) to the three non-voice ones.
+ * Everything else stays byte-identical.
  * #6341 updates only the tool digest in those four modes for the new
  * Calendar read description. Resumed sessions retain their original wording.
  * #5707 re-records only the turn-temp rule in the non-restricted autonomous
@@ -99,6 +103,17 @@ afterEach(() => {
  * #5696 adds `CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off"` to every mode's flag
  * settings env: new sessions and nonpersistent runs pin the runtime's token
  * countdown off. Everything else stays byte-identical.
+ * #5705 adds the fixed optional-modules bullet to the end of the four
+ * interactive modes' append. Everything else stays byte-identical.
+ * #5704 re-records only the "Shareable output" paragraphs of the retained
+ * append in the four interactive modes: a file to keep or hand on is built at
+ * a brain path, scratch holds previews and work in progress, and a binary or read-only-brain
+ * deliverable points to Keep in brain. Everything else stays byte-identical.
+ * #5703 adds `request_secret` after the brain application tools in the four
+ * interactive modes' stable roster (names and the schema digest) and its
+ * credentials bullet after the Gmail bullet in the retained append;
+ * allowlists stay byte-identical. The autonomous summary's sandbox note gains
+ * only the fixed credentials sentence (`CREDENTIALS_NOTE`).
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

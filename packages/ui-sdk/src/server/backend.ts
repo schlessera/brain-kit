@@ -143,11 +143,17 @@ export interface NetworkCardController {
     | { action: "settle_allowed"; reason: string };
   /** Final synchronous revalidation before settling a reply. */
   revalidate(expectedRevision?: string): string | null;
-  /** Host-side grant persistence and sibling settlement for a chosen network scope (#3595). */
+  /**
+   * Host-side grant persistence and sibling settlement for a chosen network
+   * scope (#3595). With `rule`, the confirmed "Always allow this host" review
+   * (#5687): the host publishes that exact reviewed rule, and only a proved,
+   * enforced publication that now covers this destination admits it.
+   */
   commitScope?(
     scope: import("../protocol.js").NetworkApprovalScope | undefined,
     principalId: string,
     stillClaimed?: () => boolean,
+    rule?: import("../protocol.js").NetworkRuleConfirm,
   ): Promise<
     | {
         ok: true;
@@ -241,6 +247,26 @@ export interface AskUserFormResult {
 export interface AskUserRankResult {
   order: string[];
   unchanged: boolean;
+}
+
+/**
+ * What an ask resolves with when its grace window passed unanswered (#5691).
+ * The question stays open as an awaiting card, and its answer arrives as the
+ * session's next user message instead of in this turn.
+ */
+export interface AskDeferredResult {
+  deferred: true;
+}
+
+/** How one ask may be answered (#5691). */
+export interface AskOptions {
+  /**
+   * The backend can end this turn when the ask defers: the host may resolve
+   * the ask with {@link AskDeferredResult} once its grace window passes.
+   * Absent or false keeps the ask waiting for its answer within the turn, as a
+   * subagent's ask and a backend that cannot end its turn must.
+   */
+  deferrable?: boolean;
 }
 
 export interface LocationFix {
@@ -474,16 +500,36 @@ export interface BackendBridge {
     discard(toolUseId: string, admission?: number): void;
     end(toolUseId: string): string | null;
   };
-  askUser?(requestId: string, questions: AskUserQuestion[]): Promise<AskUserResult>;
+  /**
+   * The four asks resolve with the answer, or, for a `deferrable` ask whose
+   * grace window passed, with {@link AskDeferredResult} (#5691).
+   */
+  askUser?(
+    requestId: string,
+    questions: AskUserQuestion[],
+    options?: AskOptions,
+  ): Promise<AskUserResult | AskDeferredResult>;
   /**
    * Ask the user to place every item of a list on one scale, in one card.
    * Resolves with the answers by item id; rejects on dismiss or cancel.
    */
-  askUserList?(requestId: string, request: AskUserListSpec): Promise<AskUserListResult>;
+  askUserList?(
+    requestId: string,
+    request: AskUserListSpec,
+    options?: AskOptions,
+  ): Promise<AskUserListResult | AskDeferredResult>;
   /** Complete id order; rejects on dismiss or cancel. */
-  askUserRank?(requestId: string, request: AskUserRankSpec): Promise<AskUserRankResult>;
+  askUserRank?(
+    requestId: string,
+    request: AskUserRankSpec,
+    options?: AskOptions,
+  ): Promise<AskUserRankResult | AskDeferredResult>;
   /** Conditional form, with host-owned configurable bounds. */
-  askUserForm?(requestId: string, request: AskUserFormSpec): Promise<AskUserFormResult>;
+  askUserForm?(
+    requestId: string,
+    request: AskUserFormSpec,
+    options?: AskOptions,
+  ): Promise<AskUserFormResult | AskDeferredResult>;
   askUserFormLimits?: AskUserFormLimits;
   getLocation?(options?: GeoRequestOptions): Promise<LocationFix>;
   /**
@@ -503,6 +549,19 @@ export interface BackendBridge {
   requestImageMarkup?(
     input: import("../tool-contracts/bridge.js").RequestImageMarkupInput,
   ): Promise<import("../tool-contracts/bridge.js").ImageMarkupPayload>;
+  /**
+   * Ask the owner for a third-party API token on the masked capture card
+   * (#5703). Host-owned end to end: the host shows the card, takes the value
+   * over its own authenticated route from the human owner, stores it bound
+   * to the call's origins and placement, and resolves with the name and
+   * whether it was stored. The value never passes through the backend.
+   * Rejects when the host cannot store secrets, no client can show the card,
+   * the turn ends or the request is withdrawn. Absent means the host has no
+   * secret store to offer, and the tool refuses.
+   */
+  requestSecret?(
+    call: import("../tool-contracts/secret.js").RequestSecretCall,
+  ): Promise<import("../tool-contracts/secret.js").RequestSecretPayload>;
   /**
    * Prune scratch after a tool writes. `produced` names canonical, slash-separated
    * brain-relative files that the host MUST retain for this pass, alongside its
@@ -668,6 +727,22 @@ export type BackendActivityEvent =
     }
   | { kind: "first_request_cache"; usage: import("../protocol.js").FirstRequestCacheUsage }
   | {
+      /**
+       * Prompt-side tokens of one main-thread provider request as it started
+       * (#5695): never a subagent's, a title's or a helper's. The host keeps a
+       * turn's last one as the session's context-size observation; nothing of
+       * it enters the provider-facing conversation.
+       */
+      kind: "main_request_context";
+      /** Input + cache read + cache creation tokens. */
+      promptTokens: number;
+      /**
+       * The cache lifetime this request wrote, from the provider's
+       * cache-creation split; absent when it wrote none or did not say.
+       */
+      cacheLifetimeMs?: number;
+    }
+  | {
       /** Executing main model, never inferred from helper usage. Scoped to this startTurn bridge. */
       kind: "main_model";
       model: string;
@@ -739,9 +814,10 @@ export type BackendActivityEvent =
   | {
       /**
        * The backend refused a permission request instead of putting it to the
-       * bridge (`noGrantSurface`). The host records a user's denial as the
-       * card is answered, inside `requestPermission`; this one never gets
-       * there, so it is reported here rather than left to close as the
+       * bridge (`noGrantSurface`), or refused a call at a safety admission
+       * fence (`reportSafetyRefusal`, #5711). The host records a user's denial
+       * as the card is answered, inside `requestPermission`; this one never
+       * gets there, so it is reported here rather than left to close as the
        * backend's own error tool result.
        */
       kind: "permission_denied";
@@ -941,6 +1017,14 @@ export interface StartTurnRequest {
   sessionBudgetLimits?: string;
   /** @internal Actionable threshold notices, delivered only as owned new tail context. */
   budgetContext?: string;
+  /**
+   * @internal How the chat's previous turn ended, when the host stopped it, the owner cancelled it or the host relay
+   * refused its model request (#5690): one host note, delivered once as owned new tail context, never in the append.
+   * `id` names the stop it describes, so a note the host offers again after a failed turn reaches the model once.
+   * `earlier` holds still-pending notes from the stops before, oldest first, which the turns that ended since may or
+   * may not have delivered: a backend queues each under its own `id` and its owned store skips one it delivered.
+   */
+  hostNote?: { id: string; text: string; earlier?: readonly { id: string; text: string }[] };
   /** @internal Host-prepared native immutable input owner; non-governed workers retain one reference per child. */
   workerStartupView?: import("./host-types.js").WorkerStartupView;
   /** @internal Parent-owned lifecycle control; never serialized into a worker. */

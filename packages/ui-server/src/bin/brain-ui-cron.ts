@@ -23,8 +23,10 @@ import {
   readModuleList,
 } from "../cron/module-discovery.js";
 import { runJob } from "../cron/run-job.js";
+import { emitTimeZone, persistExpectedJobs } from "../cron/schedule-check.js";
 import { openSharedUiDb } from "../db/client.js";
 import { createHostExecution } from "../brain/host-execution.js";
+import { unreadableSubtreesWarning } from "../brain/maintenance-git.js";
 import { cronGoogleHomes, cronWorkerMaskPaths } from "../google/home.js";
 import type { Reconciliation } from "../brain/governed-manifest.js";
 
@@ -168,6 +170,11 @@ async function cronHostExecution(config: CronConfig, options: { gate: boolean })
       exec: config.exec,
       maintenanceTemp: config.maintenanceTemp,
       requireGate: options.gate,
+      // The cron process has no status to hold the skips: it logs the WARN only (#5700).
+      unreadableSubtrees: (skipped) => {
+        if (skipped.length)
+          process.stderr.write(`[brain-ui-cron] ${unreadableSubtreesWarning(skipped)}\n`);
+      },
     });
     const report = (results: Reconciliation[]) => {
       for (const result of results) {
@@ -293,27 +300,27 @@ if (subcommand === "crontab") {
       }
     },
   });
-  persistModuleDiscovery({
+  const target = {
     brainPath: config.brainPath,
     dbPath: config.dbPath,
     privateStatePaths: cronPrivateStateLayout(config).privateStatePaths,
     hostQualified,
-    outcome: discovery,
     report,
-  });
+  };
+  persistModuleDiscovery({ ...target, outcome: discovery });
   const modules: BrainModuleListPayload | null = discovery.modules;
-  process.stdout.write(
-    emitCrontab({
-      ...options,
-      modules,
-      subprocessEnvExtraNames: config.subprocessEnvExtraNames,
-      hygiene: config.hygiene,
-      propagation: config.propagation,
-      legacyScraperPresent: isRegularFile(
-        join(config.brainPath, "scripts", "jobs", "scrape-all.ts"),
-      ),
-    }),
-  );
+  const { crontab, jobs } = emitCrontab({
+    ...options,
+    modules,
+    subprocessEnvExtraNames: config.subprocessEnvExtraNames,
+    hygiene: config.hygiene,
+    propagation: config.propagation,
+    legacyScraperPresent: isRegularFile(join(config.brainPath, "scripts", "jobs", "scrape-all.ts")),
+  });
+  // What the server checks each job's runs against (#5714); fail-open like
+  // the discovery outcome above.
+  persistExpectedJobs(target, jobs, { timeZone: emitTimeZone(config.childEnv.TZ) });
+  process.stdout.write(crontab);
   process.exit(0);
 }
 

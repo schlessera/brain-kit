@@ -59,6 +59,9 @@ question, explain that Google receives the source and question and that free-tie
 data may be used for training, and get agreement before calling. Pass the staged
 path unchanged; do not download or change video git-tracking policy. If the module
 is disabled or the user declines, file the source reference and say it was not watched.
+If the module is not enabled, also tell the owner how to add it: the `install` hint of the
+video entry under `catalogue` in `brain module list --json`, or, when the package is already
+declared, enabling it with `/brain-module`.
 
 - **A link.** Fetch it and work from the page, not from the shared title — a title is often the
   site name, not the subject. Without a fetch tool available, file the link with whatever text

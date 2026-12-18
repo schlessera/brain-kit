@@ -5,7 +5,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import { SAFETY_ADMISSION_REFUSALS } from "@schlessera/brain-ui-sdk/internal";
 import {
   bashLockKey,
   type BackendBridge,
@@ -36,6 +36,12 @@ import { notifySafetyChanged, safetyQueue } from "../src/governance/safety-queue
 import { safetyCatalogCreated, safetyRecords } from "../src/governance/safety-store";
 import * as pendingWriter from "./fixtures/pending-safety-writer";
 import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence";
+
+/** The cause each invalidation withdraws an approval with (#5711). */
+const invalidatedBy = (invalidation: string) =>
+  invalidation === "authority" || invalidation === "policy" || invalidation === "scope"
+    ? SAFETY_ADMISSION_REFUSALS.authority_changed
+    : SAFETY_ADMISSION_REFUSALS.evidence_changed;
 
 const PUSH_COMMAND = "git push https://github.com/odysseus/voyage.git main";
 const OUTWARD_ALLOW = [{ command: "^git push ", remotes: ["github.com/odysseus/*"], index: 0 }];
@@ -907,7 +913,7 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
           const result = await call;
           expect(result, `CLAUDE_INVALIDATES_${invalidation}`).toEqual({
             behavior: "deny",
-            message: STALE_SAFETY_ADMISSION,
+            message: invalidatedBy(invalidation),
           });
         } else {
           process.env.PATH = `${f.bin}:/usr/bin:/bin`;
@@ -975,7 +981,7 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
             refused = error;
           }
           expect(String(refused), `PI_INVALIDATES_${invalidation}`).toContain(
-            STALE_SAFETY_ADMISSION,
+            invalidatedBy(invalidation),
           );
           expect(f.executed()).toBe(false);
         }
@@ -1059,7 +1065,7 @@ for (const mode of ["claude-cached-card", "pi-initial-wait"] as const) {
         expect(elapsedMs, "CLAUDE_WAITED_UNTIL_DEADLINE").toBeGreaterThanOrEqual(1800);
         expect(result, "CLAUDE_DEADLINE_REFUSES").toEqual({
           behavior: "deny",
-          message: STALE_SAFETY_ADMISSION,
+          message: SAFETY_ADMISSION_REFUSALS.recording_pending,
         });
       } else {
         const requests: PermissionRequest[] = [];
@@ -1105,7 +1111,7 @@ for (const mode of ["claude-cached-card", "pi-initial-wait"] as const) {
         expect(elapsedMs, "PI_WAITED_UNTIL_DEADLINE").toBeGreaterThanOrEqual(1800);
         expect(result, "PI_DEADLINE_REFUSES").toEqual({
           block: true,
-          reason: STALE_SAFETY_ADMISSION,
+          reason: SAFETY_ADMISSION_REFUSALS.recording_pending,
         });
         expect(requests).toHaveLength(0);
       }
@@ -1270,7 +1276,7 @@ test("tainted recipient rejected by final policy never dispatches after sibling 
     await held.release();
     expect(await call, "TAINTED_STANDING_RECIPIENT_REJECTED").toEqual({
       behavior: "deny",
-      message: STALE_SAFETY_ADMISSION,
+      message: SAFETY_ADMISSION_REFUSALS.evidence_changed,
     });
 
     // 2. Real loopback egress proxy rejects a tainted recipient not allowed by final policy.

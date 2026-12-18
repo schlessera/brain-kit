@@ -427,7 +427,7 @@ for (const [mode, build] of MODES) {
         build(page, { calls: [raw] });
         expect(page.shown()).toBe(false);
         fireEvent.click(page.view.getByRole("button", { name: /1 step/ }));
-        fireEvent.click(page.view.getByRole("button", { name: "Block" }));
+        fireEvent.click(await page.view.findByRole("button", { name: "Block" }));
         expect(page.view.container.textContent).toContain('"kind":"suggestions"');
         expect(page.turnFrames()).toEqual([]);
       } finally {

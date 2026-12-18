@@ -21,6 +21,7 @@ import {
   UNCLASSIFIED_OUTCOME,
   type TurnOutcome,
 } from "./outcome.js";
+import { EARLIER_NOTES_KEPT, stoppedTurnNote } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
@@ -192,6 +193,7 @@ export async function runSlotTurn(
       ...(current.thinkingLevel !== undefined ? { thinkingLevel: current.thinkingLevel } : {}),
       ...(current.requestId ? { requestId: current.requestId } : {}),
     };
+    turn.retrySentAt = current.sentAt;
     turn.isManualRetry = slot.initial.isRetry === true && turn.turnId === slot.firstTurnId;
     run = {
       slot,
@@ -284,10 +286,10 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     held.indexSettled = true;
     // Every relayed attempt reports before the turn's accounting closes.
     const egressEnd =
-      held.providerRelay || held.turnEgress
+      held.providerRelay || held.secretRelay || held.turnEgress
         ? lifecycle?.timer("closing")("egress_settle")
         : undefined;
-    await held.providerRelay?.stop();
+    await Promise.all([held.providerRelay?.stop(), held.secretRelay?.stop()]);
     held.turnEgress?.stop();
     // Every egress record commits, or fails the turn, before its outcome (#2850).
     await held.turnEgress?.settled();
@@ -372,7 +374,60 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     outcome = failed;
     recorder?.finish(failed.recorder, failed.recorderReason);
   } finally {
+    keepStopNote(run);
     await teardownTurn(run, outcome);
   }
   return outcome;
+}
+
+/**
+ * How this turn ended, for the chat's next turn (#5690): a host stop, the owner's cancel or the host relay's refusal
+ * leaves one host note, sampled with the same facts its outcome was classified from, under this turn's identity. A
+ * note this turn's request carried is settled only once the model answered in this turn, so its request carried the
+ * note; until then it is offered again, and the backend's owned store delivers one identity once. Any other ending
+ * leaves an earlier note in place: a turn that never reached the model is not the model's previous turn. The owner's
+ * Stop at a scope limit is the owner's cancel, whichever path recorded it.
+ */
+function keepStopNote(run: TurnRun): void {
+  const { host, turn, turnId, held, stops } = run;
+  try {
+    const ledger = turn.stopLedger?.turnId === turnId ? turn.stopLedger : undefined;
+    // A call the owner denied on its card is the owner's refusal, whether or not its result arrived before the stop.
+    for (const [toolUseId, call] of ledger?.calls ?? [])
+      if (!call.finished && host.coordinator.ownerDenied(turnId, toolUseId)) call.finished = true;
+    const offered = held.stopNoteOffered;
+    if (offered && ledger?.responded)
+      host.coordinator.settleStopNote(offered.sessionId, offered.id);
+    const sessionId = turn.sessionId;
+    // A turn stopped before it reached the backend is not the model's previous turn: an earlier note stays.
+    if (!sessionId || turn.turnId !== turnId || !held.enteredBackend) return;
+    const text = stoppedTurnNote({
+      ...abortFacts(run),
+      stops,
+      ownerCancelled: turn.ownerCancelledTurnId === turnId,
+      abortReason: run.abortController.signal.aborted
+        ? run.abortController.signal.reason
+        : undefined,
+      ledger,
+    });
+    if (!text) return;
+    // A turn that carried a still-pending earlier note and showed no answer may or may not have delivered it: both go
+    // to the next turn, each under its own identity, and the backend's owned store skips the one it delivered.
+    const pending =
+      offered && !ledger?.responded ? host.coordinator.peekStopNote(offered.sessionId) : undefined;
+    const earlier = pending?.id === offered?.id ? pending : undefined;
+    host.coordinator.setStopNote(sessionId, {
+      id: turnId,
+      text,
+      ...(earlier
+        ? {
+            earlier: [...(earlier.earlier ?? []), { id: earlier.id, text: earlier.text }].slice(
+              -EARLIER_NOTES_KEPT,
+            ),
+          }
+        : {}),
+    });
+  } catch {
+    /* A note is advice to the model: losing it never fails the turn's teardown. */
+  }
 }

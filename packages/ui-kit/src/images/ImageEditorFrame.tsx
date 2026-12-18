@@ -25,7 +25,7 @@ import {
 
 import { Overlay, type OverlayCloseReason } from "../chrome/Overlay.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color } from "../tokens.js";
+import { accent, color } from "../var-tokens.js";
 
 export interface ImageEditorFrameProps {
   open: boolean;

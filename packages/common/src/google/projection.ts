@@ -163,7 +163,8 @@ const ADDRESS_REFERENCES: Readonly<Record<string, string>> = {
   rcub: "}",
   rbrace: "}",
 };
-const ADDRESS_REFERENCE_NAMES = Object.keys(ADDRESS_REFERENCES).sort((a, b) => b.length - a.length);
+const ADDRESS_REFERENCE_NAMES = /* @__PURE__ */ (() =>
+  Object.keys(ADDRESS_REFERENCES).sort((a, b) => b.length - a.length))();
 
 function addressCodePoint(value: number, raw: string): string {
   return Number.isInteger(value) &&
@@ -907,7 +908,7 @@ export function contentGmailSearch(
 // ------------------------------------------------------------------ budget
 
 /** The longest host cursor (`GOOGLE_HOST_CURSOR_PATTERN`): what a page reserves for its `next_cursor` before it is minted. */
-export const GMAIL_CURSOR_RESERVE = `gc_${"A".repeat(64)}`;
+export const GMAIL_CURSOR_RESERVE = /* @__PURE__ */ (() => `gc_${"A".repeat(64)}`)();
 
 /**
  * The length of a successful result as the model receives it (#6012): the

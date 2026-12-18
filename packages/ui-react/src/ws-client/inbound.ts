@@ -5,7 +5,10 @@ import type {
   ServerMessage,
   ServerLocationRequest,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { HANDOFF_ATTACHMENTS_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  HANDOFF_ATTACHMENTS_CAPABILITY,
+  HANDOFF_RETRY_CAPABILITY,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf, type ChatState, type ChatKey } from "../stores/chat-state.js";
 import type { SessionChat } from "../stores/chat-store.js";
@@ -17,7 +20,7 @@ import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
 import type { TurnRetries } from "./turn-retry.js";
 import type { FollowUpPlacement } from "./follow-ups.js";
-import { refusalReason } from "../lib/turn-failure.js";
+import { refusalReason } from "../lib/turn-failure-core.js";
 import type { AccountServices } from "./account.js";
 import type { createConversationClient } from "../voice/conversation-client.js";
 
@@ -64,6 +67,7 @@ const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "handoff_draft",
   "handoff_receipt",
   "network_grants",
+  "network_rule_review",
 ]);
 
 /**
@@ -142,7 +146,13 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       restoreIfNeeded: deps.restoration.restoreIfNeeded,
       markHistoryReplaced: deps.healing.markHistoryReplaced,
       retryReceipt: deps.retries.receipt,
-      answerReceipt: (msg) => deps.services.answers.receipt(msg),
+      answerReceipt: (msg) => {
+        // An answer to a question whose turn ended starts the next turn in
+        // its chat (#5691): the receipt names that chat, whichever is open.
+        if (msg.state === "accepted" && msg.sessionId)
+          root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId);
+        deps.services.answers.receipt(msg);
+      },
       queueReport: deps.followUps.queueReport,
       conversation: deps.conversation.receive,
     };
@@ -289,6 +299,9 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       root.stores.handoff
         .getState()
         .setAttachmentsSupported(msg.capabilities?.[HANDOFF_ATTACHMENTS_CAPABILITY] === true);
+      root.stores.handoff
+        .getState()
+        .setRetrySupported(msg.capabilities?.[HANDOFF_RETRY_CAPABILITY] === true);
       // Resume reports even an empty queue. Revalidate retained background
       // pills too; the selected session already reattaches on connection.
       for (const sessionId of Object.keys(root.stores.followUp.getState().pending)) {
@@ -430,7 +443,14 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     state: ChatState,
     frameSessionId: string | undefined,
   ): ChatKey | undefined {
-    if (!frameSessionId) return state.activeSessionId; // null = the draft view
+    if (!frameSessionId) {
+      // A handoff's own request that never named its new chat (#5692): refused before it existed. Its answer is the
+      // sheet's or the failure card's, never a turn of the source chat in view.
+      const requestId = (msg as { requestId?: string }).requestId;
+      if (requestId && root.stores.handoff.getState().sentRequestIds.includes(requestId))
+        return undefined;
+      return state.activeSessionId; // null = the draft view
+    }
     if (state.buffers[frameSessionId]) return frameSessionId;
     if (
       msg.type === "session_info" &&
@@ -458,6 +478,12 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         undefined,
         sent.attachmentFiles,
       );
+      // A Retry-on's first message reads as the retried request, as its replay will (#5692).
+      if (sent.retried)
+        state.markRetried(frameSessionId, sent.requestId, sent.retried, {
+          ...(sent.files?.length ? { files: sent.files } : {}),
+          ...(sent.attachmentCount ? { attachmentCount: sent.attachmentCount } : {}),
+        });
       state.startAssistantMessage(frameSessionId, undefined, sent.requestId);
       handoff.noteCreated(sent.handoffId, frameSessionId, true);
       return frameSessionId;

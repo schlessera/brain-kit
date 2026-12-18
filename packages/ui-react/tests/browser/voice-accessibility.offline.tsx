@@ -348,6 +348,7 @@ test("live: Talk live… by keyboard, the Start card's focus and notices, every 
   await still("L6");
   await accessible(field(), "the live field in L6");
   // Answered on screen, by keyboard.
+  await expect.poll(() => page.getByRole("button", { name: /^Deny/ }).query()).not.toBeNull();
   (page.getByRole("button", { name: /^Deny/ }).element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
   expect(s.net.socket()!.frames("tool_denial")).toHaveLength(1);

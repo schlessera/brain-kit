@@ -269,3 +269,37 @@ test("distinct Chromium and WebKit projects keep separate normalized identities"
     { project: "diagrams-webkit", file },
   ]);
 });
+
+/** A listing of `count` specs whose paths are as long as today's typical story path (#6464). */
+function typicalListing(count: number, fileLength = 76) {
+  return Array.from({ length: count }, (_, index) => {
+    const stem = `packages/ui-kit/src/components/spec-${String(index).padStart(5, "0")}`;
+    return {
+      projectName: "storybook",
+      file: `${stem}${"x".repeat(fileLength - stem.length - 12)}.stories.tsx`,
+    };
+  });
+}
+
+test("an inventory several hundred specs past the current repository is accepted (#6464)", () => {
+  // The repository listed 633 specs (59,924 JSON characters) when the old 60,000 bound refused one more.
+  const listing = typicalListing(633 + 800);
+  expect(JSON.stringify(listing).length).toBeGreaterThan(60000);
+  expect(normalizeInventory(listing)).toHaveLength(633 + 800);
+});
+
+test("an inventory over the total bound is still refused as unbounded (#6464)", () => {
+  // Under the entry count and per-entry bounds, but over the total.
+  const listing = typicalListing(4000, 200);
+  expect(() => normalizeInventory(listing)).toThrow("Unbounded browser discovery inventory");
+  expect(normalizeInventory(listing.slice(0, 2000))).toHaveLength(2000);
+});
+
+test("one runaway entry is refused as unbounded however small the total (#6464)", () => {
+  const [entry] = typicalListing(1, 257);
+  expect(() => normalizeInventory([entry])).toThrow("Unbounded browser discovery inventory");
+  expect(normalizeInventory(typicalListing(1, 256))).toHaveLength(1);
+  const project = { projectName: "p".repeat(65), file: "packages/ui-kit/src/a.stories.tsx" };
+  expect(() => normalizeInventory([project])).toThrow("Unbounded browser discovery inventory");
+  expect(normalizeInventory([{ ...project, projectName: "p".repeat(64) }])).toHaveLength(1);
+});

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode }
 import { ApprovalCard } from "../decisions/ApprovalCard.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import {
   GOOGLE_ALWAYS_NOTE,
   GOOGLE_QUOTED_LABEL,

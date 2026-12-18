@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import { warnOnce } from "../internal/dev.js";
 import { Icon } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { StepListVariant, StepState } from "../types.js";
 
 /**

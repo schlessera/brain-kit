@@ -57,6 +57,8 @@ const READ_ONLY = new Set([
   "ask_user_rank",
   "ask_user_form",
   "get_current_location",
+  // Writes only the host secret store, outside the brain root (#5703).
+  "request_secret",
 ]);
 
 /** Writers and the input key naming the one path they write. */

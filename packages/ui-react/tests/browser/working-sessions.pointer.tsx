@@ -861,8 +861,7 @@ for (const width of [320, 900, 1440] as const) {
       await press(s, where()[0]!, mode);
       if (over === "Settings") s.ui.stores.ui.getState().openPanel("settings");
       else s.ui.stores.ui.getState().pushSubagentView("span-sirens");
-      await settle(s);
-      const overlay =
+      const findOverlay = () =>
         over === "Settings"
           ? (s.host.querySelector<HTMLElement>(
               'section[aria-label="Settings"] nav[aria-label="Settings sections"]',
@@ -873,6 +872,11 @@ for (const width of [320, 900, 1440] as const) {
           : [...s.host.querySelectorAll<HTMLElement>("p")].find((el) =>
               el.textContent?.includes("No recorded activity for this subagent"),
             );
+      await expect
+        .poll(findOverlay, { message: `${over} is actually drawn before the late replay` })
+        .toBeDefined();
+      await settle(s);
+      const overlay = findOverlay();
       expect(overlay, `${over} is actually drawn before the late replay`).toBeDefined();
       expect(
         overlay!.getBoundingClientRect().height,

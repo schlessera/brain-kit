@@ -64,7 +64,7 @@ export const GOOGLE_MAILBOX_MAX_CHARS = 512;
 export const GOOGLE_ADDRESS_LIST_MAX_CHARS = 32_768;
 
 const LOCAL_ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
-const LOCAL_PART = new RegExp(`^${LOCAL_ATOM}(?:\\.${LOCAL_ATOM})*$`);
+const LOCAL_PART = /* @__PURE__ */ new RegExp(`^${LOCAL_ATOM}(?:\\.${LOCAL_ATOM})*$`);
 /** Before IDNA: Unicode letters, marks and digits, hyphens and ASCII dots, at least two labels. */
 const RAW_DOMAIN = /^[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+$/u;
 const ASCII_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;

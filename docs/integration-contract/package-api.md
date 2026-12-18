@@ -58,6 +58,55 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   origin grouping and truthful expiry receipts. No existing export is removed
   or narrowed.
 
+## Deferred questions (additive, 0.46.0, #5691)
+
+`@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,
+`ASK_DEFERRED_MESSAGE`, `ASK_DEFERRED_PAYLOAD` with `AskDeferredPayload`,
+`isAskDeferredPayload`, `isAskDeferredOutput`, `ASK_DEFERRED_GUARD_REASON`,
+`ASK_DEFERRED_STOP_REASON`, `ASK_DEFERRAL_DESCRIPTION`, and the late answer's
+message: `askAnswerMessage`, `parseAskAnswerMessage`, `askUserAnswerKey`,
+`AskAnswerBody` and `AskUserAnswerBody`. `@schlessera/brain-ui-sdk/server`
+adds `AskDeferredResult` and `AskOptions`, and, in the `@experimental` backend
+toolkit, `askAnswerBody` with `DeferredAnswer`. The four `BackendBridge` ask
+methods take an optional third `options: AskOptions`; with
+`{ deferrable: true }` the host may resolve them with `AskDeferredResult`, so
+their result type is the answer or that. The four ask handlers take the same
+optional `options` and return `ASK_DEFERRED_PAYLOAD` for a deferred ask;
+called without options they keep their answer-only type. A backend that marks
+its asks deferrable must end the turn as the
+[decision](../decisions/deferred-questions.md) rules: both shipped backends
+do. `ServerAskUserRequest` and its three siblings gain `awaiting?: true`
+(`AskAwaiting`), and `MessageSource` gains `"ask_answer"`
+([wire](wire.md#deferred-questions-additive-5691)). `@schlessera/brain-ui-server`'s
+`createApp` and `WsHostOptions` take an optional `askGraceMs` (default
+`ASK_GRACE_WINDOW_MS`; tests shorten it, as they do `turnTimeoutMs`), and
+`WsHost` exposes it. `@schlessera/brain-ui-react`'s `AskUserExchange` gains
+`deferred?: true` and `awaiting?: true`. `@schlessera/brain-ui-sdk/protocol`
+adds `HANDOFF_UNANSWERED_NOTE`, the fixed sentence both the drafted and the
+no-model handoff draft end with while the source chat awaits an answer.
+
+## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `NetworkRuleConfirm`,
+  `NetworkRuleReview`, `ClientNetworkRulePrepare` (member of `ClientMessage`)
+  and `ServerNetworkRuleReview` (member of `ServerMessage` and
+  `ConsumerServerMessage`), optional `recipientRule` on `NetworkApprovalOffer`
+  and optional `networkRule` on `ClientToolApproval`.
+  `NetworkApprovalScope` is unchanged.
+- `@schlessera/brain-ui-sdk/schemas` exports `clientNetworkRulePrepareSchema`,
+  `networkRuleConfirmSchema`, `networkRuleReviewSchema` and
+  `serverNetworkRuleReviewSchema`, and validates the additive fields.
+- `@schlessera/brain-ui-sdk/server`: `NetworkCardController.commitScope` takes
+  an optional fourth argument, the confirmed `NetworkRuleConfirm`.
+- `@schlessera/brain-ui-kit` adds `networkRuleConfirmText` and
+  `NetworkRecipientRuleView`, and optional `recipientRule`, `onRequestRule`,
+  `onConfirmRule` and `onCancelRule` props on `NetworkApprovalCard`.
+- `@schlessera/brain-ui-react`: the chat's network stack offers the choice,
+  shows the host's review as the card's confirm, and a settled card's receipt
+  shows the host's reason when one is given. No existing export is removed or
+  narrowed. Wire shape:
+  [wire.md](wire.md#standing-recipient-rule-from-a-network-card-additive-0460-5687).
+
 ## Event-loop-free worker checks (internal #2416)
 
 The SDK's `/internal` entry adds `probeWorkerHostAsync`,
@@ -831,6 +880,45 @@ The CLI's PNG, JPEG and WebP header reader moves to
 `ImageHeader`), which has no compatibility promise. The images module
 re-exports it under its existing names, so its behaviour is unchanged.
 
+## Secret capture tool
+
+Since 0.46.0 (#5703), the packages export what the
+[`request_secret` tool](mcp.md#secret-capture-tool) needs:
+
+- `@schlessera/brain-ui-sdk` (`/server` and `/client`):
+  - `REQUEST_SECRET_TOOL_NAME`, `REQUEST_SECRET_DESCRIPTION`,
+    `REQUEST_SECRET_INPUT_SCHEMA`, `REQUEST_SECRET_PAYLOAD_SCHEMA` and
+    `REQUEST_SECRET_CONTRACT`;
+  - the limits and defaults `REQUEST_SECRET_NAME_PATTERN`,
+    `REQUEST_SECRET_MAX_ORIGINS` (8), `REQUEST_SECRET_PURPOSE_MAX` (300),
+    `REQUEST_SECRET_PLACEMENTS` and `REQUEST_SECRET_DEFAULT_PLACEMENT`
+    (`bearer`);
+  - `isExactHttpsOrigin`;
+  - the types `RequestSecretInput`, `RequestSecretCall`,
+    `RequestSecretPayload` and `RequestSecretPlacement`.
+
+  The contract is not in `BRIDGE_TOOL_CONTRACTS`: like the Calendar tools,
+  it is pinned per session.
+- `@schlessera/brain-ui-sdk/server`: `BackendBridge.requestSecret?(call)`, the
+  host-owned card. It resolves with `{ name, stored, reason? }` and never
+  with a value. The experimental toolkit helper
+  `handleRequestSecret(input, bridge)` validates the input, refuses when the
+  callback is absent, and composes the tool's text from the name and outcome
+  alone.
+- `@schlessera/brain-ui-sdk/protocol`: `ServerSecretRequest`,
+  `ServerSecretRequestClosed` and `SECRET_CAPTURE_CAPABILITY`. `/schemas`
+  gains `serverSecretRequestSchema` and `serverSecretRequestClosedSchema`.
+  `BrainUiClient`'s `client_hello` declares `secretCapture: true`.
+- `@schlessera/brain-ui-kit`: `SecretCaptureCard` and `secretPlacementLabel`.
+  `SecretCaptureCardProps` takes `name`, `purpose`, `origins`, `placement`,
+  an optional `existing` binding, `onStore(value): Promise<void>` and
+  `onDecline()`. The card is presentational: no client, fetch or store. Its
+  input is masked and never autocompleted, and it is cleared once
+  `onStore` is called.
+- `@schlessera/brain-ui-server`: `createApp` mounts the host secret routes and
+  the capture answer routes, and gives interactive Claude and pi turns
+  `requestSecret` and the per-turn secret relay.
+
 ## UI-kit Google approval lists (additive, 0.46.0, #4212)
 
 `@schlessera/brain-ui-kit` exports two presentational lists for revoking
@@ -1112,6 +1200,30 @@ responses and comments). Each event contains title, formatted `when`,
 location, description and visibility. Existing targets have scope
 `instance`. Updates and deletions accept `compensation` for a separate
 decision. The component offers no standing choice.
+
+## UI-kit Keep in brain
+
+`@schlessera/brain-ui-kit` exports the presentational pieces of the file
+viewer's Keep in brain action (#5704): `ScratchFileNotice` and
+`ScratchFileNoticeProps`, `KeepInBrainForm`, `KeepInBrainFormProps` and
+`KeepInBrainState`, `keepInBrainPath` and `KEEP_IN_BRAIN_SHARE_OPTION`.
+
+- `ScratchFileNotice` takes `onKeep` and an optional `days` (default 7) and
+  renders "Temporary — kept for {days} days" beside a "Keep in brain…" button.
+- `KeepInBrainForm` is controlled: `source` (the scratch path shown), `folder`,
+  `name`, `state`, and the callbacks `onFolderChange`, `onNameChange`,
+  `onKeep`, `onReplace`, `onCancel` and optional `onOpen`. `KeepInBrainState`
+  is `editing`, `saving`, `exists` (offers Replace it, never Keep), `refused`
+  with the host's `message` (an alert; Keep stays available) or `kept` with the
+  `path` and an optional `note` (offers Open when `onOpen` is given, and Done).
+  Enter in either field keeps only where the Keep button would.
+- `keepInBrainPath(folder, name)` joins them, trimming surrounding slashes
+  and spaces; an empty folder is the brain's top level.
+- `KEEP_IN_BRAIN_SHARE_OPTION` is the Share menu entry's `label` and `hint`.
+
+The components fetch nothing and decide nothing: the caller owns the request,
+the refusal text and whether a replace was confirmed. No CLI, MCP or wire
+shape changes; the route is in [the HTTP inventory](../http-api.md#keep-in-brain-internal-0460-5704).
 
 ## UI-kit Google journal calls (additive, 0.46.0, #4216)
 
@@ -2090,12 +2202,59 @@ facts. `@schlessera/brain-ui-sdk/server` exports the rule and its formatting as
 pass the request's `sendTime` and the client's zone
 ([the ruling](../decisions/send-time-host-fact.md)).
 
-**Additive (0.46.0, #6028): the stale-admission refusal text.**
-`STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
-the reason a tool call gets when safety or authority changed before its
-admission, is on `@schlessera/brain-ui-sdk/server`, because both shipped
-backends now compare against it. Its `/internal` copy stays for the host
-server and host runtime.
+**Additive (0.46.0, #5690): a next-turn note.** The store
+`sessionPromptContext` returns gains `queueNote(key, text, id?)`. It queues a
+note for the next prepared turn, replacing one pending under that key. `prepare`
+adds it after the changed and once-per-chat facts until a turn carrying it is
+acknowledged, which drops it; unlike `queueOnce` the key is never latched, so
+a later note can use it again. `id` (a random one when omitted) tells a note
+from another with the same words: an acknowledgement clears only the notes its
+turn carried, and a note whose `id` is among the chat's latest 64 delivered
+ones is not queued again.
+A note never enters the delivered facts. The
+Claude backend queues the host's account of how the previous turn ended there
+([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains
+`hostRefusal?: string` ([wire](wire.md#host-stops-additive-in-0450)).
+
+**Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
+safety admission fence refuses with one fixed text per cause, because each
+cause needs a different response. `SafetyAdmissionCause` is
+`recording_pending` (evidence was still being recorded when the wait ran out;
+retrying is safe), `recording_unavailable` (recording is unavailable or lost,
+or the safety state could not be read; stop and tell the user),
+`authority_changed` (the turn's authority epoch, scope or policy changed, or
+its authority ended), `call_invalid` (this call's own admission state is
+invalid; retry as a new call) or `evidence_changed` (new evidence or a trust
+change since the call was checked; a fresh call needs a fresh decision).
+`SAFETY_ADMISSION_REFUSALS` maps each cause to its text, which says that
+nothing ran and names no host, path or revision, and
+`safetyAdmissionRefusalCause` returns the cause whose text a reason is
+exactly, or null. `STALE_SAFETY_ADMISSION` is kept as the `authority_changed`
+text; before #5711 it was the one text for every cause, so a caller that
+compares against it to detect any safety refusal uses
+`safetyAdmissionRefusalCause` instead. `readAdmissionSafety` reads an
+admission view and turns a read that throws into the `recording_unavailable`
+refusal, as `toolAdmissionSafety` does for a view the host cannot create, so no
+host error text reaches the model. `reportSafetyRefusal` reports a backend's
+safety refusal as a `permission_denied` activity event with its exact text,
+once per refused admission, so the host's refusal record carries its cause.
+Pi reports every refusal its worker RPC returns or throws before a call runs,
+whether or not a collector is attached. A card withdrawn for a safety cause
+records it as `safetyCause` on its `safety_admission_expired` governance
+event, which Network cards, having no tool span, also get.
+`AdmissionSafetySnapshot.callAdmissionValid` is false only when a call's own
+admission state is the sole recording block. `recording_pending` needs
+`operationRecordingAvailable: true`; a snapshot without that detail refuses as
+`recording_unavailable`. A tool id reused under another tool name refuses as
+`call_invalid`. An owner's `tool_denial` whose text is exactly one of these
+texts reaches the backend as "The owner denied this request." instead, so it
+never reads as a host withdrawal. Pi's native file check that fails after the
+file operation already ran (`read_end`, `write_end`) does not use these texts,
+which say nothing ran: it says the change stands and the file should be read
+again. All are on
+`@schlessera/brain-ui-sdk/server` (`packages/ui-sdk/src/server/admission-safety.ts`);
+the `/internal` copies stay for the host server and host runtime. Which calls
+are admitted or refused is unchanged.
 
 **Additive (0.45.0, #5256): cache-free frontmatter parsing for modules.**
 `@schlessera/brain/module` exports `parseFrontmatter` with
@@ -3678,7 +3837,9 @@ and reaches the model as a denial. `noGrantSurface` is valid only with
 `enforceAllowedTools: true`; otherwise the turn rejects before execution. In a
 valid no-grant turn, both tool grants and command confirmations are denied
 promptly without an unanswered bridge request, with a named tool error and
-`permission_denied` activity evidence.
+`permission_denied` activity evidence. A backend also reports each safety
+admission refusal as `permission_denied` (`reportSafetyRefusal`, #5711); the
+host does not count such a report as a voice-posture refusal.
 
 `StartTurnRequest.posture: "voice"` (additive, #957) follows the same rule: a
 conforming backend runs the turn on its declared voice allowlist or rejects it
@@ -6672,6 +6833,23 @@ request. Their separately retained accounting remains independent.
 are additive protocol types; their HTTP meaning and retention limits are in
 [cache diagnostics](http.md#prompt-cache-diagnostics-additive-2050).
 
+`BackendActivityEvent` also has `main_request_context` (`promptTokens: number`,
+`cacheLifetimeMs?: number`), reported for each main-thread provider request as
+it starts (additive, #5695). `promptTokens` is input + cache read + cache
+creation; `cacheLifetimeMs` is the cache lifetime that request wrote, absent
+when it wrote none or the provider did not say. Subagent channels, title
+helpers, autonomous and fresh-runtime turns never report it. The host accepts
+only a nonnegative safe-integer `promptTokens` and a positive safe-integer
+lifetime, keeps the turn's first (a new session's baseline) and last, and
+records them as the session's `ContextSizeObservation`
+([wire](wire.md#cross-backend-handoff-additive-61)). The first-party Claude
+backend reports it; Pi does not, so its sessions stay unknown. In
+`@schlessera/brain-ui-server`, `SessionCatalog` adds optional
+`recordContextSize`, `readContextSize`, `markContextBaselinePending` and
+`contextBaselinePending`. `@schlessera/brain-ui-sdk/schemas`
+exports `contextSizeObservationSchema`, and `@schlessera/brain-ui-kit` exports
+`LongChatNotice` ([decision](../decisions/long-chat-notice.md)).
+
 ## Module content renderer declarations
 
 `ModuleContribution.renderers?: Record<string, ModuleRenderer>` is an additive
@@ -7935,7 +8113,7 @@ Pi tool admissions wait up to two seconds and check the settled evidence and
 current authority before proceeding. The paid-provider host checks recording
 both before and after budget admission. Managed acquisition checks it at entry,
 after metadata and Git waits, and before publishing the result. A reservation
-still pending at the deadline retains the stale-safety refusal. The internal optional
+still pending at the deadline refuses as `recording_pending`. The internal optional
 AdmissionSafetySnapshot.operationRecordingAvailable distinguishes the two;
 legacy snapshots without that detail retain conservative unavailable behavior.
 

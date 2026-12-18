@@ -43,7 +43,8 @@ started = time.time() * 1000
 spec = json.loads(sys.argv[1])
 fingerprints = [(print_["length"], print_["sha256"]) for print_ in spec["fingerprints"]]
 control = [(spec["control"]["length"], spec["control"]["sha256"])]
-GOOGLE_NAME = re.compile(r"^(BRAIN_UI_GOOGLE_|BRAIN_GOOGLE_)")
+# The Google settings, and the host secret store's (#5703), whose home this witness also checks.
+GOOGLE_NAME = re.compile(r"^(BRAIN_UI_GOOGLE_|BRAIN_GOOGLE_|BRAIN_UI_SECRETS_)")
 
 
 def holds(data, prints):

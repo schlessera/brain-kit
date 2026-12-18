@@ -2,7 +2,7 @@ import { forwardRef, type CSSProperties, type ReactNode } from "react";
 
 import { useExpansion } from "../internal/expansion.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 
 /**
  * A bounded panel — a list or a tray — whose collapsed header is useful on its

@@ -5,6 +5,7 @@ import {
   type AttachmentReader,
   type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { isDocxDirectory } from "./zip-directory.js";
 
 /**
  * Routing on stored bytes (#3153, docs/plans/chat-attachments.md §4). The MIME
@@ -28,6 +29,7 @@ interface Detection {
 }
 
 const SIGNATURE_BYTES = 1_024;
+const DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const TRACK_MEDIA = {
   gpx: "application/gpx+xml",
   kml: "application/vnd.google-earth.kml+xml",
@@ -96,6 +98,10 @@ export function detectKind(
   hints: { name: string; mediaType: string; path: string },
 ): Detection {
   const signature = signatureOf(bytes.subarray(0, SIGNATURE_BYTES));
+  // A ZIP whose central directory names a Word document's parts (#5702). Names only, under fixed
+  // bounds: nothing is inflated here, and any other ZIP stays an archive with no reader.
+  if (signature?.kind === "archive" && signature.mediaType === null && isDocxDirectory(bytes))
+    return { kind: "document", reader: "docx", mediaType: DOCX_MEDIA };
   if (signature) {
     const reader: AttachmentReader =
       signature.kind === "pdf"

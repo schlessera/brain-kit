@@ -54,6 +54,9 @@ export function takeComposerTextAsAnswer(
   const buffer = key === null ? chat.draft : chat.buffers[key];
   const exchange = buffer?.askUser;
   if (!isPendingExchange(exchange)) return false;
+  // A question whose turn ended takes no composer text (#5691): a message
+  // sent instead is an ordinary one, and the card stays answerable.
+  if (exchange.deferred || exchange.terminal) return false;
   // Already submitted and on its way (still being saved, say): this text is
   // not a second answer to it.
   const delivery = chat.deliveries[exchange.requestId];

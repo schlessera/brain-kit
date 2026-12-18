@@ -6,6 +6,7 @@
  * backend contract and characterization suites.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { until } from "../../../tests/helpers/until.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,12 @@ import {
 import { DEFAULT_PROFILES, defineProfiles, type InferenceProfile } from "../src/profiles";
 import { StreamAdapter } from "../src/stream-adapter";
 import { createTurnInput } from "../src/turn-input";
-import { TurnInferenceRelay, hostLoginFile, sameRoute } from "../src/turn-inference-relay";
+import {
+  TurnInferenceRelay,
+  hostLoginFile,
+  relayAdapterOptions,
+  sameRoute,
+} from "../src/turn-inference-relay";
 import { promptGateCheck } from "../src/turn-prompt-gate";
 import { WorkerLimitReporter, reportTurnRuntime } from "../src/turn-reporting";
 import { runTurnStream, type TurnStreamInputs } from "../src/turn-stream";
@@ -348,6 +354,56 @@ describe("turn reporting", () => {
 });
 
 describe("TurnInferenceRelay", () => {
+  // #5690 review round 8: the options a turn wires from its relay carry the refusals it observed to a tool result's
+  // marker, through the relay's own observer, as `runAdmittedTurn` wires them.
+  test("a turn's relay marks a tool result that repeats a refusal it answered during the call", () => {
+    const relay = new TurnInferenceRelay({
+      req: {} as StartTurnRequest,
+      profile: DEFAULT_PROFILES[0]!,
+      turnEnvironment: { CLAUDE_CONFIG_DIR: tempDir() },
+      brainPath: tempDir(),
+    });
+    const adapter = new StreamAdapter(
+      undefined,
+      relayAdapterOptions(() => relay),
+    );
+    adapter.adapt({
+      type: "stream_event",
+      event: {
+        type: "content_block_start",
+        content_block: { type: "tool_use", id: "fetch-ithaca", name: "WebFetch" },
+      },
+    } as unknown as SDKMessage);
+    relay.observe({
+      method: "POST",
+      path: "/v1/messages",
+      outcome: "refused",
+      status: 403,
+      reason: "Inference network admission refused",
+      denialReason: "safety_changed",
+      refusal: `brain-refusal-${"5a".repeat(16)}`,
+    });
+    const frame = adapter
+      .adapt({
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "fetch-ithaca",
+              content: "Failed to authenticate. API Error: 403 Inference network admission refused",
+              is_error: true,
+            },
+          ],
+        },
+      } as unknown as SDKMessage)
+      .find((f) => f.type === "tool_result");
+    expect(
+      frame?.type === "tool_result" && frame.hostRefusal,
+      "RELAY_WIRING_MARKS_TOOL_RESULT",
+    ).toBe("The host refused this model request (safety changed during admission).");
+  });
+
   /** A failure in the relay's words that names no refusal: bound by order (#5612 items 55 and 63). */
   const UNNAMED = "Failed to authenticate. API Error: 403 Inference request refused";
 
@@ -1059,6 +1115,9 @@ describe("runTurnStream", () => {
       sessionId?: string;
       frames?: ServerMessage[];
       outputSpeed?: "fast" | "standard";
+      /** A new relayed session's first prompt, and the stubbed SDK's untyped title request (#5694). */
+      title?: { prompt: string; generate?: unknown; logged?: string[] };
+      input?: ReturnType<typeof createTurnInput>;
     } = {},
   ) {
     const sink = bridge();
@@ -1073,8 +1132,13 @@ describe("runTurnStream", () => {
     });
     const adopted: string[] = [];
     const inputs: TurnStreamInputs = {
-      stream: streamOf(messages, options.thrown),
-      input: createTurnInput("hello"),
+      stream: Object.assign(
+        streamOf(messages, options.thrown),
+        options.title?.generate !== undefined
+          ? { generateSessionTitle: options.title.generate }
+          : {},
+      ),
+      input: options.input ?? createTurnInput("hello"),
       adapter: new StreamAdapter(undefined, { subscriptionAuth: true }),
       frames,
       terminal,
@@ -1097,6 +1161,14 @@ describe("runTurnStream", () => {
       ackGrace: {},
       adoptSessionId: (id) => adopted.push(id),
       ...(options.outputSpeed ? { outputSpeed: options.outputSpeed } : {}),
+      ...(options.title
+        ? {
+            sessionTitle: {
+              prompt: options.title.prompt,
+              log: (_level: string, message: string) => options.title!.logged?.push(message),
+            },
+          }
+        : {}),
     };
     return { done: runTurnStream(inputs), frames: sink.frames, adopted, terminal };
   }
@@ -1112,6 +1184,56 @@ describe("runTurnStream", () => {
     usage: { input_tokens: 1, output_tokens: 1 },
     modelUsage: {},
   };
+
+  test("a new relayed session asks for its title at init and keeps its input open until the title settles (#5694)", async () => {
+    const calls: Array<[string, unknown]> = [];
+    let answer!: () => void;
+    const input = createTurnInput("Odysseus checks the harbour notice.");
+    const turn = run([{ type: "system", subtype: "init", session_id: "s1" }, sdkResult], {
+      input,
+      title: {
+        prompt: "Odysseus checks the harbour notice.",
+        generate: (description: string, options: unknown) => {
+          calls.push([description, options]);
+          return new Promise<string>((resolve) => {
+            answer = () => resolve("Harbour notice check");
+          });
+        },
+      },
+    });
+    await until(() => calls.length === 1, "title requested");
+    expect(calls, "PERSISTED_AS_AI_TITLE").toEqual([
+      ["Odysseus checks the harbour notice.", { persist: true }],
+    ]);
+    await Bun.sleep(20);
+    expect(input.closed, "INPUT_OPEN_WHILE_TITLE_PENDING").toBe(false);
+    answer();
+    await turn.done;
+    expect(input.closed).toBe(true);
+    expect(turn.frames.filter((frame) => frame.type === "result")).toHaveLength(1);
+  });
+
+  for (const [label, generate] of [
+    ["is absent", undefined],
+    [
+      "throws",
+      () => {
+        throw new Error("Harbour closed");
+      },
+    ],
+    ["rejects", () => Promise.reject(new Error("Harbour closed"))],
+  ] as const) {
+    test(`a turn whose title request ${label} completes normally and logs it (#5694)`, async () => {
+      const logged: string[] = [];
+      const turn = run([{ type: "system", subtype: "init", session_id: "s1" }, sdkResult], {
+        title: { prompt: "Odysseus checks the harbour notice.", generate, logged },
+      });
+      await turn.done;
+      expect(turn.frames.at(-1), "TURN_COMPLETES").toMatchObject({ type: "result" });
+      expect(turn.terminal.sawResult).toBe(true);
+      expect(logged, "FAILURE_LOGGED_ONCE").toHaveLength(1);
+    });
+  }
 
   test("announces a new session, adopts its id and ends on exactly one result", async () => {
     const turn = run([

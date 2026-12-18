@@ -6,7 +6,7 @@ import { VALUE_CUE } from "../internal/tone-cue.js";
 import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ButtonTone, ContactKind, ContactTone, ValueTone } from "../types.js";
 import { valueInk } from "../internal/tone-ink.js";
 

@@ -347,6 +347,10 @@ export "." (./src/index.ts)
   ItemCard
   type ItemCardAction
   type ItemCardProps
+  KEEP_IN_BRAIN_SHARE_OPTION
+  KeepInBrainForm
+  type KeepInBrainFormProps
+  type KeepInBrainState
   LAYERS
   Label
   type LabelProps
@@ -365,6 +369,8 @@ export "." (./src/index.ts)
   LiveServiceSettings
   type LiveServiceSettingsProps
   type LiveServiceStatus
+  LongChatNotice
+  type LongChatNoticeProps
   MARKUP_CLOSED
   MARKUP_COLORS
   MARKUP_EDITOR_TITLE
@@ -418,6 +424,7 @@ export "." (./src/index.ts)
   type NetworkApprovalCardProps
   type NetworkApprovalScopeChoice
   type NetworkApprovalState
+  type NetworkRecipientRuleView
   type NotificationAction
   NotificationCard
   type NotificationCardProps
@@ -503,6 +510,8 @@ export "." (./src/index.ts)
   type ScheduleItem
   ScheduleList
   type ScheduleListProps
+  ScratchFileNotice
+  type ScratchFileNoticeProps
   ScreenBody
   type ScreenBodyProps
   ScreenHeader
@@ -510,6 +519,8 @@ export "." (./src/index.ts)
   type ScreenHeaderVariant
   SearchResultCard
   type SearchResultCardProps
+  SecretCaptureCard
+  type SecretCaptureCardProps
   SessionStrip
   type SessionStripProps
   SideRail
@@ -622,6 +633,9 @@ export "." (./src/index.ts)
   UncertainWord
   type UncertainWordProps
   UnplayedText
+  type UnreadableFolder
+  UnreadableFoldersNotice
+  type UnreadableFoldersNoticeProps
   UntrustedText
   type UntrustedTextProps
   VOICE_SKINS
@@ -677,10 +691,12 @@ export "." (./src/index.ts)
   googleOperationWords
   googleUnknownCount
   invisibleSegments
+  keepInBrainPath
   markupBytesLabel
   markupNotes
   markupReceiptRows
   markupSummary
+  networkRuleConfirmText
   overCapMessage
   percentLabel
   policyBandAction
@@ -688,6 +704,7 @@ export "." (./src/index.ts)
   projectionReasonText
   registrableDomain
   revealInvisibles
+  secretPlacementLabel
   storageUnknownReason
   thresholdsValid
   tickLayout
@@ -2996,7 +3013,7 @@ signatures (every public export and the types it is made of)
         formatSpan?: (from: number, to: number) => string;
         width?: number;
     }
-  HistoryEvidenceReason (packages/ui-kit/src/storage/history-geometry.ts)
+  HistoryEvidenceReason (packages/ui-kit/src/storage/projection-reason.ts)
     export type HistoryEvidenceReason = "no-observation" | "stale" | "future" | "incomplete" | "changed-scope" | "changed-capacity" | "gap" | "ordering" | "insufficient-count" | "insufficient-span" | "mixed-direction" | "single-burst" | "arithmetic";
   HistoryMarker (packages/ui-kit/src/storage/history-geometry.ts)
     export interface HistoryMarker {
@@ -3318,7 +3335,42 @@ signatures (every public export and the types it is made of)
         notice?: ReactNode;
         children?: ReactNode;
     }
-  LAYERS (packages/ui-kit/src/tokens.ts)
+  KEEP_IN_BRAIN_SHARE_OPTION (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    const KEEP_IN_BRAIN_SHARE_OPTION: {
+        readonly hint: "Copy it out of scratch before it is cleared";
+        readonly label: "Keep in brain…";
+    };
+  KeepInBrainForm (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export function KeepInBrainForm(p: KeepInBrainFormProps): import("react").JSX.Element;
+  KeepInBrainFormProps (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export interface KeepInBrainFormProps {
+        source: string;
+        folder: string;
+        name: string;
+        state: KeepInBrainState;
+        onFolderChange: (folder: string) => void;
+        onNameChange: (name: string) => void;
+        onKeep: () => void;
+        onReplace: () => void;
+        onCancel: () => void;
+        onOpen?: () => void;
+    }
+  KeepInBrainState (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export type KeepInBrainState = {
+        kind: "editing";
+    } | {
+        kind: "saving";
+    } | {
+        kind: "exists";
+    } | {
+        kind: "refused";
+        message: string;
+    } | {
+        kind: "kept";
+        path: string;
+        note?: string;
+    };
+  LAYERS (packages/ui-kit/src/var-tokens.ts)
     const LAYERS: {
         readonly banner: 50;
         readonly modal: 60;
@@ -3454,6 +3506,18 @@ signatures (every public export and the types it is made of)
         kind: "failed";
         text: string;
     };
+  LongChatNotice (packages/ui-kit/src/conversation/LongChatNotice.tsx)
+    export function LongChatNotice(p: LongChatNoticeProps): import("react").JSX.Element;
+  LongChatNoticeProps (packages/ui-kit/src/conversation/LongChatNotice.tsx)
+    export interface LongChatNoticeProps {
+        variant: "size" | "idle";
+        message: string;
+        savedState?: string;
+        age?: string;
+        blockedReason?: string;
+        onContinue?: () => void;
+        onDismiss?: () => void;
+    }
   MAILTO_ADDRESSES_MAX (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
   MARKUP_CLOSED (packages/ui-kit/src/images/MarkupEditor.tsx)
     const MARKUP_CLOSED: "The user closed the markup editor";
@@ -3800,6 +3864,10 @@ signatures (every public export and the types it is made of)
         };
         hideSessionButton?: boolean;
         compact?: boolean;
+        recipientRule?: NetworkRecipientRuleView;
+        onRequestRule?: () => void;
+        onConfirmRule?: () => void;
+        onCancelRule?: () => void;
         onSelectScope?: (scope: NetworkApprovalScopeChoice) => void;
         onAllow?: () => void;
         onDeny?: () => void;
@@ -3808,6 +3876,18 @@ signatures (every public export and the types it is made of)
     export type NetworkApprovalScopeChoice = "once" | "origin" | "session";
   NetworkApprovalState (packages/ui-kit/src/decisions/NetworkApprovalCard.tsx)
     export type NetworkApprovalState = "pending" | "armed" | "sending" | "updated" | "granted" | "withdrawn" | "expired" | "unknown";
+  NetworkRecipientRuleView (packages/ui-kit/src/decisions/NetworkApprovalCard.tsx)
+    export type NetworkRecipientRuleView = {
+        state: "offered";
+    } | {
+        state: "preparing";
+    } | {
+        state: "confirm";
+        authority: string;
+    } | {
+        state: "refused";
+        message: string;
+    };
   NotificationAction (packages/ui-kit/src/decisions/NotificationCard.tsx)
     export interface NotificationAction {
         label: string;
@@ -4041,9 +4121,9 @@ signatures (every public export and the types it is made of)
         kind: "blocked" | "arriving" | "unknown" | "unavailable";
         text: string;
     }
-  PolicyDisc (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+  PolicyDisc (packages/ui-kit/src/chrome/PolicyDisc.tsx)
     const PolicyDisc: import("react").ForwardRefExoticComponent<PolicyDiscProps & import("react").RefAttributes<HTMLButtonElement>>;
-  PolicyDiscProps (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+  PolicyDiscProps (packages/ui-kit/src/chrome/PolicyDisc.tsx)
     export interface PolicyDiscProps {
         state: ChatPolicyState;
         count?: number;
@@ -4392,6 +4472,13 @@ signatures (every public export and the types it is made of)
         groups?: ScheduleGroup[];
         timeWidth?: number;
     }
+  ScratchFileNotice (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export function ScratchFileNotice({ days = 7, onKeep }: ScratchFileNoticeProps): import("react").JSX.Element;
+  ScratchFileNoticeProps (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export interface ScratchFileNoticeProps {
+        days?: number;
+        onKeep: () => void;
+    }
   ScreenBody (packages/ui-kit/src/chrome/ScreenBody.tsx)
     export function ScreenBody(p: ScreenBodyProps): import("react").JSX.Element;
   ScreenBodyProps (packages/ui-kit/src/chrome/ScreenBody.tsx)
@@ -4450,6 +4537,21 @@ signatures (every public export and the types it is made of)
         snippetLength?: number;
         index?: number;
         onClick?: () => void;
+    }
+  SecretCaptureCard (packages/ui-kit/src/agents/SecretCaptureCard.tsx)
+    export function SecretCaptureCard(p: SecretCaptureCardProps): import("react").JSX.Element;
+  SecretCaptureCardProps (packages/ui-kit/src/agents/SecretCaptureCard.tsx)
+    export interface SecretCaptureCardProps {
+        name: string;
+        purpose: string;
+        origins: readonly string[];
+        placement: string;
+        existing?: {
+            origins: readonly string[];
+            placement: string;
+        } | null;
+        onStore: (value: string) => Promise<void>;
+        onDecline: () => void;
     }
   SessionStrip (packages/ui-kit/src/chrome/SessionStrip.tsx)
     export function SessionStrip(p: SessionStripProps): import("react").JSX.Element | null;
@@ -5111,6 +5213,18 @@ signatures (every public export and the types it is made of)
     export function UnplayedText({ children }: {
         children: ReactNode;
     }): import("react").JSX.Element;
+  UnreadableFolder (packages/ui-kit/src/chrome/UnreadableFoldersNotice.tsx)
+    export interface UnreadableFolder {
+        path: string;
+        code: string;
+    }
+  UnreadableFoldersNotice (packages/ui-kit/src/chrome/UnreadableFoldersNotice.tsx)
+    export function UnreadableFoldersNotice({ paths, more = 0 }: UnreadableFoldersNoticeProps): import("react").JSX.Element;
+  UnreadableFoldersNoticeProps (packages/ui-kit/src/chrome/UnreadableFoldersNotice.tsx)
+    export interface UnreadableFoldersNoticeProps {
+        paths: readonly UnreadableFolder[];
+        more?: number;
+    }
   UntrustedText (packages/ui-kit/src/evidence/UntrustedText.tsx)
     export function UntrustedText(p: UntrustedTextProps): import("react").JSX.Element;
   UntrustedTextProps (packages/ui-kit/src/evidence/UntrustedText.tsx)
@@ -5284,7 +5398,7 @@ signatures (every public export and the types it is made of)
     };
   WEB_APP_MANIFEST_ICONS (packages/ui-kit/src/brand.ts)
     const WEB_APP_MANIFEST_ICONS: readonly WebAppManifestIcon[];
-  WORKING_STATES (packages/ui-kit/src/chrome/SessionStrip.tsx)
+  WORKING_STATES (packages/ui-kit/src/chrome/working-session.ts)
     const WORKING_STATES: readonly ["needs-you", "failed", "unconfirmed", "running", "queued", "unknown", "cant-check", "done", "cancelled"];
   WebAppManifestIcon (packages/ui-kit/src/brand.ts)
     export interface WebAppManifestIcon {
@@ -5293,7 +5407,7 @@ signatures (every public export and the types it is made of)
         type: "image/png";
         purpose: "any" | "maskable";
     }
-  WorkingSession (packages/ui-kit/src/chrome/SessionStrip.tsx)
+  WorkingSession (packages/ui-kit/src/chrome/working-session.ts)
     export interface WorkingSession {
         id: string;
         label: string;
@@ -5306,7 +5420,7 @@ signatures (every public export and the types it is made of)
         endedAt?: number | null;
         onOpen: () => void;
     }
-  WorkingSessionView (packages/ui-kit/src/chrome/SessionStrip.tsx)
+  WorkingSessionView (packages/ui-kit/src/chrome/working-session.ts)
     export interface WorkingSessionView {
         word: string;
         detail?: string;
@@ -5314,25 +5428,25 @@ signatures (every public export and the types it is made of)
         icon: IconName;
         name: string;
     }
-  WorkingState (packages/ui-kit/src/chrome/SessionStrip.tsx)
+  WorkingState (packages/ui-kit/src/chrome/working-session.ts)
     export type WorkingState = (typeof WORKING_STATES)[number];
   capacityDrawable (packages/ui-kit/src/storage/capacity-geometry.ts)
     export function capacityDrawable(c: CapacityFigures): boolean;
   capacitySegments (packages/ui-kit/src/storage/capacity-geometry.ts)
     export function capacitySegments(c: CapacityFigures): CapacitySegment[] | null;
-  chatPolicyName (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+  chatPolicyName (packages/ui-kit/src/chrome/PolicyDisc.tsx)
     export function chatPolicyName(state: ChatPolicyState, opts?: {
         count?: number;
         strict?: boolean;
     }): string;
-  chatPolicyTitle (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+  chatPolicyTitle (packages/ui-kit/src/chrome/PolicyDisc.tsx)
     export function chatPolicyTitle(state: ChatPolicyState, opts?: {
         count?: number;
         strict?: boolean;
     }): string;
   classifyLink (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
   classifyMailto (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
-  color (packages/ui-kit/src/tokens.ts)
+  color (packages/ui-kit/src/var-tokens.ts)
     const color: {
         readonly canvas: string;
         readonly edge: string;
@@ -5353,7 +5467,7 @@ signatures (every public export and the types it is made of)
     export function defaultNetworkOutcomeLabel(state: NetworkApprovalState, originLabel: string, grantedScope?: NetworkApprovalScopeChoice | "legacy"): string;
   describeCounts (packages/ui-kit/src/images/markup.ts)
     export function describeCounts(counts: MarkupCounts, separator?: string): string;
-  describeWorkingSession (packages/ui-kit/src/chrome/SessionStrip.tsx)
+  describeWorkingSession (packages/ui-kit/src/chrome/working-session.ts)
     export function describeWorkingSession(s: WorkingSession, now: number, clock?: (ms: number) => string): WorkingSessionView;
   effectLineCount (packages/ui-kit/src/decisions/EffectPreview.tsx)
     export function effectLineCount(text: string | undefined): number;
@@ -5361,7 +5475,7 @@ signatures (every public export and the types it is made of)
     export function exportMarkupPng(marks: readonly Mark[], size: MarkupSize, doc?: Document | undefined): Promise<MarkupExport>;
   followUpLabel (packages/ui-kit/src/chrome/PendingFollowUps.tsx)
     export function followUpLabel(text: string, words?: number): string;
-  font (packages/ui-kit/src/tokens.ts)
+  font (packages/ui-kit/src/var-tokens.ts)
     const font: {
         readonly body: "'Plus Jakarta Sans',sans-serif";
         readonly display: "'DM Serif Text',Georgia,serif";
@@ -5389,7 +5503,9 @@ signatures (every public export and the types it is made of)
   highlyRestrictive (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
   invisibleSegments (packages/ui-kit/src/google/reveal-invisibles.ts)
     export function invisibleSegments(text: string): InvisibleSegment[];
-  markupBytesLabel (packages/ui-kit/src/images/markup.ts)
+  keepInBrainPath (packages/ui-kit/src/blocks/KeepInBrain.tsx)
+    export function keepInBrainPath(folder: string, name: string): string;
+  markupBytesLabel (packages/ui-kit/src/images/markup-bytes.ts)
     export function markupBytesLabel(bytes: number): string;
   markupNotes (packages/ui-kit/src/images/markup.ts)
     export function markupNotes(marks: readonly Mark[]): string[];
@@ -5397,6 +5513,8 @@ signatures (every public export and the types it is made of)
     export function markupReceiptRows(p: MarkupResultCardProps): ReceiptRow[];
   markupSummary (packages/ui-kit/src/images/markup.ts)
     export function markupSummary(marks: readonly Mark[]): string;
+  networkRuleConfirmText (packages/ui-kit/src/decisions/NetworkApprovalCard.tsx)
+    export function networkRuleConfirmText(authority: string): string;
   overCapMessage (packages/ui-kit/src/images/markup.ts)
     export function overCapMessage(bytes: number, maxBytes?: number): string;
   percentLabel (packages/ui-kit/src/storage/capacity-geometry.ts)
@@ -5408,13 +5526,15 @@ signatures (every public export and the types it is made of)
         count?: number;
         unknown?: ChatPolicyUnknown;
     }): string;
-  projectionReasonText (packages/ui-kit/src/storage/history-geometry.ts)
+  projectionReasonText (packages/ui-kit/src/storage/projection-reason.ts)
     export function projectionReasonText(reason: HistoryEvidenceReason, n?: number): string;
   refusalSentence (packages/render-template/src/links.ts) recorded in api-report/render-template.txt
   registrableDomain (packages/ui-kit/src/evidence/UntrustedText.tsx)
     export function registrableDomain(host: string): string;
   revealInvisibles (packages/ui-kit/src/google/reveal-invisibles.ts)
     export function revealInvisibles(text: string): string;
+  secretPlacementLabel (packages/ui-kit/src/agents/SecretCaptureCard.tsx)
+    export function secretPlacementLabel(placement: string): string;
   storageUnknownReason (packages/ui-kit/src/storage/storage-copy.ts)
     export function storageUnknownReason(reason: string | null | undefined): string;
   thresholdsValid (packages/ui-kit/src/storage/capacity-geometry.ts)
@@ -5426,7 +5546,7 @@ signatures (every public export and the types it is made of)
     }): TickLayout;
   trainingRecipientName (packages/ui-kit/src/google/google-settings.ts)
     export function trainingRecipientName(recipient: GoogleTrainingRecipientView): string;
-  z (packages/ui-kit/src/tokens.ts)
+  z (packages/ui-kit/src/var-tokens.ts)
     const z: {
         readonly banner: "var(--bk-z-banner)";
         readonly modal: "var(--bk-z-modal)";

@@ -13,6 +13,7 @@ import {
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
+  HANDOFF_RETRY_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -193,6 +194,10 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           ...(host.attachmentLimits ? { [ATTACHMENT_READS_CAPABILITY]: true } : {}),
           // chat_message.handoff.attachmentRefs is honored (#5708).
           ...(host.attachmentLimits ? { [HANDOFF_ATTACHMENTS_CAPABILITY]: true } : {}),
+          // chat_message.handoff.retryOfTurnId is honored (#5692).
+          ...(host.catalog.peekRetry && host.catalog.reserveRetry && host.catalog.releaseRetry
+            ? { [HANDOFF_RETRY_CAPABILITY]: true }
+            : {}),
           // GET /api/sessions/:id/recovery answers, and replays carry
           // host-proven turn ids (#964).
           ...(supportsSessionRecovery(host) ? { [SESSION_RECOVERY_CAPABILITY]: true } : {}),
@@ -267,6 +272,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                   sid,
                   host.prepareHistory(sid, history),
                   host.catalog.readStateRoom?.(sid),
+                  host.catalog.readContextSize?.(sid),
                 );
               finishSnapshot();
             },
@@ -429,6 +435,9 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
         (p) => !host.clients.anyDeclares(IMAGE_MARKUP_CAPABILITY, p.principalId),
         "Client disconnected",
       );
+      // A secret card (#5703) survives, as an ask-user card does: the owner may be copying the token from
+      // another app on a phone whose socket dropped. A capable client's hello re-sends it; the turn's end
+      // or timeout still withdraws it.
       // Only a connection of the turn's account can answer it (#4594).
       for (const turn of host.coordinator.running) {
         if (host.clients.hasClients(host.turnAudience(turn.principalId))) continue;

@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 
 const PACKAGE = resolve(import.meta.dir, "..");
 const MODULE = join(PACKAGE, "src/google");
+const SHARED_PURE = new Set([join(PACKAGE, "src/lazy-schema.ts")]);
 const BUILTINS = new Set(builtinModules);
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
@@ -26,6 +27,7 @@ describe("@schlessera/brain-common/internal/google-operations is pure", () => {
   test("it has the files of the module", () => {
     expect(files.map((file) => relative(MODULE, file)).sort()).toEqual([
       "address.ts",
+      "calendar-constants.ts",
       "calendar-time.ts",
       "calendar.ts",
       "catalog.ts",
@@ -33,6 +35,7 @@ describe("@schlessera/brain-common/internal/google-operations is pure", () => {
       "credential-error.ts",
       "decision.ts",
       "encoding.ts",
+      "gmail-constants.ts",
       "ids.ts",
       "index.ts",
       "json-evidence.ts",
@@ -44,11 +47,11 @@ describe("@schlessera/brain-common/internal/google-operations is pure", () => {
   });
 
   test("it imports nothing but its own files and zod: no Node built-in, no Bun module", () => {
-    const outside = browserFiles.flatMap((file) =>
+    const outside = [...browserFiles, ...SHARED_PURE].flatMap((file) =>
       transpiler.scanImports(readFileSync(file, "utf8")).flatMap(({ path }) => {
         if (path.startsWith(".")) {
-          const target = resolve(dirname(file), path);
-          return target.startsWith(`${MODULE}/`) && !HOST_ONLY(target.replace(/\.js$/, ".ts"))
+          const target = resolve(dirname(file), path).replace(/\.js$/, ".ts");
+          return (target.startsWith(`${MODULE}/`) && !HOST_ONLY(target)) || SHARED_PURE.has(target)
             ? []
             : [`${relative(MODULE, file)} -> ${path}`];
         }
@@ -67,7 +70,7 @@ describe("@schlessera/brain-common/internal/google-operations is pure", () => {
   });
 
   test("its code names no runtime, process or network global", () => {
-    const found = files.flatMap((file) => {
+    const found = [...files, ...SHARED_PURE].flatMap((file) => {
       const code = transpiler.transformSync(readFileSync(file, "utf8"));
       return [
         ...code.matchAll(

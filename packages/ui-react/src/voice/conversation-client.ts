@@ -20,7 +20,8 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import type { ConversationFrame } from "../hooks/websocket-handlers/types.js";
-import { openConversationMicrophone, createConversationPlayback } from "./conversation-pcm.js";
+import { createConversationPlayback } from "./conversation-pcm.js";
+import { openConversationMicrophone } from "./conversation-mic.js";
 import { createScreenWakeLock } from "./screen-wake-lock.js";
 import { base64ToBytes, bytesToBase64 } from "../lib/base64.js";
 
@@ -525,6 +526,7 @@ export function createConversationClient(
   const canBindNotice = (binding: NoticeBinding, sessionId: string) =>
     !binding.nativeSessionId || binding.nativeSessionId === sessionId;
   function refreshUnassignedWork() {
+    if (unassignedWorkOwners.length === 0 && state.getState().unassignedWork === 0) return;
     const selected = root.stores.chat.getState().activeSessionId;
     const drafts = root.stores.drafts.getState();
     const count = unassignedWorkOwners.reduce(

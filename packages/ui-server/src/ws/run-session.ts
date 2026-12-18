@@ -165,6 +165,15 @@ async function runRetainedSession(
       );
       if (refused) throw new Error(refused);
     }
+    // A Retry-on goes to the profile the owner chose or nowhere (#5692): routing's fallback could be the profile that
+    // refused it. Refused here, before any session exists, its reservation is given back.
+    // Keyed on the retry itself, never only on the `retried` marker.
+    if (
+      (initial.retried || (initial.isRetry && initial.handoffHooks)) &&
+      !initial.sessionId &&
+      target.profileId !== initial.providerId
+    )
+      throw new Error("The chosen profile is no longer available. Choose another one.");
     // A resume's stored speed is read here, where a failed read is a routing
     // failure that settles every queued follow-up (#4310, round 3 F9).
     if (initial.sessionId)
@@ -314,7 +323,7 @@ function queueFollowUp(
   /** A running turn or a session start: its principal's account is told (#4594). */
   slot: { queue: QueuedFollowUp[]; principalId: string },
   entry: QueuedFollowUp,
-): void {
+): boolean {
   const parked = queuedBytes(slot);
   const incoming = queuedFollowUpBytes(entry);
   // A single message can never exceed the budget on its own: the frame cap
@@ -345,7 +354,7 @@ function queueFollowUp(
     // discoverable forever and the registry would never empty.
     entry.work?.settle("refused", { reason: "This session's queue is full." });
     entry.releaseAuthorization();
-    return;
+    return false;
   }
 
   // Queue it as the session's next turn; report queued immediately.
@@ -441,6 +450,7 @@ function queueFollowUp(
       ? { fileIds: entry.attachmentFiles.map((f) => f.fileId) }
       : {}),
   });
+  return true;
 }
 
 /** Dispatch a chat_message: follow-up to a running session, or a new session. */
@@ -476,11 +486,19 @@ export async function handleChatMessage(
      * message defaults to now.
      */
     sentAt?: number;
+    /** A Retry-on destination's first message (#5692); only on a new conversation. */
+    retried?: { offset: number; sentAt?: number };
     handoffHooks?: HandoffHooks;
     /** Host-orchestrated work (#957); always queues as its own turn. */
     work?: HostWork;
+    /**
+     * Runs as a turn of its own, never joined natively to a running turn: a
+     * late answer to a deferred question (#5691), which the turn that asked
+     * could no longer act on.
+     */
+    ownTurn?: boolean;
   },
-): Promise<void> {
+): Promise<boolean> {
   const {
     authorization,
     text,
@@ -504,7 +522,7 @@ export async function handleChatMessage(
   if (sessionId && !mayActOnSession(host, sessionId, authorization.principalId)) {
     host.sendMessage(ws, sessionNotFound(sessionId, requestId));
     work?.settle("refused", { reason: "This conversation is not available on this host." });
-    return;
+    return false;
   }
   const sendOrder = ++host.nextSendOrder;
   // A retry never stamps the retry time as its send time (#5713).
@@ -539,7 +557,7 @@ export async function handleChatMessage(
       ...(requestId ? { requestId } : {}),
       message: "A share must acquire its own session/item ownership after this turn ends.",
     });
-    return;
+    return false;
   }
   if (starting && sessionId) {
     if (starting.cancelled) {
@@ -551,8 +569,9 @@ export async function handleChatMessage(
         message: "This session is cancelling. Wait before sending again.",
       });
       work?.settle("refused", { reason: "This session is cancelling." });
+      return false;
     } else {
-      queueFollowUp(host, ws, sessionId, starting, {
+      return queueFollowUp(host, ws, sessionId, starting, {
         principalId: authorization.principalId,
         authorization,
         text,
@@ -570,7 +589,6 @@ export async function handleChatMessage(
         sendOrder,
       });
     }
-    return;
   }
 
   if (runningTurn && sessionId) {
@@ -613,13 +631,18 @@ export async function handleChatMessage(
       requestId === undefined &&
       draftRef === undefined &&
       work === undefined &&
-      runningTurn.work === undefined
+      runningTurn.work === undefined &&
+      msg.ownTurn !== true &&
+      // A turn with a deferrable question may end refusing every tool: a
+      // message sent now starts the next turn instead (#5691).
+      runningTurn.deferredTurnId !== runningTurn.turnId
     ) {
       // Inject into the running turn; frames flow through its bridge. The
       // device snapshot is deliberately not forwarded: a follow-up joins a
       // turn whose system prompt was already built and cannot be revised.
       host.catalog.clearRetryRequest?.(sessionId);
       runningTurn.retryRequest = undefined;
+      runningTurn.retrySentAt = undefined;
       // Recorded at the hand-off, not when followUp() settles: a backend may
       // settle after its turn has ended and the recorder has finished. One the
       // backend refuses keeps this event, since its sender did write during
@@ -693,10 +716,9 @@ export async function handleChatMessage(
       })();
       deliveries.add(delivery);
       void delivery.finally(() => deliveries.delete(delivery));
-    } else {
-      queueFollowUp(host, ws, sessionId, runningTurn, followUpEntry());
+      return true;
     }
-    return;
+    return queueFollowUp(host, ws, sessionId, runningTurn, followUpEntry());
   }
 
   // New session (or resume of an idle one) — gated by the concurrency cap.
@@ -711,7 +733,7 @@ export async function handleChatMessage(
     });
     work?.settle("refused", { reason: `Too many concurrent sessions (max ${cap}).` });
     msg.handoffHooks?.onSettled();
-    return;
+    return false;
   }
 
   let revision: number | undefined;
@@ -757,6 +779,8 @@ export async function handleChatMessage(
     ...(revision !== undefined ? { revision } : {}),
     ...(!sessionId && localExchanges?.length ? { localExchanges } : {}),
     ...(!sessionId && msg.handoffHooks ? { handoffHooks: msg.handoffHooks } : {}),
+    // A Retry-on's first message, or a Retry of it (#5692).
+    ...((!sessionId || msg.isRetry) && msg.retried ? { retried: msg.retried } : {}),
     ...(work ? { work } : {}),
   });
   if (msg.historyOwnerId)
@@ -770,4 +794,5 @@ export async function handleChatMessage(
       }),
     );
   else void running;
+  return true;
 }

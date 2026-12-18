@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { color, font, accent } from "../tokens.js";
+import { color, font, accent } from "../var-tokens.js";
 import { Button } from "../primitives/Button.js";
 import { StatusDot } from "../primitives/StatusDot.js";
 

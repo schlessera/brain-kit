@@ -31,6 +31,12 @@ import {
   browserDeterminismShards,
   selectBrowserClosures,
   proofCadence,
+  CI_PLAN_SHARED_SCHEMA_VERSION,
+  buildPlanBinding,
+  verifySharedPlan,
+  resolvePlanForRun,
+  type CiPlanBinding,
+  type SharedCiPlanEnvelope,
 } from "../ci-plan";
 import { unitFiles } from "../ci-proof";
 import { listBrowserSpecs } from "../browser-input-closure";
@@ -2113,4 +2119,223 @@ test("a scoped plan lists its browser specs beside the unit import graph and wai
     existsSync(join(f.dir, "tmp")) ? readdirSync(join(f.dir, "tmp")) : [],
     "LISTING_FILES_REMOVED",
   ).toEqual([]);
+});
+
+describe("shared verified ci-plan artifact reuse and fail-closed recomputation", () => {
+  test("reuses shared plan when every binding field matches strictly and skips recomputation", () => {
+    const f = fixture();
+    f.write("packages/core/src/note.ts", "export const note = 'ithaca-v2';\n");
+    f.git("add", ".");
+    f.git("commit", "-qm", "update core note");
+    const head = f.git("rev-parse", "HEAD");
+    const env: NodeJS.ProcessEnv = {
+      GITHUB_EVENT_NAME: "pull_request",
+      BASE_SHA: f.base,
+      BEFORE_SHA: "",
+      HEAD_SHA: head,
+      PR_DRAFT: "false",
+      FEEDBACK_PR: "",
+    };
+    const event = { action: "ready_for_review", pull_request: { draft: false } };
+    const produced = resolvePlanForRun(f.dir, env, event);
+    expect(produced.reused).toBe(false);
+    expect(produced.plan.cadence).toBe("confirmation");
+
+    mkdirSync(join(f.dir, "tmp"), { recursive: true });
+    const sharedPath = join(f.dir, "tmp/ci-plan-shared.json");
+    const envelope: SharedCiPlanEnvelope = {
+      schemaVersion: CI_PLAN_SHARED_SCHEMA_VERSION,
+      binding: produced.binding,
+      plan: produced.plan,
+    };
+    writeFileSync(sharedPath, JSON.stringify(envelope, null, 2));
+
+    let recomputeCalls = 0;
+    const reused = resolvePlanForRun(
+      f.dir,
+      { ...env, CI_PLAN_SHARED_PATH: "tmp/ci-plan-shared.json" },
+      event,
+      {
+        recompute: () => {
+          recomputeCalls++;
+          throw new Error("should not recompute when shared binding matches");
+        },
+      },
+    );
+    expect(reused.reused, "SHARED_PLAN_REUSED").toBe(true);
+    expect(reused.rejectReason).toBeNull();
+    expect(recomputeCalls, "RECOMPUTE_SKIPPED_ON_STRICT_MATCH").toBe(0);
+    expect(reused.plan).toEqual(produced.plan);
+  });
+
+  test("fails closed to full recomputation on any mismatched binding field, schemaVersion, missing file, or corrupt JSON", () => {
+    const f = fixture();
+    f.write("packages/core/src/note.ts", "export const note = 'ithaca-v3';\n");
+    f.git("add", ".");
+    f.git("commit", "-qm", "update core note");
+    const head = f.git("rev-parse", "HEAD");
+    const baseEnv: NodeJS.ProcessEnv = {
+      GITHUB_EVENT_NAME: "pull_request",
+      BASE_SHA: f.base,
+      BEFORE_SHA: "",
+      HEAD_SHA: head,
+      PR_DRAFT: "false",
+      FEEDBACK_PR: "",
+    };
+    const baseEvent = { action: "opened", pull_request: { draft: false } };
+    const produced = resolvePlanForRun(f.dir, baseEnv, baseEvent);
+    mkdirSync(join(f.dir, "tmp"), { recursive: true });
+    const sharedPath = join(f.dir, "tmp/ci-plan-shared.json");
+    const makeEnvelope = (
+      bindingPatch: Partial<CiPlanBinding> = {},
+      extra: Record<string, unknown> = {},
+    ): Record<string, unknown> => ({
+      schemaVersion: CI_PLAN_SHARED_SCHEMA_VERSION,
+      binding: { ...produced.binding, ...bindingPatch },
+      plan: produced.plan,
+      ...extra,
+    });
+
+    const bindingMutations: Array<[string, Partial<CiPlanBinding>, string]> = [
+      ["checkoutHead", { checkoutHead: "0".repeat(40) }, "binding.checkoutHead mismatch"],
+      ["head", { head: "a".repeat(40) }, "binding.head mismatch"],
+      ["base", { base: "b".repeat(40) }, "binding.base mismatch"],
+      ["before", { before: "c".repeat(40) }, "binding.before mismatch"],
+      ["event", { event: "push" }, "binding.event mismatch"],
+      ["action", { action: "synchronize" }, "binding.action mismatch"],
+      ["draft", { draft: true }, "binding.draft mismatch"],
+      ["redMainOid", { redMainOid: "d".repeat(40) }, "binding.redMainOid mismatch"],
+      ["feedbackPr", { feedbackPr: "42" }, "binding.feedbackPr mismatch"],
+    ];
+
+    for (const [label, patch, expectedReason] of bindingMutations) {
+      writeFileSync(sharedPath, JSON.stringify(makeEnvelope(patch)));
+      let recomputeCalls = 0;
+      const result = resolvePlanForRun(
+        f.dir,
+        { ...baseEnv, CI_PLAN_SHARED_PATH: "tmp/ci-plan-shared.json" },
+        baseEvent,
+        {
+          recompute: (r, e, red) => {
+            recomputeCalls++;
+            return planFromEnvironment(r, e, red);
+          },
+        },
+      );
+      expect(result.reused, `REJECT_${label}`).toBe(false);
+      expect(result.rejectReason, `REASON_${label}`).toContain(expectedReason);
+      expect(recomputeCalls, `RECOMPUTE_${label}`).toBe(1);
+    }
+
+    // Schema version mismatch, cadence mismatch, malformed plan, corrupt JSON, and missing file.
+    for (const [label, payload, expectedReason] of [
+      [
+        "SCHEMA_VERSION",
+        JSON.stringify(makeEnvelope({}, { schemaVersion: 2 })),
+        "schemaVersion mismatch",
+      ],
+      [
+        "CADENCE_MISMATCH",
+        JSON.stringify(makeEnvelope({}, { plan: { ...produced.plan, cadence: "feedback" } })),
+        "cadence mismatch",
+      ],
+      [
+        "MALFORMED_PLAN",
+        JSON.stringify(makeEnvelope({}, { plan: { changed: "not-an-array" } })),
+        "structural validation",
+      ],
+      ["CORRUPT_JSON", "{not valid json", "corrupt JSON"],
+    ] as const) {
+      writeFileSync(sharedPath, payload);
+      let recomputeCalls = 0;
+      const result = resolvePlanForRun(
+        f.dir,
+        { ...baseEnv, CI_PLAN_SHARED_PATH: "tmp/ci-plan-shared.json" },
+        baseEvent,
+        {
+          recompute: (r, e, red) => {
+            recomputeCalls++;
+            return planFromEnvironment(r, e, red);
+          },
+        },
+      );
+      expect(result.reused, label).toBe(false);
+      expect(result.rejectReason, label).toContain(expectedReason);
+      expect(recomputeCalls, label).toBe(1);
+    }
+
+    // Missing shared file fails closed cleanly.
+    let missingCalls = 0;
+    const missing = resolvePlanForRun(
+      f.dir,
+      { ...baseEnv, CI_PLAN_SHARED_PATH: "tmp/does-not-exist.json" },
+      baseEvent,
+      {
+        recompute: (r, e, red) => {
+          missingCalls++;
+          return planFromEnvironment(r, e, red);
+        },
+      },
+    );
+    expect(missing.reused).toBe(false);
+    expect(missing.rejectReason).toContain("file not found");
+    expect(missingCalls).toBe(1);
+
+    // Push event without RED_MAIN_OID never trusts a shared plan even if shared redMainOid is empty.
+    const pushExpected = buildPlanBinding(
+      f.dir,
+      { GITHUB_EVENT_NAME: "push", BEFORE_SHA: f.base, HEAD_SHA: head },
+      {},
+      "",
+    );
+    const pushCheck = verifySharedPlan(
+      { schemaVersion: 1, binding: pushExpected, plan: produced.plan },
+      pushExpected,
+    );
+    expect(pushCheck.plan).toBeNull();
+    expect(pushCheck.reason).toContain("missing redMainOid for push event");
+  });
+
+  test("shallow fetch-depth: 1 checkout unshallows from origin on fail-closed plan recomputation", () => {
+    const f = fixture();
+    f.write("packages/ui-kit/src/button.ts", "export const b = 2;\n");
+    f.git("add", ".");
+    f.git("commit", "-m", "edit ui-kit");
+    const head = f.git("rev-parse", "HEAD");
+
+    const bare = mkdtempSync(join(tmpdir(), "ci-plan-bare-"));
+    const shallow = mkdtempSync(join(tmpdir(), "ci-plan-shallow-"));
+    try {
+      runGit(bare, "clone", "--bare", f.dir, bare);
+      runGit(shallow, "clone", "--depth=1", `file://${bare}`, shallow);
+      expect(runGit(shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
+      // Base commit is not reachable in the depth-1 clone prior to recompute.
+      expect(
+        Bun.spawnSync(["git", "-C", shallow, "rev-parse", "--verify", `${f.base}^{commit}`])
+          .exitCode,
+      ).not.toBe(0);
+
+      mkdirSync(join(shallow, "tmp"), { recursive: true });
+      writeFileSync(join(shallow, "tmp/ci-plan-shared.json"), "{corrupt");
+
+      const env = {
+        GITHUB_EVENT_NAME: "pull_request",
+        BASE_SHA: f.base,
+        HEAD_SHA: head,
+        PR_DRAFT: "false",
+        CI_PLAN_SHARED_PATH: "tmp/ci-plan-shared.json",
+      };
+      const event = { action: "opened", pull_request: { draft: false } };
+      const result = resolvePlanForRun(shallow, env, event);
+      expect(result.reused, "SHALLOW_FALLBACK_RECOMPUTED").toBe(false);
+      expect(result.rejectReason).toContain("corrupt JSON");
+      expect(result.plan.changed, "SHALLOW_FALLBACK_DIFF_EXACT").toEqual([
+        "packages/ui-kit/src/button.ts",
+      ]);
+      expect(result.plan.cadence).toBe("confirmation");
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+      rmSync(shallow, { recursive: true, force: true });
+    }
+  });
 });

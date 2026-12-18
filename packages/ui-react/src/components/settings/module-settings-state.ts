@@ -14,6 +14,10 @@ interface VariantSelection {
 }
 export interface ModuleSettingsSession {
   modules: ConfiguredModule[];
+  /** True after the module list has loaded at least once for this session. */
+  loaded: boolean;
+  /** Per-module cached settings snapshots for instant opening and revisit. */
+  snapshots: Record<string, ModuleSettingsSnapshot>;
   loading: boolean;
   error: string | null;
   name: string | null;
@@ -41,6 +45,8 @@ export interface ModuleSettingsSession {
 export function createModuleSettingsSession() {
   return createStore<ModuleSettingsSession>(() => ({
     modules: [],
+    loaded: false,
+    snapshots: {},
     loading: false,
     error: null,
     name: null,

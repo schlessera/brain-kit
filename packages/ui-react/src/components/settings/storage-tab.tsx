@@ -12,7 +12,6 @@ import { useBrainUiRoot } from "../../root-context.js";
 import type { BrainUiRoot } from "../../root.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { WIDE_CONTENT } from "./prose.js";
-import { StorageDialogs } from "./storage/storage-dialogs.js";
 import { useStorageGuidance } from "./storage/use-storage-guidance.js";
 import { useStorage } from "./storage/use-storage.js";
 import {
@@ -25,9 +24,11 @@ import { appUsage, storageBanner, storageStatusLine } from "./storage/storage-pa
 import { StorageAlertsRow } from "./storage/storage-alerts.js";
 import { StorageHistorySection } from "./storage/storage-history-section.js";
 import { StorageBreakdown } from "./storage/storage-breakdown.js";
-import { LastRemoval, StorageLargeFiles } from "./storage/storage-large-files.js";
+import { LastRemoval } from "./storage/storage-last-removal.js";
 import { StorageFreeUp } from "./storage/storage-free-up.js";
 import { StorageAbout } from "./storage/storage-about.js";
+import { StorageDialogs } from "./storage/storage-dialogs.js";
+import { StorageLargeFiles } from "./storage/storage-large-files.js";
 /** One key per root, so a new root remounts the session. */
 const rootKeys = new WeakMap<BrainUiRoot, string>();
 function keyOf(root: BrainUiRoot): string {
@@ -70,7 +71,8 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     trigger = useRef<HTMLElement | null>(null),
     entering = useRef(false),
     leaving = useRef(false);
-  const [tickNow, setTickNow] = useState(() => Date.now()),
+  const [openedAt] = useState(() => Date.now()),
+    [statusTickNow, setStatusTickNow] = useState(openedAt),
     [chosenVolume, setChosenVolume] = useState<string | null>(null),
     [confirmBack, setConfirmBack] = useState(false),
     [said, setSaid] = useState("");
@@ -83,29 +85,46 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
   useEffect(() => {
     if (!view.snapshot) return;
     const timer = setTimeout(
-      () => setTickNow(Date.now()),
+      () => setStatusTickNow(Date.now()),
       Math.max(1, view.snapshot.staleAfter - Date.now()),
     );
     return () => clearTimeout(timer);
   }, [view.snapshot]);
-  // The chart's now and the status line's age follow the evidence: a
-  // measurement received after opening is the current point, never a future
-  // one that would suppress its scenario lines.
-  const now = Math.max(
-    tickNow,
-    guidance.guidanceReceivedAt ?? 0,
-    guidance.historyReceivedAt ?? 0,
-    view.statusReceivedAt ?? 0,
-  );
+  // The chart's now follows guidance and history evidence alone (falling back
+  // to pane open time before the first read), so neither an independent
+  // inventory status arrival nor `view.snapshot.staleAfter` can advance the
+  // history chart clock ahead of `guidance.history`.
+  const guidanceNow =
+    guidance.guidanceReceivedAt !== null || guidance.historyReceivedAt !== null
+      ? Math.max(guidance.guidanceReceivedAt ?? 0, guidance.historyReceivedAt ?? 0)
+      : null;
+  const historyNow = guidanceNow ?? openedAt;
+  // The measurement status line also ticks when `view.snapshot.staleAfter`
+  // elapses and follows `view.statusReceivedAt`, without pinning to `openedAt`
+  // when guidance is unavailable so wall-clock step-back still recovers.
+  const statusNow = Math.max(statusTickNow, guidanceNow ?? 0, view.statusReceivedAt ?? 0);
   const refreshGuidance = guidance.refresh;
   const observed = Math.max(
     view.status?.snapshot?.observedAt ?? 0,
     view.status?.previous?.observedAt ?? 0,
     view.status?.lastFailure?.at ?? 0,
   );
+  // Skip the initial `null -> loaded` inventory status arrival (mounted
+  // alongside `useStorageGuidance`'s own initial read) so opening the pane
+  // never queues a redundant second guidance/history fetch; only subsequent
+  // measurement transitions trigger a guidance refresh.
+  const lastObserved = useRef<number | null>(null);
   useEffect(() => {
-    if (observed) void refreshGuidance();
-  }, [observed, refreshGuidance]);
+    if (!view.status) return;
+    if (lastObserved.current === null) {
+      lastObserved.current = observed;
+      return;
+    }
+    if (observed !== lastObserved.current) {
+      lastObserved.current = observed;
+      if (observed) void refreshGuidance();
+    }
+  }, [view.status, observed, refreshGuidance]);
 
   const snapshot = view.snapshot;
   const inventory = guidance.inventory ?? latestInventory(view.status);
@@ -119,7 +138,7 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
   const status = storageStatusLine({
     status: view.status,
     snapshot,
-    now,
+    now: statusNow,
     format,
     unavailable: !!view.error,
   });
@@ -134,11 +153,11 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
             history: guidance.history,
             identity: volume.id,
             metric: view.metric,
-            now,
+            now: historyNow,
             format,
           })
         : null,
-    [volume, pressure, guidance.history, view.metric, now, format],
+    [volume, pressure, guidance.history, view.metric, historyNow, format],
   );
 
   // Find large files: focus the mode's heading on entry, announce its count once loaded.
@@ -337,7 +356,7 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
           timeline={guidance.timeline}
           unavailable={guidance.error !== null}
           historyUnavailable={guidance.historyError}
-          now={now}
+          now={historyNow}
           format={format}
         />
         {snapshot && (
@@ -497,7 +516,9 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
           guidance={guidance.guidance}
         />
       </div>
-      <StorageDialogs view={view} root={root} phone={phone} returnFocus={returning} />
+      {(view.inspected !== null || view.reviewOpen) && (
+        <StorageDialogs view={view} root={root} phone={phone} returnFocus={returning} />
+      )}
     </div>
   );
 }

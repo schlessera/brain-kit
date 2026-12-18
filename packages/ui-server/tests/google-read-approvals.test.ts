@@ -43,6 +43,7 @@ import {
   createGoogleReadApprovals,
   GOOGLE_WRITE_READ_HELD,
   googleReadContinuation,
+  googleReadHeld,
   googleThreadReads,
   googleWriteReads,
   noteThreadListing,
@@ -3830,6 +3831,34 @@ test("a record row that cannot be read names nothing, says Brain can't name the 
   ).toBe(true);
 });
 
+// #6118 F6: the card's line for a record it cannot read names the error's class from the fixed list, never a name or
+// code its thrower set.
+test.each(["name", "code"] as const)(
+  "a card whose record read fails with a marker in the error's %s reports no marker (#6118)",
+  async (kind) => {
+    const h = harness();
+    await h.search();
+    const marker = "PenelopeUnweavesAtNight";
+    const item = spyOn(h.store, "item").mockImplementation(() => {
+      throw Object.assign(new Error("The loom"), {
+        name: kind === "name" ? `SQLiteError ${marker}` : "SQLiteError",
+        ...(kind === "code" ? { code: `SQLITE_${marker}` } : {}),
+      });
+    });
+    try {
+      await h.read();
+    } finally {
+      item.mockRestore();
+    }
+    expect(itemOf(h.cards[1]), `CARD_ITEM_${kind}_UNAVAILABLE`).toEqual(UNAVAILABLE);
+    const lines = h.reports.filter((line) => line.includes("cannot name its mail"));
+    expect(lines, `CARD_ITEM_${kind}_CLASS_ONLY`).toEqual([
+      `Google read card in chat session-ithaca cannot name its mail: the chat's record of its results could not be read (${kind === "name" ? "unlisted" : "SQLiteError"}).`,
+    ]);
+    expect(h.reports.join("\n").includes(marker), `CARD_ITEM_${kind}_NO_MARKER`).toBe(false);
+  },
+);
+
 test("an id the per-chat bound dropped says Brain can't name it, not that it is not from this chat", async () => {
   const h = harness();
   await h.search();
@@ -5176,6 +5205,170 @@ test("a message read whose label pre-read's approval its turn's hold declines pa
     { tool: "get_thread", answeredBy: "none", choice: null, reason: "brain_busy" },
   ]);
   held.release();
+});
+
+// ------------------------------------------------------------------ #6121 F1/F2: a read's label list that fails, a hold included
+
+/** Google asks about the account's label list too, as it does a read's: every list_labels request is a prompt. */
+const labelCards = (mail: Record<string, unknown>) => {
+  mail.list_labels = { result: prompt(CHOICES, LABELS) };
+};
+const card = (request: PermissionRequest) => (request.input as { tool?: string }).tool;
+/** Resolves once Google received the owner's answer for `tool`, after every piece of work already woken ran. */
+async function answered(h: ReturnType<typeof harness>, tool: string) {
+  for (let turn = 0; !h.answers().some((params) => params.name === tool); turn++) {
+    if (turn > 10_000) throw new Error(`No answer for ${tool} reached Google`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+test("a thread read the owner denied answers approval_denied, never brain_busy, when only its label list's approval met a hold it could not wait out (#6121)", async () => {
+  const BOUND = 200;
+  const h = harness({ edit: labelCards });
+  const held = heldTurn(h, BOUND);
+  held.release();
+  h.decide(async (request) => {
+    if (card(request) === "get_thread")
+      return { behavior: "deny", message: "Keep the loom closed", userDenied: true };
+    // The label list's card is answered once the owner's denial of the read's own card reached Google; the hold then
+    // begins, and outlasts the bound, so the label list's approval alone is declined for it.
+    await answered(h, "get_thread");
+    held.hold();
+    return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+  });
+  expect(await h.read(held.turn), "LABELS_HELD_OWNER_DENIAL_STANDS").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied" },
+  });
+  expect(
+    h.audits.at(-1)?.approvals?.map((entry) => [entry.tool, entry.reason]),
+    "LABELS_HELD_ONLY_THE_LABEL_LIST_MET_THE_HOLD",
+  ).toEqual(
+    expect.arrayContaining([
+      ["get_thread", expect.not.stringMatching(/^brain_busy$/)],
+      ["list_labels", "brain_busy"],
+    ]),
+  );
+  // The read's own approval that met the hold still answers it (#6061): only the label list's is set aside.
+  expect(
+    h.answers().map((params) => params.name),
+    "LABELS_HELD_NO_LABEL_LIST_ANSWER",
+  ).toEqual(["get_thread"]);
+  // A read that refused gave no answer without label names: the host's log says nothing of one.
+  expect(
+    h.reports.filter((line) => line.includes("without label names")),
+    "LABELS_HELD_REFUSED_READ_NOT_RECORDED_UNNAMED",
+  ).toEqual([]);
+  held.release();
+});
+
+for (const cause of ["denied", "held"] as const)
+  test(`a thread read whose label list's approval was ${cause} answers without label names and says so in the host's log (#6121)`, async () => {
+    const BOUND = 200;
+    const h = harness({ edit: labelCards });
+    const held = heldTurn(h, BOUND);
+    held.release();
+    h.decide(async (request) => {
+      if (card(request) !== "list_labels")
+        return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+      if (cause === "denied")
+        return { behavior: "deny", message: "Keep the loom closed", userDenied: true };
+      // Held once the read's own answer went: the label list's approval waits the bound out and is declined for it.
+      await answered(h, "get_thread");
+      held.hold();
+      return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+    });
+    const result = await h.read(held.turn);
+    held.release();
+    expect(result, `LABELS_FAILED_READ_ANSWERS ${cause}`).toMatchObject({ ok: true });
+    // A read whose label list was read names the account's own label; this one names none, and keeps its shape.
+    const named = '{"id":"Label_12","name":"Ithaca/Household"}';
+    expect(JSON.stringify(await harness().read()), "LABELS_READ_NAMES_CONTROL").toContain(named);
+    expect(JSON.stringify(result), `LABELS_FAILED_NO_NAMES ${cause}`).not.toContain(named);
+    expect(JSON.stringify(result), `LABELS_FAILED_SAME_SHAPE ${cause}`).toContain(
+      '{"id":"Label_12","name":null}',
+    );
+    expect(
+      h.reports.filter((line) => line.includes("without label names")),
+      `LABELS_FAILED_RECORDED ${cause}`,
+    ).toEqual([
+      `Gmail brain_google_gmail_read answered without label names: the label list could not be read (${
+        cause === "denied" ? "approval_denied/approval" : "unavailable/brain_busy"
+      })`,
+    ]);
+  });
+
+test("a read of the label list whose own approval met a hold it could not wait out refuses brain_busy, and sends no answer (#6121)", async () => {
+  const BOUND = 200;
+  const h = harness({ edit: labelCards });
+  const held = heldTurn(h, BOUND);
+  expect(
+    await h.tools.call(h.turn(held.turn), {
+      tool: "brain_google_gmail_read",
+      input: { target: "labels", view: "structured" },
+    }),
+    "LABEL_LIST_READ_HELD_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  expect(h.audits.at(-1)?.approvals, "LABEL_LIST_READ_HELD_AUDITED").toMatchObject([
+    { tool: "list_labels", answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  expect(
+    [h.cards.length, h.answers().length],
+    "LABEL_LIST_READ_HELD_NOTHING_ASKED_OR_SENT",
+  ).toEqual([0, 0]);
+  held.release();
+});
+
+test("the host's hold reading counts a held label list only where the read made it as its own (#6121)", () => {
+  const audit = [
+    { tool: "get_thread", answeredBy: "card" as const, choice: null, reason: null },
+    { tool: "list_labels", answeredBy: "none" as const, choice: null, reason: "brain_busy" },
+  ];
+  expect(
+    [googleReadHeld(audit), googleReadHeld(audit, true)],
+    "HELD_LABEL_LIST_ONLY_WHEN_OWN",
+  ).toEqual([false, true]);
+  expect(
+    googleReadHeld([{ ...audit[1]!, tool: "get_thread" }]),
+    "HELD_READ_OWN_APPROVAL_COUNTS",
+  ).toBe(true);
+});
+
+test("a read whose label list could not be read, and whose answer is withheld after its audit line, records no answer without label names (#6121)", async () => {
+  let changed = false;
+  const h = harness({
+    edit: labelCards,
+    // The training recipient changes once the call's audit line is written: the answer is withheld on its way out.
+    training: {
+      admit: async () => ({
+        ok: true,
+        recheck: () =>
+          changed
+            ? {
+                code: "policy_denied",
+                reason: "training_recipient_unknown",
+                message: "Recipient changed.",
+              }
+            : null,
+      }),
+    },
+    onAudit: () => {
+      changed = true;
+    },
+  });
+  h.decide(async (request) =>
+    card(request) === "list_labels"
+      ? { behavior: "deny", message: "Keep the loom closed", userDenied: true }
+      : { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } },
+  );
+  expect(await h.read(), "UNNAMED_WITHHELD_REFUSES").toMatchObject({
+    ok: false,
+    error: { reason: "training_recipient_unknown" },
+  });
+  expect(
+    h.reports.filter((line) => line.includes("without label names")),
+    "UNNAMED_WITHHELD_NOT_RECORDED",
+  ).toEqual([]);
 });
 
 // ------------------------------------------------------------------ #6074 item 4: a hold that begins during an approval's own storage step

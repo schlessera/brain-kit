@@ -11,9 +11,7 @@ type AskAnswerType =
 export const handleAskAnswerFrame: ClientMessageHandler<AskAnswerType> = (
   { host, ws, connection },
   msg,
-) => {
-  handleAskAnswer(host, ws, msg, connection.authorization.principalId);
-};
+) => handleAskAnswer(host, ws, msg, connection.authorization);
 
 export const handleAskAnswerStatusFrame: ClientMessageHandler<"ask_answer_status"> = (
   { host, ws, connection },
@@ -40,5 +38,15 @@ export const handleAskUserCancel: ClientMessageHandler<"ask_user_cancel"> = (
     coordinator.cancelAsk(msg.requestId);
     pending.turn.recorder?.recordCancellation(connection.authorization.principalId, "ask_user");
     pending.reject(new Error(msg.reason || "User cancelled the question"));
+    return;
   }
+  // A question that deferred its answer (#5691) is dismissed by its own
+  // account too; nothing is waiting on it in a turn.
+  const awaiting = coordinator.awaitingAsk(msg.requestId);
+  if (
+    awaiting &&
+    turnIdMatches(awaiting, msg.turnId, requireEcho) &&
+    inTurnAudience({ host, connection }, awaiting.turnPrincipalId)
+  )
+    coordinator.cancelAwaitingAsk(msg.requestId);
 };

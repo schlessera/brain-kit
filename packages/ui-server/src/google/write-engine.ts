@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createKeyedLock,
   LockBusyError,
-  STALE_SAFETY_ADMISSION,
+  safetyAdmissionRefusalCause,
   type PermissionDecision,
   type PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
@@ -47,6 +47,7 @@ import { waitForAuthority, type AuthorityHold } from "../brain/authority-hold.js
 import {
   googleFailureClass,
   googleFailureFields,
+  googleRefusalFrom,
   logGoogleCall,
   type GoogleCallLogger,
   type GoogleFailureAnswered,
@@ -396,7 +397,10 @@ const afterChanges = (failure: GoogleError, changed: number): GoogleError => {
     /\b([Nn])othing was changed\b/g,
     (_said, n: string) => `${n}o further changes were made`,
   );
-  return message === failure.message ? failure : { ...failure, message };
+  // A copy in other words stands for the failure (#6118): the call's line names what its request's answer showed.
+  return message === failure.message
+    ? failure
+    : googleRefusalFrom({ ...failure, message }, failure);
 };
 /**
  * The transport's own cancellation (`cancelled`, `packages/common/src/google/mcp/request.ts`) of a request
@@ -431,7 +435,7 @@ const stale = error(
 );
 /**
  * A write card the host withdrew before the owner answered it (#6043): the chat's safety changed while it was open
- * (`STALE_SAFETY_ADMISSION`, the permission gate's withdrawal), so the owner declined nothing.
+ * (one of the permission gate's `SAFETY_ADMISSION_REFUSALS`), so the owner declined nothing.
  */
 const withdrawn = error(
   "withdrawn",
@@ -1362,7 +1366,7 @@ export function createGoogleWriteEngine(
         shownCard = { answer: answer.behavior === "allow" ? "allow" : "deny", edited };
         // A card the host withdrew because safety or authority changed while it was open (#6043): the owner declined
         // nothing. A turn that ended or lost its authority meanwhile says so; otherwise the chat's safety changed.
-        if (answer.behavior === "deny" && answer.message === STALE_SAFETY_ADMISSION) {
+        if (answer.behavior === "deny" && safetyAdmissionRefusalCause(answer.message) !== null) {
           const failure = live();
           return await refused(
             failure === cancelled || failure === authorityLost ? failure : withdrawn,
@@ -1752,8 +1756,12 @@ export function createGoogleWriteEngine(
           partial.result.unknown_message_ids.length > 0 &&
           (outcome.error.code === "outcome_unknown" || outcome.error.code === "upstream_error");
         // A call the turn's end stopped before it left answers the engine's cancellation, after what changed (#5521).
+        // An unknown outcome made from the call's refusal stands for it (#6118): its line names that request's status.
         const failure = ambiguous
-          ? writeError("outcome_unknown", outcome.error.reason ?? "dispatch_failed")
+          ? googleRefusalFrom(
+              writeError("outcome_unknown", outcome.error.reason ?? "dispatch_failed"),
+              outcome.error,
+            )
           : unsentCancellation(outcome.error)
             ? partial.result.changed_message_ids.length > 0
               ? cancelledAfterChanges
@@ -1803,8 +1811,13 @@ export function createGoogleWriteEngine(
         // pre-request keeps its own, even if the turn was cancelled meanwhile,
         // and anything else already says the bytes stay pending.
         if (operation === "gmail.draft.send") return refuse(outcome.error);
+        // A refusal that lands as the turn ends is unknown, and stands for the request that was refused (#6118): its line
+        // names that request's status, a 401's included, which the answer never does.
         const failure = ambiguous
-          ? writeError("outcome_unknown", outcome.error.reason ?? "dispatch_failed")
+          ? googleRefusalFrom(
+              writeError("outcome_unknown", outcome.error.reason ?? "dispatch_failed"),
+              outcome.error,
+            )
           : outcome.error;
         return known
           ? {

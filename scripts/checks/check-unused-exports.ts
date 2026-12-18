@@ -60,12 +60,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import {
+  getCachedParse,
   hasAsciiUnicodeEscape,
   hasImportDeclarationHead,
   hasReexportHead,
   leadingImportsEnd,
   listTree,
-  parse,
   parseShallow,
 } from "../lib/source";
 
@@ -381,10 +381,51 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "exercised directly by packages/ui-sdk/tests/rtk.test.ts",
   },
   {
-    file: "packages/ui-sdk/src/tool-contracts/blocks.ts",
+    file: "packages/ui-sdk/src/tool-contracts/block-schemas.ts",
     name: "BLOCK_KINDS",
     kind: "test-only",
     reason: "asserted by classification-catalogue and tool-contracts schema tests",
+  },
+  {
+    file: "packages/ui-react/src/components/chat/markdown-content.tsx",
+    name: "MarkdownContent",
+    kind: "test-only",
+    reason:
+      "synchronous-slots markdown wrapper for unit tests; production ChatPage uses MarkdownContentView with lazy slots",
+  },
+  {
+    file: "packages/ui-react/src/components/chat/tool-call-timeline.tsx",
+    name: "ToolCallTimelineCell",
+    kind: "test-only",
+    reason:
+      "synchronous-slots tool timeline wrapper for unit tests; production ChatPage uses ToolCallTimelineCellView with lazy slots",
+  },
+  {
+    file: "packages/ui-react/src/components/layout/desktop-palette.tsx",
+    name: "DesktopPalette",
+    kind: "test-only",
+    reason:
+      "synchronous command-palette wrapper for browser layout tests; production AppShell uses LazyDesktopPalette",
+  },
+  {
+    file: "packages/ui-react/src/components/activity/digest-card.tsx",
+    name: "DigestCard",
+    kind: "test-only",
+    reason:
+      "synchronous digest-card wrapper for unit tests; production ChatPage uses DigestCardGate with lazy DigestCardBody",
+  },
+  {
+    file: "packages/ui-react/src/voice/use-dictation.ts",
+    name: "useDictation",
+    kind: "test-only",
+    reason:
+      "synchronous dictation wrapper for unit tests; production Composer uses useDictationCore with lazy ASR client registration",
+  },
+  {
+    file: "packages/ui-react/src/components/chat/renderers/heavy-loader.ts",
+    name: "resetHeavyRenderers",
+    kind: "test-only",
+    reason: "test seam resetting the module-level heavy tool-renderer loader state between tests",
   },
 
   // #5227 removes the unused Pi config-dir helper unmasked when #5161 deleted scripts/measure-real-provider-dispatch.ts.
@@ -400,13 +441,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
   {
     file: "packages/ui-server/src/schedules/admission.ts",
     name: "createScheduleAdmission",
-    kind: "test-only",
-    owner: "#915",
-    reason: "staged for the schedule runner; #915 wires it into production",
-  },
-  {
-    file: "packages/ui-server/src/schedules/time.ts",
-    name: "cronInstantsBetween",
     kind: "test-only",
     owner: "#915",
     reason: "staged for the schedule runner; #915 wires it into production",
@@ -439,13 +473,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
   {
     file: "packages/ui-react/src/lib/graph-helpers.ts",
     name: "nodeSize",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/mermaid.ts",
-    name: "inlineRenderedFences",
     kind: "test-only",
     owner: "#2525",
     reason: "only tests call it; #2525 removes it",
@@ -569,8 +596,7 @@ function bindingNames(name: ts.BindingName, out: string[]) {
  * import or export specifier, a property name after `.`, or a member or
  * property key. A shorthand `{ name }` reads the binding and counts.
  */
-function isReference(node: ts.Identifier): boolean {
-  const parent = node.parent;
+function isReference(node: ts.Identifier, parent: ts.Node): boolean {
   if (
     ts.isImportSpecifier(parent) ||
     ts.isExportSpecifier(parent) ||
@@ -621,16 +647,1458 @@ function mayHaveDynamicLoad(text: string): boolean {
   );
 }
 
+const SELF_REF_PRE_KEYWORDS = new Set([
+  "return",
+  "await",
+  "new",
+  "throw",
+  "yield",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "of",
+  "instanceof",
+  "case",
+]);
+const SELF_REF_PRE_PUNCT = new Set([
+  40 /* '(' */, 61 /* '=' */, 33 /* '!' */, 43 /* '+' */, 45 /* '-' */, 42 /* '*' */, 37 /* '%' */,
+  38 /* '&' */, 124 /* '|' */, 94 /* '^' */, 126 /* '~' */, 60 /* '<' */, 62 /* '>' */,
+  63 /* '?' */,
+]);
+
+/**
+ * Fast sound check for whether `file` references `name` outside declaration/export/property
+ * positions. Returns `true` only when a provable reference is seen in non-JSX code, `false`
+ * only when `name` appears at most once in the entire file (its own declaration), or `undefined`
+ * to fall back to `collectReferences`.
+ */
+function quickSelfReference(file: string, text: string, name: string): boolean | undefined {
+  if (hasAsciiUnicodeEscape(text)) return undefined;
+  const first = text.indexOf(name);
+  if (first === -1 || text.indexOf(name, first + name.length) === -1) return false;
+  if (JSX_EXT.test(file)) return undefined;
+
+  const n = text.length;
+  const targetLen = name.length;
+  const targetFirst = name.charCodeAt(0);
+  let i = 0;
+  let prevAllowsRef = false;
+  let prevWasRParen = false;
+  let lastRParenAllowsRegex = false;
+  let prevWasBang = false;
+  let regexAllowed = true;
+  let lastIdentStart = -1;
+  let lastIdentEnd = -1;
+  const tplStack: number[] = [];
+  const parenRegexStack: boolean[] = [];
+
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          i++;
+          break;
+        }
+        if (ch === 10 || ch === 13) return undefined;
+        i++;
+      }
+      prevAllowsRef = false;
+      prevWasRParen = false;
+      prevWasBang = false;
+      regexAllowed = false;
+      lastIdentStart = -1;
+      continue;
+    }
+    if (c === 96 || (c === 125 && tplStack.length > 0 && tplStack[tplStack.length - 1] === 0)) {
+      if (c === 125) tplStack.pop();
+      i++;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          i++;
+          regexAllowed = false;
+          prevAllowsRef = false;
+          break;
+        }
+        if (ch === 36 && text.charCodeAt(i + 1) === 123) {
+          tplStack.push(0);
+          i += 2;
+          regexAllowed = true;
+          prevAllowsRef = true;
+          break;
+        }
+        i++;
+      }
+      prevWasRParen = false;
+      prevWasBang = false;
+      lastIdentStart = -1;
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        const nl = text.indexOf("\n", i + 2);
+        i = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        if (close === -1) return undefined;
+        i = close + 2;
+        continue;
+      }
+      if (prevWasBang) return undefined;
+      let canBeRegex = regexAllowed;
+      if (lastIdentStart >= 0) {
+        const idLen = lastIdentEnd - lastIdentStart;
+        canBeRegex =
+          idLen <= 10 && REGEX_PRE_KEYWORDS.has(text.slice(lastIdentStart, lastIdentEnd));
+      } else if (prevWasRParen) {
+        canBeRegex = lastRParenAllowsRegex;
+      }
+      if (canBeRegex) {
+        const end = scanRegexEnd(text, i);
+        if (end < 0) return undefined;
+        i = end;
+        prevAllowsRef = false;
+        prevWasRParen = false;
+        prevWasBang = false;
+        regexAllowed = false;
+        lastIdentStart = -1;
+        continue;
+      }
+      i += next === 61 ? 2 : 1;
+      prevAllowsRef = true;
+      prevWasRParen = false;
+      prevWasBang = false;
+      regexAllowed = true;
+      lastIdentStart = -1;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      const len = i - start;
+      if (
+        prevAllowsRef &&
+        len === targetLen &&
+        c === targetFirst &&
+        text.slice(start, i) === name
+      ) {
+        return true;
+      }
+      prevAllowsRef = len <= 10 && SELF_REF_PRE_KEYWORDS.has(text.slice(start, i));
+      prevWasRParen = false;
+      prevWasBang = false;
+      regexAllowed = false;
+      lastIdentStart = start;
+      lastIdentEnd = i;
+      continue;
+    }
+    if (c === 123 && tplStack.length > 0) tplStack[tplStack.length - 1]!++;
+    else if (c === 125 && tplStack.length > 0) tplStack[tplStack.length - 1]!--;
+    else if (c === 40) {
+      const allowsRegex =
+        lastIdentStart >= 0 &&
+        lastIdentEnd - lastIdentStart <= 5 &&
+        PAREN_REGEX_KEYWORDS.has(text.slice(lastIdentStart, lastIdentEnd));
+      parenRegexStack.push(allowsRegex);
+    } else if (c === 41) {
+      lastRParenAllowsRegex = parenRegexStack.pop() ?? false;
+    }
+    prevAllowsRef = SELF_REF_PRE_PUNCT.has(c);
+    prevWasRParen = c === 41;
+    prevWasBang = c === 33 && !regexAllowed && lastIdentStart < 0;
+    regexAllowed = REGEX_PRE_PUNCT.has(c);
+    lastIdentStart = -1;
+    i++;
+  }
+  return undefined;
+}
+
 /** Collects every identifier text `file` references outside declaration and export names. */
-function collectReferences(root: string, file: string): Set<string> {
-  const source = parse(file, readFileSync(join(root, file), "utf8"));
+function collectReferences(root: string, file: string, text?: string): Set<string> {
+  const source = parseShallow(file, text ?? readFileSync(join(root, file), "utf8"));
   const references = new Set<string>();
-  const visit = (node: ts.Node) => {
-    if (ts.isIdentifier(node) && isReference(node)) references.add(node.text);
-    ts.forEachChild(node, visit);
+  const visit = (node: ts.Node, parent: ts.Node) => {
+    if (ts.isIdentifier(node) && isReference(node, parent)) references.add(node.text);
+    ts.forEachChild(node, (child) => visit(child, node));
   };
-  visit(source);
+  ts.forEachChild(source, (child) => visit(child, source));
   return references;
+}
+
+const JSX_EXT = /\.[cm]?[jt]sx$/i;
+
+const isIdentStart = (c: number) =>
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36;
+const isIdentPart = (c: number) =>
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+
+const REGEX_PRE_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "instanceof",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+  "export",
+  "default",
+]);
+const REGEX_PRE_PUNCT = new Set([
+  40, 91, 123, 44, 59, 58, 63, 61, 33, 126, 43, 45, 42, 37, 60, 62, 38, 124, 94,
+]);
+const STMT_START_KEYWORDS = new Set([
+  "export",
+  "import",
+  "function",
+  "class",
+  "interface",
+  "type",
+  "enum",
+  "const",
+  "let",
+  "var",
+  "if",
+  "for",
+  "while",
+  "do",
+  "switch",
+  "try",
+  "return",
+  "throw",
+  "namespace",
+  "module",
+  "declare",
+  "abstract",
+  "async",
+]);
+
+interface Cursor {
+  i: number;
+  line: number;
+}
+
+/** Advances `cur` past whitespace and comments, updating `cur.line`. Returns `false` on unclosed block comment. */
+function skipTrivia(text: string, cur: Cursor): boolean {
+  const n = text.length;
+  let i = cur.i;
+  let line = cur.line;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 10) {
+      line++;
+      i++;
+      continue;
+    }
+    if (c === 13) {
+      line++;
+      i += text.charCodeAt(i + 1) === 10 ? 2 : 1;
+      continue;
+    }
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        i += 2;
+        while (i < n) {
+          const ch = text.charCodeAt(i);
+          if (ch === 10) {
+            line++;
+            i++;
+            break;
+          }
+          if (ch === 13) {
+            line++;
+            i += text.charCodeAt(i + 1) === 10 ? 2 : 1;
+            break;
+          }
+          i++;
+        }
+        continue;
+      }
+      if (next === 42) {
+        i += 2;
+        let closed = false;
+        while (i < n) {
+          const ch = text.charCodeAt(i);
+          if (ch === 42 && text.charCodeAt(i + 1) === 47) {
+            i += 2;
+            closed = true;
+            break;
+          }
+          if (ch === 10) line++;
+          else if (ch === 13) {
+            line++;
+            if (text.charCodeAt(i + 1) === 10) i++;
+          }
+          i++;
+        }
+        if (!closed) return false;
+        continue;
+      }
+    }
+    break;
+  }
+  cur.i = i;
+  cur.line = line;
+  return true;
+}
+
+/** Reads an identifier at `cur.i`, or returns `undefined`. */
+function readIdent(text: string, cur: Cursor): string | undefined {
+  const n = text.length;
+  const start = cur.i;
+  if (start >= n || !isIdentStart(text.charCodeAt(start))) return undefined;
+  let i = start + 1;
+  while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+  cur.i = i;
+  return text.slice(start, i);
+}
+
+/**
+ * Reads a plain string literal (single/double quoted, or no-substitution template literal when
+ * `allowTemplate` is true) containing no escape sequences (`\`). Returns `undefined` on escape,
+ * interpolation, newline, or non-string so callers fail closed.
+ */
+function readPlainString(text: string, cur: Cursor, allowTemplate = false): string | undefined {
+  const n = text.length;
+  const q = text.charCodeAt(cur.i);
+  if (q !== 34 && q !== 39 && (!allowTemplate || q !== 96)) return undefined;
+  let i = cur.i + 1;
+  while (i < n) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 /* '\\' */) return undefined;
+    if (ch === q) {
+      const value = text.slice(cur.i + 1, i);
+      cur.i = i + 1;
+      return value;
+    }
+    if (q === 96 && ch === 36 && text.charCodeAt(i + 1) === 123) return undefined;
+    if (ch === 10 || ch === 13) return undefined;
+    i++;
+  }
+  return undefined;
+}
+
+/**
+ * Reads the head text of a string or template literal (up to `${` or closing quote) without
+ * escape sequences. Returns `undefined` if escapes or invalid syntax appear.
+ */
+function readStringOrTemplateHead(text: string, cur: Cursor): string | undefined {
+  const n = text.length;
+  const q = text.charCodeAt(cur.i);
+  if (q !== 34 && q !== 39 && q !== 96) return undefined;
+  let i = cur.i + 1;
+  while (i < n) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92) return undefined;
+    if (ch === q) {
+      const value = text.slice(cur.i + 1, i);
+      cur.i = i + 1;
+      return value;
+    }
+    if (q === 96 && ch === 36 && text.charCodeAt(i + 1) === 123) {
+      const value = text.slice(cur.i + 1, i);
+      cur.i = i;
+      return value;
+    }
+    if (ch === 10 || ch === 13) return undefined;
+    i++;
+  }
+  return undefined;
+}
+
+/** Consumes an optional `with { ... }` or `assert { ... }` import/export attribute clause. */
+function skipImportAttributes(text: string, cur: Cursor): boolean {
+  const savedI = cur.i;
+  const savedLine = cur.line;
+  if (!skipTrivia(text, cur)) return false;
+  const kw = readIdent(text, cur);
+  if (kw !== "with" && kw !== "assert") {
+    cur.i = savedI;
+    cur.line = savedLine;
+    return true;
+  }
+  if (!skipTrivia(text, cur)) return false;
+  if (text.charCodeAt(cur.i) !== 123 /* '{' */) return false;
+  let depth = 1;
+  cur.i++;
+  const n = text.length;
+  while (cur.i < n && depth > 0) {
+    if (!skipTrivia(text, cur)) return false;
+    const ch = text.charCodeAt(cur.i);
+    if (ch === 34 || ch === 39) {
+      cur.i++;
+      while (cur.i < n) {
+        const s = text.charCodeAt(cur.i);
+        if (s === 92) {
+          cur.i += 2;
+          continue;
+        }
+        if (s === ch) {
+          cur.i++;
+          break;
+        }
+        if (s === 10 || s === 13) return false;
+        cur.i++;
+      }
+      continue;
+    }
+    if (ch === 123) depth++;
+    else if (ch === 125) depth--;
+    cur.i++;
+  }
+  return depth === 0;
+}
+
+/**
+ * Parses a static `import` statement starting right after the `import` keyword.
+ * Records imported names into `uses` as `[specifier, name]` pairs. Returns `false` on any
+ * non-standard or ambiguous syntax (`import x =`, string-literal specifier names, escapes).
+ */
+function parseStaticImportAfterKeyword(
+  text: string,
+  cur: Cursor,
+  uses: Array<[string, string]>,
+): boolean {
+  if (!skipTrivia(text, cur)) return false;
+  const firstCh = text.charCodeAt(cur.i);
+  if (firstCh === 34 || firstCh === 39) {
+    // Side-effect `import "spec"`: no importClause, no names recorded.
+    if (readPlainString(text, cur) === undefined) return false;
+    if (!skipImportAttributes(text, cur)) return false;
+    if (!skipTrivia(text, cur)) return false;
+    if (text.charCodeAt(cur.i) === 59) cur.i++;
+    return true;
+  }
+  const names: string[] = [];
+  // Optional `type` modifier (distinguishing `import type Foo` from `import type from "x"` / `import type, { a } from "x"`).
+  if (isIdentStart(firstCh)) {
+    const saveI = cur.i;
+    const saveLine = cur.line;
+    const kw = readIdent(text, cur);
+    if (kw === "type") {
+      if (!skipTrivia(text, cur)) return false;
+      const nextCh = text.charCodeAt(cur.i);
+      if (nextCh === 123 || nextCh === 42) {
+        // `import type { ... }` or `import type * as ns`
+      } else if (isIdentStart(nextCh)) {
+        const pI = cur.i;
+        const pLine = cur.line;
+        const nextKw = readIdent(text, cur);
+        if (nextKw === "from") {
+          // `import type from "spec"` -> default import named `type`!
+          cur.i = saveI;
+          cur.line = saveLine;
+        } else {
+          // `import type Foo ...` -> `type` is a modifier; rewind to `Foo`
+          cur.i = pI;
+          cur.line = pLine;
+        }
+      } else {
+        // `import type, { ... }` or `import type = ...` -> rewind
+        cur.i = saveI;
+        cur.line = saveLine;
+      }
+    } else {
+      cur.i = saveI;
+      cur.line = saveLine;
+    }
+  }
+  if (!skipTrivia(text, cur)) return false;
+  // Optional default import identifier
+  if (isIdentStart(text.charCodeAt(cur.i))) {
+    const defName = readIdent(text, cur);
+    if (!defName) return false;
+    if (!skipTrivia(text, cur)) return false;
+    if (text.charCodeAt(cur.i) === 61 /* '=' */) return false; // `import x = ...`
+    names.push("default");
+    if (text.charCodeAt(cur.i) === 44 /* ',' */) {
+      cur.i++;
+      if (!skipTrivia(text, cur)) return false;
+    }
+  }
+  const ch = text.charCodeAt(cur.i);
+  if (ch === 42 /* '*' */) {
+    cur.i++;
+    if (!skipTrivia(text, cur)) return false;
+    if (readIdent(text, cur) !== "as") return false;
+    if (!skipTrivia(text, cur)) return false;
+    if (!readIdent(text, cur)) return false;
+    names.push(ALL);
+  } else if (ch === 123 /* '{' */) {
+    cur.i++;
+    while (cur.i < text.length) {
+      if (!skipTrivia(text, cur)) return false;
+      if (text.charCodeAt(cur.i) === 125 /* '}' */) {
+        cur.i++;
+        break;
+      }
+      const first = readIdent(text, cur);
+      if (!first) return false;
+      if (!skipTrivia(text, cur)) return false;
+      let orig = first;
+      if (first === "type") {
+        const afterType = text.charCodeAt(cur.i);
+        if (isIdentStart(afterType)) {
+          const second = readIdent(text, cur)!;
+          if (second === "as") {
+            // Could be `type as X` or `type as as Y`: bail out on ambiguity.
+            return false;
+          }
+          orig = second;
+          if (!skipTrivia(text, cur)) return false;
+        }
+      }
+      if (isIdentStart(text.charCodeAt(cur.i))) {
+        if (readIdent(text, cur) !== "as") return false;
+        if (!skipTrivia(text, cur)) return false;
+        if (!readIdent(text, cur)) return false;
+        if (!skipTrivia(text, cur)) return false;
+      }
+      names.push(orig);
+      const sep = text.charCodeAt(cur.i);
+      if (sep === 44 /* ',' */) {
+        cur.i++;
+        continue;
+      }
+      if (sep === 125 /* '}' */) {
+        cur.i++;
+        break;
+      }
+      return false;
+    }
+  }
+  if (!skipTrivia(text, cur)) return false;
+  if (readIdent(text, cur) !== "from") return false;
+  if (!skipTrivia(text, cur)) return false;
+  const spec = readPlainString(text, cur);
+  if (spec === undefined) return false;
+  if (!skipImportAttributes(text, cur)) return false;
+  if (!skipTrivia(text, cur)) return false;
+  if (text.charCodeAt(cur.i) === 59) cur.i++;
+  for (const name of names) uses.push([spec, name]);
+  return true;
+}
+
+/**
+ * Fast zero-AST scanner for leading static `import` statements on unscanned files (works for both
+ * `.ts` and `.tsx`). Returns the byte offset immediately after the leading import block, or `-1`
+ * to fall back to TypeScript parsing.
+ */
+function scanLeadingStaticImports(text: string, uses: Array<[string, string]>): number {
+  if (hasAsciiUnicodeEscape(text)) return -1;
+  const cur: Cursor = { i: 0, line: 1 };
+  const n = text.length;
+  // Optional leading directive prologues (`"use strict";`)
+  while (cur.i < n) {
+    if (!skipTrivia(text, cur)) return -1;
+    const ch = text.charCodeAt(cur.i);
+    if (ch === 34 || ch === 39) {
+      if (readPlainString(text, cur) === undefined) return -1;
+      if (!skipTrivia(text, cur)) return -1;
+      if (text.charCodeAt(cur.i) === 59) cur.i++;
+      continue;
+    }
+    break;
+  }
+  let end = cur.i;
+  while (cur.i < n) {
+    if (!skipTrivia(text, cur)) return -1;
+    const startI = cur.i;
+    const kw = readIdent(text, cur);
+    if (kw !== "import") {
+      cur.i = startI;
+      break;
+    }
+    if (!skipTrivia(text, cur)) return -1;
+    const nextCh = text.charCodeAt(cur.i);
+    if (nextCh === 46 /* '.' */ || nextCh === 40 /* '(' */) return -1;
+    if (!parseStaticImportAfterKeyword(text, cur, uses)) return -1;
+    end = cur.i;
+  }
+  return end;
+}
+
+function scanRegexEnd(text: string, slashPos: number): number {
+  const n = text.length;
+  let i = slashPos + 1;
+  let inClass = false;
+  while (i < n) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92) {
+      i += 2;
+      continue;
+    }
+    if (ch === 91) inClass = true;
+    else if (ch === 93) inClass = false;
+    else if (ch === 47 && !inClass) {
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      return i;
+    } else if (ch === 10 || ch === 13) return -1;
+    i++;
+  }
+  return -1;
+}
+
+interface FastModuleResult {
+  uses: Array<[string, string]>;
+  local: Array<[string, number]>;
+  values: string[];
+  forwards: Array<[string, string, string, number]>;
+  stars: string[];
+}
+
+const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "with"]);
+const PROMISE_METHODS = new Set(["then", "catch", "finally"]);
+
+/**
+ * Single-pass zero-AST extractor for non-JSX `.ts`/`.js` files. Extracts the exact top-level
+ * imports, exports, re-exports, value declarations, and (when `hasDyn`) dynamic loads that
+ * `buildGraph` reads from `ts.SourceFile`. Returns `undefined` on any construct requiring full
+ * TypeScript parsing (JSX, Unicode escapes, top-level `const x = import.meta.url`, local
+ * `export { ... }`, `export declare`, decorators, destructured or multi-declarator
+ * `export const`, or regex/delimiter ambiguity).
+ */
+function tryFastScanModule(
+  file: string,
+  text: string,
+  hasDyn: boolean,
+): FastModuleResult | undefined {
+  if (JSX_EXT.test(file)) return undefined;
+  if (hasAsciiUnicodeEscape(text)) return undefined;
+
+  const uses: Array<[string, string]> = [];
+  const local: Array<[string, number]> = [];
+  const values: string[] = [];
+  const forwards: Array<[string, string, string, number]> = [];
+  const stars: string[] = [];
+
+  const n = text.length;
+  let i = 0;
+  let line = 1;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let prevDot = false;
+  let prevWasRParen = false;
+  let lastRParenAllowsRegex = false;
+  let prevWasBang = false;
+  let prevWasNewOrFn = false;
+  let regexAllowed = true;
+  let lastIdentStart = -1;
+  let lastIdentEnd = -1;
+  let inExportVar = false;
+  const tplStack: number[] = [];
+  const parenRegexStack: boolean[] = [];
+  const cur: Cursor = { i: 0, line: 1 };
+
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 10) {
+      line++;
+      i++;
+      continue;
+    }
+    if (c === 13) {
+      line++;
+      i += text.charCodeAt(i + 1) === 10 ? 2 : 1;
+      continue;
+    }
+    if (c <= 32 || c === 0xfeff) {
+      i++;
+      continue;
+    }
+    // Single/double quoted strings
+    if (c === 34 || c === 39) {
+      i++;
+      let closed = false;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          const esc = text.charCodeAt(i + 1);
+          if (esc === 10) {
+            line++;
+            i += 2;
+            continue;
+          }
+          if (esc === 13) {
+            line++;
+            i += text.charCodeAt(i + 2) === 10 ? 3 : 2;
+            continue;
+          }
+          i += 2;
+          continue;
+        }
+        if (ch === c) {
+          i++;
+          closed = true;
+          break;
+        }
+        if (ch === 10 || ch === 13) return undefined;
+        i++;
+      }
+      if (!closed) return undefined;
+      prevDot = false;
+      prevWasRParen = false;
+      prevWasBang = false;
+      prevWasNewOrFn = false;
+      regexAllowed = false;
+      lastIdentStart = -1;
+      continue;
+    }
+    // Template literals (and resuming after `${ ... }`)
+    if (c === 96 || (c === 125 && tplStack.length > 0 && tplStack[tplStack.length - 1] === 0)) {
+      if (c === 125) tplStack.pop();
+      i++;
+      let ok = false;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92) {
+          const esc = text.charCodeAt(i + 1);
+          if (esc === 10) {
+            line++;
+            i += 2;
+            continue;
+          }
+          if (esc === 13) {
+            line++;
+            i += text.charCodeAt(i + 2) === 10 ? 3 : 2;
+            continue;
+          }
+          i += 2;
+          continue;
+        }
+        if (ch === 10) {
+          line++;
+          i++;
+          continue;
+        }
+        if (ch === 13) {
+          line++;
+          i += text.charCodeAt(i + 1) === 10 ? 2 : 1;
+          continue;
+        }
+        if (ch === 96) {
+          i++;
+          regexAllowed = false;
+          ok = true;
+          break;
+        }
+        if (ch === 36 && text.charCodeAt(i + 1) === 123) {
+          tplStack.push(0);
+          i += 2;
+          regexAllowed = true;
+          ok = true;
+          break;
+        }
+        i++;
+      }
+      if (!ok) return undefined;
+      prevDot = false;
+      prevWasRParen = false;
+      prevWasBang = false;
+      prevWasNewOrFn = false;
+      lastIdentStart = -1;
+      continue;
+    }
+    // Comments and regex/division
+    if (c === 47) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        i += 2;
+        while (i < n) {
+          const ch = text.charCodeAt(i);
+          if (ch === 10) {
+            line++;
+            i++;
+            break;
+          }
+          if (ch === 13) {
+            line++;
+            i += text.charCodeAt(i + 1) === 10 ? 2 : 1;
+            break;
+          }
+          i++;
+        }
+        continue;
+      }
+      if (next === 42) {
+        i += 2;
+        let closed = false;
+        while (i < n) {
+          const ch = text.charCodeAt(i);
+          if (ch === 42 && text.charCodeAt(i + 1) === 47) {
+            i += 2;
+            closed = true;
+            break;
+          }
+          if (ch === 10) line++;
+          else if (ch === 13) {
+            line++;
+            if (text.charCodeAt(i + 1) === 10) i++;
+          }
+          i++;
+        }
+        if (!closed) return undefined;
+        continue;
+      }
+      if (prevWasBang) return undefined;
+      let canBeRegex = regexAllowed;
+      if (lastIdentStart >= 0) {
+        const idLen = lastIdentEnd - lastIdentStart;
+        canBeRegex =
+          idLen <= 10 && REGEX_PRE_KEYWORDS.has(text.slice(lastIdentStart, lastIdentEnd));
+      } else if (prevWasRParen) {
+        canBeRegex = lastRParenAllowsRegex;
+      }
+      if (canBeRegex) {
+        const end = scanRegexEnd(text, i);
+        if (end < 0) return undefined;
+        i = end;
+        prevDot = false;
+        prevWasRParen = false;
+        prevWasBang = false;
+        prevWasNewOrFn = false;
+        regexAllowed = false;
+        lastIdentStart = -1;
+        continue;
+      }
+      i += next === 61 ? 2 : 1;
+      prevDot = false;
+      prevWasRParen = false;
+      prevWasBang = false;
+      prevWasNewOrFn = false;
+      regexAllowed = true;
+      lastIdentStart = -1;
+      continue;
+    }
+    // Decorator at top level shifts statement.getStart() line
+    if (c === 64 /* '@' */ && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      return undefined;
+    }
+    // Identifiers & keywords (deferred slicing for speed!)
+    if (isIdentStart(c)) {
+      const start = i;
+      const startLine = line;
+      i++;
+      while (i < n && isIdentPart(text.charCodeAt(i))) i++;
+      const len = i - start;
+      const atTop =
+        braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && tplStack.length === 0;
+
+      if (atTop && inExportVar && len <= 10 && STMT_START_KEYWORDS.has(text.slice(start, i))) {
+        inExportVar = false;
+      }
+
+      if (!prevDot && len === 6 && c === 105 /* 'i' */ && text.slice(start, i) === "import") {
+        cur.i = i;
+        cur.line = line;
+        if (!skipTrivia(text, cur)) return undefined;
+        const nextCh = text.charCodeAt(cur.i);
+        if (nextCh === 40 /* '(' */) {
+          if (hasDyn) {
+            cur.i++;
+            if (!skipTrivia(text, cur)) return undefined;
+            const spec = readPlainString(text, cur, true);
+            if (spec !== undefined) {
+              if (!skipTrivia(text, cur)) return undefined;
+              const afterSpec = text.charCodeAt(cur.i);
+              if (afterSpec === 41 /* ')' */) {
+                cur.i++;
+                if (!skipTrivia(text, cur)) return undefined;
+                if (text.charCodeAt(cur.i) === 46 /* '.' */) {
+                  cur.i++;
+                  if (!skipTrivia(text, cur)) return undefined;
+                  const qual = readIdent(text, cur);
+                  if (!qual || PROMISE_METHODS.has(qual)) return undefined;
+                  uses.push([spec, qual]);
+                  i = cur.i;
+                  line = cur.line;
+                  prevDot = false;
+                  prevWasRParen = false;
+                  prevWasBang = false;
+                  prevWasNewOrFn = false;
+                  regexAllowed = false;
+                  lastIdentStart = -1;
+                  continue;
+                }
+                uses.push([spec, ALL]);
+                i = cur.i;
+                line = cur.line;
+                prevDot = false;
+                prevWasRParen = true;
+                lastRParenAllowsRegex = false;
+                prevWasBang = false;
+                prevWasNewOrFn = false;
+                regexAllowed = false;
+                lastIdentStart = -1;
+                continue;
+              }
+              uses.push([spec, ALL]);
+            }
+          }
+          // Leave i right after `import` so the outer loop balances `(` ... `)` cleanly.
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = start;
+          lastIdentEnd = i;
+          continue;
+        }
+        if (nextCh === 46 /* '.' */) {
+          cur.i++;
+          if (!skipTrivia(text, cur)) return undefined;
+          if (readIdent(text, cur) === "meta") {
+            if (!skipTrivia(text, cur)) return undefined;
+            if (text.charCodeAt(cur.i) === 46 /* '.' */) {
+              cur.i++;
+              if (!skipTrivia(text, cur)) return undefined;
+              const prop = readIdent(text, cur);
+              if (prop === "url") {
+                // Top-level `const url = import.meta.url` marks the module self-used; fall back
+                // when `import.meta.url` appears at top level (not inside `new URL(..., import.meta.url)`).
+                if (atTop) return undefined;
+              } else if (prop === "resolve" && hasDyn) {
+                if (!skipTrivia(text, cur)) return undefined;
+                if (text.charCodeAt(cur.i) === 40 /* '(' */) {
+                  cur.i++;
+                  if (!skipTrivia(text, cur)) return undefined;
+                  const head = readStringOrTemplateHead(text, cur);
+                  if (head !== undefined) uses.push([head, ALL]);
+                }
+              }
+            }
+          }
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (atTop) {
+          if (!parseStaticImportAfterKeyword(text, cur, uses)) return undefined;
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = true;
+          lastIdentStart = -1;
+          continue;
+        }
+      } else if (
+        atTop &&
+        !prevDot &&
+        len === 6 &&
+        c === 101 /* 'e' */ &&
+        text.slice(start, i) === "export"
+      ) {
+        cur.i = i;
+        cur.line = line;
+        if (!skipTrivia(text, cur)) return undefined;
+        const nextCh = text.charCodeAt(cur.i);
+        if (nextCh === 61 /* '=' */) {
+          local.push(["default", startLine]);
+          i = cur.i + 1;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = true;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (nextCh === 42 /* '*' */) {
+          cur.i++;
+          if (!skipTrivia(text, cur)) return undefined;
+          const kw = readIdent(text, cur);
+          let nsName: string | undefined;
+          if (kw === "as") {
+            if (!skipTrivia(text, cur)) return undefined;
+            nsName = readIdent(text, cur);
+            if (!nsName) return undefined;
+            if (!skipTrivia(text, cur)) return undefined;
+            if (readIdent(text, cur) !== "from") return undefined;
+          } else if (kw !== "from") {
+            return undefined;
+          }
+          if (!skipTrivia(text, cur)) return undefined;
+          const spec = readPlainString(text, cur);
+          if (spec === undefined) return undefined;
+          if (!skipImportAttributes(text, cur)) return undefined;
+          if (nsName) forwards.push([nsName, spec, ALL, startLine]);
+          else stars.push(spec);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = true;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (nextCh === 123 /* '{' */) {
+          if (!parseReexportBraces(text, cur, forwards)) return undefined;
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = true;
+          lastIdentStart = -1;
+          continue;
+        }
+        const kw = readIdent(text, cur);
+        if (!kw) return undefined;
+        if (kw === "default") {
+          local.push(["default", startLine]);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = true;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (kw === "declare") return undefined;
+        if (kw === "type") {
+          if (!skipTrivia(text, cur)) return undefined;
+          const afterType = text.charCodeAt(cur.i);
+          if (afterType === 123 /* '{' */) {
+            if (!parseReexportBraces(text, cur, forwards)) return undefined;
+            i = cur.i;
+            line = cur.line;
+            prevDot = false;
+            prevWasRParen = false;
+            prevWasBang = false;
+            prevWasNewOrFn = false;
+            regexAllowed = true;
+            lastIdentStart = -1;
+            continue;
+          }
+          if (afterType === 42 /* '*' */) {
+            cur.i++;
+            if (!skipTrivia(text, cur)) return undefined;
+            const kw2 = readIdent(text, cur);
+            let nsName: string | undefined;
+            if (kw2 === "as") {
+              if (!skipTrivia(text, cur)) return undefined;
+              nsName = readIdent(text, cur);
+              if (!nsName) return undefined;
+              if (!skipTrivia(text, cur)) return undefined;
+              if (readIdent(text, cur) !== "from") return undefined;
+            } else if (kw2 !== "from") {
+              return undefined;
+            }
+            if (!skipTrivia(text, cur)) return undefined;
+            const spec = readPlainString(text, cur);
+            if (spec === undefined) return undefined;
+            if (!skipImportAttributes(text, cur)) return undefined;
+            if (nsName) forwards.push([nsName, spec, ALL, startLine]);
+            else stars.push(spec);
+            i = cur.i;
+            line = cur.line;
+            prevDot = false;
+            prevWasRParen = false;
+            prevWasBang = false;
+            prevWasNewOrFn = false;
+            regexAllowed = true;
+            lastIdentStart = -1;
+            continue;
+          }
+          const name = readIdent(text, cur);
+          if (!name) return undefined;
+          local.push([name, startLine]);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (kw === "interface" || kw === "namespace" || kw === "module") {
+          if (!skipTrivia(text, cur)) return undefined;
+          const name = readIdent(text, cur);
+          if (!name) return undefined;
+          local.push([name, startLine]);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (kw === "async") {
+          if (!skipTrivia(text, cur)) return undefined;
+          if (readIdent(text, cur) !== "function") return undefined;
+          if (!skipTrivia(text, cur)) return undefined;
+          if (text.charCodeAt(cur.i) === 42 /* '*' */) {
+            cur.i++;
+            if (!skipTrivia(text, cur)) return undefined;
+          }
+          const name = readIdent(text, cur);
+          if (!name) return undefined;
+          local.push([name, startLine]);
+          values.push(name);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (kw === "abstract") {
+          if (!skipTrivia(text, cur)) return undefined;
+          if (readIdent(text, cur) !== "class") return undefined;
+          if (!skipTrivia(text, cur)) return undefined;
+          const name = readIdent(text, cur);
+          if (!name) return undefined;
+          local.push([name, startLine]);
+          values.push(name);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (kw === "function" || kw === "class" || kw === "enum") {
+          if (!skipTrivia(text, cur)) return undefined;
+          if (kw === "function" && text.charCodeAt(cur.i) === 42 /* '*' */) {
+            cur.i++;
+            if (!skipTrivia(text, cur)) return undefined;
+          }
+          const name = readIdent(text, cur);
+          if (!name) return undefined;
+          local.push([name, startLine]);
+          values.push(name);
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        if (kw === "const" || kw === "let" || kw === "var") {
+          if (!skipTrivia(text, cur)) return undefined;
+          if (kw === "const") {
+            const pI = cur.i;
+            const pLine = cur.line;
+            if (readIdent(text, cur) === "enum") {
+              if (!skipTrivia(text, cur)) return undefined;
+              const name = readIdent(text, cur);
+              if (!name) return undefined;
+              local.push([name, startLine]);
+              values.push(name);
+              i = cur.i;
+              line = cur.line;
+              prevDot = false;
+              prevWasRParen = false;
+              prevWasBang = false;
+              prevWasNewOrFn = false;
+              regexAllowed = false;
+              lastIdentStart = -1;
+              continue;
+            }
+            cur.i = pI;
+            cur.line = pLine;
+          }
+          const name = readIdent(text, cur);
+          if (!name) return undefined;
+          local.push([name, startLine]);
+          values.push(name);
+          inExportVar = true;
+          i = cur.i;
+          line = cur.line;
+          prevDot = false;
+          prevWasRParen = false;
+          prevWasBang = false;
+          prevWasNewOrFn = false;
+          regexAllowed = false;
+          lastIdentStart = -1;
+          continue;
+        }
+        return undefined;
+      } else if (
+        hasDyn &&
+        !prevDot &&
+        !prevWasNewOrFn &&
+        len === 7 &&
+        c === 114 /* 'r' */ &&
+        text.slice(start, i) === "require"
+      ) {
+        cur.i = i;
+        cur.line = line;
+        if (!skipTrivia(text, cur)) return undefined;
+        if (text.charCodeAt(cur.i) === 40 /* '(' */) {
+          cur.i++;
+          if (!skipTrivia(text, cur)) return undefined;
+          const spec = readPlainString(text, cur, true);
+          if (spec !== undefined) uses.push([spec, ALL]);
+        }
+      } else if (
+        hasDyn &&
+        !prevDot &&
+        len === 3 &&
+        c === 66 /* 'B' */ &&
+        text.slice(start, i) === "Bun"
+      ) {
+        cur.i = i;
+        cur.line = line;
+        if (!skipTrivia(text, cur)) return undefined;
+        if (text.charCodeAt(cur.i) === 46 /* '.' */) {
+          cur.i++;
+          if (!skipTrivia(text, cur)) return undefined;
+          if (readIdent(text, cur) === "resolveSync") {
+            if (!skipTrivia(text, cur)) return undefined;
+            if (text.charCodeAt(cur.i) === 40 /* '(' */) {
+              cur.i++;
+              if (!skipTrivia(text, cur)) return undefined;
+              const head = readStringOrTemplateHead(text, cur);
+              if (head !== undefined) uses.push([head, ALL]);
+            }
+          }
+        }
+      } else if (
+        hasDyn &&
+        !prevDot &&
+        len === 3 &&
+        c === 110 /* 'n' */ &&
+        text.slice(start, i) === "new"
+      ) {
+        cur.i = i;
+        cur.line = line;
+        if (!skipTrivia(text, cur)) return undefined;
+        if (readIdent(text, cur) === "URL") {
+          if (!skipTrivia(text, cur)) return undefined;
+          if (text.charCodeAt(cur.i) === 40 /* '(' */) {
+            cur.i++;
+            if (!skipTrivia(text, cur)) return undefined;
+            const arg0Start = cur.i;
+            const head = readStringOrTemplateHead(text, cur);
+            if (head !== undefined) {
+              // If template literal had `${`, bail out so we don't misparse arg 2.
+              if (text.charCodeAt(cur.i) === 36) return undefined;
+              if (!skipTrivia(text, cur)) return undefined;
+              if (text.charCodeAt(cur.i) === 44 /* ',' */) {
+                cur.i++;
+                if (!skipTrivia(text, cur)) return undefined;
+                if (readIdent(text, cur) === "import") {
+                  if (!skipTrivia(text, cur)) return undefined;
+                  if (text.charCodeAt(cur.i) === 46) {
+                    cur.i++;
+                    if (!skipTrivia(text, cur)) return undefined;
+                    if (readIdent(text, cur) === "meta") {
+                      if (!skipTrivia(text, cur)) return undefined;
+                      if (text.charCodeAt(cur.i) === 46) {
+                        cur.i++;
+                        if (!skipTrivia(text, cur)) return undefined;
+                        if (readIdent(text, cur)) {
+                          uses.push([head, ALL]);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (text.charCodeAt(arg0Start) === 96) {
+              return undefined;
+            }
+          }
+        }
+      }
+
+      prevDot = false;
+      prevWasRParen = false;
+      prevWasBang = false;
+      prevWasNewOrFn =
+        (len === 3 && c === 110 && text.slice(start, i) === "new") ||
+        (len === 8 && c === 102 && text.slice(start, i) === "function");
+      regexAllowed = false;
+      lastIdentStart = start;
+      lastIdentEnd = i;
+      continue;
+    }
+
+    // Track delimiters
+    if (c === 123 /* '{' */) {
+      if (tplStack.length > 0) tplStack[tplStack.length - 1]!++;
+      else braceDepth++;
+    } else if (c === 125 /* '}' */) {
+      if (tplStack.length > 0) tplStack[tplStack.length - 1]!--;
+      else if (braceDepth > 0) braceDepth--;
+      else return undefined;
+    } else if (c === 40 /* '(' */) {
+      parenDepth++;
+      const allowsRegex =
+        lastIdentStart >= 0 &&
+        lastIdentEnd - lastIdentStart <= 5 &&
+        PAREN_REGEX_KEYWORDS.has(text.slice(lastIdentStart, lastIdentEnd));
+      parenRegexStack.push(allowsRegex);
+    } else if (c === 41 /* ')' */) {
+      if (parenDepth > 0) parenDepth--;
+      else return undefined;
+      lastRParenAllowsRegex = parenRegexStack.pop() ?? false;
+    } else if (c === 91 /* '[' */) bracketDepth++;
+    else if (c === 93 /* ']' */) {
+      if (bracketDepth > 0) bracketDepth--;
+      else return undefined;
+    } else if (c === 59 /* ';' */ && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      inExportVar = false;
+    } else if (
+      c === 44 /* ',' */ &&
+      inExportVar &&
+      braceDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      tplStack.length === 0
+    ) {
+      cur.i = i + 1;
+      cur.line = line;
+      if (!skipTrivia(text, cur)) return undefined;
+      if (readIdent(text, cur)) {
+        if (!skipTrivia(text, cur)) return undefined;
+        const afterId = text.charCodeAt(cur.i);
+        if (afterId === 61 || afterId === 58 || afterId === 44 || afterId === 59) {
+          return undefined;
+        }
+      }
+    }
+
+    prevDot = c === 46;
+    prevWasRParen = c === 41;
+    prevWasBang = c === 33 && !regexAllowed && lastIdentStart < 0;
+    prevWasNewOrFn = false;
+    regexAllowed = REGEX_PRE_PUNCT.has(c);
+    lastIdentStart = -1;
+    i++;
+  }
+
+  if (braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0 || tplStack.length !== 0)
+    return undefined;
+  return { uses, local, values, forwards, stars };
+}
+
+/**
+ * Parses `export [type] { [type] a [as b], ... } from "spec"` starting at `{`.
+ * Returns `false` if there is no `from` clause (local `export { ... }` falls back to AST so
+ * `declaredValues` classification stays exact) or on any unexpected syntax.
+ */
+function parseReexportBraces(
+  text: string,
+  cur: Cursor,
+  forwards: Array<[string, string, string, number]>,
+): boolean {
+  if (text.charCodeAt(cur.i) !== 123 /* '{' */) return false;
+  cur.i++;
+  const items: Array<[string, string, number]> = [];
+  while (cur.i < text.length) {
+    if (!skipTrivia(text, cur)) return false;
+    if (text.charCodeAt(cur.i) === 125 /* '}' */) {
+      cur.i++;
+      break;
+    }
+    const elemLine = cur.line;
+    const first = readIdent(text, cur);
+    if (!first) return false;
+    if (!skipTrivia(text, cur)) return false;
+    let orig = first;
+    if (first === "type") {
+      const afterType = text.charCodeAt(cur.i);
+      if (isIdentStart(afterType)) {
+        const second = readIdent(text, cur)!;
+        if (second === "as") return false;
+        orig = second;
+        if (!skipTrivia(text, cur)) return false;
+      }
+    }
+    let exportedName = orig;
+    if (isIdentStart(text.charCodeAt(cur.i))) {
+      if (readIdent(text, cur) !== "as") return false;
+      if (!skipTrivia(text, cur)) return false;
+      const alias = readIdent(text, cur);
+      if (!alias) return false;
+      exportedName = alias;
+      if (!skipTrivia(text, cur)) return false;
+    }
+    items.push([exportedName, orig, elemLine]);
+    const sep = text.charCodeAt(cur.i);
+    if (sep === 44 /* ',' */) {
+      cur.i++;
+      continue;
+    }
+    if (sep === 125 /* '}' */) {
+      cur.i++;
+      break;
+    }
+    return false;
+  }
+  if (!skipTrivia(text, cur)) return false;
+  if (readIdent(text, cur) !== "from") return false;
+  if (!skipTrivia(text, cur)) return false;
+  const spec = readPlainString(text, cur);
+  if (spec === undefined) return false;
+  if (!skipImportAttributes(text, cur)) return false;
+  for (const [exportedName, orig, elemLine] of items) {
+    forwards.push([exportedName, spec, orig, elemLine]);
+  }
+  return true;
 }
 
 function buildGraph(
@@ -638,6 +2106,7 @@ function buildGraph(
   files: string[],
   entries: Map<string, string>,
   scannedSet: Set<string>,
+  fastPath = true,
 ): Graph {
   const fileSet = new Set(files);
   const resolveSpecifier = makeResolver(fileSet, entries);
@@ -664,8 +2133,34 @@ function buildGraph(
     const isScanned = scannedSet.has(file);
     const hasDyn = mayHaveDynamicLoad(text);
     const hasReexport = hasReexportHead(text);
-    let source: ts.SourceFile | undefined;
-    if (!isScanned && !hasDyn && !hasReexport) {
+    let source: ts.SourceFile | undefined = fastPath ? getCachedParse(file, text) : undefined;
+    if (!source && fastPath) {
+      if (!isScanned && !hasDyn && !hasReexport) {
+        if (!hasImportDeclarationHead(text)) continue;
+        const leadingUses: Array<[string, string]> = [];
+        const end = scanLeadingStaticImports(text, leadingUses);
+        if (end >= 0 && !hasImportDeclarationHead(text.slice(end))) {
+          for (const [spec, name] of leadingUses) use(resolveSpecifier(file, spec), name);
+          continue;
+        }
+      }
+      const fast = tryFastScanModule(file, text, hasDyn);
+      if (fast) {
+        for (const [spec, name] of fast.uses) use(resolveSpecifier(file, spec), name);
+        for (const [name, line] of fast.local) info.local.set(name, line);
+        for (const name of fast.values) info.values.add(name);
+        for (const [exportedName, spec, orig, line] of fast.forwards) {
+          const from = resolveSpecifier(file, spec);
+          if (from) info.forwards.set(exportedName, { file: from, name: orig, line });
+        }
+        for (const spec of fast.stars) {
+          const from = resolveSpecifier(file, spec);
+          if (from) info.stars.push(from);
+        }
+        continue;
+      }
+    }
+    if (!source && !isScanned && !hasDyn && !hasReexport) {
       // Unscanned files with neither re-exports nor dynamic loads contribute
       // only their top-level static `import` statements to the usage graph.
       if (!hasImportDeclarationHead(text)) continue;
@@ -923,6 +2418,8 @@ export interface CheckOptions {
   allowlist?: AllowlistEntry[];
   /** Repository-relative files to read instead of `git ls-files` (tests). */
   files?: string[];
+  /** Set to `false` in parity tests to force the full TypeScript AST path. */
+  fastPath?: boolean;
 }
 
 export function check(root: string, options: CheckOptions = {}): Report {
@@ -943,7 +2440,7 @@ export function check(root: string, options: CheckOptions = {}): Report {
         (reportedRoots.some((prefix) => file.startsWith(prefix)) && !isTestFile(file)),
     ),
   );
-  const graph = buildGraph(root, files, entries, scannedSet);
+  const graph = buildGraph(root, files, entries, scannedSet, options.fastPath ?? true);
   const used = propagate(graph, entryFiles);
   const usedOutsideTests = propagate(graph, entryFiles, (file) => !isTestFile(file));
   const allowed = new Map(
@@ -979,8 +2476,18 @@ export function check(root: string, options: CheckOptions = {}): Report {
           reachedOutsideTests.has(name)
         )
           continue;
-        info.references ??= collectReferences(root, file);
-        if (info.references.has(name)) continue;
+        if (options.fastPath !== false && info.references === undefined) {
+          const text = readFileSync(join(root, file), "utf8");
+          const quick = quickSelfReference(file, text, name);
+          if (quick === true) continue;
+          if (quick === undefined) {
+            info.references = collectReferences(root, file, text);
+            if (info.references.has(name)) continue;
+          }
+        } else {
+          info.references ??= collectReferences(root, file);
+          if (info.references.has(name)) continue;
+        }
         kind = "test-only";
       }
       const entry = excuse(kind, file, name);

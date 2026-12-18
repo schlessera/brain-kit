@@ -1,7 +1,11 @@
 import type { AskUserListSpec } from "../../protocol.js";
 import { type AskUserListInput, type AskUserListPayload } from "../../tool-contracts/index.js";
 import { ASK_USER_LIST_LIMITS } from "../../tool-contracts/bridge.js";
-import type { AskUserListResult, BackendBridge } from "../backend.js";
+import {
+  ASK_DEFERRED_PAYLOAD,
+  type AskDeferredPayload,
+} from "../../tool-contracts/ask-deferral.js";
+import type { AskOptions, AskUserListResult, BackendBridge } from "../backend.js";
 
 /**
  * The request with its defaults applied, after the checks the input schema
@@ -50,7 +54,10 @@ function askUserListSpec(input: AskUserListInput): AskUserListSpec {
  * less trusted of the two. Every item without a kept answer is skipped, in
  * item order, so `answers` and `skipped` always partition the list.
  */
-function askUserListPayload(spec: AskUserListSpec, result: AskUserListResult): AskUserListPayload {
+export function askUserListPayload(
+  spec: AskUserListSpec,
+  result: AskUserListResult,
+): AskUserListPayload {
   const labels = new Set(spec.scale.map((o) => o.label));
   const answers: Record<string, string> = {};
   const skipped: string[] = [];
@@ -79,16 +86,30 @@ function askUserListPayload(spec: AskUserListSpec, result: AskUserListResult): A
  *
  * @experimental Backend toolkit (#1399); may change before 1.0.
  */
+/** Without a deferrable ask the host never defers it (#5691): the answer's payload. */
+export async function handleAskUserList(
+  input: AskUserListInput,
+  bridge: BackendBridge,
+  requestId?: string,
+): Promise<AskUserListPayload>;
+export async function handleAskUserList(
+  input: AskUserListInput,
+  bridge: BackendBridge,
+  requestId: string | undefined,
+  options: AskOptions | undefined,
+): Promise<AskUserListPayload | AskDeferredPayload>;
 export async function handleAskUserList(
   input: AskUserListInput,
   bridge: BackendBridge,
   requestId: string = crypto.randomUUID(),
-): Promise<AskUserListPayload> {
+  options?: AskOptions,
+): Promise<AskUserListPayload | AskDeferredPayload> {
   if (!bridge.askUserList) {
     throw new Error("The host does not support ask_user_list in this session.");
   }
   const spec = askUserListSpec(input);
-  const result = await bridge.askUserList(requestId, spec);
+  const result = await bridge.askUserList(requestId, spec, options);
+  if ("deferred" in result) return ASK_DEFERRED_PAYLOAD;
   // With allowSkip false the card holds Submit until every item is answered;
   // a response that still arrives short is not refused — the user did answer
   // the rest — and `skipped` names what is missing.

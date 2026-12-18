@@ -48,6 +48,7 @@ import {
   REFERENCE_ACTIONS,
   REFERENCE_SCENARIOS,
   TOOL_SCENARIOS,
+  SECRET_CALLS,
   hostToolHandlers,
 } from "../../../../tests/fixtures/provider-history-scenarios.js";
 
@@ -197,6 +198,13 @@ function createScenarioServer(scenario: string, brain: string, capture: HistoryC
                     id: `toolu_odysseus_${turnIndex}`,
                     name: "mcp__brain-ui__brain_google_gmail_search",
                     input: { query: "loom", view: "structured" },
+                  }
+                : scenario === "secret"
+                ? {
+                    type: "tool_use",
+                    id: `toolu_odysseus_${turnIndex}`,
+                    name: "mcp__brain-ui__request_secret",
+                    input: SECRET_CALLS[turnIndex],
                   }
                 : scenario === "immutable"
                   ? {
@@ -381,6 +389,15 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
             camera: facts !== 1,
           },
           turnBudgetMs: 60_000 + facts * 1000,
+          // #5690: turn 0 was stopped by the host, so turn 1 carries the host's note once.
+          ...(scenario === "facts" && turnIndex === 1
+            ? {
+                hostNote: {
+                  id: "odysseus-0",
+                  text: "The host stopped the previous turn because the turn's changes could not be recorded.",
+                },
+              }
+            : {}),
           ...((scenario === "posture" || scenario === "compute") && turnIndex === 1
             ? { posture: "voice" as const, enforceAllowedTools: true, noGrantSurface: true }
             : {}),
@@ -908,6 +925,7 @@ const STANDARD_SCENARIOS = [
   "datatree",
   "compute",
   "google",
+  "secret",
   "safety",
   "retained",
   "retained_read",

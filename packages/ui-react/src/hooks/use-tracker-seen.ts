@@ -47,6 +47,7 @@ export function observeTrackerSeen(
   if (
     root.stores.mask.getState().request ||
     root.stores.markup.getState().request ||
+    root.stores.secrets.getState().request ||
     root.stores.handoff.getState().sheet
   )
     return false;
@@ -90,6 +91,7 @@ export function useTrackerSeen(
   useRootStore("ui", (s) => `${s.activeView}:${s.paletteOpen}:${s.subagentStack.length}`);
   useRootStore("mask", (s) => s.request !== null);
   useRootStore("markup", (s) => s.request !== null);
+  useRootStore("secrets", (s) => s.request !== null);
   useRootStore("handoff", (s) => s.sheet !== null);
   // One stable listener for scroll and visibility, calling the observer as
   // the latest commit built it, so a changed input never moves it.

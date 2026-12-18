@@ -446,3 +446,37 @@ export const FourStates = meta.story({
     </>
   ),
 });
+
+/**
+ * A question whose turn ended while it waited (#5691): nobody answered
+ * within its grace window, so the turn ended, and the question still takes
+ * its answer, which starts the next turn. The prompt says so, and it reads
+ * differently from a question whose turn ended for good (#3356), drawn next.
+ */
+export const AwaitingAnswer = meta.story({
+  args: {
+    state: "pending",
+    tone: "teal",
+    prompt: "Waiting for your answer · Brain continues when you send it",
+  },
+  play: async ({ canvas }) => {
+    await expect(
+      canvas.getByText("Waiting for your answer · Brain continues when you send it"),
+    ).toBeInTheDocument();
+    await expect(canvas.getByRole("radiogroup")).toBeInTheDocument();
+    await expect(canvas.getByText("Submit")).toBeInTheDocument();
+  },
+});
+
+/** The same question once its turn ended for good: its answer can only go out as a new message. */
+export const EndedBeforeAnswer = meta.story({
+  args: {
+    state: "pending",
+    tone: "teal",
+    prompt:
+      "The turn ended before you answered · Submit keeps your answer here to send as a new message",
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText(/The turn ended before you answered/)).toBeInTheDocument();
+  },
+});

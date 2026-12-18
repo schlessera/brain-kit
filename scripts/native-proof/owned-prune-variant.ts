@@ -119,6 +119,7 @@ ${refreshPins}
                   outputs,
                   execution.signal,
                   options.log,
+                  options.unreadableSubtrees,
                 );`,
     "git:start",
     "git:done",

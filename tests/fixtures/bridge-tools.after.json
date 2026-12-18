@@ -1,7 +1,7 @@
 {
   "claude": {
     "ask_user": {
-      "definitionSha256": "8b15505627229ad5671f5a00d07776002e4662024e87165fcae5c89ecc10b22f",
+      "definitionSha256": "77bce7634478998182bb47946281ed1ff9f44ad2857d8cb502fbb5e52dae22d7",
       "resultSha256": "51747bef2c42fc83d27bc18583aea873b5193f23c6d1984b114a7133dd9f3761"
     },
     "get_current_location": {
@@ -21,7 +21,7 @@
   },
   "pi": {
     "ask_user": {
-      "definitionSha256": "0fffe242f808eff223998ab1e25677b63c4bd90233c3ea33de3b405957bf9a3b",
+      "definitionSha256": "f7db0677a1f99c4398cacd2949c985fb514bea8c5224eebca1bee7c431dafa64",
       "resultSha256": "c05d7e680a2b34d448ebeb3bf142bdd79c4c6698ff398b1ead45090547912ca7"
     },
     "get_current_location": {

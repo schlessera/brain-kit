@@ -127,6 +127,27 @@ export {
   type ProviderRelayReceipt,
   type ProviderRelayRefusal,
 } from "./server/provider-relay.js";
+export {
+  isExactSecretOrigin,
+  isSecretName,
+  MAX_SECRET_RESPONSE_BYTES,
+  SECRET_PLACEMENT_NAMES,
+  SECRET_PLACEMENTS,
+  SECRET_RELAY_METHODS,
+  SECRET_RELAY_NAME_HEADER,
+  SECRET_RELAY_ORIGIN_HEADER,
+  SECRET_RELAY_SOCKET_ENV,
+  SECRET_RELAY_SOCKET_NAME,
+  secretNeedles,
+  startSecretRelay,
+  WORKER_SECRET_RELAY_SOCKET,
+  type RelaySecret,
+  type SecretPlacement,
+  type SecretRelay,
+  type SecretRelayOptions,
+  type SecretRelayRefusal,
+} from "./server/secret-relay.js";
+export { conformingPrivateSocket } from "./server/private-socket-dir.js";
 export type {
   EgressDestinationPolicy,
   EgressRecord,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useBrainApi } from "../../root-context.js";
+import { useBrainUiRoot } from "../../root-context.js";
+import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { ToolPermissionsList } from "./tool-permissions-list.js";
 
 /**
@@ -10,27 +11,35 @@ import { ToolPermissionsList } from "./tool-permissions-list.js";
  * rows on the kit.
  */
 export function ToolPermissionsSection({ active }: { active: boolean }) {
-  const api = useBrainApi();
+  const root = useBrainUiRoot();
+  const api = root.api;
   const lifetime = useRef(0);
-  const [tools, setTools] = useState<string[]>([]);
+  const listRequest = useRef(0);
+  const cachedTools = active ? settingsTabCache(root).toolPermissions : null;
+  const [tools, setTools] = useState<string[]>(() => cachedTools ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [scope, setScope] = useState({ active, api });
-  if (scope.active !== active || scope.api !== api) {
-    setScope({ active, api });
-    setTools([]);
+  const [scope, setScope] = useState({ active, root, api });
+  if (scope.active !== active || scope.root !== root || scope.api !== api) {
+    setScope({ active, root, api });
+    setTools(cachedTools ?? []);
     setError(null);
     setBusy(null);
   }
 
   useEffect(() => {
     const generation = ++lifetime.current;
-    const current = () => generation === lifetime.current;
     if (active) {
+      const request = ++listRequest.current;
+      const current = () => generation === lifetime.current && request === listRequest.current;
+      const cacheScope = settingsCacheScope(root);
       api
         .toolPermissions()
         .then(({ tools }) => {
-          if (current()) setTools(tools);
+          if (current()) {
+            writeSettingsTabCache(root, cacheScope, "toolPermissions", tools);
+            setTools(tools);
+          }
         })
         .catch((err) => {
           if (current())
@@ -41,15 +50,20 @@ export function ToolPermissionsSection({ active }: { active: boolean }) {
       lifetime.current++;
     };
     return invalidate;
-  }, [active, api]);
+  }, [active, root, api]);
 
   async function revoke(tool: string) {
     const generation = lifetime.current;
+    const request = ++listRequest.current;
+    const cacheScope = settingsCacheScope(root);
     setBusy(tool);
     setError(null);
     try {
       const { tools } = await api.toolPermissionRevoke(tool);
-      if (generation === lifetime.current) setTools(tools);
+      if (generation === lifetime.current && request === listRequest.current) {
+        writeSettingsTabCache(root, cacheScope, "toolPermissions", tools);
+        setTools(tools);
+      }
     } catch (err) {
       if (generation === lifetime.current)
         setError(err instanceof Error ? err.message : "Could not revoke");

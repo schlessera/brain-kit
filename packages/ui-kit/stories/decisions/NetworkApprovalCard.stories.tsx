@@ -270,3 +270,67 @@ export const MobileKeyboardCollapsed = meta.story({
     }
   },
 });
+
+/** "Always allow this host" offered beside the per-chat scopes (#5687). */
+export const RecipientRuleOffered = Pending.extend({
+  args: { recipientRule: { state: "offered" }, onRequestRule: fn() },
+  play: async ({ canvas, canvasElement, userEvent, args }) => {
+    const card = canvasElement.querySelector("[data-kit-network-approval-card]") as HTMLElement;
+    await userEvent.click(canvas.getByText("Always allow this host"));
+    await expect(args.onRequestRule).toHaveBeenCalledTimes(1);
+    await expect(overflowing(card)).toEqual([]);
+    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+      await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
+  },
+});
+
+export const RecipientRuleOfferedWide = RecipientRuleOffered.extend({ parameters: wide });
+
+/**
+ * The inline confirm for an internationalised host: the host's punycode
+ * `host:port`, what any restricted chat may then send, and where to remove it.
+ */
+export const RecipientRuleConfirm = Pending.extend({
+  args: {
+    originLabel: "xn--bcher-kva.example",
+    target: "connect://xn--bcher-kva.example:443",
+    recipientRule: { state: "confirm", authority: "xn--bcher-kva.example:443" },
+    onConfirmRule: fn(),
+    onCancelRule: fn(),
+  },
+  play: async ({ canvas, canvasElement, userEvent, args }) => {
+    const confirm = canvasElement.querySelector("[data-kit-network-rule-confirm]") as HTMLElement;
+    await expect(confirm.textContent).toContain("Always allow xn--bcher-kva.example:443.");
+    await expect(confirm.textContent).toContain("any account on this host");
+    await expect(confirm.textContent).toContain("Remove it in Settings → Security.");
+    // The confirm replaces the other choices: one decision at a time.
+    await expect(canvas.queryByText(/Allow once/)).toBeNull();
+    await userEvent.click(canvas.getByText("Save rule and allow"));
+    await expect(args.onConfirmRule).toHaveBeenCalledTimes(1);
+    await userEvent.click(canvas.getByText("Cancel"));
+    await expect(args.onCancelRule).toHaveBeenCalledTimes(1);
+    const card = canvasElement.querySelector("[data-kit-network-approval-card]") as HTMLElement;
+    await expect(overflowing(card)).toEqual([]);
+    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+      await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
+  },
+});
+
+export const RecipientRuleConfirmWide = RecipientRuleConfirm.extend({ parameters: wide });
+
+export const RecipientRuleRefused = Pending.extend({
+  args: {
+    recipientRule: {
+      state: "refused",
+      message: "Only the owner, signed in with a password or passkey, can save a rule.",
+    },
+    onRequestRule: fn(),
+  },
+  play: async ({ canvasElement }) => {
+    const card = canvasElement.querySelector("[data-kit-network-approval-card]") as HTMLElement;
+    await expect(card.querySelector("[data-kit-network-rule-refused]")).not.toBeNull();
+    await expect(overflowing(card)).toEqual([]);
+  },
+});

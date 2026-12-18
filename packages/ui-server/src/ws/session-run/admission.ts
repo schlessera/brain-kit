@@ -116,6 +116,7 @@ export function armTurnTimeout(
     abortController.abort();
   }, host.turnTimeoutMs);
   turn.timeoutHandle = timeoutHandle;
+  turn.deadlineAt = Date.now() + host.turnTimeoutMs;
   return timeoutHandle;
 }
 

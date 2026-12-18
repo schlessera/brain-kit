@@ -212,6 +212,15 @@ test("stored chips: unread PDF/text says not read yet, no reader says so, a reje
     ),
     storedFileCopy(
       stored(FILE_ID, {
+        name: "loom-ledger.docx",
+        kind: "document",
+        reader: "docx",
+        mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        bytes: 18_432,
+      }),
+    ),
+    storedFileCopy(
+      stored(FILE_ID, {
         name: "sirens.m4a",
         kind: "binary",
         reader: "none",
@@ -232,6 +241,7 @@ test("stored chips: unread PDF/text says not read yet, no reader says so, a reje
   expect(copies.map((c) => c.status)).toEqual([
     "PDF · 56 B · not read yet",
     "Text · 2 KB · not read yet",
+    "Document · 18 KB · not read yet",
     "3.1 MB · no reader here",
     "Text · not a usable track",
   ]);

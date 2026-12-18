@@ -2,8 +2,9 @@
  * Ask-user exchanges (#1361): question, list, rank and form cards, their
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
-import type { AskUserExchange, ChatState, SessionChat } from "../chat-state.js";
+import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
+import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
 /** The exchange has an outcome: answered (in any of the four shapes) or dismissed. */
 export function isSettledExchange(exchange: AskUserExchange): boolean {
@@ -52,7 +53,8 @@ function addExchange(
       !slot || slot.requestId === merged.requestId || isSettledExchange(slot) ? merged : slot;
     return { messages: msgs, askUser };
   }
-  const msgs = [...chat.messages];
+  // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
+  const msgs = chat.messages.map((m) => endAwaiting(m, exchange.turnId));
   const lastIdx = msgs.length - 1;
   const last = msgs[lastIdx];
   if (last?.role === "assistant") {
@@ -62,6 +64,22 @@ function addExchange(
     };
   }
   return { messages: msgs, askUser: exchange };
+}
+
+/** An awaiting exchange a later turn or ask ended: Send as message only (#3356, #5691). */
+function endedAwaiting(exchange: AskUserExchange, keepTurnId?: string): AskUserExchange {
+  if (!exchange.awaiting || isSettledExchange(exchange)) return exchange;
+  if (keepTurnId !== undefined && exchange.turnId === keepTurnId) return exchange;
+  const { awaiting: _a, ...rest } = exchange;
+  return { ...rest, cancelled: true, terminal: true };
+}
+
+function endAwaiting(message: ChatMessage, keepTurnId?: string): ChatMessage {
+  if (!message.askUserExchanges?.some((e) => e.awaiting)) return message;
+  return {
+    ...message,
+    askUserExchanges: message.askUserExchanges.map((e) => endedAwaiting(e, keepTurnId)),
+  };
 }
 
 type AskUserSliceSlice = Pick<
@@ -80,6 +98,10 @@ type AskUserSliceSlice = Pick<
   | "setDelivery"
   | "clearAskUser"
   | "endTurnQuestions"
+  | "deferAskExchange"
+  | "endAwaitingQuestions"
+  | "joinAskAnswers"
+  | "answeredAwaiting"
 >;
 
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
@@ -228,6 +250,8 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       mutateBuffer(key, (chat) => {
         const end = (exchange: AskUserExchange): AskUserExchange => {
           if (turnId && exchange.turnId !== turnId) return exchange;
+          // A deferred question outlives its turn (#5691).
+          if (exchange.awaiting) return exchange;
           // A question this turn's earlier terminal frame already ended
           // learns why, when the host says so (#3356).
           if (exchange.terminal)
@@ -244,6 +268,75 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           ),
           askUser: chat.askUser ? end(chat.askUser) : null,
         };
+      }),
+
+    deferAskExchange: (key, requestId, fromHost) =>
+      mutateBuffer(key, (chat) => {
+        const defer = (e: AskUserExchange): AskUserExchange => {
+          if (e.requestId !== requestId || e.awaiting) return e;
+          if (!fromHost)
+            return isSettledExchange(e) || e.terminal
+              ? e
+              : { ...e, deferred: true, awaiting: true };
+          // The host re-sent it as awaiting: a card that history or a missed
+          // frame drew as ended takes its answer again, unless answered here.
+          if (e.answers || e.order || e.formAnswers) return e;
+          const { terminal: _t, endedBy: _b, cancelled: _c, ...rest } = e;
+          return { ...rest, deferred: true, awaiting: true };
+        };
+        return {
+          messages: chat.messages.map((m) =>
+            m.askUserExchanges?.some((e) => e.requestId === requestId)
+              ? { ...m, askUserExchanges: m.askUserExchanges.map(defer) }
+              : m,
+          ),
+          askUser: chat.askUser ? defer(chat.askUser) : null,
+        };
+      }),
+
+    joinAskAnswers: (key) =>
+      mutateBuffer(key, (chat) => {
+        const messages = joinAskAnswers(chat.messages);
+        return messages.some((m, i) => m !== chat.messages[i]) ? { messages } : {};
+      }),
+
+    answeredAwaiting: (key, requestId) =>
+      mutateBuffer(key, (chat) => {
+        let found = false;
+        const answer = (e: AskUserExchange): AskUserExchange => {
+          if (e.requestId !== requestId || !e.awaiting) return e;
+          found = true;
+          const { awaiting: _a, ...rest } = e;
+          return rest;
+        };
+        const messages = chat.messages.map((m) =>
+          m.askUserExchanges?.some((e) => e.requestId === requestId && e.awaiting)
+            ? { ...m, askUserExchanges: m.askUserExchanges.map(answer) }
+            : m,
+        );
+        if (!found) return {};
+        // The host sends the answer as the chat's next message: drawn as that
+        // message is replayed, so a reload reads the same.
+        messages.push({
+          id: `ask-answer-${requestId}`,
+          role: "user",
+          content: "",
+          toolCalls: [],
+          parts: [],
+          isStreaming: false,
+          timestamp: Date.now(),
+          source: "ask_answer",
+        });
+        return { messages, askUser: chat.askUser ? answer(chat.askUser) : null };
+      }),
+
+    endAwaitingQuestions: (key, keepTurnId) =>
+      mutateBuffer(key, (chat) => {
+        const messages = chat.messages.map((m) => endAwaiting(m, keepTurnId));
+        const askUser = chat.askUser ? endedAwaiting(chat.askUser, keepTurnId) : null;
+        // Nothing awaited: the chat is left exactly as it was.
+        if (askUser === chat.askUser && messages.every((m, i) => m === chat.messages[i])) return {};
+        return { messages, askUser };
       }),
   };
 }

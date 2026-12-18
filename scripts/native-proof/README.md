@@ -170,6 +170,27 @@ SDK marks. Worker durations are reported from `workerElapsedMs`, separately from
 host intervals. Nested resource/session/initialize samples overlap; do not sum
 them.
 
+The `workerHostProbes` section (#4398) counts the real worker-host probes each
+turn ran. The hosted child wraps `workerHostBoundary` with
+`instrumentWorkerHostProbes` (`scripts/native-proof/worker-host-probes.ts`),
+which keeps calling the real `probeWorkerHost` and `probeWorkerHostAsync`, and
+attributes each probe to the only running turn. A probe that runs while
+several turns run counts as `ambiguousTurnProbes`, and one that runs outside a
+turn counts as `nonTurnProbes`. Each scenario turn, harbour turn and warm turn
+carries `count`, `totalMs` and its `probes` in order, each with its mode,
+elapsed time, outcome and the `restricted`, `profile`, `stateBytes` and
+`turnTempBytes` options it ran with; `warmCounts`, `warmMedianCount` and
+`warmMedianTotalMs` summarise the five warm turns. The run fails closed
+through `requireTurnWorkerHostProbeCounts` unless no probe was ambiguous and
+the first turn after start and every warm turn ran exactly two probes. For
+Claude, those are admission, whose qualification the matching turn runner takes
+over through its single-turn handoff, and the launch probe, which must carry
+the worker's own `stateBytes`, `turnTempBytes` and `profile`. For Pi, they are
+admission and its launch probe. Claude's backend `host_probe` step remains in
+`backendStartup`. On a matching turn it times taking over the handoff rather
+than a probe, so compare it with `workerHostProbes` and not with an older run's
+`host_probe` alone.
+
 Both Claude and Pi run their real SDKs (`coverage: { worker: "native", sdk:
 "native", firstRelayRequest: "required" }`) against keyless loopback Anthropic
 SSE servers (`claude-inference.ts` and `pi-inference.ts`). Claude must provide

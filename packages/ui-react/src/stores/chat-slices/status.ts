@@ -19,6 +19,8 @@ type StatusSliceSlice = Pick<
   | "runStates"
   | "queueNotes"
   | "backendIds"
+  | "profileIds"
+  | "setSessionProfile"
   | "stateRooms"
   | "stateRoomPreferences"
   | "stateRoomAnnouncements"
@@ -26,6 +28,13 @@ type StatusSliceSlice = Pick<
   | "dismissStateRoom"
   | "invalidateStateRoom"
   | "markStateRoomAnnounced"
+  | "contextSizes"
+  | "longChatDismissals"
+  | "setContextSize"
+  | "dismissLongChat"
+  | "longChatAnnouncements"
+  | "markLongChatAnnounced"
+  | "restoreLongChatDismissals"
   | "setRunState"
   | "setSessionBackend"
   | "composerInsert"
@@ -38,8 +47,14 @@ export function createStatusSlice(
   persistence: ChatPersistence,
 ): StatusSliceSlice {
   const { set, get } = ctx;
-  const { readRetries, persistRetries, readStateRoomPreferences, persistStateRoomPreferences } =
-    persistence;
+  const {
+    readRetries,
+    persistRetries,
+    readStateRoomPreferences,
+    persistStateRoomPreferences,
+    readLongChatDismissals,
+    persistLongChatDismissals,
+  } = persistence;
   /** Monotonic per store, so every take is a new request. */
   let composerInsertSeq = 0;
   return {
@@ -76,6 +91,13 @@ export function createStatusSlice(
     runStates: {},
     queueNotes: {},
     backendIds: {},
+    profileIds: {},
+    setSessionProfile: (sessionId, profileId) =>
+      set((state) =>
+        state.profileIds[sessionId] === profileId
+          ? state
+          : { profileIds: { ...state.profileIds, [sessionId]: profileId } },
+      ),
     stateRooms: {},
     stateRoomPreferences: readStateRoomPreferences(),
     stateRoomAnnouncements: {},
@@ -135,6 +157,41 @@ export function createStatusSlice(
       set({
         stateRoomAnnouncements: { ...get().stateRoomAnnouncements, [sessionId]: allowanceBytes },
       });
+    },
+
+    contextSizes: {},
+    longChatDismissals: readLongChatDismissals(),
+    setContextSize(sessionId, observation) {
+      const current = get().contextSizes[sessionId];
+      // Ordered on the host's clock; placed on this device's clock for the idle check.
+      if (!observation || (current && current.observation.observedAt >= observation.observedAt))
+        return;
+      const localObservedAt =
+        observation.ageMs === undefined ? observation.observedAt : Date.now() - observation.ageMs;
+      set({
+        contextSizes: { ...get().contextSizes, [sessionId]: { observation, localObservedAt } },
+      });
+    },
+    restoreLongChatDismissals() {
+      set({ longChatDismissals: readLongChatDismissals() });
+    },
+    longChatAnnouncements: {},
+    markLongChatAnnounced(sessionId, key) {
+      set({ longChatAnnouncements: { ...get().longChatAnnouncements, [sessionId]: key } });
+    },
+    dismissLongChat(sessionId, step) {
+      // Merged with what is saved, keeping each session's higher step: a map
+      // emptied in memory (a lock) or older than another tab's write never
+      // lowers or erases a saved dismissal.
+      const dismissals = readLongChatDismissals();
+      for (const [id, saved] of Object.entries(get().longChatDismissals))
+        dismissals[id] = Math.max(dismissals[id] ?? 0, saved);
+      const prior = dismissals[sessionId];
+      // Re-inserted, so the newest dismissal is the last one storage drops.
+      delete dismissals[sessionId];
+      dismissals[sessionId] = Math.max(prior ?? 0, step);
+      persistLongChatDismissals(dismissals);
+      set({ longChatDismissals: dismissals });
     },
 
     setRunState: (sessionId, runState, note) =>

@@ -138,6 +138,64 @@ export const RateLimit = Default.extend({
   },
 });
 export const RateLimitWide = RateLimit.extend({ parameters: { stageWidth: 860 } });
+// A far reset names when it resets rather than counting seconds (#5712); the
+// date form is the longest the label takes.
+export const RateLimitFarReset = RateLimit.extend({
+  args: {
+    actions: [
+      { label: "Retry · resets 12 Jul 09:00", primary: true, disabled: true, onClick: fn() },
+      { label: "Copy details", onClick: fn() },
+    ],
+  },
+  play: async (context) => {
+    await play(context);
+    const retry = [
+      ...context.canvasElement.querySelectorAll<HTMLElement>(
+        '.bk-turn-error-actions [role="button"]',
+      ),
+    ].find((control) => control.textContent?.startsWith("Retry"))!;
+    await expect(retry.getAttribute("aria-disabled")).toBe("true");
+    await expect(retry.scrollWidth, "the reset label is not clipped").toBeLessThanOrEqual(
+      retry.clientWidth,
+    );
+    const text = document.createRange();
+    text.selectNodeContents(retry.querySelector("span")!.firstChild!);
+    const lines = new Set([...text.getClientRects()].map((rect) => Math.round(rect.top)));
+    await expect(lines.size, "the reset label reads on one line").toBe(1);
+  },
+});
+export const RateLimitFarResetWide = RateLimitFarReset.extend({
+  parameters: { stageWidth: 860 },
+});
+
+/**
+ * A weekly limit far away, with other runnable profiles (#5692): Retry waits on the reset, and one click retries the
+ * message on another profile, another backend's first.
+ */
+export const RateLimitRetryOnProfile = Default.extend({
+  args: {
+    headline: "The provider rate limited this request.",
+    tone: "gold",
+    rows: [
+      { k: "backend", v: "claude" },
+      { k: "status", v: "429" },
+      { k: "class", v: "rate_limit" },
+    ],
+    providerMessage: "You've hit your weekly limit",
+    backend: "claude",
+    actions: [
+      // As the chat's card renders a reset days away (#6429), and its first other profile while Retry waits.
+      { label: "Retry · resets 12 Jul 09:00", primary: true, disabled: true, onClick: fn() },
+      { label: "Retry on Codex", primary: true, onClick: fn() },
+      { label: "Retry on Claude Sonnet (team)", onClick: fn() },
+      { label: "Copy details", onClick: fn() },
+    ],
+    providerOpen: false,
+  },
+});
+export const RateLimitRetryOnProfileWide = RateLimitRetryOnProfile.extend({
+  parameters: { stageWidth: 860 },
+});
 
 export const Overloaded = Default.extend({
   args: {

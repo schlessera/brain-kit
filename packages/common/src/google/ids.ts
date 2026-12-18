@@ -71,7 +71,7 @@ export const GMAIL_REVERSIBLE_SYSTEM_LABELS = [
   "STARRED",
 ] as const satisfies readonly GmailSystemLabel[];
 
-const KNOWN_SYSTEM = new Set<string>(GMAIL_SYSTEM_LABELS);
+const KNOWN_SYSTEM = /* @__PURE__ */ new Set<string>(GMAIL_SYSTEM_LABELS);
 
 /** How a label id reads: a user label, a known system label, or an upper-case id brain-kit does not know. */
 export type GmailLabelKind = "user" | "system" | "unknown_system";

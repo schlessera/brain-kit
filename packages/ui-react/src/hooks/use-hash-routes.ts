@@ -1,4 +1,3 @@
-import { useStorageGuidance } from "../components/settings/storage/use-storage-guidance.js";
 import { useBrainUiRoot, useRootStore } from "../root-context.js";
 import { useEffect, useRef, useState } from "react";
 import { useFileStore } from "../stores/file-store.js";
@@ -36,7 +35,6 @@ export function useHashRoutes(): void {
   const root = useBrainUiRoot();
   const [hash, setHash] = useState(() => window.location.hash);
   const syncingFromHash = useRef(false);
-  const storage = useStorageGuidance(root, false, hash === "#/settings/storage");
   const account = useRootStore("connection", (state) => state.accountKey);
   const openedStorage = useRef<{
     root: typeof root;
@@ -50,41 +48,64 @@ export function useHashRoutes(): void {
       openedStorage.current = null;
       return;
     }
-    if (!storage.guidance || storage.error || root.authLock.state.getState().phase !== "active")
-      return;
-    const epoch = root.authLock.epoch();
-    if (
-      openedStorage.current?.root === root &&
-      openedStorage.current.epoch === epoch &&
-      openedStorage.current.account === account &&
-      openedStorage.current.hash === hash
-    )
-      return;
-    openedStorage.current = { root, epoch, account, hash };
-    root.stores.ui.getState().openSettings("storage");
-  }, [hash, storage.guidance, storage.error, root, account]);
-  const storageOpen = useUIStore(
-    (state) => state.settingsPanelOpen && state.settingsTab === "storage",
-  );
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void import("../components/settings/storage/use-storage-guidance.js").then(
+      ({ watchStorageGuidance }) => {
+        if (cancelled) return;
+        stop = watchStorageGuidance(root, (storage) => {
+          if (
+            cancelled ||
+            !storage.guidance ||
+            storage.error ||
+            root.authLock.state.getState().phase !== "active"
+          )
+            return;
+          const epoch = root.authLock.epoch();
+          if (
+            openedStorage.current?.root === root &&
+            openedStorage.current.epoch === epoch &&
+            openedStorage.current.account === account &&
+            openedStorage.current.hash === hash
+          )
+            return;
+          openedStorage.current = { root, epoch, account, hash };
+          root.stores.ui.getState().openSettings("storage");
+        });
+      },
+      (error: unknown) => {
+        if (!cancelled) console.error("[hash-routes] Failed to load storage guidance.", error);
+      },
+    );
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [hash, root, account]);
   useEffect(() => {
     if (hash !== "#/settings/storage") {
       storageWasOpen.current = false;
       return;
     }
-    if (storageOpen) {
-      storageWasOpen.current = true;
-      return;
-    }
-    if (!storageWasOpen.current || root.authLock.state.getState().phase !== "active") return;
-    storageWasOpen.current = false;
-    const view = root.stores.ui.getState().activeView;
-    history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${window.location.search}${view === "chat" ? "" : `#/${view}`}`,
-    );
-    setHash(window.location.hash);
-  }, [storageOpen, hash, root]);
+    const syncStorageClose = (state: { settingsPanelOpen: boolean; settingsTab: string }) => {
+      const open = state.settingsPanelOpen && state.settingsTab === "storage";
+      if (open) {
+        storageWasOpen.current = true;
+        return;
+      }
+      if (!storageWasOpen.current || root.authLock.state.getState().phase !== "active") return;
+      storageWasOpen.current = false;
+      const view = root.stores.ui.getState().activeView;
+      history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}${view === "chat" ? "" : `#/${view}`}`,
+      );
+      setHash(window.location.hash);
+    };
+    syncStorageClose(root.stores.ui.getState());
+    return root.stores.ui.subscribe(syncStorageClose);
+  }, [hash, root]);
   const activeView = useUIStore((state) => state.activeView);
   const setActiveView = useUIStore((state) => state.setActiveView);
   const setFilePanelOpen = useUIStore((state) => state.setFilePanelOpen);
