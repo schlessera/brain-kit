@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { DEADLINE_FACTOR_ENV, deadlineFactor, watchdogMs } from "../../../scripts/test-deadlines.js";
+import {
+  DEADLINE_FACTOR_ENV,
+  deadlineFactor,
+  watchdogMs,
+} from "../../../scripts/test-deadlines.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const CUPS = "/var/snap/cups/common/run/cups.sock";
