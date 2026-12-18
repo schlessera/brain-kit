@@ -476,6 +476,13 @@ export function discoverInputClosure(
         const originalCallee = node.expression.getText(ast),
           callee = aliases.get(originalCallee) ?? originalCallee,
           expression = node.getText(ast);
+        // A string-literal key names its member as plainly as a dot does, so
+        // `route["fulfill"](…)` meets every check `route.fulfill(…)` meets.
+        const dottedCallee =
+          ts.isElementAccessExpression(node.expression) &&
+          ts.isStringLiteralLike(node.expression.argumentExpression)
+            ? `${node.expression.expression.getText(ast)}.${node.expression.argumentExpression.text}`
+            : originalCallee;
         const isWriteOnlyOpen =
           (callee === "open" ||
             callee === "openSync" ||
@@ -508,14 +515,14 @@ export function discoverInputClosure(
           ((aliases.has(originalCallee) && readOperations.has(callee)) ||
             [...namespaces].some(
               (name) =>
-                originalCallee.startsWith(name + ".") &&
-                readOperations.has(originalCallee.split(".").at(-1)!),
+                dottedCallee.startsWith(name + ".") &&
+                readOperations.has(dottedCallee.split(".").at(-1)!),
             ) ||
             /^(?:require|Bun\.(?:file|spawn|spawnSync|build|resolveSync)|import\.meta\.glob)$/.test(
-              originalCallee,
+              dottedCallee,
             ) ||
             isComputedHostCall ||
-            /\.(?:fulfill|setContent)$/.test(originalCallee))
+            /\.(?:fulfill|setContent)$/.test(dottedCallee))
         ) {
           const matching = inputDeclarations(node);
           if (

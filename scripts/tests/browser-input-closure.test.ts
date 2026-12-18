@@ -861,6 +861,8 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ho
     "pure-dispatch.ts":
       "const handlers: Record<string, (x: string) => void> = {}; handlers[kind](msg);",
     "global-computed.ts": "globalThis[method](target);",
+    "literal-fulfill.ts": 'route["fulfill"]({ path: file });',
+    "literal-read.ts": 'import * as fs from "node:fs"; fs["readFileSync"](target);',
   });
   expect(discoverInputClosure(root, ["write-only.ts"]).unresolved).toEqual([]);
   expect(discoverInputClosure(root, ["read-open.ts"]).unresolved).toEqual([
@@ -875,5 +877,12 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ho
   expect(discoverInputClosure(root, ["pure-dispatch.ts"]).unresolved).toEqual([]);
   expect(discoverInputClosure(root, ["global-computed.ts"]).unresolved).toEqual([
     "Undeclared input global-computed.ts: globalThis[method](target)",
+  ]);
+  // A string-literal key is checked as the dotted member it names (#6414 review).
+  expect(discoverInputClosure(root, ["literal-fulfill.ts"]).unresolved).toEqual([
+    'Undeclared input literal-fulfill.ts: route["fulfill"]({ path: file })',
+  ]);
+  expect(discoverInputClosure(root, ["literal-read.ts"]).unresolved).toEqual([
+    'Undeclared input literal-read.ts: fs["readFileSync"](target)',
   ]);
 });
