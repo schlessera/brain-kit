@@ -5277,7 +5277,7 @@ test("a read of the label list whose own approval met a hold it could not wait o
   expect(
     await h.tools.call(h.turn(held.turn), {
       tool: "brain_google_gmail_read",
-      input: { target: "labels" },
+      input: { target: "labels", view: "structured" },
     }),
     "LABEL_LIST_READ_HELD_BRAIN_BUSY",
   ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
