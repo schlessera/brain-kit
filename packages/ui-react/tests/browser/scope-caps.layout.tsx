@@ -14,6 +14,7 @@ import type {
   TurnJournalChange,
 } from "@schlessera/brain-ui-sdk/protocol";
 import "../../../ui-kit/src/styles.css";
+import { CHUNK_POLL } from "./chunk-poll.js";
 let ui: BrainUiRoot, renderer: Root, host: HTMLDivElement, styles: HTMLStyleElement;
 const originalTheme = document.documentElement.dataset.theme,
   viewport = { width: innerWidth, height: innerHeight };
@@ -749,7 +750,7 @@ test("a selected legacy observation keeps its released per-row conflict relation
   await mount(1280, "dark", changes);
   host.querySelector<HTMLElement>('[data-turn-journal] > div > [role="button"]')!.click();
   await expect
-    .poll(() => host.querySelector('[data-journal-review="1"] [role="button"]'))
+    .poll(() => host.querySelector('[data-journal-review="1"] [role="button"]'), CHUNK_POLL)
     .not.toBeNull();
   host.querySelector<HTMLElement>('[data-journal-review="1"] [role="button"]')!.click();
   await expect

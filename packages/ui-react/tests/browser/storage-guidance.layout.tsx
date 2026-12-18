@@ -81,7 +81,7 @@ async function scene({
       </BrainUiProvider>,
     ),
   );
-  await expect.poll(() => fixture.reads.length).toBeGreaterThan(0);
+  await expect.poll(() => fixture.reads.length, CHUNK_POLL).toBeGreaterThan(0);
   return fixture;
 }
 const button = (name: string | RegExp) =>
@@ -600,6 +600,7 @@ for (const state of ["low", "very-low"] as const)
     const level = state === "low" ? "low" : "very low";
     await expect
       .poll(() => warning()?.querySelector('[role="button"]')?.getAttribute("aria-label"), {
+        ...CHUNK_POLL,
         message: "STORAGE_INDICATOR_MATCHES_CARD",
       })
       .toBe(`Open Storage: ${name} ${level}`);

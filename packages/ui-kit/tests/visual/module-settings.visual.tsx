@@ -15,6 +15,7 @@ import {
   savedDraft,
 } from "../../../ui-react/src/components/settings/module-settings-state.js";
 import { useStore } from "zustand";
+import { CHUNK_POLL } from "../../../ui-react/tests/browser/chunk-poll.js";
 
 function Shell() {
   const open = useRootStore("ui", (s) => s.settingsPanelOpen);
@@ -348,7 +349,9 @@ for (const theme of ["dark", "light"])
           }
           flushSync(() => button(doc, "Configure Jobs").click());
           // Editable items start collapsed: "first item open" hid errors in later items (#3253).
-          await expect.poll(() => doc.querySelector("[data-item-card-toggle]")).not.toBeNull();
+          await expect
+            .poll(() => doc.querySelector("[data-item-card-toggle]"), CHUNK_POLL)
+            .not.toBeNull();
           expect(itemToggle(doc, "Navigation").getAttribute("aria-expanded")).toBe("false");
           expect(doc.getElementById("module-setting-scoring.groups.0.name")).toBeNull();
           openItem(doc, "Navigation");

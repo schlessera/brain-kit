@@ -445,6 +445,7 @@ test("palette respects width, traps focus, returns on dismiss and hands actions 
   await userEvent.keyboard("{Enter}");
   await expect
     .poll(() => s.host.querySelector('[data-panel="Search"]'), {
+      ...CHUNK_POLL,
       message: "deferred action opens Search",
     })
     .not.toBeNull();
@@ -520,7 +521,7 @@ test("mask fullscreen wraps before and after the native image enables its last c
   const opener = s.host.querySelector<HTMLElement>("[data-test-mask]")!;
   opener.focus();
   await userEvent.click(opener);
-  await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]')).toBeTruthy();
+  await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]'), CHUNK_POLL).toBeTruthy();
   await frame();
   const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
   const useArea = dialog.querySelector<HTMLElement>("[data-bk-button]")!;
@@ -554,7 +555,10 @@ test("subagent Escape pops one level without remounting and focuses the new Back
   opener.focus();
   await userEvent.click(opener);
   await expect
-    .poll(() => s.overlay('[data-bk-overlay="fullscreen"]')?.querySelector('[aria-label="Back"]'))
+    .poll(
+      () => s.overlay('[data-bk-overlay="fullscreen"]')?.querySelector('[aria-label="Back"]'),
+      CHUNK_POLL,
+    )
     .toBeTruthy();
   await frame();
   const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
@@ -591,7 +595,7 @@ for (const destination of ["files", "settings"] as const)
     await frame();
     const title = destination === "files" ? "Files" : "Settings";
     const pane = () => s.host.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
-    await expect.poll(() => pane(), { message: "pane is open" }).not.toBeNull();
+    await expect.poll(() => pane(), { ...CHUNK_POLL, message: "pane is open" }).not.toBeNull();
     const prevented = new KeyboardEvent("keydown", {
       key: "Escape",
       bubbles: true,
@@ -611,7 +615,7 @@ for (const destination of ["files", "settings"] as const)
       flushSync(() => s.ui.stores.principal.setState({ mintPending: false }));
     }
     flushSync(() => s.ui.stores.ui.getState().setPaletteOpen(true));
-    await expect.poll(() => s.overlay('[aria-label="Command palette"]')).toBeTruthy();
+    await expect.poll(() => s.overlay('[aria-label="Command palette"]'), CHUNK_POLL).toBeTruthy();
     await frame();
     const palette = s.overlay('[aria-label="Command palette"]');
     expect(palette.closest("[inert]"), "late palette dialog itself stays live").toBeNull();
@@ -644,6 +648,7 @@ test("late palette over a destination drawer remains live and closes before the 
   await frame();
   await expect
     .poll(() => s.host.querySelector("#agent-label"), {
+      ...CHUNK_POLL,
       message: "Settings fixture finishes before palette",
     })
     .not.toBeNull();
@@ -660,6 +665,7 @@ test("late palette over a destination drawer remains live and closes before the 
   expect(opener, "selected Settings tab exists before palette").not.toBeNull();
   opener.focus();
   flushSync(() => s.ui.stores.ui.getState().setPaletteOpen(true));
+  await expect.poll(() => s.overlay('[aria-label="Command palette"]'), CHUNK_POLL).toBeTruthy();
   await frame();
   const palette = s.overlay('[aria-label="Command palette"]');
   expect(
@@ -831,6 +837,7 @@ test("credential swipe is bounded and lower More is inert", async (ctx) => {
 test("More swipe restores its tab and leaves Files open", async (ctx) => {
   const s = await mount(ctx, 320);
   await userEvent.click(s.tab("Files"));
+  await expect.poll(() => s.host.querySelector('[data-panel="Files"]'), CHUNK_POLL).not.toBeNull();
   await userEvent.click(s.tab("More"));
   const more = s.overlay('[data-overlay-site="more"]');
   const sheet = more.querySelector<HTMLElement>(".bk-overlay-surface")!;
@@ -952,7 +959,7 @@ for (const theme of ["dark", "light"] as const)
           await userEvent.click(page.getByRole("button", { name: "Settings", exact: true }));
         } else await userEvent.click(s.tab(name));
         const activationReturnedAt = performance.now();
-        await expect.poll(() => s.host.querySelector(selector)).not.toBeNull();
+        await expect.poll(() => s.host.querySelector(selector), CHUNK_POLL).not.toBeNull();
         await frame();
         opening.stop();
         const panel = s.overlay(selector);

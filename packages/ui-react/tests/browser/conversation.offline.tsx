@@ -505,7 +505,7 @@ test("busy session: one pending voice pill becomes exactly one YOU message, and 
       },
     ],
   });
-  await expect.poll(() => s.host.querySelector('[role="radio"]')).not.toBe(null);
+  await expect.poll(() => s.host.querySelector('[role="radio"]'), CHUNK_POLL).not.toBe(null);
   await userEvent.click(s.host.querySelector<HTMLElement>('[role="radio"]')!);
   await expect.poll(() => s.button("Submit")).not.toBeUndefined();
   await userEvent.click(s.button("Submit"));
@@ -998,7 +998,7 @@ test("voice refusal: isolated original input sends a scoped denial, locks only i
   });
   expect(s.socket.frames("tool_approval")).toHaveLength(0);
   expect(s.socket.frames("conversation_commit")).toHaveLength(0);
-  await expect.poll(() => s.host.textContent).toContain("Refusal sent · checking");
+  await expect.poll(() => s.host.textContent, CHUNK_POLL).toContain("Refusal sent · checking");
   expect(
     s.ui.stores.chat
       .getState()
@@ -1058,7 +1058,9 @@ test("ambiguous refusal snapshots current-turn approvals only; duplicate input a
       outcome: "denied",
       channel: "voice",
     });
-  await expect.poll(() => s.host.textContent).toContain("heard unclearly · taken as refusal");
+  await expect
+    .poll(() => s.host.textContent, CHUNK_POLL)
+    .toContain("heard unclearly · taken as refusal");
 });
 
 test("affirmatives, bare stop and unproven acoustic origin can never decide permissions", async (ctx) => {
@@ -1227,7 +1229,7 @@ test("a visual grant winning a voice-refusal race reports the host grant instead
   expect(receipt.phase).toBe("granted");
   expect(receipt.byVoice).toBe(false);
   await expect
-    .poll(() => s.host.textContent)
+    .poll(() => s.host.textContent, CHUNK_POLL)
     .toContain("The screen decision was already accepted.");
   expect(s.host.textContent).not.toContain("Denied · by voice");
   // The receipt owns the confirmed decision; the ordinary tool result still

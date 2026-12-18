@@ -35,6 +35,7 @@ import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { activeChat } from "../../src/stores/chat-store.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -819,7 +820,7 @@ for (const width of [320, 900] as const) {
           (frame =
             panel(s, "Files")?.querySelector<HTMLIFrameElement>('iframe[title="HTML preview"]') ??
             null) !== null,
-        { message: "the HTML preview is drawn" },
+        { ...CHUNK_POLL, message: "the HTML preview is drawn" },
       )
       .toBe(true);
     await expect
