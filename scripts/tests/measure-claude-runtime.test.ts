@@ -4,8 +4,9 @@
  * a staged directory or a script's source, serves a loopback model in this
  * process, or runs the dispatch with a spawn that only records. The tests that
  * start a process are `measure-claude-isolation-signal.test.ts` (a launcher,
- * no CLI) and, for the real CLI against a managed setting,
- * `measure-claude-runtime-isolation-runtime.test.ts`.
+ * no CLI), for the real CLI against a managed setting,
+ * `measure-claude-runtime-isolation-runtime.test.ts`, and, for the real CLI
+ * against a recording `reg.exe`, `measure-claude-registry-isolation-runtime.test.ts`.
  */
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
