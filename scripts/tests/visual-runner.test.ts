@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
+import { enduranceTierEnv } from "../ci-proof";
 import { diagramSourceSetup, diagramSourceDomains } from "../diagram-export-source.mjs";
 import {
   DIAGRAM_EXPORT_SPEC,
@@ -60,6 +61,7 @@ async function invoke(
     specFiles?: string[];
     shardCosts?: Record<string, number>;
     repeatPlanJson?: string;
+    env?: Record<string, string>;
   } = {},
 ) {
   const root = await mkdtemp(resolve(tmpdir(), "brain-visual-runner-"));
@@ -322,6 +324,7 @@ async function invoke(
       RUNNER_LOG: log,
       RUNNER_EXIT: String(exit),
       NATIVE_EXIT: String(nativeExit),
+      ...options.env,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -414,6 +417,59 @@ test("a repeat plan names its projects and a file under tmp/, and nothing else t
     expect([refused.code, refused.calls], args.join(" ")).toEqual([1, []]);
     expect(refused.stderr).toContain(
       "use --repeat-plan=tmp/<plan>.json once, with --project and no --update, --shard, --filter, --proof-report or scheduling override",
+    );
+  }
+});
+
+test("BRAIN_ENDURANCE_FULL reaches the endurance config through every link to the test", async () => {
+  // ci-proof: the nightly schedule, or an explicit request, selects the full tier.
+  expect(enduranceTierEnv("endurance", { GITHUB_EVENT_NAME: "schedule" })).toEqual({
+    BRAIN_ENDURANCE_FULL: "1",
+  });
+  expect(enduranceTierEnv("endurance", { BRAIN_ENDURANCE_FULL: "1" })).toEqual({
+    BRAIN_ENDURANCE_FULL: "1",
+  });
+  expect(enduranceTierEnv("endurance", { GITHUB_EVENT_NAME: "push" })).toEqual({});
+  expect(enduranceTierEnv("layout", { GITHUB_EVENT_NAME: "schedule" })).toEqual({});
+  // ci.yml's endurance job sets it on the schedule.
+  const ci = await readFile(resolve(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8");
+  expect(ci).toContain("BRAIN_ENDURANCE_FULL: ${{ github.event_name == 'schedule' && '1' || '' }}");
+  // visual.mjs forwards it into the container, and only when it is set.
+  const run = async (env?: Record<string, string>) => {
+    const result = await invoke(["--project=ui-react-endurance"], 0, "warm", 0, "complete", {
+      env,
+    });
+    expect(result.code, result.stderr).toBe(0);
+    const docker = result.calls.find((call) => call.command === "docker");
+    expect(docker, "the local run starts the container").toBeDefined();
+    return docker!.args.some(
+      (arg, i) => arg === "BRAIN_ENDURANCE_FULL" && docker!.args[i - 1] === "-e",
+    );
+  };
+  expect(await run({ BRAIN_ENDURANCE_FULL: "1" }), "FORWARDED_WHEN_SET").toBe(true);
+  expect(await run(), "NOT_FORWARDED_WHEN_UNSET").toBe(false);
+  // The endurance config hands it to the test, which branches on it.
+  const source = await readFile(
+    resolve(import.meta.dir, "../../packages/ui-react/tests/browser/recordings.endurance.tsx"),
+    "utf8",
+  );
+  expect(source).toContain('const ENDURANCE_FULL = inject("enduranceFull") === true;');
+  const config = await readFile(
+    resolve(import.meta.dir, "../../packages/ui-kit/vitest.endurance.config.ts"),
+    "utf8",
+  );
+  expect(config).toContain('enduranceFull: process.env.BRAIN_ENDURANCE_FULL === "1",');
+});
+
+test("endurance runs alone, because its own config is the only one that declares it", async () => {
+  for (const args of [
+    ["--project=ui-react-layout-a", "--project=ui-react-endurance"],
+    ["--inside", "--project=ui-react-endurance", "--project=visual"],
+  ]) {
+    const refused = await invoke(args);
+    expect([refused.code, refused.calls], args.join(" ")).toEqual([1, []]);
+    expect(refused.stderr).toContain(
+      "--project=ui-react-endurance runs alone; run other projects separately",
     );
   }
 });

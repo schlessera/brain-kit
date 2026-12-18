@@ -146,6 +146,13 @@ const projects = projectArgs.length
       "diagrams-chromium",
       "diagrams-webkit",
     ];
+// Endurance has its own config (vitest.endurance.config.ts); the main config no
+// longer declares it, so a run mixing it with other projects would skip it
+// silently and still pass.
+if (projects.includes("ui-react-endurance") && projects.length > 1) {
+  console.error("--project=ui-react-endurance runs alone; run other projects separately");
+  process.exit(1);
+}
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
