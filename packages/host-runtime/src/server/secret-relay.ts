@@ -339,9 +339,12 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
       reason: SecretRelayRefusal["reason"],
       message: string,
       egress?: EgressRefusal,
+      /** The host's own cause, kept with the refusal, such as the store's. Never a value. */
+      hostCause?: string,
     ): Response => {
       done();
-      report({ name, status, reason, ...(egress?.cause ? { cause: egress.cause } : {}) });
+      const cause = egress?.cause ?? hostCause;
+      report({ name, status, reason, ...(cause ? { cause } : {}) });
       return refusal(status, egress?.cause ?? reason, egress?.message ?? message);
     };
     if (!SECRET_RELAY_METHODS.includes(request.method))
@@ -362,11 +365,15 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
     let secret: RelaySecret | undefined;
     try {
       secret = await options.secret(name);
-    } catch {
+    } catch (error) {
+      // The store's detail names its setting and problem, never a path or a value.
+      const detail = error instanceof Error && error.message ? error.message : "unknown";
       return refuse(
         503,
         "secret_unavailable",
-        `The host's secret store cannot be read; ${name} is unavailable`,
+        `The host's secret store cannot be read; ${name} is unavailable: ${detail}`,
+        undefined,
+        detail,
       );
     }
     const value = secret?.value;
@@ -621,7 +628,8 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
         answer.push(next.value);
       }
     } catch (error) {
-      await response.body?.cancel().catch(() => {});
+      // Through the reader that holds the stream: a cancel on a locked body fails and leaves the upstream open.
+      await incoming.cancel().catch(() => {});
       if (error instanceof RelayResponseTooLarge) {
         operation?.finish("failed", "response_too_large");
         return refuse(

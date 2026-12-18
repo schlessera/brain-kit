@@ -5,6 +5,7 @@
  * refused, and every request is an outward action the owner approves.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { until } from "../../../tests/helpers/until";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -135,6 +136,8 @@ async function relayed(
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    /** Runs once the answer arrived, while the relay is still serving. */
+    whileOpen?: () => Promise<void>;
   } = {},
 ) {
   const refusals: SecretRelayRefusal[] = [];
@@ -184,6 +187,7 @@ async function relayed(
       outgoing.on("error", reject);
       outgoing.end(body);
     });
+    await request.whileOpen?.();
     return { ...response, refusals, upstream: [...seen] };
   } finally {
     await relay.stop();
@@ -283,14 +287,57 @@ describe("secret relay: recipients", () => {
     expect(result.upstream).toEqual([]);
   });
 
-  test("a store that cannot be read makes the secret unavailable", async () => {
+  test("a store that cannot be read makes the secret unavailable, with the store's cause kept", async () => {
     const result = await relayed({
       secret: () => {
-        throw new Error("store unreadable");
+        throw new Error("BRAIN_UI_SECRETS_KEY is not set.");
       },
     });
     expect(result.status).toBe(503);
     expect(reason(result.body)).toBe("secret_unavailable");
+    expect(JSON.parse(result.body).error.message).toContain("BRAIN_UI_SECRETS_KEY is not set.");
+    expect(result.refusals, "STORE_CAUSE_KEPT_ON_REFUSAL").toEqual([
+      {
+        name: "ITHACA_HARBOUR",
+        status: 503,
+        reason: "secret_unavailable",
+        cause: "BRAIN_UI_SECRETS_KEY is not set.",
+      },
+    ]);
+  });
+
+  test("an answer over the size limit is refused and the upstream's stream is cancelled", async () => {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024).fill(0x41);
+    reply = () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      );
+    try {
+      let cancelledWhileOpen = false;
+      const result = await relayed(
+        {},
+        {
+          // Before the relay stops, which would close every connection anyway.
+          whileOpen: async () => {
+            await until(() => cancelled, "the upstream's stream to be cancelled").catch(() => {});
+            cancelledWhileOpen = cancelled;
+          },
+        },
+      );
+      expect(result.status).toBe(502);
+      expect(reason(result.body)).toBe("response_too_large");
+      expect(cancelledWhileOpen, "OVERSIZED_UPSTREAM_CANCELLED").toBe(true);
+    } finally {
+      reply = () => Response.json({ ok: true });
+    }
   });
 });
 
