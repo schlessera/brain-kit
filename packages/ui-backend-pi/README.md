@@ -349,7 +349,9 @@ bootstrap forwards loopback to a host egress proxy opened for that session.
 The proxy resolves every destination itself and checks every redirect hop as
 a new connection. It refuses loopback, private, link-local, shared, multicast
 and reserved addresses unless the host's own `ssrf.allowRanges` names them.
-Cloud metadata addresses are refused even then. Ports other than 80 and 443
+A malformed entry there allows nothing and is reported once in the host log;
+the valid entries still apply and the executor still starts. Cloud metadata
+addresses are refused even then. Ports other than 80 and 443
 are refused, and the session's bytes are bounded (64 MiB). The proxy does not
 intercept TLS, so a guard inside the executor keeps provider keys from
 following a redirect to another origin. Refused connections are logged with

@@ -2124,6 +2124,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
                 body: `web executor configuration: turned off or removed ${removed.join(", ")}`,
               });
           },
+          // A malformed owner range allows nothing and never stops a launch; the owner sees it once (#6480).
+          onIgnoredAllowRange: (entry) =>
+            webLog.emit({
+              severityText: "WARN",
+              body: "web executor configuration: ignored a malformed ssrf.allowRanges entry; it allows no range",
+              attributes: { "web.ssrf.ignored_range": entry.slice(0, 120) },
+            }),
           onReceipt: (receipt) => {
             if (receipt.kind === "executor")
               webLog.emit({
