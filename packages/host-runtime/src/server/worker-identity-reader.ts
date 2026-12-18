@@ -139,8 +139,21 @@ function decodeChunk(data: unknown): Buffer {
   return bytes;
 }
 
-/** No arbitrary host file can be sent to the fixed worker-UID reader. */
-export function recoveredWorkerFile(path: string, maxBytes: number): Buffer | undefined {
+/**
+ * No arbitrary host file can be sent to the fixed worker-UID reader.
+ *
+ * The retained root's copy of one regular file, whole and within `maxBytes`,
+ * or undefined when no retained root holds `path`; throws on any other
+ * failure. `onRead` is told the bytes of each part as it arrives from the
+ * reader, before the part is checked, so a caller can charge a read that fails
+ * after taking some of the file (#6114). A copy already held is handed back
+ * without a read, and without a call.
+ */
+export function recoveredWorkerFile(
+  path: string,
+  maxBytes: number,
+  onRead?: (bytes: number) => void,
+): Buffer | undefined {
   const held = authorized(path);
   if (!held) return undefined;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
@@ -180,6 +193,7 @@ export function recoveredWorkerFile(path: string, maxBytes: number): Buffer | un
         captured = Buffer.alloc(size);
       }
       const bytes = decodeChunk(reply.data);
+      onRead?.(bytes.length);
       if (bytes.length > 32768 || offset + bytes.length > size || (!bytes.length && offset < size))
         throw new Error("worker_identity_invalid_read_chunk");
       bytes.copy(captured, offset);
