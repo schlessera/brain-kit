@@ -24,6 +24,8 @@ const SENTINEL = "odysseus-sentinel-7c1f9e2a-harbour";
 const SPECIAL = 'odysseus/sent+inel~7c1f"9e2a\\harbour=ithaca';
 /** A value whose base64 holds both `/` and `+`, which JSON and URL encoders escape. */
 const B64_VALUE = "odysseus???sentinel>>>harbour";
+/** An all-lowercase value, as a hex token is: a header name can carry it. */
+const LOWER_VALUE = "odysseus-lower-7c1f9e2a4b";
 let pki: string;
 let ca: string;
 let upstream: ReturnType<typeof Bun.serve>;
@@ -121,6 +123,7 @@ const store = (): Record<string, RelaySecret> => ({
   },
   ITHACA_SPECIAL: { value: SPECIAL, origins: [origin], placement: "bearer" },
   ITHACA_B64: { value: B64_VALUE, origins: [origin], placement: "bearer" },
+  ITHACA_LOWER: { value: LOWER_VALUE, origins: [origin], placement: "x-api-key" },
 });
 
 async function relayed(
@@ -384,6 +387,22 @@ describe("secret relay: threats", () => {
         "ESCAPED_BASE64_ECHO_SCRUBBED",
       ).toEqual([]);
       expect(result.headers["x-echo-b64"], "ESCAPED_BASE64_HEADER_DROPPED").toBeUndefined();
+    } finally {
+      reply = () => Response.json({ ok: true });
+    }
+  });
+
+  test("a header whose name echoes the secret is dropped", async () => {
+    reply = () =>
+      new Response("ok", { headers: { [`x-echo-${LOWER_VALUE}`]: "1", "x-ship": "Argo" } });
+    try {
+      const result = await relayed({}, { name: "ITHACA_LOWER" });
+      expect(result.status).toBe(200);
+      expect(
+        Object.keys(result.headers).filter((name) => name.includes(LOWER_VALUE)),
+        "ECHO_HEADER_NAME_DROPPED",
+      ).toEqual([]);
+      expect(result.headers["x-ship"]).toBe("Argo");
     } finally {
       reply = () => Response.json({ ok: true });
     }

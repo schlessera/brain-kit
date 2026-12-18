@@ -111,6 +111,9 @@ export const SUBPROCESS_ENV = Object.freeze({
   // The CLI provider relay's socket (#1673). Set by the launcher, which
   // drops any host value; tools inside the worker keep it.
   BRAIN_PROVIDER_RELAY_SOCKET: AGENT,
+  // The secret relay's socket (#5703), likewise: set by the launcher, which
+  // drops any host value; a skill run by pi's bash tool keeps it.
+  BRAIN_SECRET_RELAY_SOCKET: AGENT,
 
   // Credentials and capability keys used by subprocesses.
   // `brain sync` runs the configured agent runner below the brain CLI too.

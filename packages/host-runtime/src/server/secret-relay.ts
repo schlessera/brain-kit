@@ -643,9 +643,13 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
     if (fenced) return chargeDenied(fenced);
     const pattern = secretPattern(value);
     const out = new Headers();
-    // A header that echoes the secret in any form is dropped whole.
+    // A header that echoes the secret in any form, in its name or its value, is dropped whole.
     for (const [header, item] of response.headers)
-      if (!RELAY_RESPONSE_STRIPPED.has(header.toLowerCase()) && !echoes(item, pattern))
+      if (
+        !RELAY_RESPONSE_STRIPPED.has(header.toLowerCase()) &&
+        !echoes(header, pattern) &&
+        !echoes(item, pattern)
+      )
         out.set(header, item);
     const clean = scrubText(Buffer.concat(answer), pattern);
     operation?.finish("completed");
