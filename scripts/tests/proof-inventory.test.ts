@@ -5,6 +5,14 @@ import {
   proofInventory,
   sourceAssertions,
 } from "../proof-inventory";
+import { watchdogMs } from "../test-deadlines";
+
+// Discovery here shares a 4-vCPU unit shard with other test workers. Green main
+// runs finish this test in 8.4-14.9 s; two loaded shards (load average 9-11)
+// gave discovery only about 16 s of CPU in 30 s and the production deadline
+// killed it (#6531). This is a watchdog for a hang, about eight times the
+// slowest green run, not the production maximum browserInventory asserts.
+const DISCOVERY_WATCHDOG_MS = watchdogMs(120_000);
 
 const specs = [
   { project: "ui-react-layout", file: "packages/ui-react/tests/browser/recordings.offline.tsx" },
@@ -40,7 +48,10 @@ test("assertion inventory reports actual source declarations and nested matcher 
 });
 
 test("installed Vitest and Bun discovery assign every actual product execution and retain recording assertions", async () => {
-  const inventory = await proofInventory(new URL("../..", import.meta.url).pathname);
+  const inventory = await proofInventory(
+    new URL("../..", import.meta.url).pathname,
+    DISCOVERY_WATCHDOG_MS,
+  );
   const endurance = inventory.rows.filter((row) => row.domain === "endurance");
   const recording = endurance.find((row) => row.file.endsWith("recordings.endurance.tsx"));
   expect(recording).toBeDefined();
@@ -58,5 +69,5 @@ test("installed Vitest and Bun discovery assign every actual product execution a
   expect(
     inventory.rows.filter((row) => row.file.endsWith("recordings.endurance.tsx")),
   ).toHaveLength(1);
-  // Bound native discovery at 30 s, then allow ownership/source scanning and cleanup.
-}, 60000);
+  // 120 s discovery watchdog, then 60 s for ownership/source scanning and cleanup.
+}, 180_000);
