@@ -2138,7 +2138,8 @@ span/query consumers.
 Retained `GET /api/activity/runs/:runId` detail adds optional `hostContext`:
 `{ facts: Array<{ key, bytes }>, missed }` for an interactive turn whose
 prompt was released. `facts` lists, in wire order, each host fact the turn's
-host-context block carried, with the UTF-8 byte length of its text; it is
+host-context block carried, with the UTF-8 byte length of the text the block
+carried for it (only its changed lines when only those were sent); it is
 empty when the turn carried no block. `missed` is `null` once the turn's facts
 were acknowledged, else why they were not, so the chat's next turn resends
 every key: `no_transcript`, `text_differs` or `worker_finish_failed` (see

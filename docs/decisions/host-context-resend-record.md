@@ -17,8 +17,9 @@ follow (#6506, the device probe, posture switches) could not be ranked.
 
 **One content-free record per interactive turn.** `prepare` on the store
 `sessionPromptContext` returns (`packages/ui-sdk/src/server/session-prompt-context.ts`)
-names each fact its block carries with the UTF-8 byte length of the fact's
-text. The Claude backend reports those keys and sizes as the
+names each fact its block carries with the UTF-8 byte length of the text it
+carries for that fact (only the changed lines when, since #6506, a fact is sent
+as those). The Claude backend reports those keys and sizes as the
 `host_context_resend` activity event once the turn's acknowledgement ran or
 was skipped (`createClaudeSdkTurn`, `packages/ui-backend-claude/src/sdk-options.ts`).
 Keys are host identifiers; sizes are integers. No value, path or fact text is
