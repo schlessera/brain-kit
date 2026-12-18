@@ -37,6 +37,13 @@ const HOST_CONTEXT_CLOSE = "\n[End host context]";
 
 /** @experimental Backend toolkit (#5256); may change before 1.0. */
 export type SessionPromptFacts = Record<string, string>;
+/**
+ * The facts one prepared turn's host-context block carries, in wire order:
+ * each key with its text's UTF-8 byte length, never the text (#6505).
+ *
+ * @experimental Backend toolkit (#5256); may change before 1.0.
+ */
+export type SessionPromptResent = Array<{ key: string; bytes: number }>;
 /** `facts` is read only by this turn's first acknowledgement, which removes it (#4859). */
 interface OwnedTurn {
   original: string;
@@ -270,12 +277,15 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      * `turn.sendTime` is when the host received this message (#5713). Its line
      * rides this turn alone, and only when it is news (`sendTimeNews`); it
      * never enters the delivered facts, so a turn without it says nothing.
+     * `resent` names each fact the host-context block carries, in wire order,
+     * with the UTF-8 byte length of its text: keys and sizes only, never a
+     * value (#6505).
      */
     prepare(
       original: string,
       facts: SessionPromptFacts,
       turn: { sendTime?: TurnSendTime; timeZone?: string } = {},
-    ): { id: string; text: string } {
+    ): { id: string; text: string; resent: SessionPromptResent } {
       const state = read();
       const changed = Object.entries(facts).filter(
         ([key, value]) => state.delivered[key] !== value,
@@ -305,7 +315,11 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
         ...(sent.mark ? { sent: sent.mark } : {}),
       };
       write(state);
-      return { id, text };
+      return {
+        id,
+        text,
+        resent: changed.map(([key, value]) => ({ key, bytes: Buffer.byteLength(value) })),
+      };
     },
     acknowledge(id: string, providerId = id, observedWire?: string): void {
       const state = read(),

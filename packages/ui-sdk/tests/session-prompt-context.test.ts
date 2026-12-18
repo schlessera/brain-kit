@@ -122,6 +122,36 @@ test("unacknowledged facts survive retries; acknowledged unchanged facts add no 
   expect(changed.text, "ONLY_CHANGED_FACTS_IN_NEW_TAIL").not.toContain("journal active");
   expect(first.text).toContain("camera unknown");
 });
+test("a prepared turn names each fact its block carries with the fact's bytes, never its text (#6505)", () => {
+  const { store } = fixture();
+  store().retainAppend("Odysseus keeps the log.", { device: "phone" });
+  const facts = { device: "tablet; Ἰθάκη camera", sandbox: "journal active" };
+  const first = store().prepare("Sail", facts);
+  expect(first.resent, "RESENT_KEYS_AND_BYTES").toEqual([
+    { key: "device", bytes: Buffer.byteLength(facts.device) },
+    { key: "sandbox", bytes: Buffer.byteLength(facts.sandbox) },
+  ]);
+  for (const value of Object.values(facts))
+    expect(JSON.stringify(first.resent), "RESENT_HOLDS_NO_FACT_TEXT").not.toContain(value);
+  // Unacknowledged, the next turn carries both again; acknowledged, none.
+  expect(
+    store()
+      .prepare("Again", facts)
+      .resent.map((f) => f.key),
+  ).toEqual(["device", "sandbox"]);
+  store().acknowledge(first.id);
+  expect(store().prepare("Continue", facts).resent, "ACKNOWLEDGED_RESENDS_NOTHING").toEqual([]);
+  // A withdrawn fact and a queued note are named as the block carries them.
+  store().queueNote("previousTurn", "The host stopped the previous turn.");
+  const withdrawn = store().prepare("Later", { device: facts.device });
+  expect(
+    withdrawn.resent.map((f) => f.key),
+    "WITHDRAWN_AND_NOTE_KEYS",
+  ).toEqual(["sandbox", "previousTurn"]);
+  expect(withdrawn.resent[0]!.bytes).toBe(
+    Buffer.byteLength("No current host notice; the previous notice no longer applies."),
+  );
+});
 test("replay uses message ownership and exact bytes; literal host-looking user text survives", () => {
   const { store } = fixture();
   const literal =

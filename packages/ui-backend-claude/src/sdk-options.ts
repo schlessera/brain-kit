@@ -48,6 +48,7 @@ import {
   stateRoomCopy,
   stateRoomWarning,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { HostContextMiss } from "@schlessera/brain-ui-sdk/protocol";
 import { QUERY_ACTIVITY_TOOL_NAME } from "./activity-tool.js";
 import {
   APIFY_TOOL_NAMES,
@@ -1221,6 +1222,22 @@ function assembleClaudeSdkTurn(
   // Persist ownership only when the gated input actually releases this prompt.
   // A native-settings refusal never pulls this inner iterable.
   let owned: ReturnType<NonNullable<typeof prepare>> | undefined;
+  // Which facts the released prompt carried and why acknowledgement missed
+  // (#6505): keys and sizes only, once per turn, never provider content.
+  let hostContextReported = false;
+  const reportHostContext = (missed: HostContextMiss | undefined) => {
+    if (!owned || hostContextReported) return;
+    hostContextReported = true;
+    try {
+      req.bridge.activity?.({
+        kind: "host_context_resend",
+        facts: owned.resent,
+        ...(missed ? { missed } : {}),
+      });
+    } catch {
+      /* Observability must not fail the observed turn. */
+    }
+  };
   return {
     options: sdkOptions,
     subscriptionOnly,
@@ -1252,8 +1269,14 @@ function assembleClaudeSdkTurn(
           } finally {
             bridgeReservation?.close();
           }
-          if (workerResult.status === "rejected") throw workerResult.reason;
-          if (owned) acknowledgeClaudeContext(backend.brainPath, contextId, owned, childEnv);
+          if (workerResult.status === "rejected") {
+            reportHostContext("worker_finish_failed");
+            throw workerResult.reason;
+          }
+          if (owned)
+            reportHostContext(
+              acknowledgeClaudeContext(backend.brainPath, contextId, owned, childEnv),
+            );
           if (forwarderResult.status === "rejected") throw forwarderResult.reason;
         },
     workerLimits: brainTools

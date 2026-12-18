@@ -4846,8 +4846,30 @@ export interface ActivityCacheDiagnostics {
     | "unknown";
 }
 
+/**
+ * Why a turn's host facts were not acknowledged (#6505), so the next turn of
+ * the chat resends every key: the native transcript was absent or empty, it
+ * held no owned entry with the prepared text, or the turn's worker failed to
+ * finish before acknowledgement ran.
+ */
+export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed";
+
+/**
+ * Which host facts one interactive turn's host-context block carried, and why
+ * its acknowledgement missed (#6505). Keys and UTF-8 byte sizes only, never a
+ * fact's text; owner diagnostics that never enter provider content.
+ */
+export interface ActivityHostContextResend {
+  /** In wire order; empty when the turn carried no host-context block. */
+  facts: Array<{ key: string; bytes: number }>;
+  /** Null when the turn's facts were acknowledged. */
+  missed: HostContextMiss | null;
+}
+
 export interface ActivityRunDetail {
   cacheDiagnostics?: ActivityCacheDiagnostics;
+  /** Absent for runs recorded before #6505, autonomous runs and turns whose prompt was never released. */
+  hostContext?: ActivityHostContextResend;
   lifecycleSeq?: number;
   lifecycle?: ActivityTurnLifecycle;
   runId: string;
@@ -4980,6 +5002,17 @@ export interface ActivityRuntimeStats {
       cacheCreationTokens: number;
       suspectedBreaks: number;
       unknownBreakRuns: number;
+    };
+    /**
+     * Retained host-context records (#6505): how many runs carry one, how
+     * many missed acknowledgement by reason, and per fact key how many turns
+     * resent it and their summed bytes, most bytes first.
+     */
+    hostContext?: {
+      scope: "retained_detail";
+      observedRuns: number;
+      missed: Record<HostContextMiss, number>;
+      facts: Array<{ key: string; turns: number; bytes: number }>;
     };
     runs: number;
     failures: number;

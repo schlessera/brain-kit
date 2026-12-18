@@ -1,6 +1,7 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
+import type { HostContextMiss } from "@schlessera/brain-ui-sdk/protocol";
 import {
   closeSync,
   constants,
@@ -135,16 +136,21 @@ function scanOwnedEntry(
   return false;
 }
 
-/** A successful send becomes delivered only after its exact UUID/bytes survive native copy-out. */
+/**
+ * A successful send becomes delivered only after its exact UUID/bytes survive
+ * native copy-out. Returns why it did not (#6505): the transcript is absent or
+ * empty, or it holds no owned entry with the prepared text; undefined once
+ * acknowledged.
+ */
 export function acknowledgeClaudeContext(
   brainPath: string,
   sessionId: string,
   owned: { id: string; text: string },
   env: Record<string, string | undefined>,
-) {
-  if (!existsSync(brainPath)) return;
+): Exclude<HostContextMiss, "worker_finish_failed"> | undefined {
+  if (!existsSync(brainPath)) return "no_transcript";
   const uuid = Buffer.from(owned.id);
-  if (uuid.length === 0) return;
+  if (uuid.length === 0) return "text_differs";
   const root = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
   const project = `projects/${realpathSync(brainPath).replace(/[^a-zA-Z0-9]/g, "-")}`;
   const path = join(root, project, `${sessionId}.jsonl`);
@@ -152,7 +158,7 @@ export function acknowledgeClaudeContext(
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "no_transcript";
     throw error;
   }
   let matched = false;
@@ -160,7 +166,7 @@ export function acknowledgeClaudeContext(
     const info = fstatSync(fd);
     if (!info.isFile() || info.nlink !== 1 || info.size > ACK_MAX_BYTES)
       throw new WorkerHostError("runtime state contains an alias, special file or oversized file");
-    if (info.size === 0) return;
+    if (info.size === 0) return "no_transcript";
     // The owned entry is almost always near EOF. Read only the trailing window
     // first, trusting only complete lines after the first newline, and fall back
     // to the remaining prefix on the same descriptor without re-reading or
@@ -185,5 +191,7 @@ export function acknowledgeClaudeContext(
   } finally {
     closeSync(fd);
   }
-  if (matched) claudePromptContext(brainPath, sessionId).acknowledge(owned.id);
+  if (!matched) return "text_differs";
+  claudePromptContext(brainPath, sessionId).acknowledge(owned.id);
+  return undefined;
 }
