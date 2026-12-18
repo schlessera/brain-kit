@@ -43,6 +43,7 @@ import {
   captureEgressFailure,
   egressAddressRefusal,
   egressChargeRefusal,
+  isEgressAllowRange,
   rangeList,
   WORKER_EGRESS_DIR,
   type EgressChargeFailure,
@@ -273,16 +274,7 @@ const PLACEMENT_HEADERS: ReadonlySet<string> = new Set(
 
 export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
   // A malformed owner range allows nothing; it never stops the relay, or the turn, from starting.
-  const allowList = rangeList(
-    (options.allowRanges ?? []).filter((range) => {
-      try {
-        rangeList([range]);
-        return true;
-      } catch {
-        return false;
-      }
-    }),
-  );
+  const allowList = rangeList((options.allowRanges ?? []).filter(isEgressAllowRange));
   const resolve =
     options.lookup ??
     (async (host: string) => (await dnsLookup(host, { all: true, verbatim: true })) ?? []);

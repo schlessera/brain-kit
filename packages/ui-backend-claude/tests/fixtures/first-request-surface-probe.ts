@@ -207,6 +207,8 @@ export interface SurfaceCapture {
   apiKeySources: string[];
   /** The MCP servers and their state as the runtime reported them at start, per turn. */
   mcpServers: unknown[];
+  /** Each turn's host-context records (#6505), as the backend reported them. */
+  resends: unknown[][];
 }
 
 const retainShape = requestShape.retainSessionRequestShape;
@@ -349,6 +351,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
     contract: readFileSync(resolve("packages/core/CONTRACT.md"), "utf8"),
     apiKeySources: [],
     mcpServers: [],
+    resends: [],
   };
   let turnIndex = 0;
   const server = Bun.serve({
@@ -473,6 +476,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
       });
       const timer = setTimeout(() => controller.abort(), watchdogMs(60_000));
       let turn: ReturnType<typeof createClaudeSdkTurn> | undefined;
+      capture.resends.push([]);
       try {
         const assemble = () => createClaudeSdkTurn({
           backend: { brainPath: brain },
@@ -492,7 +496,12 @@ async function run(chat: string): Promise<SurfaceCapture> {
             ...(spec.budgetContext ? { budgetContext: spec.budgetContext } : {}),
             ...(spec.configured ? { configuredCapabilities: spec.configured } : {}),
             ...(spec.posture ? { posture: spec.posture, enforceAllowedTools: true, noGrantSurface: true } : {}),
-            bridge: stubBridge() as never,
+            bridge: {
+              ...stubBridge(),
+              activity(event: { kind: string }) {
+                if (event.kind === "host_context_resend") capture.resends[turnIndex]!.push(event);
+              },
+            } as never,
           },
           profile: {
             id: "fixture",

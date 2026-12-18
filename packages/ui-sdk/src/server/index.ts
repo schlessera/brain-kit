@@ -288,6 +288,7 @@ export {
   sessionPromptContext,
   sessionPromptContextLocation,
   type SessionPromptFacts,
+  type SessionPromptResent,
 } from "./session-prompt-context.js";
 export {
   formatSendTime,

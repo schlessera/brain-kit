@@ -650,3 +650,66 @@ test("a blocked budget scope refuses the next provider request with the budget's
   expect(providerRequests).toEqual([]);
   expect(attempts).toEqual([]);
 });
+
+test("a malformed ssrf.allowRanges entry allows nothing and is reported once; the valid range still applies and the executor runs (#6480)", async () => {
+  const config = JSON.parse(readFileSync(hostConfig, "utf8"));
+  config.ssrf = { allowRanges: ["not-a-range", 10, "10.0.0.0/99", "127.0.0.0/8"] };
+  writeFileSync(hostConfig, JSON.stringify(config, null, 2));
+  const ignored: string[] = [];
+  const web = startBroker(piInternal, { onIgnoredAllowRange: (entry) => ignored.push(entry) });
+  const call = (sessionId: string, toolCallId: string, url: string) =>
+    web.call(
+      {
+        principalId: "odysseus",
+        sessionId,
+        turnId: `turn-${toolCallId}`,
+        profile: "governed",
+        policyRevision: null,
+        toolCallId,
+      },
+      { tool: "fetch_content", input: { url }, toolCallId },
+      new AbortController().signal,
+      () => true,
+    );
+  // The executor launched, and the valid range admitted the loopback pages host.
+  const page = await call("voyage-session", "harbour", `${pagesOrigin()}/ithaca/log`);
+  const firstSession = executorPids().length;
+  expect(firstSession, "WEB_EXECUTOR_LAUNCHES_PAST_MALFORMED_RANGE").toBeGreaterThan(0);
+  expect(
+    egress.some(
+      (record) => record.host === "harbour.odysseus.test" && record.outcome === "completed",
+    ),
+    "WEB_VALID_RANGE_ADMITTED",
+  ).toBe(true);
+  expect(page.ok).toBe(true);
+  // The malformed entries allow nothing: a 10/8 host is still a private destination.
+  const lan = await call("voyage-session", "lan", `http://lan.odysseus.test:${pages.port}/inside`);
+  expect(lan.ok, "WEB_MALFORMED_RANGE_ALLOWS_NOTHING").toBe(false);
+  expect(
+    egress.some(
+      (record) =>
+        record.host === "lan.odysseus.test" &&
+        record.outcome === "denied" &&
+        record.reason === "private_destination",
+    ),
+  ).toBe(true);
+  // A second session's launch reads the same config and reports nothing new.
+  expect((await call("second-session", "again", `${pagesOrigin()}/ithaca/log`)).ok).toBe(true);
+  expect(executorPids().length, "a second executor session launched").toBeGreaterThan(firstSession);
+  expect(ignored, "WEB_MALFORMED_RANGE_REPORTED_ONCE").toEqual([
+    "not-a-range",
+    "10",
+    "10.0.0.0/99",
+  ]);
+  // A value that is not a list of ranges allows nothing and is reported too, at the next launch.
+  config.ssrf = { allowRanges: "10.0.0.0/8" };
+  writeFileSync(hostConfig, JSON.stringify(config, null, 2));
+  await call("third-session", "string", `${pagesOrigin()}/ithaca/log`);
+  config.ssrf = ["127.0.0.0/8"];
+  writeFileSync(hostConfig, JSON.stringify(config, null, 2));
+  await call("fourth-session", "list", `${pagesOrigin()}/ithaca/log`);
+  expect(ignored.slice(3), "WEB_MALFORMED_RANGE_VALUE_REPORTED").toEqual([
+    "10.0.0.0/8",
+    '["127.0.0.0/8"]',
+  ]);
+});
