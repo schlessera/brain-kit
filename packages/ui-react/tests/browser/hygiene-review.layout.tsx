@@ -128,13 +128,19 @@ test("a disposed scene's sender cannot use the next scene's real socket", async 
   expect(frames.length, "no frame is sent through the next scene's socket").toBe(sent);
 });
 
-// Visual/theme parity captures (`c5-${theme}-${width}-failure.png`,
-// `c5-${theme}-${width}-complete.png`) cover all four theme × width cells.
+// Every scenario that writes a theme × width capture (`c5-${theme}-${width}-…`,
+// including the worktree cards and the native receipts) runs in all four cells.
 // Pure functional scenarios below pair `(theme, width)` per
 // docs/process/testing.md#light-and-dark-parity (`Refs #3331`) so both
 // themes and both widths stay covered without duplicating theme-agnostic runs.
 const PAIRED_THEME_WIDTH = [
   ["dark", 320],
+  ["light", 1280],
+] as const;
+const ALL_THEME_WIDTH = [
+  ["dark", 320],
+  ["dark", 1280],
+  ["light", 320],
   ["light", 1280],
 ] as const;
 
@@ -348,6 +354,8 @@ for (const [theme, width] of PAIRED_THEME_WIDTH) {
     await page.getByRole("button", { name: "Open file ›", exact: true }).click();
     expect(ui!.stores.file.getState().currentPath).toBe("journeys/return-to-ithaca.md");
   });
+}
+for (const [theme, width] of ALL_THEME_WIDTH) {
   // #2723: a managed-worktree finding's path is the logical
   // `reference-worktree://<id>` (#2431), never a brain file.
   for (const kind of ["unknown", "check-failed"])
@@ -412,7 +420,7 @@ for (const [theme, width] of PAIRED_THEME_WIDTH)
     expect(appliedCalls(await set({}))).toHaveLength(1);
   });
 
-for (const [theme, width] of PAIRED_THEME_WIDTH) {
+for (const [theme, width] of ALL_THEME_WIDTH) {
   test(`${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`, async () => {
     await scene();
     const result = await commands.hygieneServer({ op: "native", id: fixture!.id, width, theme });
