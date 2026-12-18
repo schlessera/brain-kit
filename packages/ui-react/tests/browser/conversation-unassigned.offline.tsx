@@ -18,11 +18,22 @@ import {
   outputPcm,
   approval,
 } from "./conversation-scene.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 // Unassigned recognition, mixed review and unknown work in the live conversation,
 // split from conversation.offline.tsx (#5266).
 
 installConsumerStyles();
+
+/**
+ * Watchdog for a reply tone to become audible. This fixture's provider sends
+ * 100 ms of silence every 100 ms, as GPT-Live does between replies, and each
+ * `pump` delivers everything sent since the last one. The tone therefore
+ * queues behind as much silence as the time since the previous pump, which
+ * grows past Vitest's 1 s default under shard load (#6544). This is not a
+ * product timing (docs/process/testing.md#watchdogs-and-product-timings).
+ */
+const TONE_AFTER_SILENCE = { timeout: watchdogMs(5_000) } as const;
 
 /** Feed real client microphone/endpoint/commit frames through a native host and
  * GPT-Live adapter. Only the provider connection is replaced, by loopback WS. */
@@ -113,7 +124,7 @@ for (const width of [390, 320])
           "unassigned text cannot fabricate a correlated commit",
         ).toBe(false);
       await s.pump([{ type: "session.output_audio.delta", delta: outputPcm(0.15) }]);
-      await expect.poll(() => s.client.state.getState().playing).toBe(true);
+      await expect.poll(() => s.client.state.getState().playing, TONE_AFTER_SILENCE).toBe(true);
       await expect
         .poll(async () => {
           await s.pump();
