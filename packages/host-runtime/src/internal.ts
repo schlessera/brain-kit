@@ -110,6 +110,7 @@ export {
   egressChargeRefusal,
   egressAddressRefusal,
   egressBootstrapEntry,
+  isEgressAllowRange,
   EgressAdmissionRefused,
   WORKER_EGRESS_DIR,
   WORKER_EGRESS_TRANSPORT_ENV,
