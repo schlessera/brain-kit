@@ -19,7 +19,9 @@ import {
   handleInboxTool,
   handleReadAttachment,
   handleReferenceTool,
+  handleRequestSecret,
   handleWebTool,
+  REQUEST_SECRET_CONTRACT,
 } from "@schlessera/brain-ui-sdk/server";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -132,6 +134,8 @@ export interface PiBridgeToolOptions {
     /** The host Gmail tools (#4207). */
     google?: boolean;
     calendarTools?: CalendarRoster;
+    /** The secret capture card (#5703), in sessions opened with it. */
+    secretTools?: boolean;
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
@@ -167,6 +171,7 @@ export function piBridgeToolNames(capabilities?: PiBridgeToolOptions["capabiliti
   if (capabilities?.web) for (const contract of WEB_TOOL_CONTRACTS) names.add(contract.name);
   if (capabilities?.github) for (const contract of GITHUB_TOOL_CONTRACTS) names.add(contract.name);
   for (const contract of googleContracts(capabilities)) names.add(contract.name);
+  if (capabilities?.secretTools) names.add(REQUEST_SECRET_CONTRACT.name);
   return names;
 }
 
@@ -548,6 +553,26 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
       parameters: toPiParameters(contract),
       async execute(id: string, input: unknown) {
         const result = await handleGoogleTool(contract.name, input, turn.bridge ?? {}, id);
+        if (result.isError) throw new Error(result.text);
+        return textResult(result.text);
+      },
+    });
+  // The secret capture card (#5703) runs on the host, which shows the card,
+  // stores what the owner enters and composes the result; a refusal is a tool
+  // error. Checked at execute time, like the mask editor: the tool set
+  // outlives the turn, and a turn with no grant surface has nobody to type.
+  if (capabilities?.secretTools)
+    tools.push({
+      name: REQUEST_SECRET_CONTRACT.name,
+      label: "Request secret",
+      description: REQUEST_SECRET_CONTRACT.description,
+      parameters: toPiParameters(REQUEST_SECRET_CONTRACT),
+      async execute(_id: string, input: unknown) {
+        if (turn.noGrantSurface || turn.posture === "voice")
+          throw new Error(
+            "This turn has no way to show anyone a card, so request_secret cannot be used in it.",
+          );
+        const result = await handleRequestSecret(input, turn.bridge ?? {});
         if (result.isError) throw new Error(result.text);
         return textResult(result.text);
       },

@@ -1554,7 +1554,8 @@ export async function prepareTurnEgress(options: {
           toolName: "Network",
           kind: "command",
           input: destination,
-          description: `${destination.method} to ${networkAuthority(destination)}`,
+          // A secret-relay request names the host-held secret it carries (#5703), never its value.
+          description: `${destination.method} to ${networkAuthority(destination)}${destination.secret ? ` with secret ${destination.secret}` : ""}`,
           // The connection that asked can close while its card waits: the card is then
           // withdrawn as `operation_cancelled`, not left on screen (#5688).
           withdrawal: { signal },
@@ -1732,5 +1733,9 @@ export async function prepareTurnEgress(options: {
       relayOperation("relayed", method, target, signal),
     managedReference: (target: URL, signal: AbortSignal) =>
       settleOperation(proxy.managedReference(target, signal)),
+    // A secret-relay request (#5703) joins the turn's records and session binding before its first snapshot,
+    // as every other admission through this proxy does.
+    secretRelayed: (method: string, target: URL, signal: AbortSignal, name: string) =>
+      settleOperation(proxy.secretRelayed(method, target, signal, name)),
   };
 }

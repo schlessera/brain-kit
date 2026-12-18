@@ -222,10 +222,16 @@ export function gmailFetchFailure(policy: GooglePolicy, failure: GoogleError): G
 export const gmailMismatch = (policy: GooglePolicy): GoogleError =>
   gmailHiddenLabels(policy).length > 0 ? NOT_FOUND : SHAPE;
 
+/**
+ * `unnamed`: told each time a read or search answers without label names because the account's label list could not
+ * be read (#6121), its approval declined or held included, with the failure the list read ended with. The answer keeps
+ * its shape; this is the surface's record that it named no labels. Telling it never changes the answer.
+ */
 export function createGmailReads(
   now: () => number = Date.now,
   labelTtl = 5 * 60_000,
   measure: GmailResultMeasure = gmailResultChars,
+  unnamed?: (failure: GoogleError) => void,
 ) {
   const labelCache = new WeakMap<GoogleMcpClient, { at: number; labels: McpLabel[] }>();
   /** Whether a result fits the budget as the surface measures it. */
@@ -239,7 +245,7 @@ export function createGmailReads(
   /**
    * The account's label list, reused for a while; null when the policy does
    * not admit reading it (`names`) or it cannot be read, and then every name
-   * is null.
+   * is null. A list that cannot be read is told to `unnamed` (#6121).
    */
   async function labelsOf(
     transport: GoogleMcpClient,
@@ -250,7 +256,14 @@ export function createGmailReads(
     const cached = labelCache.get(transport);
     if (cached && now() - cached.at < labelTtl) return cached.labels;
     const read = await transport.execute("gmail.labels.list", {}, signal);
-    if (!read.ok) return null;
+    if (!read.ok) {
+      try {
+        unnamed?.(read.error);
+      } catch {
+        /* A record only: it never changes the answer. */
+      }
+      return null;
+    }
     labelCache.set(transport, { at: now(), labels: read.value.labels });
     return read.value.labels;
   }

@@ -1,5 +1,6 @@
 /**
- * The PDF extractor child (#3154, docs/plans/chat-attachments.md §7.3). One
+ * The extractor child (#3154, docs/plans/chat-attachments.md §7.3), for PDF
+ * and, since #5702, Word documents (`./docx.ts`). One
  * short-lived process per read: the parent passes the verified original on
  * stdin and the bounded request as its one argument, and this writes one JSON
  * line to stdout. It reads no file, takes no environment beyond `PATH`, and
@@ -9,11 +10,13 @@
  * memory bounds and kills this process when one is hit.
  */
 import { ATTACHMENT_MAX_FILE_BYTES } from "@schlessera/brain-ui-sdk/protocol";
+import { extractDocx } from "./docx.js";
 import {
   cutUtf8,
   pageHeader,
   type ExtractRequest,
   type ExtractResponse,
+  type PdfExtractRequest,
 } from "./extract-protocol.js";
 
 async function readStdin(): Promise<Uint8Array> {
@@ -36,6 +39,10 @@ function pageText(items: Array<{ str?: string; hasEOL?: boolean }>): string {
 }
 
 export async function extract(data: Uint8Array, request: ExtractRequest): Promise<ExtractResponse> {
+  return request.format === "docx" ? extractDocx(data, request) : extractPdf(data, request);
+}
+
+async function extractPdf(data: Uint8Array, request: PdfExtractRequest): Promise<ExtractResponse> {
   const { getDocument, PasswordException, InvalidPDFException } =
     await import("pdfjs-dist/legacy/build/pdf.mjs");
   let doc;

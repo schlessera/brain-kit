@@ -185,6 +185,16 @@ and disclosure rules in [the HTTP inventory](../http-api.md#untrusted-file-marks
 The `taint` governance event's shape is unchanged: its reserved
 `source: "user_marked"` value is now produced.
 
+<a id="keep-in-brain-additive-0460-5704"></a>
+
+### Keep in brain (additive, 0.46.0, #5704)
+
+One internal owner-only route, `POST /api/files/keep`, copies a scratch file,
+binaries included, to a brain path the owner chose, under the writer gate and
+in the change journal. It is paired UI transport, specified with its
+authority, refusals and write path in
+[the HTTP inventory](../http-api.md#keep-in-brain-internal-0460-5704).
+
 <a id="brain-wide-configuration-coverage-additive-3257"></a>
 
 ### Brain-wide configuration coverage (additive, #3257)
@@ -752,6 +762,53 @@ owner; a host that connects Google runs in `password`, `tailscale` or `none`
 mode.
 
 <a id="account-bound-safety-history-additive-3952"></a>
+
+### Host secrets
+
+Since 0.46.0 (#5703, [decision](../decisions/host-secret-relay.md)), the owner
+manages the host secret store. Only the host's owner reaches these routes: an
+owner login, or the operator under `none` and `tailscale`. Every other
+principal, a proxy user and a delegated agent included, gets `403`. Writes need the browser's
+exact `Origin`. Responses are `private, no-store`.
+
+- `GET /api/secrets` returns `{ status, secrets }`.
+  - `status` is `{ available: true }`, or
+    `{ available: false, reason, detail }`. `reason` is one of `home_unset`,
+    `home_refused`, `key_unset`, `key_short`, `store_unreadable` or
+    `store_key_mismatch`; `detail` names the setting, never a path.
+  - `secrets[]` is `{ name, origins, placement, createdAt, updatedAt }`. A
+    value is never returned.
+- `PUT /api/secrets/:name` with `{ value?, origins, placement }` creates (`201`)
+  or replaces (`200`) a secret and returns `{ secret, created }`.
+  - `origins` holds 1 to 8 exact `https:` origins.
+  - `placement` is `bearer`, `token`, `x-api-key`, `api-key`, `x-auth-token`,
+    `x-access-token` or `private-token`.
+  - Without `value`, only an existing secret's origins may shrink, with its
+    placement kept. Anything else is `409` `value_required`.
+  - Other refusals are `400`: `value_line_break`, `value_too_long`,
+    `value_too_short`, `value_characters`, `name_invalid` and
+    `binding_invalid`. A full store is `409` `store_full`, and an unusable
+    store is `503` with the status reason.
+- `DELETE /api/secrets/:name` returns `204`, or `404` `not_found`.
+
+### Secret capture answers
+
+Since 0.46.0 (#5703), one open [`secret_request`](wire.md#secret-requests) is
+answered over HTTP, never on the socket. Both routes need the request's own
+principal, its exact `turnId` query parameter and the browser's exact
+`Origin`, and both answer `private, no-store`. An unknown or foreign request
+is `404` `secret_request_not_found`.
+
+- `POST /api/secret-requests/:requestId` with `{ "value" }` stores the value
+  under the request's name, origins and placement, and returns
+  `{ stored: true, name, created }`.
+  - Only the host's owner may store. Any other principal, a proxy user
+    included, gets `403`.
+  - A refused value leaves the request open. The refusals are the
+    [host secret routes'](#host-secrets) value and store refusals, plus `409`
+    `secret_request_busy` while a store of the same request is in progress.
+- `POST /api/secret-requests/:requestId/decline` settles the request as
+  declined and returns `{ declined: true }`.
 
 ### A chat's safety history belongs to its account (additive, #3952)
 

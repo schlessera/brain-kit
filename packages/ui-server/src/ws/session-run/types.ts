@@ -13,6 +13,7 @@ import type {
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type {
   ProviderRelay,
+  SecretRelay,
   WorkerHostQualificationHandoff,
   WorkerNoteFacts,
 } from "@schlessera/brain-host-runtime/internal";
@@ -132,6 +133,8 @@ interface TurnHeld {
   referenceInput?: ReferenceInputRecorder;
   turnEgress?: TurnEgress;
   providerRelay?: ProviderRelay;
+  /** The interactive turn's secret relay (#5703). */
+  secretRelay?: SecretRelay;
   /**
    * What the turn's host inference relay reported (#5550), which names its
    * Google training recipient (#5127): the one origin it forwards to and the

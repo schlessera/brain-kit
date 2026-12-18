@@ -435,6 +435,9 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
         (p) => !host.clients.anyDeclares(IMAGE_MARKUP_CAPABILITY, p.principalId),
         "Client disconnected",
       );
+      // A secret card (#5703) survives, as an ask-user card does: the owner may be copying the token from
+      // another app on a phone whose socket dropped. A capable client's hello re-sends it; the turn's end
+      // or timeout still withdraws it.
       // Only a connection of the turn's account can answer it (#4594).
       for (const turn of host.coordinator.running) {
         if (host.clients.hasClients(host.turnAudience(turn.principalId))) continue;

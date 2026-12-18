@@ -983,6 +983,8 @@ type GoogleCallContext = {
   sent?: number;
   /** The call's write engine already wrote its log line (#6013): `call` writes none of its own. */
   logged?: true;
+  /** Why the call's label list could not be read, so a result it returns names no labels (#6121). */
+  unnamed?: GoogleError;
   /**
    * What each of the call's refused HTTP answers showed (#6073), keyed by the transport's own refusal object
    * (`McpConnection.answered`), so a refusal finds only its own request's, whatever ran beside it.
@@ -1214,8 +1216,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   // Replacing a token file by hand outside brain google connect is unsupported:
   // restart the server or wait for both the label and cursor lifetimes to pass.
   const clients = new Map<string, { connection: GoogleConnection; transport: GoogleMcpClient }>();
+  // A label list that could not be read is kept with its call (#6121), whose answer then names no labels: a call that
+  // returns says so in the host's log as it returns (`unnamed`). The answer keeps its shape.
   const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
-    createGmailReads(now, labelTtl);
+    createGmailReads(now, labelTtl, undefined, (failure) => {
+      const scope = approvalScope.getStore();
+      if (scope) scope.unnamed ??= failure;
+    });
   /**
    * What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. A refusal
    * made from another (`googleRefusalOrigin`, #6112) stands for the request that one does. Found only by the refusal's
@@ -2540,14 +2547,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // A plain read whose Google approval its turn's hold kept from an answer it could not wait for (#6061) answers
         // the hold, never Google's denial: the approval ends the read with it itself (`approve`, `./read-approvals.ts`),
         // also while a label is hidden, since a hold says nothing about the target (#6074, #6110). A read that still
-        // ended as Google's denial after one of its approvals was declined so answers the hold here.
+        // ended as Google's denial after one of its approvals was declined so answers the hold here, unless only its label
+        // list's was: the read went on without label names, and the owner's denial of its own card stands (#6121).
         if (
           !result.ok &&
           result.error.code === "approval_denied" &&
           (result.tool === CALENDAR_TOOL_NAMES.read ||
             result.tool === GMAIL_TOOL_NAMES.read ||
             result.tool === GMAIL_TOOL_NAMES.search) &&
-          googleReadHeld(approvalAudit)
+          googleReadHeld(approvalAudit, operation() === "gmail.labels.list")
         )
           result = refusal(result.tool, GOOGLE_READ_HELD);
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
@@ -2729,6 +2737,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (confirmsCalendarChange(final, flight))
             return settled(released(final), operation(), callScope);
         }
+        // A result whose label list could not be read names no labels (#6121): the host's log says so.
+        const unnamed = callScope.unnamed;
+        if (final.ok && unnamed)
+          report(
+            () =>
+              `Gmail ${tool} answered without label names: the label list could not be read (${unnamed.code}/${
+                unnamed.reason !== null && /^[a-z0-9_]{1,64}$/.test(unnamed.reason)
+                  ? unnamed.reason
+                  : "unlisted"
+              })`,
+          );
         // The audit can outlive the recipient. Publish display data only after the final
         // admission check, with no await between publishing and returning the answer.
         if (final.ok) callScope.publishCalendarItems?.();

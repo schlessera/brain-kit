@@ -175,6 +175,11 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/voice/personas/:id` | `mounted supported handler: GET /api/voice/personas/:id` | VP |
 | `PUT /api/voice/personas/:id` | `mounted supported handler: PUT /api/voice/personas/:id` | VP |
 | `DELETE /api/voice/personas/:id` | `mounted supported handler: DELETE /api/voice/personas/:id` | VP |
+| `GET /api/secrets` | `mounted supported handler: GET /api/secrets` | HS |
+| `PUT /api/secrets/:name` | `mounted supported handler: PUT /api/secrets/:name` | HS |
+| `DELETE /api/secrets/:name` | `mounted supported handler: DELETE /api/secrets/:name` | HS |
+| `POST /api/secret-requests/:requestId` | `mounted supported handler: POST /api/secret-requests/:requestId` | HS |
+| `POST /api/secret-requests/:requestId/decline` | `mounted supported handler: POST /api/secret-requests/:requestId/decline` | HS |
 | `GET /api/settings/voice` | `mounted supported handler: GET /api/settings/voice` | VP, LV |
 | `PUT /api/settings/voice` | `mounted supported handler: PUT /api/settings/voice` | VP, LV |
 | `GET /api/voice/dictation/settings` | `mounted supported handler: GET /api/voice/dictation/settings` | R |
@@ -566,6 +571,9 @@ ST: [Cached hierarchy, union areas and query paging](../packages/ui-server/tests
 [real public-reader/store union and paging](../packages/ui-server/tests/storage-collection.test.ts),
 [exact metadata roots](../packages/ui-server/tests/storage-metadata.test.ts), and
 [bounded index evidence](../packages/core/tests/storage-references.test.ts).
+
+HS: [owner-only host secret routes, listing without values, widening refusal and the sentinel sweep](../packages/ui-server/tests/secret-routes.test.ts),
+and [the sealed store's placement, encryption and failure causes](../packages/ui-server/tests/secret-store.test.ts).
 
 SM: [mounted maintenance authority and body limits](../packages/ui-server/tests/storage-maintenance-routes.test.ts),
 [durable identity, real process death, cancellation and owner reports](../packages/ui-server/tests/storage-maintenance.test.ts),

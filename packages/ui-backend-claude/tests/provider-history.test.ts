@@ -28,6 +28,8 @@ import {
   GMAIL_SCENARIOS,
   GOOGLE_HISTORY_RESULTS,
   RETAINED_GMAIL_SCENARIO,
+  SECRET_CALLS,
+  SECRET_SENTINEL,
   SUBAGENT_PROMPT,
   TOOL_SCENARIOS,
 } from "../../../tests/fixtures/provider-history-scenarios.js";
@@ -920,6 +922,65 @@ test("Claude Gmail calls keep source ids out of results and preserve provider hi
   }
 });
 
+// #5703: the owner's value goes from the card to the host store and never into
+// a provider request. Each turn calls the secret capture card and the host's
+// handler stores a sentinel; every request of every turn is checked, and the
+// result the model reads is the name and the outcome, delivered each turn.
+test("Claude secret capture keeps the value out of every provider request", () => {
+  const capture = captures.secret!;
+  expect(capture.sessions).toHaveLength(3);
+  expect(new Set(capture.sessions).size).toBe(1);
+  expect(
+    main(capture).map((exchange) => exchange.turn),
+    "SECRET_EVERY_TURN_CALLS",
+  ).toEqual([0, 0, 1, 1, 2, 2]);
+  expect(capture.calls, "SECRET_HOST_CALLS").toEqual(
+    SECRET_CALLS.map((call) => ({ ...call, placement: call.placement ?? "bearer" })),
+  );
+  // Not vacuous: the host bridge hands the backend a result carrying the sentinel, and held it
+  // while every later request was made; only the backend's handler keeps it out of the request bytes.
+  expect(capture.stored, "SECRET_STORED_BY_HOST").toEqual({
+    ITHACA_HARBOUR: SECRET_SENTINEL,
+    AEOLUS_WINDS: SECRET_SENTINEL,
+  });
+  expect(capture.exchanges.length).toBeGreaterThanOrEqual(6);
+  for (const exchange of capture.exchanges)
+    expect(exchange.raw, "SECRET_SENTINEL_NEVER_REACHES_PROVIDER").not.toContain(SECRET_SENTINEL);
+  for (const exchange of main(capture).filter((_, index) => index % 2 === 1)) {
+    const results = messages(exchange)
+      .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+      .filter((block) => block.type === "tool_result")
+      .map((block) => block.content);
+    expect(results, "SECRET_RESULT_DELIVERED").toEqual(
+      SECRET_CALLS.slice(0, exchange.turn + 1).map((call) => [
+        { type: "text", text: JSON.stringify({ name: call.name, stored: true }) },
+      ]),
+    );
+  }
+  identicalSystemPromptOptions(capture.appends, "SECRET_SYSTEM_OPTION_STABLE");
+  for (const [a, b] of pairs(capture)) {
+    identical(body(a).tools, body(b).tools, "SECRET_TOOLS_STABLE");
+    identical(system(a), system(b), "SECRET_SYSTEM_STABLE");
+    history(a, b);
+  }
+});
+// #5703: the card is in every interactive session opened with the current
+// roster, before any secret is stored, and its fixed brief is in the system.
+test("Claude lists the secret capture card in every session opened with the current roster", () => {
+  for (const [name, capture] of Object.entries(captures))
+    for (const exchange of name === HANDOFF ? [] : main(capture)) {
+      const names = (body(exchange).tools as { name: string }[]).map((tool) => tool.name);
+      expect(names, `SECRET_TOOL_IN_EVERY_REQUEST ${name}`).toContain(
+        "mcp__brain-ui__request_secret",
+      );
+    }
+  for (const name of ["control", "repository", "promotion", "datatree"])
+    for (const exchange of main(captures[name]!))
+      expect(JSON.stringify(system(exchange)), `SECRET_BRIEF_IN_SYSTEM ${name}`).toContain(
+        "- **Credentials.** Never write an API token",
+      );
+});
+
 // #4306: first-party bridged tool search through the real managed Claude
 // worker, loopback inference relay, and sandboxed brain MCP forwarder.
 test("#4306 managed Claude worker relay keeps inline reads and bridge tools, defers brain_graph, and preserves prefix across discovery and resume", () => {
@@ -1017,6 +1078,7 @@ test("#4306 managed Claude worker relay keeps inline reads and bridge tools, def
     "edit_file",
     "apply_staged_changes",
     "brain_read_base",
+    "request_secret",
   ]
     .map((name) => `mcp__brain-ui__${name}`)
     .sort();

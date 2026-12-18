@@ -206,6 +206,12 @@ export interface SessionCaps {
   /** The host Gmail tools (#4207); interactive sessions only, never an autonomous turn. */
   google?: boolean;
   calendarTools?: CalendarRoster;
+  /**
+   * The secret capture card (#5703): pinned per session beside its first
+   * append, so a new interactive session lists it and one retained before it
+   * never does. Never in an autonomous turn.
+   */
+  secretTools?: boolean;
 }
 
 /** What one session's system prompt and toolset are conditioned on. */

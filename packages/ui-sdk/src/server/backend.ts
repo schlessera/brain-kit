@@ -510,6 +510,19 @@ export interface BackendBridge {
     input: import("../tool-contracts/bridge.js").RequestImageMarkupInput,
   ): Promise<import("../tool-contracts/bridge.js").ImageMarkupPayload>;
   /**
+   * Ask the owner for a third-party API token on the masked capture card
+   * (#5703). Host-owned end to end: the host shows the card, takes the value
+   * over its own authenticated route from the human owner, stores it bound
+   * to the call's origins and placement, and resolves with the name and
+   * whether it was stored. The value never passes through the backend.
+   * Rejects when the host cannot store secrets, no client can show the card,
+   * the turn ends or the request is withdrawn. Absent means the host has no
+   * secret store to offer, and the tool refuses.
+   */
+  requestSecret?(
+    call: import("../tool-contracts/secret.js").RequestSecretCall,
+  ): Promise<import("../tool-contracts/secret.js").RequestSecretPayload>;
+  /**
    * Prune scratch after a tool writes. `produced` names canonical, slash-separated
    * brain-relative files that the host MUST retain for this pass, alongside its
    * retained-conversation pins. Never rejects; absent when there is no scratch pass.

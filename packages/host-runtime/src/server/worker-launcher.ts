@@ -127,6 +127,7 @@ import {
   PROVIDER_RELAY_SOCKET_NAME,
   WORKER_PROVIDER_RELAY_SOCKET,
 } from "./provider-relay.js";
+import { SECRET_RELAY_SOCKET_NAME, WORKER_SECRET_RELAY_SOCKET } from "./secret-relay.js";
 
 import { WORKER_SCRATCH } from "./worker-constants.js";
 /** Concrete first-party worker boundary; not an optional exec wrapper. */
@@ -1004,6 +1005,8 @@ export function workerCommand(
   // The CLI provider relay (#1673) lives beside the proxy, linked by the server,
   // with the names of the operator-listed keys it holds.
   let providerRelay = false;
+  // The secret relay (#5703), linked beside the proxy for an interactive turn.
+  let secretRelay = false;
   let relayedKeyNames: string[] = [];
   if (input.egress) {
     const separateIdentity = Boolean(workerIdentityHelper());
@@ -1027,6 +1030,15 @@ export function workerCommand(
       );
     } catch {
       /* No relay: the CLI's providers stay withheld. */
+    }
+    // A non-conforming secret-relay socket withholds the relay; it does not refuse the launch.
+    try {
+      secretRelay = conformingPrivateSocket(
+        lstatSync(join(directory, SECRET_RELAY_SOCKET_NAME)),
+        separateIdentity,
+      );
+    } catch {
+      /* No secret relay: no host secret is reachable. */
     }
     if (providerRelay) {
       try {
@@ -1451,6 +1463,7 @@ export function workerCommand(
       ...(maintenance?.githubRelay
         ? { githubSocket: `${WORKER_MODULE_GITHUB_DIR}/github.sock` }
         : {}),
+      ...(secretRelay ? { secretRelaySocket: WORKER_SECRET_RELAY_SOCKET } : {}),
     }),
     ...writable.env,
     "--setenv",

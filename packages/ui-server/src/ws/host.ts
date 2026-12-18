@@ -51,6 +51,15 @@ import type { ApplicationPlanner } from "../brain/application.js";
 import type { LivePersonaService } from "../voice/personas.js";
 
 /** The activity record and its live stream, when the host records activity. */
+
+/** What each interactive turn's secret relay reads from the host (#5703). */
+export interface HostSecretRelaySource {
+  store: Pick<import("../secrets/store.js").HostSecretStore, "relaySecret">;
+  /** The owner's `ssrf.allowRanges`, read when the turn starts. */
+  allowRanges(): readonly string[];
+  /** Whether a turn's principal is the host's owner, by the host's owner rule; only an owner's turn gets a relay. */
+  owner(principalId: string): boolean;
+}
 export interface ActivityRuntime {
   buildRevision?: string;
   store: AwaitableActivityStore;
@@ -176,6 +185,10 @@ export interface WsHostOptions {
   budgets?: import("../brain/turn-budgets.js").TurnBudgets;
   /** @internal BRAIN_UI_CLI_PROVIDER_ORIGINS, parsed: extra recipients for the CLI provider relay (#1673). */
   cliProviderOrigins?: ReadonlyMap<string, readonly string[]>;
+  /** @internal The host secret store and the owner's private ranges, for each interactive turn's secret relay (#5703). */
+  secretRelay?: HostSecretRelaySource;
+  /** @internal The host secret store the capture card writes to (#5703); absent, `request_secret` refuses. */
+  secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
   /** Concrete contained staging root for track attachments; absent refuses the new path. */
   brainPath?: string;
   /** @internal Where the application route evaluates the brain's own code (#1648). */
@@ -408,6 +421,8 @@ export class WsHost {
   /** @internal Host-owned inference accounting, not a replaceable budget provider. */
   readonly budgets?: import("../brain/turn-budgets.js").TurnBudgets;
   readonly cliProviderOrigins?: ReadonlyMap<string, readonly string[]>;
+  readonly secretRelay?: HostSecretRelaySource;
+  readonly secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
   /** @internal Host wiring (#1053). */
   readonly failureReplay: FailureReplay;
   readonly askUserFormLimits: AskUserFormLimits;
@@ -533,6 +548,8 @@ export class WsHost {
     this.sessionProfiles = options.sessionProfiles;
     this.budgets = options.budgets;
     this.cliProviderOrigins = options.cliProviderOrigins;
+    this.secretRelay = options.secretRelay;
+    this.secretStore = options.secretStore;
     this.askUserFormLimits = resolveAskUserFormLimits(options.askUserFormLimits);
     this.clients = new ClientSet(options.wsMaxConnections, (principalIds) => {
       this.coordinator.invalidateAuthorizations(principalIds);

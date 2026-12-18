@@ -25,7 +25,7 @@ Usage: brain <command> [args] [flags]
 | Command | Does | Notes |
 |---|---|---|
 | `add "text"` | Quick capture: classify (heuristics + your classifier hints), title, tag, file into the taxonomy, reindex | ordinary capture supports `--type/--title/--tags`; without `--type`, a content first line matching an indexed `appendMatch` document's title can append to it; `--smart` delegates only content to the configured agent runner and does not forward those flags |
-| `read <path>` | Print a document | |
+| `read <path>` | Print a document | `--section <heading>` prints one section, matched as `brain_read`'s `section` ([rule](integration-contract/mcp.md)): the heading's visible text, ignoring case, the first of two equal headings; with no equal heading, a label that leads one heading's text up to a non-letter, non-digit boundary (`J` for `J. Logistics`, not `Jobs`); an unknown or ambiguous label is a usage error naming the headings; `--max-tokens N` prints the frontmatter and an outline of headings instead when the output would be larger |
 | `list` | List/browse documents | `--type/--tag/--status`, `--json` = bare array |
 | `process` | Assimilate an inbox note into proper brain content | uses the configured completions provider; degrades keyless |
 | `archive <path>` | Set `status: archived`, move per convention, reindex | Refuses an occupied archive destination before modifying the source |

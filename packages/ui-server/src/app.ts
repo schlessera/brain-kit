@@ -42,6 +42,8 @@ import { createStorageSampling } from "./storage/sampling.js";
 import storagePackage from "../package.json" with { type: "json" };
 import { createStorageRemoval } from "./storage/removal.js";
 import { createStorageRemovalRoutes } from "./routes/storage-removal.js";
+import { createScratchKeepRoutes } from "./routes/scratch-keep.js";
+import { createScratchKeep } from "./brain/scratch-keep.js";
 import { createStorageMaintenance } from "./storage/maintenance.js";
 import { createStorageMaintenanceRoutes } from "./routes/storage-maintenance.js";
 import { createStorageCoordinator } from "./storage/coordinator.js";
@@ -113,6 +115,10 @@ import { createGoogleDetailRoutes } from "./routes/google-details.js";
 import { createGoogleUndoRoutes } from "./routes/google-undo.js";
 import { createGoogleInverseReader } from "./google/undo.js";
 import { googleHostLayout, googleWorkerMasks } from "./google/home.js";
+import { secretsWorkerMasks } from "./secrets/home.js";
+import { createHostSecretStore } from "./secrets/store.js";
+import { createSecretRoutes } from "./routes/secrets.js";
+import { createSecretRequestRoutes } from "./routes/secret-requests.js";
 import {
   ambientExecConfig,
   apifyLedgerPath,
@@ -120,6 +126,7 @@ import {
   computeConfigForDbPath,
   githubToolsTokenSource,
   googleHostEnv,
+  secretsHostEnv,
   referenceCredentialValues,
   resolveComputeConfig,
   resolveServerConfig,
@@ -127,7 +134,7 @@ import {
   subprocessEnv,
   type ServerConfig,
 } from "./config/env.js";
-import { createHostWebTools } from "./web-tools/host.js";
+import { createHostWebTools, hostSsrfAllowRanges } from "./web-tools/host.js";
 import {
   APIFY_AUTHORITY_SETTING,
   apifyBrainId,
@@ -653,7 +660,18 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     transportEnv: cliEnv,
   });
   const googleMasks = googleWorkerMasks(googleEnv.home, googleLayout, { hold: true });
-  const nativeMaskPaths = [...nativeReady.privatePaths, ...googleMasks.paths];
+  // The host secret store's home (#5703), covered by the Google home's rules.
+  const secretsEnv = secretsHostEnv();
+  const secretsMasks = secretsWorkerMasks(secretsEnv.home, googleLayout, { hold: true });
+  const nativeMaskPaths = [
+    ...nativeReady.privatePaths,
+    ...googleMasks.paths,
+    ...secretsMasks.paths,
+  ];
+  const hostServerMaskPaths = [
+    ...new Set([...googleMasks.serverPaths, ...secretsMasks.serverPaths]),
+  ];
+  const hostMaskedHomes = [...googleMasks.homes, ...secretsMasks.homes];
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
   const piAgentDir = resolveWebSearchEnv().PI_CODING_AGENT_DIR;
   try {
@@ -664,6 +682,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
   } catch (error) {
     googleMasks.close();
+    secretsMasks.close();
     if (ephemeralJournal) rmSync(journalRoot, { recursive: true, force: true });
     observability.logger("brain").emit({
       severityText: "ERROR",
@@ -679,13 +698,18 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     brainUuid: nativeReady.brainUuid,
   }).catch((error) => {
     googleMasks.close();
+    secretsMasks.close();
     if (ephemeralJournal) rmSync(journalRoot, { recursive: true, force: true });
     throw error;
   });
   // One disposer stack for a failed start and close() (#2514).
   const disposal = createAppDisposal();
   // The Google masks (#4206) are released last, once every worker that could see under them has ended.
-  disposal.own("google-masks", () => googleMasks.close());
+  // The secret store's home mask (#5703) goes with them.
+  disposal.own("google-masks", () => {
+    googleMasks.close();
+    secretsMasks.close();
+  });
   disposal.own("native-leases", () => {
     // Its native stages' retried deletions end with it, not with the process (#5612 item 90).
     processCleanupReconciler().stop(nativeLeases.client);
@@ -853,8 +877,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const hostExecution = createHostExecution({
       nativeManager,
       nativeMaskPaths,
-      serverMaskPaths: googleMasks.serverPaths,
-      googleHomes: googleMasks.homes,
+      serverMaskPaths: hostServerMaskPaths,
+      googleHomes: hostMaskedHomes,
       // The settings an agent worker binds besides the exec helpers, named in a refusal of a bind that would show a Google home (#5540).
       boundSettings: [
         ...(config.agent.claudeCodePath
@@ -1483,7 +1507,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             ? { tempDomain: { statePath: resolve(config.dbPath) } }
             : {}),
           maskPaths: turnMaskPaths,
-          serverMaskPaths: googleMasks.serverPaths,
+          serverMaskPaths: hostServerMaskPaths,
         },
       },
       nativeManager,
@@ -1570,7 +1594,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           ? { tempDomain: { statePath: resolve(config.dbPath) } }
           : {}),
         maskPaths: turnMaskPaths,
-        serverMaskPaths: googleMasks.serverPaths,
+        serverMaskPaths: hostServerMaskPaths,
       },
       ...(referenceWorktrees ? { worktrees: referenceWorktrees } : {}),
       isAuthorized(id) {
@@ -1752,6 +1776,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           attributes: { "google.state": state, ...(reason ? { "google.reason": reason } : {}) },
         }),
       onAvailability: (change) => googleAvailability.observe(change),
+    });
+    // The host secret store (#5703): checked on every use, never at boot; one
+    // that cannot be used makes secrets unavailable with its cause.
+    const secretStore = createHostSecretStore({
+      home: secretsEnv.home,
+      key: secretsEnv.key(),
+      layout: googleLayout,
+      mask: secretsMasks.home,
     });
     // Host Gmail tools (#4207): the owner only, under the turn's frozen policy.
     // The owner is the owner account as the account partition knows it: an
@@ -2147,6 +2179,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       maintenance: boundary.maintenance,
       budgets,
       ...(config.cliProviderOrigins ? { cliProviderOrigins: config.cliProviderOrigins } : {}),
+      // The per-turn secret relay's store and the owner's private ranges, read per turn (#5703).
+      // The capture card's store (#5703): `request_secret` writes what the owner enters.
+      secretStore,
+      secretRelay: {
+        store: secretStore,
+        allowRanges: () => hostSsrfAllowRanges(resolveWebSearchConfigPath(resolveWebSearchEnv())),
+        // The owner's secrets go out only in the owner's turns: the rule the Gmail tools use (#5945).
+        owner: (principalId) => googleOwner({ id: principalId } as Principal),
+      },
       applicationPlanner,
       indexBatch,
       drafts,
@@ -3111,6 +3152,22 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       );
       await hygieneReview.recover();
     }
+    // Keep in brain (#5704): an owner copy of one scratch file, journaled in this
+    // same journal under the same writer gate as the media review effects.
+    app.route(
+      "/api",
+      createScratchKeepRoutes({
+        keep: createScratchKeep({
+          brainPath: config.brainPath,
+          journal,
+          gate: hostExecution.gate()!,
+          lock: host.workerLock,
+          index: () => brain.index(requeueWhenBusy({ lock: host.workerLock })),
+        }),
+        hostOwner: googleOwner,
+        log: observability.logger("files"),
+      }),
+    );
     app.route("/api", createTurnRevertRoutes(reverts, ownsSession));
     // Only where server_hello advertises it: elsewhere the route is absent,
     // which a client reads as a host too old to answer (#964).
@@ -3138,6 +3195,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     app.route("/api", createDraftRoutes(drafts));
     // The markup layer's own bounded upload (#3975): too large for a socket frame.
     app.route("/api", createMarkupRoutes(host.coordinator));
+    app.route("/api", createSecretRoutes(secretStore, auth.trustProxy, googleOwner));
+    // The capture card's answer (#5703): the value goes to the store, never on the socket.
+    app.route(
+      "/api",
+      createSecretRequestRoutes(host.coordinator, secretStore, auth.trustProxy, googleOwner),
+    );
     // An original reads back only to its uploader's account or one that may act on a chat naming it (#5948). A read
     // that fails refuses that file, logged by class; the chat's own ownership read logs as `mayActOnSession` does.
     const attachmentReadable = (fileId: string, principalId: string) => {

@@ -797,6 +797,61 @@ happens before contact, with `brain_provider_refused`. A blocked budget refuses
 the upload start and the bytes; a poll or delete never waits on a budget. Files
 a turn leaves behind are deleted with the host's key when its relay stops.
 
+## Secret relay
+
+Since 0.46.0 (#5703, [decision](../decisions/host-secret-relay.md)),
+`BRAIN_SECRET_RELAY_SOCKET` is the absolute path of a Unix socket the server
+gives the worker of the host owner's interactive governed or strict turn.
+Voice, autonomous and restricted workers, and the turns of any other principal
+(a proxy user, a delegated agent), get none. The worker launcher sets it only when the
+relay is mounted, and drops any value the host environment carries. A skill
+script or `brain` command that needs a third-party API token the owner stored
+on the host sends its HTTP request to that socket with two headers that are
+names, never values:
+
+- `x-brain-secret`: the secret's name (`^[A-Z][A-Z0-9_]{0,63}$`);
+- `x-brain-secret-origin`: the exact `https:` origin the request is for, one
+  the secret is bound to.
+
+```sh
+curl --unix-socket "$BRAIN_SECRET_RELAY_SOCKET" \
+  -H 'x-brain-secret: ITHACA_HARBOUR' \
+  -H 'x-brain-secret-origin: https://api.ithaca.invalid' \
+  http://relay/v1/ships
+```
+
+The relay forwards `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` with the
+request's path, query, body and other headers to that origin. It strips every
+credential header the worker sent and puts the secret only in the header the
+owner chose: `Authorization: Bearer`, `Authorization: Token`, `x-api-key`,
+`api-key`, `x-auth-token`, `x-access-token` or `private-token`. Each request
+first asks the owner on an outward approval card. Redirects are not followed;
+a `304` to the worker's own conditional request comes back as is. The
+response comes back whole, up to 8 MiB, with any copy of the secret replaced
+by `[redacted]` (raw, percent-encoded by any URL or form encoder, JSON-escaped,
+base64 or base64url), and without any response header that held one.
+
+A refusal is JSON with the HTTP status
+`{ "type": "error", "error": { "type": "brain_secret_refused", "reason", "message" } }`.
+Relay reasons:
+
+- `method_not_allowed` (405);
+- `secret_not_named` and `path_not_allowed` (400);
+- `secret_unavailable` (403 for an unknown name, 503 for an unreadable store);
+- `origin_not_bound` (403), for another origin, plain `http:` or an inexact
+  origin;
+- `destination_refused` (403), for a host that resolves to a non-public address
+  outside the owner's `ssrf.allowRanges`, or 502 when it does not resolve;
+- `request_too_large` (413) and `upload_timeout` (408);
+- `upstream_redirected`, `upstream_unreachable`, `response_too_large` and
+  `response_partial` (502). The relay drops a worker's `Range` and `If-Range`
+  headers and refuses a `206`: it scrubs only whole answers;
+- `relay_busy` (503).
+
+An egress refusal carries the turn proxy's cause instead, such as
+`outward_not_approved`, `denied_host`, `not_allowlisted`, `taint_allowlist` or
+`byte_cap`.
+
 ## Storage packing (additive, 0.44.0, #2011)
 
 `brain storage pack --json` runs only the existing non-destructive Git

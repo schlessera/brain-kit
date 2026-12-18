@@ -853,6 +853,45 @@ The CLI's PNG, JPEG and WebP header reader moves to
 `ImageHeader`), which has no compatibility promise. The images module
 re-exports it under its existing names, so its behaviour is unchanged.
 
+## Secret capture tool
+
+Since 0.46.0 (#5703), the packages export what the
+[`request_secret` tool](mcp.md#secret-capture-tool) needs:
+
+- `@schlessera/brain-ui-sdk` (`/server` and `/client`):
+  - `REQUEST_SECRET_TOOL_NAME`, `REQUEST_SECRET_DESCRIPTION`,
+    `REQUEST_SECRET_INPUT_SCHEMA`, `REQUEST_SECRET_PAYLOAD_SCHEMA` and
+    `REQUEST_SECRET_CONTRACT`;
+  - the limits and defaults `REQUEST_SECRET_NAME_PATTERN`,
+    `REQUEST_SECRET_MAX_ORIGINS` (8), `REQUEST_SECRET_PURPOSE_MAX` (300),
+    `REQUEST_SECRET_PLACEMENTS` and `REQUEST_SECRET_DEFAULT_PLACEMENT`
+    (`bearer`);
+  - `isExactHttpsOrigin`;
+  - the types `RequestSecretInput`, `RequestSecretCall`,
+    `RequestSecretPayload` and `RequestSecretPlacement`.
+
+  The contract is not in `BRIDGE_TOOL_CONTRACTS`: like the Calendar tools,
+  it is pinned per session.
+- `@schlessera/brain-ui-sdk/server`: `BackendBridge.requestSecret?(call)`, the
+  host-owned card. It resolves with `{ name, stored, reason? }` and never
+  with a value. The experimental toolkit helper
+  `handleRequestSecret(input, bridge)` validates the input, refuses when the
+  callback is absent, and composes the tool's text from the name and outcome
+  alone.
+- `@schlessera/brain-ui-sdk/protocol`: `ServerSecretRequest`,
+  `ServerSecretRequestClosed` and `SECRET_CAPTURE_CAPABILITY`. `/schemas`
+  gains `serverSecretRequestSchema` and `serverSecretRequestClosedSchema`.
+  `BrainUiClient`'s `client_hello` declares `secretCapture: true`.
+- `@schlessera/brain-ui-kit`: `SecretCaptureCard` and `secretPlacementLabel`.
+  `SecretCaptureCardProps` takes `name`, `purpose`, `origins`, `placement`,
+  an optional `existing` binding, `onStore(value): Promise<void>` and
+  `onDecline()`. The card is presentational: no client, fetch or store. Its
+  input is masked and never autocompleted, and it is cleared once
+  `onStore` is called.
+- `@schlessera/brain-ui-server`: `createApp` mounts the host secret routes and
+  the capture answer routes, and gives interactive Claude and pi turns
+  `requestSecret` and the per-turn secret relay.
+
 ## UI-kit Google approval lists (additive, 0.46.0, #4212)
 
 `@schlessera/brain-ui-kit` exports two presentational lists for revoking
@@ -1134,6 +1173,30 @@ responses and comments). Each event contains title, formatted `when`,
 location, description and visibility. Existing targets have scope
 `instance`. Updates and deletions accept `compensation` for a separate
 decision. The component offers no standing choice.
+
+## UI-kit Keep in brain
+
+`@schlessera/brain-ui-kit` exports the presentational pieces of the file
+viewer's Keep in brain action (#5704): `ScratchFileNotice` and
+`ScratchFileNoticeProps`, `KeepInBrainForm`, `KeepInBrainFormProps` and
+`KeepInBrainState`, `keepInBrainPath` and `KEEP_IN_BRAIN_SHARE_OPTION`.
+
+- `ScratchFileNotice` takes `onKeep` and an optional `days` (default 7) and
+  renders "Temporary — kept for {days} days" beside a "Keep in brain…" button.
+- `KeepInBrainForm` is controlled: `source` (the scratch path shown), `folder`,
+  `name`, `state`, and the callbacks `onFolderChange`, `onNameChange`,
+  `onKeep`, `onReplace`, `onCancel` and optional `onOpen`. `KeepInBrainState`
+  is `editing`, `saving`, `exists` (offers Replace it, never Keep), `refused`
+  with the host's `message` (an alert; Keep stays available) or `kept` with the
+  `path` and an optional `note` (offers Open when `onOpen` is given, and Done).
+  Enter in either field keeps only where the Keep button would.
+- `keepInBrainPath(folder, name)` joins them, trimming surrounding slashes
+  and spaces; an empty folder is the brain's top level.
+- `KEEP_IN_BRAIN_SHARE_OPTION` is the Share menu entry's `label` and `hint`.
+
+The components fetch nothing and decide nothing: the caller owns the request,
+the refusal text and whether a replace was confirmed. No CLI, MCP or wire
+shape changes; the route is in [the HTTP inventory](../http-api.md#keep-in-brain-internal-0460-5704).
 
 ## UI-kit Google journal calls (additive, 0.46.0, #4216)
 

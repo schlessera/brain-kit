@@ -40,6 +40,8 @@ export const HOST_ONLY_SECRET_ENV: readonly string[] = Object.freeze([
   "BRAIN_UI_GOOGLE_HOME",
   "BRAIN_UI_GOOGLE_TOKEN_KEY",
   "BRAIN_GOOGLE_LEDGER",
+  "BRAIN_UI_SECRETS_HOME",
+  "BRAIN_UI_SECRETS_KEY",
 ]);
 /**
  * Name prefixes no subprocess may receive (#4206, plan
@@ -109,6 +111,9 @@ export const SUBPROCESS_ENV = Object.freeze({
   // The CLI provider relay's socket (#1673). Set by the launcher, which
   // drops any host value; tools inside the worker keep it.
   BRAIN_PROVIDER_RELAY_SOCKET: AGENT,
+  // The secret relay's socket (#5703), likewise: set by the launcher, which
+  // drops any host value; a skill run by pi's bash tool keeps it.
+  BRAIN_SECRET_RELAY_SOCKET: AGENT,
 
   // Credentials and capability keys used by subprocesses.
   // `brain sync` runs the configured agent runner below the brain CLI too.
@@ -150,6 +155,10 @@ export const SUBPROCESS_ENV = Object.freeze({
   BRAIN_UI_GOOGLE_HOME: NONE,
   BRAIN_UI_GOOGLE_TOKEN_KEY: NONE,
   BRAIN_GOOGLE_LEDGER: NONE,
+  // Host-only: the host secret store's home and key (#5703). The host places
+  // a secret on the relay; see HOST_ONLY_SECRET_ENV.
+  BRAIN_UI_SECRETS_HOME: NONE,
+  BRAIN_UI_SECRETS_KEY: NONE,
 
   // Claude profile overrides built by the backend.
   ANTHROPIC_BASE_URL: AGENT,

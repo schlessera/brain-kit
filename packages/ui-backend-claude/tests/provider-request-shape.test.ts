@@ -83,6 +83,40 @@ test("pre-Calendar Claude sessions keep their Gmail roster with or without a sav
   }
 });
 
+// #5703: a session retained before the secret capture card keeps its roster
+// and append, while a session opened now lists the card and its brief.
+test("Claude sessions retained before the secret capture card keep their roster and append", () => {
+  for (const name of ["legacy", "legacy-no-snapshot", "legacy-inherited"]) {
+    const capture = captures[name]!;
+    expect(main(capture).length).toBeGreaterThan(2);
+    for (const exchange of main(capture)) {
+      const names = body(exchange).tools.map((tool: { name: string }) => tool.name);
+      expect(names, `SECRET_RETAINED_ROSTER ${name}`).not.toContain(
+        "mcp__brain-ui__request_secret",
+      );
+      expect(JSON.stringify(system(exchange)), `SECRET_RETAINED_SYSTEM ${name}`).not.toContain(
+        "**Credentials.**",
+      );
+    }
+    // `legacy-inherited` changes its tool search between turns by design; the others hold their tools.
+    if (name !== "legacy-inherited")
+      for (const [a, b] of pairs(capture))
+        identical(body(a).tools, body(b).tools, `SECRET_RETAINED_TOOLS_STABLE ${name}`);
+    expect(JSON.stringify(capture.appends), `SECRET_RETAINED_APPEND ${name}`).not.toContain(
+      "request_secret",
+    );
+  }
+  for (const exchange of main(captures.removed!)) {
+    expect(
+      body(exchange).tools.map((tool: { name: string }) => tool.name),
+      "SECRET_NEW_SESSION_ROSTER",
+    ).toContain("mcp__brain-ui__request_secret");
+    expect(JSON.stringify(system(exchange)), "SECRET_NEW_SESSION_BRIEF").toContain(
+      "**Credentials.**",
+    );
+  }
+});
+
 test("legacy sessions retain SDK inputs and wire tools after metadata and append upgrade", () => {
   const capture = captures.legacy!;
   expect(capture.sessions).toHaveLength(3);
@@ -217,6 +251,7 @@ test("#4325: static core reads survive non-blocking startup and graph discovery 
     "edit_file",
     "apply_staged_changes",
     "brain_read_base",
+    "request_secret",
   ];
   expect(
     first.tools

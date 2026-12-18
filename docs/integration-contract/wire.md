@@ -2950,6 +2950,14 @@ attachment pool, default 1073741824). It is advertised only together with
 `sessionDrafts`. Without the flag a client offers no generic file and keeps
 D52's tab-only track path.
 
+- **Kinds and readers.** `AttachmentKind` is `pdf`, `text`, `track`, `image`,
+  `document`, `archive` or `binary`; `AttachmentReader` is `pdf`, `text`,
+  `track`, `image`, `docx` or `none`. `document`/`docx` (additive, 0.46.0,
+  #5702) is a Word (.docx) document, with media type
+  `application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
+  any other ZIP, a macro-enabled one included, stays `archive`/`none`, and an original stored before 0.46.0
+  keeps the kind it was stored with. Clients keep a value they do not know
+  (see [session handoff](#cross-backend-handoff-additive-61), #5708).
 - **`chat_message.attachmentRefs?: ChatAttachmentReference[]`**, each
   `{ kind: "attachment"; fileId }`, at most 10. The message must carry the
   `draftRef` of the draft the files were uploaded to. The host resolves every
@@ -2970,7 +2978,9 @@ D52's tab-only track path.
   `<brain-attachments>` block. It lists `id`, `name`, `path`
   (`.brain-ui/attachments/<fileId>/<name>`), `kind`, `bytes` and `sha256` for
   each original, and `inline` for images. It says the contents have not been
-  read. Contents are never injected. A validated track is also listed in the
+  read; since 0.46.0 (#5702) a new message's guidance also names Word
+  documents and what of them is not read, while a message recorded earlier
+  keeps its own wording. Contents are never injected. A validated track is also listed in the
   track block, at its attachment path. The block is recorded with the
   message's source and is part of the turn's prompt, so it never changes
   afterwards; Retry requires the same files, still matching, and a message
@@ -3076,6 +3086,37 @@ from those records. Until a session's records arrive, a sent row claims neither
 "read" nor "not read yet".
 
 <a id="markup-requests-additive-0450-3975"></a>
+
+### Secret requests
+
+Since 0.46.0 (#5703), `request_secret` ([MCP](mcp.md#secret-capture-tool))
+shows the masked capture card. Only the request and its close travel on the
+socket; the value never does.
+
+- **`client_hello.capabilities.secretCapture: true`**
+  (`SECRET_CAPTURE_CAPABILITY`) says the connection shows the card and posts
+  the answer. A host asks only when a connection of the turn's principal
+  declared it, and refuses the tool otherwise. The SDK's `BrainUiClient`
+  declares it.
+- **`secret_request`** `{ type: "secret_request", requestId, name, purpose,
+  origins, placement, existing, submitPath, declinePath, sessionId?,
+  turnId? }`.
+  - `existing` is `{ origins, placement, updatedAt }` for a secret the host
+    already holds under that name, which storing replaces. It is null
+    otherwise, and it never holds a value.
+  - `submitPath` is `/secret-requests/<requestId>` and `declinePath` is
+    `/secret-requests/<requestId>/decline`, both relative to the API base.
+  - `requestId` is unguessable (`secret-<uuid>`).
+  - `purpose` is the agent's text. Show it as untrusted.
+- **The answer** is `POST <api base><submitPath>?turnId=<turnId>` with
+  `{ "value" }`, or `POST <api base><declinePath>?turnId=<turnId>`. A refused
+  value leaves the request open, so the card stays up with the route's reason.
+- **`secret_request_closed`** `{ type: "secret_request_closed", requestId,
+  outcome: "stored" | "declined" | "withdrawn", sessionId?, turnId? }` closes
+  the card on every connection that received it. A request is withdrawn when
+  its turn ends or times out. It survives a disconnect, as an ask-user card
+  does: a connection of its principal whose `client_hello` declares
+  `secretCapture` is sent every open `secret_request` again.
 
 ### Markup requests (additive, 0.45.0, #3975)
 

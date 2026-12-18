@@ -1,6 +1,7 @@
 import { FOLLOW_UP_QUEUE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { inTurnAudience, type ClientMessageHandler } from "./context.js";
-import { resendWithheldResolutions } from "../resend.js";
+import { SECRET_CAPTURE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
+import { resendPendingSecrets, resendWithheldResolutions } from "../resend.js";
 
 export const handleClientHello: ClientMessageHandler<"client_hello"> = (
   { host, ws, connection },
@@ -18,6 +19,9 @@ export const handleClientHello: ClientMessageHandler<"client_hello"> = (
   // chat a reconnecting tab shows resumes it, which reads that chat's audit too (#5604 item 67).
   if (connection.capabilities.toolResolution === true)
     resendWithheldResolutions(host, ws, connection.principal.id);
+  // An open secret card (#5703) survived the disconnect: it is shown again once a client says it can show one.
+  if (connection.capabilities[SECRET_CAPTURE_CAPABILITY] === true)
+    resendPendingSecrets(host, ws, connection.principal.id);
   // A client that reloaded or reconnected rebuilds every session's
   // pending follow-ups from these (#1002). An empty queue sends nothing:
   // the client clears its own on each new server_hello.

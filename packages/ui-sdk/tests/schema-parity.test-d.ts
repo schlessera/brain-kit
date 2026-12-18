@@ -154,6 +154,8 @@ interface SchemaProtocol {
   serverLocationRequestSchema: P.ServerLocationRequest;
   serverMaskRequestSchema: P.ServerMaskRequest;
   serverMarkupRequestSchema: P.ServerMarkupRequest;
+  serverSecretRequestSchema: P.ServerSecretRequest;
+  serverSecretRequestClosedSchema: P.ServerSecretRequestClosed;
   serverActivitySnapshotSchema: P.ServerActivitySnapshot;
   serverActivityDeltaSchema: P.ServerActivityDelta;
   serverMessageBlocksSchema: P.ServerMessageBlocks;

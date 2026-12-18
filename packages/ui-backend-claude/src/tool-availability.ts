@@ -46,6 +46,7 @@ const handlers: Record<string, string> = {
   brain_compute_collect: "compute",
   ...Object.fromEntries(Object.values(APIFY_TOOL_NAMES).map((name) => [name, "apify"])),
   read_attachment: "readAttachment",
+  request_secret: "requestSecret",
   ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
   // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
   ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
@@ -59,6 +60,8 @@ const handlers: Record<string, string> = {
 const visual = new Set([
   "request_image_mask",
   "request_image_markup",
+  // The secret capture card needs someone to read it and type (#5703).
+  "request_secret",
   "ask_user_list",
   "ask_user_rank",
   "ask_user_form",

@@ -22,6 +22,7 @@ import {
 import { join, resolve } from "node:path";
 import { workerCommand } from "../src/server/worker-launcher";
 import {
+  CREDENTIALS_NOTE,
   resolveScratchMount,
   resolveWorkspacesMount,
   scanForOutsideLinks,
@@ -603,7 +604,7 @@ describe("worker sandbox writable areas (#1626)", () => {
         // The three places a file can be, with the link rule the reader depends on.
         expect(note).toContain("never link to a file there");
         expect(
-          note.includes("a link in your answer must point into the brain or `.brain/scratch/`"),
+          note.includes("A link in your answer must point into the brain or `.brain/scratch/`"),
         ).toBe(mounts.binds.includes(join(f.brain, ".brain/scratch")));
         expect(note).toContain("**Profile: `strict`.** The brain is read-only here");
         expect(note).toContain("3. **The brain: canonical and versioned.**");
@@ -739,6 +740,23 @@ describe("the sandbox note's wording (#1654)", () => {
   );
 
   test.each(["governed", "strict"] as const)(
+    "%s capabilities say where credentials must not go and what a pasted one means (#5703)",
+    (profile) => {
+      for (const facts of [{}, { egress: true }, { providerKeys: ["ANTHROPIC_API_KEY"] }]) {
+        const note = workerSandboxNote({ ...strict, profile }, facts);
+        expect(note, "CREDENTIALS_NOTE_FIXED_TEXT").toContain(CREDENTIALS_NOTE);
+      }
+      expect(CREDENTIALS_NOTE).toContain(
+        "Never write an API token, password or other credential into the brain, a skill's directory or turn temp, and never put a credential value in a command.",
+      );
+      expect(CREDENTIALS_NOTE).toContain("`$BRAIN_SECRET_RELAY_SOCKET`");
+      expect(CREDENTIALS_NOTE).toContain(
+        "If the owner pastes a credential into the chat, it is in the conversation's history for good: do not use or repeat it; ask the owner to rotate it",
+      );
+    },
+  );
+
+  test.each(["governed", "strict"] as const)(
     "%s capabilities state recorded egress only for a worker routed through its turn proxy",
     (profile) => {
       const routed = workerSandboxNote({ ...strict, profile }, { egress: true });
@@ -772,11 +790,11 @@ describe("the sandbox note's wording (#1654)", () => {
       Write \`workspaces/\` through \`/tmp/brain-worker-areas/workspaces/\`, outside that view; link the repo-relative destination.
       3. **The brain: canonical and versioned.**
 
-      Anything the reader should open goes in \`.brain/scratch/\` and is linked from there: a link in your answer must point into the brain or \`.brain/scratch/\`.
+      A link in your answer must point into the brain or \`.brain/scratch/\`. A file the user will keep or hand on belongs at a brain path. Put it in \`.brain/scratch/\` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.
       The brain's packaged CLI directory \`/srv/ithaca/brain/node_modules/.bin\` is first on PATH.
       The packaged \`brain\` CLI is missing. Install \`@schlessera/brain\` in the brain repository and run \`bun install\` there before using \`brain\` commands.
 
-      **Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys. A \`brain\` command that needs an embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results. Do not look for keys elsewhere; say which provider was unavailable."
+      **Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys. A \`brain\` command that needs an embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results. Do not look for keys elsewhere; say which provider was unavailable. Never write an API token, password or other credential into the brain, a skill's directory or turn temp, and never put a credential value in a command. A skill that needs a third-party token uses one the owner stored on the host, through the secret relay when this turn names it in \`$BRAIN_SECRET_RELAY_SOCKET\` (headers \`x-brain-secret: NAME\` and \`x-brain-secret-origin: <origin>\`); the host adds the value, and no value reaches this worker. If the owner pastes a credential into the chat, it is in the conversation's history for good: do not use or repeat it; ask the owner to rotate it and store the new one on the host."
     `);
   });
 
@@ -801,7 +819,7 @@ describe("the sandbox note's wording (#1654)", () => {
       "Write `.brain/loom/` through `/tmp/brain-worker-areas/scratch/`",
     );
     expect(note, "LINK_RULE_PATH").toContain(
-      "a link in your answer must point into the brain or `.brain/loom/`",
+      "A link in your answer must point into the brain or `.brain/loom/`",
     );
     expect(note, "WORKSPACES_PATH").toContain("There is no `harbour/` directory");
     expect(note).not.toContain(".brain/scratch");
@@ -862,6 +880,16 @@ describe("the sandbox note's wording (#1654)", () => {
     },
   );
 
+  test("the strict note sends a binary or unwritable deliverable to scratch and points to Keep in brain (#5704)", () => {
+    const note = workerSandboxNote(strict).replace(/\s+/g, " ");
+    expect(note, "LINK_RULE_KEEP_BELONGS_IN_BRAIN").toContain(
+      "A file the user will keep or hand on belongs at a brain path.",
+    );
+    expect(note, "LINK_RULE_SCRATCH_FOR_BINARY_OR_READ_ONLY").toContain(
+      "Put it in `.brain/scratch/` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.",
+    );
+  });
+
   test("without a writable scratch area, links may only point into the brain", () => {
     const note = workerSandboxNote({
       ...strict,
@@ -875,7 +903,7 @@ describe("the sandbox note's wording (#1654)", () => {
     });
     expect(note).toContain("A link in your answer must point into the brain.");
     expect(note).toContain("2. **Persistent areas: none writable this turn.**");
-    expect(note).not.toContain("is linked from there");
+    expect(note).not.toContain("Keep in brain");
   });
 
   test("limits are stated as their owners resolved them, and only when given", () => {

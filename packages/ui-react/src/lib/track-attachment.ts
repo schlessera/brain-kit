@@ -49,6 +49,8 @@ const pageList = (ranges: [number, number][]) =>
  */
 export function readCopy(
   entries: readonly AttachmentReadEntry[],
+  /** The original's reader, when known: `no_text` suggests a scan only for a PDF. */
+  reader?: AttachmentFile["reader"],
 ): { text: string; tone: AttachmentRowProps["tone"] } | null {
   if (entries.length === 0) return null;
   if (entries.at(-1)!.outcome === "changed")
@@ -78,8 +80,15 @@ export function readCopy(
     };
   }
   switch (entries.at(-1)!.outcome) {
+    // Only a PDF without text may be a scan; a Word document without text is simply empty (#5702).
     case "no_text":
-      return { text: "no text found \u00b7 may be scanned", tone: "amber" };
+      return {
+        text:
+          reader === undefined || reader === "pdf"
+            ? "no text found \u00b7 may be scanned"
+            : "no text found",
+        tone: "amber",
+      };
     case "encrypted":
       return { text: "couldn't read: password-protected", tone: "amber" };
     case "malformed":
@@ -107,7 +116,7 @@ export function attachmentRowProps(
   // An image reaches the agent as its frame and its original, never through a
   // reader: its row makes no claim about reading (#3155).
   const reads = file.kind === "image" ? undefined : recorded;
-  const read = reads ? readCopy(reads) : null;
+  const read = reads ? readCopy(reads, file.reader) : null;
   if (file.kind === "track" && file.track && !file.trackRejected) {
     const row = trackRowProps({
       ...file.track,
@@ -123,7 +132,11 @@ export function attachmentRowProps(
   const label = file.incomingName || file.name || "Unnamed file";
   const size = Number.isFinite(file.bytes) && file.bytes >= 0 ? trackBytes(file.bytes) : undefined;
   const kind = file.trackRejected ? "Text" : fileKindLabel(file);
-  const readable = file.reader === "pdf" || file.reader === "text" || file.reader === "track";
+  const readable =
+    file.reader === "pdf" ||
+    file.reader === "text" ||
+    file.reader === "track" ||
+    file.reader === "docx";
   const state =
     read?.text ??
     (reads && readable

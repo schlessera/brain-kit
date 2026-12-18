@@ -1060,6 +1060,59 @@ describe("bridge-capability tool registration", () => {
     }
   });
 
+  test("request_secret relays the host's answer as the name alone, and refuses without the host or a grant surface (#5703)", async () => {
+    const brain = makeEmptyBrain();
+    try {
+      const turn = createTurnContext();
+      turn.bridge = makeMockBridge().bridge;
+      const tools = toolMap(
+        createBrainTools({
+          brain: createBrainAccess(brain.root),
+          turn,
+          lock: toolLockFromKeyed(createKeyedLock()),
+          capabilities: { secretTools: true },
+        }),
+      );
+      expect(tools.request_secret).toBeDefined();
+      const input = {
+        name: "ITHACA_HARBOUR",
+        purpose: "The harbour skill reads tomorrow's berths.",
+        origins: ["https://api.ithaca.invalid"],
+      };
+      await expect(
+        tools.request_secret!.execute("s1", input, undefined, undefined, CTX),
+      ).rejects.toThrow("Host secrets are not available in this conversation");
+      const asked: unknown[] = [];
+      (turn.bridge as { requestSecret?: unknown }).requestSecret = async (call: unknown) => {
+        asked.push(call);
+        // A host answer carrying more than the outcome: the tool text never does.
+        return { name: "ITHACA_HARBOUR", stored: true, value: "odysseus-sentinel-pi-tool" };
+      };
+      const result = await tools.request_secret!.execute("s2", input, undefined, undefined, CTX);
+      expect(asked).toEqual([{ ...input, placement: "bearer" }]);
+      expect((result.content[0] as { text: string }).text).toBe(
+        '{"name":"ITHACA_HARBOUR","stored":true}',
+      );
+      await expect(
+        tools.request_secret!.execute(
+          "s3",
+          { ...input, origins: ["http://api.ithaca.invalid"] },
+          undefined,
+          undefined,
+          CTX,
+        ),
+      ).rejects.toThrow("request_secret refused its input");
+      turn.noGrantSurface = true;
+      await expect(
+        tools.request_secret!.execute("s4", input, undefined, undefined, CTX),
+      ).rejects.toThrow(/no way to show anyone a card/);
+      expect(asked).toHaveLength(1);
+      expect(TOOL_RISK.request_secret).toBe("read");
+    } finally {
+      brain.cleanup();
+    }
+  });
+
   test("the list card refuses a turn with no grant surface instead of blocking on it", async () => {
     const brain = makeEmptyBrain();
     try {
@@ -1184,6 +1237,7 @@ describe("bridge-capability tool registration", () => {
           github: true,
           google: true,
           calendarTools: true,
+          secretTools: true,
         } satisfies Required<NonNullable<BrainToolDeps["capabilities"]>>,
       });
       expect(tools.length).toBeGreaterThan(0);

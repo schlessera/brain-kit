@@ -180,6 +180,7 @@ export {
   handleReferenceTool,
   handleComputeTool,
   handleRequestImageMarkup,
+  handleRequestSecret,
   handleShowBlock,
   handleTurnTemp,
   handleWebTool,

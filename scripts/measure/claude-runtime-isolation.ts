@@ -12,14 +12,22 @@
 // model's loopback port: the model, every CLI process and the production
 // backend's worker share one namespace.
 //
-// Under WSL the CLI also reads managed policy from the Windows side, in
-// `/mnt/c/Program Files/ClaudeCode`, which the `--bind / /` root would leave
-// visible. When `/mnt/c/Program Files` exists, the isolation lays an empty
-// tmpfs over it. It masks that parent rather than the policy directory: bwrap
-// creates a missing mount point on the host's own root, and the policy
-// directory is never looked at from outside the namespace. The Windows
-// registry half of that policy, which the CLI reads through `reg.exe`, is not
-// masked.
+// Under WSL the CLI also reads managed policy from the Windows side, which the
+// `--bind / /` root would leave visible: files in
+// `/mnt/c/Program Files/ClaudeCode`, and the registry keys
+// `HKLM\SOFTWARE\Policies\ClaudeCode` and `HKCU\SOFTWARE\Policies\ClaudeCode`,
+// which it queries by running `/mnt/c/Windows/System32/reg.exe`. The isolation
+// lays an empty tmpfs over each of `/mnt/c/Program Files` and
+// `/mnt/c/Windows/System32` that exists (`wslPolicyMasks`). It masks those
+// parents rather than the policy directory or `reg.exe`: bwrap creates a
+// missing mount point on the host's own root, and a tmpfs cannot cover a
+// single file. A CLI that cannot start `reg.exe` treats the registry policy as
+// absent and carries on, as it does on a host without one (#6117).
+//
+// A relaunched script gets its own `TMPDIR` inside the launcher's staged
+// directory, so the temp directories it makes go with that directory when the
+// run ends, even when a forwarded signal ends bwrap and `--die-with-parent`
+// kills the script before its own cleanup runs (#6117).
 //
 // A script never measures outside it. Started by hand it relaunches itself
 // inside (`enterIsolation`); without `bwrap` it refuses before it starts
@@ -85,6 +93,21 @@ const HOST_ETC_KEPT: readonly string[] = [...HOST_ETC_FILES, ...HOST_ETC_DIRS];
 
 /** The WSL directory that holds the Windows-side managed policy directory. */
 export const WSL_PROGRAM_FILES = "/mnt/c/Program Files";
+
+/**
+ * The WSL directory that holds `reg.exe`, which the CLI runs, at this fixed
+ * path, to read the Windows registry's managed policy.
+ */
+export const WSL_SYSTEM32 = "/mnt/c/Windows/System32";
+
+/**
+ * The Windows-side policy paths a Claude CLI process must not see, among
+ * `WSL_PROGRAM_FILES` and `WSL_SYSTEM32`: each that exists. Empty off WSL.
+ * `captureOffline` (`tests/helpers/provider-history.ts`) lays the same masks.
+ */
+export function wslPolicyMasks(exists: (path: string) => boolean): string[] {
+  return [WSL_PROGRAM_FILES, WSL_SYSTEM32].filter((path) => exists(path));
+}
 
 /** The exit status of a run that refused to measure. */
 export const REFUSED = 2;
@@ -349,7 +372,7 @@ export interface IsolationDeps {
   alive(pid: number): boolean;
   /** Calls `handler` with each stopping signal this process receives, until the returned function is called. */
   onSignal(handler: (signal: NodeJS.Signals) => void): () => void;
-  /** Whether `path` exists. Asked only of `WSL_PROGRAM_FILES`. */
+  /** Whether `path` exists. Asked only of `WSL_PROGRAM_FILES` and `WSL_SYSTEM32`. */
   exists(path: string): boolean;
 }
 
@@ -443,8 +466,9 @@ function sweepStaleScratch(deps: IsolationDeps): void {
  * Starts `command`, which runs `script`, again inside the isolation and
  * returns its exit status, or refuses, spawning nothing, when bwrap is
  * missing, this process's network namespace is unreadable, or the argv
- * would not isolate it. A stopping signal is forwarded to the child; its
- * private `/etc` is removed once the child has exited, however it ends.
+ * would not isolate it. A stopping signal is forwarded to the child. The
+ * child's `TMPDIR` is a directory beside its private `/etc`; both are removed
+ * once the child has exited, however it ends.
  */
 export async function relaunchIsolated(
   script: string,
@@ -470,15 +494,20 @@ export async function relaunchIsolated(
     scratch = mkdtempSync(join(deps.scratchRoot(), `${SCRATCH_PREFIX}${deps.pid}-`));
     const nonce = randomUUID();
     const cwd = deps.cwd();
-    const masks = deps.exists(WSL_PROGRAM_FILES) ? [WSL_PROGRAM_FILES] : [];
+    const masks = wslPolicyMasks(deps.exists);
     const etc = stagePrivateEtc(scratch, nonce, launcherNetns);
+    const temp = join(scratch, "tmp");
+    mkdirSync(temp);
     const argv = isolatedArgv(bwrap, etc, cwd, command, masks);
     const problem = isolationArgvProblem(argv, masks);
     if (problem) {
       deps.log(isolationRefusal(script, problem));
       return REFUSED;
     }
-    child = deps.spawn(argv, { cwd, env: { ...deps.view.env, [ISOLATION_ENV]: nonce } });
+    child = deps.spawn(argv, {
+      cwd,
+      env: { ...deps.view.env, [ISOLATION_ENV]: nonce, TMPDIR: temp },
+    });
     return await child.exited;
   } finally {
     stopForwarding();

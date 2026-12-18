@@ -186,6 +186,8 @@ import type {
   ServerLocationRequest,
   ServerMaskRequest,
   ServerMarkupRequest,
+  ServerSecretRequest,
+  ServerSecretRequestClosed,
   ServerMessage,
   ServerChatRetired,
   DialogueEvidence,
@@ -2766,6 +2768,36 @@ export const serverMarkupRequestSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<ServerMarkupRequest>;
 
+export const serverSecretRequestSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("secret_request"),
+    requestId: z.string().max(MAX_ID_CHARS),
+    name: z.string().max(64),
+    purpose: z.string().max(1024),
+    origins: z.array(z.string().max(2048)).max(8),
+    placement: z.string().max(64),
+    existing: z
+      .looseObject({
+        origins: z.array(z.string().max(2048)).max(8),
+        placement: z.string().max(64),
+        updatedAt: z.string().max(64),
+      })
+      .nullable(),
+    submitPath: z.string().max(1024),
+    declinePath: z.string().max(1024),
+    ...sessionScoped,
+  }),
+) satisfies z.ZodType<ServerSecretRequest>;
+
+export const serverSecretRequestClosedSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("secret_request_closed"),
+    requestId: z.string().max(MAX_ID_CHARS),
+    outcome: z.enum(["stored", "declined", "withdrawn"]),
+    ...sessionScoped,
+  }),
+) satisfies z.ZodType<ServerSecretRequestClosed>;
+
 const activitySpanSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     spanId: id,
@@ -3908,6 +3940,8 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverLocationRequestSchema,
     serverMaskRequestSchema,
     serverMarkupRequestSchema,
+    serverSecretRequestSchema,
+    serverSecretRequestClosedSchema,
     serverActivitySnapshotSchema,
     serverActivityDeltaSchema,
     serverMessageBlocksSchema,
@@ -3967,6 +4001,8 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   location_request: serverLocationRequestSchema,
   mask_request: serverMaskRequestSchema,
   markup_request: serverMarkupRequestSchema,
+  secret_request: serverSecretRequestSchema,
+  secret_request_closed: serverSecretRequestClosedSchema,
   activity_snapshot: serverActivitySnapshotSchema,
   activity_delta: serverActivityDeltaSchema,
   message_blocks: serverMessageBlocksSchema,

@@ -93,6 +93,7 @@ export const STABLE_BRIDGE_ROSTER = [
   "reference_worktree",
   "request_image_markup",
   "request_image_mask",
+  "request_secret",
   "resolve_action",
   "show_block",
   "turn_temp",

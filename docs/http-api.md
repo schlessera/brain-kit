@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 240 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 246 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -97,6 +97,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
 | GET | `/api/files/html` | I | Serve an HTML file for the sandboxed, script-running preview | React file viewer iframe and "Open in new tab" link (#1084); browser-rendered UI transport. Its isolation headers are specified below. |
+| POST | `/api/files/keep` | I | Copy one scratch file to a brain path the owner chose | Owner-only Keep in brain (#5704) in the file viewer; paired UI transport. Its authority, refusals and write path are specified below. |
 | GET | `/api/files/links` | I | Discover sharing or list active links | Owner-only Files controls. |
 | POST | `/api/files/links` | I | Publish one reviewed HTML snapshot | Owner-only Files confirmation. |
 | DELETE | `/api/files/links/:id` | I | Revoke a public link | Owner-only Files controls, independent of the source file. |
@@ -244,6 +245,11 @@ client code has a gap. Source owners are listed after the table.
 | DELETE | `/api/voice/personas/:id` | S | Delete a persona at its current revision | Human owner/ambient only; a selected persona's selection becomes Standard first. |
 | GET | `/api/settings/voice` | S | Read the live-service default and the live persona selection, each with its revision | Human owner/ambient only; independent of the model and dictation defaults. |
 | PUT | `/api/settings/voice` | S | Save the live-service default and/or the live persona selection at their revisions | Owner human session or ambient human only, 403 empty body otherwise; stale writes return 409 `LIVE_SETTINGS_CHANGED` or `LIVE_PERSONA_CHANGED`. |
+| GET | `/api/secrets` | S | List the host secret store's status and each secret's name, bound origins, placement and timestamps; never a value | Host owner only (never a proxy user or delegated agent) (#5703); `private, no-store`. See [host secrets](integration-contract/http.md#host-secrets). |
+| PUT | `/api/secrets/:name` | S | Create or replace a host secret, or narrow an existing secret's origins without its value | Host owner only (never a proxy user or delegated agent), exact Origin; widening without the value is 409 `value_required`; an unusable store is 503. |
+| DELETE | `/api/secrets/:name` | S | Delete a host secret | Host owner only (never a proxy user or delegated agent), exact Origin; 404 `not_found`. |
+| POST | `/api/secret-requests/:requestId` | S | Store the value the owner entered on an open `secret_request` card | Secret capture card (#5703); the request's own principal and turn, human owner/ambient only, exact Origin, `{ "value" }` JSON; a refused value leaves the card open; the response and the tool result never hold the value. |
+| POST | `/api/secret-requests/:requestId/decline` | S | Decline an open `secret_request` card | Secret capture card (#5703); the request's own principal and turn, exact Origin; the tool answers `stored: false`. |
 | GET | `/api/voice/providers` | S | Read registered dictation providers and effective selection; never mint | Authenticated discovery, no-store. |
 | GET | `/api/voice/dictation/settings` | S | Read brain-wide dictation choice, SMART mode and revision | Independent of live conversation settings. |
 | PUT | `/api/voice/dictation/settings` | S | Save dictation choice with If-Match revision | Human owner/ambient only; stale writes never overwrite. |
@@ -273,7 +279,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 240 declared endpoints are mounted regardless of backend, renderer or
+All 246 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -1312,8 +1318,13 @@ counting and hashing them, detects the kind from the stored bytes and
 publishes the file read-only at `.brain-ui/attachments/<fileId>/<name>` by one
 atomic rename. Detection is by signature first (`%PDF-`; JPEG, PNG, GIF,
 WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR), then strict UTF-8 text, then the shared
-track parser for text up to 20 MiB. Anything else is `binary`. A name or MIME
-type is only a hint: it never makes a file a track or a PDF.
+track parser for text up to 20 MiB. Anything else is `binary`. A ZIP whose
+central directory names both `[Content_Types].xml` and `word/document.xml` is
+a Word document (`kind: "document"`, `reader: "docx"`, since 0.46.0, #5702);
+detection reads at most 4,096 directory entries and 1 MiB of directory, never
+inflates a member, and leaves any other ZIP an `archive`, including a
+macro-enabled package that names a VBA project part. A name or MIME
+type is only a hint: it never makes a file a track, a PDF or a document.
 `trackRejected: true` says a track hint did not parse. Upload never claims the
 contents were read.
 
@@ -1739,6 +1750,60 @@ recipients to read in full. Its scripts can navigate the tab, including to a
 destination carrying the link, its contents or text entered into the page.
 Anyone with the URL can forward it. Revocation stops future access and cannot
 erase copies someone has already saved.
+
+<a id="keep-in-brain-internal-0460-5704"></a>
+
+## Keep in brain (internal, 0.46.0, #5704)
+
+`POST /api/files/keep` is protected, internal UI transport for the file
+viewer's Keep in brain action: its payload carries no independent-client
+guarantee, but its authority, refusals and write path are pinned by
+`packages/ui-server/tests/scratch-keep.test.ts`.
+
+- Only the host's owner may call it (`requireHostOwner`, the public-link
+  routes' rule); a delegated agent, a proxy user or no principal gets 403.
+  The body is JSON `{ source, destination, replace? }` up to 8 KiB; an unknown
+  field is 400 `invalid_request`. Responses send `Cache-Control: no-store`.
+- `source` is a repo-relative path under `.brain/scratch/`, reached without
+  following a link, of a regular file no larger than 25 MiB (26,214,400
+  bytes). Anything else is refused: 400 `source_not_scratch`, 404
+  `source_missing` (a pruned file), 422 `source_not_file` (a link, a folder,
+  a FIFO or a device) or 413 `source_too_large` with `limit`.
+- `destination` is a repo-relative brain path. It is refused with 422 when it
+  leaves the brain (`destination_outside_brain`), is malformed
+  (`destination_invalid`), lies under `.brain/`, `.brain-ui/`, `.brain-index/`,
+  `.brain-cache/`, `workspaces/` or `context/hygiene/` (`destination_brain_internal`, the
+  locations the media review's Keep a permanent copy also refuses), or under any `.git` folder at any depth (the brain's own or a nested checkout's, which the change journal does not record), a root
+  `.env*` name, any `PROTECTED_TIER_A` or `PROTECTED_TIER_B` entry or the
+  policy's `protect` entries (`destination_protected`, compared without
+  case; the `protect` entries come from the policy reader turns are admitted
+  with, so an invalid edit keeps the last valid policy's entries). A link anywhere on the path is `destination_symlink`; a file where a
+  folder belongs is `destination_parent_not_folder`; a folder or other
+  non-file at the destination is `destination_not_file`.
+- An existing regular file at `destination` is 409 `destination_exists`
+  unless `replace: true`, which the viewer sends only after the owner
+  confirms; the existing file is never read to decide this. A file the change
+  journal cannot retain before it is replaced (over its 64 MiB recovery copy
+  bound, or kept only as facts) is 422 `destination_not_retainable` and is
+  left as it is. A change under the write is 409 `destination_changed`.
+- The write holds the writer gate exclusively, as the media review effects
+  do, then the brain and git locks. It waits at most 15 seconds for the gate
+  and is otherwise 503 `busy`. A user journal turn with the owner's principal
+  covers the destination; a replaced file's pre-image is retained first, and
+  a journal that cannot record it is 503 `journal_unavailable`. The copy is
+  written beside the destination and linked into place (a rename when
+  replacing), then observed and the turn finished. It is not committed by the
+  route: it is a working-tree change like any other owner edit. The next
+  `brain sync` commits a text file such as Markdown or HTML, and holds a media
+  file (an image, a PDF) or one over the tracked-size limit for media review,
+  as it does any new media file, until the owner tracks it there. A Markdown
+  copy is indexed after the locks are released; the answer waits at most 20
+  seconds for that index, which carries on if it takes longer.
+- Success is 201 `{ path, bytes, sha256, replaced, journal, indexed }`, where
+  `journal` is `recorded` or `incomplete` and `indexed` is a boolean for
+  Markdown (`false` when the index failed or had not finished within the
+  bound) and `null` otherwise. Every refusal is `{ error, message }` and
+  writes nothing.
 
 <a id="gmail-message-body-internal-0460-4207"></a>
 
