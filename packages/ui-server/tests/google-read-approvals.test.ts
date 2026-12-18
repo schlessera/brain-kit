@@ -5225,6 +5225,11 @@ test("a thread read the owner denied answers approval_denied, never brain_busy, 
     h.answers().map((params) => params.name),
     "LABELS_HELD_NO_LABEL_LIST_ANSWER",
   ).toEqual(["get_thread"]);
+  // A read that refused gave no answer without label names: the host's log says nothing of one.
+  expect(
+    h.reports.filter((line) => line.includes("without label names")),
+    "LABELS_HELD_REFUSED_READ_NOT_RECORDED_UNNAMED",
+  ).toEqual([]);
   held.release();
 });
 
