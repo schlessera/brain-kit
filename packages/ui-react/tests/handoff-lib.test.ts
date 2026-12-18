@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HANDOFF_MAX_CHARS } from "@schlessera/brain-ui-sdk/protocol";
+import { HANDOFF_MAX_CHARS, HANDOFF_UNANSWERED_NOTE } from "@schlessera/brain-ui-sdk/protocol";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 import {
   countTurns,
@@ -337,5 +337,42 @@ describe("suggested references", () => {
   test("at most eight", () => {
     const text = Array.from({ length: 12 }, (_, i) => `notes/n${i}.md`).join(" ");
     expect(suggestedReferences([msg("user", text)])).toHaveLength(8);
+  });
+});
+
+describe("a source chat that still awaits an answer (#5691)", () => {
+  const awaiting = (awaitingNow: boolean) =>
+    msg("assistant", "Before we sail, one question.", {
+      askUserExchanges: [
+        {
+          requestId: "toolu_harbour",
+          questions: [
+            {
+              question: "Which harbour first?",
+              header: "Harbour",
+              multiSelect: false,
+              options: [
+                { label: "Ithaca", description: "Home" },
+                { label: "Pylos", description: "Nestor’s court" },
+              ],
+            },
+          ],
+          deferred: true,
+          ...(awaitingNow ? { awaiting: true as const } : { terminal: true as const }),
+        },
+      ],
+    });
+
+  test("the no-model draft ends with the fixed note, within the limit, quoting no question", () => {
+    const draft = deterministicDraft([msg("user", "x".repeat(5000)), awaiting(true)]);
+    expect(draft.endsWith(`\n\n${HANDOFF_UNANSWERED_NOTE}`)).toBe(true);
+    expect(draft.length).toBeLessThanOrEqual(HANDOFF_MAX_CHARS);
+    expect(draft).not.toContain("Which harbour");
+  });
+
+  test("a question that no longer awaits adds nothing", () => {
+    expect(deterministicDraft([msg("user", "Sail"), awaiting(false)])).not.toContain(
+      HANDOFF_UNANSWERED_NOTE,
+    );
   });
 });

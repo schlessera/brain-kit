@@ -636,6 +636,18 @@ describe("a question not answered within its grace window", () => {
     expect(f.prompts[1]).toContain("Sail on without me");
   });
 
+  test("a message sent while a deferrable question is still in its window waits for the next turn", async () => {
+    const followUps: string[] = [];
+    const f = await started("ask_user_list", ["req-1", null], { deferrable: true }, { followUps });
+    // The question is still in its window: nothing deferred yet.
+    expect(f.host.coordinator.pendingAsk("req-1")).toBeDefined();
+    await f.send({ type: "chat_message", text: "Pack the wine too", sessionId: "s1" });
+    expect(followUps, "NOT_JOINED_DURING_THE_WINDOW").toEqual([]);
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 2);
+    expect(f.prompts[1]).toContain("Pack the wine too");
+  });
+
   test("a deleted chat's awaiting question is ended: never re-sent or answerable", async () => {
     const f = await started("ask_user", ["req-1"], { deferrable: true });
     clock.pass();

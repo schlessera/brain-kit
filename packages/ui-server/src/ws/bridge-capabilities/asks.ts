@@ -77,12 +77,14 @@ export function createAsks(
         const remaining = turn.deadlineAt === undefined ? Infinity : turn.deadlineAt - Date.now();
         const headroom = Math.min(ASK_DEFERRAL_HEADROOM_MS, host.turnTimeoutMs / 4);
         const window = Math.max(0, Math.min(host.askGraceMs, remaining - headroom));
+        // From now on this turn may end refusing every tool: no message joins
+        // it natively, even while the question is still in its window.
+        turn.deferredTurnId = turnId;
         timer = setTimeout(() => {
           timer = undefined;
           const pending = coordinator.pendingAsk(requestId);
           if (!pending || pending.entry.turn !== turn || pending.entry.turnId !== turnId) return;
           if (turn.turnId !== turnId || !coordinator.deferAsk(pending)) return;
-          turn.deferredTurnId = turnId;
           resolve({ deferred: true });
         }, window);
       },

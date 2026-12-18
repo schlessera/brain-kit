@@ -81,7 +81,9 @@ do. `ServerAskUserRequest` and its three siblings gain `awaiting?: true`
 `createApp` and `WsHostOptions` take an optional `askGraceMs` (default
 `ASK_GRACE_WINDOW_MS`; tests shorten it, as they do `turnTimeoutMs`), and
 `WsHost` exposes it. `@schlessera/brain-ui-react`'s `AskUserExchange` gains
-`deferred?: true` and `awaiting?: true`.
+`deferred?: true` and `awaiting?: true`. `@schlessera/brain-ui-sdk/protocol`
+adds `HANDOFF_UNANSWERED_NOTE`, the fixed sentence both the drafted and the
+no-model handoff draft end with while the source chat awaits an answer.
 
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 

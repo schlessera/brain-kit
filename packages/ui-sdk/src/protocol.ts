@@ -520,6 +520,14 @@ export interface ClientChatMessage {
 
 /** Most characters a reviewed handoff summary may carry (#61). */
 export const HANDOFF_MAX_CHARS = 4000;
+
+/**
+ * What a handoff draft ends with when its source chat still awaits the answer
+ * to a deferred question (#5691): fixed words that quote nothing. The
+ * question does not move with the handoff.
+ */
+export const HANDOFF_UNANSWERED_NOTE =
+  "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
 /** Most brain files a handoff may reference (#61). */
 export const HANDOFF_MAX_REFERENCES = 8;
 /** Settled messages the deterministic fallback draft is built from (#61). */

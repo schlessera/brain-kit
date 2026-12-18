@@ -254,9 +254,9 @@ export interface TurnFields {
   /** When the host's hard limit ends the CURRENT turn: a deferrable ask's window ends before it (#5691). */
   deadlineAt?: number;
   /**
-   * The turn in which an ask deferred its answer (#5691). That turn refuses
-   * every further tool call, so no message joins it natively: one sent now
-   * runs as the next turn.
+   * The turn in which a deferrable ask opened (#5691). If it defers, that
+   * turn refuses every further tool call, so from the ask on no message joins
+   * it natively: one sent meanwhile runs as the next turn.
    */
   deferredTurnId?: string;
   /** True only while the backend owns this turn; preparation cannot accept live injection. */

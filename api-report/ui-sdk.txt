@@ -252,6 +252,7 @@ export "." (./src/index.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_UNANSWERED_NOTE
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1196,6 +1197,7 @@ export "./client" (./src/client/index.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_UNANSWERED_NOTE
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -2292,6 +2294,7 @@ export "./protocol" (./src/protocol.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_UNANSWERED_NOTE
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -3551,6 +3554,7 @@ export "./server" (./src/server/index.ts)
   HANDOFF_RETRIED_HEADING
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
+  HANDOFF_UNANSWERED_NOTE
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -16279,6 +16283,8 @@ signatures (every public export and the types it is made of)
     const HANDOFF_RETRY_CAPABILITY: "handoffRetry";
   HANDOFF_RETRY_NOT_FIRST (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_RETRY_NOT_FIRST: "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
+  HANDOFF_UNANSWERED_NOTE (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)

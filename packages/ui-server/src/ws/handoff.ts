@@ -37,6 +37,7 @@
  */
 import { stat } from "node:fs/promises";
 import {
+  HANDOFF_UNANSWERED_NOTE,
   composeHandoffText,
   composeRetriedHandoffText,
   HANDOFF_MAX_CHARS,
@@ -765,10 +766,6 @@ export function cancelHandoffPreparation(host: WsHost, handoffId: string, owner:
   const preparation = host.coordinator.handoffPreparations.get(handoffId);
   if (preparation && preparation.owner === owner) preparation.abort.abort();
 }
-
-/** What a handoff draft adds when its source still awaits an answer (#5691). */
-export const HANDOFF_UNANSWERED_NOTE =
-  "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
 
 /**
  * Draft a handoff summary with one run on the source session's backend.
