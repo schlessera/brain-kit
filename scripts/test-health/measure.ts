@@ -121,6 +121,8 @@ export function runsFor(
   return Math.max(2, Math.min(requested, Math.floor(budgetSeconds / costSeconds)));
 }
 
+const ENDURANCE_PROJECT = "ui-react-endurance";
+
 export async function measure(options: MeasureOptions): Promise<MeasureResult> {
   const files: FileMeasure[] = [];
   for (const file of options.files) {
@@ -215,15 +217,19 @@ export async function measure(options: MeasureOptions): Promise<MeasureResult> {
   }
 
   let together: MeasureResult["together"] = null;
-  if (options.together && options.files.length > 1) {
-    const projects = [
-      ...new Set(options.files.flatMap((file) => options.projects?.get(file) ?? [])),
-    ];
+  // Endurance runs from its own Vitest config, so it never shares a browser with
+  // another project and `scripts/visual.mjs` refuses to mix it in: it sits out
+  // the together pass, measured alone above.
+  const company = options.files.filter(
+    (file) => !(options.projects?.get(file) ?? []).includes(ENDURANCE_PROJECT),
+  );
+  if (options.together && company.length > 1) {
+    const projects = [...new Set(company.flatMap((file) => options.projects?.get(file) ?? []))];
     const outputs: RunOutput[] = [];
     for (let index = 0; index < Math.min(3, options.runs); index++)
       outputs.push(
         await options.runner({
-          files: options.files,
+          files: company,
           projects: projects.length ? projects : undefined,
         }),
       );

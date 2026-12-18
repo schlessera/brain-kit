@@ -258,6 +258,38 @@ describe("measuring repeated runs", () => {
     expect(result.together).toEqual({ runs: 2, failures: 2, failingCases: [`${SAILS} > reefs`] });
   });
 
+  test("endurance sits out the together pass, which its own config cannot share", async () => {
+    const RECORDINGS = "packages/ui-react/tests/browser/recordings.endurance.tsx";
+    const LAYOUT = "packages/ui-react/tests/browser/recordings.offline.tsx";
+    const POINTER = "packages/ui-react/tests/browser/recordings-tray.pointer.tsx";
+    const requests: { files: string[]; projects?: string[] }[] = [];
+    const runner = scripted((request) => {
+      requests.push({
+        files: [...request.files],
+        projects: request.projects && [...request.projects],
+      });
+      return pass();
+    });
+    const projects = new Map([
+      [RECORDINGS, ["ui-react-endurance"]],
+      [LAYOUT, ["ui-react-layout-b"]],
+      [POINTER, ["rail-fine", "rail-coarse"]],
+    ]);
+    const result = await measure({
+      files: [RECORDINGS, LAYOUT, POINTER],
+      projects,
+      runner,
+      runs: 1,
+      together: true,
+    });
+    const together = requests.filter((request) => request.files.length > 1);
+    expect(together).toEqual([
+      { files: [LAYOUT, POINTER], projects: ["ui-react-layout-b", "rail-fine", "rail-coarse"] },
+    ]);
+    expect(requests.some((request) => request.projects?.includes("ui-react-endurance"))).toBe(true);
+    expect(result.together).toEqual({ runs: 1, failures: 0, failingCases: [] });
+  });
+
   test("a case that passes without executing an assertion is reported, and a skipped one separately", async () => {
     const cases: CaseResult[] = [
       { file: OARS, name: "rows", state: "passed", ms: 2, assertions: 0 },
