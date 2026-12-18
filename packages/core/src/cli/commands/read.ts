@@ -16,8 +16,10 @@ const HELP = `brain read <path> — print a document (frontmatter included)
                           very many headings make the outline larger
 
 Headings are matched on their visible text, ignoring case; when two match,
-the first is used. With neither flag the whole file is printed, however long
-it is.`;
+the first is used. With no equal heading, a label that leads one heading up
+to a boundary selects it: J for "J. Logistics", not "Jobs"; a label leading
+several different headings is an error naming them. With neither flag the
+whole file is printed, however long it is.`;
 
 export const readCommand: CoreCommand = {
   summary: "Read and print a document from the brain",

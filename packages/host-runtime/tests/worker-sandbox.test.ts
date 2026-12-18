@@ -603,7 +603,7 @@ describe("worker sandbox writable areas (#1626)", () => {
         // The three places a file can be, with the link rule the reader depends on.
         expect(note).toContain("never link to a file there");
         expect(
-          note.includes("a link in your answer must point into the brain or `.brain/scratch/`"),
+          note.includes("A link in your answer must point into the brain or `.brain/scratch/`"),
         ).toBe(mounts.binds.includes(join(f.brain, ".brain/scratch")));
         expect(note).toContain("**Profile: `strict`.** The brain is read-only here");
         expect(note).toContain("3. **The brain: canonical and versioned.**");
@@ -746,6 +746,10 @@ describe("the sandbox note's wording (#1654)", () => {
         "Network access goes through this turn's host proxy",
       );
       expect(routed).not.toContain("Egress is unrecorded");
+      // #5705: video goes through the relay only when the video module provides a command.
+      expect(routed, "RELAY_NOTE_VIDEO_NEEDS_MODULE").toContain(
+        "Gemini embeddings and completions (video included, for `brain video watch` when the video module is enabled)",
+      );
       const unrouted = workerSandboxNote({ ...strict, profile });
       expect(unrouted, "EGRESS_NOTE_UNROUTED_CLAIMS_NOTHING").not.toContain("host proxy");
       if (profile === "governed") expect(unrouted).toContain("Egress is unrecorded");
@@ -768,7 +772,7 @@ describe("the sandbox note's wording (#1654)", () => {
       Write \`workspaces/\` through \`/tmp/brain-worker-areas/workspaces/\`, outside that view; link the repo-relative destination.
       3. **The brain: canonical and versioned.**
 
-      Anything the reader should open goes in \`.brain/scratch/\` and is linked from there: a link in your answer must point into the brain or \`.brain/scratch/\`.
+      A link in your answer must point into the brain or \`.brain/scratch/\`. A file the user will keep or hand on belongs at a brain path. Put it in \`.brain/scratch/\` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.
       The brain's packaged CLI directory \`/srv/ithaca/brain/node_modules/.bin\` is first on PATH.
       The packaged \`brain\` CLI is missing. Install \`@schlessera/brain\` in the brain repository and run \`bun install\` there before using \`brain\` commands.
 
@@ -797,7 +801,7 @@ describe("the sandbox note's wording (#1654)", () => {
       "Write `.brain/loom/` through `/tmp/brain-worker-areas/scratch/`",
     );
     expect(note, "LINK_RULE_PATH").toContain(
-      "a link in your answer must point into the brain or `.brain/loom/`",
+      "A link in your answer must point into the brain or `.brain/loom/`",
     );
     expect(note, "WORKSPACES_PATH").toContain("There is no `harbour/` directory");
     expect(note).not.toContain(".brain/scratch");
@@ -858,6 +862,16 @@ describe("the sandbox note's wording (#1654)", () => {
     },
   );
 
+  test("the strict note sends a binary or unwritable deliverable to scratch and points to Keep in brain (#5704)", () => {
+    const note = workerSandboxNote(strict).replace(/\s+/g, " ");
+    expect(note, "LINK_RULE_KEEP_BELONGS_IN_BRAIN").toContain(
+      "A file the user will keep or hand on belongs at a brain path.",
+    );
+    expect(note, "LINK_RULE_SCRATCH_FOR_BINARY_OR_READ_ONLY").toContain(
+      "Put it in `.brain/scratch/` only when it is a preview, share-and-forget output or work in progress a later answer in this conversation needs, or when you cannot write it in the brain (a binary file, or a read-only brain); then link it there and tell the user to use **Keep in brain…** in the file viewer to keep it.",
+    );
+  });
+
   test("without a writable scratch area, links may only point into the brain", () => {
     const note = workerSandboxNote({
       ...strict,
@@ -871,7 +885,7 @@ describe("the sandbox note's wording (#1654)", () => {
     });
     expect(note).toContain("A link in your answer must point into the brain.");
     expect(note).toContain("2. **Persistent areas: none writable this turn.**");
-    expect(note).not.toContain("is linked from there");
+    expect(note).not.toContain("Keep in brain");
   });
 
   test("limits are stated as their owners resolved them, and only when given", () => {

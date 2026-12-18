@@ -854,6 +854,16 @@ worker reads the mirror through a Git URL rewrite without any credential. See
 [the package API component](integration-contract/package-api.md#module-repositories).
 This ships in a minor; no breaking ruling is required.
 
+## First-party module catalogue (additive, 0.46.0, #5705)
+
+`brain module list --json` adds `catalogue: [{ key, description, install }]`:
+the first-party modules the brain neither declares in `package.json` nor
+configures, from a static table in core. `install` is addressed to the brain's
+owner. `enabled` and `available` are unchanged, and human output does not show
+the catalogue. The hosted system prompt gains one fixed line pointing at this
+key. See [the CLI component](integration-contract/cli.md). This ships in a
+minor; no breaking ruling is required.
+
 ## Module GitHub relay (additive, 0.45.0, #4259)
 
 A module cron job granted a GitHub repository reaches its API through a per-run
