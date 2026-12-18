@@ -1532,7 +1532,9 @@ the optional new `BackendBridge.apify(call)`; without it the tool refuses as
 `provider_disabled`. The host binds principal, session, turn, posture and
 approvals; a backend sends the parsed input only. Names, schemas and the
 envelope are documented in [the MCP component](mcp.md#apify-tools-additive-0450-3162).
-Both first-party backends register the tools in every interactive session.
+Both first-party backends register the tools in every interactive session
+(since 0.46.0, #6503, a new Claude session only when the host held
+`APIFY_TOKEN` when it was created: [per-deployment capabilities](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)).
 
 ## Host GitHub tools (additive, 0.45.0, #3797)
 
@@ -7877,7 +7879,8 @@ signature reaches.
 With it, the brief gains one fixed bullet that sends GitHub through those
 tools; without it, the output is unchanged. Both first-party backends pass it
 for every interactive session, so a new session's retained append contains
-the bullet. A session retained earlier keeps its append byte for byte. The
+the bullet (since 0.46.0, #6503, a new Claude session only when the host held
+`BRAIN_UI_GITHUB_TOOLS_TOKEN` when it was created: [per-deployment capabilities](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)). A session retained earlier keeps its append byte for byte. The
 same-commit API report records the additive types. See
 [the MCP component](mcp.md#raw-connections-to-githubs-api-0450-3799).
 
