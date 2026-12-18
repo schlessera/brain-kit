@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentType } from "react";
 import { Button, Overlay } from "@schlessera/brain-ui-kit";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useBrainUiRoot } from "../../root-context.js";
+import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { openModal } from "../../lib/destination-start.js";
 import { eagerLazyChunk, isStaleChunk, markReload } from "../../lib/lazy-chunk.js";
 import { ErrorBoundary } from "./error-boundary.js";
@@ -28,7 +29,16 @@ export function createLazyDesktopPalette(
     const root = useBrainUiRoot();
     const [everOpened, setEverOpened] = useState(open);
     const [loadFailed, setLoadFailed] = useState(false);
-    if (open && !everOpened) {
+    // Below 480 there is no palette. The shell clears a programmatic open
+    // itself instead of leaving it to the deferred body, whose chunk may not
+    // have loaded yet (or cannot load offline): until then the store would
+    // report an open palette on a phone, and a failed load would draw its
+    // error dialog there.
+    const eligible = useMediaQuery("(min-width: 480px)");
+    useEffect(() => {
+      if (open && !eligible) root.stores.ui.getState().setPaletteOpen(false);
+    }, [open, eligible, root]);
+    if (open && eligible && !everOpened) {
       setEverOpened(true);
       if (loadFailed) setLoadFailed(false);
     } else if (!open && loadFailed) {
