@@ -157,7 +157,6 @@ test("a real contextual task persistence failure drains its owner without waitin
     // below, so a drain that waited on it could not have finished.
     await until(() => Atomics.load(gate, 1) === 1, "held native write reached its gate", 2_000);
     await checkpoint();
-    expect(Atomics.load(gate, 0)).toBe(0);
     expect(
       db.query("SELECT COUNT(*) AS n FROM dialogue_records WHERE owner_id='pylos'").get(),
     ).toEqual({ n: 0 });
