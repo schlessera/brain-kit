@@ -5258,7 +5258,7 @@ for (const cause of ["denied", "held"] as const)
       h.reports.filter((line) => line.includes("without label names")),
       `LABELS_FAILED_RECORDED ${cause}`,
     ).toEqual([
-      `Gmail answered without label names: the label list could not be read (${
+      `Gmail brain_google_gmail_read answered without label names: the label list could not be read (${
         cause === "denied" ? "approval_denied/approval" : "unavailable/brain_busy"
       })`,
     ]);

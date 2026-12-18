@@ -976,6 +976,8 @@ type GoogleCallContext = {
   sent?: number;
   /** The call's write engine already wrote its log line (#6013): `call` writes none of its own. */
   logged?: true;
+  /** Why the call's label list could not be read, so a result it returns names no labels (#6121). */
+  unnamed?: GoogleError;
   /**
    * The failure the call's refusal stands for and what its HTTP answer showed (#6059): Google's status, or an
    * oversized answer's bytes. A read call's is the read its refusal came from (`run`, #6073), never a read beside it;
@@ -1214,19 +1216,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   // Replacing a token file by hand outside brain google connect is unsupported:
   // restart the server or wait for both the label and cursor lifetimes to pass.
   const clients = new Map<string, { connection: GoogleConnection; transport: GoogleMcpClient }>();
-  // A read or search that answers without label names, because its label list could not be read, says so in the host's
-  // log (#6121): the answer keeps its shape, and its audit line already records the list's approval when one was asked.
+  // A label list that could not be read is kept with its call (#6121), whose answer then names no labels: a call that
+  // returns says so in the host's log as it returns (`unnamed`). The answer keeps its shape.
   const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
-    createGmailReads(now, labelTtl, undefined, (failure) =>
-      report(
-        () =>
-          `Gmail answered without label names: the label list could not be read (${failure.code}/${
-            failure.reason !== null && /^[a-z0-9_]{1,64}$/.test(failure.reason)
-              ? failure.reason
-              : "unlisted"
-          })`,
-      ),
-    );
+    createGmailReads(now, labelTtl, undefined, (failure) => {
+      const scope = approvalScope.getStore();
+      if (scope) scope.unnamed ??= failure;
+    });
   /**
    * What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. A refusal
    * made from another (`googleRefusalOrigin`, #6112) stands for the request that one does.
@@ -2767,6 +2763,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (confirmsCalendarChange(final, flight))
             return settled(released(final), operation(), callScope);
         }
+        // A result whose label list could not be read names no labels (#6121): the host's log says so.
+        const unnamed = callScope.unnamed;
+        if (final.ok && unnamed)
+          report(
+            () =>
+              `Gmail ${tool} answered without label names: the label list could not be read (${unnamed.code}/${
+                unnamed.reason !== null && /^[a-z0-9_]{1,64}$/.test(unnamed.reason)
+                  ? unnamed.reason
+                  : "unlisted"
+              })`,
+          );
         // The audit can outlive the recipient. Publish display data only after the final
         // admission check, with no await between publishing and returning the answer.
         if (final.ok) callScope.publishCalendarItems?.();
