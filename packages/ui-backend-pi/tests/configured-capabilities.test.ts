@@ -172,7 +172,7 @@ async function turn(
     signal: new AbortController().signal,
     ...(configuredCapabilities ? { configuredCapabilities } : {}),
     bridge: {
-      emit: (frame) => frames.push(frame),
+      emit: (frame: ServerMessage) => frames.push(frame),
       requestPermission: async () => ({ behavior: "allow" }),
       ...handlers,
     } as unknown as StartTurnRequest["bridge"],
