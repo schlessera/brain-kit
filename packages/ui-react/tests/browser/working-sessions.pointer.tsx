@@ -28,6 +28,7 @@ import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { trackerViews } from "../../src/stores/tracker-state.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -627,6 +628,16 @@ for (const width of [320, 390, 900] as const) {
 for (const width of [320, 480, 1279, 1440] as const) {
   test(`${width}: opening a tracker that needs you reattaches it and focuses its card`, async (ctx) => {
     const mode = pointer();
+    // The approval card loads on first use (#6391). The first width holds its
+    // real chunk past Vitest's 1 s default, so a card that arrives late must
+    // still be drawn and still take focus (#6534).
+    const cold = width === 320;
+    if (cold) {
+      await commands.destinationImportGate(ctx.task.id, "approval", "hold");
+      ctx.onTestFinished(async () => {
+        await commands.destinationImportGate(ctx.task.id, "approval", "stop");
+      });
+    }
     const s = await mount(ctx, width, 640, "dark");
     work.raft(s);
     const where = () => (width >= 1280 ? workingRows(pane(s)) : stripItems(s));
@@ -675,7 +686,17 @@ for (const width of [320, 480, 1279, 1440] as const) {
       s.host.querySelector<HTMLElement>(
         '[data-approval-card] [data-kit-approval-actions] [role="button"]',
       );
-    await expect.poll(() => control(), { message: "the card is drawn" }).not.toBeNull();
+    if (cold) {
+      expect(
+        await commands.destinationImportGate(ctx.task.id, "approval", "arrived"),
+        "the real lazy approval card import reached the gate",
+      ).toBe(1);
+      expect(control(), "the card is absent while its chunk is held").toBeNull();
+      await commands.destinationImportGate(ctx.task.id, "approval", "release");
+    }
+    await expect
+      .poll(() => control(), { ...CHUNK_POLL, message: "the card is drawn" })
+      .not.toBeNull();
     expect(
       control()?.getAttribute("aria-label") ?? control()?.textContent,
       "the first permission decision is Allow",
@@ -873,7 +894,10 @@ for (const width of [320, 900, 1440] as const) {
               el.textContent?.includes("No recorded activity for this subagent"),
             );
       await expect
-        .poll(findOverlay, { message: `${over} is actually drawn before the late replay` })
+        .poll(findOverlay, {
+          ...CHUNK_POLL,
+          message: `${over} is actually drawn before the late replay`,
+        })
         .toBeDefined();
       await settle(s);
       const overlay = findOverlay();
@@ -1296,7 +1320,9 @@ for (const width of [390, 1440] as const) {
     await expect.poll(action).toBeDefined();
     await press(s, action()!, pointer());
     expect(s.ui.stores.handoff.getState().sheet?.sourceSessionId).toBe(ITHACA.id);
-    await expect.poll(() => document.querySelector('[aria-label="Cancel handoff"]')).not.toBeNull();
+    await expect
+      .poll(() => document.querySelector('[aria-label="Cancel handoff"]'), CHUNK_POLL)
+      .not.toBeNull();
     const select = document.querySelector<HTMLSelectElement>("select")!;
     expect(select.value, "recovery preselects the source profile").toBe("opus");
     expect(select.selectedOptions[0]!.textContent).toBe("Claude Opus · new conversation · claude");

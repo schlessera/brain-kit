@@ -45,7 +45,7 @@ import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { OWNED, edgeOwners } from "./hit-reach.js";
-import { watchdogMs } from "../../../../scripts/test-deadlines.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 import {
   DESKTOP,
   PALETTE_ROWS,
@@ -155,13 +155,6 @@ function pointer(): "fine" | "coarse" | "mixed" {
   );
   return mode;
 }
-
-/**
- * Watchdog for a poll that waits on a deferred chunk: the palette body and the
- * lazy panels load on first use, and the browser runner serves each chunk on
- * demand, which can take seconds under shard load (#6522). Not a product timing.
- */
-const CHUNK_POLL = { timeout: watchdogMs(5_000) } as const;
 
 /** Lets effects, macrotasks and a paint frame run, then drains finite animations.
  * A scene whose test has ended stops here. */

@@ -31,6 +31,7 @@ import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -575,7 +576,8 @@ for (const [width, height] of [
             document.activeElement
               ?.closest('[aria-label="Search"], [data-panel="Search"], .fixed')
               ?.textContent?.includes("Search") ?? false,
-          { message: "focus moves into the Search panel" },
+          // The Search panel loads on first use (#6391).
+          { ...CHUNK_POLL, message: "focus moves into the Search panel" },
         )
         .toBe(true);
       if (width === 320 && height === 640 && mode === "coarse")

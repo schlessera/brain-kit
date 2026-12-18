@@ -231,8 +231,15 @@ type ImportGate = {
   timer?: ReturnType<typeof setTimeout>;
 };
 const importGates = new WeakMap<object, ImportGate>();
-/** The first real chunk each lazy pane loads: Files' viewer, Settings' default Models tab. */
-const importPatterns = { files: "**/file-viewer.*", settings: "**/models-tab.*" } as const;
+/**
+ * The first real chunk each lazy pane loads: Files' viewer, Settings' default
+ * Models tab, and the approval card a reattached chat draws (#6534).
+ */
+const importPatterns = {
+  files: "**/file-viewer.*",
+  settings: "**/models-tab.*",
+  approval: "**/tool-permission-card.*",
+} as const;
 type DestinationPane = keyof typeof importPatterns;
 
 /** Hold a lazy pane's first real chunk beyond the unchanged content poll (#2677, #5869). */

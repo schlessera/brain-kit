@@ -12,6 +12,7 @@ import { afterAll, beforeAll, afterEach, expect, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { ModelPicker, type ModelPickerProps } from "../../../ui-kit/src/chrome/ModelPicker.js";
 import "../../../ui-kit/src/styles.css";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 let ui: BrainUiRoot | undefined;
 let consumerStyles: HTMLStyleElement;
@@ -317,7 +318,8 @@ async function mountComposer(
       [...host!.querySelectorAll<HTMLElement>("[data-policy-spend] button")].find((el) =>
         el.textContent?.endsWith("· Limits"),
       ) ?? null;
-    await expect.poll(link).not.toBeNull();
+    // The policy panel loads on first use (#6391).
+    await expect.poll(link, CHUNK_POLL).not.toBeNull();
     link()!.focus();
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => profile("governed")).not.toBeNull();
