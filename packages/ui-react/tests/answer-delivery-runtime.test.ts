@@ -1173,6 +1173,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     const arrived = Promise.withResolvers<void>(),
       released = Promise.withResolvers<void>();
     try {
+      // Snapshot-on-connect replays only when exactly one turn is running, so
+      // an earlier case's turn still leaving the host would hide the replay.
+      await until(() => !app!.isTurnActive(), "an earlier case's turn to leave the host", 20_000);
       const previous = await openPage(first.context);
       const oldId = await ask(previous, "ask_user");
       const oldSession = await previous.evaluate<string | null>("window.__answers.activeSession()");
