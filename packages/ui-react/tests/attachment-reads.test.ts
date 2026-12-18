@@ -104,6 +104,18 @@ describe("readCopy", () => {
   });
   test("failures show only when nothing was read, and say what the record knows", () => {
     expect(readCopy([pdf("no_text", [1, 3])])!.text).toBe("no text found · may be scanned");
+    // Only a PDF without text may be a scan; a Word document without text is just empty (#5702).
+    const blank: AttachmentReadEntry = {
+      fileId: LEDGER.fileId,
+      turnId: "turn-blank",
+      outcome: "no_text",
+      scope: null,
+      at: at++,
+    };
+    expect(meta(LEDGER, [blank]), "ROW_DOCX_NO_TEXT").toBe("Document · 18 KB · no text found");
+    expect(meta(PERMIT, [{ ...blank, fileId: PERMIT.fileId }])).toBe(
+      "PDF · 2.4 MB · no text found · may be scanned",
+    );
     expect(readCopy([pdf("encrypted")])!.text).toBe("couldn't read: password-protected");
     expect(readCopy([pdf("malformed")])!.text).toBe("couldn't read: damaged file");
     expect(readCopy([pdf("failed")])!.text, "the record has no reason, so none is named").toBe(

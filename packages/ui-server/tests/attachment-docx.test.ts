@@ -8,6 +8,7 @@ import {
   extractDocx,
 } from "../src/attachments/docx";
 import {
+  documentXml,
   docxMembers,
   LEDGER_BODY,
   LEDGER_DELETED,
@@ -126,6 +127,29 @@ test("no member other than the main part and its comments is ever started", () =
   expect(started, "DOCX_ONLY_NAMED_MEMBERS").toEqual(["word/document.xml", "word/comments.xml"]);
   expect(error).toBeNull();
   expect(text).toBe(LEDGER_TEXT);
+});
+
+test("a part written in UTF-16 with its byte-order mark is read like a UTF-8 one", () => {
+  const xml = documentXml(LEDGER_BODY).replace('encoding="UTF-8"', 'encoding="UTF-16"');
+  const le = new Uint8Array(Buffer.from(`\ufeff${xml}`, "utf16le"));
+  const be = new Uint8Array(le.length);
+  for (let i = 0; i < le.length; i += 2) [be[i], be[i + 1]] = [le[i + 1]!, le[i]!];
+  const members = (data: Uint8Array) =>
+    docxMembers(LEDGER_BODY, { comments: ["Do not let the suitors see this."] }).map((m) =>
+      m.name === "word/document.xml" ? { ...m, data } : m,
+    );
+  expect(docxText(zip(members(le))).text, "DOCX_UTF16LE").toBe(LEDGER_TEXT);
+  expect(docxText(zip(members(be))).text, "DOCX_UTF16BE").toBe(LEDGER_TEXT);
+  // A lone surrogate is not UTF-16 text.
+  const broken = new Uint8Array([
+    ...le.subarray(0, 40),
+    0x00,
+    0xd8,
+    0x41,
+    0x00,
+    ...le.subarray(40),
+  ]);
+  expect(caught(() => docxText(zip(members(broken))))).toBeInstanceOf(DocxMalformed);
 });
 
 test("broken, inconsistent and unsupported archives are malformed", () => {

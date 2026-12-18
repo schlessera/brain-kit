@@ -197,7 +197,9 @@ class PartText {
   private tables: Table[] = [];
   private comment: string[] | null = null;
   private readonly parser = new SaxesParser({ xmlns: true, position: false });
-  private readonly decoder = new TextDecoder("utf-8", { fatal: true });
+  /** Chosen from the part's first bytes: XML parts are UTF-8, or UTF-16 with a byte-order mark. */
+  private decoder: TextDecoder | null = null;
+  private head: Uint8Array = new Uint8Array(0);
 
   constructor() {
     this.parser.on("error", (error) => {
@@ -212,20 +214,33 @@ class PartText {
 
   write(chunk: Uint8Array): void {
     try {
+      if (!this.decoder) {
+        // The byte-order mark needs two bytes; a shorter first chunk waits for the next.
+        const head = new Uint8Array(this.head.length + chunk.length);
+        head.set(this.head);
+        head.set(chunk, this.head.length);
+        if (head.length < 2) {
+          this.head = head;
+          return;
+        }
+        this.decoder = decoderFor(head);
+        chunk = head;
+      }
       this.parser.write(this.decoder.decode(chunk, { stream: true }));
     } catch (error) {
       if (error instanceof DocxMalformed) throw error;
-      throw new DocxMalformed("The part is not UTF-8 XML.");
+      throw new DocxMalformed("The part is not UTF-8 or UTF-16 XML.");
     }
   }
 
   end(): void {
     try {
-      this.parser.write(this.decoder.decode());
+      const decoder = this.decoder ?? decoderFor(this.head);
+      this.parser.write(this.decoder ? decoder.decode() : decoder.decode(this.head));
       this.parser.close();
     } catch (error) {
       if (error instanceof DocxMalformed) throw error;
-      throw new DocxMalformed("The part is not UTF-8 XML.");
+      throw new DocxMalformed("The part is not UTF-8 or UTF-16 XML.");
     }
   }
 
@@ -372,6 +387,17 @@ class PartText {
     else if (this.comment) this.comment.push(line);
     else this.lines.push(line);
   }
+}
+
+/** A strict decoder for an XML part: UTF-16 when it opens with that byte-order mark, UTF-8 otherwise. */
+function decoderFor(head: Uint8Array): TextDecoder {
+  const encoding =
+    head[0] === 0xff && head[1] === 0xfe
+      ? "utf-16le"
+      : head[0] === 0xfe && head[1] === 0xff
+        ? "utf-16be"
+        : "utf-8";
+  return new TextDecoder(encoding, { fatal: true });
 }
 
 /** `w:val` under any prefix bound to the WordprocessingML namespace. */
