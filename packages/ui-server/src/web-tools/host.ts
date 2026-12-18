@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { webSearchBrief } from "@schlessera/brain-ui-sdk/internal";
 import {
   EgressAdmissionRefused,
+  isEgressAllowRange,
   startEgressProxy,
   type EgressDestinationPolicy,
   type EgressRecord,
@@ -85,6 +86,11 @@ interface HostWebToolsOptions {
   onReceipt?: (receipt: WebReceipt) => void;
   /** Sanitizer removals for one started session, never values. */
   onPrepared?: (removed: readonly string[]) => void;
+  /**
+   * A malformed `ssrf.allowRanges` entry the executor's egress route ignored:
+   * each distinct entry once for this broker, however many sessions launch.
+   */
+  onIgnoredAllowRange?: (entry: string) => void;
   /** Every connection the executor's egress route admitted or refused (#3687); never content or credentials. */
   onEgress?: (record: EgressRecord) => void;
   /** Bytes one executor session may move through its egress route, both directions. */
@@ -100,16 +106,36 @@ interface HostWebToolsOptions {
 /** The default byte ceiling of one executor session's egress route. */
 const DEFAULT_MAX_EGRESS_BYTES = 64 * 1024 * 1024;
 
-/** The host config's own CIDR exceptions (`ssrf.allowRanges`), the owner's choice of private ranges to reach. */
-function hostAllowRanges(config: Record<string, unknown>): string[] {
+/**
+ * The host config's own CIDR exceptions (`ssrf.allowRanges`), the owner's
+ * choice of private ranges to reach. Anything there that is not one valid
+ * range (a malformed string, a non-string entry, a non-array value or a
+ * non-object `ssrf`) allows nothing and is passed to `ignored`, as the trimmed
+ * string or as JSON; the valid ones still apply (#6480). Absent: none.
+ */
+function hostAllowRanges(
+  config: Record<string, unknown>,
+  ignored?: (entry: string) => void,
+): string[] {
+  const shown = (value: unknown) =>
+    typeof value === "string" ? value.trim() : (JSON.stringify(value) ?? String(value));
   const ssrf = config.ssrf;
-  const ranges =
-    ssrf && typeof ssrf === "object" ? (ssrf as Record<string, unknown>).allowRanges : undefined;
-  return Array.isArray(ranges)
-    ? ranges
-        .filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
-        .map((entry) => entry.trim())
-    : [];
+  if (ssrf === undefined) return [];
+  if (!ssrf || typeof ssrf !== "object" || Array.isArray(ssrf)) {
+    ignored?.(shown(ssrf));
+    return [];
+  }
+  const ranges = (ssrf as Record<string, unknown>).allowRanges;
+  if (ranges === undefined) return [];
+  if (!Array.isArray(ranges)) {
+    ignored?.(shown(ranges));
+    return [];
+  }
+  return ranges.flatMap((entry: unknown) => {
+    if (typeof entry === "string" && isEgressAllowRange(entry)) return [entry.trim()];
+    ignored?.(shown(entry));
+    return [];
+  });
 }
 
 /**
@@ -324,6 +350,17 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
     `${owner.principalId}\0${owner.sessionId}`;
   // Each launching session's egress route, until its executor has opened.
   const routes = new Map<string, HostWebModelEgress>();
+  // Malformed `ssrf.allowRanges` entries already reported; each allows nothing on every launch.
+  const reportedRanges = new Set<string>();
+  const ignoredRange = (entry: string) => {
+    if (reportedRanges.has(entry)) return;
+    reportedRanges.add(entry);
+    try {
+      options.onIgnoredAllowRange?.(entry);
+    } catch {
+      /* A reporter cannot stop the executor from launching. */
+    }
+  };
   const child = createChildWebExecutor({
     launch: async (owner) => {
       const configPath = options.hostConfigPath();
@@ -339,7 +376,7 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
         outwardHosts: [],
         maxBytes: options.maxEgressBytes ?? DEFAULT_MAX_EGRESS_BYTES,
         destinations: {
-          allowRanges: hostAllowRanges(config),
+          allowRanges: hostAllowRanges(config, ignoredRange),
           ...(options.lookup ? { lookup: options.lookup } : {}),
           ...(options.egressPorts ? { ports: options.egressPorts } : {}),
         },

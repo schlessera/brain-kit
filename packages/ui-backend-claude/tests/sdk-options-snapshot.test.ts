@@ -117,6 +117,9 @@ afterEach(() => {
  * #6501/#6502 add the six host-unused built-ins to the three hosted modes'
  * `disallowedTools`, and the bundled-skill and workflow switches to their flag
  * settings env. Everything else stays byte-identical.
+ * #6504 re-records only the four interactive modes' tool-schema digest: a new
+ * session lists the compact `show_block`, `ask_user_form` and `ask_user_list`
+ * schemas. The autonomous modes keep the original ones and their digest.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

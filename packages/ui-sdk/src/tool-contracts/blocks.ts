@@ -2,14 +2,12 @@ import { z } from "zod";
 import { lazySchema } from "../lazy-schema.js";
 import { defineToolComponentContract } from "./contract.js";
 import {
+  KIND_RULES,
   SHIPPED_FIELDS,
   SHIPPED_SHOW_BLOCK_SCHEMA_FORM,
+  COMPACT_SHOW_BLOCK_SCHEMA_FORM,
   OTHER_BLOCK_SCHEMAS,
   SHOW_BLOCK_PAYLOAD_SCHEMA,
-  FILES_BLOCK_SCHEMA,
-  TRACK_BLOCK_SCHEMA,
-  LINK_BLOCK_SCHEMA,
-  TRACKER_BLOCK_SCHEMA,
   blockFields,
   comparisonBlock,
   statsBlock,
@@ -24,6 +22,10 @@ import {
   contactBlock,
   mapBlock,
   graphBlock,
+  filesBlock,
+  trackBlock,
+  linkBlock,
+  trackerBlock,
   suggestionsBlock,
   type ShowBlockSchemaForm,
 } from "./block-schemas.js";
@@ -38,6 +40,7 @@ export {
   BLOCK_CONTACT_TONES,
   BLOCK_TRACKER_ACTIONS,
   SHIPPED_SHOW_BLOCK_SCHEMA_FORM,
+  COMPACT_SHOW_BLOCK_SCHEMA_FORM,
   BLOCK_SCHEMA,
   BLOCK_KINDS,
   type MapPlace,
@@ -71,6 +74,23 @@ export const SHOW_BLOCK_DESCRIPTION = /* @__PURE__ */ (() =>
     "The tool has no side effect and returns what it was given; a rejected call means the block did not fit its schema, or a link's or tracker event's address was refused, so fix the shape or the address rather than retrying it unchanged.",
   ].join("\n"))();
 
+/**
+ * `show_block`'s description for a session that retained the compact form
+ * (#6504). It fits the runtime's 2048-character cap on an MCP tool
+ * description whole; each kind's rules ride on its variant in
+ * `COMPACT_SHOW_BLOCK_INPUT_SCHEMA`. `SHOW_BLOCK_DESCRIPTION` stays
+ * byte-identical for every session created before it.
+ */
+export const COMPACT_SHOW_BLOCK_DESCRIPTION = /* @__PURE__ */ (() =>
+  [
+    "Render one structured block inline in your answer, where you call it. Each kind's rules are on its schema variant.",
+    "If you are about to write a markdown table, stop and call this instead: kind=comparison when the columns are options the reader is choosing between, kind=table otherwise. A markdown table in this chat is a block that was not drawn.",
+    "The block IS part of the answer: call it where it belongs and write the prose around it; never repeat its contents in prose. One or two blocks per answer; more than three is a dashboard, not an answer.",
+    "Values are strings you have already formatted with their unit and precision; blocks do no arithmetic, rounding or currency. Keep labels short: they are read on a phone.",
+    "suggestions is the one kind not drawn where you call it: it goes under the finished answer.",
+    "The tool has no side effect and returns what it was given. A rejected call means the block did not fit its schema, or a link's or tracker event's address was refused: fix the shape or the address rather than retrying unchanged.",
+  ].join("\n"))();
+
 export const SHOW_BLOCK_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
   z.object({
     block: z.discriminatedUnion("kind", [
@@ -89,47 +109,58 @@ const FORMS = /* @__PURE__ */ new Map<string, typeof SHOW_BLOCK_INPUT_SCHEMA>();
  * `SHOW_BLOCK_INPUT_SCHEMA` itself. Any other form is built once per process,
  * so its registry ids are registered once, and it accepts exactly the input
  * the shipped form accepts; `tests/show-block-schema-forms.test.ts` holds it
- * to that.
+ * to that. Each form builds every variant from its own fields, even those
+ * with no tone, icon or restated field that once shared one schema
+ * (`FILES_BLOCK_SCHEMA`, `TRACK_BLOCK_SCHEMA`, `LINK_BLOCK_SCHEMA`,
+ * `TRACKER_BLOCK_SCHEMA`), so the compact form (#6504) drops their field
+ * prose too; the other forms build them byte for byte as before.
  */
 export function showBlockInputSchema(form: ShowBlockSchemaForm): typeof SHOW_BLOCK_INPUT_SCHEMA {
   if (
     form.sharedDefinitions === SHIPPED_SHOW_BLOCK_SCHEMA_FORM.sharedDefinitions &&
-    form.restatedProse === SHIPPED_SHOW_BLOCK_SCHEMA_FORM.restatedProse
+    form.restatedProse === SHIPPED_SHOW_BLOCK_SCHEMA_FORM.restatedProse &&
+    !form.compact
   ) {
     return SHOW_BLOCK_INPUT_SCHEMA;
   }
-  const key = `${form.sharedDefinitions}/${form.restatedProse}`;
+  const key = `${form.sharedDefinitions}/${form.restatedProse}/${form.compact === true}`;
   let schema = FORMS.get(key);
   if (!schema) {
     const f = blockFields(form);
+    // Each kind's rules, which only the compact form states on its variant (#6504).
+    const ruled = <T extends z.ZodType>(kind: keyof typeof KIND_RULES, variant: T): T =>
+      f.about(variant, KIND_RULES[kind]);
     schema = z.object({
       block: z.discriminatedUnion("kind", [
-        comparisonBlock(f),
-        statsBlock(f),
-        trendBlock(f),
-        tableBlock(f),
-        barsBlock(f),
-        receiptBlock(f),
-        stepsBlock(f),
-        timelineBlock(f),
-        scheduleBlock(f),
-        quoteBlock(f),
-        contactBlock(f),
-        FILES_BLOCK_SCHEMA,
-        mapBlock(f),
-        graphBlock(f),
-        TRACK_BLOCK_SCHEMA,
-        // No tone, icon or restated field, so every form shares the one schema.
-        LINK_BLOCK_SCHEMA,
-        // The same: an event has no tone, icon or restated field either.
-        TRACKER_BLOCK_SCHEMA,
-        suggestionsBlock(f, true),
+        ruled("comparison", comparisonBlock(f)),
+        ruled("stats", statsBlock(f)),
+        ruled("trend", trendBlock(f)),
+        ruled("table", tableBlock(f)),
+        ruled("bars", barsBlock(f)),
+        ruled("receipt", receiptBlock(f)),
+        ruled("steps", stepsBlock(f)),
+        ruled("timeline", timelineBlock(f)),
+        ruled("schedule", scheduleBlock(f)),
+        ruled("quote", quoteBlock(f)),
+        ruled("contact", contactBlock(f)),
+        ruled("files", filesBlock(f)),
+        ruled("map", mapBlock(f)),
+        ruled("graph", graphBlock(f)),
+        ruled("track", trackBlock(f)),
+        ruled("link", linkBlock(f)),
+        ruled("tracker", trackerBlock(f)),
+        ruled("suggestions", suggestionsBlock(f, true)),
       ]),
     });
     FORMS.set(key, schema);
   }
   return schema;
 }
+
+/** `show_block`'s input schema for a session that retained the compact form (#6504). */
+export const COMPACT_SHOW_BLOCK_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  showBlockInputSchema(COMPACT_SHOW_BLOCK_SCHEMA_FORM),
+);
 
 export const SHOW_BLOCK_CONTRACT = /* @__PURE__ */ defineToolComponentContract({
   name: SHOW_BLOCK_TOOL_NAME,

@@ -55,6 +55,12 @@ export interface ClaudeSessionRequestShape {
    * the runtime's own default, so its tools stay byte-identical on resume.
    */
   bundledSkillsAndWorkflows?: "off";
+  /**
+   * Present only on sessions created with the compact `show_block`,
+   * `ask_user_form` and `ask_user_list` schemas (#6504). A session created
+   * before keeps the original ones, so its tools stay byte-identical on resume.
+   */
+  bridgeSchemas?: "compact";
 }
 const invalid = () => new Error("Invalid saved Claude session request shape");
 const digest = (
@@ -63,6 +69,7 @@ const digest = (
   brainBridge?: 1,
   totalTokensReminder?: "off",
   bundledSkillsAndWorkflows?: "off",
+  bridgeSchemas?: "compact",
 ) =>
   createHash("sha256")
     .update(
@@ -75,6 +82,8 @@ const digest = (
         ...(totalTokensReminder ? { totalTokensReminder } : {}),
         // Absent from the digest of a record that predates it (#6502).
         ...(bundledSkillsAndWorkflows ? { bundledSkillsAndWorkflows } : {}),
+        // Absent from the digest of a record that predates it (#6504).
+        ...(bridgeSchemas ? { bridgeSchemas } : {}),
       }),
     )
     .digest("hex");
@@ -87,6 +96,7 @@ const shapeKeys = (shape: ClaudeSessionRequestShape) =>
     ...(shape.version === 5 ? ["brainBridge"] : []),
     ...("totalTokensReminder" in shape ? ["totalTokensReminder"] : []),
     ...("bundledSkillsAndWorkflows" in shape ? ["bundledSkillsAndWorkflows"] : []),
+    ...("bridgeSchemas" in shape ? ["bridgeSchemas"] : []),
   ]
     .sort()
     .join(",");
@@ -121,6 +131,7 @@ export function retainSessionRequestShape(
       (shape.version === 5 && shape.brainBridge !== 1) ||
       ("totalTokensReminder" in shape && shape.totalTokensReminder !== "off") ||
       ("bundledSkillsAndWorkflows" in shape && shape.bundledSkillsAndWorkflows !== "off") ||
+      ("bridgeSchemas" in shape && shape.bridgeSchemas !== "compact") ||
       !Array.isArray(shape.disallowedTools) ||
       shape.disallowedTools.length === 0 ||
       !shape.disallowedTools.every((name) => typeof name === "string" && name.length > 0) ||
@@ -133,6 +144,7 @@ export function retainSessionRequestShape(
           shape.brainBridge,
           shape.totalTokensReminder,
           shape.bundledSkillsAndWorkflows,
+          shape.bridgeSchemas,
         ) ||
       ![null, "true", "false"].includes(shape.toolSearch)
     )
@@ -162,14 +174,17 @@ export function retainSessionRequestShape(
       // Likewise: a legacy snapshot already listed the bundled skills and the
       // Workflow tool (#6502).
       const bundled = resumed || !bundledOff ? undefined : ("off" as const);
+      // And the original bridge schemas (#6504).
+      const schemas = resumed ? undefined : ("compact" as const);
       selected = validate({
         version: bridge ? 5 : 4,
-        selectionDigest: digest(selectedRoster, selectedPin, bridge, reminder, bundled),
+        selectionDigest: digest(selectedRoster, selectedPin, bridge, reminder, bundled, schemas),
         disallowedTools: selectedRoster,
         toolSearch: selectedPin,
         ...(bridge ? { brainBridge: bridge } : {}),
         ...(reminder ? { totalTokensReminder: reminder } : {}),
         ...(bundled ? { bundledSkillsAndWorkflows: bundled } : {}),
+        ...(schemas ? { bridgeSchemas: schemas } : {}),
       });
       return { claudeRequestShapeInitialized: true, claudeRequestShape: selected };
     },

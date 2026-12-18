@@ -24,6 +24,7 @@ export "." (./src/index.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityRollups
@@ -257,6 +258,7 @@ export "." (./src/index.ts)
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
   type HandoffRequest
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -682,6 +684,7 @@ export "./client" (./src/client/index.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityRollups
@@ -792,6 +795,12 @@ export "./client" (./src/client/index.ts)
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
   CHAT_DELETION_CAPABILITY
+  COMPACT_ASK_USER_FORM_DESCRIPTION
+  COMPACT_ASK_USER_FORM_INPUT_SCHEMA
+  COMPACT_ASK_USER_LIST_DESCRIPTION
+  COMPACT_ASK_USER_LIST_INPUT_SCHEMA
+  COMPACT_SHOW_BLOCK_DESCRIPTION
+  COMPACT_SHOW_BLOCK_INPUT_SCHEMA
   COMPLETE_SHARE_CONTRACT
   COMPLETE_SHARE_INPUT_SCHEMA
   COMPOSER_FILES_CAPABILITY
@@ -1203,6 +1212,7 @@ export "./client" (./src/client/index.ts)
   HOST_TIMEOUT_OUTCOME_DETAIL
   type HandoffRequest
   type HelloState
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -2071,6 +2081,7 @@ export "./protocol" (./src/protocol.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityRollups
@@ -2301,6 +2312,7 @@ export "./protocol" (./src/protocol.ts)
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
   type HandoffRequest
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -2963,6 +2975,7 @@ export "./server" (./src/server/index.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityQuery
@@ -3126,6 +3139,12 @@ export "./server" (./src/server/index.ts)
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
   CHAT_DELETION_CAPABILITY
+  COMPACT_ASK_USER_FORM_DESCRIPTION
+  COMPACT_ASK_USER_FORM_INPUT_SCHEMA
+  COMPACT_ASK_USER_LIST_DESCRIPTION
+  COMPACT_ASK_USER_LIST_INPUT_SCHEMA
+  COMPACT_SHOW_BLOCK_DESCRIPTION
+  COMPACT_SHOW_BLOCK_INPUT_SCHEMA
   COMPLETE_SHARE_CONTRACT
   COMPLETE_SHARE_INPUT_SCHEMA
   COMPOSER_FILES_CAPABILITY
@@ -3566,6 +3585,7 @@ export "./server" (./src/server/index.ts)
   type HistoricalItem
   type HistoricalResultRef
   type HistoryGapReason
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -3922,6 +3942,7 @@ export "./server" (./src/server/index.ts)
   type SessionHistoryRemovalResult
   type SessionNetworkGrantsResponse
   type SessionPromptFacts
+  type SessionPromptResent
   type SessionRecovery
   type SessionRecoveryLatest
   type SessionRecoveryPending
@@ -4372,6 +4393,12 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   CALENDAR_RESPOND_CONTRACT
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  COMPACT_ASK_USER_FORM_DESCRIPTION
+  COMPACT_ASK_USER_FORM_INPUT_SCHEMA
+  COMPACT_ASK_USER_LIST_DESCRIPTION
+  COMPACT_ASK_USER_LIST_INPUT_SCHEMA
+  COMPACT_SHOW_BLOCK_DESCRIPTION
+  COMPACT_SHOW_BLOCK_INPUT_SCHEMA
   COMPLETE_SHARE_CONTRACT
   COMPLETE_SHARE_INPUT_SCHEMA
   COMPUTE_CANCEL_CONTRACT
@@ -5344,6 +5371,14 @@ signatures (every public export and the types it is made of)
             startedAt: number;
         }>;
     }
+  ActivityHostContextResend (packages/ui-sdk/src/protocol.ts)
+    export interface ActivityHostContextResend {
+        facts: Array<{
+            key: string;
+            bytes: number;
+        }>;
+        missed: HostContextMiss | null;
+    }
   ActivityIntent (packages/ui-sdk/src/protocol.ts)
     export interface ActivityIntent {
         id: number;
@@ -5391,6 +5426,7 @@ signatures (every public export and the types it is made of)
   ActivityRunDetail (packages/ui-sdk/src/protocol.ts)
     export interface ActivityRunDetail {
         cacheDiagnostics?: ActivityCacheDiagnostics;
+        hostContext?: ActivityHostContextResend;
         lifecycleSeq?: number;
         lifecycle?: ActivityTurnLifecycle;
         runId: string;
@@ -5485,6 +5521,16 @@ signatures (every public export and the types it is made of)
                 cacheCreationTokens: number;
                 suspectedBreaks: number;
                 unknownBreakRuns: number;
+            };
+            hostContext?: {
+                scope: "retained_detail";
+                observedRuns: number;
+                missed: Record<HostContextMiss, number>;
+                facts: Array<{
+                    key: string;
+                    turns: number;
+                    bytes: number;
+                }>;
             };
             runs: number;
             failures: number;
@@ -7619,6 +7665,13 @@ signatures (every public export and the types it is made of)
         kind: "first_request_cache";
         usage: import("../protocol.js").FirstRequestCacheUsage;
     } | {
+        kind: "host_context_resend";
+        facts: Array<{
+            key: string;
+            bytes: number;
+        }>;
+        missed?: import("../protocol.js").HostContextMiss;
+    } | {
         kind: "main_request_context";
         promptTokens: number;
         cacheLifetimeMs?: number;
@@ -8504,6 +8557,459 @@ signatures (every public export and the types it is made of)
     }>;
   CHAT_DELETION_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const CHAT_DELETION_CAPABILITY: "chatDeletion";
+  COMPACT_ASK_USER_FORM_DESCRIPTION (packages/ui-sdk/src/tool-contracts/form.ts)
+    const COMPACT_ASK_USER_FORM_DESCRIPTION: string;
+  COMPACT_ASK_USER_FORM_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/form.ts)
+    const COMPACT_ASK_USER_FORM_INPUT_SCHEMA: z.ZodObject<{
+        nodes: z.ZodArray<z.ZodDiscriminatedUnion<[z.ZodObject<{
+            header: z.ZodOptional<z.ZodString>;
+            id: z.ZodString;
+            kind: z.ZodLiteral<"single">;
+            options: z.ZodArray<z.ZodObject<{
+                description: z.ZodOptional<z.ZodString>;
+                label: z.ZodString;
+                preview: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            prompt: z.ZodString;
+            required: z.ZodOptional<z.ZodBoolean>;
+            showIf: z.ZodOptional<z.ZodObject<{
+                anyOf: z.ZodArray<z.ZodString>;
+                node: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            header: z.ZodOptional<z.ZodString>;
+            id: z.ZodString;
+            kind: z.ZodLiteral<"multi">;
+            options: z.ZodArray<z.ZodObject<{
+                description: z.ZodOptional<z.ZodString>;
+                label: z.ZodString;
+                preview: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            prompt: z.ZodString;
+            required: z.ZodOptional<z.ZodBoolean>;
+            showIf: z.ZodOptional<z.ZodObject<{
+                anyOf: z.ZodArray<z.ZodString>;
+                node: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            header: z.ZodOptional<z.ZodString>;
+            id: z.ZodString;
+            items: z.ZodArray<z.ZodObject<{
+                detail: z.ZodOptional<z.ZodString>;
+                id: z.ZodString;
+                label: z.ZodString;
+                link: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"scale">;
+            notes: z.ZodOptional<z.ZodBoolean>;
+            prompt: z.ZodString;
+            required: z.ZodOptional<z.ZodBoolean>;
+            scale: z.ZodArray<z.ZodObject<{
+                description: z.ZodOptional<z.ZodString>;
+                label: z.ZodString;
+                preview: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            showIf: z.ZodOptional<z.ZodObject<{
+                anyOf: z.ZodArray<z.ZodString>;
+                node: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            cutoff: z.ZodOptional<z.ZodNumber>;
+            header: z.ZodOptional<z.ZodString>;
+            id: z.ZodString;
+            items: z.ZodArray<z.ZodObject<{
+                detail: z.ZodOptional<z.ZodString>;
+                id: z.ZodString;
+                label: z.ZodString;
+                link: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"rank">;
+            prompt: z.ZodString;
+            required: z.ZodOptional<z.ZodBoolean>;
+            showIf: z.ZodOptional<z.ZodObject<{
+                anyOf: z.ZodArray<z.ZodString>;
+                node: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            header: z.ZodOptional<z.ZodString>;
+            id: z.ZodString;
+            kind: z.ZodLiteral<"text">;
+            prompt: z.ZodString;
+            required: z.ZodOptional<z.ZodBoolean>;
+            showIf: z.ZodOptional<z.ZodObject<{
+                anyOf: z.ZodArray<z.ZodString>;
+                node: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>], "kind">>;
+        prompt: z.ZodString;
+    }, z.core.$strip>;
+  COMPACT_ASK_USER_LIST_DESCRIPTION (packages/ui-sdk/src/tool-contracts/bridge.ts)
+    const COMPACT_ASK_USER_LIST_DESCRIPTION: string;
+  COMPACT_ASK_USER_LIST_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/bridge.ts)
+    const COMPACT_ASK_USER_LIST_INPUT_SCHEMA: z.ZodObject<{
+        allowSkip: z.ZodOptional<z.ZodBoolean>;
+        items: z.ZodArray<z.ZodObject<{
+            detail: z.ZodOptional<z.ZodString>;
+            id: z.ZodString;
+            label: z.ZodString;
+            link: z.ZodOptional<z.ZodString>;
+        }, z.core.$strip>>;
+        notes: z.ZodOptional<z.ZodBoolean>;
+        prompt: z.ZodString;
+        scale: z.ZodArray<z.ZodObject<{
+            description: z.ZodOptional<z.ZodString>;
+            label: z.ZodString;
+        }, z.core.$strip>>;
+    }, z.core.$strip>;
+  COMPACT_SHOW_BLOCK_DESCRIPTION (packages/ui-sdk/src/tool-contracts/blocks.ts)
+    const COMPACT_SHOW_BLOCK_DESCRIPTION: string;
+  COMPACT_SHOW_BLOCK_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/blocks.ts)
+    const COMPACT_SHOW_BLOCK_INPUT_SCHEMA: z.ZodObject<{
+        block: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            columns: z.ZodArray<z.ZodObject<{
+                label: z.ZodString;
+                note: z.ZodOptional<z.ZodString>;
+                recommended: z.ZodOptional<z.ZodBoolean>;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    dim: "dim";
+                    gold: "gold";
+                    ink: "ink";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+            }, z.core.$strip>>;
+            corner: z.ZodOptional<z.ZodString>;
+            footnote: z.ZodOptional<z.ZodString>;
+            kind: z.ZodLiteral<"comparison">;
+            rows: z.ZodArray<z.ZodObject<{
+                cells: z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodObject<{
+                    tone: z.ZodOptional<z.ZodEnum<{
+                        amber: "amber";
+                        blue: "blue";
+                        dim: "dim";
+                        gold: "gold";
+                        ink: "ink";
+                        neutral: "neutral";
+                        purple: "purple";
+                        red: "red";
+                        teal: "teal";
+                    }>>;
+                    v: z.ZodString;
+                }, z.core.$strip>]>>;
+                label: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            kind: z.ZodLiteral<"stats">;
+            tiles: z.ZodArray<z.ZodObject<{
+                icon: z.ZodOptional<z.ZodString>;
+                label: z.ZodString;
+                meta: z.ZodOptional<z.ZodString>;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    dim: "dim";
+                    gold: "gold";
+                    ink: "ink";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+                value: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            delta: z.ZodOptional<z.ZodString>;
+            deltaTone: z.ZodOptional<z.ZodEnum<{
+                red: "red";
+                teal: "teal";
+            }>>;
+            kind: z.ZodLiteral<"trend">;
+            label: z.ZodOptional<z.ZodString>;
+            ticks: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            tone: z.ZodOptional<z.ZodEnum<{
+                amber: "amber";
+                blue: "blue";
+                gold: "gold";
+                neutral: "neutral";
+                purple: "purple";
+                red: "red";
+                teal: "teal";
+            }>>;
+            value: z.ZodOptional<z.ZodString>;
+            values: z.ZodArray<z.ZodNumber>;
+        }, z.core.$strip>, z.ZodObject<{
+            columns: z.ZodArray<z.ZodObject<{
+                align: z.ZodOptional<z.ZodEnum<{
+                    left: "left";
+                    right: "right";
+                }>>;
+                label: z.ZodString;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"table">;
+            rows: z.ZodArray<z.ZodObject<{
+                cells: z.ZodArray<z.ZodObject<{
+                    bold: z.ZodOptional<z.ZodBoolean>;
+                    mono: z.ZodOptional<z.ZodBoolean>;
+                    tone: z.ZodOptional<z.ZodEnum<{
+                        amber: "amber";
+                        blue: "blue";
+                        gold: "gold";
+                        neutral: "neutral";
+                        purple: "purple";
+                        red: "red";
+                        teal: "teal";
+                    }>>;
+                    v: z.ZodString;
+                }, z.core.$strip>>;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            kind: z.ZodLiteral<"bars">;
+            rows: z.ZodArray<z.ZodObject<{
+                label: z.ZodString;
+                pct: z.ZodNumber;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    gold: "gold";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+                value: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>, z.ZodObject<{
+            diff: z.ZodOptional<z.ZodString>;
+            footnote: z.ZodOptional<z.ZodString>;
+            kind: z.ZodLiteral<"receipt">;
+            rows: z.ZodArray<z.ZodObject<{
+                k: z.ZodString;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    dim: "dim";
+                    gold: "gold";
+                    ink: "ink";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+                v: z.ZodString;
+            }, z.core.$strip>>;
+            title: z.ZodOptional<z.ZodString>;
+            titleIcon: z.ZodOptional<z.ZodString>;
+            titleTone: z.ZodOptional<z.ZodEnum<{
+                amber: "amber";
+                blue: "blue";
+                gold: "gold";
+                neutral: "neutral";
+                purple: "purple";
+                red: "red";
+                teal: "teal";
+            }>>;
+        }, z.core.$strip>, z.ZodObject<{
+            kind: z.ZodLiteral<"steps">;
+            steps: z.ZodArray<z.ZodObject<{
+                code: z.ZodOptional<z.ZodString>;
+                detail: z.ZodOptional<z.ZodString>;
+                meta: z.ZodOptional<z.ZodString>;
+                state: z.ZodOptional<z.ZodEnum<{
+                    current: "current";
+                    done: "done";
+                    todo: "todo";
+                }>>;
+                title: z.ZodString;
+            }, z.core.$strip>>;
+            variant: z.ZodOptional<z.ZodEnum<{
+                checklist: "checklist";
+                numbered: "numbered";
+                progress: "progress";
+            }>>;
+        }, z.core.$strip>, z.ZodObject<{
+            items: z.ZodArray<z.ZodObject<{
+                detail: z.ZodOptional<z.ZodString>;
+                meta: z.ZodOptional<z.ZodString>;
+                pulse: z.ZodOptional<z.ZodBoolean>;
+                time: z.ZodString;
+                title: z.ZodString;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    gold: "gold";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"timeline">;
+        }, z.core.$strip>, z.ZodObject<{
+            groups: z.ZodArray<z.ZodObject<{
+                day: z.ZodString;
+                items: z.ZodArray<z.ZodObject<{
+                    detail: z.ZodOptional<z.ZodString>;
+                    tag: z.ZodOptional<z.ZodString>;
+                    time: z.ZodString;
+                    title: z.ZodString;
+                    tone: z.ZodOptional<z.ZodEnum<{
+                        amber: "amber";
+                        blue: "blue";
+                        gold: "gold";
+                        neutral: "neutral";
+                        purple: "purple";
+                        red: "red";
+                        teal: "teal";
+                    }>>;
+                }, z.core.$strip>>;
+                meta: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"schedule">;
+        }, z.core.$strip>, z.ZodObject<{
+            icon: z.ZodOptional<z.ZodString>;
+            kind: z.ZodLiteral<"quote">;
+            locator: z.ZodOptional<z.ZodString>;
+            note: z.ZodOptional<z.ZodString>;
+            quote: z.ZodString;
+            source: z.ZodOptional<z.ZodString>;
+            tone: z.ZodOptional<z.ZodEnum<{
+                amber: "amber";
+                blue: "blue";
+                neutral: "neutral";
+                purple: "purple";
+                teal: "teal";
+            }>>;
+        }, z.core.$strip>, z.ZodObject<{
+            badge: z.ZodOptional<z.ZodString>;
+            contactKind: z.ZodOptional<z.ZodEnum<{
+                company: "company";
+                person: "person";
+                project: "project";
+            }>>;
+            facts: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                k: z.ZodString;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    dim: "dim";
+                    gold: "gold";
+                    ink: "ink";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+                v: z.ZodString;
+            }, z.core.$strip>>>;
+            initials: z.ZodOptional<z.ZodString>;
+            kind: z.ZodLiteral<"contact">;
+            label: z.ZodString;
+            role: z.ZodOptional<z.ZodString>;
+            tone: z.ZodOptional<z.ZodEnum<{
+                amber: "amber";
+                blue: "blue";
+                neutral: "neutral";
+                purple: "purple";
+                teal: "teal";
+            }>>;
+        }, z.core.$strip>, z.ZodObject<{
+            items: z.ZodArray<z.ZodObject<{
+                path: z.ZodString;
+                reason: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"files">;
+        }, z.core.$strip>, z.ZodObject<{
+            kind: z.ZodLiteral<"map">;
+            places: z.ZodArray<z.ZodObject<{
+                accuracyM: z.ZodOptional<z.ZodNumber>;
+                label: z.ZodString;
+                lat: z.ZodOptional<z.ZodNumber>;
+                lon: z.ZodOptional<z.ZodNumber>;
+                meta: z.ZodOptional<z.ZodString>;
+                source: z.ZodOptional<z.ZodString>;
+            }, z.core.$strip>>;
+            title: z.ZodOptional<z.ZodString>;
+        }, z.core.$strip>, z.ZodObject<{
+            edges: z.ZodPipe<z.ZodArray<z.ZodTuple<[z.ZodNumber, z.ZodNumber], null>>, z.ZodTransform<[number, number][], [number, number][]>>;
+            kind: z.ZodLiteral<"graph">;
+            legend: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                label: z.ZodString;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    gold: "gold";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+            }, z.core.$strip>>>;
+            meta: z.ZodOptional<z.ZodString>;
+            nodes: z.ZodPipe<z.ZodArray<z.ZodObject<{
+                focus: z.ZodOptional<z.ZodBoolean>;
+                label: z.ZodString;
+                path: z.ZodOptional<z.ZodString>;
+                tone: z.ZodOptional<z.ZodEnum<{
+                    amber: "amber";
+                    blue: "blue";
+                    gold: "gold";
+                    neutral: "neutral";
+                    purple: "purple";
+                    red: "red";
+                    teal: "teal";
+                }>>;
+            }, z.core.$strip>>, z.ZodTransform<{
+                focus?: boolean | undefined;
+                label: string;
+                path?: string | undefined;
+                tone?: "amber" | "blue" | "gold" | "neutral" | "purple" | "red" | "teal" | undefined;
+            }[], {
+                focus?: boolean | undefined;
+                label: string;
+                path?: string | undefined;
+                tone?: "amber" | "blue" | "gold" | "neutral" | "purple" | "red" | "teal" | undefined;
+            }[]>>;
+            title: z.ZodOptional<z.ZodString>;
+        }, z.core.$strip>, z.ZodObject<{
+            kind: z.ZodLiteral<"track">;
+            source: z.ZodObject<{
+                path: z.ZodString;
+            }, z.core.$strip>;
+            title: z.ZodOptional<z.ZodString>;
+        }, z.core.$strip>, z.ZodObject<{
+            description: z.ZodOptional<z.ZodString>;
+            kind: z.ZodLiteral<"link">;
+            title: z.ZodOptional<z.ZodString>;
+            url: z.ZodString;
+        }, z.core.$strip>, z.ZodObject<{
+            events: z.ZodArray<z.ZodObject<{
+                action: z.ZodEnum<{
+                    closed: "closed";
+                    commented: "commented";
+                    labeled: "labeled";
+                    merged: "merged";
+                    opened: "opened";
+                    reopened: "reopened";
+                    reviewed: "reviewed";
+                }>;
+                qualifier: z.ZodOptional<z.ZodString>;
+                title: z.ZodString;
+                url: z.ZodString;
+            }, z.core.$strict>>;
+            kind: z.ZodLiteral<"tracker">;
+        }, z.core.$strip>, z.ZodObject<{
+            items: z.ZodArray<z.ZodObject<{
+                icon: z.ZodOptional<z.ZodString>;
+                label: z.ZodString;
+            }, z.core.$strip>>;
+            kind: z.ZodLiteral<"suggestions">;
+            label: z.ZodOptional<z.ZodString>;
+        }, z.core.$strip>], "kind">;
+    }, z.core.$strip>;
   COMPLETE_SHARE_CONTRACT (packages/ui-sdk/src/tool-contracts/inbox.ts)
     const COMPLETE_SHARE_CONTRACT: import("./contract.js").ToolContract<"complete_share", z.ZodObject<{
         files: z.ZodArray<z.ZodDiscriminatedUnion<[z.ZodObject<{
@@ -16354,6 +16860,8 @@ signatures (every public export and the types it is made of)
     }
   HistoryGapReason (packages/ui-sdk/src/server/conversation.ts)
     export type HistoryGapReason = "older_omitted" | "pre_upgrade" | "write_gap" | "source_unavailable" | "ambiguous_order";
+  HostContextMiss (packages/ui-sdk/src/protocol.ts)
+    export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed" | "transcript_refused";
   HostStopCause (packages/ui-sdk/src/protocol.ts)
     export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
   HygieneAction (packages/ui-sdk/src/protocol.ts)
@@ -20464,6 +20972,11 @@ signatures (every public export and the types it is made of)
     }
   SessionPromptFacts (packages/ui-sdk/src/server/session-prompt-context.ts)
     export type SessionPromptFacts = Record<string, string>;
+  SessionPromptResent (packages/ui-sdk/src/server/session-prompt-context.ts)
+    export type SessionPromptResent = Array<{
+        key: string;
+        bytes: number;
+    }>;
   SessionRecovery (packages/ui-sdk/src/protocol.ts)
     export interface SessionRecovery {
         sessionId: string;
@@ -25736,6 +26249,7 @@ signatures (every public export and the types it is made of)
             timeZone?: string;
         }): {
             id: string;
+            resent: SessionPromptResent;
             text: string;
         };
         queueNote(key: string, text: string, id?: string): void;

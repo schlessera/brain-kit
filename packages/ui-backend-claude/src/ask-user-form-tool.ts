@@ -1,6 +1,8 @@
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import type { AskUserFormSpec } from "@schlessera/brain-ui-sdk";
 import {
+  COMPACT_ASK_USER_FORM_DESCRIPTION,
+  COMPACT_ASK_USER_FORM_INPUT_SCHEMA,
   ASK_USER_FORM_DESCRIPTION,
   ASK_USER_FORM_INPUT_SCHEMA,
   ASK_USER_FORM_TOOL_NAME as SHARED_TOOL_NAME,
@@ -23,12 +25,17 @@ export type AskUserFormHandler = (
  * (#585). Routed like `ask_user` — the request id is the tool_use id (`askRequestId`), the host
  * bridge carries the card to the client, and the tool resolves when the user
  * submits. A dismissal rejects, and the model reads it as a tool error.
+ * `compact` lists the compact schema a session retained (#6504).
  */
-export function createAskUserFormTool(handler: AskUserFormHandler, limits?: AskUserFormLimits) {
+export function createAskUserFormTool(
+  handler: AskUserFormHandler,
+  limits?: AskUserFormLimits,
+  compact = false,
+) {
   return tool(
     SHARED_TOOL_NAME,
-    ASK_USER_FORM_DESCRIPTION,
-    ASK_USER_FORM_INPUT_SCHEMA.shape,
+    compact ? COMPACT_ASK_USER_FORM_DESCRIPTION : ASK_USER_FORM_DESCRIPTION,
+    (compact ? COMPACT_ASK_USER_FORM_INPUT_SCHEMA : ASK_USER_FORM_INPUT_SCHEMA).shape,
     async (input, extra) => {
       const requestId = askRequestId(extra);
       try {

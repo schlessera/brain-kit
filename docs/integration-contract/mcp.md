@@ -811,6 +811,26 @@ results and rendered blocks remain unchanged; this representation update ships
 in a minor without a `schema_version` change. The choice and measured limits
 are recorded in [the design-kit decision](../decisions/design-kit.md).
 
+**Compact bridge schemas (additive, 0.46.0, #6504):** a Claude interactive
+session created since 0.46.0 lists `show_block`, `ask_user_form` and
+`ask_user_list` from `COMPACT_SHOW_BLOCK_DESCRIPTION` /
+`COMPACT_SHOW_BLOCK_INPUT_SCHEMA`, `COMPACT_ASK_USER_FORM_DESCRIPTION` /
+`COMPACT_ASK_USER_FORM_INPUT_SCHEMA` and `COMPACT_ASK_USER_LIST_DESCRIPTION` /
+`COMPACT_ASK_USER_LIST_INPUT_SCHEMA` (exported from
+`@schlessera/brain-ui-sdk/tool-contracts`, `/server` and `/client`). Each
+accepts exactly what the original accepts, with the same fields, types,
+bounds, required fields and closed objects. Only the prose moves:
+`show_block`'s field descriptions give way to one paragraph of rules on each
+`kind`'s variant, and the tool description keeps the rules every kind shares;
+the two ask tools state their field rules in the tool description. `show_block`
+references `tone`, `valueTone` and `icon` as bare draft-7 `$ref`s, and
+`ask_user_form` defines `showIf`, `option` and `item` once under
+`definitions`. Which form a session lists is fixed when it is created and
+retained with its request shape (`bridgeSchemas: "compact"`); a session created
+before, an autonomous run and the Pi backend list the original descriptions
+and schemas, byte for byte. Tool names, handler results, payloads and rendered
+blocks are unchanged. See [the ruling](../decisions/compact-bridge-schemas.md).
+
 <a id="tool-component-contracts"></a>
 
 ### Tool component contracts

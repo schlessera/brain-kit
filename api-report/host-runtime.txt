@@ -187,6 +187,7 @@ export "./internal" (./src/internal.ts)
   inferenceRefusalText
   invalidateWorkerHostOnLaunchFailure
   invalidateWorkerHostQualification
+  isEgressAllowRange
   isExactSecretOrigin
   isManagedWorkerStartupView
   isSecretName
