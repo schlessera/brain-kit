@@ -312,13 +312,15 @@ remainingButtonCases(() => "fine");
 Remove that temporary leaf after the diagnostic, including on failure. It is
 not part of ordinary layout discovery or the proof inventory.
 
-1. Save `packages/ui-kit/vitest.config.ts` outside the tree. Temporarily replace
-   only the `ui-react-layout` project's discovery array with
-   `["../ui-react/tests/browser/graph-labels.layout.tsx"]`.
+1. Save `packages/ui-kit/tests/browser-projects.json` outside the tree.
+   Temporarily replace only the `ui-react-layout-b` project's `include` array
+   with `["../ui-react/tests/browser/graph-labels.layout.tsx"]` and its `exclude`
+   array with `[]`. The seed and the target must share one project's optimizer
+   cache, and `remaining-buttons-pdf-probe.layout` belongs to `ui-react-layout-b`.
 2. Seed the partial cache (all four cases must pass):
 
    ```sh
-   timeout --signal=TERM --kill-after=10s 180s node scripts/visual.mjs --project=ui-react-layout --filter=graph-labels.layout
+   timeout --signal=TERM --kill-after=10s 180s node scripts/visual.mjs --project=ui-react-layout-b --filter=graph-labels.layout
    ```
 
 3. Restore the saved configuration byte for byte, retaining the generated cache.
@@ -327,7 +329,7 @@ not part of ordinary layout discovery or the proof inventory.
    separately, even when the first fails:
 
    ```sh
-   timeout --signal=TERM --kill-after=10s 180s node scripts/visual.mjs --project=ui-react-layout --filter=remaining-buttons-pdf-probe.layout
+   timeout --signal=TERM --kill-after=10s 180s node scripts/visual.mjs --project=ui-react-layout-b --filter=remaining-buttons-pdf-probe.layout
    ```
 
 The corrected seed already contains both PDF modules. Both target invocations

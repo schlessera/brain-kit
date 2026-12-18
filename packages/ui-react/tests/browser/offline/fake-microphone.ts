@@ -1,7 +1,7 @@
 /**
  * Microphone feeding and interruption, browser side (#1016).
  *
- * In Chromium the `ui-react-layout` project's launch flags already make the
+ * In Chromium the `ui-react-layout-a`/`-b` projects' launch flags already make the
  * real `getUserMedia` play the 10-second fixture (`fake-microphone-file.ts`),
  * so a test there needs none of the injection below.
  *

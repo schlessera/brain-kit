@@ -77,14 +77,14 @@ Reconcile each final command as follows:
 | --- | --- | --- | --- |
 | Curated contract/integrity files in `FAST_TESTS` | Fast | Affected subset with strict types | Included once by complete affected unit discovery |
 | Every other product Bun test in `packages/` and `tests/` | Unit confirmation | Deferred | Complete affected discovery plus root tests |
-| Storybook dark/light, visual, pointer and isolated browser projects | Browser confirmation | Deferred | Every discovered project/file instance in the three browser shards |
-| `.layout.tsx` and `.offline.tsx` in `ui-react-layout` | Layout confirmation | Deferred | Every discovered project/file instance in the four layout shards |
-| `.endurance.tsx` in `ui-react-endurance` | Endurance confirmation | Deferred | Every discovered file in a separate concurrent job |
+| Storybook dark/light, visual, pointer and isolated browser projects | Browser confirmation | Deferred | Every discovered project/file instance in the four browser shards |
+| `.layout.tsx` and `.offline.tsx` in `ui-react-layout-a` and `ui-react-layout-b` | Layout confirmation | Deferred | Every discovered project/file instance in the four layout shards |
+| `.endurance.tsx` in `ui-react-endurance` (`vitest.endurance.config.ts`) | Endurance confirmation | Deferred | Every discovered file in a separate concurrent job |
 | Native permission/enforcement/delegation/capability/host/cleanup probes | Runtime confirmation | Deferred | Existing complete command inventory and offline namespaces |
 | Packed consumer probes and editorial capture verification | Packaging/capture confirmation | Deferred | Existing affected commands, pins and artifacts |
 
 A project/file instance is a distinct execution: for example, the recordings
-tray's durability suite (`recordings-tray.offline.tsx` in `ui-react-layout`) and
+tray's durability suite (`recordings-tray.offline.tsx` in `ui-react-layout-b`) and
 its compact pointer-target suite (`recordings-tray.pointer.tsx` in `rail-fine`
 and `rail-coarse`) intentionally remain separate.
 The same scenario is never assigned to both ordinary and endurance projects.
@@ -162,17 +162,24 @@ with warning, copy and playable audio” scenario moves to
 commits, full-length decode and resource cleanup”. All original assertions
 remain; the extracted scenario additionally proves sustained sequential commits,
 chunk continuity and byte totals, complete-content hashing, microphone/lock/
-update-hold release, and playback URL revocation. Its assertion mapping is:
+update-hold release, and playback URL revocation. Since
+[browser-shards-and-endurance-cadence.md](../decisions/browser-shards-and-endurance-cadence.md),
+this full ten-minute scenario runs on nightly `schedule` runs and with
+`BRAIN_ENDURANCE_FULL=1`; `main` pushes and pull requests run the tiered
+scenario instead: a 150 s real-time capture at a 250 ms timeslice with recovery,
+hashing, decoding and cleanup, then a synthetic 600 s WebM/Opus stress run
+through production packet accounting and IndexedDB commits. Its assertion
+mapping is:
 
 | Retained assertion/obligation | Execution |
 | --- | --- |
-| Real generated 10m05s microphone input and native MediaRecorder encoding | Endurance |
-| Automatic completion before 605000ms with the original 650000ms test deadline | Endurance |
-| Persisted saved-through boundary greater than 598000ms and at most 600000ms | Endurance |
-| Exactly one warning and the exact saved-at-limit message | Endurance; short correctness separately tests deadline transitions |
-| Persisted playback URL and native AudioContext decoding | Endurance |
-| Decoded duration greater than 598s and at most 600.1s | Endurance |
-| Microphone restoration, playback revocation, audio context closure, store/root disposal | Endurance, with all registered fixture cleanup attempted even after one cleanup fails |
+| Real generated 10m05s microphone input and native MediaRecorder encoding | Endurance, full tier |
+| Automatic completion before 605000ms with the original 650000ms test deadline | Endurance, full tier |
+| Persisted saved-through boundary greater than 598000ms and at most 600000ms | Endurance, full tier |
+| Exactly one warning and the exact saved-at-limit message | Endurance, full tier; short correctness separately tests deadline transitions |
+| Persisted playback URL and native AudioContext decoding | Endurance, both tiers |
+| Decoded duration greater than 598s and at most 600.1s | Endurance, full tier; the default tier decodes the synthetic 600 s stream to more than 599 s and at most 600.1 s |
+| Microphone restoration, playback revocation, audio context closure, store/root disposal | Endurance, both tiers, with all registered fixture cleanup attempted even after one cleanup fails |
 
 The nine-minute-warning scenario moves into the exact-timer scenario below. Its
 original pre-boundary absence, exact warning payload and single-warning assertion

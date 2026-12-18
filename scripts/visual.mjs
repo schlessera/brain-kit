@@ -31,7 +31,7 @@
  * Usage:
  *   node scripts/visual.mjs                    # all ten kit projects, in the container
  *   node scripts/visual.mjs --project=visual --project=subjects # curated kit baselines
- *   node scripts/visual.mjs --project=ui-react-layout # offline consumer measurements
+ *   node scripts/visual.mjs --project=ui-react-layout-a --project=ui-react-layout-b # offline consumer measurements
  *   node scripts/visual.mjs --filter=Composer.stories --project=storybook # focused file
  *   node scripts/visual.mjs --update           # rewrite the baselines
  *   node scripts/visual.mjs --shard=1/2        # half the files of every project (CI)

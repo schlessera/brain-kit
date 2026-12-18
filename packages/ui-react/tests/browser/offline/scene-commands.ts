@@ -16,8 +16,8 @@
  *   a backgrounded tab. The scene is then launched again in a new page of the
  *   same context: the next launch, with whatever storage committed.
  *
- * Chromium only (CDP), which is the project this is registered on
- * (`ui-react-layout` in `packages/ui-kit/vitest.config.ts`). The browser-side
+ * Chromium only (CDP), as are the projects this is registered on
+ * (`ui-react-layout-a` and `-b` in `packages/ui-kit/vitest.config.ts`). The browser-side
  * wrapper is `scene.ts`.
  */
 /// <reference types="@vitest/browser-playwright" />
