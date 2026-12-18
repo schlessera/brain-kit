@@ -12,7 +12,8 @@ import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers
  * carry no `pathToClaudeCodeExecutable`. The last test runs that binary for
  * real against a loopback server with bogus credentials only.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +23,9 @@ import { createBackendRegistry } from "../src/agent/backend";
 import { resolveServerConfig } from "../src/config/env";
 import { fixtureShellQuote } from "../../../scripts/worker-effect-witness";
 import { bundledClaudeBinary } from "./helpers/claude-binary";
+
+// The Claude Code CLI starts only inside the offline isolation (#6477).
+const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path);
 
 // Distinct bogus values, so a header names exactly which credential was sent.
 const OAUTH = `sk-ant-oat01-${"o".repeat(95)}AA`;

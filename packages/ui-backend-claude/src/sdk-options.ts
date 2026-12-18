@@ -720,7 +720,10 @@ function prepareSandboxNote(
           ...(options.identity ? { identity: options.identity } : {}),
           ...(options.hostInference ? { egress: true } : {}),
           providerKeys,
-          hardTimeoutMs: req.turnBudgetMs,
+          // An interactive turn states its budget once, in the `timeout` fact (#6506).
+          ...(!req.autonomous && req.turnBudgetMs && req.turnBudgetMs > 0
+            ? { hardTimeoutFact: TIMEOUT_FACT }
+            : { hardTimeoutMs: req.turnBudgetMs }),
           limits: [
             ...workerNoteLimits(limits.status),
             workerStateLimit(stateLimits),
@@ -747,6 +750,10 @@ function prepareSandboxNote(
   };
 }
 
+/** The new-tail fact that states the turn's hard budget; the sandbox note names it (#6506). */
+const TIMEOUT_FACT = "timeout";
+/** The new-tail fact sent as its changed lines once delivered (#6506). */
+const SANDBOX_FACT = "sandbox";
 /** The owned new-tail fact that carries how the chat's previous turn ended (#5690). */
 const PREVIOUS_TURN_FACT = "previousTurn";
 /** The owned new-tail facts, numbered oldest first, for earlier stops' notes not yet known delivered (#5690). */
@@ -877,7 +884,7 @@ export function assemblePromptContext(
             device: req.client
               ? describeClient(req.client)
               : "Device unknown; hardware probe results are withheld until known.",
-            sandbox: sandboxNote,
+            [SANDBOX_FACT]: sandboxNote,
             capabilities: JSON.stringify({
               posture: req.posture ?? "default",
               noGrantSurface: req.noGrantSurface === true,
@@ -906,14 +913,14 @@ export function assemblePromptContext(
             }),
             ...(req.turnBudgetMs && req.turnBudgetMs > 0
               ? {
-                  timeout: `The host hard budget for this turn is ${req.turnBudgetMs} ms (about ${Math.round(req.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
+                  [TIMEOUT_FACT]: `The host hard budget for this turn is ${req.turnBudgetMs} ms (about ${Math.round(req.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
                 }
               : {}),
             ...(req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {}),
             ...(req.budgetContext ? { budget: req.budgetContext } : {}),
           },
-          // When it was sent, only when that is news (#5713).
-          { sendTime: req.sendTime, timeZone: req.client?.timeZone },
+          // When it was sent, only when that is news (#5713). A changed sandbox note carries only its changed lines (#6506).
+          { sendTime: req.sendTime, timeZone: req.client?.timeZone, byLine: [SANDBOX_FACT] },
         );
       }
     : undefined;

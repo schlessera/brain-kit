@@ -25731,6 +25731,7 @@ signatures (every public export and the types it is made of)
         calendarTools(): boolean;
         capabilities(): readonly DeploymentCapability[];
         prepare(original: string, facts: SessionPromptFacts, turn?: {
+            byLine?: readonly string[];
             sendTime?: TurnSendTime;
             timeZone?: string;
         }): {

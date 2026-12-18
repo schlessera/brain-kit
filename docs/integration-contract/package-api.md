@@ -2247,6 +2247,19 @@ a session and reads it back on every resume; what that does to the roster is in
 the [MCP component](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)
 ([the ruling](../decisions/configured-capability-roster.md)).
 
+**Additive (0.46.0, #6506): a fact sent as its changed lines.** The third
+argument of `prepare` on the store `sessionPromptContext` returns gains
+`byLine?: readonly string[]`. A key named there whose value differs from the
+last acknowledged one is sent as its changed lines: a statement that every
+other line of the last value still applies, the withdrawn lines and the added
+or changed ones, compared as a multiset with blank lines ignored. It goes whole
+when nothing was delivered under the key or when the listing would be no
+shorter, and not at all when only blank lines changed; the delivered value is
+always the whole one. `WorkerNoteFacts` gains `hardTimeoutFact?: string`: the
+host fact that states the hard timeout, which the sandbox note then names
+instead of its minutes. The Claude backend sends `sandbox` by line and names
+`timeout` ([the ruling](../decisions/sandbox-note-changed-lines.md)).
+
 **Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
 safety admission fence refuses with one fixed text per cause, because each
 cause needs a different response. `SafetyAdmissionCause` is
