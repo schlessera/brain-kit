@@ -38,14 +38,15 @@ const legacy = [
 ];
 const current = [...legacy, ...HOST_UNUSED_BUILTINS];
 const BUNDLED_SWITCHES = ["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "CLAUDE_CODE_DISABLE_WORKFLOWS"];
-const selectionDigest = (tools: string[], toolSearch: string | null, reminderOff = false) =>
+/** A new session's pins: `reminderOff` and the compact bridge schemas (#6504) come together. */
+const selectionDigest = (tools: string[], toolSearch: string | null, newSession = false) =>
   createHash("sha256")
     .update(
       JSON.stringify({
         version: 4,
         disallowedTools: tools,
         toolSearch,
-        ...(reminderOff ? { totalTokensReminder: "off" } : {}),
+        ...(newSession ? { totalTokensReminder: "off", bridgeSchemas: "compact" } : {}),
       }),
     )
     .digest("hex");
@@ -55,6 +56,7 @@ const expected = {
   disallowedTools: current,
   toolSearch: "true",
   totalTokensReminder: "off",
+  bridgeSchemas: "compact",
 } satisfies ClaudeSessionRequestShape;
 function session() {
   const id = crypto.randomUUID();
@@ -264,10 +266,11 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     const previousState = JSON.parse(readFileSync(path(previousId), "utf8"));
     previousState.claudeRequestShape.version = 4;
     delete previousState.claudeRequestShape.brainBridge;
-    // A v4 session predates the token-reminder pin as well (#5696), and the
-    // bundled-skill pin (#6502).
+    // A v4 session predates the token-reminder pin as well (#5696), the
+    // bundled-skill pin (#6502) and the compact bridge schemas (#6504).
     delete previousState.claudeRequestShape.totalTokensReminder;
     delete previousState.claudeRequestShape.bundledSkillsAndWorkflows;
+    delete previousState.claudeRequestShape.bridgeSchemas;
     previousState.claudeRequestShape.toolSearch = "false";
     previousState.claudeRequestShape.selectionDigest = selectionDigest(
       previousState.claudeRequestShape.disallowedTools,
@@ -668,4 +671,32 @@ test("missing, append-less, aliased and oversized contexts refuse without writin
   writeFileSync(path(large), Buffer.alloc(64 * 1024 * 1024 + 1, 0x20));
   expect(() => retain(large), "OVERSIZED_CONTEXT_REFUSED").toThrow();
   expect(lstatSync(path(large)).size).toBe(64 * 1024 * 1024 + 1);
+});
+
+// #6504: the compact bridge schemas are a new session's, fixed for its life;
+// a session created before them keeps the original ones.
+test("a new session retains the compact bridge schemas; a legacy snapshot never gains them, and the pin is digested", () => {
+  const id = session();
+  expect(retain(id), "NEW_SESSION_COMPACT").toMatchObject({ bridgeSchemas: "compact" });
+  expect(retain(id, true), "COMPACT_RETAINED_ON_RESUME").toMatchObject({
+    bridgeSchemas: "compact",
+  });
+  const legacyId = session();
+  expect(retain(legacyId, true), "LEGACY_SNAPSHOT_KEEPS_ORIGINAL").not.toHaveProperty(
+    "bridgeSchemas",
+  );
+  expect(retain(legacyId), "LEGACY_SELECTION_FIXED").not.toHaveProperty("bridgeSchemas");
+  for (const forge of [
+    (shape: Record<string, unknown>) => delete shape.bridgeSchemas,
+    (shape: Record<string, unknown>) => (shape.bridgeSchemas = "original"),
+  ]) {
+    const forged = session();
+    retain(forged);
+    const state = JSON.parse(readFileSync(path(forged), "utf8"));
+    forge(state.claudeRequestShape);
+    writeFileSync(path(forged), JSON.stringify(state));
+    expect(() => retain(forged, true), "BRIDGE_SCHEMAS_PIN_IS_DIGESTED").toThrow(
+      "Invalid saved Claude session request shape",
+    );
+  }
 });

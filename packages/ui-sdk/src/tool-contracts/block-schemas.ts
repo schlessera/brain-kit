@@ -70,6 +70,11 @@ const valueToneDoc =
 const iconDoc =
   'A kit icon key such as "wallet", "calendar", "deadline", "ledger", "health", "link", "file", "agent". Omit when unsure: an unknown key is dropped.';
 
+/** The compact form's two shared descriptions (#6504); `tone` needs none. */
+const compactValueToneDoc = '"ink" and "dim" are the text inks; the rest are accents.';
+const compactIconDoc =
+  'A kit icon key, e.g. "wallet", "calendar", "file"; an unknown one is dropped.';
+
 // ---------------------------------------------------------------------------
 // How the schema is written for the model (#336)
 // ---------------------------------------------------------------------------
@@ -95,12 +100,27 @@ export interface ShowBlockSchemaForm {
    * `SHOW_BLOCK_DESCRIPTION` already says (the `restated` sites below).
    */
   readonly restatedProse: boolean;
+  /**
+   * Reduction 3 (#6504): every field description goes, and each kind's rules
+   * ride on its variant instead, in one short paragraph; `tone`, `valueTone`
+   * and `icon` are shared as optional definitions, so a site is a bare
+   * `$ref`. Only a session that retained this form is listed it: an older
+   * session keeps the bytes it was first sent.
+   */
+  readonly compact?: boolean;
 }
 
-/** The form that ships. */
+/** The form that ships to a session created before #6504, and to every non-Claude caller. */
 export const SHIPPED_SHOW_BLOCK_SCHEMA_FORM: ShowBlockSchemaForm = {
   sharedDefinitions: true,
   restatedProse: false,
+};
+
+/** The form a new Claude session retains (#6504). */
+export const COMPACT_SHOW_BLOCK_SCHEMA_FORM: ShowBlockSchemaForm = {
+  sharedDefinitions: true,
+  restatedProse: false,
+  compact: true,
 };
 
 /** What varies between forms; everything else is the same code in all of them. */
@@ -110,7 +130,14 @@ interface BlockFields {
   readonly icon: z.ZodOptional<z.ZodString>;
   /** A description that restates `SHOW_BLOCK_DESCRIPTION`, kept or dropped. */
   readonly restated: <T extends z.ZodType>(schema: T, doc: string) => T;
+  /** A field description the compact form drops. */
+  readonly doc: <T extends z.ZodType>(schema: T, doc: string) => T;
+  /** A kind's rules, which only the compact form states on its variant. */
+  readonly about: <T extends z.ZodType>(schema: T, doc: string) => T;
 }
+
+const kept = <T extends z.ZodType>(schema: T, doc: string): T => schema.describe(doc);
+const dropped = <T extends z.ZodType>(schema: T): T => schema;
 
 /**
  * The fields for one form. The registry ids are process-global
@@ -121,12 +148,24 @@ interface BlockFields {
 export function blockFields(form: ShowBlockSchemaForm): BlockFields {
   const restated = <T extends z.ZodType>(schema: T, doc: string): T =>
     form.restatedProse ? schema.describe(doc) : schema;
+  if (form.compact) {
+    return {
+      tone: tone.optional().meta({ id: "tone" }),
+      valueTone: valueTone.optional().describe(compactValueToneDoc).meta({ id: "valueTone" }),
+      icon: z.string().optional().describe(compactIconDoc).meta({ id: "icon" }),
+      restated: dropped,
+      doc: dropped,
+      about: kept,
+    };
+  }
   if (!form.sharedDefinitions) {
     return {
       tone: tone.optional().describe(toneDoc),
       valueTone: valueTone.optional().describe(valueToneDoc),
       icon: z.string().optional().describe(iconDoc),
       restated,
+      doc: kept,
+      about: dropped,
     };
   }
   return {
@@ -134,12 +173,51 @@ export function blockFields(form: ShowBlockSchemaForm): BlockFields {
     valueTone: valueTone.describe(valueToneDoc).meta({ id: "valueTone" }).optional(),
     icon: z.string().describe(iconDoc).meta({ id: "icon" }).optional(),
     restated,
+    doc: kept,
+    about: dropped,
   };
 }
 
 export const SHIPPED_FIELDS = /* @__PURE__ */ lazySchema(() =>
   blockFields(SHIPPED_SHOW_BLOCK_SCHEMA_FORM),
 );
+
+/**
+ * Each kind's rules, as the compact form states them on its variant (#6504).
+ * They say what `SHOW_BLOCK_DESCRIPTION`'s per-kind lines and the dropped
+ * field descriptions said. That description is cut at the runtime's
+ * 2048-character limit for an MCP tool description, so from `stats` on those
+ * lines never reached the model; on the variant they do.
+ */
+export const KIND_RULES = {
+  comparison:
+    "2-4 options the reader is choosing between; three fit a phone. At most one column recommended, and then a footnote stating what it costs. cells: one per column, in order.",
+  stats: "3-4 headline figures, each with a one-line meta.",
+  trend:
+    "One figure over time, values oldest first; ticks label the values. A delta only when there is a comparison; deltaTone teal is good, red bad.",
+  table: "Records with 2-6 columns, one cell per column; right-align numbers.",
+  bars: "Shares of a whole, pct 0-100. tone is the class of work, the same colour on every chart, not a judgement of the row.",
+  receipt:
+    "What a tool or a change did, as k/v rows; the footnote states its scope. A toned value fits one phone line at 25 characters (28 untoned).",
+  steps:
+    'numbered: a procedure; checklist: things to tick off; progress: work being done for the reader, with exactly one step "current".',
+  timeline: "What happened when, oldest first; pulse only the one thing still happening.",
+  schedule: "What is coming, grouped by day.",
+  quote: "The exact words, when they are the evidence, with a source and a locator.",
+  contact: "A person, company or project, when the answer is who.",
+  files:
+    "Local notes that support the answer, in reading order. path: exact and brain-relative, never a URL. reason: your claim, not evidence that the file was read; no retrieval scores.",
+  map: "1-30 places in reading order; the surface numbers and draws them. lat/lon only when a source states them (name it in source); otherwise omit both, never estimate.",
+  graph:
+    "edges are pairs of node indices. Give labels, optional brain paths and at most one focus, never coordinates; only your edges are drawn. Your statement, not verified graph evidence.",
+  track:
+    "An imported GPX, KML or GeoJSON file: give only source.path from intake; never restate its coordinates.",
+  link: "One page the reader may open: an absolute http(s) url with no user:password@. Your title and description are shown as yours; the page is never opened.",
+  tracker:
+    "Issues and pull requests you just changed, in the order you made them, instead of prose. qualifier: the close reason, label or review verdict. Never state repository, number or type: they come from the url.",
+  suggestions:
+    "At most two follow-ups the reader would plausibly ask next, grounded in this answer and phrased as they would type them; never generic. Omit it when the answer ends with a question. A tap fills the composer, never sends. Call it once, before the final sentence.",
+} as const satisfies Record<BlockKind, string>;
 
 // ---------------------------------------------------------------------------
 // The thirteen answer blocks
@@ -151,11 +229,11 @@ export const comparisonBlock = (f: BlockFields) =>
     columns: z
       .array(
         z.object({
-          label: z.string().describe("The option's name."),
+          label: z.string().apply(f.doc, "The option's name."),
           note: z
             .string()
             .optional()
-            .describe("A quiet mono line under the label: provenance, not a second value."),
+            .apply(f.doc, "A quiet mono line under the label: provenance, not a second value."),
           tone: f.valueTone,
           recommended: z
             .boolean()
@@ -175,15 +253,18 @@ export const comparisonBlock = (f: BlockFields) =>
     rows: z
       .array(
         z.object({
-          label: z.string().describe("The criterion."),
+          label: z.string().apply(f.doc, "The criterion."),
           cells: z
             .array(z.union([z.string(), z.object({ v: z.string(), tone: f.valueTone })]))
-            .describe("One cell per column, in column order. A string, or {v, tone} to colour it."),
+            .apply(
+              f.doc,
+              "One cell per column, in column order. A string, or {v, tone} to colour it.",
+            ),
         }),
       )
       .min(1)
-      .describe("The criteria, one row each."),
-    corner: z.string().optional().describe("The top-left cell. Usually empty."),
+      .apply(f.doc, "The criteria, one row each."),
+    corner: z.string().optional().apply(f.doc, "The top-left cell. Usually empty."),
     footnote: z
       .string()
       .optional()
@@ -201,12 +282,12 @@ export const statsBlock = (f: BlockFields) =>
     tiles: z
       .array(
         z.object({
-          label: z.string().describe("Short uppercase-able label."),
+          label: z.string().apply(f.doc, "Short uppercase-able label."),
           value: z.string().apply(f.restated, "The figure, pre-formatted with its unit."),
           meta: z
             .string()
             .optional()
-            .describe("A line under the value: the comparison or the period."),
+            .apply(f.doc, "A line under the value: the comparison or the period."),
           icon: f.icon,
           tone: f.valueTone,
         }),
@@ -224,7 +305,7 @@ const STATS_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => statsBlock(SHIPPED_F
 export const trendBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("trend"),
-    label: z.string().optional().describe("The uppercase mono line above the number."),
+    label: z.string().optional().apply(f.doc, "The uppercase mono line above the number."),
     value: z
       .string()
       .optional()
@@ -236,7 +317,7 @@ export const trendBlock = (f: BlockFields) =>
         f.restated,
         'The change pill, e.g. "+12%" or "−3 days". Omit when there is no comparison.',
       ),
-    deltaTone: deltaTone.optional().describe('"teal" for a good change, "red" for a bad one.'),
+    deltaTone: deltaTone.optional().apply(f.doc, '"teal" for a good change, "red" for a bad one.'),
     values: z
       .array(z.number())
       .min(2)
@@ -247,7 +328,10 @@ export const trendBlock = (f: BlockFields) =>
     ticks: z
       .array(z.string())
       .optional()
-      .describe("One label per bucket; empty strings are unlabelled slots. Same length as values."),
+      .apply(
+        f.doc,
+        "One label per bucket; empty strings are unlabelled slots. Same length as values.",
+      ),
     tone: f.tone,
   });
 
@@ -273,15 +357,15 @@ export const tableBlock = (f: BlockFields) =>
               z.object({
                 v: z.string(),
                 tone: f.tone,
-                mono: z.boolean().optional().describe("Monospace, for ids and figures."),
+                mono: z.boolean().optional().apply(f.doc, "Monospace, for ids and figures."),
                 bold: z.boolean().optional(),
               }),
             )
-            .describe("One cell per column, in column order."),
+            .apply(f.doc, "One cell per column, in column order."),
         }),
       )
       .min(1)
-      .describe("Records, one row each."),
+      .apply(f.doc, "Records, one row each."),
   });
 
 const TABLE_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => tableBlock(SHIPPED_FIELDS));
@@ -313,19 +397,22 @@ const BARS_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => barsBlock(SHIPPED_FIE
 export const receiptBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("receipt"),
-    title: z.string().optional().describe("The uppercase mono header. Omit for a bare row list."),
+    title: z
+      .string()
+      .optional()
+      .apply(f.doc, "The uppercase mono header. Omit for a bare row list."),
     titleIcon: f.icon,
     titleTone: f.tone,
     rows: z
       .array(
         z.object({
-          k: z.string().describe("The key, short."),
+          k: z.string().apply(f.doc, "The key, short."),
           v: z.string().apply(f.restated, "The value, pre-formatted."),
           tone: f.valueTone,
         }),
       )
       .min(1),
-    diff: z.string().optional().describe("A unified diff, rendered inset under the rows."),
+    diff: z.string().optional().apply(f.doc, "A unified diff, rendered inset under the rows."),
     footnote: z.string().optional().apply(f.restated, "The scope line: what this receipt covers."),
   });
 
@@ -339,11 +426,14 @@ export const stepsBlock = (f: BlockFields) =>
         z.object({
           title: z.string(),
           detail: z.string().optional(),
-          meta: z.string().optional().describe("A short right-aligned note: a duration, a place."),
+          meta: z
+            .string()
+            .optional()
+            .apply(f.doc, "A short right-aligned note: a duration, a place."),
           code: z
             .string()
             .optional()
-            .describe("A mono line under the detail: a command, a bearing."),
+            .apply(f.doc, "A mono line under the detail: a command, a bearing."),
           state: z
             .enum(BLOCK_STEP_STATES)
             .optional()
@@ -368,7 +458,7 @@ export const timelineBlock = (f: BlockFields) =>
     items: z
       .array(
         z.object({
-          time: z.string().describe('Short, mono: "09:40", "Tue", "2019".'),
+          time: z.string().apply(f.doc, 'Short, mono: "09:40", "Tue", "2019".'),
           title: z.string(),
           detail: z.string().optional(),
           meta: z.string().optional(),
@@ -391,15 +481,15 @@ export const scheduleBlock = (f: BlockFields) =>
     groups: z
       .array(
         z.object({
-          day: z.string().describe('"Today", "Tomorrow", "Thu 24".'),
-          meta: z.string().optional().describe("A note beside the day: a count, a place."),
+          day: z.string().apply(f.doc, '"Today", "Tomorrow", "Thu 24".'),
+          meta: z.string().optional().apply(f.doc, "A note beside the day: a count, a place."),
           items: z
             .array(
               z.object({
                 time: z.string(),
                 title: z.string(),
                 detail: z.string().optional(),
-                tag: z.string().optional().describe('A small pill. "conflict" is drawn gold.'),
+                tag: z.string().optional().apply(f.doc, 'A small pill. "conflict" is drawn gold.'),
                 tone: f.tone,
               }),
             )
@@ -416,10 +506,13 @@ export const quoteBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("quote"),
     quote: z.string().apply(f.restated, "The words themselves, verbatim."),
-    source: z.string().optional().describe("Whose words: a document title, a person, a page."),
-    locator: z.string().optional().describe("Line or section, so the reader can check it."),
-    note: z.string().optional().describe("Why this is being surfaced."),
-    tone: z.enum(BLOCK_QUOTE_TONES).optional().describe("Provenance colour; omit for the default."),
+    source: z.string().optional().apply(f.doc, "Whose words: a document title, a person, a page."),
+    locator: z.string().optional().apply(f.doc, "Line or section, so the reader can check it."),
+    note: z.string().optional().apply(f.doc, "Why this is being surfaced."),
+    tone: z
+      .enum(BLOCK_QUOTE_TONES)
+      .optional()
+      .apply(f.doc, "Provenance colour; omit for the default."),
     icon: f.icon,
   });
 
@@ -428,17 +521,17 @@ const QUOTE_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => quoteBlock(SHIPPED_F
 export const contactBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("contact"),
-    label: z.string().describe("The display name."),
-    role: z.string().optional().describe("What they are to the reader, or their title."),
+    label: z.string().apply(f.doc, "The display name."),
+    role: z.string().optional().apply(f.doc, "What they are to the reader, or their title."),
     contactKind: z
       .enum(BLOCK_CONTACT_KINDS)
       .optional()
-      .describe("Decides the avatar shape and the default colour."),
-    badge: z.string().optional().describe("A soft chip beside the name: standing, not status."),
+      .apply(f.doc, "Decides the avatar shape and the default colour."),
+    badge: z.string().optional().apply(f.doc, "A soft chip beside the name: standing, not status."),
     tone: z
       .enum(BLOCK_CONTACT_TONES)
       .optional()
-      .describe("The entity colour; omit for the kind's default."),
+      .apply(f.doc, "The entity colour; omit for the kind's default."),
     facts: z
       .array(
         z.object({
@@ -448,8 +541,8 @@ export const contactBlock = (f: BlockFields) =>
         }),
       )
       .optional()
-      .describe("Key-value facts: last contact, company, city."),
-    initials: z.string().optional().describe("Derived from the label when absent."),
+      .apply(f.doc, "Key-value facts: last contact, company, city."),
+    initials: z.string().optional().apply(f.doc, "Derived from the label when absent."),
   });
 
 const CONTACT_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => contactBlock(SHIPPED_FIELDS));
@@ -462,14 +555,15 @@ const CONTACT_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => contactBlock(SHIPP
  * field: it is derived from `url`, so the model cannot state one that
  * disagrees with where the link goes. Nothing is fetched to render it.
  */
-export const LINK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+export const linkBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("link"),
     url: z
       .string()
       .min(1)
       .max(2048)
-      .describe(
+      .apply(
+        f.doc,
         "The absolute http(s) address, exactly as the reader should open it. No user:password@. Brain does not open or check it.",
       ),
     title: z
@@ -477,14 +571,18 @@ export const LINK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
       .min(1)
       .max(100)
       .optional()
-      .describe("What the page is, in your words. Plain text; shown as written by you."),
+      .apply(f.doc, "What the page is, in your words. Plain text; shown as written by you."),
     description: z
       .string()
       .max(240)
       .optional()
-      .describe("One or two sentences on why it is relevant. Plain text; shown as written by you."),
-  }),
-);
+      .apply(
+        f.doc,
+        "One or two sentences on why it is relevant. Plain text; shown as written by you.",
+      ),
+  });
+
+const LINK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => linkBlock(SHIPPED_FIELDS));
 
 /** What happened to a tracker item: the kit's `TrackerAction`. */
 export const BLOCK_TRACKER_ACTIONS = [
@@ -513,17 +611,18 @@ const TRACKER_EVENTS_MAX = 20;
  * `link` block's does: the handler rejects a refused one, and the kit draws
  * one that reaches it anyway as withheld.
  */
-const TRACKER_EVENT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+const trackerEvent = (f: BlockFields) =>
   z
     .object({
       url: z
         .string()
         .min(1)
         .max(2048)
-        .describe(
+        .apply(
+          f.doc,
           "The item's absolute https address, e.g. https://github.com/<owner>/<name>/issues/<n> or .../pull/<n>. Repository, number and type are read from it; never state them.",
         ),
-      action: z.enum(BLOCK_TRACKER_ACTIONS).describe("What you did to the item."),
+      action: z.enum(BLOCK_TRACKER_ACTIONS).apply(f.doc, "What you did to the item."),
       qualifier: z
         .string()
         .trim()
@@ -531,7 +630,8 @@ const TRACKER_EVENT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
         .max(60)
         .regex(/^[^\r\n]*$/, "one line")
         .optional()
-        .describe(
+        .apply(
+          f.doc,
           'A short note on the action: the close reason ("completed", "not planned", "duplicate"), the label name, or the review verdict ("approved", "changes requested"). Omit otherwise.',
         ),
       title: z
@@ -540,21 +640,24 @@ const TRACKER_EVENT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
         .min(1)
         .max(200)
         .regex(/^[^\r\n]*$/, "one line")
-        .describe("The item's title, one line. Shown as written by you, truncated to the line."),
+        .apply(
+          f.doc,
+          "The item's title, one line. Shown as written by you, truncated to the line.",
+        ),
     })
-    .strict(),
-);
+    .strict();
 
-export const TRACKER_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+export const trackerBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("tracker"),
     events: z
-      .array(TRACKER_EVENT_SCHEMA)
+      .array(trackerEvent(f))
       .min(1)
       .max(TRACKER_EVENTS_MAX)
-      .describe("The changes in the order you made them. 1-20."),
-  }),
-);
+      .apply(f.doc, "The changes in the order you made them. 1-20."),
+  });
+
+const TRACKER_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => trackerBlock(SHIPPED_FIELDS));
 
 /**
  * Several named places, drawn on real geography with a numbered list under
@@ -569,38 +672,44 @@ export const TRACKER_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
  * cut on the client: every place is a row in the list, numbered in payload
  * order, whatever the map could fit.
  */
-export const MAP_PLACE_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+const mapPlace = (f: BlockFields) =>
   z
     .object({
-      label: z.string().min(1).max(80).describe("The place's name. Wraps; never cut."),
+      label: z.string().min(1).max(80).apply(f.doc, "The place's name. Wraps; never cut."),
       lat: z.number().min(-90).max(90).optional(),
       lon: z.number().min(-180).max(180).optional(),
-      meta: z.string().max(40).optional().describe("A short fact: a time, a day, a count."),
+      meta: z.string().max(40).optional().apply(f.doc, "A short fact: a time, a day, a count."),
       source: z
         .string()
         .max(80)
         .optional()
-        .describe("Where you got the position: a note path, a document."),
+        .apply(f.doc, "Where you got the position: a note path, a document."),
       accuracyM: z
         .number()
         .positive()
         .max(100_000)
         .optional()
-        .describe(
+        .apply(
+          f.doc,
           "How sure the position is, in metres, if a source says so. Omit rather than guess.",
         ),
     })
     .refine((place) => (place.lat === undefined) === (place.lon === undefined), {
       message: "lat and lon come together",
-    }),
-);
+    });
+
+export const MAP_PLACE_SCHEMA = /* @__PURE__ */ lazySchema(() => mapPlace(SHIPPED_FIELDS));
 
 export const mapBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("map"),
-    title: z.string().max(60).optional().describe("What the set is: 'Where the crew went ashore'."),
+    title: z
+      .string()
+      .max(60)
+      .optional()
+      .apply(f.doc, "What the set is: 'Where the crew went ashore'."),
     places: z
-      .array(MAP_PLACE_SCHEMA)
+      .array(mapPlace(f))
       .min(1)
       .max(30)
       .apply(
@@ -614,7 +723,7 @@ const MAP_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => mapBlock(SHIPPED_FIELD
 export type MapPlace = z.infer<typeof MAP_PLACE_SCHEMA>;
 
 /** Imported file evidence: the surface resolves the original, rather than model-restated coordinates. */
-export const TRACK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+export const trackBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("track"),
     source: z.object({
@@ -622,7 +731,8 @@ export const TRACK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
         .string()
         .min(1)
         .max(512)
-        .describe(
+        .apply(
+          f.doc,
           "The staged track file path returned by attachment intake. The surface reads this file; do not restate its coordinates.",
         ),
     }),
@@ -630,9 +740,10 @@ export const TRACK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
       .string()
       .max(100)
       .optional()
-      .describe("A short title. Source provenance and measurements come from the file."),
-  }),
-);
+      .apply(f.doc, "A short title. Source provenance and measurements come from the file."),
+  });
+
+const TRACK_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => trackBlock(SHIPPED_FIELDS));
 
 // ---------------------------------------------------------------------------
 // The one block that is not part of the answer
@@ -665,7 +776,7 @@ export const suggestionsBlock = (f: BlockFields, rejectUnknown = false) => {
       .min(SUGGESTION_MIN_LENGTH)
       .max(SUGGESTION_MAX_LENGTH)
       .regex(/^[^\r\n]*$/, "one line")
-      .describe("The follow-up as the reader would type it; one line, at most 80 characters."),
+      .apply(f.doc, "The follow-up as the reader would type it; one line, at most 80 characters."),
     icon: f.icon,
   });
   const block = z.object({
@@ -676,7 +787,7 @@ export const suggestionsBlock = (f: BlockFields, rejectUnknown = false) => {
       .min(1)
       .max(24)
       .optional()
-      .describe('The uppercase mono line above the chips. Omit for the default, "Ask next".'),
+      .apply(f.doc, 'The uppercase mono line above the chips. Omit for the default, "Ask next".'),
     items: z
       .array(rejectUnknown ? item.strict() : item)
       .min(1)
@@ -689,7 +800,7 @@ export const suggestionsBlock = (f: BlockFields, rejectUnknown = false) => {
 const SUGGESTIONS_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => suggestionsBlock(SHIPPED_FIELDS));
 
 /** Supporting local notes, with agent-authored plain-text reasons. */
-export const FILES_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+export const filesBlock = (f: BlockFields) =>
   z.object({
     kind: z.literal("files"),
     items: z
@@ -699,21 +810,23 @@ export const FILES_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() =>
             .string()
             .min(1)
             .max(1024)
-            .describe("The exact brain-relative file path; never an external URL."),
+            .apply(f.doc, "The exact brain-relative file path; never an external URL."),
           reason: z
             .string()
             .max(240)
             .optional()
-            .describe(
+            .apply(
+              f.doc,
               "Why this note supports the answer, as your own claim; plain text, not a retrieval score.",
             ),
         }),
       )
       .min(1)
       .max(20)
-      .describe("One to twenty supporting notes in the order the reader should inspect them."),
-  }),
-);
+      .apply(f.doc, "One to twenty supporting notes in the order the reader should inspect them."),
+  });
+
+const FILES_BLOCK_SCHEMA = /* @__PURE__ */ lazySchema(() => filesBlock(SHIPPED_FIELDS));
 
 /** The agent supplies topology, never coordinates or inferred relationships. */
 export const graphBlock = (f: BlockFields) =>
@@ -729,7 +842,10 @@ export const graphBlock = (f: BlockFields) =>
               .string()
               .max(1024)
               .optional()
-              .describe("Optional brain-relative file link; refused destinations are plain text."),
+              .apply(
+                f.doc,
+                "Optional brain-relative file link; refused destinations are plain text.",
+              ),
             tone: f.tone,
             focus: z.boolean().optional(),
           }),

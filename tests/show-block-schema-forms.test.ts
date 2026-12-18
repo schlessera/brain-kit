@@ -23,10 +23,14 @@ import { describe, expect, test } from "bun:test";
 
 import {
   BLOCK_KINDS,
+  COMPACT_SHOW_BLOCK_DESCRIPTION,
+  COMPACT_SHOW_BLOCK_INPUT_SCHEMA,
+  COMPACT_SHOW_BLOCK_SCHEMA_FORM,
   SHIPPED_SHOW_BLOCK_SCHEMA_FORM,
   SHOW_BLOCK_INPUT_SCHEMA,
   showBlockInputSchema,
 } from "../packages/ui-sdk/src/tool-contracts/blocks.ts";
+import { KIND_RULES } from "../packages/ui-sdk/src/tool-contracts/block-schemas.ts";
 import { BLOCKS, SUGGESTIONS } from "../packages/ui-react/tests/block-fixtures.ts";
 import {
   dereference,
@@ -73,6 +77,32 @@ const REFUSED: Record<string, unknown> = {
   "a lat with no lon": { kind: "map", places: [{ label: "Ithaca", lat: 38.4 }] },
   "a two-line suggestion": { kind: "suggestions", items: [{ label: "first line\nsecond line" }] },
   "an unknown kind": { kind: "gauge", value: "3" },
+  // Bounds and closed objects next to the descriptions the compact form drops (#6504).
+  "a tracker event naming its repository": {
+    kind: "tracker",
+    events: [
+      {
+        url: "https://github.com/odysseus/ithaca/issues/1",
+        action: "opened",
+        title: "Repair the raft",
+        repository: "odysseus/ithaca",
+      },
+    ],
+  },
+  "a suggestion with an unknown key": {
+    kind: "suggestions",
+    items: [{ label: "What about the raft?", tone: "amber" }],
+  },
+  "a graph edge to a node it does not have": {
+    kind: "graph",
+    nodes: [{ label: "Ithaca" }, { label: "Troy" }],
+    edges: [[0, 2]],
+  },
+  "twenty-one supporting files": {
+    kind: "files",
+    items: Array.from({ length: 21 }, (_, i) => ({ path: `notes/voyage-${i}.md` })),
+  },
+  "a track with no source path": { kind: "track", source: {} },
 };
 
 /** What a parse says, in a form two parses can be compared by. */
@@ -222,5 +252,107 @@ describe("shipped schema reference representation", () => {
       "production Pi definitions must include all three registry ids",
     ).toEqual(["icon", "tone", "valueTone"]);
     expect(count(JSON.stringify(schema), '"$ref":"#/$defs/')).toBe(16);
+  });
+});
+
+/** `schema` with every local reference, bare or wrapped in `allOf`, replaced by its definition. */
+const resolved = (schema: JsonObject): Json => {
+  const definitions = (schema.definitions ?? {}) as JsonObject;
+  const target = (node: Json): Json | undefined => {
+    if (node === null || typeof node !== "object" || Array.isArray(node)) return undefined;
+    const keys = Object.keys(node);
+    if (keys.length === 1 && typeof node.$ref === "string")
+      return definitions[node.$ref.slice("#/definitions/".length)];
+    const members = node.allOf;
+    return keys.length === 1 && Array.isArray(members) && members.length === 1
+      ? target(members[0]!)
+      : undefined;
+  };
+  const walk = (node: Json): Json => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (node === null || typeof node !== "object") return node;
+    const definition = target(node);
+    if (definition !== undefined) return walk(definition);
+    return Object.fromEntries(
+      Object.entries(node)
+        .filter(([key]) => key !== "definitions")
+        .map(([key, value]) => [key, walk(value)]),
+    );
+  };
+  return walk(schema);
+};
+
+/** `node` with every `description` removed, at any depth. */
+const undescribed = (node: Json): Json => {
+  if (Array.isArray(node)) return node.map(undescribed);
+  if (node === null || typeof node !== "object") return node;
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter(([key, value]) => !(key === "description" && typeof value === "string"))
+      .map(([key, value]) => [key, undescribed(value)]),
+  );
+};
+
+describe("the compact form (#6504)", () => {
+  test("parses every fixture and every refused payload as the shipped form does", () => {
+    // Built once: the lazy export and the factory hand back one schema.
+    expect(showBlockInputSchema(COMPACT_SHOW_BLOCK_SCHEMA_FORM)).toBe(
+      showBlockInputSchema({ ...COMPACT_SHOW_BLOCK_SCHEMA_FORM }),
+    );
+    expect(showBlockInputSchema(COMPACT_SHOW_BLOCK_SCHEMA_FORM)).not.toBe(SHOW_BLOCK_INPUT_SCHEMA);
+    for (const block of FIXTURES) {
+      const result = verdict(COMPACT_SHOW_BLOCK_INPUT_SCHEMA, block);
+      expect(result.ok).toBe(true);
+      expect(result).toEqual(verdict(SHOW_BLOCK_INPUT_SCHEMA, block));
+    }
+    for (const [name, block] of Object.entries(REFUSED))
+      expect(verdict(COMPACT_SHOW_BLOCK_INPUT_SCHEMA, block), name).toEqual(
+        verdict(SHOW_BLOCK_INPUT_SCHEMA, block),
+      );
+  });
+
+  test("the Claude listing states the shipped schema's every constraint, with only its prose moved", async () => {
+    const { createShowBlockTool } =
+      await import("../packages/ui-backend-claude/src/show-block-tool.ts");
+    const listed = await listedTool(createShowBlockTool(true));
+    expect(listed.description).toBe(COMPACT_SHOW_BLOCK_DESCRIPTION);
+    // Whole under the runtime's 2048-character cap on an MCP tool description.
+    expect(COMPACT_SHOW_BLOCK_DESCRIPTION.length).toBeLessThanOrEqual(2048);
+    const compact = listed.inputSchema as JsonObject;
+    const shipped = (await listedTool(createShowBlockTool())).inputSchema as JsonObject;
+    expect(Object.keys(compact.definitions as JsonObject).sort()).toEqual([
+      "icon",
+      "tone",
+      "valueTone",
+    ]);
+    // Every site is a bare reference: the definition itself is optional.
+    const text = JSON.stringify(compact);
+    expect(count(text, '{"$ref":"#/definitions/valueTone"}')).toBe(5);
+    expect(count(text, '{"$ref":"#/definitions/tone"}')).toBe(7);
+    expect(count(text, '{"$ref":"#/definitions/icon"}')).toBe(4);
+    expect(text).not.toContain("allOf");
+    // Without prose, both resolve to one schema: types, bounds, required
+    // fields and closed objects are the same.
+    expect(undescribed(resolved(compact))).toEqual(undescribed(resolved(shipped)));
+    // The prose: each variant states its kind's rules, and no field says anything else.
+    const variants = ((compact.properties as JsonObject).block as JsonObject).oneOf as JsonObject[];
+    expect(
+      Object.fromEntries(
+        variants.map((variant) => [
+          ((variant.properties as JsonObject).kind as JsonObject).const as string,
+          variant.description,
+        ]),
+      ),
+    ).toEqual({ ...KIND_RULES });
+    expect([...descriptions(compact).keys()].sort()).toEqual(
+      [
+        ...Object.values(KIND_RULES),
+        (compact.definitions as JsonObject).valueTone as JsonObject,
+        (compact.definitions as JsonObject).icon as JsonObject,
+      ]
+        .map((entry) => (typeof entry === "string" ? entry : (entry.description as string)))
+        .sort(),
+    );
+    expect(text.length).toBeLessThan(JSON.stringify(shipped).length);
   });
 });

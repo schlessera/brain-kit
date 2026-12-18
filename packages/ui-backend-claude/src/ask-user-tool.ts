@@ -129,6 +129,12 @@ export function createBrainUiMcpServer(handlers: {
   observeTools?: (tools: unknown[]) => void;
   /** Interactive sessions expose the full fixed roster, including unavailable handlers. */
   stableRoster?: boolean;
+  /**
+   * The session retained the compact `show_block`, `ask_user_form` and
+   * `ask_user_list` schemas (#6504). Omitted, the original bytes are listed,
+   * as every session created before them was first sent.
+   */
+  compactSchemas?: boolean;
   proposePolicyChange?: BackendBridge["proposePolicyChange"];
   inbox?: Pick<
     BackendBridge,
@@ -193,15 +199,16 @@ export function createBrainUiMcpServer(handlers: {
       ...(handlers.secret ? { secret: handlers.secret } : {}),
     };
   }
-  const tools: SdkMcpToolDefinition<any>[] = [createShowBlockTool()];
+  const compact = handlers.compactSchemas === true;
+  const tools: SdkMcpToolDefinition<any>[] = [createShowBlockTool(compact)];
   if (handlers.proposePolicyChange)
     tools.push(createPolicyProposalTool(handlers.proposePolicyChange));
   if (handlers.getLocation) tools.push(createLocationTool(handlers.getLocation));
   if (handlers.askUser) tools.push(createAskUserTool(handlers.askUser));
-  if (handlers.askUserList) tools.push(createAskUserListTool(handlers.askUserList));
+  if (handlers.askUserList) tools.push(createAskUserListTool(handlers.askUserList, compact));
   if (handlers.askUserRank) tools.push(createAskUserRankTool(handlers.askUserRank));
   if (handlers.askUserForm)
-    tools.push(createAskUserFormTool(handlers.askUserForm, handlers.askUserFormLimits));
+    tools.push(createAskUserFormTool(handlers.askUserForm, handlers.askUserFormLimits, compact));
   if (handlers.requestMask && handlers.brainPath) {
     tools.push(createMaskTool(handlers.requestMask, handlers.brainPath, handlers.application));
   }

@@ -1,5 +1,7 @@
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
+  COMPACT_SHOW_BLOCK_DESCRIPTION,
+  COMPACT_SHOW_BLOCK_INPUT_SCHEMA,
   SHOW_BLOCK_DESCRIPTION,
   SHOW_BLOCK_INPUT_SCHEMA,
   SHOW_BLOCK_TOOL_NAME as SHARED_TOOL_NAME,
@@ -11,15 +13,19 @@ import { BRIDGE_TOOL_POSTURE, handleShowBlock } from "@schlessera/brain-ui-sdk/s
  * authored and the surface draws it. The tool validates the argument and
  * echoes it as the payload the client renders, so a call that fits the
  * schema is exactly what appears in the answer.
+ *
+ * `compact` lists the compact schema a session retained (#6504); it accepts
+ * exactly what the original accepts. Without it the original bytes are kept.
  */
-export function createShowBlockTool() {
+export function createShowBlockTool(compact = false) {
+  const schema = compact ? COMPACT_SHOW_BLOCK_INPUT_SCHEMA : SHOW_BLOCK_INPUT_SCHEMA;
   return tool(
     SHARED_TOOL_NAME,
-    SHOW_BLOCK_DESCRIPTION,
-    SHOW_BLOCK_INPUT_SCHEMA.shape,
+    compact ? COMPACT_SHOW_BLOCK_DESCRIPTION : SHOW_BLOCK_DESCRIPTION,
+    schema.shape,
     async (input) => {
       try {
-        const payload = handleShowBlock(SHOW_BLOCK_INPUT_SCHEMA.parse(input));
+        const payload = handleShowBlock(schema.parse(input));
         return {
           content: [{ type: "text" as const, text: JSON.stringify(payload) }],
         };

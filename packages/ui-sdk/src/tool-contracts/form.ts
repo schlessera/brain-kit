@@ -58,38 +58,64 @@ const common = /* @__PURE__ */ lazySchema(() => ({
       "An earlier single/multi node. Match selected option labels; Other never reveals branches.",
     ),
 }));
-export const ASK_USER_FORM_NODE_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+/**
+ * The node union over its parts. The compact form (#6504) passes them with
+ * registry ids, so the draft-7 listing states each part once under
+ * `definitions`, and drops the two field descriptions its description states.
+ */
+const formNodes = (parts: { common: typeof common; option: typeof option; item: typeof item }) =>
   z.discriminatedUnion("kind", [
     z.object({
-      ...common,
+      ...parts.common,
       kind: z.literal("single"),
-      options: z.array(option).min(2),
+      options: z.array(parts.option).min(2),
     }),
     z.object({
-      ...common,
+      ...parts.common,
       kind: z.literal("multi"),
-      options: z.array(option).min(2),
+      options: z.array(parts.option).min(2),
     }),
     z.object({
-      ...common,
+      ...parts.common,
       kind: z.literal("scale"),
-      scale: z.array(option).min(2).max(8),
-      items: z.array(item).min(1).max(30),
+      scale: z.array(parts.option).min(2).max(8),
+      items: z.array(parts.item).min(1).max(30),
       notes: z.boolean().optional(),
     }),
     z.object({
-      ...common,
+      ...parts.common,
       kind: z.literal("rank"),
-      items: z.array(item).min(2).max(15),
+      items: z.array(parts.item).min(2).max(15),
       cutoff: z.number().int().min(1).max(15).optional(),
     }),
-    z.object({ ...common, kind: z.literal("text") }),
-  ]),
+    z.object({ ...parts.common, kind: z.literal("text") }),
+  ]);
+export const ASK_USER_FORM_NODE_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  formNodes({ common, option, item }),
 );
 export const ASK_USER_FORM_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
   z.object({
     prompt: z.string().min(1).max(300),
     nodes: z.array(ASK_USER_FORM_NODE_SCHEMA).min(1),
+  }),
+);
+/** `ask_user_form`'s input for a Claude session that retained the compact bridge schemas (#6504). */
+export const COMPACT_ASK_USER_FORM_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    prompt: z.string().min(1).max(300),
+    nodes: z
+      .array(
+        formNodes({
+          common: {
+            ...common,
+            required: z.boolean().optional(),
+            showIf: common.showIf.unwrap().optional().meta({ id: "showIf" }),
+          },
+          option: option.meta({ id: "option" }),
+          item: item.meta({ id: "item" }),
+        }),
+      )
+      .min(1),
   }),
 );
 export type AskUserFormNode = z.infer<typeof ASK_USER_FORM_NODE_SCHEMA>;
@@ -149,6 +175,14 @@ import { ASK_USER_FORM_TOOL_NAME } from "./bridge-names.js";
 import { ASK_DEFERRAL_DESCRIPTION } from "./ask-deferral.js";
 export const ASK_USER_FORM_DESCRIPTION =
   "Ask related conditional questions in one editable card. Supply a flat nodes list of single, multi, scale, rank or short text questions. showIf references only an earlier single/multi node and matches its offered option labels. Hidden answers never appear in the result; visibleNodes distinguishes skipped from hidden. Host defaults: depth 3, 12 nodes, 8 options (configurable). Scale: 1-30 items, 2-8 options; rank: 2-15 items. For independent questions use ask_user; for one list use ask_user_list or ask_user_rank. Never use this for permission prompts.\n" +
+  ASK_DEFERRAL_DESCRIPTION;
+/**
+ * `ask_user_form`'s description for a session that retained the compact
+ * bridge schemas (#6504): it also states the two rules the compact schema no
+ * longer carries as field descriptions.
+ */
+export const COMPACT_ASK_USER_FORM_DESCRIPTION =
+  "Ask related conditional questions in one editable card. Supply a flat nodes list of single, multi, scale, rank or short text questions. showIf references only an earlier single/multi node and matches its offered option labels; Other never reveals a branch. required defaults to true, and only visible required nodes must be completed. Hidden answers never appear in the result; visibleNodes distinguishes skipped from hidden. Host defaults: depth 3, 12 nodes, 8 options (configurable). Scale: 1-30 items, 2-8 options; rank: 2-15 items. For independent questions use ask_user; for one list use ask_user_list or ask_user_rank. Never use this for permission prompts.\n" +
   ASK_DEFERRAL_DESCRIPTION;
 export const ASK_USER_FORM_CONTRACT = /* @__PURE__ */ defineToolComponentContract({
   name: ASK_USER_FORM_TOOL_NAME,

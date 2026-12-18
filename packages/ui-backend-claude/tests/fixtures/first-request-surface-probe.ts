@@ -10,6 +10,7 @@ import { chmodSync, cpSync, linkSync, mkdirSync, readFileSync, readdirSync, writ
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { spyOn } from "bun:test";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { openDatabase } from "@schlessera/brain/internal";
 import {
@@ -38,6 +39,7 @@ import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { DEFAULT_PROFILES } from "../../src/profiles.js";
 import { DEFAULT_ALLOWED_TOOLS } from "../../src/tool-policy.js";
 import { createTurnLockBinding } from "../../src/turn-lock.js";
+import * as requestShape from "../../src/session-request-shape.js";
 
 const scratch = process.argv[2]!;
 const PRODUCTION_MODEL = DEFAULT_PROFILES[0]!.model!;
@@ -128,8 +130,6 @@ export const HOSTED_UNUSED_0460 = [
   "ExitWorktree",
   "ReportFindings",
 ];
-/** The runtime switches 0.46.0 pins for a new hosted session (#6502). */
-export const BUNDLED_SWITCHES = ["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "CLAUDE_CODE_DISABLE_WORKFLOWS"];
 /** What the owner writes before a `guidanceChanged` turn. */
 export const CHANGED_GUIDANCE = {
   claudeMd: "Odysseus keeps the mast log in notes/voyage.md.",
@@ -205,49 +205,58 @@ export interface SurfaceCapture {
   mcpServers: unknown[];
 }
 
+const retainShape = requestShape.retainSessionRequestShape;
 /**
  * What a release before 0.46.0 left for a hosted session it created: none of
- * this release's six removals in its retained selection or SDK input, and no
- * bundled-skill switch in the environment or the flag settings. Its digest is
- * that release's.
+ * this release's six removals in its retained selection, no bundled-skill pin
+ * and no compact bridge schemas (#6504). Its digest is that release's. The
+ * first turn is assembled from that record, so its request is the one that
+ * release sent: the native selection, the environment and the bridge tools
+ * all follow the retained shape.
  */
-function asPreReleaseSession(brain: string, turn: ReturnType<typeof createClaudeSdkTurn>) {
-  turn.options.disallowedTools = turn.options.disallowedTools!.filter(
-    (name) => !HOSTED_UNUSED_0460.includes(name),
+function assembledAsPreRelease<T>(brain: string, assemble: () => T): T {
+  const spy = spyOn(requestShape, "retainSessionRequestShape").mockImplementation(
+    (shapeBrain, session, _resumed, ...rest) => {
+      retainShape(shapeBrain, session, false, ...rest);
+      const env = envSnapshot();
+      sessionPromptContext(
+        env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+        brain,
+        session,
+      ).retained(["claudeRequestShape"], ({ claudeRequestShape }) => {
+        const earlier = { ...(claudeRequestShape as Record<string, unknown>) };
+        delete earlier.bundledSkillsAndWorkflows;
+        delete earlier.bridgeSchemas;
+        earlier.disallowedTools = (earlier.disallowedTools as string[]).filter(
+          (name) => !HOSTED_UNUSED_0460.includes(name),
+        );
+        const { version, disallowedTools, toolSearch, brainBridge, totalTokensReminder } = earlier;
+        return {
+          claudeRequestShape: {
+            ...earlier,
+            selectionDigest: createHash("sha256")
+              .update(
+                JSON.stringify({
+                  version,
+                  disallowedTools,
+                  toolSearch,
+                  ...(brainBridge ? { brainBridge } : {}),
+                  ...(totalTokensReminder ? { totalTokensReminder } : {}),
+                }),
+              )
+              .digest("hex"),
+          },
+        };
+      });
+      // Read back as any later turn does: the saved record, validated.
+      return retainShape(shapeBrain, session, true, ...rest);
+    },
   );
-  for (const name of BUNDLED_SWITCHES) {
-    delete turn.options.env?.[name];
-    delete (turn.options.settings as { env?: Record<string, string> }).env?.[name];
+  try {
+    return assemble();
+  } finally {
+    spy.mockRestore();
   }
-  const env = envSnapshot();
-  sessionPromptContext(
-    env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
-    brain,
-    turn.options.sessionId!,
-  ).retained(["claudeRequestShape"], ({ claudeRequestShape }) => {
-    const earlier = { ...(claudeRequestShape as Record<string, unknown>) };
-    delete earlier.bundledSkillsAndWorkflows;
-    earlier.disallowedTools = (earlier.disallowedTools as string[]).filter(
-      (name) => !HOSTED_UNUSED_0460.includes(name),
-    );
-    const { version, disallowedTools, toolSearch, brainBridge, totalTokensReminder } = earlier;
-    return {
-      claudeRequestShape: {
-        ...earlier,
-        selectionDigest: createHash("sha256")
-          .update(
-            JSON.stringify({
-              version,
-              disallowedTools,
-              toolSearch,
-              ...(brainBridge ? { brainBridge } : {}),
-              ...(totalTokensReminder ? { totalTokensReminder } : {}),
-            }),
-          )
-          .digest("hex"),
-      },
-    };
-  });
 }
 
 function stubBridge() {
@@ -461,7 +470,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
       const timer = setTimeout(() => controller.abort(), watchdogMs(60_000));
       let turn: ReturnType<typeof createClaudeSdkTurn> | undefined;
       try {
-        turn = createClaudeSdkTurn({
+        const assemble = () => createClaudeSdkTurn({
           backend: { brainPath: brain },
           hostInference: { proxyDir: relay.dir, placeholders: { ANTHROPIC_API_KEY: INFERENCE_PLACEHOLDER } },
           turnEnvironment,
@@ -494,7 +503,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
           turnLock,
           log() {},
         });
-        if (spec.preRelease) asPreReleaseSession(brain, turn);
+        turn = spec.preRelease ? assembledAsPreRelease(brain, assemble) : assemble();
         capture.appends.push(turn.options.systemPrompt);
         turn.startBrainTools?.();
         let success = false;
