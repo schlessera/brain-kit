@@ -401,6 +401,14 @@ describe("vitest browser project isolation configuration (#5169)", () => {
               `${project.name} registers browserIsolationRestoreMotion`,
             ).toBeDefined();
 
+            // Subject files share one browser; a failure screenshot in one would
+            // move the others' pixels (#879).
+            if (project.name.startsWith("subjects"))
+              expect(
+                config.browser?.screenshotFailures,
+                `${project.name} takes no failure screenshots`,
+              ).toBe(false);
+
             const isStory = project.name.startsWith("storybook");
             expect(config.provide.browserIsolation, `${project.name} browserIsolation mode`).toBe(
               isStory ? "stories" : "full",

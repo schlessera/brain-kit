@@ -545,6 +545,9 @@ export default mergeConfig(
             include: projectManifest.subjects.include,
             browser: {
               enabled: true,
+              // Three subject files share this browser; a failure screenshot in
+              // one must not move the others' pixels (#879).
+              screenshotFailures: false,
               commands: { formViewport },
               expect: {
                 toMatchScreenshot: {
