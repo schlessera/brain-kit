@@ -3,7 +3,7 @@
 > **Partially superseded (2026-12-17):** the
 > [recording clocks entry](#recording-clocks-2026-11-01-3225)'s native endurance
 > soak now runs in full only on nightly `schedule` and manual
-> `BRAIN_ENDURANCE_FULL=1` runs; `main` pushes and pull requests run the tiered
+> `BRAIN_ENDURANCE_FULL=1` runs; `main` pushes and draft heavy feedback run the tiered
 > proof in
 > [browser-shards-and-endurance-cadence.md](../browser-shards-and-endurance-cadence.md).
 > The record below stays as written.

@@ -2,7 +2,8 @@
 
 > **Partially superseded (2026-12-17):** `PROOF_SHARDS.browser` was raised from
 > three to four in
-> [browser-shards-and-endurance-cadence.md](browser-shards-and-endurance-cadence.md).
+> [browser-shards-and-endurance-cadence.md](browser-shards-and-endurance-cadence.md)
+> ([#6425](https://github.com/schlessera/brain-kit/issues/6425)).
 > The original record below stays as written.
 
 > **2026-12-17 — Partly superseded by

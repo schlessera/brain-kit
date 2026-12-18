@@ -1,7 +1,8 @@
 # Browser proof shards and tiered endurance cadence
 
-**2026-12-17, maintainer rulings on hosted browser shard count and recording
-endurance cadence.**
+**2026-12-17, maintainer rulings on
+[#6425](https://github.com/schlessera/brain-kit/issues/6425) on hosted browser
+shard count and recording endurance cadence.**
 
 This record supersedes two sentences of frozen records, which stay as written:
 
@@ -14,15 +15,16 @@ This record supersedes two sentences of frozen records, which stay as written:
   ([design-kit/offline-continuity.md](design-kit/offline-continuity.md#recording-clocks-2026-11-01-3225)).
   The full ten-minute real-time soak with that timeout and wall assertion now
   runs on nightly scheduled runs and manual `BRAIN_ENDURANCE_FULL=1`
-  invocations, while `main` pushes and PR confirmations run a tiered endurance
-  proof. Every product recording limit in `packages/ui-react/src/` stays
+  invocations, while `main` pushes and draft heavy feedback run a tiered
+  endurance proof. Endurance is a post-merge category, so pull-request
+  confirmation does not run it. Every product recording limit in `packages/ui-react/src/` stays
   unchanged.
 
 ## Decision
 
 ### Ruling A: tiered endurance cadence
 
-- **Default cadence (`main` pushes, PR confirmation, draft heavy feedback).**
+- **Default cadence (`main` pushes and draft heavy feedback).**
   `packages/ui-react/tests/browser/recordings.endurance.tsx` runs two
   consecutive proofs inside the pinned offline Chromium container:
   1. A **2.5-minute (150 s) real-time `MediaRecorder` capture** at a 250 ms

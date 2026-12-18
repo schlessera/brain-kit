@@ -165,7 +165,7 @@ chunk continuity and byte totals, complete-content hashing, microphone/lock/
 update-hold release, and playback URL revocation. Since
 [browser-shards-and-endurance-cadence.md](../decisions/browser-shards-and-endurance-cadence.md),
 this full ten-minute scenario runs on nightly `schedule` runs and with
-`BRAIN_ENDURANCE_FULL=1`; `main` pushes and pull requests run the tiered
+`BRAIN_ENDURANCE_FULL=1`; `main` pushes and draft heavy feedback run the tiered
 scenario instead: a 150 s real-time capture at a 250 ms timeslice with recovery,
 hashing, decoding and cleanup, then a synthetic 600 s WebM/Opus stress run
 through production packet accounting and IndexedDB commits. Its assertion
