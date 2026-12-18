@@ -83,7 +83,7 @@ const interactive = new Set([
  * The per-deployment capability a bridge tool belongs to (#6503), or undefined.
  * Each capability's bridge handler has the capability's own name.
  */
-export function deploymentCapabilityOf(toolName: string): DeploymentCapability | undefined {
+function deploymentCapabilityOf(toolName: string): DeploymentCapability | undefined {
   if (!toolName.startsWith("mcp__brain-ui__")) return undefined;
   const handler = handlers[toolName.slice("mcp__brain-ui__".length)];
   return DEPLOYMENT_CAPABILITIES.find((capability) => capability === handler);
