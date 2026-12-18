@@ -925,6 +925,8 @@ export interface ChatState {
    * as message with that answer, and the answer's message leaves the
    * transcript. Nothing happens unless this submission's card reads answered.
    */
+  /** Remove the message `answeredAwaiting` drew for this request's late answer, if any. */
+  withdrawAskAnswerMessage: (key: ChatKey, requestId: string) => void;
   lateAnswerClosed: (
     key: ChatKey,
     requestId: string,

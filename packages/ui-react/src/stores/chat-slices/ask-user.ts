@@ -103,6 +103,7 @@ type AskUserSliceSlice = Pick<
   | "joinAskAnswers"
   | "answeredAwaiting"
   | "lateAnswerClosed"
+  | "withdrawAskAnswerMessage"
 >;
 
 /** An exchange with its submitted answer, in any of the four shapes, taken off. */
@@ -351,6 +352,12 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           source: "ask_answer",
         });
         return { messages, askUser: chat.askUser ? answer(chat.askUser) : null };
+      }),
+
+    withdrawAskAnswerMessage: (key, requestId) =>
+      mutateBuffer(key, (chat) => {
+        const messages = chat.messages.filter((m) => m.id !== askAnswerMessageId(requestId));
+        return messages.length === chat.messages.length ? {} : { messages };
       }),
 
     lateAnswerClosed: (key, requestId, submissionId, reason) => {

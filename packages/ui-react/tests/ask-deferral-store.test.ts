@@ -147,6 +147,42 @@ describe("a deferred question, live", () => {
   });
 });
 
+describe("a late answer queued behind a turn still finishing", () => {
+  beforeEach(reset);
+
+  test("its turn's start replaces the answer's message instead of drawing it twice", () => {
+    deferredLive();
+    useChatStore
+      .getState()
+      .submitAskUserAnswers(SID, "toolu_ask", { [QUESTIONS[0]!.question]: "Ithaca" });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      state: "accepted",
+      turnId: "turn-1",
+    });
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({ type: "session_queue", followUps: [] });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: {
+        id: "queued-answer",
+        turnId: "turn-2",
+        text,
+        source: "ask_answer",
+        queuedAt: 0,
+      },
+    });
+    const answers = useChatStore
+      .getState()
+      .buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
+    expect(answers, "ONE_ANSWER_MESSAGE").toHaveLength(1);
+    expect(answers[0]!.content).toBe(text);
+  });
+});
+
 describe("a late answer lost before its turn (#6497)", () => {
   beforeEach(reset);
   const PAYLOAD = { kind: "ask_user" as const, answers: { [QUESTIONS[0]!.question]: "Ithaca" } };
