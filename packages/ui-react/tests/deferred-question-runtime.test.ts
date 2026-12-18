@@ -261,7 +261,12 @@ afterAll(() =>
   }),
 );
 
-async function newContext(width: number) {
+/**
+ * `holdAnswersMs` holds each ask answer frame on its way to the host, so a
+ * frame the page sends after it (a Stop) reaches the host first unless the
+ * test waits for the host's receipt.
+ */
+async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?: number } = {}) {
   const context = await browser!.newContext({
     viewport: { width, height: 900 },
     reducedMotion: "reduce",
@@ -273,13 +278,17 @@ async function newContext(width: number) {
   await context.routeWebSocket(/\/ws$/, (route) => {
     const upstream = route.connectToServer();
     route.onMessage((message) => {
+      let type: string | undefined;
       try {
         const frame = JSON.parse(String(message));
+        type = frame.type;
         up.push({ type: frame.type, requestId: frame.requestId });
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }
-      upstream.send(message);
+      if (holdAnswersMs > 0 && type !== undefined && /^ask_user(_\w+)?_response$/.test(type))
+        setTimeout(() => upstream.send(message), holdAnswersMs);
+      else upstream.send(message);
     });
     upstream.onMessage((message) => route.send(message));
   });
@@ -375,7 +384,8 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
     }, 120_000);
   }
   test("an answer queued behind a turn the owner stops leaves the card awaiting again, and a second answer starts one turn (#6497)", async () => {
-    const { context, up } = await newContext(390);
+    // The answer reaches the host late: Stop must wait for its receipt, never the card alone.
+    const { context, up } = await newContext(390, { holdAnswersMs: 500 });
     try {
       const page = await openPage(context, "light");
       const composer = page.locator("textarea.bk-composer");
@@ -404,7 +414,18 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       expect(await awaiting.count(), "STILL_AWAITING_WHILE_THAT_TURN_RUNS").toBe(1);
       await page.getByRole("radio", { name: /Ithaca/ }).click();
       await page.getByRole("button", { name: "Submit", exact: true }).click();
-      await page.waitForFunction(() => document.querySelector("[data-ask-awaiting]") === null);
+      // The host accepted it, queued behind the running turn. The card stops
+      // awaiting as soon as the answer is saved here, which is earlier.
+      await page.waitForFunction(
+        (id) =>
+          (
+            window as unknown as {
+              __answers: { deliveries(): Record<string, { state: string }> };
+            }
+          ).__answers.deliveries()[id]?.state === "answered",
+        requestId,
+      );
+      expect(await awaiting.count()).toBe(0);
 
       // The owner stops that turn; the queued answer is dropped with it.
       await page.locator('[role="button"][aria-label="Stop generating"]').click();
