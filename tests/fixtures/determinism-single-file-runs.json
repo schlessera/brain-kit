@@ -38,6 +38,32 @@
     "burners": 4,
     "cpus": 4
   },
+  "packages/ui-react/tests/parallel-sessions-summary-runtime.test.ts": {
+    "run": 50370811874,
+    "job": 155397331329,
+    "outcome": "passed",
+    "repetitions": 2,
+    "observed": 2,
+    "estimatedSeconds": 335.37,
+    "elapsedSeconds": 335.92,
+    "proofStepSeconds": 345.0,
+    "deadlineFactor": 8,
+    "burners": 4,
+    "cpus": 4
+  },
+  "packages/ui-server/tests/http-supported-mounts.test.ts": {
+    "run": 50370811874,
+    "job": 155397331303,
+    "outcome": "passed",
+    "repetitions": 2,
+    "observed": 2,
+    "estimatedSeconds": 389.626,
+    "elapsedSeconds": 273.304,
+    "proofStepSeconds": 274.0,
+    "deadlineFactor": 8,
+    "burners": 4,
+    "cpus": 4
+  },
   "packages/ui-server/tests/hygiene-review.test.ts": {
     "run": 44161515414,
     "job": 134317060923,
