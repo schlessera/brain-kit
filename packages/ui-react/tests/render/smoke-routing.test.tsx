@@ -17,6 +17,7 @@ import {
   render,
   renderHook,
   setHash,
+  useChatStore,
   useConnectionStore,
   useFileStore,
   useUIStore,
@@ -627,6 +628,38 @@ describe("useHashRoutes", () => {
     act(() => setHash("#/activity/run-42"));
     expect(useUIStore.getState().activeView).toBe("activity");
     expect(window.location.hash).toBe("#/activity/run-42");
+  });
+
+  test("a chat deep link selects that chat once and leaves the plain chat route (#6495)", () => {
+    history.replaceState(null, "", "#/graph");
+    renderHook(() => useHashRoutes());
+    expect(useUIStore.getState().activeView).toBe("graph");
+
+    act(() => setHash("#/chat/scheria%2Fharbour"));
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_SELECTS_CHAT").toBe(
+      "scheria/harbour",
+    );
+    expect(useUIStore.getState().activeView, "CHAT_LINK_SHOWS_CHAT").toBe("chat");
+    expect(window.location.hash, "CHAT_LINK_CLEARS_ITSELF").toBe("");
+
+    // Another view later is not pulled back to the chat.
+    act(() => useUIStore.getState().setActiveView("activity"));
+    expect(window.location.hash).toBe("#/activity");
+    expect(useUIStore.getState().activeView).toBe("activity");
+
+    // A link whose id cannot be decoded selects nothing and is dropped.
+    act(() => setHash("#/chat/%E0%A4%A"));
+    expect(useChatStore.getState().activeSessionId).toBe("scheria/harbour");
+    expect(window.location.hash).toBe("");
+  });
+
+  test("a chat deep link the app opens on is applied on mount (#6495)", () => {
+    act(() => useUIStore.getState().setActiveView("activity"));
+    history.replaceState(null, "", "#/chat/ithaca");
+    renderHook(() => useHashRoutes());
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_ON_MOUNT").toBe("ithaca");
+    expect(useUIStore.getState().activeView).toBe("chat");
+    expect(window.location.hash).toBe("");
   });
 
   test("store-driven replaceState sync is silent and does not loop", () => {

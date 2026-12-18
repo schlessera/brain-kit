@@ -11,7 +11,7 @@ import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry, type BackendRegistry } from "../../src/agent/backend";
 import { createUiDb } from "../../src/db/client";
-import { WsHost, type ToolPermissions } from "../../src/ws/host";
+import { WsHost, type ActivityRuntime, type ToolPermissions } from "../../src/ws/host";
 import { createSessionCatalog } from "../../src/ws/session-catalog";
 import { handleClientMessage as dispatch } from "../../src/ws/dispatch";
 import type { WSContext } from "../../src/ws/clients";
@@ -23,6 +23,7 @@ let registry: BackendRegistry | null = null;
 let host: WsHost | null = null;
 let maxConcurrent = 3;
 let toolPermissions: ToolPermissions | null = null;
+let activity: ActivityRuntime | null = null;
 
 /** Open (or reuse) the test database at `path`; ":memory:" works too. */
 export function useTestDb(path = ":memory:"): Database {
@@ -76,6 +77,12 @@ export function setToolPermissionsForTests(tp: ToolPermissions | null): void {
   host = null;
 }
 
+/** Record activity (and raise its notifications) through `a` for hosts built after the call. */
+export function setActivityForTests(a: ActivityRuntime | null): void {
+  activity = a;
+  host = null;
+}
+
 /** Drop host, registry and cap back to pristine (db handled separately). */
 export function resetForTests(): void {
   host?.close();
@@ -83,6 +90,7 @@ export function resetForTests(): void {
   registry = null;
   maxConcurrent = 3;
   toolPermissions = null;
+  activity = null;
 }
 
 export function testHost(): WsHost {
@@ -96,6 +104,7 @@ export function testHost(): WsHost {
       catalog: createSessionCatalog(() => getDb()),
       maxConcurrentSessions: () => maxConcurrent,
       ...(toolPermissions ? { toolPermissions } : {}),
+      ...(activity ? { activity } : {}),
     });
   }
   return host;

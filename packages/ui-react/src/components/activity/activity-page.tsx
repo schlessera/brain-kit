@@ -529,8 +529,16 @@ export function ActivityPage() {
     setReport({ runId: row.runId, run: row, from: "row" });
   }, []);
 
-  /** An inbox tap routes like any run row: chat for session runs, detail otherwise. */
+  /**
+   * An inbox tap routes like any run row: chat for session runs, detail
+   * otherwise. A waiting question opens the chat that asked (#6495).
+   */
   function openIntent(intent: ActivityIntent) {
+    if (intent.kind === "question" && intent.sessionId) {
+      setActiveSession(intent.sessionId);
+      setActiveView("chat");
+      return;
+    }
     const liveRoot = liveRoots.find((r) => r.runId === intent.runId);
     if (liveRoot) {
       openRun({ runId: liveRoot.runId, origin: liveRoot.origin, sessionId: liveRoot.sessionId });

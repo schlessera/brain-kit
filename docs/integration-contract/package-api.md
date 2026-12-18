@@ -85,6 +85,16 @@ do. `ServerAskUserRequest` and its three siblings gain `awaiting?: true`
 adds `HANDOFF_UNANSWERED_NOTE`, the fixed sentence both the drafted and the
 no-model handoff draft end with while the source chat awaits an answer.
 
+## Question waiting push (additive, 0.46.0, #6495)
+
+`useHashRoutes()` accepts `#/chat/<sessionId>` (the id URI-encoded), the link a
+waiting question's push carries ([wire](wire.md#deferred-questions-additive-5691)).
+It selects that chat, shows the chat view and replaces the link with the plain
+chat route, so it acts once. An id that does not decode selects nothing. The
+`@schlessera/brain-ui-sdk/protocol` type `ActivityIntent` adds the `question`
+kind and its optional `sessionId`; a client that switches exhaustively on
+`kind` must tolerate the new value.
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 - `@schlessera/brain-ui-sdk/protocol` adds `NetworkRuleConfirm`,

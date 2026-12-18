@@ -429,7 +429,8 @@ A render error never blanks the whole app.
 
 `useHashRoutes()` owns the generic client routes: `#/files/<path>` opens the
 file panel, `#/graph` and `#/activity` select their full-screen views, activity
-deep links keep their suffix, and `#/settings/storage` opens Storage after a
+deep links keep their suffix, `#/chat/<sessionId>` (a waiting question's push
+link) selects that chat once and clears itself, and `#/settings/storage` opens Storage after a
 current owner-authorized guidance read. Settings leave guards still apply; closing
 Storage clears its deep link. Store-driven view changes use
 `history.replaceState` rather than adding browser-history entries.

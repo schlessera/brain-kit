@@ -29,7 +29,7 @@ function viewForHash(hash: string): Exclude<ActiveView, "chat"> | null {
 
 /**
  * Synchronize the shell's file and full-screen view routes with ui-react's
- * stores.
+ * stores. `#/chat/<sessionId>` selects that chat once and clears itself.
  */
 export function useHashRoutes(): void {
   const root = useBrainUiRoot();
@@ -117,6 +117,34 @@ export function useHashRoutes(): void {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  // A waiting question's push opens the chat that asked (#6495):
+  // `#/chat/<sessionId>` selects that chat and leaves the plain chat route,
+  // which has no hash, so a reload or a later view switch does not repeat it.
+  useEffect(() => {
+    const openChatLink = (): boolean => {
+      const match = /^#\/chat\/(.+)$/.exec(window.location.hash);
+      if (!match) return false;
+      let sessionId: string | null;
+      try {
+        sessionId = decodeURIComponent(match[1]!);
+      } catch {
+        sessionId = null;
+      }
+      history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      if (sessionId) {
+        root.stores.chat.getState().setActiveSession(sessionId);
+        if (root.stores.ui.getState().activeView !== "chat") setActiveView("chat");
+      }
+      return true;
+    };
+    openChatLink();
+    const onHashChange = () => {
+      if (openChatLink()) setHash(window.location.hash);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [root, setActiveView]);
 
   /**
    * Open the file panel + load a file when the URL hash points at

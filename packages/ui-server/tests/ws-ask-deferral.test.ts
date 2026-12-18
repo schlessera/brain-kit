@@ -21,10 +21,15 @@ import type { AgentBackend, AskOptions, BackendBridge } from "@schlessera/brain-
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createWsHandlers } from "../src/ws/connection";
 import { handleClientMessage as dispatch } from "../src/ws/dispatch";
+import { createActivityNotifier, type ActivityNotifier } from "../src/activity/notify";
+import { createActivityStore } from "../src/activity/store";
+import { createActivityStream, type ActivityStream } from "../src/activity/stream";
 import { fakeClient } from "./helpers/fake-socket";
 import {
   closeDb,
+  getDb,
   resetForTests,
+  setActivityForTests,
   setBackendForTests,
   setMaxConcurrentSessions,
   testHost,
@@ -204,13 +209,14 @@ function graceClock(held: (delay: number | undefined) => boolean = (delay) => de
 }
 
 /**
- * A backend whose turns each ask what its script says (a request id, or
- * nothing), with the options the script gives, and then succeed, as a model
- * that ends its own turn after the deferred result does.
+ * A backend whose turns each ask what its script says (a request id, several
+ * asked in one batch, or nothing), with the options the script gives, and
+ * then succeed, as a model that ends its own turn after the deferred result
+ * does.
  */
 function scriptedBackend(
   kind: Kind,
-  script: Array<string | null>,
+  script: Array<string | string[] | null>,
   options?: AskOptions,
   extra: { holdAfterAsk?: Promise<void>; followUps?: string[]; turnTimeoutMs?: number } = {},
 ) {
@@ -245,13 +251,19 @@ function scriptedBackend(
         isNew: turn === 0,
         providerId: "default",
       });
-      const requestId = script[turn] ?? null;
-      if (requestId)
-        try {
-          settlements.push(await ask(bridge, kind, requestId, options));
-        } catch (error) {
-          failures.push(error as Error);
-        }
+      const requestIds = script[turn] ?? [];
+      await Promise.all(
+        (Array.isArray(requestIds) ? requestIds : [requestIds]).map((requestId) =>
+          ask(bridge, kind, requestId, options).then(
+            (settlement) => {
+              settlements.push(settlement);
+            },
+            (error: Error) => {
+              failures.push(error);
+            },
+          ),
+        ),
+      );
       // The model still writing its closing reply after the deferral.
       if (turn === 0 && extra.holdAfterAsk) await extra.holdAfterAsk;
       bridge.emit({
@@ -290,7 +302,7 @@ const results = (frames: ServerMessage[]) =>
 
 async function started(
   kind: Kind,
-  script: Array<string | null>,
+  script: Array<string | string[] | null>,
   options?: AskOptions,
   extra?: Parameters<typeof scriptedBackend>[3],
 ) {
@@ -704,5 +716,101 @@ describe("a question asked near the turn's hard limit", () => {
     expect(
       f.c.sent.some((frame) => frame.type === "status" && frame.detail === "Turn timed out"),
     ).toBe(false);
+  });
+});
+
+describe("the notification a deferred question raises (#6495)", () => {
+  let clock: ReturnType<typeof graceClock>;
+  let stream: ActivityStream;
+  let notifier: ActivityNotifier;
+  beforeEach(() => {
+    resetForTests();
+    closeDb();
+    clock = graceClock();
+    // The host records the chat's activity, and its notifier is the server's
+    // own, told who watches by the live activity stream.
+    const db = getDb();
+    const store = createActivityStore(db, { writer: "odysseus" });
+    stream = createActivityStream(store);
+    notifier = createActivityNotifier({
+      db,
+      store,
+      isWatched: (scope) => stream.isWatched(scope),
+    });
+    setActivityForTests({
+      store,
+      stream,
+      questionWaiting: (input) => notifier.questionWaiting(input),
+    });
+  });
+  afterEach(() => {
+    clock.restore();
+    stream.close();
+    resetForTests();
+    closeDb();
+  });
+
+  const questions = () =>
+    getDb()
+      .query(
+        "SELECT run_id, kind, tag, title, body, status, session_id FROM notification_intents WHERE kind = 'question'",
+      )
+      .all();
+
+  test("asks deferred together in one batch raise one intent for their chat, naming nothing the model wrote", async () => {
+    const f = await started("ask_user_form", [["req-1", "req-2"]], { deferrable: true });
+    await waitFor(() => f.host.coordinator.pendingAsk("req-2") !== undefined);
+    expect(clock.registrations.length, "BOTH_WINDOWS_ARMED").toBe(2);
+    expect(questions(), "NO_INTENT_INSIDE_THE_WINDOW").toEqual([]);
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    expect(f.settlements).toEqual([{ deferred: true }, { deferred: true }]);
+    const raised = questions();
+    expect(raised, "ONE_QUESTION_INTENT_FOR_THE_CHAT").toEqual([
+      {
+        run_id: f.request.turnId,
+        kind: "question",
+        tag: "question:s1",
+        title: "Question waiting",
+        body: "Open the chat to answer it.",
+        status: "pending",
+        session_id: "s1",
+      },
+    ]);
+    expect(JSON.stringify(raised), "QUESTION_INTENT_QUOTES_NOTHING").not.toContain("crossing");
+    expect(JSON.stringify(raised)).not.toContain("Coast");
+    // The turn completed, yet nothing says so.
+    expect(
+      getDb().query("SELECT kind FROM notification_intents WHERE kind != 'question'").all(),
+      "NO_TURN_COMPLETED_INTENT",
+    ).toEqual([]);
+    expect(notifier.inbox().map((item) => [item.kind, item.sessionId])).toEqual([
+      ["question", "s1"],
+    ]);
+  });
+
+  test("a question deferred while its chat is watched lands suppressed for delivery", async () => {
+    const f = await started("ask_user", ["req-1"], { deferrable: true });
+    await f.send({ type: "activity_subscribe", view: "session", sessionId: "s1" });
+    expect(stream.isWatched({ sessionId: "s1" })).toBe(true);
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    expect(
+      questions().map((row: any) => [row.session_id, row.status]),
+      "WATCHED_QUESTION_SUPPRESSED",
+    ).toEqual([["s1", "suppressed"]]);
+    expect(notifier.pending()).toEqual([]);
+  });
+
+  test("a question answered within its window raises nothing", async () => {
+    const f = await started("ask_user", ["req-1"], { deferrable: true });
+    const answered = await f.send(
+      answerFrame("ask_user", "req-1", { submissionId: "sub-1", turnId: f.request.turnId }),
+    );
+    expect(receipts(answered)[0]).toMatchObject({ state: "accepted" });
+    await waitFor(() => results(f.c.sent).length === 1);
+    clock.pass();
+    expect(f.settlements).toEqual([IN_WINDOW.ask_user]);
+    expect(questions(), "ANSWERED_IN_WINDOW_RAISES_NOTHING").toEqual([]);
   });
 });
