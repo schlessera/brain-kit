@@ -42,10 +42,15 @@ This record supersedes two sentences of frozen records, which stay as written:
      boundary rejects the overflow chunk with `limit`, hashes the full
      concatenated stream and decodes all 600 seconds via `decodeAudioData`.
 - **Full ten-minute cadence (nightly `schedule` and manual
-  `BRAIN_ENDURANCE_FULL=1`).** When `BRAIN_ENDURANCE_FULL=1` is set — forwarded
-  by `.github/workflows/ci.yml`, `.github/workflows/heavy-feedback.yml`,
-  `scripts/ci-proof.ts` (when `GITHUB_EVENT_NAME === "schedule"`) and
-  `scripts/visual.mjs` — `recordings.endurance.tsx` runs the original
+  `BRAIN_ENDURANCE_FULL=1`).** The nightly `schedule` run of
+  `.github/workflows/ci.yml` is the only hosted path: its endurance job sets
+  `BRAIN_ENDURANCE_FULL=1`, and `scripts/ci-proof.ts` also sets it whenever
+  `GITHUB_EVENT_NAME === "schedule"`. `.github/workflows/heavy-feedback.yml`
+  mirrors that job's expression but has no `schedule` trigger, so draft
+  feedback always runs the default tier. A manual full run is local:
+  `BRAIN_ENDURANCE_FULL=1 node scripts/visual.mjs --project=ui-react-endurance`,
+  which forwards the variable into the pinned container. When it is set,
+  `recordings.endurance.tsx` runs the original
   ten-minute real-time `AUDIO_FIXTURES` (`packages/ui-react/tests/browser/offline/audio-fixtures.ts`)
   `note10m05s` soak with its unchanged 650,000 ms timeout and `< 605,000 ms`
   wall assertion against `RECORDING_MAX_MS`
