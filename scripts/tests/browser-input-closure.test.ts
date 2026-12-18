@@ -820,7 +820,10 @@ test("configSetupFiles reads string setupFiles and refuses what it cannot resolv
     "pkg/dynamic.config.ts": "export default { test: { setupFiles: [setup] } };",
     "pkg/missing.config.ts": 'export default { test: { setupFiles: ["./setup/c.ts"] } };',
   });
-  expect(configSetupFiles(root, "pkg/vitest.config.ts")).toEqual(["pkg/setup/a.ts", "pkg/setup/b.ts"]);
+  expect(configSetupFiles(root, "pkg/vitest.config.ts")).toEqual([
+    "pkg/setup/a.ts",
+    "pkg/setup/b.ts",
+  ]);
   expect(() => configSetupFiles(root, "pkg/dynamic.config.ts")).toThrow("not a string literal");
   expect(() => configSetupFiles(root, "pkg/missing.config.ts")).toThrow("missing setup file");
 });
