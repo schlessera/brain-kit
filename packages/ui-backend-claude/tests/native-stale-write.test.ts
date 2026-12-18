@@ -1,5 +1,6 @@
 /** Real installed CLI file tools, a scripted loopback model, and fictional credentials only. */
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import {
   mkdirSync,
   mkdtempSync,
@@ -19,6 +20,9 @@ import { StreamAdapter } from "../src/stream-adapter";
 import { MEASURED_RUNTIME } from "../src/measured-runtime";
 
 import { nativeModelReply as reply } from "./helpers/native-model-reply";
+
+// The Claude Code CLI starts only inside the offline isolation (#6476).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 for (const toolName of ["Write", "Edit", "NotebookEdit"] as const)
   for (const mode of (toolName === "NotebookEdit"

@@ -5,7 +5,8 @@
  *
  * Keyless: the run goes to a loopback server with bogus credentials only.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { expect, spyOn } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as nodeModule from "node:module";
@@ -17,6 +18,9 @@ import {
   prefersMusl,
 } from "../src/providers/agents/claude-binary";
 import { claudeRunner } from "../src/providers/agents/cli-runners";
+
+// The Claude Code CLI starts only inside the offline isolation (#6478).
+const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path);
 
 const OAUTH = `sk-ant-oat01-${"o".repeat(95)}AA`;
 const API_KEY = `sk-ant-api03-${"k".repeat(95)}AA`;

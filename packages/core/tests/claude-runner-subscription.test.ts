@@ -9,13 +9,17 @@
  * request and answers 400, which the CLI does not retry.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { claudeRunner } from "../src/providers/agents/cli-runners";
 import { ClaudeSubscriptionError } from "../src/providers/agents/claude-subscription";
+
+// The Claude Code CLI starts only inside the offline isolation (#6478).
+const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path);
 
 const OAUTH = `sk-ant-oat01-${"o".repeat(95)}AA`;
 const API_KEY = `sk-ant-api03-${"k".repeat(95)}AA`;
