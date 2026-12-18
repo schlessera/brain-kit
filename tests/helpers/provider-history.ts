@@ -314,13 +314,8 @@ export interface OfflineOptions {
 }
 
 /**
- * The argv that runs `probe` with `bun` in `captureOffline`'s isolation,
- * staging whatever it binds in `scratch`. With `isolateManagedSettings` it
- * also hides the Windows-side managed policy a WSL host exposes: an empty
- * tmpfs over each of `/mnt/c/Program Files` and `/mnt/c/Windows/System32`
- * that `exists`, the masks the measurement isolation lays (#6117). With
- * `windowsSystem32` the probe sees that directory at `/mnt/c/Windows/System32`
- * on an otherwise empty `/mnt` in their place, whatever the host has.
+ * The argv that runs a probe file with `bun` in `captureOffline`'s isolation,
+ * staging whatever it binds in `scratch`: `offlineIsolation`, then the probe.
  */
 export function offlineArgv(
   probe: string,
@@ -329,6 +324,31 @@ export function offlineArgv(
   exists: (path: string) => boolean = existsSync,
 ): string[] {
   const root = resolve(import.meta.dir, "../..");
+  return [
+    ...offlineIsolation(scratch, options, exists),
+    process.execPath,
+    "--preload",
+    join(root, "scripts/test-network-child-preload.ts"),
+    probe,
+    scratch,
+  ];
+}
+
+/**
+ * The bwrap prefix of `captureOffline`'s isolation, staging whatever it binds
+ * in `scratch`: a command appended to it runs with only loopback. With
+ * `isolateManagedSettings` it also hides the Windows-side managed policy a
+ * WSL host exposes: an empty
+ * tmpfs over each of `/mnt/c/Program Files` and `/mnt/c/Windows/System32`
+ * that `exists`, the masks the measurement isolation lays (#6117). With
+ * `windowsSystem32` the probe sees that directory at `/mnt/c/Windows/System32`
+ * on an otherwise empty `/mnt` in their place, whatever the host has.
+ */
+export function offlineIsolation(
+  scratch: string,
+  options: OfflineOptions = {},
+  exists: (path: string) => boolean = existsSync,
+): string[] {
   const host = options.hostManagedSettings
     ? [
         "bwrap",
@@ -361,16 +381,11 @@ export function offlineArgv(
     "/proc",
     "--dev",
     "/dev",
-    process.execPath,
-    "--preload",
-    join(root, "scripts/test-network-child-preload.ts"),
-    probe,
-    scratch,
   ];
 }
 
 /**
- * Runs `probe` with `bun`, passing it a scratch directory, inside a network
+ * Runs a probe file with `bun`, passing it a scratch directory, inside a network
  * namespace with only loopback, and returns the JSON it wrote to
  * `<scratch>/requests.json`.
  *

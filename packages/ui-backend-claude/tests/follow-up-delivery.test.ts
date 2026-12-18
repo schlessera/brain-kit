@@ -18,7 +18,8 @@ import { watchdogMs } from "../../../scripts/test-deadlines.js";
  * running when it arrives is a real tool call that has not finished.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +35,9 @@ import type {
 
 import { ASK_USER_TOOL_NAME } from "../src/ask-user-tool";
 import { createClaudeBackend } from "../src/backend";
+
+// The Claude Code CLI starts only inside the offline isolation (#6476).
+const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path);
 
 const OAUTH = `sk-ant-oat01-${"o".repeat(95)}AA`;
 const LIVE = 90_000;
