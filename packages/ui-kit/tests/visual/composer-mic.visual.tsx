@@ -23,6 +23,7 @@ import { afterEach, expect, test } from "vitest";
 import { commands, page } from "vitest/browser";
 
 import * as composerMic from "../../stories/chrome/ComposerMic.stories.js";
+import { parkPointer } from "./park-pointer.js";
 
 interface ComposedStory {
   run: (context?: { globals?: Record<string, unknown> }) => Promise<void>;
@@ -50,6 +51,11 @@ for (const theme of ["dark", "light"] as const) {
       await commands.dictationMotion("reduce");
       await page.viewport(width, 720);
       await (composerMic.AllStates as unknown as ComposedStory).run({ globals: { theme } });
+      // The mouse belongs to the page and outlives each file, so an earlier file
+      // can leave it over the composer's model chip, which then paints its hover
+      // popover into a capture. At 1280 the frame covers the whole page, so park
+      // it inside the frame and prove nothing in the subject is hovered.
+      await parkPointer();
       expect(document.documentElement.dataset.theme).toBe(theme);
       expect(matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
       expect(document.documentElement.scrollWidth, "no horizontal overflow").toBeLessThanOrEqual(
