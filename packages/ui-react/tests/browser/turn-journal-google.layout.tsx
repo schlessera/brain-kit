@@ -10,6 +10,7 @@ import type {
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnJournal } from "../../src/components/chat/turn-journal.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 // The turn journal's two Google classes (#4216) under the consumer stylesheet
 // alone (`@schlessera/brain-ui-react/styles.css`), the only CSS a ui-react host
@@ -200,7 +201,9 @@ for (const width of [320, 1280])
         ),
       );
       await userEvent.click(page.getByRole("button", { name: /changed file/ }));
-      await expect.poll(() => host!.querySelectorAll("[data-google-undo]").length).toBe(2);
+      await expect
+        .poll(() => host!.querySelectorAll("[data-google-undo]").length, CHUNK_POLL)
+        .toBe(2);
       const section = host.querySelector<HTMLElement>("[data-google-journal-calls]")!,
         list = section.querySelector<HTMLElement>("ul")!;
       const outward = [...host.querySelectorAll("h3")]

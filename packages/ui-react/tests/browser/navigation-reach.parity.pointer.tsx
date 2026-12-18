@@ -53,7 +53,10 @@ for (const width of [320, 390, ...DESKTOP])
         await settle(s);
         // Sync's job is a request, not a frame: wait for it before reading the effect.
         await expect
-          .poll(() => s.writes, { message: `${name} by the palette row: requests that write` })
+          .poll(() => s.writes, {
+            ...CHUNK_POLL,
+            message: `${name} by the palette row: requests that write`,
+          })
           .toEqual(writes);
         const reference = effect(s);
         // Native modals from the reference must close before another root is tested.
@@ -73,7 +76,10 @@ for (const width of [320, 390, ...DESKTOP])
         .toBe(true);
       await settle(s);
       await expect
-        .poll(() => s.writes, { message: `${name} by its route: requests that write` })
+        .poll(() => s.writes, {
+          ...CHUNK_POLL,
+          message: `${name} by its route: requests that write`,
+        })
         .toEqual(writes);
       const routed = effect(s);
       // The pane takes focus from the rail and the palette alike; elsewhere focus is the route's own.

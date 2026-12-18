@@ -8,6 +8,7 @@ import { RunDetail } from "../../src/components/activity/activity-run-detail.js"
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { parallelSpans, orbitStart } from "../orbit-fixtures.js";
 import type { ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
+import { CHUNK_POLL } from "./chunk-poll.js";
 class FixtureSocket {
   readyState = 0;
   onopen = null;
@@ -182,7 +183,7 @@ for (const width of [320, 390, 1280])
       researcher.focus();
       await userEvent.keyboard("{Enter}");
       await expect
-        .poll(() => host!.textContent?.includes("Compare Circe’s directions."))
+        .poll(() => host!.textContent?.includes("Compare Circe’s directions."), CHUNK_POLL)
         .toBe(true);
       expect(root!.stores.ui.getState().subagentStack).toEqual(["research"]);
       expect(root!.stores.chat.getState().activeSessionId).toBe("crossing-chat");

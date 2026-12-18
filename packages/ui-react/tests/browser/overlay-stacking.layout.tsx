@@ -15,6 +15,7 @@ import { ZoomViewer } from "../../src/components/viewer/zoom-viewer.js";
 import { CONTROL_RING, ROW_RING, ring } from "../../../ui-kit/stories/_stage.js";
 import { batch3Controls, mountBatch3Control } from "./overlay-stacking-controls.js";
 import { heldRootTabLocks } from "./root-tab-locks.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 // Actual migrated components and shell; only transports and host data are fixtures.
 class FixtureSocket {
@@ -247,7 +248,7 @@ test("Files → More: native sheet wins, Escape closes only the topmost and retu
   const s = await mount(ctx, 320);
   s.tab("Files").focus();
   await userEvent.click(s.tab("Files"));
-  await expect.poll(() => s.host.querySelector('[data-panel="Files"]')).not.toBeNull();
+  await expect.poll(() => s.host.querySelector('[data-panel="Files"]'), CHUNK_POLL).not.toBeNull();
   const files = s.overlay('[data-panel="Files"]');
   expect(files.contains(document.activeElement), "focus enters Files").toBe(true);
   const moreTab = s.tab("More");
@@ -320,7 +321,7 @@ test("Search act panel traps focus and covers the phone bar", async (ctx) => {
   expect(opener, "real Search opener").toBeTruthy();
   opener.focus();
   await userEvent.click(opener);
-  await expect.poll(() => s.host.querySelector('[data-panel="Search"]')).not.toBeNull();
+  await expect.poll(() => s.host.querySelector('[data-panel="Search"]'), CHUNK_POLL).not.toBeNull();
   const search = s.overlay('[data-panel="Search"]');
   expect(search.matches("dialog:modal"), "Search is modal").toBe(true);
   await trap(search);
@@ -428,7 +429,7 @@ test("palette respects width, traps focus, returns on dismiss and hands actions 
   const opener = s.host.querySelector<HTMLElement>("button[data-test-zoom]")!;
   opener.focus();
   await userEvent.keyboard("{Meta>}k{/Meta}");
-  await expect.poll(() => s.host.querySelector("[data-palette]")).not.toBeNull();
+  await expect.poll(() => s.host.querySelector("[data-palette]"), CHUNK_POLL).not.toBeNull();
   await frame();
   const palette = s.overlay("[data-palette]");
   expect(document.activeElement, "palette query initially focused").toBe(
@@ -467,7 +468,7 @@ for (const site of ["zoom", "mask"] as const)
     const opener = s.host.querySelector<HTMLElement>(`[data-test-${site}]`)!;
     opener.focus();
     await userEvent.click(opener);
-    await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]')).toBeTruthy();
+    await expect.poll(() => s.overlay('[data-bk-overlay="fullscreen"]'), CHUNK_POLL).toBeTruthy();
     await frame();
     const dialog = s.overlay('[data-bk-overlay="fullscreen"]');
     const name =

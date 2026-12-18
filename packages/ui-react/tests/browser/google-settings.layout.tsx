@@ -17,6 +17,7 @@ import { flushSync } from "react-dom";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 const ODYSSEUS = "odysseus@example.com";
 const HASH = "a".repeat(64);
@@ -238,13 +239,17 @@ async function scene(
     )
     .toBe("ready");
   if (!(read as { account?: { revocation?: unknown } })?.account?.revocation) {
-    await expect.poll(() => document.querySelector("[data-google-class='read']")).toBeTruthy();
+    await expect
+      .poll(() => document.querySelector("[data-google-class='read']"), CHUNK_POLL)
+      .toBeTruthy();
   }
   await expect
-    .poll(() =>
-      document
-        .querySelector("[data-google-training-confirmations]")
-        ?.getAttribute("data-google-training-confirmations"),
+    .poll(
+      () =>
+        document
+          .querySelector("[data-google-training-confirmations]")
+          ?.getAttribute("data-google-training-confirmations"),
+      CHUNK_POLL,
     )
     .toBe("ready");
   const panel = page.getByRole("tabpanel").element() as HTMLElement;
@@ -348,7 +353,9 @@ for (const width of [320, 1280])
         (radio) => radio.textContent === "Allow",
       )!;
       allow.click();
-      await expect.poll(() => s.section.querySelector("[data-google-review]")).toBeTruthy();
+      await expect
+        .poll(() => s.section.querySelector("[data-google-review]"), CHUNK_POLL)
+        .toBeTruthy();
       expect(
         s.sent.filter((request) => request.method === "POST"),
         "GOOGLE_SECTION_BROWSER_PROPOSES",

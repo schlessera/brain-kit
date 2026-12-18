@@ -17,6 +17,7 @@ import {
   approval,
   recognition,
 } from "./conversation-scene.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 // The live conversation (#4849): capture, commit, hold, playback and permission
 // refusal. Unassigned review and unknown work, recovery, and the voice field
@@ -271,7 +272,7 @@ test("terminal: an unanswered card ends without tool_result and voice stops answ
       },
     ],
   });
-  await expect.poll(() => s.host.querySelector("[data-ask-waiting]")).not.toBe(null);
+  await expect.poll(() => s.host.querySelector("[data-ask-waiting]"), CHUNK_POLL).not.toBe(null);
   await expect.poll(() => s.client.state.getState().interaction).toBe("Answering question");
   s.deliver({
     type: "result",
@@ -602,7 +603,7 @@ for (const card of cardCases)
       text: "Review the voyage choices",
     });
     s.deliver(card);
-    await expect.poll(() => s.host.querySelector("[data-ask-waiting]")).not.toBe(null);
+    await expect.poll(() => s.host.querySelector("[data-ask-waiting]"), CHUNK_POLL).not.toBe(null);
     s.input("Tomorrow before departure");
     expect(s.client.commit(s.client.state.getState().token)).toBe(true);
     expect(s.socket.frames("conversation_commit")).toHaveLength(1);
@@ -1189,7 +1190,9 @@ test("a withdrawn Network card leaves one actionable destination decision", asyn
     });
   s.deliver({ type: "text_delta", sessionId: SESSION, turnId, text: "Reading harbour charts." });
   card("earlier", "Allow this connection?");
-  await expect.poll(() => s.host.querySelectorAll("[data-approval-card]").length).toBe(1);
+  await expect
+    .poll(() => s.host.querySelectorAll("[data-approval-card]").length, CHUNK_POLL)
+    .toBe(1);
   s.deliver({
     type: "tool_resolution",
     sessionId: SESSION,

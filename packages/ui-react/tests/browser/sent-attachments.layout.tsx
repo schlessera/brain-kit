@@ -6,6 +6,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { sentTrackFiles } from "../sent-track-fixtures.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 let renderer: Root | undefined,
   root: BrainUiRoot | undefined,
@@ -180,7 +181,9 @@ for (const width of [320, 1280]) {
     expect(host.querySelectorAll("[data-kit-attachment-row]")).toHaveLength(0);
     image.focus();
     await userEvent.keyboard("{Enter}");
-    await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(1);
+    await expect
+      .poll(() => document.querySelectorAll('[role="dialog"]').length, CHUNK_POLL)
+      .toBe(1);
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(0);
     root.connection.handleServerMessage({

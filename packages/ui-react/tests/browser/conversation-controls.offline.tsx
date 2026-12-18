@@ -14,6 +14,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { installFaultNetwork } from "./offline/fault-network.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 const SESSION = "odysseus-ithaca";
 const PROFILE: ServerConversationOpened = {
@@ -283,7 +284,9 @@ for (const theme of ["light", "dark"] as const)
         kind: "tool",
         input: { file_path: "voyage/raft.md", content: "Review the raft supplies" },
       });
-      await expect.poll(() => s.host.querySelector("[data-approval-card]")).not.toBe(null);
+      await expect
+        .poll(() => s.host.querySelector("[data-approval-card]"), CHUNK_POLL)
+        .not.toBe(null);
       await expect
         .poll(() => s.strip().dataset.liveState, { message: "a pending approval card is L6" })
         .toBe("L6");

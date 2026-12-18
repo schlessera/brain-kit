@@ -15,6 +15,7 @@ import {
   scene as conversationScene,
   controlledMicrophone as microphone,
 } from "./conversation-scene.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 installConsumerStyles();
 // The export specs answer `/render` themselves; the microphone hands out a fresh stream each time.
@@ -1536,8 +1537,9 @@ for (const shape of [
     s.delta(sample.text.slice(sample.at));
     s.settle();
     await expect
-      .poll(() =>
-        [...s.host.querySelectorAll(".chat-message-body")].map((n) => n.textContent).join(""),
+      .poll(
+        () => [...s.host.querySelectorAll(".chat-message-body")].map((n) => n.textContent).join(""),
+        CHUNK_POLL,
       )
       .toContain(sample.words);
     if (shape === "emphasis")

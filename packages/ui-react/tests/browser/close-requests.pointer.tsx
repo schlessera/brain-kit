@@ -26,6 +26,7 @@ import { ShareMenu } from "../../src/components/share/share-menu.js";
 import { PasskeyList } from "../../src/components/settings/passkey-list.js";
 import { DictationCapture, DictationNotices } from "../../src/components/voice/dictation-field.js";
 import { useVoiceStore } from "../../src/voice/voice-store.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 class FixtureSocket {
   readyState = 0;
@@ -187,6 +188,16 @@ const SURFACES = [
   },
 ] as const;
 
+/** The surface's chunk has loaded and drawn it, so its own close handling is mounted. */
+async function drawn(surface: { name: string; selector: string }) {
+  await expect
+    .poll(() => document.querySelector(surface.selector), {
+      ...CHUNK_POLL,
+      message: `${surface.name} is drawn`,
+    })
+    .not.toBeNull();
+}
+
 for (const surface of SURFACES) {
   test(`${surface.name}: a close request closes it once through its watcher, returns focus and leaves history alone`, async (ctx) => {
     const seen = spyCloseWatcher(ctx);
@@ -200,6 +211,7 @@ for (const surface of SURFACES) {
     expect(s.ui.stores.ui.getState()[surface.flag], `${surface.name} opens`).toBe(true);
     await expect
       .poll(() => document.querySelector(surface.selector), {
+        ...CHUNK_POLL,
         message: `${surface.name} is drawn`,
       })
       .not.toBeNull();
@@ -238,6 +250,7 @@ for (const surface of SURFACES) {
     await userEvent.click(opener);
     await frame();
     expect(s.ui.stores.ui.getState()[surface.flag]).toBe(true);
+    await drawn(surface);
     await userEvent.keyboard("{Escape}");
     await frame();
     expect(s.ui.stores.ui.getState()[surface.flag], "the keydown fallback closed it").toBe(false);
@@ -256,6 +269,7 @@ for (const surface of SURFACES)
     opener.focus();
     await userEvent.click(opener);
     await frame();
+    await drawn(surface);
     expect(seen.created, "armed").toBeGreaterThan(0);
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     expect(escape.isTrusted).toBe(false);
@@ -277,6 +291,7 @@ test("a modal over a destination panel takes the first close request, the panel 
   s.tab("Files").focus();
   await userEvent.click(s.tab("Files"));
   await frame();
+  await drawn({ name: "Files drawer", selector: '[data-panel="Files"]' });
   const more = s.tab("More");
   more.focus();
   await userEvent.click(more);

@@ -10,6 +10,7 @@ import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { useHashRoutes } from "../../src/hooks/use-hash-routes.js";
 import { storageGuidanceFixture, guidanceTime } from "../fixtures/storage-guidance.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 let ui: BrainUiRoot, renderer: Root, host: HTMLElement, style: HTMLElement;
 const original = {
   width: innerWidth,
@@ -63,7 +64,7 @@ for (const view of ["graph", "activity"] as const)
           name: "Open Storage: Disk very low",
           exact: true,
         });
-        await expect.poll(() => indicator.elements().length).toBe(1);
+        await expect.poll(() => indicator.elements().length, CHUNK_POLL).toBe(1);
         if (entry === "indicator") {
           (indicator.element() as HTMLElement).focus();
           await userEvent.keyboard("{Enter}");

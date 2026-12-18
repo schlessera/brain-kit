@@ -12,6 +12,7 @@ import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { discoveryScenes } from "../fixtures/discovery-scenes.js";
 import { discoveryLayout, DISCOVERY_PACKING } from "../../src/lib/discovery-layout.js";
 import { DISCOVERY_CAPTION } from "../../src/components/graph/discovery-explanation.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 let react: Root | undefined, ui: BrainUiRoot | undefined, host: HTMLDivElement | undefined;
 let styles: HTMLStyleElement | undefined, renderer: Sigma | undefined;
@@ -117,7 +118,7 @@ for (const { fixture, width, theme } of CELLS) {
           </BrainUiProvider>,
         ),
       );
-      await expect.poll(() => renderer?.getGraph().order).toBe(data.nodes.length);
+      await expect.poll(() => renderer?.getGraph().order, CHUNK_POLL).toBe(data.nodes.length);
       await paint();
       const expected = discoveryLayout(data.nodes, data.edges),
         original = coordinates();

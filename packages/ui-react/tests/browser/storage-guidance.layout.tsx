@@ -12,6 +12,7 @@ import { storageVolumes } from "../../src/components/settings/storage/storage-vo
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { storageGuidanceFixture, guidanceTime } from "../fixtures/storage-guidance.js";
 import { paneTime, storagePaneFixture, type ChartState } from "../fixtures/storage-pane.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 let ui: BrainUiRoot,
   renderer: Root,
   host: HTMLElement,
@@ -91,7 +92,7 @@ const refresh = () => window.dispatchEvent(new Event("focus"));
 const reread = { timeout: watchdogMs(5000) };
 const warning = () => host.querySelector("[data-storage-indicator]");
 async function settled() {
-  await expect.poll(() => warning()?.textContent).toContain("Disk very low");
+  await expect.poll(() => warning()?.textContent, CHUNK_POLL).toContain("Disk very low");
 }
 /** The exact endpoints sit behind "Measurements behind this chart" (#4537 D3). */
 async function historyOpen() {

@@ -12,6 +12,7 @@ import { transcriptTimelineFor } from "../../src/lib/transcript-timeline.js";
 import type { ConversationRecognition } from "../../src/voice/conversation-client.js";
 import { installFaultNetwork } from "./offline/fault-network.js";
 import { pointDetails } from "./spoken-details.js";
+import { CHUNK_POLL } from "./chunk-poll.js";
 
 const SESSION = "odysseus-raft";
 let styles: HTMLStyleElement;
@@ -486,7 +487,7 @@ test("an editable question stays mounted when a delayed tool call and result sur
       },
     ]);
   });
-  await expect.poll(() => s.host.querySelector("[data-ask-waiting]")).not.toBeNull();
+  await expect.poll(() => s.host.querySelector("[data-ask-waiting]"), CHUNK_POLL).not.toBeNull();
   const card = s.host.querySelector("[data-ask-waiting]")!;
   await userEvent.click(page.getByText("Pylos", { exact: true }));
   const records: import("@schlessera/brain-ui-sdk/protocol").DialogueRecord[] = [

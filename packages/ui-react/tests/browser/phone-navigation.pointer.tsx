@@ -486,7 +486,10 @@ for (const width of [320, 390])
         await settle(s);
         const job = name === "Sync" ? ["POST /api/brain/sync"] : [];
         await expect
-          .poll(() => s.writes, { message: `${name} from ${start}: requests that write` })
+          .poll(() => s.writes, {
+            ...CHUNK_POLL,
+            message: `${name} from ${start}: requests that write`,
+          })
           .toEqual(job);
       });
     }
