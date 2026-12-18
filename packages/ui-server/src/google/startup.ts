@@ -1,4 +1,5 @@
 import type { Every } from "../cron/scratch-prune.js";
+import { googleFailureClass } from "./call-log.js";
 import { GOOGLE_HOST_LEASE_RENEW_MS, type GoogleHostLease } from "./host-lease.js";
 import type { createGoogleStateWrites } from "./state-writes.js";
 
@@ -91,7 +92,7 @@ export async function initializeGoogleWrites(
           .clearOldReads()
           .catch((cause: unknown) =>
             tell(
-              `Google reads: the read grants and pending read answers of stopped hosts could not be removed (${String(cause)}); they stay unusable and unshown.`,
+              `Google reads: the read grants and pending read answers of stopped hosts could not be removed (${googleFailureClass(cause)}); they stay unusable and unshown.`,
             ),
           );
       await clearOldAllowances();
@@ -133,7 +134,7 @@ export async function initializeGoogleWrites(
       ready = !closed;
     } catch (cause) {
       try {
-        report(`Google writes unavailable (state_unavailable): ${String(cause)}`);
+        report(`Google writes unavailable (state_unavailable): ${googleFailureClass(cause)}`);
       } catch {
         /* Logging cannot stop boot/recovery. */
       }
@@ -157,7 +158,7 @@ export async function initializeGoogleWrites(
         (cause: unknown) => {
           try {
             report(
-              `Google writes: the hourly prune of expired undo records failed (${String(cause)}); the next pass is in an hour.`,
+              `Google writes: the hourly prune of expired undo records failed (${googleFailureClass(cause)}); the next pass is in an hour.`,
             );
           } catch {
             /* Logging cannot stop the next pass. */
@@ -197,7 +198,7 @@ export async function initializeGoogleWrites(
       .catch((cause: unknown) => {
         if (!renewalFailed)
           tell(
-            `Google writes: this host's lease could not be renewed (${String(cause)}); it is tried again every ${GOOGLE_HOST_LEASE_RENEW_MS / 1000} seconds.`,
+            `Google writes: this host's lease could not be renewed (${googleFailureClass(cause)}); it is tried again every ${GOOGLE_HOST_LEASE_RENEW_MS / 1000} seconds.`,
           );
         renewalFailed = true;
       })
@@ -228,7 +229,7 @@ export async function initializeGoogleWrites(
         await lease.release(now());
       } catch (cause) {
         tell(
-          `Google writes: this host's lease could not be released (${String(cause)}); it lapses on its own.`,
+          `Google writes: this host's lease could not be released (${googleFailureClass(cause)}); it lapses on its own.`,
         );
       }
     },

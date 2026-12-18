@@ -1,4 +1,4 @@
-import { Button, Callout } from "@schlessera/brain-ui-kit";
+import { Button, Callout, UnreadableFoldersNotice } from "@schlessera/brain-ui-kit";
 
 import { useWorkerHostStatus } from "../../hooks/use-worker-host.js";
 import { ProseLink } from "./prose-link.js";
@@ -69,7 +69,8 @@ function RootServerNoticeView() {
 
 /**
  * The host notices: one while the latest probe says the ordinary worker
- * cannot run, one while the server runs as root.
+ * cannot run, one while the server runs as root, and one while the latest
+ * maintenance run skipped folders the server cannot read (#5700).
  */
 export function WorkerHostNotice() {
   const { status, checking, check } = useWorkerHostStatus();
@@ -84,6 +85,14 @@ export function WorkerHostNotice() {
         />
       )}
       {status?.rootServer && <RootServerNoticeView />}
+      {status?.unreadableSubtrees && (
+        <div className="mb-2">
+          <UnreadableFoldersNotice
+            paths={status.unreadableSubtrees.paths}
+            more={status.unreadableSubtrees.more}
+          />
+        </div>
+      )}
     </>
   );
 }

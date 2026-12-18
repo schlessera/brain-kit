@@ -1,3 +1,4 @@
+import { lazySchema } from "../lazy-schema.js";
 /**
  * The host-owned web tools (#3685, epic #2765): `web_search`,
  * `fetch_content`, `get_search_content` and `source_check`, forwarded from an
@@ -31,7 +32,7 @@ export const WEB_TOOL_NAMES = {
   sourceCheck: "source_check",
 } as const;
 export type WebToolName = (typeof WEB_TOOL_NAMES)[keyof typeof WEB_TOOL_NAMES];
-export const WEB_TOOL_NAME_LIST: readonly WebToolName[] = Object.freeze(
+export const WEB_TOOL_NAME_LIST: readonly WebToolName[] = /* @__PURE__ */ Object.freeze(
   Object.values(WEB_TOOL_NAMES),
 );
 export const isWebToolName = (name: string): name is WebToolName =>
@@ -57,7 +58,7 @@ export const WEB_TOOL_PROVIDERS = [
 export type WebToolProvider = (typeof WEB_TOOL_PROVIDERS)[number];
 
 /** Request bounds every call is held to, on the worker and again on the host. */
-export const WEB_TOOL_LIMITS = Object.freeze({
+export const WEB_TOOL_LIMITS = /* @__PURE__ */ Object.freeze({
   /** Serialized input, UTF-8 bytes. */
   requestBytes: 16_384,
   /** One query, claim or find text, characters. */
@@ -113,158 +114,176 @@ export type WebToolEnvelope =
 
 const text = (description: string) =>
   z.string().trim().min(1).max(WEB_TOOL_LIMITS.textChars).describe(description);
-const url = z
-  .string()
-  .trim()
-  .min(1)
-  .max(WEB_TOOL_LIMITS.urlChars)
-  .refine(
-    (value) => {
-      try {
-        const parsed = new URL(value);
-        return parsed.protocol === "https:" || parsed.protocol === "http:";
-      } catch {
-        return false;
-      }
-    },
-    { message: "must be an absolute http(s) URL" },
-  );
-const provider = z
-  .union([
-    z.enum(["auto", ...WEB_TOOL_PROVIDERS]),
-    z.array(z.enum(WEB_TOOL_PROVIDERS)).min(1).max(WEB_TOOL_LIMITS.providers),
-  ])
-  .describe(
-    "Omit to use the host's configured provider. Otherwise one provider, or a short list searched together; the host refuses a provider it does not admit.",
-  );
-const queries = z.array(text("A search query.")).min(1).max(WEB_TOOL_LIMITS.queries);
-const numResults = z
-  .number()
-  .int()
-  .min(1)
-  .max(WEB_TOOL_LIMITS.results)
-  .describe(`Results per query (default 5, max ${WEB_TOOL_LIMITS.results}).`);
-const recencyFilter = z
-  .enum(["day", "week", "month", "year"])
-  .describe("Only results from this recent period.");
-const domainFilter = z
-  .array(z.string().trim().min(1).max(WEB_TOOL_LIMITS.domainChars))
-  .min(1)
-  .max(WEB_TOOL_LIMITS.domains)
-  .describe("Limit to these domains; prefix one with - to exclude it.");
-
-export const WEB_SEARCH_INPUT_SCHEMA = z
-  .strictObject({
-    query: text(
-      "One search query. For research, prefer queries with 2-4 varied angles.",
-    ).optional(),
-    queries: queries
-      .describe(
-        `Up to ${WEB_TOOL_LIMITS.queries} queries searched together; vary the angle for broader coverage.`,
-      )
-      .optional(),
-    numResults: numResults.optional(),
-    includeContent: z
-      .boolean()
-      .describe("Also fetch the result pages, retrievable with get_search_content.")
-      .optional(),
-    recencyFilter: recencyFilter.optional(),
-    domainFilter: domainFilter.optional(),
-    category: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .describe("Exa only: a result category such as news or research paper.")
-      .optional(),
-    provider: provider.optional(),
-  })
-  .refine((input) => (input.query === undefined) !== (input.queries === undefined), {
-    message: "Pass exactly one of query or queries.",
-  });
-
-export const FETCH_CONTENT_INPUT_SCHEMA = z
-  .strictObject({
-    url: url.describe("One http(s) URL to fetch.").optional(),
-    urls: z
-      .array(url)
-      .min(1)
-      .max(WEB_TOOL_LIMITS.urls)
-      .describe(`Up to ${WEB_TOOL_LIMITS.urls} http(s) URLs fetched together.`)
-      .optional(),
-    mode: z
-      .enum(["readable", "raw"])
-      .describe(
-        "readable (default) extracts the page as markdown; raw returns the exact textual body.",
-      )
-      .optional(),
-  })
-  .refine((input) => (input.url === undefined) !== (input.urls === undefined), {
-    message: "Pass exactly one of url or urls.",
-  });
-
-const findText = z.string().min(1).max(WEB_TOOL_LIMITS.textChars);
-export const GET_SEARCH_CONTENT_INPUT_SCHEMA = z.strictObject({
-  responseId: z
+const url = /* @__PURE__ */ lazySchema(() =>
+  z
     .string()
     .trim()
     .min(1)
-    .max(128)
-    .describe(
-      "The responseId an earlier web_search, fetch_content or source_check call in this conversation returned.",
+    .max(WEB_TOOL_LIMITS.urlChars)
+    .refine(
+      (value) => {
+        try {
+          const parsed = new URL(value);
+          return parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch {
+          return false;
+        }
+      },
+      { message: "must be an absolute http(s) URL" },
     ),
-  query: text("Select the stored results for this query.").optional(),
-  queryIndex: z
-    .number()
-    .int()
-    .min(0)
-    .max(WEB_TOOL_LIMITS.queries - 1)
-    .describe("Select the stored results for the query at this index.")
-    .optional(),
-  url: url.describe("Select the stored content for this URL.").optional(),
-  urlIndex: z
-    .number()
-    .int()
-    .min(0)
-    .max(WEB_TOOL_LIMITS.results - 1)
-    .describe("Select the stored content for the URL at this index.")
-    .optional(),
-  offset: z
-    .number()
-    .int()
-    .min(0)
-    .max(100_000_000)
-    .describe("Character offset into the stored content (default 0). Ignored with findText.")
-    .optional(),
-  limit: z
+);
+const provider = /* @__PURE__ */ lazySchema(() =>
+  z
+    .union([
+      z.enum(["auto", ...WEB_TOOL_PROVIDERS]),
+      z.array(z.enum(WEB_TOOL_PROVIDERS)).min(1).max(WEB_TOOL_LIMITS.providers),
+    ])
+    .describe(
+      "Omit to use the host's configured provider. Otherwise one provider, or a short list searched together; the host refuses a provider it does not admit.",
+    ),
+);
+const queries = /* @__PURE__ */ lazySchema(() =>
+  z.array(text("A search query.")).min(1).max(WEB_TOOL_LIMITS.queries),
+);
+const numResults = /* @__PURE__ */ lazySchema(() =>
+  z
     .number()
     .int()
     .min(1)
-    .max(WEB_TOOL_LIMITS.pageChars)
-    .describe(`Characters to return (max ${WEB_TOOL_LIMITS.pageChars}). Ignored with findText.`)
-    .optional(),
-  findText: z
-    .union([findText, z.array(findText).min(1).max(WEB_TOOL_LIMITS.findTexts)])
-    .describe("Text, or texts, to find in the selected content.")
-    .optional(),
-  findMode: z
-    .enum(["exact", "case-insensitive", "fuzzy"])
-    .describe("How findText matches (default case-insensitive).")
-    .optional(),
-});
+    .max(WEB_TOOL_LIMITS.results)
+    .describe(`Results per query (default 5, max ${WEB_TOOL_LIMITS.results}).`),
+);
+const recencyFilter = /* @__PURE__ */ lazySchema(() =>
+  z.enum(["day", "week", "month", "year"]).describe("Only results from this recent period."),
+);
+const domainFilter = /* @__PURE__ */ lazySchema(() =>
+  z
+    .array(z.string().trim().min(1).max(WEB_TOOL_LIMITS.domainChars))
+    .min(1)
+    .max(WEB_TOOL_LIMITS.domains)
+    .describe("Limit to these domains; prefix one with - to exclude it."),
+);
 
-export const SOURCE_CHECK_INPUT_SCHEMA = z.strictObject({
-  claim: text("The assertion to gather web sources for."),
-  queries: queries.describe("Search queries (default: the claim).").optional(),
-  numResults: numResults.optional(),
-  fetchContent: z
-    .boolean()
-    .describe("Fetch up to 5 result pages for exact passage extraction.")
-    .optional(),
-  recencyFilter: recencyFilter.optional(),
-  domainFilter: domainFilter.optional(),
-  provider: provider.optional(),
-});
+export const WEB_SEARCH_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      query: text(
+        "One search query. For research, prefer queries with 2-4 varied angles.",
+      ).optional(),
+      queries: queries
+        .describe(
+          `Up to ${WEB_TOOL_LIMITS.queries} queries searched together; vary the angle for broader coverage.`,
+        )
+        .optional(),
+      numResults: numResults.optional(),
+      includeContent: z
+        .boolean()
+        .describe("Also fetch the result pages, retrievable with get_search_content.")
+        .optional(),
+      recencyFilter: recencyFilter.optional(),
+      domainFilter: domainFilter.optional(),
+      category: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .describe("Exa only: a result category such as news or research paper.")
+        .optional(),
+      provider: provider.optional(),
+    })
+    .refine((input) => (input.query === undefined) !== (input.queries === undefined), {
+      message: "Pass exactly one of query or queries.",
+    }),
+);
+
+export const FETCH_CONTENT_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z
+    .strictObject({
+      url: url.describe("One http(s) URL to fetch.").optional(),
+      urls: z
+        .array(url)
+        .min(1)
+        .max(WEB_TOOL_LIMITS.urls)
+        .describe(`Up to ${WEB_TOOL_LIMITS.urls} http(s) URLs fetched together.`)
+        .optional(),
+      mode: z
+        .enum(["readable", "raw"])
+        .describe(
+          "readable (default) extracts the page as markdown; raw returns the exact textual body.",
+        )
+        .optional(),
+    })
+    .refine((input) => (input.url === undefined) !== (input.urls === undefined), {
+      message: "Pass exactly one of url or urls.",
+    }),
+);
+
+const findText = /* @__PURE__ */ lazySchema(() => z.string().min(1).max(WEB_TOOL_LIMITS.textChars));
+export const GET_SEARCH_CONTENT_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    responseId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .describe(
+        "The responseId an earlier web_search, fetch_content or source_check call in this conversation returned.",
+      ),
+    query: text("Select the stored results for this query.").optional(),
+    queryIndex: z
+      .number()
+      .int()
+      .min(0)
+      .max(WEB_TOOL_LIMITS.queries - 1)
+      .describe("Select the stored results for the query at this index.")
+      .optional(),
+    url: url.describe("Select the stored content for this URL.").optional(),
+    urlIndex: z
+      .number()
+      .int()
+      .min(0)
+      .max(WEB_TOOL_LIMITS.results - 1)
+      .describe("Select the stored content for the URL at this index.")
+      .optional(),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .max(100_000_000)
+      .describe("Character offset into the stored content (default 0). Ignored with findText.")
+      .optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(WEB_TOOL_LIMITS.pageChars)
+      .describe(`Characters to return (max ${WEB_TOOL_LIMITS.pageChars}). Ignored with findText.`)
+      .optional(),
+    findText: z
+      .union([findText, z.array(findText).min(1).max(WEB_TOOL_LIMITS.findTexts)])
+      .describe("Text, or texts, to find in the selected content.")
+      .optional(),
+    findMode: z
+      .enum(["exact", "case-insensitive", "fuzzy"])
+      .describe("How findText matches (default case-insensitive).")
+      .optional(),
+  }),
+);
+
+export const SOURCE_CHECK_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    claim: text("The assertion to gather web sources for."),
+    queries: queries.describe("Search queries (default: the claim).").optional(),
+    numResults: numResults.optional(),
+    fetchContent: z
+      .boolean()
+      .describe("Fetch up to 5 result pages for exact passage extraction.")
+      .optional(),
+    recencyFilter: recencyFilter.optional(),
+    domainFilter: domainFilter.optional(),
+    provider: provider.optional(),
+  }),
+);
 
 export type WebSearchInput = z.infer<typeof WEB_SEARCH_INPUT_SCHEMA>;
 export type FetchContentInput = z.infer<typeof FETCH_CONTENT_INPUT_SCHEMA>;
@@ -302,16 +321,17 @@ const SCHEMAS = {
 } as const;
 
 /** The four contracts, in the order a search leads to its follow-ups. */
-export const WEB_TOOL_CONTRACTS: readonly ToolContract<WebToolName>[] = Object.freeze(
-  WEB_TOOL_NAME_LIST.map((name) =>
-    defineToolContract({
-      name,
-      input: SCHEMAS[name] as z.ZodObject,
-      description: DESCRIPTIONS[name],
-      brief: (visible) => `- \`${visible}\`: ${BRIEFS[name]}.`,
-    }),
-  ),
-);
+export const WEB_TOOL_CONTRACTS: readonly ToolContract<WebToolName>[] =
+  /* @__PURE__ */ Object.freeze(
+    WEB_TOOL_NAME_LIST.map((name) =>
+      defineToolContract({
+        name,
+        input: SCHEMAS[name] as z.ZodObject,
+        description: DESCRIPTIONS[name],
+        brief: (visible) => `- \`${visible}\`: ${BRIEFS[name]}.`,
+      }),
+    ),
+  );
 
 /**
  * Upstream parameters this host recognises but does not run (rulings of

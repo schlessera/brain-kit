@@ -690,7 +690,7 @@ describe("createApp principal retention", () => {
 });
 
 describe("app wiring — request logging", () => {
-  test("requests are logged through the observability layer, /api/health excepted", async () => {
+  test("requests are logged through the observability layer, a healthy /api/health excepted", async () => {
     const observability = createRecordingObservability();
     const wired = await createApp({ observability });
     const send = (path: string) => wired.fetch(new Request(`http://localhost${path}`));
@@ -714,6 +714,50 @@ describe("app wiring — request logging", () => {
     await wired.close();
   });
 
+  test("a successful poll leaves no request record; a failing one is logged (#5701)", async () => {
+    const observability = createRecordingObservability();
+    const wired = await createApp({ observability });
+    try {
+      const login = await wired.fetch(
+        new Request("http://localhost/api/auth/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ password: PASSWORD }),
+        }),
+      );
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+      observability.reset();
+      const send = (path: string, headers: Record<string, string> = {}) =>
+        wired.fetch(new Request(`http://localhost${path}`, { headers }));
+
+      expect((await send("/api/vpn-check", { cookie })).status).toBe(200);
+      expect((await send("/api/health")).status).toBe(200);
+      expect(observability.logs.count({ scope: "http" }), "WIRED_POLL_SUCCESS_NOT_LOGGED").toBe(0);
+
+      // A signed-out tab's probe fails, and a failing health check is now visible.
+      expect((await send("/api/vpn-check")).status).toBe(401);
+      const query = spyOn(wired.db, "query").mockImplementation(() => {
+        throw new Error("database disk image is malformed");
+      });
+      try {
+        expect((await send("/api/health")).status).toBe(503);
+      } finally {
+        query.mockRestore();
+      }
+      expect(
+        observability.logs
+          .find({ scope: "http", body: "request" })
+          .map((r) => [r.severity, r.attributes.path, r.attributes.status]),
+        "WIRED_POLL_FAILURE_LOGGED",
+      ).toEqual([
+        ["INFO", "/api/vpn-check", 401],
+        ["INFO", "/api/health", 503],
+      ]);
+    } finally {
+      await wired.close();
+    }
+  });
+
   test("an authenticated request log carries the resolved principal", async () => {
     const observability = createRecordingObservability();
     const wired = await createApp({ observability });
@@ -727,12 +771,14 @@ describe("app wiring — request logging", () => {
     const cookie = login.headers.get("set-cookie")!.split(";")[0];
     observability.reset();
 
+    // Not the vpn-check probe: its successful answer is a poll and is not logged (#5701).
     const response = await wired.fetch(
-      new Request("http://localhost/api/vpn-check", { headers: { cookie } }),
+      new Request("http://localhost/api/ithaca", { headers: { cookie } }),
     );
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(404);
 
     const [record] = observability.logs.find({ scope: "http", body: "request" });
+    expect(record.attributes.path).toBe("/api/ithaca");
     const principalId = record.attributes["auth.principal.id"];
     expect(principalId).toBeString();
     expect(record.attributes["auth.principal.label"]).toBe("Unknown device");
@@ -789,11 +835,11 @@ describe("app wiring — request logging", () => {
     const expectedLabel = `Odysseus ${"x".repeat(55)}`;
 
     const response = await wired.fetch(
-      new Request("http://localhost/api/vpn-check", {
+      new Request("http://localhost/api/ithaca", {
         headers: { "x-forwarded-user": unsafeLabel },
       }),
     );
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(404);
 
     const row = wired.db
       .prepare("SELECT kind, label FROM principals WHERE kind='ambient'")
@@ -827,15 +873,15 @@ describe("app wiring — request logging", () => {
     const label = "Odysseus status=200 auth.principal.id=forged";
 
     const response = await wired.fetch(
-      new Request("http://localhost/api/vpn-check", {
+      new Request("http://localhost/api/ithaca", {
         headers: { "x-forwarded-user": label },
       }),
     );
 
-    expect(response.status).toBe(200);
-    const requestLine = lines.find((line) => line.startsWith("[http] request "));
+    expect(response.status).toBe(404);
+    const requestLine = lines.find((line) => / \[http\] request /.test(line));
     expect(requestLine).toMatch(
-      /^\[http\] request method="GET" path="\/api\/vpn-check" status=200 duration\.ms=\d+ auth\.principal\.id="[A-Za-z0-9_-]{22}" auth\.principal\.label="Odysseus status=200 auth\.principal\.id=forged"$/,
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[http\] request method="GET" path="\/api\/ithaca" status=404 duration\.ms=\d+ auth\.principal\.id="[A-Za-z0-9_-]{22}" auth\.principal\.label="Odysseus status=200 auth\.principal\.id=forged"$/,
     );
     await wired.close();
   });

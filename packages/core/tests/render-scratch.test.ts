@@ -25,7 +25,8 @@ import { git, gitResult } from "./git-fixture";
 
 let root: string;
 
-// Several CLI launches per test; each takes seconds when the whole suite runs.
+// A watchdog, not proof: it only stops a hang. Kept at 120 s after #3862: the
+// whole file's slowest of five local runs took 2.1 s, and a lower cap buys no speed.
 const CLI_TIMEOUT_MS = 120_000;
 
 beforeEach(() => {

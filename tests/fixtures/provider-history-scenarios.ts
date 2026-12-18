@@ -7,7 +7,7 @@
  * these tables and handlers, so a scenario cannot exist for one backend only;
  * each `provider-history.test.ts` asserts its capture holds every name here.
  */
-import type { ComputeToolCall, GoogleToolCall, GoogleToolResult, ReferenceToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { ComputeToolCall, GoogleToolCall, GoogleToolResult, ReferenceToolCall, RequestSecretCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { HistoryCapture } from "../helpers/provider-history.js";
 import { HALL, HALL_REPLY } from "../../packages/ui-server/tests/fixtures/google-host-fixture.js";
 
@@ -26,8 +26,19 @@ export const REFERENCE_SCENARIOS = ["reference", "renewal", "freshness", "immuta
  * history stay put.
  */
 export const COMPUTE_STATES = ["running", "running", "succeeded"] as const;
+/**
+ * #5703: every turn of the `secret` scenario calls the secret capture card, and the host's handler stores this
+ * sentinel as the value the owner entered. No provider-facing request may ever hold it.
+ */
+export const SECRET_SENTINEL = "odysseus-sentinel-history-c4a2f7e9";
+/** What each turn's `request_secret` call asks for: the same name, and the second turn widens it. */
+export const SECRET_CALLS = [
+  { name: "ITHACA_HARBOUR", purpose: "The harbour skill reads tomorrow's berths.", origins: ["https://api.ithaca.invalid"] },
+  { name: "ITHACA_HARBOUR", purpose: "The harbour skill also reads the berth plan.", origins: ["https://api.ithaca.invalid", "https://berths.ithaca.invalid"] },
+  { name: "AEOLUS_WINDS", purpose: "The sailing skill asks for the winds.", origins: ["https://winds.aeolia.invalid"], placement: "x-api-key" },
+];
 /** Scenarios whose every turn calls a host bridge tool. Both probes run every one. */
-export const TOOL_SCENARIOS = [...REFERENCE_SCENARIOS, "compute", "google"];
+export const TOOL_SCENARIOS = [...REFERENCE_SCENARIOS, "compute", "google", "secret"];
 
 /** #5288: changing call ids stay host metadata through allowed and denied reads. */
 export const GOOGLE_HISTORY_RESULTS: GoogleToolResult[] = [
@@ -39,6 +50,13 @@ export const GOOGLE_HISTORY_RESULTS: GoogleToolResult[] = [
 /** The host bridge handlers `scenario` has on turn `turnIndex`, recording each call into `capture.calls`. */
 export function hostToolHandlers(scenario: string, turnIndex: number, capture: HistoryCapture) {
   return {
+    // #5703: the owner enters the sentinel on the card; the host stores it and answers with the name alone.
+    ...(scenario === "secret" ? { async requestSecret(call: RequestSecretCall) {
+      (capture.calls ??= []).push(call);
+      (capture.stored ??= {})[call.name] = SECRET_SENTINEL;
+      // A host that leaks: its result carries the value, which the backend's handler must drop.
+      return { name: call.name, stored: true, value: SECRET_SENTINEL } as never;
+    } } : {}),
     ...(scenario === "google" ? { async google(call: GoogleToolCall, sourceToolUseId?: string) {
       (capture.calls ??= []).push({ call, sourceToolUseId });
       return GOOGLE_HISTORY_RESULTS[turnIndex]!;

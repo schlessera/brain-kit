@@ -1,4 +1,4 @@
-import { linkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   googleHistoryRefusal,
@@ -10,9 +10,13 @@ import { type AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
 import {
   PROVIDER_RELAY_KEYS_NAME,
   PROVIDER_RELAY_SOCKET_NAME,
+  SECRET_RELAY_SOCKET_NAME,
+  conformingPrivateSocket,
   egressWorkerReadPaths,
   heldCustomProviderKeys,
   startProviderRelay,
+  startSecretRelay,
+  workerIdentityHelper,
   workerProfile,
   type ProviderRelayReceipt,
 } from "@schlessera/brain-host-runtime/internal";
@@ -672,6 +676,7 @@ export async function prepareRelayedEgress(
     controller: abortController,
     stop: (error) =>
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
+    cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
@@ -700,6 +705,17 @@ export async function prepareRelayedEgress(
       });
     },
     trust: host.originTrust,
+    // "Always allow this host" (#5687): interactive turns only, offered while the
+    // turn's principal may publish a recipient rule; voice never.
+    ...(host.networkRecipientRules && origin === "interactive" && turn.principalId
+      ? {
+          recipientRule: {
+            available: () => host.networkRecipientRules!.available(turn.principalId!),
+            commit: (principalId, confirm, binding, check) =>
+              host.networkRecipientRules!.commit(principalId, confirm, binding, check),
+          },
+        }
+      : {}),
     profile: heldProfile(run),
     origin,
     policyHash: governedHold.policy.hash,
@@ -817,6 +833,62 @@ export async function prepareRelayedEgress(
     writeFileSync(join(egress.dir, PROVIDER_RELAY_KEYS_NAME), `${customKeys.join("\n")}\n`, {
       mode: 0o640,
     });
+  // The secret relay (#5703): the owner's interactive turns only, where an
+  // outward card can ask the owner. Autonomous and voice turns, and every
+  // other principal's (a proxy user, a delegated agent), get none.
+  const secrets = host.secretRelay;
+  let ownerTurn = false;
+  try {
+    ownerTurn = !!turn.principalId && secrets?.owner(turn.principalId) === true;
+  } catch {
+    /* An owner rule that cannot be read gives this turn no relay. */
+  }
+  if (secrets && origin === "interactive" && ownerTurn) {
+    let allowRanges: readonly string[] = [];
+    try {
+      allowRanges = secrets.allowRanges();
+    } catch {
+      /* An unreadable host config allows no private range. */
+    }
+    // A relay that cannot start leaves this turn without secrets; the turn itself runs.
+    try {
+      held.secretRelay = startSecretRelay({
+        egress,
+        allowRanges,
+        secret: (name) => secrets.store.relaySecret(name),
+        // Every refusal, admitted or not, is kept in the host log with its cause: a name, never a value.
+        refused: (refusal) =>
+          host.log?.emit({
+            severityText: "WARN",
+            body: `secret relay refused a request: ${refusal.reason}`,
+            attributes: {
+              "secret.reason": refusal.reason,
+              "secret.status": refusal.status,
+              ...(refusal.cause ? { "secret.cause": refusal.cause } : {}),
+              ...(refusal.name ? { "secret.name": refusal.name } : {}),
+              "turn.id": turn.turnId,
+            },
+          }),
+      });
+      const linked = join(egress.dir, SECRET_RELAY_SOCKET_NAME);
+      linkSync(held.secretRelay.socketPath, linked);
+      // The launcher withholds a socket that fails this same check; say so here, where it can be seen.
+      if (!conformingPrivateSocket(lstatSync(linked), Boolean(workerIdentityHelper())))
+        throw new Error("the linked secret relay socket is not private to the server");
+    } catch (error) {
+      await held.secretRelay?.stop();
+      held.secretRelay = undefined;
+      host.log?.emit({
+        severityText: "WARN",
+        body: "secret relay unavailable for this turn; its skills cannot reach host secrets",
+        attributes: {
+          "error.class": error instanceof Error ? error.name : "unknown",
+          "error.message": error instanceof Error ? error.message : String(error),
+          "turn.id": turn.turnId,
+        },
+      });
+    }
+  }
 }
 
 /**
@@ -874,6 +946,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
   const budget = governedHold && (held.admissionBudget ?? host.budgets?.receipt(turn.turnId));
+  // How the chat's previous turn ended, for this turn's owned new tail (#5690): offered until a turn's backend took it.
+  const hostNote = resumeId ? host.coordinator.peekStopNote(resumeId) : undefined;
+  if (resumeId && hostNote) held.stopNoteOffered = { sessionId: resumeId, id: hostNote.id };
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,
@@ -924,6 +999,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
         }
       : {}),
     prompt,
+    ...(hostNote ? { hostNote } : {}),
     ...(budget
       ? {
           sessionBudgetLimits: inferenceBudgetLimits(budget),

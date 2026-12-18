@@ -13,7 +13,7 @@ import {
   type AskUserOption as KitAskUserOption,
 } from "@schlessera/brain-ui-kit";
 import type { AskUserQuestion, AskUserAnnotation } from "@schlessera/brain-ui-sdk/protocol";
-import { BrainMarkdown } from "./brain-markdown.js";
+import { BrainMarkdownView } from "./brain-markdown-view.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
 import { reaskMessage } from "./ask-user-typed.js";
 import type { RecordHead } from "./answer-text.js";
@@ -483,7 +483,7 @@ function toggled(list: string[], label: string): string[] {
 function PreviewPane({ content }: { content: string }) {
   return (
     <Surface label="Preview" labelIcon="file" pad={10}>
-      <BrainMarkdown content={content} className="brain-prose text-xs" />
+      <BrainMarkdownView content={content} className="brain-prose text-xs" />
     </Surface>
   );
 }

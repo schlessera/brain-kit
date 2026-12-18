@@ -251,6 +251,14 @@ export interface TurnFields {
   revision?: number;
   /** When host admission started for the CURRENT turn; cleared after it ends. */
   startedAt?: number;
+  /** When the host's hard limit ends the CURRENT turn: a deferrable ask's window ends before it (#5691). */
+  deadlineAt?: number;
+  /**
+   * The turn in which a deferrable ask opened (#5691). If it defers, that
+   * turn refuses every further tool call, so from the ask on no message joins
+   * it natively: one sent meanwhile runs as the next turn.
+   */
+  deferredTurnId?: string;
   /** True only while the backend owns this turn; preparation cannot accept live injection. */
   backendStarted?: boolean;
   /** Principal responsible for the CURRENT turn in this session slot. */
@@ -289,6 +297,10 @@ export interface TurnFields {
    * ended the turn first. Keyed like `timedOutTurnId`.
    */
   hostStop?: { readonly turnId: string; readonly cause: HostStopCause };
+  /** The turn the owner cancelled (#5690): set by the owner's cancel, never by a host-side one. Keyed like `hostStop`. */
+  ownerCancelledTurnId?: string;
+  /** The turn's tool calls and relay refusal, for the next turn's host note (#5690). Keyed by its own `turnId`. */
+  stopLedger?: import("./stop-note.js").TurnStopLedger;
   /**
    * Terminal disposition of the CURRENT turn's `result` frame, when one has
    * streamed. Backends RESOLVE startTurn for runtime failures (the failure
@@ -469,6 +481,24 @@ export type PendingAsk =
 /** The entry type a pending ask of kind `K` carries. */
 type PendingAskEntry<K extends AskKind> = Extract<PendingAsk, { kind: K }>["entry"];
 
+/**
+ * A question whose grace window passed unanswered (#5691). Its tool call
+ * already returned the deferred result, so nothing settles in its turn; an
+ * answer to it starts the session's next turn instead. It stays answerable
+ * until a later ask in its chat, the end of a later turn there, a dismissal,
+ * a handoff, or the answer itself.
+ */
+export interface AwaitingAsk {
+  ask: PendingAsk;
+  /** The chat the answer's turn runs in. */
+  sessionId: string;
+  /** The turn that asked: the binding an answer must carry. */
+  turnId: string;
+  /** The principal whose turn asked: only its audience may answer (#4594). */
+  turnPrincipalId: string;
+  at: number;
+}
+
 /** A session start reserved before asynchronous backend routing finishes. */
 export interface StartingSession {
   /** The principal whose request starts the session: its queue's audience until a turn runs (#4594). */
@@ -591,6 +621,27 @@ interface PendingMarkup {
   reject: (err: Error) => void;
 }
 
+/**
+ * A secret capture card open in the browser (#5703). The value arrives over
+ * the secret request route, which only the turn's own principal, as the
+ * host's human owner, may use; the route stores it and settles the request
+ * with the outcome alone.
+ */
+export interface PendingSecret {
+  turn: RunningTurn;
+  turnId: string;
+  principalId: string;
+  name: string;
+  origins: string[];
+  placement: import("@schlessera/brain-ui-sdk/server").RequestSecretPlacement;
+  /** A submission is storing: a second one waits for it rather than racing it. */
+  storing: boolean;
+  /** The card's frame as first sent, turn scope included: re-sent to a capable client that reconnects. */
+  frame: import("@schlessera/brain-ui-sdk/protocol").ServerSecretRequest;
+  resolve: (outcome: { stored: true } | { stored: false; reason: "declined" }) => void;
+  reject: (err: Error) => void;
+}
+
 /** The ask kinds in the order every per-kind walk visits them. */
 const ASK_KINDS: readonly AskKind[] = [
   "ask_user",
@@ -598,6 +649,9 @@ const ASK_KINDS: readonly AskKind[] = [
   "ask_user_rank",
   "ask_user_form",
 ];
+
+/** Chats whose host note about a stopped turn waits for their next turn (#5690): far more than run at once. */
+const STOP_NOTES_KEPT = 1024;
 
 /**
  * Mutable turn state for one ws host: the running session slots and every
@@ -633,13 +687,18 @@ export class TurnCoordinator {
   readonly #pendingLocation = new Map<string, PendingLocation>();
   readonly #pendingMask = new Map<string, PendingMask>();
   readonly #pendingMarkup = new Map<string, PendingMarkup>();
+  readonly #pendingSecrets = new Map<string, PendingSecret>();
   readonly #handoffs = new Map<string, PendingHandoff>();
   readonly #handoffPreparations = new Map<string, HandoffPreparation>();
   readonly #handoffLinks = new Map<string, HandoffLink>();
   readonly #askOutcomes = new Map<string, AskOutcome>();
+  /** Questions that deferred their answer to the next turn (#5691), oldest first. */
+  readonly #awaiting = new Map<string, AwaitingAsk>();
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
+  /** Each chat's host note about how its last turn ended, until its next turn request takes it (#5690). */
+  readonly #stopNotes = new Map<string, import("./stop-note.js").StopNote>();
 
   constructor(options: TurnCoordinatorOptions = {}) {
     this.#log = options.log;
@@ -1000,6 +1059,119 @@ export class TurnCoordinator {
     if (p) this.closeAsk(p.entry, "cancelled");
   }
 
+  /**
+   * Move a pending ask to the awaiting questions (#5691): its grace window
+   * passed and its tool call returns the deferred result. False when it is no
+   * longer this pending entry, or its turn has no chat to answer into.
+   */
+  deferAsk(ask: PendingAsk, now = Date.now()): boolean {
+    const { entry } = ask;
+    if (this.#asks.get(entry.requestId) !== ask || entry.turn.sessionId === null) return false;
+    this.#asks.delete(entry.requestId);
+    // Bounded like the outcomes: the oldest awaiting question ends first.
+    for (const [id, existing] of this.#awaiting) {
+      if (existing.at > now - ASK_OUTCOME_TTL_MS && this.#awaiting.size < ASK_OUTCOME_MAX) break;
+      this.endAwaiting(id, existing, "ended", now);
+    }
+    this.#awaiting.set(entry.requestId, {
+      ask,
+      sessionId: entry.turn.sessionId,
+      turnId: entry.turnId,
+      turnPrincipalId: entry.turn.principalId,
+      at: now,
+    });
+    return true;
+  }
+
+  /** The awaiting question with this id, unless it has aged out. */
+  awaitingAsk(requestId: string, now = Date.now()): AwaitingAsk | undefined {
+    const awaiting = this.#awaiting.get(requestId);
+    if (awaiting && awaiting.at <= now - ASK_OUTCOME_TTL_MS) {
+      this.endAwaiting(requestId, awaiting, "ended", now);
+      return undefined;
+    }
+    return awaiting;
+  }
+
+  /** Every awaiting question, oldest first. */
+  awaitingAsks(): readonly AwaitingAsk[] {
+    return [...this.#awaiting.values()];
+  }
+
+  /**
+   * End the awaiting questions of one chat, except those its turn `keepTurnId`
+   * deferred, and record them closed as ended: an answer sent to one later
+   * gets `closed`/`ended`, and its card offers Send as message (#3356).
+   * Returns the request ids it ended.
+   */
+  endAwaitingAsks(sessionId: string, keepTurnId?: string, now = Date.now()): string[] {
+    const ended: string[] = [];
+    for (const [id, awaiting] of this.#awaiting) {
+      if (awaiting.sessionId !== sessionId || awaiting.turnId === keepTurnId) continue;
+      this.endAwaiting(id, awaiting, "ended", now);
+      ended.push(id);
+    }
+    return ended;
+  }
+
+  /** Dismiss one awaiting question; false when it is not awaiting. */
+  cancelAwaitingAsk(requestId: string, now = Date.now()): boolean {
+    const awaiting = this.#awaiting.get(requestId);
+    if (!awaiting) return false;
+    this.endAwaiting(requestId, awaiting, "cancelled", now);
+    return true;
+  }
+
+  /** Settle an awaiting question with its late answer, and record who sent it. */
+  acceptAwaitingAsk(
+    awaiting: AwaitingAsk,
+    submission: { submissionId: string; principalId: string },
+    now = Date.now(),
+  ): void {
+    const { requestId } = awaiting.ask.entry;
+    if (this.#awaiting.get(requestId) === awaiting) this.#awaiting.delete(requestId);
+    this.recordAskOutcome({
+      requestId,
+      sessionId: awaiting.sessionId,
+      turnId: awaiting.turnId,
+      turnPrincipalId: awaiting.turnPrincipalId,
+      state: "accepted",
+      submissionId: submission.submissionId,
+      principalId: submission.principalId,
+      at: now,
+    });
+  }
+
+  /**
+   * Undo `acceptAwaitingAsk` when the chat did not take the answer's message
+   * (#5691): the question awaits again, and its outcome is forgotten, so the
+   * same submission may be sent again.
+   */
+  reinstateAwaitingAsk(awaiting: AwaitingAsk): void {
+    const { requestId } = awaiting.ask.entry;
+    if (this.#awaiting.has(requestId)) return;
+    this.#askOutcomes.delete(requestId);
+    this.#awaiting.set(requestId, awaiting);
+  }
+
+  private endAwaiting(
+    requestId: string,
+    awaiting: AwaitingAsk,
+    reason: "ended" | "cancelled",
+    now: number,
+  ): void {
+    this.#awaiting.delete(requestId);
+    this.recordAskOutcome({
+      requestId,
+      sessionId: awaiting.sessionId,
+      turnId: awaiting.turnId,
+      turnPrincipalId: awaiting.turnPrincipalId,
+      state: "closed",
+      reason,
+      at: now,
+    });
+  }
+
   /** Open a permission request unless another turn holds its id; says whether it opened. */
   openApproval(toolUseId: string, entry: PendingApproval): boolean {
     if (this.#claimedApprovals.has(toolUseId) || this.#expiringApprovals.has(toolUseId))
@@ -1157,6 +1329,8 @@ export class TurnCoordinator {
       always?: boolean;
       channel?: ApprovalChannel;
       networkScope?: NetworkApprovalScope;
+      /** What the answer did, when the default receipt would misname it (#5687). */
+      reason?: string;
     },
   ): boolean {
     if (this.#claimedApprovals.get(toolUseId) !== claimed) return false;
@@ -1173,6 +1347,7 @@ export class TurnCoordinator {
       sessionId: approvalSession(claimed.request, claimed.turn),
       ...(response.channel ? { channel: response.channel } : {}),
       ...(response.networkScope ? { networkScope: response.networkScope } : {}),
+      ...(response.reason ? { reason: response.reason } : {}),
     });
     claimed.resolve(decision, response);
     return true;
@@ -1253,6 +1428,52 @@ export class TurnCoordinator {
   /** Markup requests waiting for the browser. */
   get pendingMarkup(): ReadonlyMap<string, PendingMarkup> {
     return this.#pendingMarkup;
+  }
+
+  /** Open a secret request unless another turn holds its id; says whether it opened. */
+  openSecret(requestId: string, entry: PendingSecret): boolean {
+    if (this.collides(this.#pendingSecrets.get(requestId), requestId, entry.turn)) return false;
+    this.#pendingSecrets.set(requestId, entry);
+    return true;
+  }
+
+  /** A pending secret request that `accepts` matches, left open: a submission checks before it stores. */
+  peekSecret(
+    requestId: string,
+    accepts: (p: PendingSecret) => boolean = () => true,
+  ): PendingSecret | undefined {
+    const p = this.#pendingSecrets.get(requestId);
+    return p && accepts(p) ? p : undefined;
+  }
+
+  /** Remove and return a pending secret request that `accepts` matches; the caller settles it. */
+  claimSecret(
+    requestId: string,
+    accepts: (p: PendingSecret) => boolean = () => true,
+  ): PendingSecret | undefined {
+    const p = this.#pendingSecrets.get(requestId);
+    if (!p || !accepts(p)) return undefined;
+    this.#pendingSecrets.delete(requestId);
+    return p;
+  }
+
+  /** Reject and remove every pending secret request `orphaned` names. */
+  drainSecrets(orphaned: (p: PendingSecret) => boolean, reason: string): void {
+    for (const [id, p] of this.#pendingSecrets) {
+      if (!orphaned(p)) continue;
+      this.#pendingSecrets.delete(id);
+      p.reject(new Error(reason));
+    }
+  }
+
+  /** Secret requests waiting for the owner. */
+  get pendingSecrets(): ReadonlyMap<string, PendingSecret> {
+    return this.#pendingSecrets;
+  }
+
+  /** Unguessable: the id names the route the value is posted to. */
+  nextSecretRequestId(): string {
+    return `secret-${crypto.randomUUID()}`;
   }
 
   /** Unguessable, unlike the counters: the id names an upload route. */
@@ -1387,6 +1608,7 @@ export class TurnCoordinator {
     for (const p of this.#pendingLocation.values()) orphaned.add(p.turn);
     for (const p of this.#pendingMask.values()) orphaned.add(p.turn);
     for (const p of this.#pendingMarkup.values()) orphaned.add(p.turn);
+    for (const p of this.#pendingSecrets.values()) orphaned.add(p.turn);
     for (const turn of orphaned) this.drainPendingForTurn(turn, reason);
     return hadWork;
   }
@@ -1407,10 +1629,43 @@ export class TurnCoordinator {
     turn.abortController.abort();
   }
 
+  /**
+   * Keep the host note about how `sessionId`'s last turn ended for its next turn requests (#5690), replacing any
+   * earlier one. Bounded: the oldest chat's drops.
+   */
+  setStopNote(sessionId: string, note: import("./stop-note.js").StopNote): void {
+    this.#stopNotes.delete(sessionId);
+    this.#stopNotes.set(sessionId, note);
+    if (this.#stopNotes.size > STOP_NOTES_KEPT)
+      this.#stopNotes.delete(this.#stopNotes.keys().next().value!);
+  }
+
+  /**
+   * The host note `sessionId`'s next turn request carries (#5690). It stays until a turn that carried it ends with its
+   * backend call resolved (`settleStopNote`): a turn whose backend rejected before taking it offers it again, and the
+   * backend's owned store delivers one `id` once.
+   */
+  peekStopNote(sessionId: string): import("./stop-note.js").StopNote | undefined {
+    return this.#stopNotes.get(sessionId);
+  }
+
+  /** The backend took note `id` for `sessionId` (#5690); a later note under the chat stays. */
+  settleStopNote(sessionId: string, id: string): void {
+    if (this.#stopNotes.get(sessionId)?.id === id) this.#stopNotes.delete(sessionId);
+  }
+
   /** Record now, or retain the actor across the pre-recorder startup window. */
   recordCancellation(turn: RunningTurn, principalId: string): void {
+    // The owner's own Stop (#5690): its note never says the host stopped the turn.
+    turn.ownerCancelledTurnId = turn.turnId;
     if (turn.recorder) turn.recorder.recordCancellation(principalId);
     else turn.pendingCancellationPrincipalIds.push(principalId);
+  }
+
+  /** The owner denied tool call `toolUseId` of turn `turnId` on its card (#5690): its refusal is the owner's. */
+  ownerDenied(turnId: string, toolUseId: string): boolean {
+    const record = this.#resolvedApprovals.get(toolUseId);
+    return record?.turnId === turnId && record.outcome === "denied";
   }
 
   /** The terminal host receipt distinguishes an expired card from an owner denial (#5685). */
@@ -1538,6 +1793,11 @@ export class TurnCoordinator {
       if (p.turn !== turn) continue;
       p.reject(new Error(reason));
       this.#pendingMarkup.delete(id);
+    }
+    for (const [id, p] of this.#pendingSecrets) {
+      if (p.turn !== turn) continue;
+      p.reject(new Error(reason));
+      this.#pendingSecrets.delete(id);
     }
   }
 

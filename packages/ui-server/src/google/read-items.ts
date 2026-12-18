@@ -33,6 +33,7 @@ import {
   type GoogleReadItemRecord,
   type GoogleReadNamedItem,
 } from "./read-grants.js";
+import { googleFailureClass } from "./call-log.js";
 
 /** The mail one call's successful Google answers carried, by id. */
 export interface GoogleMailSeen {
@@ -200,8 +201,12 @@ export function itemsOf(
   return { records: kept, cut: records.length - kept.length };
 }
 
-/** An error's class and code, never its message, which could quote mail. */
-export function errorClass(error: unknown): string {
+/**
+ * An error's class and code, never its message, which could quote mail: the stored diagnostic of a chat's gap. A report
+ * line names only a class from the fixed list (`googleFailureClass`, `./call-log.ts`, #6118), never a name or code
+ * whoever threw the error set.
+ */
+function errorClass(error: unknown): string {
   const name = error instanceof Error ? error.name : typeof error;
   const code = (error as { code?: unknown } | null)?.code;
   return `${name}${typeof code === "string" ? `:${code}` : ""}`.slice(0, 64);
@@ -232,7 +237,7 @@ export function createItemGaps(
       if (held.get(sessionId) === gap) held.delete(sessionId);
     } catch (error) {
       report(
-        `Gmail read cards in chat ${sessionId}: the record's gap (${gap.cause}) could not be saved (${errorClass(error)}); it is held in memory and saved again on the chat's next Gmail call.`,
+        `Gmail read cards in chat ${sessionId}: the record's gap (${gap.cause}) could not be saved (${googleFailureClass(error)}); it is held in memory and saved again on the chat's next Gmail call.`,
       );
     }
   }
@@ -242,7 +247,7 @@ export function createItemGaps(
       if (!held.has(sessionId))
         held.set(sessionId, { since: now(), cause, detail: errorClass(error) });
       report(
-        `Gmail read cards in chat ${sessionId} can no longer say a mail is not from its results: a result's names were not recorded (${cause}, ${errorClass(error)}).`,
+        `Gmail read cards in chat ${sessionId} can no longer say a mail is not from its results: a result's names were not recorded (${cause}, ${googleFailureClass(error)}).`,
       );
       await write(sessionId);
     },

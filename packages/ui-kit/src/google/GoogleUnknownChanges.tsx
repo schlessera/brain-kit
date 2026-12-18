@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { color } from "../tokens.js";
+import { color } from "../var-tokens.js";
 import { googleOperationWords } from "./GoogleJournalCalls.js";
 import { When, type GmailDate } from "./shared.js";
 

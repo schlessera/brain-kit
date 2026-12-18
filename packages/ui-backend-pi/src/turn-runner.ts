@@ -1,3 +1,4 @@
+import { createPiAskDeferral, type PiAskDeferral } from "./ask-deferral.js";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -142,6 +143,9 @@ export function createPiTurnRunner(
     turnContext.enforceAllowedTools = req.enforceAllowedTools === true;
     turnContext.noGrantSurface = req.noGrantSurface === true;
     turnContext.turnId = req.turnId;
+    // An unanswered question ends an interactive turn (#5691); voice keeps the blocking ask.
+    turnContext.askDeferral =
+      !req.autonomous && req.posture !== "voice" ? createPiAskDeferral() : undefined;
     turnContext.autonomous = req.autonomous
       ? {
           ...req.autonomous,
@@ -200,7 +204,12 @@ export function createPiTurnRunner(
         req.signal.addEventListener("abort", onAbort, { once: true });
       }
       unsubscribe = session.subscribe(
-        makeEventHandler(emit, usage, failures, observeAssistantAnswers(req, completedUsage)),
+        makeEventHandler(
+          emit,
+          usage,
+          failures,
+          observeAssistantAnswers(req, completedUsage, () => turnContext.askDeferral),
+        ),
       );
       // Runtime session identity is authoritative, including resumed sessions.
       if (!req.autonomous && session.model?.id) {
@@ -302,6 +311,7 @@ export function createPiTurnRunner(
       turnContext.enforceAllowedTools = false;
       turnContext.noGrantSurface = false;
       turnContext.turnId = undefined;
+      turnContext.askDeferral = undefined;
       // Now that this session is idle, drop cold sessions above the cap.
       pool.finish(entry);
     }
@@ -378,12 +388,20 @@ function refuseAcquisition(req: StartTurnRequest, startedAt: number, error: unkn
 function observeAssistantAnswers(
   req: StartTurnRequest,
   completedUsage: TurnUsageAccumulator,
+  deferral: () => PiAskDeferral | undefined,
 ): (event: AgentSessionEvent) => void {
   let firstMainRequest = false;
   return (event) => {
     if (event.type !== "message_start" && event.type !== "message_end") return;
     const message = event.message;
     if (message.role !== "assistant") return;
+    // The batch a deferring question asks in is known by its calls' ids (#5691).
+    if (event.type === "message_end" && Array.isArray(message.content))
+      deferral()?.noteAssistant(
+        message.content.flatMap((part) =>
+          part && typeof part === "object" && part.type === "toolCall" ? [part.id] : [],
+        ),
+      );
     const completed =
       event.type === "message_end" &&
       message.stopReason !== "aborted" &&

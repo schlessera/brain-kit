@@ -409,7 +409,10 @@ jobs; it skips dormant checks in its audit step. User-owned skill directories
 and shared installed-contract blocks are preserved.
 
 `brain module list --json` retains `{ enabled, available }`; `enabled` is the
-historical field for all configured modules, including dormant ones. Entries
+historical field for all configured modules, including dormant ones. It also
+lists, under `catalogue`, the first-party modules the brain has not declared,
+each with its one-line purpose and an `install` step for the owner; human
+output does not show them (#5705). Entries
 add `state: "active" | "dormant"` and `contextTokens`, a nonnegative integer
 estimate of active context using the existing characters/4 estimator. It counts
 that module's discoverable model-invocable skill descriptions under normal
@@ -729,6 +732,13 @@ tool. Watching sends the source and question to Google; the command discloses
 this before calling and the skill obtains agreement. See the
 [video module README](../packages/module-video/README.md) for setup, stable JSON,
 clip times, unavailable metadata and upload cleanup.
+
+When the module is not declared, there is no `brain video` command and no
+`/watch` skill or module instructions. An agent learns it is missing from the
+hosted system prompt's fixed optional-modules line, which sends it to
+`brain module list --json`: this package's `catalogue` entry carries the
+owner's install step, which the agent reports instead of scraping watch pages
+or transcript endpoints.
 
 ## Content renderers
 

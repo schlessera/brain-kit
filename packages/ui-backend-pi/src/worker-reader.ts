@@ -190,6 +190,7 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
           msg.append,
           sessionBudgetLimits ? { limits: sessionBudgetLimits } : {},
           !resumed,
+          !resumed,
         );
       state.model = msg.model as Model<any> | undefined;
       state.cost = msg.cost;

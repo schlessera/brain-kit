@@ -13,6 +13,7 @@ import type {
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type {
   ProviderRelay,
+  SecretRelay,
   WorkerHostQualificationHandoff,
   WorkerNoteFacts,
 } from "@schlessera/brain-host-runtime/internal";
@@ -120,6 +121,8 @@ export interface TurnStops {
 
 /** What admission and backend entry acquired, which teardown releases. */
 interface TurnHeld {
+  /** The host note on the chat's previous turn this turn's request carried (#5690), by its identity. */
+  stopNoteOffered?: { sessionId: string; id: string };
   governedHold?: GovernedTurnHold;
   admissionBudget?: TurnBudgetReceipt;
   worktreeGeneration?: ReferenceWorktreeGeneration;
@@ -130,6 +133,8 @@ interface TurnHeld {
   referenceInput?: ReferenceInputRecorder;
   turnEgress?: TurnEgress;
   providerRelay?: ProviderRelay;
+  /** The interactive turn's secret relay (#5703). */
+  secretRelay?: SecretRelay;
   /**
    * What the turn's host inference relay reported (#5550), which names its
    * Google training recipient (#5127): the one origin it forwards to and the

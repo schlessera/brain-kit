@@ -905,6 +905,25 @@ export const ENV_VARS: readonly EnvVarDescriptor[] = [
     default: "(unset — Google reads answer unavailable)",
     required: false,
   },
+  // The host secret store (#5703): named third-party API tokens skills use through the secret relay.
+  {
+    name: "BRAIN_UI_SECRETS_HOME",
+    description:
+      "Absolute path of the host secret store's home: it holds secrets.enc, the owner's named third-party API tokens with the origins and header each is bound to, encrypted with BRAIN_UI_SECRETS_KEY. " +
+      "Skills reach a secret only through the per-turn secret relay (BRAIN_SECRET_RELAY_SOCKET), which places it in its header on the host; no worker, prompt or transcript holds a value. " +
+      "It follows the Google home's rules (see BRAIN_UI_GOOGLE_HOME): it must exist before the server starts, as a directory with mode 0700 owned by the user the server runs as, outside the brain, the database directory, every host path workers see and every temp area; " +
+      "it is checked on every use, never at boot, so a home that fails a check makes secrets unavailable with the reason while the server boots and serves chats as usual; every worker's view covers it as it resolved at boot, a cron job's included. Never passed to any subprocess or worker.",
+    default: "(unset — host secrets are unavailable)",
+    required: false,
+  },
+  {
+    name: "BRAIN_UI_SECRETS_KEY",
+    description:
+      "The secret the host secret store (BRAIN_UI_SECRETS_HOME) is encrypted with (scrypt, then AES-256-GCM, the Google token file's envelope), used verbatim; at least 32 characters. Generate one with `openssl rand -base64 32` and keep it: a store sealed with another key does not open. " +
+      "Read once at boot and handed only to the store; never passed to any subprocess, worker, prompt, log or response. Unset or shorter than 32 characters, host secrets are unavailable with the reason and the server boots as usual.",
+    default: "(unset — host secrets are unavailable)",
+    required: false,
+  },
   {
     name: "BRAIN_GOOGLE_LEDGER",
     description:
@@ -1229,6 +1248,8 @@ export interface CronConfig {
   };
   /** BRAIN_UI_GOOGLE_HOME (#4206): covered in every job's worker view, as in the server's; never forwarded to a job. */
   googleHome?: string;
+  /** BRAIN_UI_SECRETS_HOME (#5703): covered in every job's worker view, as in the server's; never forwarded to a job. */
+  secretsHome?: string;
 }
 
 function scheduleInferenceOrigins(raw: string | undefined): string[] | null {
@@ -1739,6 +1760,7 @@ export function resolveCronConfig(
       ...parseModuleGitHubWrites(env.BRAIN_UI_MODULE_GITHUB_WRITES),
     },
     ...(env.BRAIN_UI_GOOGLE_HOME?.trim() ? { googleHome: env.BRAIN_UI_GOOGLE_HOME.trim() } : {}),
+    ...(env.BRAIN_UI_SECRETS_HOME?.trim() ? { secretsHome: env.BRAIN_UI_SECRETS_HOME.trim() } : {}),
   };
 }
 
@@ -1863,6 +1885,22 @@ export function googleHostEnv(dbPath: string, env: NodeJS.ProcessEnv = process.e
       (dbPath && dbPath !== ":memory:" ? resolve(`${dbPath}.google-ledger.sqlite`) : undefined),
     tokenKey: () => key,
   };
+}
+
+/**
+ * The host secret store's settings (#5703), read once at boot. The key stays
+ * in a closure, so it is in no configuration object a caller can print. Blank
+ * values are unset; nothing here checks the home or the key.
+ */
+export interface SecretsHostEnv {
+  /** BRAIN_UI_SECRETS_HOME, trimmed. */
+  home: string | undefined;
+  /** BRAIN_UI_SECRETS_KEY, verbatim. */
+  key: () => string | undefined;
+}
+export function secretsHostEnv(env: NodeJS.ProcessEnv = process.env): SecretsHostEnv {
+  const key = env.BRAIN_UI_SECRETS_KEY || undefined;
+  return { home: env.BRAIN_UI_SECRETS_HOME?.trim() || undefined, key: () => key };
 }
 
 /**

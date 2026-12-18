@@ -4,7 +4,7 @@ import { Cue } from "../internal/cue.js";
 import { warnOnce } from "../internal/dev.js";
 import { TIMELINE_CUE } from "../internal/tone-cue.js";
 import { StatusDot } from "../primitives/StatusDot.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import type { Tone } from "../types.js";
 
 /**

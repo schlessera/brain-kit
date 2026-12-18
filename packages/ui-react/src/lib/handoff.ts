@@ -8,6 +8,7 @@ import {
   HANDOFF_DRAFT_MESSAGES,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
+  HANDOFF_UNANSWERED_NOTE,
   type AttachmentFile,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { awaitsDecision, type ChatMessage, type SessionChat } from "../stores/chat-state.js";
@@ -164,7 +165,12 @@ export function deterministicDraft(messages: readonly ChatMessage[]): string {
       : { prefix: "Answer: ", text: index === newest ? entry.text : firstParagraph(entry.text) },
   );
   const kept = new Map<number, string>();
-  let left = HANDOFF_MAX_CHARS;
+  // A question the source still awaits does not move with the handoff
+  // (#5691): the draft says so, as the host's drafted summary does.
+  const note = messages.some((m) => m.askUserExchanges?.some((e) => e.awaiting))
+    ? `\n\n${HANDOFF_UNANSWERED_NOTE}`
+    : "";
+  let left = HANDOFF_MAX_CHARS - note.length;
   /** Place a message within `budget`, cut to fit; false when it did not fit whole. */
   const place = (index: number, budget: number): boolean => {
     const { prefix, text } = lines[index]!;
@@ -209,10 +215,12 @@ export function deterministicDraft(messages: readonly ChatMessage[]): string {
   for (let index = end - 1; index >= 0 && left > 0; index--) {
     if (!place(index, left)) break;
   }
-  return [...kept.keys()]
-    .sort((a, b) => a - b)
-    .map((index) => kept.get(index)!)
-    .join(SEPARATOR);
+  return (
+    [...kept.keys()]
+      .sort((a, b) => a - b)
+      .map((index) => kept.get(index)!)
+      .join(SEPARATOR) + note
+  );
 }
 
 const PATH_RE =
@@ -306,6 +314,15 @@ export function markerPosition(
 /** A handoff key the host accepts: letters, digits, `-`, `_`. */
 export function mintHandoffId(): string {
   return `h-${crypto.randomUUID()}`;
+}
+
+/**
+ * The client's copy for a closed unavailability reason (#1044). The host
+ * sends only the enum; a reason this client does not know yet reads as a
+ * generic one rather than leaking through.
+ */
+export function unavailableReasonCopy(reason: string): string {
+  return reason === "needs-credentials" ? "needs credentials" : "can't run now";
 }
 
 /**

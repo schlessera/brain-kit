@@ -23,7 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 
 import { Overlay } from "../chrome/Overlay.js";
 import { Button } from "../primitives/Button.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 import { ImageEditorFrame } from "./ImageEditorFrame.js";
 import { MarkupCanvas, type MarkupView } from "./MarkupCanvas.js";
 import { MarkupNoteField } from "./MarkupNoteField.js";

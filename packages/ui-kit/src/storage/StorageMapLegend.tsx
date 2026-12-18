@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { OwnerSwatch } from "./owner-paint.js";
 import { unknownStoresCopy } from "./storage-copy.js";
 import { OWNER_WORD, type StorageOwner } from "./storage-geometry.js";

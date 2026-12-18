@@ -16,7 +16,7 @@ import {
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { StatusDot } from "../primitives/StatusDot.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ActionEmphasis, ActionKind, Tone, ViewState } from "../types.js";
 
 /**

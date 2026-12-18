@@ -29,7 +29,11 @@ export async function lintModuleTools(module: LoadedModule): Promise<LintFinding
   let docs: string | undefined;
   try {
     const readme = readFileSync(join(module.dir, "README.md"), "utf8");
-    const section = readDocumentPart(readme, { section: "MCP tools", sectionHint: "## MCP tools" });
+    const section = readDocumentPart(readme, {
+      section: "MCP tools",
+      exactSection: true,
+      sectionHint: "## MCP tools",
+    });
     if (topLevelBlocks(section)[0]?.depth === 2) docs = section;
   } catch {
     // An absent README or section is reported per declared tool below.

@@ -41,6 +41,8 @@ const VARIANTS: Record<string, Partial<BrainToolDeps>> = {
   web: { capabilities: { web: true } },
   // The host-owned markup tool (#3975) follows the mask tool; nothing else moves.
   markup: { capabilities: { mask: true, markup: true } },
+  // The secret capture card (#5703) follows the bridge tools in a new session; nothing else moves.
+  secret: { capabilities: { secretTools: true } },
 };
 
 function roster(): string {

@@ -1233,13 +1233,15 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
  * never chose. */
 .bk-composer,
 .bk-palette-query,
-.bk-ask-other {
+.bk-ask-other,
+.bk-keep-input {
   outline: none;
 }
 
 .bk-composer::placeholder,
 .bk-palette-query::placeholder,
-.bk-ask-other::placeholder {
+.bk-ask-other::placeholder,
+.bk-keep-input::placeholder {
   color: var(--bk-color-ink-mute);
   opacity: 1;
 }

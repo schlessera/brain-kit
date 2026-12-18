@@ -1,3 +1,4 @@
+import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
 import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
@@ -57,6 +58,7 @@ import {
   GMAIL_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
+  REQUEST_SECRET_TOOL_NAME,
   visibleToolName,
 } from "@schlessera/brain-ui-sdk/server";
 import { createBrainUiMcpServer, ASK_USER_TOOL_NAME } from "./ask-user-tool.js";
@@ -568,6 +570,11 @@ export function computeToolRoster(
     // runtime card would ask twice and offer a rememberable grant.
     if (req.bridge.google)
       allowed.push(...GOOGLE_TOOL_NAMES.map((name) => visibleToolName(name, "claude")));
+    // The secret capture card (#5703): the card is the owner's own decision, so
+    // a runtime card would only ask twice. Voice and no-grant turns keep the
+    // runtime gate, which refuses them before the host is reached.
+    if (req.bridge.requestSecret && !req.noGrantSurface && req.posture !== "voice")
+      allowed.push(visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude"));
     // No side effect and no host handler: the block is part of the answer, and
     // an approval card for drawing a table would be the surface asking
     // permission to answer.
@@ -724,6 +731,11 @@ function prepareSandboxNote(
   };
 }
 
+/** The owned new-tail fact that carries how the chat's previous turn ended (#5690). */
+const PREVIOUS_TURN_FACT = "previousTurn";
+/** The owned new-tail facts, numbered oldest first, for earlier stops' notes not yet known delivered (#5690). */
+const EARLIER_TURN_FACT = "earlierTurn";
+
 /**
  * The system prompt append and, for an interactive turn, the prompt context
  * its first user message carries (#2519). The append is snapshotted once per
@@ -754,6 +766,8 @@ export function assemblePromptContext(
     ? undefined
     : claudePromptContext(backend.brainPath, contextId, undefined, req.sessionId !== undefined);
   const calendarTools = !!context && (req.sessionId === undefined || context.calendarRoster());
+  // The secret capture card (#5703): a new session lists it; one retained before it never does.
+  const secretTools = !!context && (req.sessionId === undefined || context.secretTools());
   let append: string;
   if (context) {
     append = context.retainAppend(
@@ -779,6 +793,7 @@ export function assemblePromptContext(
             github: true,
             google: true,
             calendarTools,
+            secretTool: secretTools,
           },
           undefined,
         ),
@@ -788,6 +803,7 @@ export function assemblePromptContext(
         .join("\n\n"),
       req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
       Boolean(calendarTools),
+      secretTools,
     );
   } else {
     const brief =
@@ -821,8 +837,14 @@ export function assemblePromptContext(
   const available = (name: string) =>
     toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
   const prepare = context
-    ? () =>
-        context.prepare(
+    ? () => {
+        // How the previous turn ended, once, in the new tail (#5690): queued in the owned store only as the prompt is
+        // released, so a turn its settings gate refuses persists nothing, and replay strips it by ownership.
+        // Oldest first, each under its own key, so a newer earlier note never replaces an undelivered one.
+        for (const [index, earlier] of (req.hostNote?.earlier ?? []).entries())
+          context.queueNote(`${EARLIER_TURN_FACT}${index + 1}`, earlier.text, earlier.id);
+        if (req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
+        return context.prepare(
           req.prompt,
           {
             device: req.client
@@ -865,9 +887,10 @@ export function assemblePromptContext(
           },
           // When it was sent, only when that is news (#5713).
           { sendTime: req.sendTime, timeZone: req.client?.timeZone },
-        )
+        );
+      }
     : undefined;
-  return { contextId, context, append, prepare, calendarTools };
+  return { contextId, context, append, prepare, calendarTools, secretTools };
 }
 
 function assembleClaudeSdkTurn(
@@ -914,7 +937,7 @@ function assembleClaudeSdkTurn(
   }
   let retained: ReturnType<typeof retainSessionRequestShape> | undefined;
   let bridgeReservation: ReturnType<typeof createBridgedTurnReservation> | undefined;
-  const { contextId, context, append, prepare, calendarTools } = assemblePromptContext(
+  const { contextId, context, append, prepare, calendarTools, secretTools } = assemblePromptContext(
     backend,
     req,
     roster,
@@ -958,10 +981,16 @@ function assembleClaudeSdkTurn(
     },
   );
   const subscriptionOnly = profile.billing !== "api";
-  const allowed =
-    context && !calendarTools
-      ? roster.allowed.filter((name) => !name.startsWith("mcp__brain-ui__brain_google_calendar_"))
-      : roster.allowed;
+  const secretToolName = visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude");
+  const allowed = roster.allowed.filter(
+    (name) =>
+      !(context && !calendarTools && name.startsWith("mcp__brain-ui__brain_google_calendar_")) &&
+      // Only a session that lists the card may auto-allow it (#5703).
+      !(!secretTools && name === secretToolName),
+  );
+  // An unanswered question ends an interactive turn (#5691): the model stops,
+  // guarded and backstopped by hooks. Voice keeps the blocking ask.
+  const askDeferral = !req.autonomous && req.posture !== "voice" ? createAskDeferral() : undefined;
   const sdkOptions: Options = {
     ...(req.autonomous ? { persistSession: false } : {}),
     // Only the server's own MCP server; no project .mcp.json, user or plugin
@@ -1014,6 +1043,7 @@ function assembleClaudeSdkTurn(
       workerTmpMounts: () => worker.tmpMounts(),
       maintenance: backend.maintenance,
       log,
+      ...(askDeferral ? { askDeferralGuard: askDeferral.hooks.preToolUse } : {}),
     }),
   };
 
@@ -1080,10 +1110,19 @@ function assembleClaudeSdkTurn(
   // handler. The mandatory hook refuses unavailable calls; fallback tool
   // bodies also return model-readable errors instead of acquiring authority.
   let assembledTools: unknown[] | undefined;
+  if (askDeferral) addAskDeferralBackstop(sdkOptions, askDeferral);
   sdkOptions.mcpServers = {
-    "brain-ui": turnMcpServer(backend, req, roster, turnTemp, calendarTools, (tools) => {
-      assembledTools = tools;
-    }),
+    "brain-ui": turnMcpServer(
+      backend,
+      req,
+      askDeferral ? deferrableAsks(roster, askDeferral) : roster,
+      turnTemp,
+      calendarTools,
+      secretTools,
+      (tools) => {
+        assembledTools = tools;
+      },
+    ),
   };
   const brainTools =
     retained?.brainBridge === 1
@@ -1310,6 +1349,21 @@ function addStateRoomWarning(
   };
 }
 
+/** The roster's ask handlers, each asking with its deferrability (#5691). */
+function deferrableAsks(roster: ClaudeToolRoster, deferral: AskDeferral): ClaudeToolRoster {
+  const { askUser, askUserList, askUserRank, askUserForm } = roster;
+  return {
+    ...roster,
+    askUser: askUser && ((id, questions) => deferral.ask(id, (o) => askUser(id, questions, o))),
+    askUserList:
+      askUserList && ((id, request) => deferral.ask(id, (o) => askUserList(id, request, o))),
+    askUserRank:
+      askUserRank && ((id, request) => deferral.ask(id, (o) => askUserRank(id, request, o))),
+    askUserForm:
+      askUserForm && ((id, request) => deferral.ask(id, (o) => askUserForm(id, request, o))),
+  };
+}
+
 /** The in-process brain-ui MCP server, with the bridge handlers the roster bound. */
 function turnMcpServer(
   backend: ClaudeBackendOptions,
@@ -1317,6 +1371,7 @@ function turnMcpServer(
   roster: ClaudeToolRoster,
   turnTemp: TurnTempAccess,
   calendarTools: CalendarRoster,
+  secretTools: boolean,
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1357,6 +1412,8 @@ function turnMcpServer(
     ...(!req.autonomous ? { google: req.bridge, calendarTools } : {}),
     // Every interactive session, with or without attachments, so a file never changes the roster.
     ...(!req.autonomous ? { attachments: req.bridge } : {}),
+    // Every new interactive session, whether or not the host holds a secret (#5703).
+    ...(!req.autonomous && secretTools ? { secret: req.bridge } : {}),
     ...(turnTempTool
       ? {
           turnTemp: createTurnTempTool(turnTemp, (event) => {
@@ -1465,6 +1522,7 @@ function buildAppend(
     github: boolean;
     google: boolean;
     calendarTools?: CalendarRoster;
+    secretTool?: boolean;
   },
   turnBudgetMs: number | undefined,
 ): string {
@@ -1506,6 +1564,10 @@ function buildAppend(
                 : undefined,
             },
           }
+        : {}),
+      // The secret capture card (#5703), in every new interactive roster.
+      ...(tools.secretTool
+        ? { secretTool: visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude") }
         : {}),
       tools: {
         policyChange: tools.policyChange ? "mcp__brain-ui__propose_policy_change" : undefined,

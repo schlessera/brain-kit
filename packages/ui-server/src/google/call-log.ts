@@ -95,13 +95,15 @@ const token = (value: unknown): string =>
     ? value
     : "unlisted";
 
-/** A thrown value's class for a log line: a name from the fixed list, `unlisted` for any other error, else its type. */
+/**
+ * A thrown value's class for a log line: a name from the fixed list, `unlisted` for any other error, else its type. The
+ * name is read once, so the value checked is the value written, whatever an accessor answers next (#6118).
+ */
 export function googleFailureClass(error: unknown): string {
   try {
     if (!(error instanceof Error)) return typeof error;
-    return typeof error.name === "string" && FAILURE_CLASSES.has(error.name)
-      ? error.name
-      : "unlisted";
+    const name: unknown = error.name;
+    return typeof name === "string" && FAILURE_CLASSES.has(name) ? name : "unlisted";
   } catch {
     return "unlisted";
   }
@@ -125,10 +127,12 @@ export type GoogleFailureAnswered = (
 ) => Pick<GoogleCallLine, "httpStatus" | "bytes"> | undefined;
 
 /**
- * The failure each refusal made from another stands for (#6112): a send's `outcome_unknown` made from its refused
- * request's own refusal (`createGmailWriteFactories`, `./gmail-writes.ts`), or an undo's answer made from its own
- * request's (`createGoogleUndo`, `./undo.ts`). What that request's HTTP answer showed is kept under the failure's own
- * object (`McpConnection.answered`), so a line finds it through this, never by the answer's code or reason.
+ * The failure each refusal made from another stands for (#6112, #6118): a send's `outcome_unknown` made from its refused
+ * request's own refusal (`createGmailWriteFactories`, `./gmail-writes.ts`), the write engine's `outcome_unknown` and
+ * reworded refusals (`./write-engine.ts`), the host's bounded copy of a call's refusal (`refusal`, `./host.ts`), or an
+ * undo's answer made from its own request's (`createGoogleUndo`, `./undo.ts`). What that request's HTTP answer showed is
+ * kept under the failure's own object (`McpConnection.answered`), so a line finds it through this, never by the
+ * answer's code or reason: a copy linked to no request names no status.
  */
 const madeFrom = new WeakMap<GoogleError, GoogleError>();
 

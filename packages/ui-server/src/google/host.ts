@@ -260,6 +260,7 @@ import { bindCalendarCard } from "./calendar-card.js";
 import type { GoogleCredential } from "./credential.js";
 import {
   googleFailureClass,
+  googleRefusalFrom,
   googleRefusalOrigin,
   logGoogleCall,
   type GoogleCallLogger,
@@ -822,25 +823,31 @@ const whole = (value: number | undefined): value is number =>
  * `count` and `limit` (#6029) stay, each only as a whole number the result schema takes (#6053).
  */
 export function refusal(tool: GoogleToolName, error: GoogleError): GoogleToolResult {
+  // The bounded copy stands for `error` (#6118): the call's line names what the request `error` stands for showed.
   if (error.code === "not_found")
     return {
       ok: false,
       tool,
-      error:
+      error: googleRefusalFrom(
         tool === CALENDAR_TOOL_NAMES.read
           ? { ...NOT_FOUND, message: "No such Calendar item was found." }
           : { ...NOT_FOUND },
+        error,
+      ),
     };
   return {
     ok: false,
     tool,
-    error: {
-      code: error.code,
-      reason: error.reason === null ? null : error.reason.slice(0, 64),
-      message: error.message.slice(0, 500),
-      ...(whole(error.count) ? { count: error.count } : {}),
-      ...(whole(error.limit) ? { limit: error.limit } : {}),
-    },
+    error: googleRefusalFrom(
+      {
+        code: error.code,
+        reason: error.reason === null ? null : error.reason.slice(0, 64),
+        message: error.message.slice(0, 500),
+        ...(whole(error.count) ? { count: error.count } : {}),
+        ...(whole(error.limit) ? { limit: error.limit } : {}),
+      },
+      error,
+    ),
   };
 }
 
@@ -976,13 +983,8 @@ type GoogleCallContext = {
   sent?: number;
   /** The call's write engine already wrote its log line (#6013): `call` writes none of its own. */
   logged?: true;
-  /**
-   * The failure the call's refusal stands for and what its HTTP answer showed (#6059): Google's status, or an
-   * oversized answer's bytes. A read call's is the read its refusal came from (`run`, #6073), never a read beside it;
-   * a write call's, whose write requests go one at a time, its last failed write request. Its log line names them when
-   * the call's refusal is that failure; its result never does.
-   */
-  failed?: Pick<GoogleError, "code" | "reason"> & { facts?: GoogleFailureFacts };
+  /** Why the call's label list could not be read, so a result it returns names no labels (#6121). */
+  unnamed?: GoogleError;
   /**
    * What each of the call's refused HTTP answers showed (#6073), keyed by the transport's own refusal object
    * (`McpConnection.answered`), so a refusal finds only its own request's, whatever ran beside it.
@@ -1214,42 +1216,23 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   // Replacing a token file by hand outside brain google connect is unsupported:
   // restart the server or wait for both the label and cursor lifetimes to pass.
   const clients = new Map<string, { connection: GoogleConnection; transport: GoogleMcpClient }>();
+  // A label list that could not be read is kept with its call (#6121), whose answer then names no labels: a call that
+  // returns says so in the host's log as it returns (`unnamed`). The answer keeps its shape.
   const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
-    createGmailReads(now, labelTtl);
+    createGmailReads(now, labelTtl, undefined, (failure) => {
+      const scope = approvalScope.getStore();
+      if (scope) scope.unnamed ??= failure;
+    });
   /**
    * What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. A refusal
-   * made from another (`googleRefusalOrigin`, #6112) stands for the request that one does.
+   * made from another (`googleRefusalOrigin`, #6112) stands for the request that one does. Found only by the refusal's
+   * object, never by its code and reason (#6118): a copy that stands for no request names none.
    */
   const factsOf = (
     scope: GoogleCallContext | undefined,
     refusal: GoogleError,
   ): GoogleFailureFacts | undefined =>
     scope?.failures?.get(failedRead(googleRefusalOrigin(refusal)));
-  /**
-   * What the failure the call's answer `refusal` stands for showed (#6073, #6112): the request it is or was made from,
-   * found by that refusal's object; otherwise, for a copy, the call's last failed request (`failed`) when the answer
-   * has its code and reason.
-   */
-  const answerFacts = (
-    scope: GoogleCallContext | undefined,
-    refusal: GoogleError,
-  ): GoogleFailureFacts | undefined => {
-    const own = factsOf(scope, refusal);
-    if (own) return own;
-    const failed = scope?.failed;
-    return failed?.code === refusal.code && failed.reason === refusal.reason
-      ? failed.facts
-      : undefined;
-  };
-  /** The call's refusal with the facts of the failure it stands for (#6073). */
-  const failedWith = (
-    scope: GoogleCallContext | undefined,
-    refusal: GoogleError,
-  ): NonNullable<GoogleCallContext["failed"]> => ({
-    code: refusal.code,
-    reason: refusal.reason,
-    facts: factsOf(scope, refusal),
-  });
   /** A search's size refusal in its own words, standing for the read it copies (#6073). */
   const searchTooLarge = (failure: GoogleError): GoogleError => {
     if (failure.code !== "too_large") return failure;
@@ -1621,8 +1604,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         const answer = receipt
           ? await client.write(tool, input, signal, receipt.wrap(admitted)).finally(receipt.finish)
           : await client.write(tool, input, signal, admitted);
-        // The write's refusal may stand for this request: Google's status for a 401, 408 or 5xx goes to its line (#6073).
-        if (!answer.ok && scope) scope.failed = failedWith(scope, answer.error);
         // The draft a write call's own request created or updated: its read-back is that call's to answer (#5517).
         if (draft && used.writer && answer.ok) {
           const id = (answer.value as { id?: unknown }).id;
@@ -2249,8 +2230,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       if (!live(flight)) return withheld();
       // A recipient that changed before any request left sent Google nothing; after one, the result is withheld.
       if (!("kind" in result)) {
-        // The refusal names what its own read's answer showed (#6073), never a label read's beside it.
-        if (scope) scope.failed = failedWith(scope, result);
+        // The refusal names what its own read's answer showed (#6073), never a label read's beside it: its bounded copy
+        // stands for it (`refusal`, #6118).
         return refusal(tool, training.recheck(scope?.sent ? "release" : "dispatch") ?? result);
       }
       if (scope?.calendar && !scope.calendar.current()) return refusal(tool, NOT_MARKED);
@@ -2407,7 +2388,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       /* A failing log never changes the answer. */
     }
     if (!answer.ok && !scope?.logged) {
-      const facts = answerFacts(scope, answer.error);
+      const facts = factsOf(scope, answer.error);
       logGoogleCall(options.log, {
         tool: answer.tool,
         operation,
@@ -2566,14 +2547,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // A plain read whose Google approval its turn's hold kept from an answer it could not wait for (#6061) answers
         // the hold, never Google's denial: the approval ends the read with it itself (`approve`, `./read-approvals.ts`),
         // also while a label is hidden, since a hold says nothing about the target (#6074, #6110). A read that still
-        // ended as Google's denial after one of its approvals was declined so answers the hold here.
+        // ended as Google's denial after one of its approvals was declined so answers the hold here, unless only its label
+        // list's was: the read went on without label names, and the owner's denial of its own card stands (#6121).
         if (
           !result.ok &&
           result.error.code === "approval_denied" &&
           (result.tool === CALENDAR_TOOL_NAMES.read ||
             result.tool === GMAIL_TOOL_NAMES.read ||
             result.tool === GMAIL_TOOL_NAMES.search) &&
-          googleReadHeld(approvalAudit)
+          googleReadHeld(approvalAudit, operation() === "gmail.labels.list")
         )
           result = refusal(result.tool, GOOGLE_READ_HELD);
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
@@ -2755,6 +2737,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (confirmsCalendarChange(final, flight))
             return settled(released(final), operation(), callScope);
         }
+        // A result whose label list could not be read names no labels (#6121): the host's log says so.
+        const unnamed = callScope.unnamed;
+        if (final.ok && unnamed)
+          report(
+            () =>
+              `Gmail ${tool} answered without label names: the label list could not be read (${unnamed.code}/${
+                unnamed.reason !== null && /^[a-z0-9_]{1,64}$/.test(unnamed.reason)
+                  ? unnamed.reason
+                  : "unlisted"
+              })`,
+          );
         // The audit can outlive the recipient. Publish display data only after the final
         // admission check, with no await between publishing and returning the answer.
         if (final.ok) callScope.publishCalendarItems?.();
@@ -3054,7 +3047,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                   };
                 }
                 // A refusal names what its own request's answer showed (#6112), on the route's line only.
-                const facts = result.ok ? undefined : answerFacts(undoScope, result.error);
+                const facts = result.ok ? undefined : factsOf(undoScope, result.error);
                 const answer: GoogleUndoRun = facts && !result.ok ? { ...result, facts } : result;
                 // Fenced while it ran: the owner gets the undo's own answer, and no line is written, since the purge
                 // may already have emptied the store.

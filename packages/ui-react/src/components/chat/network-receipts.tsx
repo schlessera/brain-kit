@@ -11,13 +11,10 @@ export function NetworkApprovalReceipts() {
   return (
     <div className="space-y-1.5 py-2" data-network-approval-receipts="">
       {receipts.map((receipt) => {
+        // A host reason names what the answer did (a grant, or a saved rule, #5687).
         const label =
-          receipt.grantedByGrant && receipt.reason
-            ? receipt.reason
-            : receipt.state === "granted"
-              ? defaultNetworkOutcomeLabel("granted", receipt.originLabel, receipt.scope)
-              : receipt.reason ||
-                defaultNetworkOutcomeLabel(receipt.state, receipt.originLabel, receipt.scope);
+          receipt.reason ||
+          defaultNetworkOutcomeLabel(receipt.state, receipt.originLabel, receipt.scope);
         return (
           <div key={receipt.id} data-network-receipt-id={receipt.toolUseId}>
             <NetworkApprovalCard

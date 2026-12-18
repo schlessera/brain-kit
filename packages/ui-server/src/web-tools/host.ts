@@ -112,6 +112,15 @@ function hostAllowRanges(config: Record<string, unknown>): string[] {
     : [];
 }
 
+/**
+ * The owner's `ssrf.allowRanges` in the host config at `path`, read now: the
+ * private ranges a host-made request may reach, such as the secret relay's
+ * (#5703). Unreadable or absent: none.
+ */
+export function hostSsrfAllowRanges(path: string): string[] {
+  return hostAllowRanges(readHostConfig(path));
+}
+
 function readHostConfig(path: string): Record<string, unknown> {
   try {
     if (!existsSync(path)) return {};

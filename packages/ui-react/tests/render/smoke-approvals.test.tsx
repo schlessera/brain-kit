@@ -4277,7 +4277,9 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
             named("the card is the saved chat's"),
           ).toBe(true);
         }
-        expect(own(), named("the card is drawn on its surface")).not.toBeNull();
+        await waitFor(() =>
+          expect(own(), named("the card is drawn on its surface")).not.toBeNull(),
+        );
         if (row.fromStore || row.fallback) {
           expect(
             own()!.querySelector("[data-google-read-approval]"),

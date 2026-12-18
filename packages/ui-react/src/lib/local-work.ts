@@ -118,32 +118,31 @@ const LOCAL_WRITE_DELAY_MS = 250;
 /** The longest a change waits while changes keep coming. */
 const LOCAL_WRITE_MAX_DELAY_MS = 2_000;
 
-/**
- * What a transcript message says, in short: a replay rebuilds messages with
- * new ids, so the anchor is a place in the transcript checked against this,
- * and a place that now holds another message is looked for by it.
- */
-export function messageFingerprint(m: { role: string; content: string }): string {
-  let h = 5381;
-  const text = m.content.slice(0, 400);
-  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
-  return `${m.role}:${text.length}:${h.toString(36)}`;
+/** React `useId()` produces positional ids (`_r_..._`, `:r...:`, `«r...»`) that are not stable across reloads or unrelated dialogs. */
+const REACT_GENERATED_ID_RE = /^(?:_r_[0-9a-z]+_|:r[0-9a-z]+:|«r[0-9a-z]+»)$/i;
+
+function isEphemeralFocusId(id: string | null): boolean {
+  return id !== null && id.startsWith("id:") && REACT_GENERATED_ID_RE.test(id.slice(3));
 }
 
-/** The composer's field, by the attribute the kit gives it; else an element's own id. */
+/** The composer's field, by the attribute the kit gives it; else a stable element id. */
 function stableFocusId(el: Element | null): string | null {
   if (!el || el === document.body) return null;
   if (el.matches("textarea[data-composer]")) return "composer";
   const named = el.closest("[data-focus-id]")?.getAttribute("data-focus-id");
   if (named) return `focus:${named}`;
-  return el.id ? `id:${el.id}` : null;
+  if (!el.id || REACT_GENERATED_ID_RE.test(el.id)) return null;
+  return `id:${el.id}`;
 }
 
 function findByFocusId(id: string): HTMLElement | null {
   if (id === "composer") return document.querySelector<HTMLElement>("textarea[data-composer]");
   if (id.startsWith("focus:"))
     return document.querySelector<HTMLElement>(`[data-focus-id="${CSS.escape(id.slice(6))}"]`);
-  if (id.startsWith("id:")) return document.getElementById(id.slice(3));
+  if (id.startsWith("id:")) {
+    if (isEphemeralFocusId(id)) return null;
+    return document.getElementById(id.slice(3));
+  }
   return null;
 }
 
@@ -379,6 +378,9 @@ interface LocalWorkOptions {
   onAccountSwitch?: () => void;
   /** @internal Resume the conversation selected by a cold tab's own context. */
   onSessionRestore?: (sessionId: string) => void;
+  /** @internal Pre-created stores shared with a lazy facade before module load. */
+  status?: StoreApi<LocalWorkStatus>;
+  restore?: StoreApi<WorkRestore>;
 }
 
 const memoryWriteLocks = new Map<string, Promise<void>>();
@@ -453,13 +455,16 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           claim();
         })
       : Promise.resolve();
-  const status = createStore<LocalWorkStatus>(() => ({ failed: false, pending: false }));
-  const restore = createStore<WorkRestore>(() => ({
-    selection: null,
-    focusId: null,
-    scroll: null,
-    uploads: [],
-  }));
+  const status =
+    options.status ?? createStore<LocalWorkStatus>(() => ({ failed: false, pending: false }));
+  const restore =
+    options.restore ??
+    createStore<WorkRestore>(() => ({
+      selection: null,
+      focusId: null,
+      scroll: null,
+      uploads: [],
+    }));
   const probes = new Set<WorkProbe>();
   /** The account this page restored for and writes to; another account is never written. */
   let bound: string | null = null;
@@ -1038,25 +1043,33 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
             !hasContent(now.drafts[draftId]));
         if (warm && !ctx.stagedTracks)
           options.restoreTracks?.(ctx.sessionId, drafts.originOf(ctx.draftId), ctx.tracks);
+        const restoredFocusId =
+          (same || ctx.focusId !== "composer") && !isEphemeralFocusId(ctx.focusId)
+            ? ctx.focusId
+            : null;
         restore.setState({
           selection:
             same && ctx.selectionStart !== null && ctx.selectionEnd !== null
               ? { draftId, start: ctx.selectionStart, end: ctx.selectionEnd }
               : null,
-          focusId: same || ctx.focusId !== "composer" ? ctx.focusId : null,
+          focusId: restoredFocusId,
           scroll: ctx.scroll ? { sessionId: ctx.sessionId, ...ctx.scroll } : null,
         });
         // The composer refocuses its own field with the selection; anything
         // else is focused once it has mounted, if it does within a moment.
         if (
-          ctx.focusId &&
-          ctx.focusId !== "composer" &&
+          restoredFocusId &&
+          restoredFocusId !== "composer" &&
           typeof requestAnimationFrame !== "undefined"
         ) {
-          const id = ctx.focusId;
+          const id = restoredFocusId;
           const until = Date.now() + 1_000;
           const attempt = () => {
             if (disposed || restore.getState().focusId !== id) return;
+            if (document.querySelector("dialog[open]")) {
+              restore.setState({ focusId: null });
+              return;
+            }
             const el = findByFocusId(id);
             if (el) {
               el.focus({ preventScroll: true });

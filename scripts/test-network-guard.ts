@@ -76,6 +76,8 @@ export const GUARD_HOST_ONLY_ENV: readonly string[] = Object.freeze([
   "BRAIN_UI_GOOGLE_HOME",
   "BRAIN_UI_GOOGLE_TOKEN_KEY",
   "BRAIN_GOOGLE_LEDGER",
+  "BRAIN_UI_SECRETS_HOME",
+  "BRAIN_UI_SECRETS_KEY",
 ]);
 export const GUARD_HOST_ONLY_ENV_PREFIXES: readonly string[] = Object.freeze([
   "BRAIN_UI_GOOGLE_",
@@ -397,6 +399,9 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
     // A Unix socket never leaves the host; `new Request` drops Bun's `unix`
     // option, so every hop passes it on or a socket request becomes TCP.
     const unix = (init as (RequestInit & { unix?: string }) | undefined)?.unix;
+    // Bun's `tls` option (a fixture CA, a pinned server name) is dropped by
+    // `new Request` too; it changes no destination, so every hop keeps it.
+    const tls = (init as (RequestInit & { tls?: unknown }) | undefined)?.tls;
     for (let hop = 0; ; hop++) {
       const replay = request.clone();
       let replayBody = replay.body;
@@ -404,6 +409,7 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
         const response = await nativeFetch(request, {
           redirect: "manual",
           ...(unix ? { unix } : {}),
+          ...(tls ? { tls } : {}),
         } as RequestInit);
         const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;
         if (mode === "manual" || location === null) {

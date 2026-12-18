@@ -4,12 +4,23 @@ import type {
   StorageGuidanceResponse,
   StorageHistoryResponse,
   StorageSnapshot,
+  StorageStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiRoot } from "../../../root.js";
 import { ApiRequestError } from "../../../lib/api-client.js";
 import { storageApi } from "../../../lib/storage-api.js";
-import { latestInventory } from "./storage-volumes.js";
 import { readStorageTimeline, type StorageTimeline } from "./storage-timeline.js";
+
+function latestInventory(
+  status: Pick<StorageStatus, "snapshot" | "previous"> | null,
+): StorageSnapshot | null {
+  if (!status) return null;
+  return (
+    [status.snapshot, status.previous]
+      .filter((value): value is StorageSnapshot => value !== null)
+      .sort((a, b) => b.observedAt - a.observedAt)[0] ?? null
+  );
+}
 interface EvidenceState {
   epoch: number;
   guidance: StorageGuidanceResponse | null;
@@ -136,29 +147,29 @@ function createEvidence(root: BrainUiRoot) {
           state.setState({ ...empty(epoch), error: "forbidden" }, true);
           return;
         }
-        if (
+        const receivedAt = Date.now();
+        const next: Partial<EvidenceState> =
           guidance.status === "fulfilled" &&
           guidance.value.version === 1 &&
           Array.isArray(guidance.value.capacities)
-        )
-          state.setState({
-            guidance: guidance.value,
-            guidanceReceivedAt: Date.now(),
-            inventory:
-              status.status === "fulfilled" && status.value?.version === 1
-                ? latestInventory(status.value)
-                : null,
-            error: null,
-          });
-        else state.setState({ error: "unavailable" });
+            ? {
+                guidance: guidance.value,
+                guidanceReceivedAt: receivedAt,
+                inventory:
+                  status.status === "fulfilled" && status.value?.version === 1
+                    ? latestInventory(status.value)
+                    : null,
+                error: null,
+              }
+            : { error: "unavailable" };
         if (withHistory) {
           const usable =
             history.status === "fulfilled" &&
             history.value?.version === 1 &&
             Array.isArray(history.value.observations);
-          state.setState({
+          Object.assign(next, {
             history: usable ? history.value : null,
-            historyReceivedAt: usable ? Date.now() : null,
+            historyReceivedAt: usable ? receivedAt : null,
             historyError: !usable,
             // A missing or failed timeline is not an error: the chart keeps its own markers.
             ...(timeline.status === "fulfilled" && timeline.value
@@ -166,6 +177,7 @@ function createEvidence(root: BrainUiRoot) {
               : {}),
           });
         }
+        state.setState(next);
       })
       .finally(() => {
         clearTimeout(deadline);
@@ -185,7 +197,7 @@ function createEvidence(root: BrainUiRoot) {
   return {
     state,
     refresh,
-    subscribe(listener: () => void, history: boolean) {
+    subscribe(listener: () => void, history: boolean, forceRefresh = false) {
       const stop = state.subscribe(listener);
       users++;
       if (history) histories++;
@@ -206,7 +218,22 @@ function createEvidence(root: BrainUiRoot) {
         window.addEventListener("focus", foreground);
         document.addEventListener("visibilitychange", foreground);
       }
-      void refresh();
+      // Trigger a refresh for the first subscriber, any history-bearing view,
+      // an explicit authority re-check (e.g. `#/settings/storage` deep-link
+      // navigation), or when no clean guidance is loaded and no read is in
+      // flight. A deferred passive guidance-only indicator attaching while an
+      // active subscriber already has a clean read in flight or loaded reuses
+      // that shared evidence instead of issuing a redundant read that can
+      // overlap a caller-driven refresh.
+      const current = state.getState();
+      if (
+        forceRefresh ||
+        users === 1 ||
+        history ||
+        (!active && (current.guidance === null || current.error !== null))
+      ) {
+        void refresh();
+      }
       return () => {
         stop();
         users--;
@@ -227,15 +254,38 @@ function createEvidence(root: BrainUiRoot) {
   };
 }
 const evidence = new WeakMap<BrainUiRoot, ReturnType<typeof createEvidence>>();
+function sharedEvidence(root: BrainUiRoot) {
+  let value = evidence.get(root);
+  if (!value) {
+    value = createEvidence(root);
+    evidence.set(root, value);
+  }
+  return value;
+}
+
+/** Non-hook subscription used by hash deep-link routing so guidance stays lazy. */
+export function watchStorageGuidance(
+  root: BrainUiRoot,
+  onVisible: (state: EvidenceState) => void,
+): () => void {
+  const shared = sharedEvidence(root);
+  const check = () => {
+    const value = shared.state.getState();
+    const active =
+      root.authLock.state.getState().phase === "active" && value.epoch === root.authLock.epoch();
+    onVisible(active ? value : empty(root.authLock.epoch()));
+  };
+  const stopGuidance = shared.subscribe(check, false, true);
+  const stopAuth = root.authLock.state.subscribe(check);
+  check();
+  return () => {
+    stopAuth();
+    stopGuidance();
+  };
+}
+
 export function useStorageGuidance(root: BrainUiRoot, history = false, enabled = true) {
-  const shared = useMemo(() => {
-    let value = evidence.get(root);
-    if (!value) {
-      value = createEvidence(root);
-      evidence.set(root, value);
-    }
-    return value;
-  }, [root]);
+  const shared = useMemo(() => sharedEvidence(root), [root]);
   const auth = useSyncExternalStore(
     root.authLock.state.subscribe,
     () => `${root.authLock.epoch()}:${root.authLock.state.getState().phase}`,

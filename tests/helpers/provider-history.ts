@@ -1,8 +1,9 @@
 import { expect } from "bun:test";
 import { DEADLINE_FACTOR_ENV, watchdogMs } from "../../scripts/test-deadlines.js";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { WSL_SYSTEM32, wslPolicyMasks } from "../../scripts/measure/claude-runtime-isolation.ts";
 
 export interface Exchange {
   turn: number;
@@ -21,6 +22,8 @@ export interface HistoryCapture {
   voiceRefusal?: { message: string; before: number; after: number };
   /** Host calls a backend's reference tools made, as the host received them (#2432). */
   calls?: unknown[];
+  /** #5703: what the host's secret handler stored, by name, as the owner entered it. */
+  stored?: Record<string, string>;
   /** Digests of the tool roster a backend assembled for each turn, where the client may replay an earlier one. */
   rosters?: (string | null)[];
   /** #5715: the once-per-chat facts still queued in the session's prompt context after its last turn. */
@@ -258,75 +261,154 @@ export function noInternalNotes(
   }
 }
 
+/** TEST-NET-1 (RFC 5737): reserved for documentation, never routed. */
+export const UNREACHABLE_MODEL = "http://192.0.2.1:9";
+
+/**
+ * Managed Claude Code settings of the shape that once sent a test's turn to a
+ * real model (#6119): a base URL and a key helper, which beat the test's own
+ * loopback `ANTHROPIC_BASE_URL` and key. Here the URL is unreachable, with no
+ * retries, so a CLI that read them fails at once.
+ */
+export const UNREACHABLE_MANAGED_SETTINGS = {
+  apiKeyHelper: "echo odysseus-managed-helper-key",
+  env: { ANTHROPIC_BASE_URL: UNREACHABLE_MODEL, CLAUDE_CODE_MAX_RETRIES: "0" },
+};
+
+/** Basic OS/account resolution files a private /etc keeps; never the host's managed CLI policy. */
+const SYSTEM_FILES = [
+  "passwd",
+  "group",
+  "nsswitch.conf",
+  "os-release",
+  "localtime",
+  "hosts",
+  "resolv.conf",
+];
+
+/**
+ * A private /etc at `dir`, holding only empty bind targets for the kept system
+ * files and, when given, `settings` as its managed Claude Code settings, and
+ * the bwrap options that lay it over /etc with the outer view's system files.
+ * It works even when the runner has no /etc/claude-code.
+ */
+function privateEtc(dir: string, settings?: object): string[] {
+  mkdirSync(join(dir, "claude-code"), { recursive: true });
+  for (const name of SYSTEM_FILES) writeFileSync(join(dir, name), "");
+  if (settings)
+    writeFileSync(join(dir, "claude-code/managed-settings.json"), JSON.stringify(settings));
+  return [
+    "--ro-bind",
+    dir,
+    "/etc",
+    ...SYSTEM_FILES.flatMap((name) => ["--ro-bind-try", `/etc/${name}`, `/etc/${name}`]),
+  ];
+}
+
+/** What `captureOffline` lays around its probe. */
+export interface OfflineOptions {
+  isolateManagedSettings?: boolean;
+  managedSettings?: object;
+  hostManagedSettings?: object;
+  windowsSystem32?: string;
+}
+
+/**
+ * The argv that runs `probe` with `bun` in `captureOffline`'s isolation,
+ * staging whatever it binds in `scratch`. With `isolateManagedSettings` it
+ * also hides the Windows-side managed policy a WSL host exposes: an empty
+ * tmpfs over each of `/mnt/c/Program Files` and `/mnt/c/Windows/System32`
+ * that `exists`, the masks the measurement isolation lays (#6117). With
+ * `windowsSystem32` the probe sees that directory at `/mnt/c/Windows/System32`
+ * on an otherwise empty `/mnt` in their place, whatever the host has.
+ */
+export function offlineArgv(
+  probe: string,
+  scratch: string,
+  options: OfflineOptions = {},
+  exists: (path: string) => boolean = existsSync,
+): string[] {
+  const root = resolve(import.meta.dir, "../..");
+  const host = options.hostManagedSettings
+    ? [
+        "bwrap",
+        "--bind",
+        "/",
+        "/",
+        ...privateEtc(join(scratch, "host-etc"), options.hostManagedSettings),
+        "--dev",
+        "/dev",
+        "--",
+      ]
+    : [];
+  const windows = options.windowsSystem32
+    ? ["--tmpfs", "/mnt", "--bind", options.windowsSystem32, WSL_SYSTEM32]
+    : options.isolateManagedSettings
+      ? wslPolicyMasks(exists).flatMap((path) => ["--tmpfs", path])
+      : [];
+  return [
+    ...host,
+    "bwrap",
+    "--unshare-net",
+    "--bind",
+    "/",
+    "/",
+    ...(options.isolateManagedSettings
+      ? privateEtc(join(scratch, "managed-settings"), options.managedSettings)
+      : []),
+    ...windows,
+    "--proc",
+    "/proc",
+    "--dev",
+    "/dev",
+    process.execPath,
+    "--preload",
+    join(root, "scripts/test-network-child-preload.ts"),
+    probe,
+    scratch,
+  ];
+}
+
+/**
+ * Runs `probe` with `bun`, passing it a scratch directory, inside a network
+ * namespace with only loopback, and returns the JSON it wrote to
+ * `<scratch>/requests.json`.
+ *
+ * - `isolateManagedSettings`: the probe also sees a private /etc, without the
+ *   host's managed Claude Code settings, and, on a WSL host, neither the
+ *   Windows-side policy directory nor the `reg.exe` the CLI reads registry
+ *   policy through. A probe that starts the installed Claude CLI needs it:
+ *   those settings beat a loopback base URL (#6105, #6117).
+ * - `managedSettings`: managed settings inside that private /etc, as the probe
+ *   sees them.
+ * - `hostManagedSettings`: the isolation runs on a stand-in host, an outer
+ *   namespace whose own /etc carries these managed settings, so a test proves
+ *   the isolation hides a host's settings even where its host has none (#6119).
+ * - `windowsSystem32`: a directory the probe sees at `/mnt/c/Windows/System32`,
+ *   on an otherwise empty `/mnt`, so a test can stand in a recording `reg.exe`
+ *   on any host.
+ */
 export async function captureOffline(
   probe: string,
-  options: { isolateManagedSettings?: boolean; managedSettings?: object } = {},
+  options: OfflineOptions = {},
 ): Promise<Captures> {
   const root = resolve(import.meta.dir, "../..");
   const scratch = mkdtempSync(join(tmpdir(), "odysseus-provider-history-"));
-  // A private /etc works even when the runner has no /etc/claude-code.
-  // Pre-create bind targets before making that view read-only; preserve only
-  // basic OS/account resolution files, never the host's managed CLI policy.
-  const managed = join(scratch, "managed-settings");
-  const systemFiles = [
-    "passwd",
-    "group",
-    "nsswitch.conf",
-    "os-release",
-    "localtime",
-    "hosts",
-    "resolv.conf",
-  ];
-  if (options.isolateManagedSettings) {
-    mkdirSync(join(managed, "claude-code"), { recursive: true });
-    for (const name of systemFiles) writeFileSync(join(managed, name), "");
-    if (options.managedSettings)
-      writeFileSync(
-        join(managed, "claude-code/managed-settings.json"),
-        JSON.stringify(options.managedSettings),
-      );
-  }
-  const child = Bun.spawn(
-    [
-      "bwrap",
-      "--unshare-net",
-      "--bind",
-      "/",
-      "/",
-      ...(options.isolateManagedSettings
-        ? [
-            "--ro-bind",
-            managed,
-            "/etc",
-            ...systemFiles.flatMap((name) => ["--ro-bind-try", `/etc/${name}`, `/etc/${name}`]),
-          ]
-        : []),
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
-      process.execPath,
-      "--preload",
-      join(root, "scripts/test-network-child-preload.ts"),
-      probe,
-      scratch,
-    ],
-    {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH!,
-        LANG: "C.UTF-8",
-        TMPDIR: tmpdir(),
-        HOME: join(scratch, "home"),
-        PI_CODING_AGENT_DIR: join(scratch, "pi-agent"),
-        ...(process.env[DEADLINE_FACTOR_ENV]
-          ? { [DEADLINE_FACTOR_ENV]: process.env[DEADLINE_FACTOR_ENV] }
-          : {}),
-      },
-      stdout: "pipe",
-      stderr: "pipe",
+  const child = Bun.spawn(offlineArgv(probe, scratch, options), {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH!,
+      LANG: "C.UTF-8",
+      TMPDIR: tmpdir(),
+      HOME: join(scratch, "home"),
+      PI_CODING_AGENT_DIR: join(scratch, "pi-agent"),
+      ...(process.env[DEADLINE_FACTOR_ENV]
+        ? { [DEADLINE_FACTOR_ENV]: process.env[DEADLINE_FACTOR_ENV] }
+        : {}),
     },
-  );
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const deadline = setTimeout(() => child.kill(), watchdogMs(170_000));
   try {
     const [out, err, exit] = await Promise.all([

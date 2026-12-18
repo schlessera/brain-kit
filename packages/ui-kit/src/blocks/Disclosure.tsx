@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { useExpansion } from "../internal/expansion.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 
 /**
  * Collapsed detail inside an answer — the tool trace, the long reasoning, the

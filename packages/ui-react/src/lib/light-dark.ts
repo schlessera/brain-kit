@@ -15,8 +15,9 @@
  */
 
 import { LIGHT_TOKENS, TOKENS, type TokenName } from "@schlessera/brain-ui-kit/internal";
+import type { ColorScheme } from "./color-scheme.js";
 
-export type ColorScheme = "light" | "dark";
+export { type ColorScheme } from "./color-scheme.js";
 
 /** Splits `a, b` at the top-level comma, so `rgba(1,2,3,.4)` stays whole. */
 function halves(inner: string): [string, string] | null {
@@ -43,31 +44,6 @@ export function resolveLightDark(value: string, scheme: ColorScheme): string {
   const pair = halves(m[1]!);
   if (!pair) return trimmed;
   return scheme === "light" ? pair[0] : pair[1];
-}
-
-/**
- * Which half the document is showing: the root's computed `color-scheme`,
- * with `light dark` (the kit's `data-theme="system"`) and anything else the
- * browser reports (`normal`, `only light`) settled by `prefers-color-scheme`.
- */
-export function documentColorScheme(): ColorScheme {
-  if (typeof document === "undefined" || typeof getComputedStyle !== "function") return "dark";
-  const declared = getComputedStyle(document.documentElement).colorScheme?.trim() ?? "";
-  const words = declared.split(/\s+/).filter((w) => w === "light" || w === "dark");
-  if (words.length === 1) return words[0] as ColorScheme;
-  return prefersDark() ? "dark" : "light";
-}
-
-function prefersDark(): boolean {
-  try {
-    return (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**

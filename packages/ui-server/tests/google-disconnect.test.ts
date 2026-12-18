@@ -4159,3 +4159,34 @@ describe("Gmail writes: one ending for a write the fence takes (#5756 review F2)
     ).toBe(0);
   });
 });
+
+// #6118 F3: a disconnect whose host memory purge fails names the error's class, never its text, which can quote mail.
+test("a disconnect that cannot clear the host's memory reports the error's class, never its message (#6118)", async () => {
+  const f = await fixture();
+  const reports: string[] = [];
+  const disconnect = createGoogleDisconnect({
+    db: f.db,
+    store: f.store,
+    credential: f.credential,
+    tools: {
+      fence: () => f.tools.fence(),
+      purge: () => {
+        throw new TypeError("The loom PenelopeUnweavesAtNight could not be cleared");
+      },
+    },
+    deletion: f.deletion,
+    report: (message) => {
+      reports.push(message);
+    },
+  });
+  expect(
+    await disconnect.confirm(f.owner, { reviewed: [], keep: [] }),
+    "DISCONNECT_MEMORY_CONFIRMED",
+  ).toMatchObject({ ok: true });
+  expect(
+    reports.filter((line) => line.startsWith("Google disconnect could not clear")),
+    "DISCONNECT_MEMORY_CLASS_ONLY",
+  ).toEqual(["Google disconnect could not clear the host's memory: TypeError"]);
+  for (const line of reports)
+    expect(line.includes("PenelopeUnweavesAtNight"), "DISCONNECT_MEMORY_NO_TEXT").toBe(false);
+});

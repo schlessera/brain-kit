@@ -14,7 +14,12 @@
  */
 export function scrollToStart(root: Element | null | undefined): void {
   if (!root) return;
-  for (const el of [root, ...root.querySelectorAll("*")]) {
+  if (root.scrollTop > 0) root.scrollTo({ top: 0, behavior: "instant" });
+  const candidates = root.querySelectorAll(
+    "div, main, section, aside, nav, ul, ol, article, form, pre, textarea, tbody",
+  );
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i]!;
     if (el.scrollTop > 0) el.scrollTo({ top: 0, behavior: "instant" });
   }
 }

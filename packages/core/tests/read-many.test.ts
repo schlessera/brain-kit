@@ -370,6 +370,66 @@ describe("item kinds", () => {
     expect(len(item)).toBeLessThanOrEqual(600);
   });
 
+  test("a unique leading label reads its section; an ambiguous one lists the candidates (#5706)", async () => {
+    const path = "notes/lettered.md";
+    const text = note(
+      "Lettered",
+      "## A. Ithaca\n\nhome\n\n## B. Ogygia\n\nisland\n\n## J. Raft\n\ntimber\n\n## Jobs\n\nchores\n\n## J. Journal\n\nlog\n",
+    );
+    writeFileSync(join(root, path), text);
+    try {
+      const r = await read({
+        requests: [
+          { path, section: "B" },
+          { path, section: "J" },
+          { path, section: "Jo" },
+        ],
+      });
+      expect(r.items[0]).toEqual({
+        index: 0,
+        path,
+        section: "B",
+        kind: "full",
+        sha256: hash(text),
+        content: "## B. Ogygia\n\nisland\n\n",
+      });
+      expect(r.items[1]).toEqual({
+        index: 1,
+        path,
+        section: "J",
+        kind: "error",
+        code: "section_not_found",
+        message: "Several sections match; headings lists them.",
+        sha256: hash(text),
+        headings: ["J. Raft", "J. Journal"],
+      });
+      const unknown = r.items[2]!;
+      if (unknown.kind !== "error") throw new Error("expected an error");
+      expect(unknown.message).toBe("No section matches; headings lists the document's headings.");
+      expect(unknown.headings).toEqual(["A. Ithaca", "B. Ogygia", "J. Raft", "Jobs", "J. Journal"]);
+    } finally {
+      rmSync(join(root, path));
+    }
+  });
+
+  test("an ambiguous label names as many of its candidates as fit (#5706)", async () => {
+    const r = await read({
+      requests: [{ path: "journal/passage-log.md", section: "Day" }],
+      max_total_chars: 2_000,
+      max_item_chars: 600,
+    });
+    const item = r.items[0]!;
+    if (item.kind !== "error") throw new Error("expected an error");
+    expect(item.code).toBe("section_not_found");
+    expect(item.headings!.length).toBeGreaterThan(0);
+    expect(item.headings!.length).toBeLessThan(240);
+    expect(item.headings).toEqual(logHeadings.slice(1, item.headings!.length + 1));
+    expect(item.message).toBe(
+      `Several sections match; headings lists ${item.headings!.length} of the 240 that match.`,
+    );
+    expect(len(item)).toBeLessThanOrEqual(600);
+  });
+
   test("an unavailable member does not discard the successful reads around it", async () => {
     const r = await read({
       requests: [{ path: "me/identity.md" }, { path: "../escape.md" }, { path: "notes/raft.md" }],

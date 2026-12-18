@@ -4,9 +4,14 @@ import { Button, Callout, Disclosure, ScreenHeader, Surface } from "@schlessera/
 import type { ModuleSettingsSnapshot } from "@schlessera/brain-ui-sdk";
 import { useBrainUiRoot } from "../../root-context.js";
 import { ApiRequestError } from "../../lib/api-client.js";
-import { SettingsFields } from "./module-settings-fields.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { PANE_GRID, Prose, WIDE_CONTENT } from "./prose.js";
 import { prefetchModuleSettings } from "./settings-cache.js";
+
+const LazySettingsFields = eagerLazyChunk(() =>
+  import("./module-settings-fields.js").then((m) => ({ default: m.SettingsFields })),
+);
 import {
   changedSettingsPaths,
   replaceAt,
@@ -151,7 +156,10 @@ export function ModulesTab({
     [api, store],
   );
   useEffect(() => {
-    if (active) void reload();
+    if (active) {
+      void LazySettingsFields.preload();
+      void reload();
+    }
     const invalidate = () => {
       listRequestRef.current++;
       const state = store.getState();
@@ -528,6 +536,7 @@ export function ModulesTab({
                   className="[&>*]:h-full"
                   onPointerEnter={() => {
                     if (module.state !== "unavailable") {
+                      void LazySettingsFields.preload();
                       void prefetchModuleSettings(root, module.name);
                     }
                   }}
@@ -595,38 +604,43 @@ export function ModulesTab({
             {session.preview && (
               <section aria-label="Migration preview" className="space-y-3">
                 <h3 className="text-sm font-semibold">Preview from {session.preview.source}</h3>
-                <SettingsFields
-                  disabled
-                  snapshot={{
-                    ...snapshot,
-                    values: session.preview.values,
-                    inherited: {},
-                    overrides: session.preview.values,
-                    notes: [],
-                    schema: {
-                      ...snapshot.schema,
-                      properties: Object.fromEntries(
-                        Object.entries(
-                          (snapshot.schema.properties ?? {}) as Record<string, unknown>,
-                        ).filter(([key]) => Object.hasOwn(session.preview!.values, key)),
-                      ),
-                    },
-                    ui: {
-                      ...snapshot.ui,
-                      fields: snapshot.ui.fields.filter((field) =>
-                        Object.hasOwn(session.preview!.values, field.key.split(".")[0]!),
-                      ),
-                    },
-                  }}
-                  session={{
-                    ...session,
-                    draft: session.preview.values,
-                    variants: {},
-                    draftNotes: null,
-                    pendingInputs: {},
-                  }}
-                  store={store}
-                />
+                <LazyChunkBoundary
+                  label="module-migration-fields"
+                  message="Couldn’t load migration preview fields. Retry when back online."
+                >
+                  <LazySettingsFields
+                    disabled
+                    snapshot={{
+                      ...snapshot,
+                      values: session.preview.values,
+                      inherited: {},
+                      overrides: session.preview.values,
+                      notes: [],
+                      schema: {
+                        ...snapshot.schema,
+                        properties: Object.fromEntries(
+                          Object.entries(
+                            (snapshot.schema.properties ?? {}) as Record<string, unknown>,
+                          ).filter(([key]) => Object.hasOwn(session.preview!.values, key)),
+                        ),
+                      },
+                      ui: {
+                        ...snapshot.ui,
+                        fields: snapshot.ui.fields.filter((field) =>
+                          Object.hasOwn(session.preview!.values, field.key.split(".")[0]!),
+                        ),
+                      },
+                    }}
+                    session={{
+                      ...session,
+                      draft: session.preview.values,
+                      variants: {},
+                      draftNotes: null,
+                      pendingInputs: {},
+                    }}
+                    store={store}
+                  />
+                </LazyChunkBoundary>
                 <SourceValues source={session.preview.original ?? session.preview.values} />
                 {session.preview.summary && (
                   <p className="text-xs text-muted-foreground">{session.preview.summary}</p>
@@ -655,7 +669,12 @@ export function ModulesTab({
                 </div>
               </section>
             )}
-            <SettingsFields snapshot={snapshot} session={session} store={store} />
+            <LazyChunkBoundary
+              label="module-settings-fields"
+              message="Couldn’t load module settings fields. Retry when back online."
+            >
+              <LazySettingsFields snapshot={snapshot} session={session} store={store} />
+            </LazyChunkBoundary>
             <section aria-label="Module state" className="space-y-3 border-t border-border pt-4">
               <h3 className="text-sm font-semibold">Workflow state</h3>
               <p className="text-xs text-muted-foreground">

@@ -24,6 +24,7 @@ import type {
   PricingRoute,
   SharedFileMeta,
   StateRoomObservation,
+  ContextSizeObservation,
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -576,6 +577,32 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       db.query(
         "INSERT INTO session_state_room (session_id, observation) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET observation = excluded.observation",
       ).run(sessionId, JSON.stringify(observation));
+    },
+    /** The baseline is the first one written; a later turn never moves it (#5695). */
+    contextSize(sessionId: string, observation: ContextSizeObservation) {
+      live(sessionId);
+      db.query(
+        `INSERT INTO session_context_size (session_id, baseline_tokens, prompt_tokens, observed_at, cache_lifetime_ms)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           baseline_tokens = COALESCE(session_context_size.baseline_tokens, excluded.baseline_tokens),
+           prompt_tokens = excluded.prompt_tokens,
+           observed_at = excluded.observed_at,
+           cache_lifetime_ms = COALESCE(excluded.cache_lifetime_ms, session_context_size.cache_lifetime_ms)`,
+      ).run(
+        sessionId,
+        observation.baselineTokens,
+        observation.promptTokens,
+        observation.observedAt,
+        observation.cacheLifetimeMs ?? null,
+      );
+    },
+    /** A session that started here before any request was observed: its first one is the baseline. */
+    contextBaselinePending(sessionId: string) {
+      live(sessionId);
+      db.query(
+        "INSERT INTO session_context_size (session_id) VALUES (?) ON CONFLICT(session_id) DO NOTHING",
+      ).run(sessionId);
     },
     turnFailure: (sessionId: string, backendId: string, record: RecordedTurnFailure) => {
       live(sessionId);

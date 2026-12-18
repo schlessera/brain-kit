@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { color, font } from "@schlessera/brain-ui-kit";
 import { isStaleChunk, markReload } from "../../lib/lazy-chunk.js";
-import { redactProviderMessage } from "../../lib/turn-failure.js";
+import { redactProviderMessage } from "../../lib/turn-failure-core.js";
 import { CLIENT_RELEASE } from "../../lib/stats/software.js";
 import { ErrorBoundary } from "./error-boundary.js";
 

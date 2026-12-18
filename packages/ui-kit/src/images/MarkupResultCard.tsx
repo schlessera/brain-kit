@@ -21,8 +21,9 @@ import { useState, type CSSProperties } from "react";
 import { Receipt, type ReceiptRow } from "../evidence/Receipt.js";
 import { Callout } from "../primitives/Callout.js";
 import { Surface } from "../primitives/Surface.js";
-import { color, font } from "../tokens.js";
-import { describeCounts, markupBytesLabel, type MarkupCounts } from "./markup.js";
+import { color, font } from "../var-tokens.js";
+import { describeCounts, type MarkupCounts } from "./markup.js";
+import { markupBytesLabel } from "./markup-bytes.js";
 
 export const MARKUP_NOT_RENDERED = "markup not rendered";
 /** Notes quoted in the receipt before the rest are counted. */

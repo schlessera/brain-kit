@@ -1,5 +1,5 @@
 import { SideRail as KitSideRail, type RailAct, type RailItem } from "@schlessera/brain-ui-kit";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { useInboxStore, pendingDecisionCount } from "../../stores/inbox-store.js";
 import { useChatStore, pendingApprovals } from "../../stores/chat-store.js";
@@ -91,18 +91,24 @@ export function SideRail() {
             ? 2
             : -1;
 
+  const keyState = useRef({ routes, count: items.length });
+  useEffect(() => {
+    keyState.current = { routes, count: items.length };
+  }, [routes, items.length]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     function onKey(e: KeyboardEvent) {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const n = Number(e.key);
-      if (!Number.isInteger(n) || n < 1 || n > items.length) return;
+      const { routes: currentRoutes, count } = keyState.current;
+      if (!Number.isInteger(n) || n < 1 || n > count) return;
       e.preventDefault();
-      routes.destinations[n - 1]!.go({ keyboard: true });
+      currentRoutes.destinations[n - 1]!.go({ keyboard: true });
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   return (
     <nav data-bk-keep-live="" aria-label="Primary" className="hidden tablet:flex shrink-0">

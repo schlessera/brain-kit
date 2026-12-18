@@ -80,6 +80,8 @@ and [desktop menu A](https://github.com/schlessera/brain-kit/issues/3155#issueco
   supplement it but never replace it. There is no OCR, decryption, archive
   expansion, uploaded-code execution or external conversion
   ([baseline A](https://github.com/schlessera/brain-kit/issues/3154#issuecomment-6567748631)).
+  _2026-12-09: a reader for Word (.docx) documents is approved as one document
+  format, not archive expansion; see [docx-reader.md](docx-reader.md)._
 - **Reference first, contents on demand.** At send, PDF and text files reach
   the provider as references with minimal metadata. Their contents are added
   only when the agent explicitly reads them, at the tail of the conversation.

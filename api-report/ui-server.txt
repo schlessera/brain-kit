@@ -572,6 +572,7 @@ signatures (every public export and the types it is made of)
         defaultConversationProviderId?: string;
         labeller?: LabellerOptions;
         turnTimeoutMs?: number;
+        askGraceMs?: number;
         registry?: BackendRegistry;
         observability?: Observability;
     }
@@ -1928,6 +1929,32 @@ signatures (every public export and the types it is made of)
     }
   HostChatStore (packages/ui-server/src/ws/chat-store-cleanup.ts)
     export type HostChatStore = Exclude<ChatStore, "native">;
+  HostSecretRelaySource (packages/ui-server/src/ws/host.ts)
+    export interface HostSecretRelaySource {
+        store: Pick<import("../secrets/store.js").HostSecretStore, "relaySecret">;
+        allowRanges(): readonly string[];
+        owner(principalId: string): boolean;
+    }
+  HostSecretStore (packages/ui-server/src/secrets/store.ts)
+    export interface HostSecretStore {
+        status(): SecretStoreStatus;
+        list(): Promise<{
+            status: SecretStoreStatus;
+            secrets: SecretListing[];
+        }>;
+        put(name: string, input: {
+            value?: string;
+            binding: SecretBinding;
+        }): Promise<{
+            ok: true;
+            created: boolean;
+            listing: SecretListing;
+        } | SecretWriteRefusal>;
+        remove(name: string): Promise<{
+            ok: true;
+        } | SecretWriteRefusal>;
+        relaySecret(name: string): Promise<RelaySecret | undefined>;
+    }
   HostVersionRequirements (packages/ui-server/src/app.ts)
     export interface HostVersionRequirements {
         brainCli?: string;
@@ -2484,6 +2511,12 @@ signatures (every public export and the types it is made of)
     }
   ReferenceWorktreeJournalPool (packages/ui-server/src/brain/reference-worktree-journal.ts)
     export type ReferenceWorktreeJournalPool = Pick<Client, "poolCheckpoint" | "poolDelta" | "poolRelease" | "poolReadCheckpoint" | "poolStatCheckpoint" | "poolListCheckpoint">;
+  RelaySecret (packages/host-runtime/src/server/secret-relay.ts)
+    export interface RelaySecret {
+        value: string;
+        origins: readonly string[];
+        placement: SecretPlacement;
+    }
   ReservedRetry (packages/ui-server/src/ws/retry-requests.ts)
     export interface ReservedRetry {
         receipt: ServerRetryReceipt;
@@ -2584,10 +2617,91 @@ signatures (every public export and the types it is made of)
         highWaterSeq: number;
         changeCursor: number;
     }
+  SECRET_PLACEMENTS (packages/host-runtime/src/server/secret-relay.ts)
+    const SECRET_PLACEMENTS: Readonly<{
+        readonly "api-key": {
+            readonly header: "api-key";
+            readonly prefix: "";
+        };
+        readonly "private-token": {
+            readonly header: "private-token";
+            readonly prefix: "";
+        };
+        readonly "x-access-token": {
+            readonly header: "x-access-token";
+            readonly prefix: "";
+        };
+        readonly "x-api-key": {
+            readonly header: "x-api-key";
+            readonly prefix: "";
+        };
+        readonly "x-auth-token": {
+            readonly header: "x-auth-token";
+            readonly prefix: "";
+        };
+        readonly bearer: {
+            readonly header: "authorization";
+            readonly prefix: "Bearer ";
+        };
+        readonly token: {
+            readonly header: "authorization";
+            readonly prefix: "Token ";
+        };
+    }>;
   SEVERITIES (packages/ui-server/src/observability/types.ts)
     const SEVERITIES: readonly ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"];
   SPAN_OUTCOMES (packages/ui-server/src/activity/rollup-helpers.ts)
     const SPAN_OUTCOMES: readonly ["success", "error", "timeout", "cancelled", "denied", "interrupted"];
+  SecretBinding (packages/ui-server/src/secrets/store.ts)
+    type SecretBinding = z.infer<typeof secretBindingSchema>;
+  SecretListing (packages/ui-server/src/secrets/store.ts)
+    interface SecretListing {
+        name: string;
+        origins: string[];
+        placement: SecretPlacement;
+        createdAt: string;
+        updatedAt: string;
+    }
+  SecretPlacement (packages/host-runtime/src/server/secret-relay.ts)
+    export type SecretPlacement = keyof typeof SECRET_PLACEMENTS;
+  SecretStoreReason (packages/ui-server/src/secrets/store.ts)
+    type SecretStoreReason = "home_unset" | "home_refused" | "key_unset" | "key_short" | "store_unreadable" | "store_key_mismatch";
+  SecretStoreStatus (packages/ui-server/src/secrets/store.ts)
+    type SecretStoreStatus = {
+        available: true;
+    } | {
+        available: false;
+        reason: SecretStoreReason;
+        detail: string;
+    };
+  SecretValueProblem (packages/ui-server/src/secrets/store.ts)
+    export type SecretValueProblem = "value_line_break" | "value_too_long" | "value_too_short" | "value_characters";
+  SecretWriteRefusal (packages/ui-server/src/secrets/store.ts)
+    export type SecretWriteRefusal = {
+        ok: false;
+        reason: "unavailable";
+        status: SecretStoreStatus & {
+            available: false;
+        };
+    } | {
+        ok: false;
+        reason: "name_invalid";
+    } | {
+        ok: false;
+        reason: SecretValueProblem;
+    } | {
+        ok: false;
+        reason: "binding_invalid";
+    } | {
+        ok: false;
+        reason: "value_required";
+    } | {
+        ok: false;
+        reason: "store_full";
+    } | {
+        ok: false;
+        reason: "not_found";
+    };
   ServerConfig (packages/ui-server/src/config/env.ts)
     export interface ServerConfig {
         compute?: {
@@ -2687,6 +2801,10 @@ signatures (every public export and the types it is made of)
         }): number | undefined;
         recordStateRoom?(sessionId: string, observation: StateRoomObservation): void;
         readStateRoom?(sessionId: string): StateRoomObservation | undefined;
+        recordContextSize?(sessionId: string, observation: ContextSizeObservation): void;
+        readContextSize?(sessionId: string): ContextSizeObservation | undefined;
+        markContextBaselinePending?(sessionId: string): void;
+        contextBaselinePending?(sessionId: string): boolean;
         recordScratchPins?(sessionId: string, backendId: string, messages: SessionHistoryMessage[]): boolean | void | Promise<boolean | void>;
         recordTurnFailure?(sessionId: string, backendId: string, record: RecordedTurnFailure): boolean | void | Promise<boolean | void>;
         attachTurnFailures?(sessionId: string, messages: SessionHistoryMessage[]): SessionHistoryMessage[];
@@ -3071,10 +3189,13 @@ signatures (every public export and the types it is made of)
         readonly googleNoteGuard?: import("../google/note-guard.js").GoogleNoteGuard;
         readonly maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
         readonly cliProviderOrigins?: ReadonlyMap<string, readonly string[]>;
+        readonly secretRelay?: HostSecretRelaySource;
+        readonly secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
         readonly askUserFormLimits: AskUserFormLimits;
         readonly registry: BackendRegistry;
         appName: string;
         turnTimeoutMs: number;
+        askGraceMs: number;
         maxConcurrentSessions: () => number;
         readonly observability: Observability;
         readonly isPrincipalAuthorized: (principalId: string) => boolean;
@@ -3098,6 +3219,7 @@ signatures (every public export and the types it is made of)
         scratchPrune?: () => Promise<void>;
         appName?: string;
         turnTimeoutMs?: number;
+        askGraceMs?: number;
         maxConcurrentSessions?: () => number;
         observability?: Observability;
         wsRate?: {
@@ -3595,6 +3717,19 @@ signatures (every public export and the types it is made of)
     };
   resolveServerConfig (packages/ui-server/src/config/env.ts)
     export function resolveServerConfig(env?: EnvRecord): ServerConfig;
+  secretBindingSchema (packages/ui-server/src/secrets/store.ts)
+    const secretBindingSchema: z.ZodObject<{
+        origins: z.ZodArray<z.ZodString>;
+        placement: z.ZodEnum<{
+            "api-key": "api-key";
+            "private-token": "private-token";
+            "x-access-token": "x-access-token";
+            "x-api-key": "x-api-key";
+            "x-auth-token": "x-auth-token";
+            bearer: "bearer";
+            token: "token";
+        }>;
+    }, z.core.$strict>;
   summaries (packages/ui-server/src/brain/turn-journal.ts)
     function summaries(turnIds: readonly string[]): Map<string, TurnJournalSummary>;
   summary (packages/ui-server/src/brain/turn-journal.ts)

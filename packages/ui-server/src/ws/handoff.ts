@@ -37,6 +37,7 @@
  */
 import { stat } from "node:fs/promises";
 import {
+  HANDOFF_UNANSWERED_NOTE,
   composeHandoffText,
   composeRetriedHandoffText,
   HANDOFF_MAX_CHARS,
@@ -607,6 +608,8 @@ export async function startHandoff(
         sourceSessionId: handoff.sourceSessionId,
         onNamed: (sessionId) => {
           entry.sessionId = sessionId;
+          // A question the source deferred does not move with it (#5691): its card ends there.
+          coordinator.endAwaitingAsks(handoff.sourceSessionId);
           // The destination's own message references, so its turns may read the originals it was sent, and a
           // deleted source no longer protects them (#5708). Submitted before any tool call can ask for a read; a
           // read or Retry that finds one missing writes it again first (`restoreCarriedReferences`).
@@ -1006,7 +1009,15 @@ export async function prepareHandoff(
           : { state: "cancelled", runId, ...(costUsd !== undefined ? { costUsd } : {}) },
       );
     }
-    const summary = text.trim().slice(0, HANDOFF_MAX_CHARS);
+    // A question the source still awaits an answer to does not move with the
+    // handoff (#5691): the draft says so, in fixed words that quote nothing.
+    const unanswered = coordinator
+      .awaitingAsks()
+      .some((awaiting) => awaiting.sessionId === msg.sourceSessionId);
+    const note = unanswered ? `\n\n${HANDOFF_UNANSWERED_NOTE}` : "";
+    const summary = text.trim()
+      ? `${text.trim().slice(0, HANDOFF_MAX_CHARS - note.length)}${note}`
+      : "";
     if (failed || !summary) {
       outcome = "error";
       // `failed` is the backend's own text, which can repeat what the model read: a source chat that holds Google

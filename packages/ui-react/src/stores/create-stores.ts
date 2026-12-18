@@ -12,6 +12,7 @@ import { createPrincipalStore } from "./principal-state.js";
 import { createInboxStore } from "./inbox-state.js";
 import { createMaskStore } from "./mask-state.js";
 import { createMarkupStore } from "./markup-state.js";
+import { createSecretRequestStore } from "./secret-request-state.js";
 import { createShareStore } from "./share-state.js";
 import { createHandoffStore } from "./handoff-state.js";
 import { createFollowUpStore } from "./follow-up-state.js";
@@ -43,6 +44,8 @@ export function createBrainStores(env: StoreEnvironment) {
     principal: createPrincipalStore(env),
     mask: createMaskStore(),
     markup: createMarkupStore(),
+    /** Open secret capture cards (#5703); never a value. */
+    secrets: createSecretRequestStore(),
     share: createShareStore(),
     handoff,
     followUp: createFollowUpStore(),

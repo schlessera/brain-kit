@@ -55,14 +55,6 @@ export const ALLOWLIST: CycleAllowlistEntry[] = [
     reason:
       "permanent: mutual recursion by design; each module reads the other only inside function bodies",
   },
-  {
-    files: [
-      "packages/ui-react/src/components/chat/brain-markdown.tsx",
-      "packages/ui-react/src/components/chat/share-block.tsx",
-    ],
-    reason:
-      "permanent: mutual recursion by design; a share block renders markdown and markdown renders share blocks, inside components",
-  },
 
   // #2530 cuts the worker-runtime cycle in the host runtime (moved from ui-sdk by #5256).
   {

@@ -1,3 +1,4 @@
+import { lazySchema } from "../lazy-schema.js";
 /**
  * The `google` governance policy block (plan §5, #4204): its strict schema,
  * its bounds and defaults, and the resolved block the decision function reads.
@@ -62,7 +63,7 @@ export type GoogleReadMode = "deny" | "allow";
 export type GoogleReversibleMode = "deny" | "ask" | "allow";
 export type GoogleIrreversibleMode = "deny" | "ask";
 
-export const GOOGLE_CLASS_MODES = Object.freeze({
+export const GOOGLE_CLASS_MODES = /* @__PURE__ */ Object.freeze({
   read: ["deny", "allow"],
   reversible: ["deny", "ask", "allow"],
   irreversible: ["deny", "ask"],
@@ -73,7 +74,7 @@ export const GOOGLE_CLASS_MODES = Object.freeze({
 });
 
 /** The bounds of every list and number in the block. */
-export const GOOGLE_POLICY_BOUNDS = Object.freeze({
+export const GOOGLE_POLICY_BOUNDS = /* @__PURE__ */ Object.freeze({
   /** Entries in `gmail.send_to`. */
   sendTo: 256,
   /** Label ids in `gmail.hidden_labels`. */
@@ -106,31 +107,37 @@ function googleAccountRefusal(
 export const isGoogleAccountAddress = (value: unknown): value is string =>
   googleAccountRefusal(value) === null;
 
-const accountAddress = z.string().superRefine((account, context) => {
-  const refusal = googleAccountRefusal(account);
-  if (refusal === null) return;
-  context.addIssue({
-    code: "custom",
-    message:
-      refusal === "auto"
-        ? "auto is refused: name the one connected account by its address"
-        : `Use the connected account's address, such as odysseus@example.com: one plain address, with no display name, alias or list (refused: ${refusal})`,
-  });
-});
-
-const sendToEntry = z.string().superRefine((entry, context) => {
-  const parsed = parseGoogleAllowListEntry(entry);
-  if (!parsed.ok)
+const accountAddress = /* @__PURE__ */ lazySchema(() =>
+  z.string().superRefine((account, context) => {
+    const refusal = googleAccountRefusal(account);
+    if (refusal === null) return;
     context.addIssue({
       code: "custom",
-      message: `Use self, *@domain for exactly one domain, or one plain address (refused: ${parsed.reason})`,
+      message:
+        refusal === "auto"
+          ? "auto is refused: name the one connected account by its address"
+          : `Use the connected account's address, such as odysseus@example.com: one plain address, with no display name, alias or list (refused: ${refusal})`,
     });
-});
+  }),
+);
 
-const hiddenLabel = z
-  .string()
-  .max(80)
-  .refine(isGmailLabelId, "Use a Gmail label id (INBOX, Label_123, …), never a label name");
+const sendToEntry = /* @__PURE__ */ lazySchema(() =>
+  z.string().superRefine((entry, context) => {
+    const parsed = parseGoogleAllowListEntry(entry);
+    if (!parsed.ok)
+      context.addIssue({
+        code: "custom",
+        message: `Use self, *@domain for exactly one domain, or one plain address (refused: ${parsed.reason})`,
+      });
+  }),
+);
+
+const hiddenLabel = /* @__PURE__ */ lazySchema(() =>
+  z
+    .string()
+    .max(80)
+    .refine(isGmailLabelId, "Use a Gmail label id (INBOX, Label_123, …), never a label name"),
+);
 
 const count = (max: number) => z.number().int().min(0).max(max);
 
@@ -139,76 +146,80 @@ const count = (max: number) => z.number().int().min(0).max(max);
  * operation's base class here rather than per key, so the error names the
  * operation and the rule.
  */
-const operations = z
-  .partialRecord(
-    z.enum(GOOGLE_OPERATIONS, {
-      error: "Use an operation id from the Google catalog, such as gmail.modify",
-    }),
-    z.enum(GOOGLE_POLICY_MODES),
-  )
-  .superRefine((overrides, context) => {
-    for (const [operation, mode] of Object.entries(overrides) as [
-      GoogleOperation,
-      GooglePolicyMode,
-    ][]) {
-      const base = GOOGLE_OPERATION_SPECS[operation].base;
-      if ((GOOGLE_CLASS_MODES[base] as readonly string[]).includes(mode)) continue;
-      context.addIssue({
-        code: "custom",
-        path: [operation],
-        message:
-          base === "irreversible"
-            ? `${operation} is irreversible: use deny or ask (an irreversible call always asks)`
-            : `${operation} is a read: use deny or allow (a read has no card to ask with)`,
-      });
-    }
-  });
-
-export const GooglePolicySchema = z.strictObject({
-  enabled: z.boolean().optional(),
-  account: accountAddress.optional(),
-  services: z
-    .array(
-      z.enum(GOOGLE_SERVICES, {
-        error: `Use a service with Google operations: ${GOOGLE_SERVICES.join(", ")}`,
+const operations = /* @__PURE__ */ lazySchema(() =>
+  z
+    .partialRecord(
+      z.enum(GOOGLE_OPERATIONS, {
+        error: "Use an operation id from the Google catalog, such as gmail.modify",
       }),
+      z.enum(GOOGLE_POLICY_MODES),
     )
-    .max(GOOGLE_SERVICES.length * 4)
-    .optional(),
-  modes: z
-    .strictObject({
-      read: z
-        .enum(GOOGLE_CLASS_MODES.read, {
-          error: "Use deny or allow: a read has no card to ask with",
-        })
-        .optional(),
-      reversible: z.enum(GOOGLE_CLASS_MODES.reversible).optional(),
-      irreversible: z
-        .enum(GOOGLE_CLASS_MODES.irreversible, {
-          error: "Use deny or ask: an irreversible call always asks, so allow is not accepted",
-        })
-        .optional(),
-    })
-    .optional(),
-  operations: operations.optional(),
-  gmail: z
-    .strictObject({
-      send_to: z.array(sendToEntry).max(GOOGLE_POLICY_BOUNDS.sendTo).optional(),
-      max_recipients: count(GOOGLE_POLICY_BOUNDS.maxRecipients).optional(),
-      hidden_labels: z.array(hiddenLabel).max(GOOGLE_POLICY_BOUNDS.hiddenLabels).optional(),
-    })
-    .optional(),
-  calendar: z
-    .strictObject({ invite: z.array(sendToEntry).max(GOOGLE_POLICY_BOUNDS.sendTo).optional() })
-    .optional(),
-  standalone: z.strictObject({ reversible: z.enum(["deny", "allow"]).optional() }).optional(),
-  limits: z
-    .strictObject({
-      items_per_call: count(GOOGLE_POLICY_BOUNDS.itemsPerCall).optional(),
-      reversible_per_turn: count(GOOGLE_POLICY_BOUNDS.reversiblePerTurn).optional(),
-    })
-    .optional(),
-});
+    .superRefine((overrides, context) => {
+      for (const [operation, mode] of Object.entries(overrides) as [
+        GoogleOperation,
+        GooglePolicyMode,
+      ][]) {
+        const base = GOOGLE_OPERATION_SPECS[operation].base;
+        if ((GOOGLE_CLASS_MODES[base] as readonly string[]).includes(mode)) continue;
+        context.addIssue({
+          code: "custom",
+          path: [operation],
+          message:
+            base === "irreversible"
+              ? `${operation} is irreversible: use deny or ask (an irreversible call always asks)`
+              : `${operation} is a read: use deny or allow (a read has no card to ask with)`,
+        });
+      }
+    }),
+);
+
+export const GooglePolicySchema = /* @__PURE__ */ lazySchema(() =>
+  z.strictObject({
+    enabled: z.boolean().optional(),
+    account: accountAddress.optional(),
+    services: z
+      .array(
+        z.enum(GOOGLE_SERVICES, {
+          error: `Use a service with Google operations: ${GOOGLE_SERVICES.join(", ")}`,
+        }),
+      )
+      .max(GOOGLE_SERVICES.length * 4)
+      .optional(),
+    modes: z
+      .strictObject({
+        read: z
+          .enum(GOOGLE_CLASS_MODES.read, {
+            error: "Use deny or allow: a read has no card to ask with",
+          })
+          .optional(),
+        reversible: z.enum(GOOGLE_CLASS_MODES.reversible).optional(),
+        irreversible: z
+          .enum(GOOGLE_CLASS_MODES.irreversible, {
+            error: "Use deny or ask: an irreversible call always asks, so allow is not accepted",
+          })
+          .optional(),
+      })
+      .optional(),
+    operations: operations.optional(),
+    gmail: z
+      .strictObject({
+        send_to: z.array(sendToEntry).max(GOOGLE_POLICY_BOUNDS.sendTo).optional(),
+        max_recipients: count(GOOGLE_POLICY_BOUNDS.maxRecipients).optional(),
+        hidden_labels: z.array(hiddenLabel).max(GOOGLE_POLICY_BOUNDS.hiddenLabels).optional(),
+      })
+      .optional(),
+    calendar: z
+      .strictObject({ invite: z.array(sendToEntry).max(GOOGLE_POLICY_BOUNDS.sendTo).optional() })
+      .optional(),
+    standalone: z.strictObject({ reversible: z.enum(["deny", "allow"]).optional() }).optional(),
+    limits: z
+      .strictObject({
+        items_per_call: count(GOOGLE_POLICY_BOUNDS.itemsPerCall).optional(),
+        reversible_per_turn: count(GOOGLE_POLICY_BOUNDS.reversiblePerTurn).optional(),
+      })
+      .optional(),
+  }),
+);
 export type GooglePolicyInput = z.output<typeof GooglePolicySchema>;
 
 /** The resolved block: every field present, defaults filled in. */
@@ -235,7 +246,7 @@ export interface GooglePolicy {
  * sending needs a `send_to` entry. The modes read, ask and ask; standalone
  * writes are denied.
  */
-export const GOOGLE_POLICY_DEFAULTS: Readonly<GooglePolicy> = Object.freeze({
+export const GOOGLE_POLICY_DEFAULTS: Readonly<GooglePolicy> = /* @__PURE__ */ Object.freeze({
   enabled: false,
   account: null,
   services: [],

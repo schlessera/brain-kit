@@ -71,6 +71,7 @@ export function createAuthLock(
           activeSessionId: null,
           turnRetries: {},
           stateRoomPreferences: {},
+          longChatDismissals: {},
         });
       if (name === "trackers")
         Object.assign(store.getInitialState(), { records: {}, evidence: {}, principalKey: null });
@@ -151,6 +152,8 @@ export function createAuthLock(
         if (disposed || !restored || generation !== epoch || state.getState().phase !== "restoring")
           return false;
         lifecycle.restore();
+        // Dropped from memory at the lock, still saved for this account.
+        root.stores.chat.getState().restoreLongChatDismissals();
         transition = null;
         dropped = false;
         lockedKey = null;

@@ -27,6 +27,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { TurnError } from "../../src/components/chat/turn-error.js";
 import { HandoffSheet } from "../../src/components/chat/handoff-sheet.js";
 import { HandoffCard, sentAtLabel } from "../../src/components/chat/handoff-links.js";
+import { StateRoomNotice } from "../../src/components/chat/state-room-notice.js";
 import { retryLength } from "../../src/components/chat/handoff-sheet.js";
 import { failedAsk, withoutFailedAsk } from "../../src/lib/handoff.js";
 import { clockTime } from "../../src/lib/format-time.js";
@@ -206,6 +207,51 @@ describe("opening the review", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ providerId: "claude", handoff: { sourceSessionId: "src" } });
     expect(sent[0]!.sessionId).toBeUndefined();
+  });
+
+  test("the long-chat notice opens the review on the source profile and starts a linked chat; the source is unchanged (#5695)", async () => {
+    const { root, socket } = setup({ summarize: false });
+    Object.assign(root.api, { status: async () => ({}) });
+    act(() =>
+      root.stores.provider.setState({
+        available: [
+          { id: "codex", label: "Codex", backendId: "pi" },
+          { id: "sonnet", label: "Claude Sonnet", backendId: "claude" },
+          { id: "claude", label: "Claude Opus", backendId: "claude" },
+        ],
+      }),
+    );
+    act(() =>
+      root.stores.chat.getState().setContextSize("src", {
+        promptTokens: 720_000,
+        baselineTokens: 82_000,
+        observedAt: Date.now(),
+      }),
+    );
+    const source = root.stores.chat.getState().buffers.src!.messages;
+    render(
+      <BrainUiProvider root={root}>
+        <StateRoomNotice onDismissFocus={() => {}} />
+      </BrainUiProvider>,
+    );
+    expect(document.querySelector('[data-long-chat-notice="size"]')?.textContent).toContain(
+      "re-reads about 720K tokens with every message",
+    );
+    fireEvent.click(screen.q.getByRole("button", { name: "Continue in a new conversation" }));
+    await flush();
+    expect(root.stores.handoff.getState().sheet).toMatchObject({
+      sourceSessionId: "src",
+      preferSourceProfile: true,
+    });
+    expect((screen.q.getByRole("combobox") as HTMLSelectElement).value).toBe("claude");
+    fireEvent.click(start());
+    const sent = socket.frames().filter((f) => f.type === "chat_message");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ providerId: "claude", handoff: { sourceSessionId: "src" } });
+    expect(sent[0]!.sessionId).toBeUndefined();
+    expect(root.stores.chat.getState().buffers.src!.messages, "the source is untouched").toBe(
+      source,
+    );
   });
 
   test("a single-backend host can start a reviewed handoff on its own profile", async () => {
@@ -633,7 +679,12 @@ describe("carrying the source's attachments (#5708)", () => {
   );
   const permit = file("22222222-2222-4222-8222-222222222222", "aeolus-permit.pdf", "pdf", "pdf");
   // A kind and reader this client does not know yet, as a later host might report them.
-  const chart = file("33333333-3333-4333-8333-333333333333", "star-chart.xyz", "document", "docx");
+  const chart = file(
+    "33333333-3333-4333-8333-333333333333",
+    "star-chart.xyz",
+    "spreadsheet",
+    "xlsx",
+  );
   const scratch = file("44444444-4444-4444-8444-444444444444", "scratch-notes.txt", "text", "text");
 
   /**

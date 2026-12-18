@@ -7,7 +7,7 @@ import { Icon } from "../primitives/Icon.js";
 import { Label } from "../primitives/Label.js";
 import { Surface } from "../primitives/Surface.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import {
   ADDRESS,
   ActionWords,

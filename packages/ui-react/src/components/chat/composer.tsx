@@ -1,11 +1,11 @@
 import { noteTurnSend } from "../../ws-client/turn-clock.js";
 import { useStore } from "zustand";
-import { ConversationUnassigned } from "../voice/conversation-unassigned.js";
 import { ConversationField } from "../voice/conversation-field.js";
 import { Button, Callout, InlineToast, VoiceNotice } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
   memo,
+  useMemo,
   useState,
   useRef,
   useEffect,
@@ -13,6 +13,7 @@ import {
   useImperativeHandle,
   useReducer,
   type Ref,
+  type RefObject,
 } from "react";
 import { resolveThinkingLevel } from "@schlessera/brain-ui-sdk/internal/client";
 import {
@@ -30,23 +31,123 @@ import {
   validateAttachments,
   type PendingAttachment,
 } from "../../lib/image-attachments.js";
-import { ShareIntake } from "./share-card.js";
-import { CommandPalette, exactCommand, matchCommands } from "./command-palette.js";
+import { getShareStore } from "@schlessera/brain-ui-sdk/share-target";
+import { useShareStore } from "../../stores/share-store.js";
+import { accountPartition } from "../../lib/local-partitions-types.js";
+
+const LazyShareIntake = eagerLazyChunk(() =>
+  import("./share-card.js").then((m) => ({ default: m.ShareIntake })),
+);
+
+function hasShareLaunchSignal(): boolean {
+  if (typeof window === "undefined") return false;
+  const search = window.location.search;
+  if (search.includes("share=") || search.includes("share_error=")) return true;
+  try {
+    const raw = localStorage.getItem("brain-share-claims");
+    if (!raw) return false;
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.some((v) => typeof v === "string");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Signal-driven gate for `ShareIntake`: only loads the share review card and
+ * intake hook when a share launch parameter, stored claim, queued share,
+ * service-worker IndexedDB stash item, or account-partition review record
+ * exists. Mirrors `useShareIntake`'s 1 s survivor scan so a focused survivor
+ * tab still picks up shares abandoned by closed tabs or stashed by the SW.
+ */
+function ShareIntakeGate() {
+  const root = useBrainUiRoot();
+  const active = useShareStore((s) => s.queue.length > 0 || s.error !== null);
+  const account = useConnectionStore((s) => s.accountKey);
+  const [needed, setNeeded] = useState(() => active || hasShareLaunchSignal());
+  const ready = needed || active;
+  useEffect(() => {
+    if (ready) return;
+    if (hasShareLaunchSignal()) {
+      const id = setTimeout(() => setNeeded(true), 0);
+      return () => clearTimeout(id);
+    }
+    if (!account) return;
+    const partitions = root.partitions;
+    let cancelled = false;
+    let checking = false;
+    const check = () => {
+      if (cancelled || checking) return;
+      if (hasShareLaunchSignal()) {
+        setNeeded(true);
+        return;
+      }
+      checking = true;
+      const partitionCheck = partitions
+        ? partitions
+            .open(accountPartition(account))
+            .list("share:review:")
+            .then(
+              (rows) => rows.length > 0,
+              () => false,
+            )
+        : Promise.resolve(false);
+      const stashCheck =
+        typeof indexedDB !== "undefined"
+          ? getShareStore()
+              .list()
+              .then(
+                (items) => items.length > 0,
+                () => false,
+              )
+          : Promise.resolve(false);
+      void Promise.all([partitionCheck, stashCheck]).then(([hasReview, hasStash]) => {
+        checking = false;
+        if (!cancelled && (hasReview || hasStash)) setNeeded(true);
+      });
+    };
+    check();
+    const timer = window.setInterval(check, 1000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [ready, account, root]);
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
+  if (!ready) return null;
+  return (
+    <LazyChunkBoundary
+      label="share-intake"
+      message="Couldn’t load shared items for review. Nothing was sent — retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyShareIntake />
+    </LazyChunkBoundary>
+  );
+}
+import { exactCommand, matchCommandEntries } from "./command-registry.js";
 import { ComposerView } from "./composer-view.js";
 import { ComposerMic } from "./composer-mic.js";
-import { RecordingsTray } from "../voice/recordings-tray.js";
-import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
 import {
   DictationCapture,
   DictationNotices,
   useDictationCapturing,
 } from "../voice/dictation-field.js";
-import { useDictation } from "../../voice/use-dictation.js";
+import { useDictationCore } from "../../voice/use-dictation-core.js";
 import {
   dictationTarget,
   loadDiscovery,
   providerShortLabel,
 } from "../../voice/dictation-providers.js";
+import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
+import { ConversationUnassigned } from "../voice/conversation-unassigned.js";
+import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
+import { CommandPalette } from "./command-palette.js";
 import { useLocalCapture, useLocalCaptureSupport } from "../../voice/use-local-capture.js";
 import { useVoiceStore } from "../../voice/voice-store.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
@@ -74,19 +175,83 @@ import {
   type ComposerSnapshot,
   type DraftFile,
 } from "../../stores/draft-state.js";
-import { focusOldestSnapshot } from "./outgoing-snapshots.js";
 import { insertSuggestion } from "../../lib/answer-suggestions.js";
 import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-entry.js";
 import { DraftIndicator } from "./draft-indicator.js";
+import { focusOldestSnapshot } from "./outgoing-snapshots.js";
 import { WorkerHostNotice } from "./worker-host-notice.js";
 import { useSessionProfile } from "../../hooks/use-session-profile.js";
-import { useChatProfileSlot } from "./chat-policy.js";
+import { useChatProfileSlot } from "./chat-policy-state.js";
 import { useLocalWorkStatus, useWorkRestore } from "../../hooks/use-local-work.js";
+
+const EMPTY_QUEUED_FILES: readonly never[] = [];
+const EMPTY_FRAME_PLACEMENT = new Map<
+  string,
+  ReturnType<typeof placeFrames> extends Map<string, infer V> ? V : never
+>();
+
+function deepEqualFacts(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEqualFacts(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const aKeys = Object.keys(a as Record<string, unknown>);
+  const bKeys = Object.keys(b as Record<string, unknown>);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i++) {
+    const k = aKeys[i]!;
+    if (
+      !Object.hasOwn(b as Record<string, unknown>, k) ||
+      !deepEqualFacts((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
+    )
+      return false;
+  }
+  return true;
+}
 
 /** The hint when the work context could not be written to this device (#1014). */
 const LOCAL_SAVE_FAILED = "Couldn't save your draft on this device.";
 /** Open other version opened a version that has no live chat (#4567). */
 const UNATTACHED_HINT = "Other version · not in a chat yet";
+
+const LazyRecordingsTray = eagerLazyChunk(() =>
+  import("../voice/recordings-tray.js").then((m) => ({ default: m.RecordingsTray })),
+);
+
+function ConversationUnassignedGate({ onReview }: { onReview: () => void }) {
+  const root = useBrainUiRoot();
+  const active = useStore(
+    root.connection.conversation.state,
+    (s) => s.unassigned.length > 0 || s.unassignedWork,
+  );
+  if (!active) return null;
+  return <ConversationUnassigned onReview={onReview} />;
+}
+
+function RecordingsTrayGate({
+  composerRef,
+  onAccepted,
+}: {
+  composerRef: RefObject<HTMLDivElement | null>;
+  onAccepted: () => void;
+}) {
+  const root = useBrainUiRoot();
+  const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
+  if (!root.recordings) return null;
+  return (
+    <LazyChunkBoundary
+      label="recordings-tray"
+      message="Couldn’t load saved recordings. Retry when back online."
+      resetKeys={[wsOnline]}
+    >
+      <LazyRecordingsTray composerRef={composerRef} onAccepted={onAccepted} />
+    </LazyChunkBoundary>
+  );
+}
 
 /**
  * The composer — everything below the transcript: draft text, attachments,
@@ -162,15 +327,26 @@ export const Composer = memo(function Composer({
   // editable, and nothing is sent into a conversation the reader cannot see.
   const restorePhase = useChatStore((s) => restorationOf(s)?.phase ?? null);
   // The draft this view shows (D52 §5): its session's, or the new chat's.
+  // Subscribe only to coarse/structural draft facts here so ordinary typing
+  // re-renders the isolated text input instead of the entire composer tree.
   const draftId = useRootStore("drafts", (s) => s.idFor(sessionId));
-  const draft = useRootStore("drafts", (s) => s.drafts[draftId]);
-  const input = draft?.text ?? "";
-  const attachments = draft?.attachments ?? NO_ATTACHMENTS;
-  const draftFiles = draft?.files ?? NO_FILES;
+  const hasText = useRootStore("drafts", (s) => Boolean((s.drafts[draftId]?.text ?? "").trim()));
+  const slashFilter = useRootStore("drafts", (s) => {
+    const text = s.drafts[draftId]?.text ?? "";
+    return text.startsWith("/") ? text.slice(1) : null;
+  });
+  const attachments = useRootStore(
+    "drafts",
+    (s) => s.drafts[draftId]?.attachments ?? NO_ATTACHMENTS,
+  );
+  const draftFiles = useRootStore("drafts", (s) => s.drafts[draftId]?.files ?? NO_FILES);
   // The draft's content is the revision the host acknowledged, file bindings included.
-  const draftClean =
-    !!draft && draft.host !== null && draft.host.edit === draft.edit && draft.conflict === null;
-  const draftFailure = draft?.failure ?? null;
+  const draftClean = useRootStore("drafts", (s) => {
+    const d = s.drafts[draftId];
+    return !!d && d.host !== null && d.host.edit === d.edit && d.conflict === null;
+  });
+  const draftFailure = useRootStore("drafts", (s) => s.drafts[draftId]?.failure ?? null);
+  const readInput = () => root.stores.drafts.getState().drafts[draftId]?.text ?? "";
   // Typing while a Send's snapshot is unacknowledged goes into the draft as
   // always (#4567): a refusal gives the snapshot's text back ahead of it, on
   // its own line (`snapshotsRefused`), so nothing typed is ever dropped.
@@ -209,13 +385,24 @@ export const Composer = memo(function Composer({
       }),
     [root],
   );
+  const restoreSelectionText = useRootStore("drafts", (s) =>
+    restoreSelection && restoreSelection.draftId === draftId
+      ? (s.drafts[draftId]?.text ?? "")
+      : null,
+  );
   useLayoutEffect(() => {
     const work = root.localWork;
-    if (!work || !restoreSelection || restoreSelection.draftId !== draftId) return;
+    if (
+      !work ||
+      !restoreSelection ||
+      restoreSelection.draftId !== draftId ||
+      restoreSelectionText === null
+    )
+      return;
     const field = frameRef.current?.querySelector("textarea");
-    if (!field || field.value !== input) return;
+    if (!field || field.value !== restoreSelectionText) return;
     const { start, end } = restoreSelection;
-    if (end <= input.length && start <= end) {
+    if (end <= restoreSelectionText.length && start <= end) {
       if (restoreFocus === "composer") field.focus({ preventScroll: true });
       field.setSelectionRange(start, end);
     }
@@ -223,7 +410,7 @@ export const Composer = memo(function Composer({
       selection: null,
       ...(restoreFocus === "composer" ? { focusId: null } : {}),
     });
-  }, [root, restoreSelection, restoreFocus, draftId, input]);
+  }, [root, restoreSelection, restoreFocus, draftId, restoreSelectionText]);
   const [lastPrompt, setLastPrompt] = useState("");
   const [effort, setEffort] = useState<DraftEffort>({ key: null });
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
@@ -286,7 +473,13 @@ export const Composer = memo(function Composer({
     };
   }, [fileEntry]);
   // A held snapshot's uploads are that message's (#3155): the composer neither shows nor waits for them.
-  const queuedFiles = fileQueue.files.filter((item) => !item.snapshotId);
+  const queuedFiles = useMemo(
+    () =>
+      fileQueue.files.length === 0
+        ? (EMPTY_QUEUED_FILES as typeof fileQueue.files)
+        : fileQueue.files.filter((item) => !item.snapshotId),
+    [fileQueue.files],
+  );
   // The host keeps outgoing snapshots: Send is one durable snapshot (rev 5 §2).
   const snapshotsOn = useRootStore("drafts", (s) => s.snapshotsOn);
   const outgoingFull = useRootStore("drafts", (s) =>
@@ -338,9 +531,14 @@ export const Composer = memo(function Composer({
 
   const isStreaming = useChatStore((s) => activeChat(s).isStreaming);
   // A conversation with a settled reply can be continued on another backend (#61).
-  const hasSettledTurn = useChatStore((s) =>
-    activeChat(s).messages.some((m) => m.role === "assistant" && !m.isStreaming),
-  );
+  const hasSettledTurn = useChatStore((s) => {
+    const msgs = activeChat(s).messages;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i]!;
+      if (m.role === "assistant" && !m.isStreaming) return true;
+    }
+    return false;
+  });
   const handoffEntry = useHandoffEntry(sessionId, hasSettledTurn);
   const wsStatus = useConnectionStore((s) => s.wsStatus);
   // Image originals' frames (#3155): page state the chips and Send read.
@@ -352,11 +550,15 @@ export const Composer = memo(function Composer({
     if (wsStatus !== "connected") return;
     for (const f of draftFiles) if (f.lineage === draftId) ensureFrame(root, f.file);
   }, [root, draftFiles, draftId, wsStatus]);
-  const framePlacement = placeFrames(
-    draftFiles.filter((f) => f.lineage === draftId).map((f) => f.file),
-    (id) => frameOf(root, id),
-    attachments,
-  );
+  const framePlacement = useMemo(() => {
+    void frameVersion;
+    if (draftFiles.length === 0 && attachments.length === 0) return EMPTY_FRAME_PLACEMENT;
+    return placeFrames(
+      draftFiles.filter((f) => f.lineage === draftId).map((f) => f.file),
+      (id) => frameOf(root, id),
+      attachments,
+    );
+  }, [draftFiles, draftId, root, attachments, frameVersion]);
   // The browser's own word on the network, for the draft indicator's offline state (#3155).
   const [browserOnline, setBrowserOnline] = useState(
     () => typeof navigator === "undefined" || navigator.onLine !== false,
@@ -391,12 +593,25 @@ export const Composer = memo(function Composer({
   const profileSlot = useChatProfileSlot();
   const publishProfile = profileSlot?.publish;
   const profileActions = useRef(sessionProfile);
-  profileActions.current = sessionProfile;
-  const { onProfile: _onProfile, ...profileFacts } = sessionProfile.chat;
-  const profileKey = JSON.stringify(profileFacts);
+  const lastPublishedFacts = useRef<Omit<typeof sessionProfile.chat, "onProfile"> | null>(null);
+  const lastPublishFn = useRef(publishProfile);
   useEffect(() => {
-    if (!publishProfile) return;
-    const facts = JSON.parse(profileKey) as Omit<typeof sessionProfile.chat, "onProfile">;
+    profileActions.current = sessionProfile;
+    if (!publishProfile) {
+      lastPublishedFacts.current = null;
+      lastPublishFn.current = publishProfile;
+      return;
+    }
+    const { onProfile: _onProfile, ...facts } = sessionProfile.chat;
+    if (
+      lastPublishFn.current === publishProfile &&
+      lastPublishedFacts.current !== null &&
+      deepEqualFacts(lastPublishedFacts.current, facts)
+    ) {
+      return;
+    }
+    lastPublishedFacts.current = facts;
+    lastPublishFn.current = publishProfile;
     publishProfile({
       chat: {
         ...facts,
@@ -404,8 +619,15 @@ export const Composer = memo(function Composer({
       },
       refresh: () => profileActions.current.refresh(),
     });
-  }, [publishProfile, profileKey]);
-  useEffect(() => () => publishProfile?.(null), [publishProfile]);
+  }, [publishProfile, sessionProfile]);
+  useEffect(
+    () => () => {
+      lastPublishedFacts.current = null;
+      lastPublishFn.current = undefined;
+      publishProfile?.(null);
+    },
+    [publishProfile],
+  );
   const chatRequestAck = useConnectionStore((s) => s.chatRequestAck);
   const followUpQueue = useConnectionStore((s) => s.followUpQueue);
   const vpnStatus = useConnectionStore((s) => s.vpnStatus);
@@ -433,14 +655,19 @@ export const Composer = memo(function Composer({
   // conversation, or repeat this one, so it waits (#942).
   // A new chat's first message held for review waits too: another send
   // from the same new chat could start a second conversation beside it.
-  const waiting = useRootStore("drafts", (s) =>
-    Object.values(s.sends).some(
-      (x) =>
+  const waiting = useRootStore("drafts", (s) => {
+    for (const k in s.sends) {
+      const x = s.sends[k]!;
+      if (
         x.sessionId === sessionId &&
         (x.state === "pending" || (sessionId === null && x.state === "unconfirmed")) &&
-        (sessionId !== null || s.sendDraftId(x.requestId) === draftId),
-    ),
-  );
+        (sessionId !== null || s.sendDraftId(x.requestId) === draftId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
   useEffect(() => {
     // Naming our accepted new conversation is not a conversation switch.
     // Carry a newer choice to its identity; consume only the sent choice.
@@ -505,14 +732,14 @@ export const Composer = memo(function Composer({
   const voiceMode = useVoiceStore((s) => s.mode);
   const reviewText = useVoiceStore((s) => s.reviewText);
   const clearReview = useVoiceStore((s) => s.clearReview);
-  const dictation = useDictation();
+  const dictation = useDictationCore(true);
   // Dc, D2 and D3–D5: the voice field stands in for the composer (#3694).
   const capturing = useDictationCapturing();
   // D6 (#3694): what a take heard joins the draft as plain editable text,
   // caret at the end. The draft this happened to is remembered, so its send
   // still reads as dictated and its mic says "Dictate more".
   const [dictatedDraft, setDictatedDraft] = useState<string | null>(null);
-  const dictated = dictatedDraft === draftId && input.trim() !== "";
+  const dictated = dictatedDraft === draftId && hasText;
   useLayoutEffect(() => {
     if (!reviewText) return;
     const heard = reviewText.trim();
@@ -639,15 +866,15 @@ export const Composer = memo(function Composer({
   // cost a second render pass on every single keystroke. Escape dismisses the
   // palette without clearing the draft; typing brings it back.
   const [paletteDismissed, setPaletteDismissed] = useState(false);
-  const showCommandPalette = input.startsWith("/") && !paletteDismissed;
+  const showCommandPalette = slashFilter !== null && !paletteDismissed;
   // The palette's active row (#1504): Enter runs it, the arrows move it, and
   // it returns to the first row whenever the filter changes.
   const [paletteIndex, setPaletteIndex] = useState(0);
-  const paletteMatches = showCommandPalette ? matchCommands(input.slice(1)) : [];
+  const paletteMatches = showCommandPalette ? matchCommandEntries(slashFilter) : [];
   const paletteActive = Math.min(paletteIndex, Math.max(paletteMatches.length - 1, 0));
   /** What Enter runs instead of sending: the active row, or a command typed in full. */
   const commandForEnter = (): string | null =>
-    paletteMatches[paletteActive]?.name ?? exactCommand(input);
+    paletteMatches[paletteActive]?.name ?? exactCommand(readInput());
 
   // An answer suggestion the reader took (#40, D50): merged into the draft,
   // never sent. The draft is kept byte for byte, the suggestion lands on its
@@ -662,8 +889,9 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!composerInsert) return;
     root.stores.chat.getState().clearComposerInsert(composerInsert.seq);
-    const hadDraft = Boolean(input.trim());
-    const next = insertSuggestion(input, composerInsert.text);
+    const currentText = readInput();
+    const hadDraft = Boolean(currentText.trim());
+    const next = insertSuggestion(currentText, composerInsert.text);
     setInput(next);
     if (next.startsWith("/")) setPaletteDismissed(true);
     setInsertNotice(hadDraft ? "Added below your draft" : "Added to the composer");
@@ -834,7 +1062,8 @@ export const Composer = memo(function Composer({
         ? heldSendOrigin.current.at
         : performance.now();
     // Dictated words are in the field by now (D6), so the field is the draft.
-    const text = input.trim();
+    const rawInput = readInput();
+    const text = rawInput.trim();
     const currentTracks = trackUploads.files;
     const currentQueued = fileQueue.files;
     const currentDraft = root.stores.drafts.getState().drafts[draftId];
@@ -1023,7 +1252,7 @@ export const Composer = memo(function Composer({
             : {}),
           message: snapshot,
         },
-        input,
+        rawInput,
       );
       if (draftRef) message.draftRef = draftRef;
       setPendingSend({ requestId, key: sessionId, effort });
@@ -1149,7 +1378,7 @@ export const Composer = memo(function Composer({
         pending.map((item) => item.id),
         snapshot.snapshotId,
       );
-    store.createSnapshot(draftId, sessionId, snapshot, input);
+    store.createSnapshot(draftId, sessionId, snapshot, readInput());
     setPendingSend({ requestId, key: sessionId, effort });
     endReview();
     setAttachErrors([]);
@@ -1406,7 +1635,7 @@ export const Composer = memo(function Composer({
   }, [liveNotice]);
 
   function handleRecall() {
-    if (lastPrompt && !input.trim()) {
+    if (lastPrompt && !readInput().trim()) {
       setInput(lastPrompt);
       setTimeout(focusField, 50);
     }
@@ -1424,7 +1653,7 @@ export const Composer = memo(function Composer({
   }
 
   const hasDraft = Boolean(
-    input.trim() ||
+    hasText ||
     attachments.length > 0 ||
     tracks.length > 0 ||
     queuedFiles.length > 0 ||
@@ -1523,9 +1752,12 @@ export const Composer = memo(function Composer({
             {/* Anything shared from the OS waits here for a tap. Above the
               composer, so it reads as something to act on rather than a
               notification that has already happened. */}
-            <ShareIntake />
+            <ShareIntakeGate />
 
-            <RecordingsTray composerRef={frameRef} onAccepted={() => setPaletteDismissed(true)} />
+            <RecordingsTrayGate
+              composerRef={frameRef}
+              onAccepted={() => setPaletteDismissed(true)}
+            />
             {recordingNotice && (
               <p role="status" className="mb-2 text-xs text-muted-foreground">
                 {recordingNotice}
@@ -1609,13 +1841,10 @@ export const Composer = memo(function Composer({
                     root.stores.ui.getState().openSettings("voice");
                   }}
                 />
-                {root.localCapture?.durable && (
-                  <LocalRecordingSheet
-                    open={localPhase === "recording" || localPhase === "stopping"}
-                    onStop={stopLocal}
-                    onDiscard={discardLocal}
-                  />
-                )}
+                {root.localCapture?.durable &&
+                  (localPhase === "recording" || localPhase === "stopping") && (
+                    <LocalRecordingSheet open onStop={stopLocal} onDiscard={discardLocal} />
+                  )}
               </>
             }
             captureNotice={captureNotice !== dismissedLocalNotice ? captureNotice : undefined}
@@ -1624,7 +1853,7 @@ export const Composer = memo(function Composer({
             micLabel={micLabel}
             micTip={micMode === "dictate" && voiceMode !== "dictate" && dictateLabel !== undefined}
             micUnavailable={dictationUnavailable}
-            value={input}
+            draftId={draftId}
             // The kit's `state` drives placeholder, hint and the trailing control
             // together (D37): streaming shows the stop, reconnecting keeps send
             // live, offline disables it and keeps the draft. While dictation
@@ -1690,7 +1919,7 @@ export const Composer = memo(function Composer({
             palette={
               showCommandPalette ? (
                 <CommandPalette
-                  filter={input.slice(1)}
+                  filter={slashFilter}
                   activeIndex={paletteActive}
                   onSelect={handleCommand}
                 />
@@ -1896,7 +2125,7 @@ export const Composer = memo(function Composer({
           )}
         </div>
       )}
-      <ConversationUnassigned onReview={() => queueMicrotask(focusField)} />
+      <ConversationUnassignedGate onReview={() => queueMicrotask(focusField)} />
     </>
   );
 });

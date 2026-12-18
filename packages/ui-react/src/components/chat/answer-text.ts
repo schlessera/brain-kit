@@ -14,8 +14,7 @@ import type { AskUserExchange } from "../../stores/chat-state.js";
 import { isSettledExchange } from "../../stores/chat-state.js";
 import type { AnswerDelivery, AnswerPayload } from "../../lib/answer-delivery/types.js";
 import { reaskMessage } from "./ask-user-typed.js";
-import { listReaskMessage } from "./ask-user-list-card.js";
-import { formReaskMessage, rankReaskMessage } from "./reask-text.js";
+import { formReaskMessage, listReaskMessage, rankReaskMessage } from "./reask-text.js";
 
 /**
  * The head a card's record carries while its answer is not confirmed: the

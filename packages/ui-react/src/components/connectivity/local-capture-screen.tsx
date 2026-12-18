@@ -5,7 +5,7 @@ import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import type { RecordingStore, Recording } from "../../lib/recordings.js";
 import { useLocalCapture } from "../../voice/use-local-capture.js";
 import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
-import { RecordingItem } from "../voice/recordings-tray.js";
+import { LocalRecordingItem } from "../voice/local-recording-item.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 
 export const LOCAL_CAPTURE_UNSUPPORTED =
@@ -242,13 +242,10 @@ function LocalCaptureArea({
           </h2>
           {removed && <p className="text-sm">{removed}</p>}
           {rows.map((row) => (
-            <RecordingItem
+            <LocalRecordingItem
               store={store}
               key={row.id}
               row={row}
-              offline
-              localOnly
-              onAccepted={() => {}}
               onDiscard={async () => {
                 await store.discard("unassigned", row.id);
                 focusRecord();

@@ -74,7 +74,7 @@ function formBackend(spec = SPEC, duplicate = false) {
           } catch (error) {
             duplicateError = error as Error;
           }
-        settled = { result: await pending };
+        settled = { result: (await pending) as AskUserFormResult };
       } catch (err) {
         settled = { error: err as Error };
       }

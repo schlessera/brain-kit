@@ -93,6 +93,7 @@ import type { GoogleLedger } from "@schlessera/brain-common/internal/google-ledg
 import type { GoogleToolsHost } from "./host.js";
 import type { AuthMode } from "../middleware/auth.js";
 import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
+import { googleFailureClass } from "./call-log.js";
 
 /**
  * What disconnect cannot reach, in every preview and answer: copies a model or voice provider holds, backups, exports,
@@ -333,7 +334,7 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
           unrecordedWrites = purged?.unrecordedWrites ?? 0;
           fence = purged?.fence ?? null;
         } catch (error) {
-          tell(`Google disconnect could not clear the host's memory: ${String(error)}`);
+          tell(`Google disconnect could not clear the host's memory: ${googleFailureClass(error)}`);
         }
         if (unrecordedWrites > 0)
           tell(

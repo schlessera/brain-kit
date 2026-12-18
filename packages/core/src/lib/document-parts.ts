@@ -35,9 +35,12 @@ interface ReadPartOptions {
    * Heading of the section to return, compared with each heading's visible
    * text (see `visibleText`) under Unicode canonical caseless matching. The
    * query is taken literally, not parsed as markdown. When two headings match,
-   * the first one wins.
+   * the first one wins. With no equal heading, a query that leads exactly one
+   * heading's text up to a boundary selects it (see `resolveSection`).
    */
   section?: string;
+  /** Select only a heading equal to `section`, never one it merely leads. */
+  exactSection?: boolean;
   /**
    * The threshold that switches to the outline: a result estimated above it
    * is replaced by the frontmatter and an outline. It is not a cap on the
@@ -51,6 +54,13 @@ interface ReadPartOptions {
 
 /** An unknown section. The message names every heading the document has. */
 export class SectionNotFoundError extends Error {}
+
+/**
+ * A section that leads several different headings and equals none. A
+ * {@link SectionNotFoundError}, so callers that map an unknown section map
+ * this too; the message names only the headings it leads.
+ */
+export class SectionAmbiguousError extends SectionNotFoundError {}
 
 /*
  * The slice of mdast this reads, typed structurally rather than through
@@ -157,6 +167,42 @@ function matchKey(text: string): string {
   return caseFold(text.replace(/\s+/g, " ").trim());
 }
 
+/** A code point that continues a label: a letter, a combining mark or a digit. */
+const LABEL_CONTINUES = /^[\p{L}\p{M}\p{N}]$/u;
+
+/**
+ * Which heading `section` selects (#5706). A heading whose match key equals
+ * the query's wins, the first of several. Otherwise the candidates are the
+ * headings whose key starts with the query's, compared by code point on the
+ * NFD keys, where the code point after it does not continue a label, unless
+ * the query itself ends in one that does not: so `J` leads `J. Raft` but not
+ * `Jobs`, `2` not `20.`, and `E` not `École`, whose NFD key continues with a
+ * combining mark. Candidates sharing one key select the first of them; more
+ * than one key is ambiguous. An empty query leads nothing.
+ */
+function resolveSection(
+  headings: LocatedHeading[],
+  section: string,
+  exact: boolean,
+): { index: number } | { candidates: number[] } {
+  const wanted = matchKey(section);
+  const keys = headings.map((h) => matchKey(h.text));
+  const equal = keys.indexOf(wanted);
+  if (equal !== -1 || exact || wanted === "") return { index: equal };
+  const lastIsLabel = LABEL_CONTINUES.test(Array.from(wanted).at(-1)!);
+  const candidates: number[] = [];
+  keys.forEach((key, i) => {
+    if (!key.startsWith(wanted)) return;
+    const next = key.codePointAt(wanted.length);
+    if (lastIsLabel && next !== undefined && LABEL_CONTINUES.test(String.fromCodePoint(next)))
+      return;
+    candidates.push(i);
+  });
+  if (candidates.length === 0) return { index: -1 };
+  if (new Set(candidates.map((i) => keys[i])).size === 1) return { index: candidates[0] };
+  return { candidates };
+}
+
 /** Offset in the body after the section opened by headings[i], or `end` when no later heading closes it. */
 function sectionEnd(headings: LocatedHeading[], i: number, end: number): number {
   for (let j = i + 1; j < headings.length; j++) {
@@ -181,8 +227,14 @@ export function readDocumentPart(text: string, opts: ReadPartOptions): string {
   let result = text;
 
   if (opts.section !== undefined) {
-    const wanted = matchKey(opts.section);
-    const i = headings.findIndex((h) => matchKey(h.text) === wanted);
+    const resolved = resolveSection(headings, opts.section, opts.exactSection === true);
+    if ("candidates" in resolved) {
+      const listed = resolved.candidates.map((c) => `"${headings[c].text}"`).join(", ");
+      throw new SectionAmbiguousError(
+        `section "${opts.section}" matches several headings: ${listed}`,
+      );
+    }
+    const i = resolved.index;
     if (i === -1) {
       const available = headings.map((h) => `"${h.text}"`).join(", ");
       throw new SectionNotFoundError(
@@ -251,8 +303,10 @@ export function createDocumentScopeReader(text: string): (section?: string) => D
     let end = body.length;
     let content = text;
     if (section !== undefined) {
-      const wanted = matchKey(section);
-      const i = all.findIndex((h) => matchKey(h.text) === wanted);
+      const resolved = resolveSection(all, section, false);
+      if ("candidates" in resolved)
+        throw new ScopeSectionAmbiguousError(resolved.candidates.map((c) => all[c].text));
+      const i = resolved.index;
       if (i === -1) throw new ScopeSectionNotFoundError(all.map((h) => h.text));
       end = sectionEnd(all, i, body.length);
       const start = all[i].start;
@@ -271,14 +325,24 @@ export function createDocumentScopeReader(text: string): (section?: string) => D
   };
 }
 
-/** An unknown section for {@link createDocumentScopeReader}, with the document's headings as data. */
+/**
+ * An unknown section for {@link createDocumentScopeReader}, with the headings
+ * as data: every heading the document has, or, for its
+ * {@link ScopeSectionAmbiguousError} subclass, only the ones the query leads.
+ */
 export class ScopeSectionNotFoundError extends SectionNotFoundError {
   constructor(readonly available: string[]) {
     super("section not found");
   }
 }
 
-/** The key two section queries share when they select the same heading. */
+/** A section that leads several different headings; `available` lists only those. */
+export class ScopeSectionAmbiguousError extends ScopeSectionNotFoundError {}
+
+/**
+ * The key two equal section queries share. Equal keys select the same
+ * heading; a label and the full heading it leads have different keys.
+ */
 export function sectionMatchKey(section: string): string {
   return matchKey(section);
 }

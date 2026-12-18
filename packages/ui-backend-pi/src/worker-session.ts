@@ -150,7 +150,9 @@ export async function openPiWorkerSession(
     : sessionPromptContext(sessionDir, backend.brainPath, sessionId);
   if (promptContext) {
     const calendarTools = !resumeId || promptContext.calendarRoster();
-    env = { ...env, caps: { ...env.caps, calendarTools } };
+    // The secret capture card (#5703): a new session lists it; one retained before it never does.
+    const secretTools = !resumeId || promptContext.secretTools();
+    env = { ...env, caps: { ...env.caps, calendarTools, secretTools } };
   }
   const observationStorage = {
     directory: join(sessionDir, "native-observations"),

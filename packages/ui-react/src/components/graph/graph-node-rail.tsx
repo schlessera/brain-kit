@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef } from "react";
+import { memo, useId, useMemo, useRef } from "react";
 import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
 import {
   ContactCard,
@@ -25,7 +25,7 @@ import { hopsLabel, useNodeActions } from "./use-node-actions.js";
  * corpus's — so the count is "edges drawn", and a truncated scene may hold
  * fewer than the node's degree. The card's facts carry the true degrees.
  */
-export function GraphNodeRail() {
+export const GraphNodeRail = memo(function GraphNodeRail() {
   const subgraph = useGraphStore((s) => s.subgraph);
   const selectedId = useGraphStore((s) => s.selectedId);
 
@@ -50,7 +50,7 @@ export function GraphNodeRail() {
       )}
     </aside>
   );
-}
+});
 
 function SelectedNode({ node }: { node: GraphNodePayload }) {
   const subgraph = useGraphStore((s) => s.subgraph)!;

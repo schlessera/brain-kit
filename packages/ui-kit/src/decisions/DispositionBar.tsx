@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 
 import { Button } from "../primitives/Button.js";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 /**
  * The answer row under a durable decision: one commit, then Later, then

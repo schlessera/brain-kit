@@ -12,7 +12,7 @@ import { Button } from "../primitives/Button.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
 import { Placeholder } from "../states/Placeholder.js";
-import { accent, color, font } from "../tokens.js";
+import { accent, color, font } from "../var-tokens.js";
 import { invisibleSegments, revealInvisibles, type InvisibleSegment } from "./reveal-invisibles.js";
 
 /**

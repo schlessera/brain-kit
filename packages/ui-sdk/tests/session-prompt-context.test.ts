@@ -29,6 +29,25 @@ test("the exact first append survives changed candidates and a reopened store", 
     "fixed\n  bytes\n",
   );
 });
+test("the secret capture card's membership stays with the first append (#5703)", () => {
+  // A session retained before the card: a later candidate that would list it changes nothing.
+  const prior = fixture().store;
+  prior().retainAppend("Odysseus keeps the old brief.", {}, true);
+  expect(prior().retainAppend("request_secret", {}, true, true)).toBe(
+    "Odysseus keeps the old brief.",
+  );
+  expect(prior().secretTools(), "SECRET_RETAINED_SESSION_KEEPS_ROSTER").toBe(false);
+  // A new session opened with it keeps it, whatever later candidates say.
+  const current = fixture().store;
+  current().retainAppend("Odysseus checks Ithaca.", {}, true, true);
+  current().retainAppend("Another brief");
+  expect(current().secretTools(), "SECRET_NEW_SESSION_ROSTER").toBe(true);
+  expect(current().calendarRoster()).toBe(true);
+  // A caller cannot overwrite the pin through the carried-keys door.
+  expect(() => current().retained(["secretTools"], () => ({ secretTools: undefined }))).toThrow(
+    "Session prompt context keeps its own fields",
+  );
+});
 test("Calendar roster membership stays with the first append, independent of custom wording", () => {
   const prior = fixture().store;
   prior().retainAppend("brain_google_calendar_read");
@@ -513,5 +532,74 @@ test("a once-per-chat key is matched as an own key, never an inherited one", () 
     ).toBe(true);
   expect(store().prepare("Sail", {}).text, "INHERITED_NAMES_DELIVERED").toContain(
     "toString: toString fact",
+  );
+});
+
+// #5690: a next-turn note (how the previous turn ended) rides the next turns
+// until one carrying it is acknowledged, then is gone; unlike a once-per-chat
+// fact the key is never latched, so a later stop's note uses it again.
+test("a next-turn note is delivered once, recognised on replay by ownership, and its key stays usable", () => {
+  const { store } = fixture();
+  const stopped =
+    "The owner stopped the previous turn. Do not resume the interrupted calls unless asked.";
+  // The facts were delivered on an earlier turn, so only the note is new.
+  store().acknowledge(store().prepare("Sail", FACTS).id);
+  store().queueNote("previousTurn", stopped);
+  const told = store().prepare("Row on", FACTS);
+  expect(told.text, "NOTE_IN_NEW_TAIL").toBe(`Row on${block([`previousTurn: ${stopped}`])}`);
+  // A send that was never acknowledged keeps it: the retry carries it again.
+  const retry = store().prepare("Row on", FACTS);
+  expect(retry.text, "UNACKNOWLEDGED_NOTE_RETRIED").toContain(`previousTurn: ${stopped}`);
+  store().acknowledge(retry.id, "native-row-on");
+  expect(store().userText("native-row-on", retry.text), "OWNED_NOTE_STRIPPED_ON_REPLAY").toBe(
+    "Row on",
+  );
+  // A user's own message that repeats the note's words is never stripped.
+  const lookalike = `Row on${block([`previousTurn: ${stopped}`])}`;
+  expect(store().userText("native-user-typed", lookalike), "LOOKALIKE_PRESERVED").toBe(lookalike);
+  const after = store().prepare("Anchor", FACTS);
+  expect(after.text, "NOTE_DELIVERED_ONCE").toBe("Anchor");
+  expect(after.text, "NO_WITHDRAWAL_NOTICE_FOR_NOTE").not.toContain("No current host notice");
+  store().acknowledge(after.id);
+  // A later stop in the same chat: the same key carries its own note.
+  store().queueNote("previousTurn", "The host stopped the previous turn.");
+  expect(store().prepare("Beach", FACTS).text, "KEY_NOT_LATCHED").toBe(
+    `Beach${block(["previousTurn: The host stopped the previous turn."])}`,
+  );
+});
+
+test("acknowledging a turn that carried an older note keeps a newer one pending, even in the same words", () => {
+  const { store } = fixture();
+  const stopped = "The owner stopped the previous turn.";
+  store().queueNote("previousTurn", stopped, "stop-1");
+  const carried = store().prepare("Sail", {});
+  // A second stop in the same words, before the first turn's acknowledgement.
+  store().queueNote("previousTurn", stopped, "stop-2");
+  store().acknowledge(carried.id);
+  // A fresh store reads the same file, as after a server restart.
+  expect(store().prepare("Row", {}).text, "NEWER_NOTE_SURVIVES").toBe(
+    `Row${block([`previousTurn: ${stopped}`])}`,
+  );
+});
+
+test("a note offered again after its delivery is not delivered twice", () => {
+  const { store } = fixture();
+  store().queueNote("previousTurn", "The host stopped the previous turn.", "stop-1");
+  store().acknowledge(store().prepare("Sail", {}).id);
+  // The host offers it again, as after a later turn whose backend call failed.
+  store().queueNote("previousTurn", "The host stopped the previous turn.", "stop-1");
+  expect(store().prepare("Row", {}).text, "DELIVERED_NOTE_NOT_REPEATED").toBe("Row");
+});
+
+// Review round 13 on #6403: notes are delivered in the order they were queued, so an earlier stop's note re-queued
+// before the latest one reads first, even when the latest key was already pending.
+test("notes are delivered in the order they were queued, a re-queued key last", () => {
+  const { store } = fixture();
+  store().queueNote("previousTurn", "NOTE-A", "stop-a");
+  store().prepare("Sail", {});
+  store().queueNote("earlierTurn1", "NOTE-A", "stop-a");
+  store().queueNote("previousTurn", "NOTE-B", "stop-b");
+  expect(store().prepare("Row", {}).text, "OLDEST_NOTE_FIRST").toBe(
+    `Row${block(["earlierTurn1: NOTE-A", "previousTurn: NOTE-B"])}`,
   );
 });

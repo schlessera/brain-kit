@@ -26,7 +26,13 @@ const saved = (id: string) => {
   const { dir, name } = sessionPromptContextLocation(process.env.CLAUDE_CONFIG_DIR!, brain, id);
   return readFileSync(join(dir, name), "utf8");
 };
-function assemble(sessionId?: string, inherited?: string, credential = false, hosted = true) {
+function assemble(
+  sessionId?: string,
+  inherited?: string,
+  credential = false,
+  hosted = true,
+  extra: Record<string, unknown> = {},
+) {
   return createClaudeSdkTurn({
     backend: { brainPath: brain },
     req: {
@@ -42,6 +48,7 @@ function assemble(sessionId?: string, inherited?: string, credential = false, ho
         areas: [],
         scratchAliasesRemoved: [],
       },
+      ...extra,
     } as never,
     profile: {
       id: "fixture",
@@ -154,6 +161,34 @@ test("settings refusals leave the saved prompt unchanged and correction recovers
       Object.keys(JSON.parse(saved(id)).turns),
       "CORRECTED_SETTINGS_PERSIST_ONE_RELEASED_PROMPT",
     ).toHaveLength(count + 1);
+  } finally {
+    await restored.finishWorker();
+  }
+});
+// Review round 3 on #6403: a pending host note is queued only as the prompt is released, so a settings refusal
+// persists nothing and the corrected turn carries the note.
+test("a settings refusal with a pending host note leaves the saved prompt unchanged", async () => {
+  const first = assemble(),
+    id = first.options.sessionId!;
+  await first.finishWorker();
+  const original = saved(id);
+  const hostNote = {
+    id: "voyage-stop",
+    text: "The owner stopped the previous turn. Do not resume the interrupted calls unless asked.",
+  };
+  const refused = assemble(id, undefined, false, true, { hostNote });
+  try {
+    expect(await Array.fromAsync(gate(refused, "true").prompt)).toEqual([]);
+    expect(saved(id), "SETTINGS_REFUSAL_NEVER_PERSISTS_HOST_NOTE").toBe(original);
+  } finally {
+    await refused.finishWorker();
+  }
+  const restored = assemble(id, undefined, false, true, { hostNote });
+  try {
+    const released = await Array.fromAsync(gate(restored, "false").prompt);
+    expect(JSON.stringify(released), "CORRECTED_TURN_CARRIES_HOST_NOTE").toContain(
+      `previousTurn: ${hostNote.text}`,
+    );
   } finally {
     await restored.finishWorker();
   }

@@ -7,6 +7,7 @@ import { registerApifyTools } from "./apify-tools.js";
 import { registerGithubTools } from "./github-tools.js";
 import { registerGoogleTools } from "./google-tools.js";
 import { registerReadAttachmentTool } from "./read-attachment-tool.js";
+import { registerSecretTool } from "./secret-tool.js";
 import { registerBrainApplicationTools } from "./brain-application-tools.js";
 import type { AskUserFormLimits } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createAskUserFormTool, type AskUserFormHandler } from "./ask-user-form-tool.js";
@@ -21,6 +22,7 @@ import {
   ASK_USER_INPUT_SCHEMA,
   ASK_USER_TOOL_NAME as SHARED_TOOL_NAME,
   type AskUserResult,
+  type AskDeferredResult,
   type CalendarRoster,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
@@ -53,7 +55,7 @@ import { askRequestId } from "./tool-use-id.js";
 export type AskUserHandler = (
   requestId: string,
   questions: AskUserQuestion[],
-) => Promise<AskUserResult>;
+) => Promise<AskUserResult | AskDeferredResult>;
 
 /** MCP server name; its tools surface to Claude as `mcp__brain-ui__*`. */
 const MCP_SERVER_NAME = "brain-ui";
@@ -145,6 +147,8 @@ export function createBrainUiMcpServer(handlers: {
   calendarTools?: CalendarRoster;
   /** On-demand reads of the conversation's composer originals (#3154); interactive sessions only. */
   attachments?: Pick<BackendBridge, "readAttachment">;
+  /** The secret capture card (#5703); interactive sessions opened with it only. */
+  secret?: Pick<BackendBridge, "requestSecret">;
   application?: Pick<BackendBridge, "applyBrain" | "readBrainBase" | "applyImageMask">;
   askUser?: AskUserHandler;
   askUserList?: AskUserListHandler;
@@ -186,6 +190,7 @@ export function createBrainUiMcpServer(handlers: {
       github: handlers.github ?? {},
       google: handlers.google ?? {},
       attachments: handlers.attachments ?? {},
+      ...(handlers.secret ? { secret: handlers.secret } : {}),
     };
   }
   const tools: SdkMcpToolDefinition<any>[] = [createShowBlockTool()];
@@ -273,6 +278,7 @@ export function createBrainUiMcpServer(handlers: {
       handlers.stableRoster,
       observe,
     );
+  if (handlers.secret) registerSecretTool(server.instance, handlers.secret, observe);
   if (rosterComplete) {
     try {
       handlers.observeTools?.(roster);

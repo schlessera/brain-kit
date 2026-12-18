@@ -116,7 +116,8 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       : {}),
     client: msg.client,
     sentAt,
-    source: msg.source,
+    // Only the host writes a late answer's message (#5691); a client's claim reads as typed.
+    source: msg.source === "ask_answer" ? undefined : msg.source,
     draftId: msg.draftId,
     ...(msg.profileDraftId && !msg.sessionId ? { profileDraftId: msg.profileDraftId } : {}),
     // Ignored entirely by a host that does not store drafts.

@@ -19,6 +19,7 @@ export { handleShowBlock } from "./show-block.js";
 export { handleAskUserRank } from "./ask-user-rank.js";
 
 export { handleAskUserForm } from "./ask-user-form.js";
+export { askAnswerBody, type DeferredAnswer } from "./ask-answer.js";
 
 export { handleInboxTool } from "./inbox.js";
 export type { InboxToolName } from "./inbox.js";
@@ -40,3 +41,5 @@ export { handleWebTool } from "./web.js";
 export { handleGithubTool } from "./github.js";
 
 export { handleGoogleTool } from "./google.js";
+
+export { handleRequestSecret } from "./secret.js";

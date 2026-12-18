@@ -5,6 +5,7 @@ import {
   ASK_USER_FORM_INPUT_SCHEMA,
   ASK_USER_FORM_TOOL_NAME as SHARED_TOOL_NAME,
   type AskUserFormResult,
+  type AskDeferredResult,
   type BackendBridge,
   type AskUserFormLimits,
 } from "@schlessera/brain-ui-sdk/server";
@@ -15,7 +16,7 @@ import { askRequestId } from "./tool-use-id.js";
 export type AskUserFormHandler = (
   requestId: string,
   request: AskUserFormSpec,
-) => Promise<AskUserFormResult>;
+) => Promise<AskUserFormResult | AskDeferredResult>;
 
 /**
  * `ask_user_form`: conditional questions, answered in one card

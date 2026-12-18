@@ -27,7 +27,9 @@ import { createRuntimeStatus } from "../src/activity/runtime-status";
 import { createUiDb } from "../src/db/client";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
+import { HANDOFF_UNANSWERED_NOTE } from "@schlessera/brain-ui-sdk/protocol";
 import { throughTurns } from "../src/ws/handoff";
+import type { RunningTurn } from "../src/ws/turns";
 import { refuseUnlinkedHandoff } from "../src/ws/handoff-links";
 import { setup as notePrintWrites } from "../src/google/note-prints";
 import type { ProviderExposure } from "../src/brain/governance-policy";
@@ -741,6 +743,70 @@ describe("approvals and running work stay on the source", () => {
 });
 
 describe("handoff preparation", () => {
+  /** A question the source chat deferred its answer for (#5691): its turn has ended. */
+  function awaitingIn(r: Rig, sessionId: string, requestId = "toolu_harbour") {
+    const turn = { sessionId, principalId: testPrincipal().id } as RunningTurn;
+    r.host.coordinator.openAsk("ask_user", {
+      turn,
+      turnId: "turn-asked",
+      requestId,
+      questions: [
+        {
+          question: "Which harbour first?",
+          header: "Harbour",
+          multiSelect: false,
+          options: [
+            { label: "Ithaca", description: "Home" },
+            { label: "Pylos", description: "Nestor’s court" },
+          ],
+        },
+      ],
+      resolve: () => {},
+      reject: () => {},
+    });
+    expect(r.host.coordinator.deferAsk(r.host.coordinator.pendingAsk(requestId)!)).toBe(true);
+  }
+
+  test("a source that still awaits an answer gets a draft that says the question stays behind (#5691)", async () => {
+    const r = rig();
+    const source = seedSource(r, "claude");
+    awaitingIn(r, source);
+    const ws = r.open();
+    r.send(ws, {
+      type: "handoff_prepare",
+      handoffId: "h-prepare-await1",
+      sourceSessionId: source,
+      turns: 1,
+    });
+    await until(() => ws.frames.some((f) => f.type === "handoff_draft"));
+    const draft = ws.frames.find((f) => f.type === "handoff_draft")!;
+    expect(draft.state).toBe("ready");
+    expect(draft.text).toBe(`Odysseus is sailing home to Ithaca.\n\n${HANDOFF_UNANSWERED_NOTE}`);
+    expect(draft.text, "THE_QUESTION_IS_NOT_QUOTED").not.toContain("Which harbour");
+  });
+
+  test("a handoff ends the source's awaiting question there, and does not carry it (#5691)", async () => {
+    const r = rig();
+    const source = seedSource(r, "claude");
+    awaitingIn(r, source);
+    const ws = r.open();
+    r.send(ws, {
+      type: "chat_message",
+      text: "Carry on from the harbour question.",
+      providerId: "default",
+      requestId: "req-await-handoff",
+      handoff: { handoffId: "h-await-handoff1", sourceSessionId: source, references: [] },
+    });
+    await until(() => handoffRows(r, "h-await-handoff1").length === 1);
+    await until(() => r.host.coordinator.awaitingAsk("toolu_harbour") === undefined);
+    expect(r.host.coordinator.askOutcome("toolu_harbour")).toMatchObject({
+      state: "closed",
+      reason: "ended",
+      sessionId: source,
+    });
+    expect(r.host.coordinator.awaitingAsks(), "NOTHING_AWAITS_IN_THE_DESTINATION").toEqual([]);
+  });
+
   test("runs one nonpersistent, toolless summary on the source's backend, attributed and priced on the source", async () => {
     const r = rig();
     const source = seedSource(r, "claude");

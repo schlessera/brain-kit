@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useGraphStore, type GraphMode } from "../../stores/graph-store.js";
 import { ControlsBody } from "./graph-controls.js";
 import { DisabledToggleRow, Field, Rows, Segmented } from "./graph-form.js";
@@ -16,7 +17,11 @@ export const MODES: { value: GraphMode; label: string }[] = [
  * store already has. The footer is silent until a scene has landed; it
  * never estimates.
  */
-export function GraphControlsColumn({ unavailable = false }: { unavailable?: boolean }) {
+export const GraphControlsColumn = memo(function GraphControlsColumn({
+  unavailable = false,
+}: {
+  unavailable?: boolean;
+}) {
   const mode = useGraphStore((s) => s.mode);
   const setMode = useGraphStore((s) => s.setMode);
 
@@ -53,7 +58,7 @@ export function GraphControlsColumn({ unavailable = false }: { unavailable?: boo
       {!unavailable && <ColumnFooter />}
     </aside>
   );
-}
+});
 
 function ColumnFooter() {
   const mode = useGraphStore((s) => s.mode);

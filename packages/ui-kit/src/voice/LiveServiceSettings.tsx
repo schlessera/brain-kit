@@ -2,7 +2,7 @@ import { useId } from "react";
 
 import { Button } from "../primitives/Button.js";
 import { Callout } from "../primitives/Callout.js";
-import { font } from "../tokens.js";
+import { font } from "../var-tokens.js";
 
 export interface LiveServiceOption {
   id: string;

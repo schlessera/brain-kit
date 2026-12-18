@@ -58,7 +58,7 @@ function listBackend() {
         providerId: "default",
       });
       try {
-        settled = { result: await req.bridge.askUserList!("list-1", SPEC) };
+        settled = { result: (await req.bridge.askUserList!("list-1", SPEC)) as AskUserListResult };
       } catch (err) {
         settled = { error: err as Error };
       }

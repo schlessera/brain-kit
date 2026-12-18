@@ -2,6 +2,7 @@
  * Which variables reach a worker (#4827), decided without a sandbox: the
  * function runs on any platform and needs no bubblewrap.
  */
+import { SECRET_RELAY_SOCKET_ENV, WORKER_SECRET_RELAY_SOCKET } from "../src/server/secret-relay.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   INFERENCE_RELAY_PLACEHOLDER,
@@ -109,6 +110,20 @@ describe("workerEnvironmentArgs", () => {
       ),
       "MOUNTED_RELAY_SOCKET_SET",
     ).toBe("/run/odysseus/relay.sock");
+  });
+
+  test("the secret relay socket is never carried from the input, and is set only when a relay is mounted (#5703)", () => {
+    const env = { [SECRET_RELAY_SOCKET_ENV]: "/tmp/odysseus-forged-secrets.sock" };
+    expect(variables({ env }).has(SECRET_RELAY_SOCKET_ENV), "INPUT_SECRET_SOCKET_DROPPED").toBe(
+      false,
+    );
+    expect(variables({ env, turnProfile: true }).has(SECRET_RELAY_SOCKET_ENV)).toBe(false);
+    expect(
+      variables({ env, secretRelaySocket: WORKER_SECRET_RELAY_SOCKET }).get(
+        SECRET_RELAY_SOCKET_ENV,
+      ),
+      "MOUNTED_SECRET_SOCKET_SET",
+    ).toBe(WORKER_SECRET_RELAY_SOCKET);
   });
 
   test("the withheld names list a relay placeholder and an unseen relayed key, sorted, and are absent when nothing is withheld", () => {

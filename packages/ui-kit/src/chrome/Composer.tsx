@@ -1,8 +1,8 @@
 import type { CSSProperties, ChangeEvent, KeyboardEvent, ReactNode } from "react";
-import { useId } from "react";
+import { memo, useId } from "react";
 
 import { Icon, type IconName } from "../primitives/Icon.js";
-import { accent, color, font, token } from "../tokens.js";
+import { accent, color, font, token } from "../var-tokens.js";
 import type { ComposerVariant, Tone } from "../types.js";
 
 /**
@@ -230,6 +230,236 @@ const STATE: Record<ComposerState, { ph: string; hint: string; why?: string }> =
   offline: { ph: "The host is unreachable", hint: "", why: "needs the host · your draft is kept" },
 };
 
+function countLines(value: string | undefined): number {
+  if (!value) return 1;
+  let count = 1;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
+
+const OUTER_STYLE: CSSProperties = {
+  flex: "none",
+  boxSizing: "border-box",
+  width: "100%",
+  padding: "8px 14px 6px",
+  display: "flex",
+  flexDirection: "column",
+  gap: 7,
+};
+const RECALL_ROW_STYLE: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 6 };
+const ROW_STYLE: CSSProperties = { display: "flex", alignItems: "flex-end", gap: 10 };
+const STATUS_SLOT_STYLE: CSSProperties = {
+  display: "flex",
+  flex: "none",
+  width: 44,
+  height: 44,
+  margin: -8,
+  alignItems: "center",
+  justifyContent: "center",
+};
+const MIC_SLOT_STYLE: CSSProperties = { display: "flex", flex: "none", marginBlock: -4 };
+const STOP_SQUARE_STYLE: CSSProperties = {
+  width: 9,
+  height: 9,
+  borderRadius: 2,
+  background: color.onFill,
+};
+const HINT_ROW_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  flexWrap: "nowrap",
+  minHeight: 14,
+  minWidth: 0,
+};
+const ONE_LINE_STYLE: CSSProperties = {
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+};
+const LAST_LINE_STYLE: CSSProperties = { marginBottom: LIFT };
+
+const FIELD_STYLE_CACHE = new Map<string, CSSProperties>();
+function cachedFieldStyle(
+  micControl: boolean,
+  streaming: boolean,
+  v: ComposerVariant,
+): CSSProperties {
+  const key = `${micControl ? 1 : 0}:${streaming ? 1 : 0}:${v}`;
+  let style = FIELD_STYLE_CACHE.get(key);
+  if (!style) {
+    style = {
+      // The attach tooltip anchors to the field, so it clears a grown field.
+      position: "relative",
+      flex: 1,
+      minWidth: 0,
+      display: "flex",
+      // A caller's 44px mic makes the field 54px tall; its controls then sit on
+      // the last line of a multi-line draft, as Send does in any chat.
+      alignItems: micControl ? "flex-end" : "center",
+      gap: 8,
+      background: color.surface,
+      // The edge lifts a step while a run is live: the field is busy, not idle.
+      border: `1px solid ${streaming ? token("hover-border") : color.edge}`,
+      borderRadius: v === "voice" ? 22 : 20,
+      padding: v === "voice" ? "10px 12px" : "8px 10px",
+    };
+    FIELD_STYLE_CACHE.set(key, style);
+  }
+  return style;
+}
+
+const INPUT_STYLE_CACHE = new Map<string, CSSProperties>();
+function cachedInputStyle(maxRows: number, hasValue: boolean, micControl: boolean): CSSProperties {
+  const key = `${maxRows}:${hasValue ? 1 : 0}:${micControl ? 1 : 0}`;
+  let style = INPUT_STYLE_CACHE.get(key);
+  if (!style) {
+    style = {
+      flex: 1,
+      minWidth: 0,
+      // `maxRows` lines, but never past the design's 96px ceiling — which is what
+      // a constant `maxHeight: 96` already did while `rows` bounded the growth.
+      // Rounded because `3 * 19.575` is `58.724999999999994` in binary floating
+      // point, and that is what would land in the style attribute.
+      maxHeight: Math.round(Math.min(CEILING, maxRows * LINE) * 1000) / 1000,
+      // Only with text to follow: an empty field is one row whatever its
+      // placeholder, and an uncontrolled one is the browser's.
+      fieldSizing: hasValue ? "content" : undefined,
+      font: `400 ${FONT_SIZE}px/${LINE_RATIO} ${font.body}`,
+      color: color.ink,
+      background: "transparent",
+      border: "none",
+      padding: 0,
+      // One shorthand, never `margin` beside `marginBottom`: a caller's mic
+      // comes and goes on one mounted field (#3693), and React cannot update a
+      // longhand that a shorthand also sets.
+      margin: micControl ? `0 0 ${TEXT_LIFT}px` : 0,
+      resize: "none",
+      // `auto`, not the source's `hidden`: a clipped single-line SPAN is fine,
+      // a clipped input takes the caret off-screen as you type.
+      overflow: "auto",
+    };
+    if (INPUT_STYLE_CACHE.size < 64) INPUT_STYLE_CACHE.set(key, style);
+  }
+  return style;
+}
+
+const ComposerIconButton = memo(IconButton);
+
+const ComposerHintRow = memo(function ComposerHintRow({
+  hintId,
+  propHint,
+  st,
+  provider,
+  providerDetail,
+  providerDetailExplanation,
+  providerControls,
+  providerExpanded,
+  onProvider,
+  hint,
+  blockedWhy,
+}: {
+  hintId: string;
+  propHint: string | undefined;
+  st: ComposerState;
+  provider: string | undefined;
+  providerDetail: string | undefined;
+  providerDetailExplanation: string | undefined;
+  providerControls: string | undefined;
+  providerExpanded: boolean | undefined;
+  onProvider: (() => void) | undefined;
+  hint: string;
+  blockedWhy: string | undefined;
+}) {
+  const mono = (weight: number, size: number): string => `${weight} ${size}px/1.5 ${font.mono}`;
+  return (
+    <div
+      id={hintId}
+      className={
+        propHint === undefined && st === "ready" && !provider && !blockedWhy
+          ? "bk-keyboard-hint"
+          : undefined
+      }
+      data-composer-hint=""
+      style={HINT_ROW_STYLE}
+    >
+      {provider ? (
+        <span
+          style={
+            {
+              flex: "0 1 auto",
+              minWidth: 0,
+              ...ONE_LINE_STYLE,
+              border: `1px solid ${color.edge}`,
+              borderRadius: 5,
+              padding: "2px 6px",
+              font: mono(500, 9.5),
+              color: color.inkDim,
+              cursor: onProvider ? "pointer" : "default",
+              "--hv-bd": token("hover-border"),
+              "--hv-fg": color.ink,
+            } as CSSProperties
+          }
+          className={onProvider ? "bk-control" : undefined}
+          role={onProvider ? "button" : undefined}
+          aria-label={
+            onProvider
+              ? `Model — ${provider}${providerDetail ? ` · effort ${providerDetail} for the next message${providerDetailExplanation ? ` (${providerDetailExplanation})` : ""}` : ""}`
+              : undefined
+          }
+          aria-haspopup={onProvider ? (providerControls ? "dialog" : "listbox") : undefined}
+          aria-expanded={onProvider ? providerExpanded : undefined}
+          aria-controls={onProvider ? providerControls : undefined}
+          data-model-trigger={onProvider ? "" : undefined}
+          tabIndex={onProvider ? 0 : undefined}
+          onClick={onProvider}
+          onKeyDown={onProvider ? pressable(() => onProvider?.()) : undefined}
+        >
+          {provider}
+          {providerDetail ? (
+            <span style={{ color: accent.amber.ink }}> · {providerDetail}</span>
+          ) : null}
+        </span>
+      ) : null}
+      {hint ? (
+        <span
+          className={propHint === undefined && st === "ready" ? "bk-keyboard-hint" : undefined}
+          style={{
+            flex: "1 1 0",
+            minWidth: 0,
+            ...ONE_LINE_STYLE,
+            font: mono(400, 10),
+            color: color.inkMute,
+          }}
+        >
+          {propHint === undefined && st === "streaming" ? (
+            <>
+              <span className="bk-keyboard-hint">esc or </span>the stop button ends the run
+            </>
+          ) : (
+            hint
+          )}
+        </span>
+      ) : null}
+      {blockedWhy ? (
+        <span
+          style={{
+            flex: "0 1 auto",
+            minWidth: 0,
+            ...ONE_LINE_STYLE,
+            font: mono(500, 10),
+            color: accent.gold.ink,
+          }}
+        >
+          {blockedWhy}
+        </span>
+      ) : null}
+    </div>
+  );
+});
+
 export function Composer(p: ComposerProps) {
   const v = p.variant || "send";
   const st: ComposerState = p.state && STATE[p.state] ? p.state : "ready";
@@ -263,8 +493,8 @@ export function Composer(p: ComposerProps) {
   // constant — but it now reaches `maxHeight`, where a negative length is a
   // declaration the browser drops, leaving the field uncapped.
   const maxRows = Math.max(1, Number(p.maxRows) || 5);
-  const lines = (p.value ?? "").split("\n").length;
-  const rows = Math.max(1, Math.min(maxRows, lines));
+  const hasValue = Boolean(p.value);
+  const rows = Math.max(1, Math.min(maxRows, countLines(p.value)));
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Escape" && streaming && p.onStop) {
@@ -279,48 +509,8 @@ export function Composer(p: ComposerProps) {
     p.onSend(event.currentTarget.value);
   }
 
-  const field: CSSProperties = {
-    // The attach tooltip anchors to the field, so it clears a grown field.
-    position: "relative",
-    flex: 1,
-    minWidth: 0,
-    display: "flex",
-    // A caller's 44px mic makes the field 54px tall; its controls then sit on
-    // the last line of a multi-line draft, as Send does in any chat.
-    alignItems: micControl ? "flex-end" : "center",
-    gap: 8,
-    background: color.surface,
-    // The edge lifts a step while a run is live: the field is busy, not idle.
-    border: `1px solid ${streaming ? token("hover-border") : color.edge}`,
-    borderRadius: v === "voice" ? 22 : 20,
-    padding: v === "voice" ? "10px 12px" : "8px 10px",
-  };
-
-  const input: CSSProperties = {
-    flex: 1,
-    minWidth: 0,
-    // `maxRows` lines, but never past the design's 96px ceiling — which is what
-    // a constant `maxHeight: 96` already did while `rows` bounded the growth.
-    // Rounded because `3 * 19.575` is `58.724999999999994` in binary floating
-    // point, and that is what would land in the style attribute.
-    maxHeight: Math.round(Math.min(CEILING, maxRows * LINE) * 1000) / 1000,
-    // Only with text to follow: an empty field is one row whatever its
-    // placeholder, and an uncontrolled one is the browser's.
-    fieldSizing: p.value ? "content" : undefined,
-    font: `400 ${FONT_SIZE}px/${LINE_RATIO} ${font.body}`,
-    color: color.ink,
-    background: "transparent",
-    border: "none",
-    padding: 0,
-    // One shorthand, never `margin` beside `marginBottom`: a caller's mic
-    // comes and goes on one mounted field (#3693), and React cannot update a
-    // longhand that a shorthand also sets.
-    margin: micControl ? `0 0 ${TEXT_LIFT}px` : 0,
-    resize: "none",
-    // `auto`, not the source's `hidden`: a clipped single-line SPAN is fine,
-    // a clipped input takes the caret off-screen as you type.
-    overflow: "auto",
-  };
+  const field = cachedFieldStyle(micControl, streaming, v);
+  const input = cachedInputStyle(maxRows, hasValue, micControl);
 
   const disc = (size: number, fill: string, glow: boolean): CSSProperties => ({
     width: size,
@@ -334,50 +524,15 @@ export function Composer(p: ComposerProps) {
     ...(glow ? { boxShadow: `0 8px 24px ${token("composer-voice-glow")}` } : null),
   });
 
-  // The kit's disabled rule, as `Button` applies it: dimmed, inert to the
-  // pointer, `aria-disabled`, out of the tab order but still a named button so
-  // the reason for its absence is announced rather than the button vanishing.
   const sendAct = Boolean(p.onSend);
-  const sendStyle: CSSProperties = {
-    ...disc(28, accent.amber.fill, false),
-    ...(sendDisabled
-      ? { opacity: 0.45, cursor: "default", pointerEvents: "none" }
-      : { cursor: sendAct ? "pointer" : "default" }),
-  };
+  const stopAct = Boolean(p.onStop);
+  const lastLine = micControl ? LAST_LINE_STYLE : undefined;
   const send = () => p.onSend?.(p.value ?? "");
 
-  const stopAct = Boolean(p.onStop);
-  // Send and Stop paint 28px and reach 44px under a coarse pointer through
-  // `.bk-hit` (#3252). Each sits 8px from a neighbour that does not reach (the
-  // textarea, the kit's 28px mic or a caller's 44px one), 10px from the
-  // field's side and 8px from its top and bottom, so its 8px reach stays in
-  // the field and takes no neighbour's target.
-
-  // Beside a caller's mic, the 28px controls sit on the last line, centred on
-  // the mic. Spread only then, so the default field is unchanged.
-  const lastLine: CSSProperties | undefined = micControl ? { marginBottom: LIFT } : undefined;
-
-  const mono = (weight: number, size: number): string => `${weight} ${size}px/1.5 ${font.mono}`;
-  const oneLine: CSSProperties = {
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-  };
-
   return (
-    <div
-      style={{
-        flex: "none",
-        boxSizing: "border-box",
-        width: "100%",
-        padding: "8px 14px 6px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 7,
-      }}
-    >
+    <div style={OUTER_STYLE}>
       {recall.length > 0 ? (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        <div style={RECALL_ROW_STYLE}>
           {recall.map((r, i) => (
             <RecallChip
               key={`${i}:${r.label}`}
@@ -387,10 +542,10 @@ export function Composer(p: ComposerProps) {
           ))}
         </div>
       ) : null}
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 10 }}>
+      <div style={ROW_STYLE}>
         <div style={field} className="bk-field">
           {showAttach ? (
-            <IconButton
+            <ComposerIconButton
               icon="attach"
               label={p.attachLabel || ATTACH_LABEL}
               haspopup="menu"
@@ -402,18 +557,7 @@ export function Composer(p: ComposerProps) {
           {p.status !== undefined && v !== "plain" ? (
             // 44px, with -8px margins: 28px in the row like the icons beside
             // it, its target filling the field's padding and the gaps.
-            <span
-              data-composer-status=""
-              style={{
-                display: "flex",
-                flex: "none",
-                width: 44,
-                height: 44,
-                margin: -8,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
+            <span data-composer-status="" style={STATUS_SLOT_STYLE}>
               {p.status}
             </span>
           ) : null}
@@ -437,12 +581,12 @@ export function Composer(p: ComposerProps) {
           {micControl ? (
             // The 44px target, drawn 36px tall: -4px above and below keep the
             // field at 54px with the whole target still inside its border.
-            <span data-composer-mic="" style={{ display: "flex", flex: "none", marginBlock: -4 }}>
+            <span data-composer-mic="" style={MIC_SLOT_STYLE}>
               {p.micControl}
             </span>
           ) : null}
           {showMic ? (
-            <IconButton
+            <ComposerIconButton
               icon="mic"
               label={p.micLabel ?? (dictating ? "Stop dictation" : "Dictate")}
               tip={p.micTip === true && !dictating}
@@ -465,12 +609,17 @@ export function Composer(p: ComposerProps) {
               onClick={p.onStop}
               onKeyDown={stopAct ? pressable(() => p.onStop?.()) : undefined}
             >
-              <span style={{ width: 9, height: 9, borderRadius: 2, background: color.onFill }} />
+              <span style={STOP_SQUARE_STYLE} />
             </span>
-          ) : null}
-          {showSend ? (
+          ) : showSend ? (
             <span
-              style={lastLine ? { ...sendStyle, ...lastLine } : sendStyle}
+              style={{
+                ...disc(28, accent.amber.fill, false),
+                ...(sendDisabled
+                  ? { opacity: 0.45, cursor: "default", pointerEvents: "none" }
+                  : { cursor: sendAct ? "pointer" : "default" }),
+                ...lastLine,
+              }}
               className={sendAct && !sendDisabled ? "bk-control bk-hit" : undefined}
               role={sendAct ? "button" : undefined}
               aria-label={sendAct ? (sendDisabled ? "Send — unavailable" : "Send") : undefined}
@@ -513,95 +662,19 @@ export function Composer(p: ComposerProps) {
         // with the connection must not change the composer's height, which
         // would move the field under the writer. Text that does not fit ends
         // in an ellipsis, and the hint gives way first.
-        <div
-          id={hintId}
-          className={
-            p.hint === undefined && st === "ready" && !p.provider && !blockedWhy
-              ? "bk-keyboard-hint"
-              : undefined
-          }
-          data-composer-hint=""
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            flexWrap: "nowrap",
-            minHeight: 14,
-            minWidth: 0,
-          }}
-        >
-          {p.provider ? (
-            <span
-              style={
-                {
-                  flex: "0 1 auto",
-                  minWidth: 0,
-                  ...oneLine,
-                  border: `1px solid ${color.edge}`,
-                  borderRadius: 5,
-                  padding: "2px 6px",
-                  font: mono(500, 9.5),
-                  color: color.inkDim,
-                  cursor: p.onProvider ? "pointer" : "default",
-                  "--hv-bd": token("hover-border"),
-                  "--hv-fg": color.ink,
-                } as CSSProperties
-              }
-              className={p.onProvider ? "bk-control" : undefined}
-              role={p.onProvider ? "button" : undefined}
-              aria-label={
-                p.onProvider
-                  ? `Model — ${p.provider}${p.providerDetail ? ` · effort ${p.providerDetail} for the next message${p.providerDetailExplanation ? ` (${p.providerDetailExplanation})` : ""}` : ""}`
-                  : undefined
-              }
-              aria-haspopup={p.onProvider ? (p.providerControls ? "dialog" : "listbox") : undefined}
-              aria-expanded={p.onProvider ? p.providerExpanded : undefined}
-              aria-controls={p.onProvider ? p.providerControls : undefined}
-              data-model-trigger={p.onProvider ? "" : undefined}
-              tabIndex={p.onProvider ? 0 : undefined}
-              onClick={p.onProvider}
-              onKeyDown={p.onProvider ? pressable(() => p.onProvider?.()) : undefined}
-            >
-              {p.provider}
-              {p.providerDetail ? (
-                <span style={{ color: accent.amber.ink }}> · {p.providerDetail}</span>
-              ) : null}
-            </span>
-          ) : null}
-          {hint ? (
-            <span
-              className={p.hint === undefined && st === "ready" ? "bk-keyboard-hint" : undefined}
-              style={{
-                flex: "1 1 0",
-                minWidth: 0,
-                ...oneLine,
-                font: mono(400, 10),
-                color: color.inkMute,
-              }}
-            >
-              {p.hint === undefined && st === "streaming" ? (
-                <>
-                  <span className="bk-keyboard-hint">esc or </span>the stop button ends the run
-                </>
-              ) : (
-                hint
-              )}
-            </span>
-          ) : null}
-          {blockedWhy ? (
-            <span
-              style={{
-                flex: "0 1 auto",
-                minWidth: 0,
-                ...oneLine,
-                font: mono(500, 10),
-                color: accent.gold.ink,
-              }}
-            >
-              {blockedWhy}
-            </span>
-          ) : null}
-        </div>
+        <ComposerHintRow
+          hintId={hintId}
+          propHint={p.hint}
+          st={st}
+          provider={p.provider}
+          providerDetail={p.providerDetail}
+          providerDetailExplanation={p.providerDetailExplanation}
+          providerControls={p.providerControls}
+          providerExpanded={p.providerExpanded}
+          onProvider={p.onProvider}
+          hint={hint}
+          blockedWhy={blockedWhy}
+        />
       ) : null}
     </div>
   );

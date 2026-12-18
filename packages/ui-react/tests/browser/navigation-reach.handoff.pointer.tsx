@@ -28,6 +28,9 @@ for (const width of [320, 390, ...DESKTOP]) {
       // the palette has no phone surface, so its first visible width is the reference.
       const s = await mountHandoff(ctx, Math.max(480, width), theme);
       ui$(s).setPaletteOpen(true);
+      await expect
+        .poll(() => paletteRows(s).length, { message: "palette rows loaded" })
+        .toBeGreaterThan(0);
       await settle(s);
       expect(
         [...paletteRows(s)].sort(),

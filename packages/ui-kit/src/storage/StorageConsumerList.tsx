@@ -1,5 +1,5 @@
 import { Children, type KeyboardEvent, type ReactNode } from "react";
-import { color, font } from "../tokens.js";
+import { color, font } from "../var-tokens.js";
 
 export type StorageSortKey = "name" | "size";
 export type StorageSortDirection = "ascending" | "descending";
