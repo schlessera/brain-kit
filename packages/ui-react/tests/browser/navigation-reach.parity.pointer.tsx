@@ -41,6 +41,7 @@ for (const width of [320, 390, ...DESKTOP])
     test(`parity at ${width}: ${name}'s route and its palette row do the same thing`, async (ctx) => {
       const mode = pointer();
       const theme = width % 2 ? "light" : "dark";
+      const writes = name === "Sync" ? ["POST /api/brain/sync"] : [];
       const reference = await (async () => {
         const s = await mount(ctx, start, { width: Math.max(480, width), theme });
         s.writes.length = 0;
@@ -49,6 +50,10 @@ for (const width of [320, 390, ...DESKTOP])
           .poll(() => target.reached(s), { message: `${name} by the palette row` })
           .toBe(true);
         await settle(s);
+        // Sync's job is a request, not a frame: wait for it before reading the effect.
+        await expect
+          .poll(() => s.writes, { message: `${name} by the palette row: requests that write` })
+          .toEqual(writes);
         const reference = effect(s);
         // Native modals from the reference must close before another root is tested.
         s.dispose();
@@ -64,6 +69,9 @@ for (const width of [320, 390, ...DESKTOP])
       );
       await expect.poll(() => target.reached(s), { message: `${name} by its route` }).toBe(true);
       await settle(s);
+      await expect
+        .poll(() => s.writes, { message: `${name} by its route: requests that write` })
+        .toEqual(writes);
       const routed = effect(s);
       // The pane takes focus from the rail and the palette alike; elsewhere focus is the route's own.
       expect(
