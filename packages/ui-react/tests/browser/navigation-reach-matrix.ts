@@ -7,6 +7,17 @@ export type Start = "empty" | "occupied" | "sessions" | "actions" | "graph" | "f
 
 export const DESKTOP = [480, 900, 1279, 1280, 1440] as const;
 
+/**
+ * The desktop reach matrix's widths per spec file, split for shard balance. The
+ * keyless matrix test proves these cover `DESKTOP` once each and that every
+ * desktop spec file registers its own entry.
+ */
+export const DESKTOP_REACH_FILES = {
+  "navigation-reach.desktop.pointer.tsx": [480, 900],
+  "navigation-reach.desktop-medium.pointer.tsx": [1279],
+  "navigation-reach.desktop-wide.pointer.tsx": [1280, 1440],
+} as const satisfies Record<string, readonly (typeof DESKTOP)[number][]>;
+
 export const wideAt = (width: number) => width >= 1280;
 
 const COLLAPSED_STARTS: Start[] = [
