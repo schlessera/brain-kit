@@ -369,51 +369,61 @@ describe("vitest browser project isolation configuration (#5169)", () => {
     process.env.STORYBOOK_DISABLE_TELEMETRY = "1";
     process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = "true";
     const uiKitRoot = path.resolve(import.meta.dir, "..");
+    const seen: string[] = [];
     try {
-      const vitest = await createVitest("test", {
-        config: path.join(uiKitRoot, "vitest.config.ts"),
-        root: uiKitRoot,
-        run: true,
-      });
-      try {
-        expect(vitest.projects.length).toBeGreaterThan(0);
-        for (const project of vitest.projects) {
-          const config = project.config;
-          const setupNames = config.setupFiles.map((file) => path.basename(file));
-          expect(setupNames, `${project.name} includes browser-isolation-setup.ts`).toContain(
-            "browser-isolation-setup.ts",
-          );
-          const commands = config.browser?.commands ?? {};
-          expect(
-            commands.browserIsolationSnapshot,
-            `${project.name} registers browserIsolationSnapshot`,
-          ).toBeDefined();
-          expect(
-            commands.browserIsolationCheckViewport,
-            `${project.name} registers browserIsolationCheckViewport`,
-          ).toBeDefined();
-          expect(
-            commands.browserIsolationRestoreMotion,
-            `${project.name} registers browserIsolationRestoreMotion`,
-          ).toBeDefined();
+      // Endurance declares its own project in its own config (#6414); both count.
+      for (const configFile of ["vitest.config.ts", "vitest.endurance.config.ts"]) {
+        const vitest = await createVitest("test", {
+          config: path.join(uiKitRoot, configFile),
+          root: uiKitRoot,
+          run: true,
+        });
+        try {
+          expect(vitest.projects.length, `${configFile} declares projects`).toBeGreaterThan(0);
+          for (const project of vitest.projects) {
+            seen.push(project.name);
+            const config = project.config;
+            const setupNames = config.setupFiles.map((file) => path.basename(file));
+            expect(setupNames, `${project.name} includes browser-isolation-setup.ts`).toContain(
+              "browser-isolation-setup.ts",
+            );
+            const commands = config.browser?.commands ?? {};
+            expect(
+              commands.browserIsolationSnapshot,
+              `${project.name} registers browserIsolationSnapshot`,
+            ).toBeDefined();
+            expect(
+              commands.browserIsolationCheckViewport,
+              `${project.name} registers browserIsolationCheckViewport`,
+            ).toBeDefined();
+            expect(
+              commands.browserIsolationRestoreMotion,
+              `${project.name} registers browserIsolationRestoreMotion`,
+            ).toBeDefined();
 
-          const isStory = project.name.startsWith("storybook");
-          expect(config.provide.browserIsolation, `${project.name} browserIsolation mode`).toBe(
-            isStory ? "stories" : "full",
-          );
+            const isStory = project.name.startsWith("storybook");
+            expect(config.provide.browserIsolation, `${project.name} browserIsolation mode`).toBe(
+              isStory ? "stories" : "full",
+            );
 
-          const providerOptions = config.browser?.provider?.options as
-            | { contextOptions?: { reducedMotion?: "reduce" | "no-preference" } }
-            | undefined;
-          const expectedMotion = providerOptions?.contextOptions?.reducedMotion ?? "no-preference";
-          expect(
-            config.provide.expectedReducedMotion,
-            `${project.name} expectedReducedMotion matches contextOptions.reducedMotion`,
-          ).toBe(expectedMotion);
+            const providerOptions = config.browser?.provider?.options as
+              | { contextOptions?: { reducedMotion?: "reduce" | "no-preference" } }
+              | undefined;
+            const expectedMotion =
+              providerOptions?.contextOptions?.reducedMotion ?? "no-preference";
+            expect(
+              config.provide.expectedReducedMotion,
+              `${project.name} expectedReducedMotion matches contextOptions.reducedMotion`,
+            ).toBe(expectedMotion);
+          }
+        } finally {
+          await vitest.close();
         }
-      } finally {
-        await vitest.close();
       }
+      expect(
+        seen.some((name) => name.startsWith("ui-react-endurance")),
+        "the endurance project is checked too",
+      ).toBe(true);
     } finally {
       if (previousTelemetry === undefined) delete process.env.STORYBOOK_DISABLE_TELEMETRY;
       else process.env.STORYBOOK_DISABLE_TELEMETRY = previousTelemetry;
