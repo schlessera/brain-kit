@@ -34,6 +34,7 @@ import {
 } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
+import { until } from "../../../tests/helpers/until";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import type { AgentBackend, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/server";
 import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
@@ -356,6 +357,7 @@ interface Net {
     at: number;
     requestId?: string;
     submissionId?: string;
+    sessionId?: string;
   }>;
 }
 
@@ -425,7 +427,12 @@ async function newContext(
         route.send(message);
         return;
       }
-      net.frames.push({ dir: "down", type: String(frame.type), at: Date.now() });
+      net.frames.push({
+        dir: "down",
+        type: String(frame.type),
+        at: Date.now(),
+        ...(typeof frame.sessionId === "string" ? { sessionId: frame.sessionId } : {}),
+      });
       if (net.dropServerFrame(frame)) return;
       route.send(JSON.stringify(net.rewrite(frame)));
     });
@@ -530,6 +537,23 @@ async function waitForState(page: Page, requestId: string, wanted: string, timeo
     );
     throw error;
   }
+}
+
+/** The online case's steps on an open page; returns the case's request id. */
+async function answerOnline(page: Page, kind: Kind): Promise<string> {
+  const requestId = await ask(page, kind);
+  await answer(page, kind);
+  await waitForState(page, requestId, "answered");
+  await page.getByText(`Completed ${kind}`, { exact: true }).first().waitFor();
+  expect(settlements.get(requestId)).toHaveLength(1);
+  expect(settlements.get(requestId)![0]).toMatchObject(EXPECTED_RESULTS[kind]);
+  expect(await page.locator('[data-answer-delivery="answered"] h4').textContent()).toBe("ANSWERED");
+  // This session holds exactly its own exchange; a replayed foreign session
+  // may hold another in its own buffer (#3834).
+  expect(await page.evaluate<string[]>("window.__answers.activeCardRequestIds()")).toEqual([
+    requestId,
+  ]);
+  return requestId;
 }
 
 const online = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -702,7 +726,7 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       expect(
         net.frames.filter((frame) => frame.dir === "up" && frame.type === "chat_message"),
       ).toHaveLength(0);
-      expect(await page.evaluate<number>("window.__answers.cards()")).toBe(0);
+      expect(await page.evaluate<string[]>("window.__answers.activeCardRequestIds()")).toEqual([]);
       await page.evaluate(() => {
         const control = { waiting: false, keyup: false };
         Object.assign(window, { __sendControl: control });
@@ -803,21 +827,7 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     test(`${kind}: online, the card says Answered only after the host's receipt, and the backend gets it once`, async () => {
       const { context } = await newContext();
       try {
-        const page = await openPage(context);
-        const requestId = await ask(page, kind);
-        await answer(page, kind);
-        await waitForState(page, requestId, "answered");
-        await page.getByText(`Completed ${kind}`, { exact: true }).first().waitFor();
-        expect(settlements.get(requestId)).toHaveLength(1);
-        expect(settlements.get(requestId)![0]).toMatchObject(EXPECTED_RESULTS[kind]);
-        expect(await page.locator('[data-answer-delivery="answered"] h4').textContent()).toBe(
-          "ANSWERED",
-        );
-        expect(
-          await page.evaluate(() =>
-            (window as unknown as { __answers: { cards(): number } }).__answers.cards(),
-          ),
-        ).toBe(1);
+        await answerOnline(await openPage(context), kind);
       } finally {
         await context.close();
       }
@@ -867,12 +877,10 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         // "Completed" is the backend's reply to the answer, which can render
         // before the reconnect's history replay restores the exchange. Wait
         // for the exchange, then require exactly one (#5918).
-        await page.waitForFunction("window.__answers.cards() > 0");
-        expect(
-          await page.evaluate(() =>
-            (window as unknown as { __answers: { cards(): number } }).__answers.cards(),
-          ),
-        ).toBe(1);
+        await page.waitForFunction("window.__answers.activeCardRequestIds().length > 0");
+        expect(await page.evaluate<string[]>("window.__answers.activeCardRequestIds()")).toEqual([
+          requestId,
+        ]);
         expect(
           await page.evaluate(() =>
             (window as unknown as { __answers: { held(): unknown[] } }).__answers.held(),
@@ -1155,6 +1163,63 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     }
   });
 
+  // #3834: cases share one host. When the previous case's turn is still
+  // registered as the next page connects, the host's snapshot-on-connect
+  // replays that session to the page, which keeps it in a second buffer. This
+  // holds that ordering on purpose: the online steps count this session only.
+  test("ask_user: online after the previous case's session is replayed at connect, the count is this session's own", async () => {
+    const first = await newContext();
+    let second: Awaited<ReturnType<typeof newContext>> | undefined;
+    const arrived = Promise.withResolvers<void>(),
+      released = Promise.withResolvers<void>();
+    try {
+      const previous = await openPage(first.context);
+      const oldId = await ask(previous, "ask_user");
+      const oldSession = await previous.evaluate<string | null>("window.__answers.activeSession()");
+      expect(oldSession).toBe(`odysseus-answers-${sequence}`);
+      resultGate = { arrived: arrived.resolve, released: released.promise };
+      await answer(previous, "ask_user");
+      await arrived.promise;
+      await waitForState(previous, oldId, "answered");
+      // The previous case ends while its finished turn is still registered.
+      await first.context.close();
+      second = await newContext();
+      const net = second.net;
+      const page = await openPage(second.context);
+      await until(
+        () =>
+          net.frames.some(
+            (f) => f.dir === "down" && f.type === "session_info" && f.sessionId === oldSession,
+          ),
+        () => net.frames,
+        20_000,
+      );
+      resultGate = undefined;
+      released.resolve();
+      await page.waitForFunction(
+        ([session, id]) =>
+          (
+            window as unknown as {
+              __answers: { sessionCardRequestIds(): Record<string, string[]> };
+            }
+          ).__answers
+            .sessionCardRequestIds()
+            [session!]?.includes(id!) === true,
+        [oldSession, oldId],
+      );
+      const id = await answerOnline(page, "ask_user");
+      expect(
+        await page.evaluate<Record<string, string[]>>("window.__answers.sessionCardRequestIds()"),
+        "TWO_SESSION_BUFFERS_AT_THE_COUNT",
+      ).toEqual({ [oldSession!]: [oldId], [`odysseus-answers-${sequence}`]: [id] });
+    } finally {
+      resultGate = undefined;
+      released.resolve();
+      await second?.context.close();
+      await first.context.close();
+    }
+  });
+
   test("ASK_RETURNS_NEW_CARD_IDENTITY: completed running turn replay cannot identify a new ask", async () => {
     const first = await newContext();
     let second: Awaited<ReturnType<typeof newContext>> | undefined;
@@ -1206,7 +1271,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         ).__answers.activeCardRequestIds();
         return ids.length === 1 && ids[0] === id;
       }, requestId);
-      expect(await b.evaluate<number>("window.__answers.cards()")).toBe(1);
+      expect(await b.evaluate<string[]>("window.__answers.activeCardRequestIds()")).toEqual([
+        requestId,
+      ]);
       net.mode = "refuse";
       net.cut();
       await a.waitForFunction("!window.__answers.connected()");
@@ -1298,7 +1365,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         const ids = api?.activeCardRequestIds() ?? [];
         return api?.connected() && ids.length === 1 && ids[0] === id;
       }, requestId);
-      expect(await b.evaluate<number>("window.__answers.cards()")).toBe(1);
+      expect(await b.evaluate<string[]>("window.__answers.activeCardRequestIds()")).toEqual([
+        requestId,
+      ]);
       net.mode = "refuse";
       net.cut();
       await a.waitForFunction("!window.__answers.connected()");

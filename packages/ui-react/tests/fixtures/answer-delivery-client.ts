@@ -53,10 +53,21 @@ Object.assign(window, {
     takeover: takeover?.api,
     connected: () => root.stores.connection.getState().wsStatus === "connected",
     deliveries: () => root.stores.chat.getState().deliveries,
+    // Counts across every buffer, a replayed foreign session's included: only
+    // for waiting on that replay. A case's own count reads its session.
     cards: () =>
       Object.values(root.stores.chat.getState().buffers)
         .flatMap((b) => b.messages)
         .flatMap((m) => m.askUserExchanges ?? []).length,
+    // Every session buffer the page holds, with its ask exchanges: a page can
+    // hold another session's buffer from the host's connect replay (#3834).
+    sessionCardRequestIds: () =>
+      Object.fromEntries(
+        Object.entries(root.stores.chat.getState().buffers).map(([sessionId, buffer]) => [
+          sessionId,
+          buffer.messages.flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId),
+        ]),
+      ),
     activeCardRequestIds: () => {
       const state = root.stores.chat.getState();
       const buffer = state.activeSessionId ? state.buffers[state.activeSessionId] : state.draft;
