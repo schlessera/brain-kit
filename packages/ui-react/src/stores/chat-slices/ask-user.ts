@@ -4,6 +4,7 @@
  */
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
+import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
 /** The exchange has an outcome: answered (in any of the four shapes) or dismissed. */
@@ -126,6 +127,19 @@ function withoutAnswer(exchange: AskUserExchange): AskUserExchange {
 
 /** The message `answeredAwaiting` adds for a late answer (#5691). */
 const askAnswerMessageId = (requestId: string) => `ask-answer-${requestId}`;
+
+/**
+ * A late answer's message in the transcript: the one its receipt drew, or the
+ * one its turn's start placed instead (#6497).
+ */
+function isLateAnswerMessage(message: ChatMessage, requestId: string): boolean {
+  if (message.id === askAnswerMessageId(requestId)) return true;
+  return (
+    message.role === "user" &&
+    message.source === "ask_answer" &&
+    parseAskAnswerMessage(message.content)?.requestId === requestId
+  );
+}
 
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
   const { set, get, mutateBuffer } = ctx;
@@ -305,7 +319,7 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           return { ...rest, deferred: true, awaiting: true };
         };
         const messages = lost
-          ? chat.messages.filter((m) => m.id !== askAnswerMessageId(requestId))
+          ? chat.messages.filter((m) => !isLateAnswerMessage(m, requestId))
           : chat.messages;
         return {
           messages: messages.map((m) =>
@@ -356,7 +370,7 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
 
     withdrawAskAnswerMessage: (key, requestId) =>
       mutateBuffer(key, (chat) => {
-        const messages = chat.messages.filter((m) => m.id !== askAnswerMessageId(requestId));
+        const messages = chat.messages.filter((m) => !isLateAnswerMessage(m, requestId));
         return messages.length === chat.messages.length ? {} : { messages };
       }),
 
@@ -370,7 +384,7 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         },
       }));
       mutateBuffer(key, (chat) => {
-        const messages = chat.messages.filter((m) => m.id !== askAnswerMessageId(requestId));
+        const messages = chat.messages.filter((m) => !isLateAnswerMessage(m, requestId));
         return messages.length === chat.messages.length ? {} : { messages };
       });
     },

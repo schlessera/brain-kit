@@ -243,6 +243,42 @@ describe("a late answer lost before its turn (#6497)", () => {
     expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
   });
 
+  for (const outcome of ["awaiting again", "closed"] as const) {
+    test(`lost after its turn was announced, the answer's message leaves the transcript (${outcome})`, () => {
+      answeredHere();
+      // Its turn started: the started message replaced the receipt's.
+      const text = askAnswerMessage("toolu_ask", {
+        kind: "ask_user",
+        answers: { q1: "Ithaca" },
+      });
+      frame({
+        type: "session_queue",
+        followUps: [],
+        started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+      });
+      expect(answerMessages()).toHaveLength(1);
+      // The turn failed before the backend read it: the host gives the question back.
+      if (outcome === "awaiting again")
+        frame({
+          type: "ask_user_request",
+          turnId: "turn-1",
+          requestId: "toolu_ask",
+          questions: QUESTIONS,
+          awaiting: true,
+        });
+      else
+        frame({
+          type: "ask_answer_receipt",
+          requestId: "toolu_ask",
+          submissionId: "sub-1",
+          state: "closed",
+          reason: "ended",
+          turnId: "turn-1",
+        });
+      expect(answerMessages(), "STARTED_ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
+    });
+  }
+
   test("a re-sent awaiting request that crosses an answer not yet confirmed leaves that answer", () => {
     deferredLive();
     const state = useChatStore.getState();
