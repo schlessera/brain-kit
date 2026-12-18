@@ -100,7 +100,9 @@ function asPreReminderSession(brain: string, turn: ReturnType<typeof createClaud
   ).retained(["claudeRequestShape"], ({ claudeRequestShape }) => {
     const earlier = { ...(claudeRequestShape as Record<string, unknown>) };
     delete earlier.totalTokensReminder;
-    const { version, disallowedTools, toolSearch, brainBridge } = earlier;
+    // Only the reminder pin is removed: the session keeps the bridge schemas
+    // its first request listed (#6504), so its tools stay what it was sent.
+    const { version, disallowedTools, toolSearch, brainBridge, bridgeSchemas } = earlier;
     return {
       claudeRequestShape: {
         ...earlier,
@@ -111,6 +113,7 @@ function asPreReminderSession(brain: string, turn: ReturnType<typeof createClaud
               disallowedTools,
               toolSearch,
               ...(brainBridge ? { brainBridge } : {}),
+              ...(bridgeSchemas ? { bridgeSchemas } : {}),
             }),
           )
           .digest("hex"),

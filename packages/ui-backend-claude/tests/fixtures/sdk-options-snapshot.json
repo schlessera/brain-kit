@@ -132,7 +132,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
+    "toolSchemasSha256": "ad95d3bc4f2c05d726c731fec3d92458c8b6fca96b63697d48eb71c342c605f3",
     "mcpServers": [
       "brain-ui"
     ],
@@ -374,7 +374,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
+    "toolSchemasSha256": "ad95d3bc4f2c05d726c731fec3d92458c8b6fca96b63697d48eb71c342c605f3",
     "mcpServers": [
       "brain-ui"
     ],
@@ -579,7 +579,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
+    "toolSchemasSha256": "ad95d3bc4f2c05d726c731fec3d92458c8b6fca96b63697d48eb71c342c605f3",
     "mcpServers": [
       "brain-ui"
     ],
@@ -828,7 +828,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
+    "toolSchemasSha256": "ad95d3bc4f2c05d726c731fec3d92458c8b6fca96b63697d48eb71c342c605f3",
     "mcpServers": [
       "brain-ui"
     ],

@@ -211,6 +211,47 @@ export const ASK_USER_LIST_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
   }),
 );
 
+/**
+ * `ask_user_list` for a Claude session that retained the compact bridge
+ * schemas (#6504): the same input with no field descriptions, whose rules the
+ * shorter description states. `ASK_USER_LIST_DESCRIPTION` and
+ * `ASK_USER_LIST_INPUT_SCHEMA` stay byte-identical for every older session.
+ */
+export const COMPACT_ASK_USER_LIST_DESCRIPTION = /* @__PURE__ */ (() =>
+  [
+    'Ask the user to place each of 1-30 items on ONE shared scale of 2-8 options, in a single card: rating films, triaging notes (keep / archive / delete), sorting candidates into buckets. Use it instead of several ask_user calls, or a prose "reply with a rating for each", whenever the same judgment applies to many items; items that need different options are different questions.',
+    "Each item has an id unique in this call. allowSkip (default true) lets the user leave items unanswered; notes=true adds a short note per item. The result maps item id to the chosen option label in answers, lists unanswered ids in skipped and, when any, maps item id to the note in notes. Act on exactly those answers.",
+    ASK_DEFERRAL_DESCRIPTION,
+  ].join("\n"))();
+
+export const COMPACT_ASK_USER_LIST_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    prompt: z.string().min(1).max(300),
+    scale: z
+      .array(
+        z.object({
+          label: z.string().min(1).max(40),
+          description: z.string().max(120).optional(),
+        }),
+      )
+      .min(ASK_USER_LIST_LIMITS.minScale)
+      .max(ASK_USER_LIST_LIMITS.maxScale),
+    items: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(64),
+          label: z.string().min(1).max(200),
+          detail: z.string().max(200).optional(),
+          link: z.string().max(2000).optional(),
+        }),
+      )
+      .min(ASK_USER_LIST_LIMITS.minItems)
+      .max(ASK_USER_LIST_LIMITS.maxItems),
+    allowSkip: z.boolean().optional(),
+    notes: z.boolean().optional(),
+  }),
+);
+
 export type AskUserListInput = z.infer<typeof ASK_USER_LIST_INPUT_SCHEMA>;
 
 /**

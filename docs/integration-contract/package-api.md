@@ -2261,6 +2261,17 @@ host fact that states the hard timeout, which the sandbox note then names
 instead of its minutes. The Claude backend sends `sandbox` by line and names
 `timeout` ([the ruling](../decisions/sandbox-note-changed-lines.md)).
 
+**Additive (0.46.0, #6505): which facts a prepared turn carries.** `prepare`
+on the store `sessionPromptContext` returns also returns `resent`
+(`SessionPromptResent`, exported `@experimental` from
+`@schlessera/brain-ui-sdk/server`): each fact its host-context block carries,
+in wire order, as `{ key, bytes }`, where `bytes` is the UTF-8 length of the
+text the block carries for it (only its changed lines when `byLine` sends
+those). It names withdrawn, once-per-chat, note and send-time lines as
+the block does, and is empty when the turn carries no block. It holds no fact
+text. The Claude backend reports it as the `host_context_resend` activity
+event ([below](#prompt-cache-diagnostic-events-additive-2050)).
+
 **Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
 safety admission fence refuses with one fixed text per cause, because each
 cause needs a different response. `SafetyAdmissionCause` is
@@ -6877,6 +6888,27 @@ request. Their separately retained accounting remains independent.
 `PromptPrefixFingerprint`, `FirstRequestCacheUsage` and `ActivityCacheDiagnostics`
 are additive protocol types; their HTTP meaning and retention limits are in
 [cache diagnostics](http.md#prompt-cache-diagnostics-additive-2050).
+
+`BackendActivityEvent` also has `host_context_resend` (`facts: Array<{ key:
+string; bytes: number }>`, `missed?: HostContextMiss`, additive in 0.46.0,
+#6505): which host facts one interactive turn's released prompt carried, by
+key and UTF-8 byte size, reported once per turn after its acknowledgement ran
+or was skipped. `HostContextMiss` names why the facts were not acknowledged, so
+the chat's next turn resends every key: `no_transcript` (the native transcript
+is absent or empty), `text_differs` (it holds no owned entry with the prepared
+text), `worker_finish_failed` (the turn's worker failed to finish, so
+acknowledgement never ran) or `transcript_refused` (the host refused to read
+the transcript: an alias, a special or oversized file, or a read error; the
+turn still fails with that error); `missed` is absent once acknowledged. A turn whose
+prompt was never released, and an autonomous turn, reports none. The event is
+owner diagnostics on the existing `BackendBridge.activity` channel; it holds
+no fact text and never enters provider content
+([the provider-history rule](../decisions/provider-history.md)). The host keeps
+the first valid report per interactive turn, copying only `key` and `bytes`
+and refusing a record whose key is not an identifier. The Claude backend
+reports it; the Pi backend does not yet. `HostContextMiss` and
+`ActivityHostContextResend` are additive protocol types; their HTTP meaning is
+in [host-context records](http.md#host-context-records-additive-0460-6505).
 
 `BackendActivityEvent` also has `main_request_context` (`promptTokens: number`,
 `cacheLifetimeMs?: number`), reported for each main-thread provider request as

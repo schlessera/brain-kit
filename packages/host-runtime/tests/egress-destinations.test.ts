@@ -9,6 +9,8 @@ import { connect, createServer, type Server } from "node:net";
 import { request } from "node:http";
 import {
   egressAddressRefusal,
+  isEgressAllowRange,
+  rangeList,
   startEgressProxy,
   type EgressProxyOptions,
   type EgressRecord,
@@ -210,4 +212,28 @@ test("the connection goes to the address admission checked, not a second answer"
     "the checked address",
   );
   expect(calls, "EGRESS_SINGLE_RESOLUTION").toBe(1);
+});
+
+test("a malformed allow range is refused whole, never read as a wider one (#6480)", () => {
+  for (const range of ["10.0.0.0/8", "127.0.0.1", "fd00::/8", " 192.168.0.0/16 "])
+    expect(isEgressAllowRange(range), range).toBe(true);
+  // An empty prefix is not `/0`, a second `/` is not ignored, and a prefix is plain decimal digits.
+  for (const range of [
+    "not-a-range",
+    "10.0.0.0/99",
+    "10.0.0.0/",
+    "10.0.0.0/8/24",
+    "10.0.0.0/0x8",
+    "10.0.0.0/1e1",
+    "10.0.0.0/-1",
+    "10.0.0.0/ 8",
+    "fd00::/129",
+  ]) {
+    expect(isEgressAllowRange(range), range).toBe(false);
+    expect(() => rangeList([range]), range).toThrow("Invalid egress allow range");
+  }
+  // What a valid range admits, and nothing outside it.
+  const list = rangeList(["10.0.0.0/8"]);
+  expect(egressAddressRefusal("10.0.0.7", list)).toBeNull();
+  expect(egressAddressRefusal("192.168.1.1", list)).toBe("private_destination");
 });

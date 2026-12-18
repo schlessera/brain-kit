@@ -1,4 +1,5 @@
 import { changedPrefix, validFirstRequest, validPrefix } from "./cache-diagnostics.js";
+import { HOST_CONTEXT_ATTR, hostContextRecord } from "./host-context.js";
 /**
  * Per-turn span derivation: the host-side half of activity recording.
  *
@@ -261,6 +262,7 @@ export function createTurnRecorder(
   let completedUsage: TurnUsage | undefined;
   let firstRequestRecorded = false;
   let prefixRecorded = false;
+  let hostContextRecorded = false;
   let atToolBoundary = false;
   let autonomousStop = false;
   let budgetStop:
@@ -950,6 +952,17 @@ export function createTurnRecorder(
                 },
               },
             });
+            onWrite?.();
+            break;
+          }
+          // Keys and sizes only, copied field by field: no fact text reaches the record (#6505).
+          case "host_context_resend": {
+            if (hostContextRecorded || turn.origin === "autonomous") break;
+            const record = hostContextRecord(event);
+            if (!record) break;
+            ensureRoot();
+            hostContextRecorded = true;
+            store.patchSpan(rootSpanId, { attrs: { [HOST_CONTEXT_ATTR]: record } });
             onWrite?.();
             break;
           }

@@ -38,6 +38,13 @@ const HOST_CONTEXT_CLOSE = "\n[End host context]";
 
 /** @experimental Backend toolkit (#5256); may change before 1.0. */
 export type SessionPromptFacts = Record<string, string>;
+/**
+ * The facts one prepared turn's host-context block carries, in wire order:
+ * each key with its text's UTF-8 byte length, never the text (#6505).
+ *
+ * @experimental Backend toolkit (#5256); may change before 1.0.
+ */
+export type SessionPromptResent = Array<{ key: string; bytes: number }>;
 
 /**
  * A changed fact restated as the lines that differ from its last delivered
@@ -329,12 +336,16 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      * changed lines (#6506), unless its whole value is shorter; its delivered
      * value is still the whole one, so a later change is stated against what
      * was last acknowledged, whatever an unacknowledged turn carried.
+     * `resent` names each fact the host-context block carries, in wire order,
+     * with the UTF-8 byte length of the text it carries (only the changed
+     * lines, when that is all it carries): keys and sizes only, never a value
+     * (#6505).
      */
     prepare(
       original: string,
       facts: SessionPromptFacts,
       turn: { sendTime?: TurnSendTime; timeZone?: string; byLine?: readonly string[] } = {},
-    ): { id: string; text: string } {
+    ): { id: string; text: string; resent: SessionPromptResent } {
       const state = read();
       const changed: [string, string][] = [];
       for (const [key, value] of Object.entries(facts)) {
@@ -371,7 +382,11 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
         ...(sent.mark ? { sent: sent.mark } : {}),
       };
       write(state);
-      return { id, text };
+      return {
+        id,
+        text,
+        resent: changed.map(([key, value]) => ({ key, bytes: Buffer.byteLength(value) })),
+      };
     },
     acknowledge(id: string, providerId = id, observedWire?: string): void {
       const state = read(),

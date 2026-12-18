@@ -8,6 +8,7 @@
  * `FIRST_REQUEST_SURFACE_REPORT=<file>` writes the byte breakdown as JSON.
  */
 import { beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,12 @@ import {
   workerNoteLimits,
   workerSandboxNote,
 } from "@schlessera/brain-host-runtime/internal";
-import { sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
+import {
+  COMPACT_ASK_USER_FORM_DESCRIPTION,
+  COMPACT_ASK_USER_LIST_DESCRIPTION,
+  COMPACT_SHOW_BLOCK_DESCRIPTION,
+  sessionPromptContext,
+} from "@schlessera/brain-ui-sdk/server";
 import { git } from "../../core/tests/git-fixture.js";
 import { prepareFixtureWorkerSandbox } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import {
@@ -502,6 +508,36 @@ test("each changed input resends only its own fact, and a changed sandbox input 
   expect(capture.unacknowledged.every((count) => count === 0)).toBe(true);
 });
 
+test("each turn records the facts it resent by key and byte size, never their text, and no request carries the record (#6505)", () => {
+  for (const capture of [captures.plain!, captures.variants!]) {
+    // The record is owner diagnostics: no provider request, title helpers included, carries it.
+    for (const exchange of capture.exchanges)
+      expect(exchange.raw, "HOST_CONTEXT_RECORD_NEVER_SENT").not.toContain("host_context_resend");
+    const main = mainRequests(capture);
+    expect(capture.resends.length).toBe(capture.turns.length);
+    for (const [turn, records] of capture.resends.entries()) {
+      // The turn's own user message, in its first main request.
+      const request = main.find((exchange) => exchange.turn === turn)!;
+      const own = JSON.parse(request.raw).messages.findLast((message: any) =>
+        textOf(message).includes(`Odysseus checks voyage step ${turn}.`),
+      );
+      const facts = hostFacts(textOf(own));
+      expect(records, "HOST_CONTEXT_RECORD_PER_TURN").toEqual([
+        {
+          kind: "host_context_resend",
+          facts: Object.entries(facts).map(([key, value]) => ({
+            key,
+            bytes: Buffer.byteLength(value),
+          })),
+        },
+      ]);
+      const record = JSON.stringify(records);
+      for (const value of Object.values(facts))
+        expect(record, "HOST_CONTEXT_RECORD_HOLDS_NO_TEXT").not.toContain(value.slice(0, 24));
+    }
+  }
+});
+
 test("each production-only sandbox input changes the note, which then resends only its changed lines", () => {
   // Inputs the captured chats cannot reach without a reference host, a provider
   // policy or a second uid; rendered in process from the same note builder.
@@ -712,4 +748,81 @@ test("a resumed session gets a changed CLAUDE.md whole and a newly added skill, 
   expect(JSON.stringify(body(resumed!)), "EDITED_DESCRIPTION_NEVER_SENT").not.toContain(
     CHANGED_GUIDANCE.edited,
   );
+});
+
+/**
+ * #6504: the three largest bridge tools, as a session created before their
+ * compact schemas was first sent them, pinned by SHA-256 of the tool as the
+ * request carries it, measured on `main` before the change. Editing the
+ * original description or schema of any of them changes an existing
+ * session's tool bytes, and this pin fails.
+ */
+const ORIGINAL_BRIDGE_TOOLS: Record<string, { sha256: string; bytes: number }> = {
+  "mcp__brain-ui__show_block": {
+    sha256: "0d591d34709413b4f77fc3ccf9fc383c54d42b00f733a8abfde3221d3131903c",
+    bytes: 15_483,
+  },
+  "mcp__brain-ui__ask_user_form": {
+    sha256: "33656f15e21cdd858394436db19780b8875c84241682b4c2d9cab531470726a1",
+    bytes: 6_177,
+  },
+  "mcp__brain-ui__ask_user_list": {
+    sha256: "9402a225669f0a10c85d2e4a2ad1784bce9cf81972810332b82ba5b888a523a1",
+    bytes: 2_660,
+  },
+};
+/** The proposed byte budgets of each compact tool as the request carries it, and of the three together (#6504). */
+const COMPACT_BUDGETS: Record<string, number> = {
+  "mcp__brain-ui__show_block": 13_000,
+  "mcp__brain-ui__ask_user_form": 4_500,
+  "mcp__brain-ui__ask_user_list": 2_000,
+};
+const COMPACT_TOTAL_BUDGET = 19_000;
+const COMPACT_DESCRIPTIONS: Record<string, string> = {
+  "mcp__brain-ui__show_block": COMPACT_SHOW_BLOCK_DESCRIPTION,
+  "mcp__brain-ui__ask_user_form": COMPACT_ASK_USER_FORM_DESCRIPTION,
+  "mcp__brain-ui__ask_user_list": COMPACT_ASK_USER_LIST_DESCRIPTION,
+};
+/** The three tools in one request, by name, as the request serialises each. */
+function bridgeTools(exchange: SurfaceExchange): Record<string, string> {
+  const tools = body(exchange as Exchange).tools as { name: string }[];
+  return Object.fromEntries(
+    Object.keys(ORIGINAL_BRIDGE_TOOLS).map((name) => {
+      const tool = tools.find((candidate) => candidate.name === name);
+      expect(tool, `LISTED ${name}`).toBeDefined();
+      return [name, JSON.stringify(tool)];
+    }),
+  );
+}
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+test("a chat created before the compact bridge schemas keeps its original show_block, ask_user_form and ask_user_list bytes on every turn (#6504)", () => {
+  const requests = mainRequests(captures.legacy!);
+  expect(requests.length, "EVERY_TURN_CAPTURED").toBe(3);
+  for (const exchange of requests)
+    for (const [name, tool] of Object.entries(bridgeTools(exchange)))
+      expect(
+        { sha256: sha256(tool), bytes: Buffer.byteLength(tool) },
+        `ORIGINAL_BYTES_KEPT ${name} ${exchange.turn}`,
+      ).toEqual(ORIGINAL_BRIDGE_TOOLS[name]!);
+});
+
+test("a new chat lists the compact bridge schemas on every turn, each whole and within its budget (#6504)", () => {
+  const requests = mainRequests(captures.plain!);
+  const opening = bridgeTools(requests[0]!);
+  let total = 0;
+  for (const [name, tool] of Object.entries(opening)) {
+    const bytes = Buffer.byteLength(tool);
+    total += bytes;
+    expect(bytes, `WITHIN_BUDGET ${name}`).toBeLessThanOrEqual(COMPACT_BUDGETS[name]!);
+    expect(bytes, `SMALLER_THAN_ORIGINAL ${name}`).toBeLessThan(ORIGINAL_BRIDGE_TOOLS[name]!.bytes);
+    // Not cut at the runtime's description limit, as the original show_block's is.
+    expect(JSON.parse(tool).description, `DESCRIPTION_WHOLE ${name}`).toBe(
+      COMPACT_DESCRIPTIONS[name]!,
+    );
+  }
+  expect(total, "WITHIN_TOTAL_BUDGET").toBeLessThanOrEqual(COMPACT_TOTAL_BUDGET);
+  // A resumed turn of the same chat lists the very same bytes.
+  for (const exchange of requests.slice(1))
+    expect(bridgeTools(exchange), `COMPACT_KEPT_ON_RESUME ${exchange.turn}`).toEqual(opening);
 });

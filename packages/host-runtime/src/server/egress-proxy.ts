@@ -474,18 +474,36 @@ function unmapped(address: string): { address: string; family: "ipv4" | "ipv6" }
   if (mapped) return { address: mapped[1]!, family: "ipv4" };
   return { address, family: isIP(address) === 6 ? "ipv6" : "ipv4" };
 }
-/** CIDR ranges as a `BlockList`; throws on a malformed range. */
+/**
+ * CIDR ranges as a `BlockList`; throws on a malformed range. A prefix is plain
+ * decimal digits: an empty one (`10.0.0.0/`) or a second `/` is malformed,
+ * never read as `/0` or as its first part (#6480).
+ */
 export function rangeList(ranges: readonly string[]): BlockList {
   const list = new BlockList();
   for (const range of ranges) {
-    const [network, bits] = range.trim().split("/");
+    const [network, bits, ...rest] = range.trim().split("/");
     const family = isIP(network ?? "");
     const prefix = bits === undefined ? (family === 6 ? 128 : 32) : Number(bits);
-    if (!family || !Number.isInteger(prefix) || prefix < 0 || prefix > (family === 6 ? 128 : 32))
+    if (
+      !family ||
+      rest.length > 0 ||
+      (bits !== undefined && !/^\d{1,3}$/.test(bits)) ||
+      prefix > (family === 6 ? 128 : 32)
+    )
       throw new Error("Invalid egress allow range");
     list.addSubnet(network!, prefix, family === 6 ? "ipv6" : "ipv4");
   }
   return list;
+}
+/** Whether `range` is one CIDR range `rangeList` accepts; a malformed one allows nothing. */
+export function isEgressAllowRange(range: string): boolean {
+  try {
+    rangeList([range]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 /** Why one resolved address is refused, or null when it may be reached. */
 export function egressAddressRefusal(

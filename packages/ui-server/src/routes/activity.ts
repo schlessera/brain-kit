@@ -13,6 +13,7 @@ import {
 } from "../activity/audience.js";
 import { turnTimingSummary } from "../activity/turn-timing-summary.js";
 import { cacheDiagnostics } from "../activity/cache-diagnostics.js";
+import { hostContext } from "../activity/host-context.js";
 import { Hono, type MiddlewareHandler } from "hono";
 import type { Database } from "bun:sqlite";
 import {
@@ -399,14 +400,14 @@ export function createActivityRoutes(deps: {
           // liveness test on REST-loaded runs. The rollup rides along when
           // it exists (finished runs) so the detail view can show cost facts
           // without waiting for detail pruning to force the rollup-only path.
+          const rootAttrs = snapshot.spans.find((span) => span.parentSpanId === null)?.attrs ?? {};
           const detail: ActivityRunDetail = {
             lifecycle,
             lifecycleSeq,
             runId,
             detailPruned: false,
-            cacheDiagnostics: cacheDiagnostics(
-              snapshot.spans.find((span) => span.parentSpanId === null)?.attrs ?? {},
-            ),
+            cacheDiagnostics: cacheDiagnostics(rootAttrs),
+            hostContext: hostContext(rootAttrs),
             spans: snapshot.spans.map(toWireSpan),
             events: events.map(toWireEvent),
             highWaterSeq: snapshot.highWaterSeq,
