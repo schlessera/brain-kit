@@ -742,6 +742,46 @@ describe("eagerLazyChunk", () => {
     }
   });
 
+  test("LazyDesktopPalette clears a programmatic open below 480 without waiting for its chunk", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    const previous = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    const real = window.matchMedia.bind(window);
+    let loads = 0;
+    // A chunk that has not arrived: only the shell can enforce the phone guard.
+    const TestPalette = createLazyDesktopPalette(() => {
+      loads++;
+      return new Promise(() => {});
+    });
+    try {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: (query: string) =>
+          query === "(min-width: 480px)"
+            ? Object.assign(real(query), { matches: false })
+            : real(query),
+      });
+      const view = render(
+        <BrainUiProvider root={root}>
+          <TestPalette />
+        </BrainUiProvider>,
+      );
+      act(() => {
+        root.stores.ui.getState().setPaletteOpen(true);
+      });
+      await waitFor(() => expect(root.stores.ui.getState().paletteOpen).toBe(false));
+      expect(loads, "no palette chunk is fetched for a phone").toBe(0);
+      expect(view.container.querySelector("[role='dialog']")).toBeNull();
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      if (previous) Object.defineProperty(window, "matchMedia", previous);
+      else delete (window as unknown as Record<string, unknown>).matchMedia;
+      root.dispose();
+    }
+  });
+
   test("DraftIndicator preserves multiline and NUL-containing refusal reasons in details facts", async () => {
     const root = createBrainUiRoot({ storage: null });
     const multilineReason = "Policy rejected draft.\nSecond line detail.\nFakeKey\0FakeValue";

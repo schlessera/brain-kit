@@ -24,6 +24,7 @@ import {
   type AskUserResult,
   type AskDeferredResult,
   type CalendarRoster,
+  type DeploymentCapability,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleAskUser } from "@schlessera/brain-ui-sdk/server";
@@ -129,6 +130,11 @@ export function createBrainUiMcpServer(handlers: {
   observeTools?: (tools: unknown[]) => void;
   /** Interactive sessions expose the full fixed roster, including unavailable handlers. */
   stableRoster?: boolean;
+  /**
+   * The per-deployment capabilities the session retained (#6503): the others'
+   * tools are not registered, handler or not. Omitted, every one is.
+   */
+  capabilities?: readonly DeploymentCapability[];
   proposePolicyChange?: BackendBridge["proposePolicyChange"];
   inbox?: Pick<
     BackendBridge,
@@ -167,6 +173,9 @@ export function createBrainUiMcpServer(handlers: {
 }) {
   // Missing handlers are executable refusals, never schema removals. The
   // permission hook additionally refuses before SDK/settings auto-allow paths.
+  // A capability the session did not retain is no member of its roster (#6503).
+  const kept = (capability: DeploymentCapability) =>
+    !handlers.capabilities || handlers.capabilities.includes(capability);
   if (handlers.stableRoster) {
     const unavailable = async () => {
       throw new Error("This tool has no available host handler in this turn.");
@@ -264,10 +273,12 @@ export function createBrainUiMcpServer(handlers: {
   });
   if (handlers.inbox) registerInboxTools(server.instance, handlers.inbox, observe);
   if (handlers.reference) registerReferenceTools(server.instance, handlers.reference, observe);
-  if (handlers.compute) registerComputeTools(server.instance, handlers.compute, observe);
-  if (handlers.apify) registerApifyTools(server.instance, handlers.apify, observe);
-  if (handlers.github) registerGithubTools(server.instance, handlers.github, observe);
-  if (handlers.google)
+  if (handlers.compute && kept("compute"))
+    registerComputeTools(server.instance, handlers.compute, observe);
+  if (handlers.apify && kept("apify")) registerApifyTools(server.instance, handlers.apify, observe);
+  if (handlers.github && kept("github"))
+    registerGithubTools(server.instance, handlers.github, observe);
+  if (handlers.google && kept("google"))
     registerGoogleTools(server.instance, handlers.google, observe, handlers.calendarTools);
   if (handlers.attachments)
     registerReadAttachmentTool(server.instance, handlers.attachments, observe);

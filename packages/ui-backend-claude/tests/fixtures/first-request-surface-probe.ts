@@ -113,6 +113,8 @@ export interface SurfaceTurn {
   codeChanges?: boolean;
   turnBudgetMs?: number;
   budgetContext?: string;
+  /** What the deployment configured (#6503); absent, every per-deployment capability. */
+  configured?: ("compute" | "apify" | "github" | "google")[];
   /** Turn 0 only: run as a hosted session 0.46.0's pins never reached (#6501, #6502). */
   preRelease?: boolean;
   /** Before this turn, the owner edits `CLAUDE.md`, one skill's description and adds a skill. */
@@ -155,6 +157,8 @@ delete FIRST_LOAD.microphone;
 /** Each turn after the first changes exactly one input from the turn before it. */
 export const SURFACE_CHATS: Record<string, SurfaceTurn[]> = {
   plain: [{ label: "new chat" }, { label: "plain follow-up" }, { label: "plain follow-up" }],
+  // #6503: a deployment without Gmail, Calendar, Apify, external compute or GitHub.
+  unconfigured: [{ label: "new chat, no per-deployment capability configured", configured: [] }],
   // A hosted chat created before 0.46.0, resumed by it (#6501, #6502).
   legacy: [
     { label: "chat created before 0.46.0", preRelease: true },
@@ -477,6 +481,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
             turnBudgetMs: spec.turnBudgetMs ?? BUDGET_MS,
             sessionBudgetLimits: DEFAULT_LIMITS,
             ...(spec.budgetContext ? { budgetContext: spec.budgetContext } : {}),
+            ...(spec.configured ? { configuredCapabilities: spec.configured } : {}),
             ...(spec.posture ? { posture: spec.posture, enforceAllowedTools: true, noGrantSurface: true } : {}),
             bridge: stubBridge() as never,
           },

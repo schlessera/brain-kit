@@ -18,6 +18,11 @@ binds its credential on the host, and the user approves each run.
 | `BRAIN_UI_COMPUTE_KEYS` | The credentials the host may use, by built-in provider: semicolon-separated `provider=NAME[,NAME...]`, for example `boat=BOAT_CI_KEY,BOAT_HEAVY_KEY`. A listed provider's own default variable (`BRAIN_COMPUTE_BOAT_API_KEY`) is bound too; list the provider alone (`boat`) to bind only that. Unset, the host binds no credential at all, defaults included. Set the named variables in the server's own environment. |
 | `BRAIN_UI_COMPUTE_STATE_DIR` | Job records, leases, reservations and collected artifacts. Default `<DB_PATH>.compute`. It must be outside the brain; the server refuses to boot otherwise and masks it from every worker. |
 
+A new Claude chat lists the compute tools only when `BRAIN_UI_COMPUTE_KEYS`
+binds a credential at the time the chat starts, and keeps that choice: a chat
+started before you set it never gains them, so start a new chat. A pi chat
+lists them in every chat, and they refuse until compute is configured.
+
 An ephemeral database (`DB_PATH` empty or `:memory:`) has no durable place for
 job state, so hosted compute is off. `/api/status` reports the state under
 `runtime.compute`: whether it is on and why not, the state directory and its

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  CHUNK_POLL,
   DESKTOP,
   PALETTE_ROWS,
   allCommands,
@@ -30,7 +31,7 @@ for (const width of DESKTOP)
         ),
       ];
       await expect
-        .poll(() => findRows().length, { message: "the palette lists its rows" })
+        .poll(() => findRows().length, { ...CHUNK_POLL, message: "the palette lists its rows" })
         .toBe(PALETTE_ROWS.length);
       const rows = findRows();
       for (const row of rows) {
