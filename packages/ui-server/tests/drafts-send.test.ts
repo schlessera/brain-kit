@@ -146,7 +146,11 @@ async function harness() {
     bind,
     frames,
     send: (frame: object) => ws.send(JSON.stringify(frame)),
-    until: (condition: () => boolean, what: string) => until(condition, what, 2_000),
+    // A watchdog, not a product timing. Each wait is a turn starting or a frame
+    // arriving through the host: at most 417 ms unloaded and 773 ms under the
+    // determinism gate's burners (#6523, five runs each), and past 2,000 ms on a
+    // hosted three-worker unit shard. 15 s stops a hang well inside Bun's 30 s cap.
+    until: (condition: () => boolean, what: string) => until(condition, what, 15_000),
   };
 }
 
