@@ -366,7 +366,7 @@ describe("config/env configured deployment capabilities", () => {
       google: { BRAIN_UI_GOOGLE_HOME: "/srv/ithaca/google" },
     };
     for (const [capability, env] of Object.entries(settings))
-      expect(configured(env), `CONFIGURED_ONLY ${capability}`).toEqual([capability]);
+      expect(configured(env) as string[], `CONFIGURED_ONLY ${capability}`).toEqual([capability]);
     expect(
       configured(Object.assign({}, ...Object.values(settings).reverse())),
       "CONFIGURED_ALL",
