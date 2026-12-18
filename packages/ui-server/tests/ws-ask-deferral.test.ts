@@ -779,7 +779,17 @@ describe("the notification a deferred question raises (#6495)", () => {
     ]);
     expect(JSON.stringify(raised), "QUESTION_INTENT_QUOTES_NOTHING").not.toContain("crossing");
     expect(JSON.stringify(raised)).not.toContain("Coast");
-    // The turn completed, yet nothing says so.
+    // The turn completed, yet nothing says so: once its run is recorded as
+    // ended, the notifier's own detection pass raises nothing for it.
+    const turnRun = () =>
+      getDb()
+        .query(
+          "SELECT outcome FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL AND outcome IS NOT NULL",
+        )
+        .all(f.request.turnId);
+    await waitFor(() => turnRun().length === 1);
+    expect(turnRun(), "TURN_RUN_RECORDED_ENDED").toEqual([{ outcome: "success" }]);
+    await notifier.tick();
     expect(
       getDb().query("SELECT kind FROM notification_intents WHERE kind != 'question'").all(),
       "NO_TURN_COMPLETED_INTENT",
