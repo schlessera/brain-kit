@@ -29,8 +29,9 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
 }
 
 // Tiered endurance cadence (docs/decisions/browser-shards-and-endurance-cadence.md):
-// - Default (main push & PR confirmation): 2.5-minute (150 s) real-time MediaRecorder
-//   soak at 250 ms timeslice (~600 native IndexedDB commits, quota, recovery, assembly,
+// - Default (main pushes and draft heavy feedback; endurance is post-merge, so PR
+//   confirmation never runs it): 2.5-minute (150 s) real-time MediaRecorder soak at
+//   250 ms timeslice (at least 450 native IndexedDB commits, quota, recovery, assembly,
 //   decode) PLUS a fast synthetic 10-minute (600 s, 2,400-chunk) WebM/Opus packet-
 //   accounting, IndexedDB commit, concatenation, SHA-256 and decode stress test built
 //   from the real Chromium Opus packets captured in part 1.
@@ -139,7 +140,7 @@ if (ENDURANCE_FULL) {
   }, 650_000);
 } else {
   test("tiered native endurance (150 s real-time 250 ms capture + 10-minute 2,400-chunk WebM/Opus stress) preserves commits, recovery, decode and cleanup", async (ctx) => {
-    // Part 1: 2.5-minute (150 s) real-time MediaRecorder capture at 250 ms timeslice (~600 chunks).
+    // Part 1: 2.5-minute (150 s) real-time MediaRecorder capture at 250 ms timeslice (at least 450 chunks).
     const c = recordingCell(ctx);
     const targetRealTimeMs = 150_000;
     const budgetBefore = await c.store.budget();
