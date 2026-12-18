@@ -2229,6 +2229,19 @@ Claude backend queues the host's account of how the previous turn ended there
 ([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains
 `hostRefusal?: string` ([wire](wire.md#host-stops-additive-in-0450)).
 
+**Additive (0.46.0, #6506): a fact sent as its changed lines.** The third
+argument of `prepare` on the store `sessionPromptContext` returns gains
+`byLine?: readonly string[]`. A key named there whose value differs from the
+last acknowledged one is sent as its changed lines: a statement that every
+other line of the last value still applies, the withdrawn lines and the added
+or changed ones, compared as a multiset with blank lines ignored. It goes whole
+when nothing was delivered under the key or when the listing would be no
+shorter, and not at all when only blank lines changed; the delivered value is
+always the whole one. `WorkerNoteFacts` gains `hardTimeoutFact?: string`: the
+host fact that states the hard timeout, which the sandbox note then names
+instead of its minutes. The Claude backend sends `sandbox` by line and names
+`timeout` ([the ruling](../decisions/sandbox-note-changed-lines.md)).
+
 **Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
 safety admission fence refuses with one fixed text per cause, because each
 cause needs a different response. `SafetyAdmissionCause` is

@@ -527,10 +527,10 @@ export function workerSandboxNote(
       "",
       `Scope limits per turn: ${scope.max_tool_calls} tool calls, ${scope.max_minutes} wall minutes, ${scope.max_files_changed} distinct observed changed paths and ${scope.max_bytes_written} observed written bytes in ${sandbox.codeChanges === undefined ? "brain, scratch and workspaces" : `brain and scratch${sandbox.codeChanges ? ", and workspaces" : ""}`}${sandbox.worktrees ? ", and managed worktrees" : ""}.`,
       "One finite Continue grant per dimension adds its original cap. A second hit and the free-space floor max(5%, 2 GiB) allow Stop only. Voice stops without a grant. Observations cannot capture writes overwritten between snapshots.",
-      ...(resolvedFacts.hardTimeoutMs === undefined
+      ...(resolvedFacts.hardTimeoutFact === undefined && resolvedFacts.hardTimeoutMs === undefined
         ? []
         : [
-            `The independent host hard timeout is ${resolvedFacts.hardTimeoutMs / 60_000} minutes, including paused time. Outside voice, a question the user leaves unanswered for about two minutes ends the turn instead; their answer arrives as their next message. Resource and storage limits remain binding.`,
+            `${resolvedFacts.hardTimeoutFact === undefined ? `The independent host hard timeout is ${resolvedFacts.hardTimeoutMs! / 60_000} minutes, including` : `The independent host hard timeout, stated in the \`${resolvedFacts.hardTimeoutFact}\` host fact, includes`} paused time. Outside voice, a question the user leaves unanswered for about two minutes ends the turn instead; their answer arrives as their next message. Resource and storage limits remain binding.`,
           ]),
     );
   }
