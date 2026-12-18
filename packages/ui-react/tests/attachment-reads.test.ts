@@ -30,6 +30,15 @@ const CREW: AttachmentFile = {
   kind: "text",
   reader: "text",
 };
+const LEDGER: AttachmentFile = {
+  ...PERMIT,
+  fileId: "00000000-0000-4000-8000-000000000004",
+  name: "loom-ledger.docx",
+  mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  bytes: 18_432,
+  kind: "document",
+  reader: "docx",
+};
 const SIRENS: AttachmentFile = {
   ...PERMIT,
   fileId: "00000000-0000-4000-8000-000000000003",
@@ -95,6 +104,18 @@ describe("readCopy", () => {
   });
   test("failures show only when nothing was read, and say what the record knows", () => {
     expect(readCopy([pdf("no_text", [1, 3])])!.text).toBe("no text found · may be scanned");
+    // Only a PDF without text may be a scan; a Word document without text is just empty (#5702).
+    const blank: AttachmentReadEntry = {
+      fileId: LEDGER.fileId,
+      turnId: "turn-blank",
+      outcome: "no_text",
+      scope: null,
+      at: at++,
+    };
+    expect(meta(LEDGER, [blank]), "ROW_DOCX_NO_TEXT").toBe("Document · 18 KB · no text found");
+    expect(meta(PERMIT, [{ ...blank, fileId: PERMIT.fileId }])).toBe(
+      "PDF · 2.4 MB · no text found · may be scanned",
+    );
     expect(readCopy([pdf("encrypted")])!.text).toBe("couldn't read: password-protected");
     expect(readCopy([pdf("malformed")])!.text).toBe("couldn't read: damaged file");
     expect(readCopy([pdf("failed")])!.text, "the record has no reason, so none is named").toBe(
@@ -125,6 +146,8 @@ describe("attachmentRowProps", () => {
   test("with records, an unread readable file is not read yet and an unreadable one has no reader", () => {
     expect(meta(PERMIT, [])).toBe("PDF · 2.4 MB · not read yet");
     expect(meta(CREW, [])).toBe("Text · 2 KB · not read yet");
+    // A Word document has a reader (#5702).
+    expect(meta(LEDGER, []), "ROW_DOCX_READABLE").toBe("Document · 18 KB · not read yet");
     expect(meta(SIRENS, [])).toBe("3.1 MB · no reader for this kind of file");
   });
   test("a recorded read drives the meta and tone", () => {

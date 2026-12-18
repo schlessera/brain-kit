@@ -679,7 +679,12 @@ describe("carrying the source's attachments (#5708)", () => {
   );
   const permit = file("22222222-2222-4222-8222-222222222222", "aeolus-permit.pdf", "pdf", "pdf");
   // A kind and reader this client does not know yet, as a later host might report them.
-  const chart = file("33333333-3333-4333-8333-333333333333", "star-chart.xyz", "document", "docx");
+  const chart = file(
+    "33333333-3333-4333-8333-333333333333",
+    "star-chart.xyz",
+    "spreadsheet",
+    "xlsx",
+  );
   const scratch = file("44444444-4444-4444-8444-444444444444", "scratch-notes.txt", "text", "text");
 
   /**

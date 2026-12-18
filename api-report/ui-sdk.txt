@@ -6040,7 +6040,7 @@ signatures (every public export and the types it is made of)
         track?: SharedFileMeta;
     }
   AttachmentKind (packages/ui-sdk/src/protocol.ts)
-    export type AttachmentKind = "pdf" | "text" | "track" | "image" | "archive" | "binary";
+    export type AttachmentKind = "pdf" | "text" | "track" | "image" | "document" | "archive" | "binary";
   AttachmentLimits (packages/ui-sdk/src/protocol.ts)
     export interface AttachmentLimits {
         maxFiles: number;
@@ -6087,7 +6087,7 @@ signatures (every public export and the types it is made of)
         text?: string;
     }
   AttachmentReader (packages/ui-sdk/src/protocol.ts)
-    export type AttachmentReader = "pdf" | "text" | "track" | "image" | "none";
+    export type AttachmentReader = "pdf" | "text" | "track" | "image" | "docx" | "none";
   AutonomousTurnOptions (packages/ui-sdk/src/server/backend.ts)
     export interface AutonomousTurnOptions {
         origin: "autonomous";
