@@ -3,6 +3,8 @@ import {
   GITHUB_TOOL_NAMES,
   GITHUB_TOOL_NAME_LIST,
   GOOGLE_TOOL_NAMES,
+  DEPLOYMENT_CAPABILITIES,
+  type DeploymentCapability,
   type StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
 
@@ -77,12 +79,40 @@ const interactive = new Set([
   GITHUB_TOOL_NAMES.comment,
 ]);
 
-/** Registration is stable; these live facts are authority only at call time. */
+/**
+ * The per-deployment capability a bridge tool belongs to (#6503), or undefined.
+ * Each capability's bridge handler has the capability's own name.
+ */
+export function deploymentCapabilityOf(toolName: string): DeploymentCapability | undefined {
+  if (!toolName.startsWith("mcp__brain-ui__")) return undefined;
+  const handler = handlers[toolName.slice("mcp__brain-ui__".length)];
+  return DEPLOYMENT_CAPABILITIES.find((capability) => capability === handler);
+}
+
+/** Whether a tool belongs to a per-deployment capability the session did not retain (#6503). */
+export function outsideSessionCapabilities(
+  toolName: string,
+  capabilities: readonly DeploymentCapability[] | undefined,
+): boolean {
+  if (!capabilities) return false;
+  const capability = deploymentCapabilityOf(toolName);
+  return capability !== undefined && !capabilities.includes(capability);
+}
+
+/**
+ * Registration is stable within a session; these live facts are authority
+ * only at call time. `capabilities` is the session's retained per-deployment
+ * set (#6503): a tool of any other capability is not in its roster, so no
+ * path may run it.
+ */
 export function toolAvailabilityRefusal(
   req: StartTurnRequest,
   toolName: string,
+  capabilities?: readonly DeploymentCapability[],
 ): string | undefined {
   if (req.autonomous) return undefined;
+  if (outsideSessionCapabilities(toolName, capabilities))
+    return `Tool "${toolName}" is not in this session's roster: this deployment had not configured it when the session started.`;
   const name = toolName.replace(/^mcp__brain-ui__/, "");
   if (
     NATIVE_WRITE_TOOLS.includes(name) &&

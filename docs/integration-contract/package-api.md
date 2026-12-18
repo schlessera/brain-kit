@@ -2216,6 +2216,22 @@ Claude backend queues the host's account of how the previous turn ended there
 ([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains
 `hostRefusal?: string` ([wire](wire.md#host-stops-additive-in-0450)).
 
+**Additive (0.46.0, #6503): the per-deployment capabilities a session
+carries.** `@schlessera/brain-ui-sdk/server` exports the `@experimental`
+`DeploymentCapability` type (`"compute" | "apify" | "github" | "google"`) and
+`DEPLOYMENT_CAPABILITIES`, all four in roster order. `StartTurnRequest` gains
+`configuredCapabilities?: readonly DeploymentCapability[]`, a trusted
+deployment fact the host supplies on every interactive turn: the capabilities
+whose host setting is present. Omitted, every capability counts as configured,
+so a direct consumer keeps the roster it had. On the store
+`sessionPromptContext` returns, `retainAppend` takes an optional fifth
+argument, the session's set, which only the first append records, and
+`capabilities()` reads it back in roster order. A session retained before the
+set existed reads all four. The Claude backend chooses the set when it creates
+a session and reads it back on every resume; what that does to the roster is in
+the [MCP component](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)
+([the ruling](../decisions/configured-capability-roster.md)).
+
 **Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
 safety admission fence refuses with one fixed text per cause, because each
 cause needs a different response. `SafetyAdmissionCause` is

@@ -107,6 +107,8 @@ export interface SurfaceTurn {
   codeChanges?: boolean;
   turnBudgetMs?: number;
   budgetContext?: string;
+  /** What the deployment configured (#6503); absent, every per-deployment capability. */
+  configured?: ("compute" | "apify" | "github" | "google")[];
 }
 /**
  * The configured warn/stop limits as `inferenceBudgetLimits`
@@ -125,6 +127,8 @@ delete FIRST_LOAD.microphone;
 /** Each turn after the first changes exactly one input from the turn before it. */
 export const SURFACE_CHATS: Record<string, SurfaceTurn[]> = {
   plain: [{ label: "new chat" }, { label: "plain follow-up" }, { label: "plain follow-up" }],
+  // #6503: a deployment without Gmail, Calendar, Apify, external compute or GitHub.
+  unconfigured: [{ label: "new chat, no per-deployment capability configured", configured: [] }],
   variants: [
     { label: "new chat, before the device probe answered", client: FIRST_LOAD },
     { label: "device probe answered (camera, microphone)" },
@@ -369,6 +373,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
             turnBudgetMs: spec.turnBudgetMs ?? BUDGET_MS,
             sessionBudgetLimits: DEFAULT_LIMITS,
             ...(spec.budgetContext ? { budgetContext: spec.budgetContext } : {}),
+            ...(spec.configured ? { configuredCapabilities: spec.configured } : {}),
             ...(spec.posture ? { posture: spec.posture, enforceAllowedTools: true, noGrantSurface: true } : {}),
             bridge: stubBridge() as never,
           },

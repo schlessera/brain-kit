@@ -48,6 +48,33 @@ test("the secret capture card's membership stays with the first append (#5703)",
     "Session prompt context keeps its own fields",
   );
 });
+test("the per-deployment capabilities stay with the first append (#6503)", () => {
+  // A session retained before the choice existed carries every capability, as it did then.
+  const prior = fixture().store;
+  prior().retainAppend("Odysseus keeps the old brief.", {}, true, true);
+  prior().retainAppend("A later candidate", {}, true, true, []);
+  expect(prior().capabilities(), "CAPABILITIES_LEGACY_SESSION_KEEPS_EVERY_ONE").toEqual([
+    "compute",
+    "apify",
+    "github",
+    "google",
+  ]);
+  // A new session keeps the set it opened with, in roster order, whatever later candidates say.
+  const current = fixture().store;
+  current().retainAppend("Odysseus checks Ithaca.", {}, true, true, ["google", "compute"]);
+  current().retainAppend("Another brief", {}, true, true, ["apify", "github"]);
+  expect(current().capabilities(), "CAPABILITIES_RETAINED_AT_CREATION").toEqual([
+    "compute",
+    "google",
+  ]);
+  // None configured is a choice too, not a legacy session.
+  const none = fixture().store;
+  none().retainAppend("Odysseus sails light.", {}, true, true, []);
+  expect(none().capabilities(), "CAPABILITIES_NONE_RETAINED").toEqual([]);
+  expect(() => current().retained(["capabilities"], () => ({ capabilities: [] }))).toThrow(
+    "Session prompt context keeps its own fields",
+  );
+});
 test("Calendar roster membership stays with the first append, independent of custom wording", () => {
   const prior = fixture().store;
   prior().retainAppend("brain_google_calendar_read");
