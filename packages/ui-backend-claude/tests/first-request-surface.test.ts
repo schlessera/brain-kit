@@ -476,6 +476,8 @@ test("each production-only sandbox input changes the note, which then resends on
       workerSandboxNote(sandbox as never, {
         egress: true,
         providerKeys: [],
+        // The named fact takes precedence over the minutes, as on an interactive turn (#6506).
+        hardTimeoutMs: 1_800_000,
         hardTimeoutFact: "timeout",
         limits: limits(turnTemp),
         ...(identity ? { identity: identity as never } : {}),
