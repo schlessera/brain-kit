@@ -1,3 +1,4 @@
+// Hosted single-file determinism measurement (#6435).
 import { afterAll, describe, expect, test } from "bun:test";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { generateSignedCookie } from "hono/cookie";

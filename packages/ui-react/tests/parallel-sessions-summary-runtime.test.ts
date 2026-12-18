@@ -1,3 +1,4 @@
+// Hosted single-file determinism measurement (#6435).
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { Route } from "playwright";
 import type { SessionRecovery } from "@schlessera/brain-ui-sdk/protocol";
