@@ -22,6 +22,7 @@ import {
   type ContentView,
   type InputDeclaration,
 } from "../browser-input-closure";
+import { discoverBrowserSpecsStatic } from "../diagram-export-producer.mjs";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -811,6 +812,21 @@ test("endurance input closure has zero unresolved edges and ignores unrelated se
     ).toBe(true);
 }, 30_000);
 
+test("the static browser project manifest lists exactly what Vitest lists", () => {
+  // selectDiagramExportProjects simulates the browser shard split from the
+  // manifest; a drift from Vitest's own listing would put the native diagram
+  // producer on the wrong shard.
+  const repoRoot = resolve(import.meta.dir, "../..");
+  const specs = listBrowserSpecs(repoRoot);
+  const listed = specs.map((spec) => `${spec.project}::${spec.file}`);
+  const projects = [...new Set(specs.map((spec) => spec.project))].sort();
+  const manifest = discoverBrowserSpecsStatic(repoRoot, projects);
+  expect(manifest, "every listed project has a manifest entry").not.toBeNull();
+  expect(manifest!.map((spec) => spec.key).sort(), "MANIFEST_MATCHES_VITEST").toEqual(
+    listed.sort(),
+  );
+}, 60_000);
+
 test("configSetupFiles reads string setupFiles and refuses what it cannot resolve", () => {
   const root = fixture({
     "pkg/vitest.config.ts":
@@ -851,7 +867,7 @@ test("a failed listing stops its sibling, which then writes no files (#6414)", (
   expect(readdirSync(join(root, "tmp")), "NO_LATE_LISTING_FILES").toEqual([]);
 });
 
-test("write-only openSync is ignored while read/dynamic openSync and computed host calls stay fail-closed", () => {
+test("write-only openSync is ignored while read/dynamic openSync and computed calls stay fail-closed", () => {
   const root = fixture({
     "write-only.ts":
       'import { openSync } from "node:fs"; openSync("/tmp/out.bin", "w", 0o600); openSync("/tmp/a.bin", "ax");',
@@ -863,6 +879,12 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ho
     "global-computed.ts": "globalThis[method](target);",
     "literal-fulfill.ts": 'route["fulfill"]({ path: file });',
     "literal-read.ts": 'import * as fs from "node:fs"; fs["readFileSync"](target);',
+    "dynamic-fulfill.ts": "route[verb]({ path: file });",
+    "dynamic-import.ts": 'const fs = await import("node:fs"); (await import("node:fs"))[op](p);',
+    "local-table.ts":
+      "const table = { a: (x: string) => x, b() {}, c: helper, ...others }; table[kind](msg);",
+    "read-table.ts":
+      'import { readFileSync } from "node:fs"; const table = { read: readFileSync }; table[kind](p);',
   });
   expect(discoverInputClosure(root, ["write-only.ts"]).unresolved).toEqual([]);
   expect(discoverInputClosure(root, ["read-open.ts"]).unresolved).toEqual([
@@ -885,4 +907,16 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ho
   expect(discoverInputClosure(root, ["literal-read.ts"]).unresolved).toEqual([
     'Undeclared input literal-read.ts: fs["readFileSync"](target)',
   ]);
+  // A computed call fails closed unless it goes through a same-file table of
+  // functions with no filesystem or process binding in it.
+  expect(discoverInputClosure(root, ["dynamic-fulfill.ts"]).unresolved).toEqual([
+    "Undeclared input dynamic-fulfill.ts: route[verb]({ path: file })",
+  ]);
+  expect(discoverInputClosure(root, ["dynamic-import.ts"]).unresolved).toContain(
+    'Undeclared input dynamic-import.ts: (await import("node:fs"))[op](p)',
+  );
+  expect(discoverInputClosure(root, ["local-table.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["read-table.ts"]).unresolved).toContain(
+    "Undeclared input read-table.ts: table[kind](p)",
+  );
 });

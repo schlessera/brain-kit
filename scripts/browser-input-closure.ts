@@ -295,6 +295,44 @@ export function discoverInputClosure(
             }
         }
       }
+    // A top-level `const` object literal of functions is a dispatch table: a
+    // computed call through it reaches only functions this walk reads in their
+    // own files. Any entry that could name a filesystem or process binding, or
+    // any other expression, keeps the table's computed calls fail-closed.
+    const dispatchTables = new Set<string>();
+    const plainEntry = (expression: ts.Expression) =>
+      ts.isArrowFunction(expression) ||
+      ts.isFunctionExpression(expression) ||
+      (ts.isIdentifier(expression) &&
+        !aliases.has(expression.text) &&
+        !namespaces.has(expression.text));
+    for (const statement of ast.statements)
+      if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const)
+        for (const declaration of statement.declarationList.declarations) {
+          let initializer = declaration.initializer;
+          while (
+            initializer &&
+            (ts.isAsExpression(initializer) ||
+              ts.isSatisfiesExpression(initializer) ||
+              ts.isParenthesizedExpression(initializer))
+          )
+            initializer = initializer.expression;
+          if (
+            ts.isIdentifier(declaration.name) &&
+            initializer &&
+            ts.isObjectLiteralExpression(initializer) &&
+            initializer.properties.every((property) =>
+              ts.isPropertyAssignment(property)
+                ? plainEntry(property.initializer)
+                : ts.isShorthandPropertyAssignment(property)
+                  ? !aliases.has(property.name.text) && !namespaces.has(property.name.text)
+                  : ts.isSpreadAssignment(property)
+                    ? plainEntry(property.expression)
+                    : ts.isMethodDeclaration(property),
+            )
+          )
+            dispatchTables.add(declaration.name.text);
+        }
     const edge = (specifier: string, typeOnly = false) => {
       if (builtins.has(specifier) || specifier.startsWith("bun:")) return;
       const result = typeOnly
@@ -490,13 +528,12 @@ export function discoverInputClosure(
           node.arguments.length >= 2 &&
           ts.isStringLiteralLike(node.arguments[1]!) &&
           /^[wa]x?$/.test(node.arguments[1]!.text);
-        const isComputedHostCall =
+        const isComputedCall =
           ts.isElementAccessExpression(node.expression) &&
-          (namespaces.size > 0 ||
-            aliases.size > 0 ||
-            /^(?:Bun|globalThis|window|self|process|module|require)(?:\.|$)/.test(
-              node.expression.expression.getText(ast),
-            ));
+          !(
+            ts.isIdentifier(node.expression.expression) &&
+            dispatchTables.has(node.expression.expression.text)
+          );
         if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           if (node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0]!))
             edge(node.arguments[0]!.text);
@@ -521,7 +558,7 @@ export function discoverInputClosure(
             /^(?:require|Bun\.(?:file|spawn|spawnSync|build|resolveSync)|import\.meta\.glob)$/.test(
               dottedCallee,
             ) ||
-            isComputedHostCall ||
+            isComputedCall ||
             /\.(?:fulfill|setContent)$/.test(dottedCallee))
         ) {
           const matching = inputDeclarations(node);
