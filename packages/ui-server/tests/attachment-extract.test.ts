@@ -225,17 +225,20 @@ test("the child reads a Word document, and its inflate cap and malformed archive
     bytes: [0, Buffer.byteLength(LEDGER_TEXT)],
     totalBytes: Buffer.byteLength(LEDGER_TEXT),
   });
-  // 40 MiB of XML in 41 KB, with the size understated: the production cap stops it in the child.
-  const bomb = zip(
-    docxMembers(`<w:p><w:r><w:t>${"a".repeat(41_943_040)}</w:t></w:r></w:p>`, {
-      document: { declaredSize: 1_000 },
-    }),
-  );
+  // 40 MiB of XML in 41 KB: the production cap refuses it in the child before inflating anything.
+  const shroud = `<w:p><w:r><w:t>${"a".repeat(41_943_040)}</w:t></w:r></w:p>`;
+  const bomb = zip(docxMembers(shroud));
   expect(bomb.length).toBeLessThan(100_000);
   expect(await extractor.extract(bomb, docx(), live()), "EXTRACT_DOCX_INFLATE_CAP").toEqual({
     outcome: "failed",
     reason: "resource_limit",
   });
+  // The same bomb with its size understated stops as soon as it outgrows the size it states.
+  const understated = zip(docxMembers(shroud, { document: { declaredSize: 1_000 } }));
+  expect(
+    await extractor.extract(understated, docx(), live()),
+    "EXTRACT_DOCX_UNDERSTATED_SIZE",
+  ).toEqual({ outcome: "malformed" });
   const ledger = loomLedgerDocx();
   expect(await extractor.extract(ledger.subarray(0, ledger.length - 10), docx(), live())).toEqual({
     outcome: "malformed",

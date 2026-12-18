@@ -73,23 +73,24 @@ test("alternate content is read once, and text boxes, other parts and link targe
   expect(docxText(choices).text, "DOCX_FIRST_CHOICE_ONLY").toBe("Bowstring drawn.");
 });
 
-test("a part that inflates past the cap stops within one inflate step of it", () => {
+test("a part past the cap is refused before inflating, and one that outgrows its recorded size stops within one step", () => {
   const bounds = { maxPartBytes: 1_048_576, maxInflatedBytes: 2_097_152 };
   const shroud = `<w:p><w:r><w:t>${"warp and weft ".repeat(600_000)}</w:t></w:r></w:p>`;
-  // The directory understates the size, so only the streaming check can stop it.
-  const bomb = zip(docxMembers(shroud, { document: { declaredSize: 4_096 } }));
-  expect(bomb.length).toBeLessThan(100_000);
-  const error = caught(() => docxText(bomb, bounds));
-  expect(error, "DOCX_INFLATE_CAP").toBeInstanceOf(DocxResourceLimit);
-  expect((error as DocxResourceLimit).inflated).toBeGreaterThan(bounds.maxPartBytes);
-  expect((error as DocxResourceLimit).inflated, "DOCX_INFLATE_CAP_ALLOCATION").toBeLessThanOrEqual(
-    bounds.maxPartBytes + ONE_STEP,
-  );
   // A directory that admits to a size past the cap is refused before anything is inflated.
-  const honest = zip(docxMembers(shroud));
-  const refused = caught(() => docxText(honest, bounds));
-  expect(refused).toBeInstanceOf(DocxResourceLimit);
+  const bomb = zip(docxMembers(shroud));
+  expect(bomb.length).toBeLessThan(100_000);
+  const refused = caught(() => docxText(bomb, bounds));
+  expect(refused, "DOCX_INFLATE_CAP").toBeInstanceOf(DocxResourceLimit);
   expect((refused as DocxResourceLimit).inflated).toBe(0);
+  // A directory that understates the size: the member is inconsistent the moment it outgrows it,
+  // so the bomb costs no more than the size it states, and never reaches the cap.
+  const understated = zip(docxMembers(shroud, { document: { declaredSize: 4_096 } }));
+  const stopped = caught(() => docxText(understated, bounds));
+  expect(stopped).toBeInstanceOf(DocxMalformed);
+  expect((stopped as DocxMalformed).inflated).toBeGreaterThan(4_096);
+  expect((stopped as DocxMalformed).inflated, "DOCX_RECORDED_SIZE_BOUND").toBeLessThanOrEqual(
+    4_096 + ONE_STEP,
+  );
   // Both parts together share the second cap.
   const notes = Array.from({ length: 10 }, () => "pull the thread ".repeat(4_000));
   const shared = zip(

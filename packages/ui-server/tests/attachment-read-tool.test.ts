@@ -517,14 +517,7 @@ test("a stored Word document that no longer parses, or inflates past the cap, sa
       "broken.docx",
       zip(docxMembers(LEDGER_BODY, { document: { body: new Uint8Array([0xff, 0xfe, 0xfd]) } })),
     ],
-    [
-      "shroud.docx",
-      zip(
-        docxMembers(`<w:p><w:r><w:t>${"a".repeat(41_943_040)}</w:t></w:r></w:p>`, {
-          document: { declaredSize: 1_000 },
-        }),
-      ),
-    ],
+    ["shroud.docx", zip(docxMembers(`<w:p><w:r><w:t>${"a".repeat(41_943_040)}</w:t></w:r></w:p>`))],
   ]);
   const read = h.turn("voyage-1");
   expect(await read({ id: broken!.fileId }), "READ_DOCX_MALFORMED").toMatchObject({

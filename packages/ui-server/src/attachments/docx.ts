@@ -29,7 +29,7 @@ export const DOCX_BOUNDS = Object.freeze({
 /**
  * Compressed bytes handed to the inflater per step. Deflate expands at most
  * about 1,032 to 1, so one step allocates at most about 520 KiB before its bytes
- * are counted against the caps.
+ * are counted against the member's recorded size.
  */
 export const DOCX_PUSH_BYTES = 512;
 
@@ -43,7 +43,11 @@ export class DocxResourceLimit extends Error {
 
 /** Not a Word document this reader can bound: a broken, inconsistent or unsupported ZIP. */
 export class DocxMalformed extends Error {
-  constructor(reason: string) {
+  /** `inflated`: every byte decompressed before the reader stopped, when it stopped mid-member. */
+  constructor(
+    reason: string,
+    readonly inflated?: number,
+  ) {
     super(reason);
     this.name = "DocxMalformed";
   }
@@ -104,8 +108,12 @@ function memberData(bytes: Uint8Array, entry: ZipEntry, directoryOffset: number)
 }
 
 /**
- * Inflate one member into `sink`, chunk by chunk, stopping the moment a cap is
- * passed. `budget` carries the bytes both parts have inflated so far.
+ * Inflate one member into `sink`, chunk by chunk. The member's recorded size
+ * bounds it: a size past the caps is refused before anything is inflated, and
+ * a member that inflates past its recorded size is inconsistent and stops the
+ * moment it does, at most one step later. So no member ever inflates past the
+ * caps, and a bomb that understates its size costs no more than the size it
+ * states. `budget` carries the bytes both parts have inflated so far.
  */
 function inflateMember(
   data: Uint8Array,
@@ -121,8 +129,8 @@ function inflateMember(
   const take = (chunk: Uint8Array) => {
     part += chunk.length;
     budget.inflated += chunk.length;
-    if (part > budget.maxPartBytes || budget.inflated > budget.maxInflatedBytes)
-      throw new DocxResourceLimit(budget.inflated);
+    if (part > entry.size)
+      throw new DocxMalformed(`${entry.name} inflates past its recorded size.`, budget.inflated);
     crc = crc32(crc, chunk);
     sink(chunk);
   };
@@ -146,7 +154,10 @@ function inflateMember(
     if (!ended) throw new DocxMalformed(`${entry.name} ends before its compressed stream does.`);
   }
   if (part !== entry.size || crc !== entry.crc32)
-    throw new DocxMalformed(`${entry.name} does not match its recorded size and checksum.`);
+    throw new DocxMalformed(
+      `${entry.name} does not match its recorded size and checksum.`,
+      budget.inflated,
+    );
 }
 
 const W = new Set([
