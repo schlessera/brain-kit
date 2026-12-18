@@ -202,6 +202,8 @@ async function runRetainedSession(
     host.coordinator.endStarting(initial.sessionId, starting);
   }
   if (routingFailed || !target) {
+    // In this step, before any later message can start a turn (#6497).
+    initial.lateAnswer?.lost();
     await settleLifecycles();
     return;
   }
@@ -216,6 +218,7 @@ async function runRetainedSession(
   );
   if (!slot) {
     initialLifecycle?.finish("cancelled", "The session ended before backend entry");
+    initial.lateAnswer?.lost();
     await settleLifecycles();
     return;
   }

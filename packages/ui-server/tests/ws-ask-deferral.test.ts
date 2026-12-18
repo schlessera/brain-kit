@@ -814,7 +814,12 @@ describe("a late answer lost after the chat took it (#6497)", () => {
     await waitFor(() => f.host.coordinator.running.size === 0);
     const catalog = f.host.catalog as { getStoredOutputSpeed?: (sessionId: string) => unknown };
     const read = catalog.getStoredOutputSpeed;
+    // The earliest point another message could be dispatched after the failure.
+    let givenBackBeforeYield: boolean | undefined;
     catalog.getStoredOutputSpeed = () => {
+      queueMicrotask(() => {
+        givenBackBeforeYield = f.host.coordinator.awaitingAsk("req-1") !== undefined;
+      });
       throw new Error("The chat's stored speed could not be read.");
     };
     try {
@@ -827,6 +832,8 @@ describe("a late answer lost after the chat took it (#6497)", () => {
       ).toBe(true);
       expect(f.prompts, "ANSWER_NEVER_REACHED_THE_BACKEND").toHaveLength(1);
       expect(f.host.coordinator.awaitingAsk("req-1"), "QUESTION_AWAITS_AGAIN").toBeDefined();
+      // Given back in the failure's own step: no later message's turn can start first.
+      expect(givenBackBeforeYield, "GIVEN_BACK_BEFORE_THE_HOST_YIELDS").toBe(true);
     } finally {
       catalog.getStoredOutputSpeed = read;
     }
@@ -873,6 +880,40 @@ describe("a late answer lost after the chat took it (#6497)", () => {
     );
     expect(f.host.coordinator.awaitingAsk("req-1"), "QUESTION_AWAITS_AGAIN").toBeDefined();
     expect(f.prompts, "ANSWER_NEVER_RAN").toHaveLength(3);
+  });
+
+  test("whose own run is refused a slot (its sender revoked while it routed), it is given back before the host yields", async () => {
+    const f = await started("ask_user", ["req-1", null], { deferrable: true });
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    const sender = testAuthorization("test-principal");
+    const catalog = f.host.catalog as { getStoredOutputSpeed?: (sessionId: string) => unknown };
+    const read = catalog.getStoredOutputSpeed;
+    let givenBackBeforeYield: boolean | undefined;
+    catalog.getStoredOutputSpeed = (sessionId) => {
+      // Revoked while its run routes: no slot registers for it.
+      sender.valid = false;
+      queueMicrotask(() => {
+        givenBackBeforeYield = f.host.coordinator.awaitingAsk("req-1") !== undefined;
+      });
+      return read?.(sessionId) ?? null;
+    };
+    try {
+      const before = f.c.sent.length;
+      await dispatch(f.host, f.c.ws, lateAnswer(f), {
+        principal: testPrincipal("test-principal"),
+        authorization: sender,
+      });
+      expect(receipts(f.c.sent.slice(before))).toEqual([
+        expect.objectContaining({ state: "accepted" }),
+      ]);
+      await waitFor(() => awaitingFrames(f.c.sent.slice(before)).length === 1);
+      expect(f.prompts, "ANSWER_NEVER_REACHED_THE_BACKEND").toHaveLength(1);
+      expect(givenBackBeforeYield, "GIVEN_BACK_BEFORE_THE_HOST_YIELDS").toBe(true);
+    } finally {
+      catalog.getStoredOutputSpeed = read;
+    }
   });
 
   test("ended meanwhile, it is not given back: the sender is told the question ended", async () => {
