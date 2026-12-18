@@ -25,9 +25,9 @@ import {
 /** Reviewed files at or above this cost run alone so they never trap lighter files behind them. */
 const HEAVY_CHUNK_THRESHOLD_SECONDS = 12;
 /** Target weight for grouping bulk reviewed lightweight files into one Bun invocation. */
-const LIGHT_CHUNK_TARGET_SECONDS = 20;
+const LIGHT_CHUNK_TARGET_SECONDS = 60;
 /** Hard cap on bulk lightweight files per chunk to limit per-chunk cold starts while staying bounded. */
-const LIGHT_CHUNK_MAX_FILES = 40;
+const LIGHT_CHUNK_MAX_FILES = 80;
 /** Smaller tail chunk weight so the last work rebalances tightly across sibling workers. */
 const TAIL_CHUNK_TARGET_SECONDS = 5;
 /** Hard cap on lightweight files per tail chunk (also used directly for small runs). */
@@ -106,15 +106,31 @@ export function buildWorkQueue(
   return chunks.map((chunk) => chunk.files);
 }
 
+export interface WorkQueueOptions {
+  /** Return true when a chunk spawns Chrome (`*-runtime.test.ts`). */
+  isBrowserChunk?: (files: readonly string[]) => boolean;
+  /** Maximum simultaneous browser chunks across sibling workers (default: unlimited). */
+  maxConcurrentBrowser?: number;
+}
+
 /** Parent-owned Unix-socket work queue coordinator inside `container`. */
 export function startWorkQueueServer(
   container: string,
   chunks: readonly (readonly string[])[],
   workerCount: number,
+  options: WorkQueueOptions = {},
 ): WorkQueueServer {
   const token = randomUUID();
   const assigned: string[][] = Array.from({ length: workerCount }, () => []);
-  let nextChunk = 0;
+  const pending = chunks.map((_, index) => index);
+  const isBrowser = chunks.map((files) => Boolean(options.isBrowserChunk?.(files)));
+  const maxConcurrentBrowser =
+    options.maxConcurrentBrowser !== undefined && options.maxConcurrentBrowser >= 1
+      ? options.maxConcurrentBrowser
+      : workerCount;
+  // Each worker runs chunks strictly sequentially, so its next pull marks
+  // completion of whatever browser chunk it previously held.
+  const activeBrowser = new Set<number>();
   const dirFd = openSync(
     container,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
@@ -182,12 +198,20 @@ export function startWorkQueueServer(
               worker >= 0 &&
               worker < workerCount
             ) {
-              if (nextChunk < chunks.length) {
-                const chunkIndex = nextChunk++;
+              activeBrowser.delete(worker);
+              const pos = pending.findIndex(
+                (chunkIndex) => !isBrowser[chunkIndex] || activeBrowser.size < maxConcurrentBrowser,
+              );
+              if (pos >= 0) {
+                const chunkIndex = pending.splice(pos, 1)[0]!;
+                if (isBrowser[chunkIndex]) activeBrowser.add(worker);
                 const files = [...chunks[chunkIndex]!];
                 assigned[worker]!.push(...files);
                 reply = { done: false, chunkIndex, files };
               } else {
+                // Either all chunks are dispatched, or only browser chunks remain
+                // while `maxConcurrentBrowser` sibling workers are actively running
+                // Chrome and will pull the remaining browser chunks as they finish.
                 reply = { done: true };
               }
             }
@@ -212,7 +236,7 @@ export function startWorkQueueServer(
     token,
     assigned,
     totalChunks: chunks.length,
-    complete: () => nextChunk === chunks.length,
+    complete: () => pending.length === 0,
     dispose,
   };
 }

@@ -1,4 +1,5 @@
 /** Actual legacy host children still owe their declared writer admission. */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import {
   existsSync,
@@ -21,7 +22,7 @@ import {
   HostFallbackRefusedError,
   type GateHold,
 } from "../src/brain/writer-gate.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/internal";
 import { until } from "../../../tests/helpers/until";
 

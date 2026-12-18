@@ -4,6 +4,10 @@
  * input class, expire orphaned cards with `operation_cancelled`, eliminate the
  * expiry ghost window, and never refuse a clean-session racer without a card.
  */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { describe, expect, test } from "bun:test";
 import { until as waitFor } from "../../../tests/helpers/until.js";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,9 +21,9 @@ import {
 } from "@schlessera/brain-common/internal/governance-policy";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createModelPricing } from "../src/pricing/model-pricing.js";

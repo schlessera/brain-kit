@@ -1,4 +1,8 @@
 /** Action notice writes keep their transactions on the shared write worker (#3000). */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,9 +11,8 @@ import { Hono } from "hono";
 import type { Logger } from "@opentelemetry/api-logs";
 import type { InboxActionItem } from "@schlessera/brain-ui-sdk/protocol";
 
-import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { createActivityRuntime } from "../src/activity/runtime.js";
 import { createInboxStore } from "../src/inbox/store.js";
 import { createActionNotifier } from "../src/inbox/notify.js";

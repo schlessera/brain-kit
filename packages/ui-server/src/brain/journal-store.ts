@@ -24,7 +24,7 @@ import {
   JournalCapacityError,
   type JournalObjectReservation,
 } from "./journal-objects.js";
-import { INDEX_FAMILY_PATHS, INDEX_PUBLICATION_COPY } from "./native-journal-policy.js";
+import { INDEX_FAMILY_PATHS, INDEX_PUBLICATION_COPY } from "./journal-index-paths.js";
 
 export const url = import.meta.url;
 

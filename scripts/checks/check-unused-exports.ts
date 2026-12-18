@@ -230,6 +230,13 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "test seam: resets the module-level verification reservations between tests",
   },
   {
+    file: "packages/ui-server/src/db/write-worker.ts",
+    name: "withSqliteWriterPoolForTest",
+    kind: "test-only",
+    reason:
+      "test seam: opts repeated fixture createApp() boots into clean idle write-worker reuse while production keeps default thread exit on close (#4369)",
+  },
+  {
     file: "packages/ui-react/src/lib/client-environment.ts",
     name: "resetClientEnvironmentCache",
     kind: "test-only",

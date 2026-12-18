@@ -9,6 +9,7 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
     "artifact-recovery",
     "attachment-read",
     "association-signout",
+    "association-signout-races",
     "auth-expiry",
     "chat-focus",
     "connection-continuity",

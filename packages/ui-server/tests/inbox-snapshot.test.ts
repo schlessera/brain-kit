@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
@@ -21,7 +22,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client.js";
+
 import { createInboxStore } from "../src/inbox/store.js";
 import {
   exportInboxSnapshot,

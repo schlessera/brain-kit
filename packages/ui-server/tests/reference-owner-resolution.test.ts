@@ -1,8 +1,9 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client";
+
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants";
 import { createTrustSettings } from "../src/brain/trust-settings";
 import {

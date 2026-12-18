@@ -59,7 +59,13 @@
       "ScheduleWakeup",
       "RemoteTrigger",
       "SendMessage",
-      "ListAgents"
+      "ListAgents",
+      "Workflow",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "EnterWorktree",
+      "ExitWorktree",
+      "ReportFindings"
     ],
     "systemPrompt": {
       "type": "preset",
@@ -152,7 +158,9 @@
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
         "ANTHROPIC_UNIX_SOCKET": "",
         "ENABLE_TOOL_SEARCH": "false",
-        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        "CLAUDE_CODE_DISABLE_WORKFLOWS": "1"
       },
       "includeGitInstructions": false
     },
@@ -293,7 +301,13 @@
       "ScheduleWakeup",
       "RemoteTrigger",
       "SendMessage",
-      "ListAgents"
+      "ListAgents",
+      "Workflow",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "EnterWorktree",
+      "ExitWorktree",
+      "ReportFindings"
     ],
     "systemPrompt": {
       "type": "preset",
@@ -386,7 +400,9 @@
         "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
         "ANTHROPIC_UNIX_SOCKET": "",
         "ENABLE_TOOL_SEARCH": "false",
-        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        "CLAUDE_CODE_DISABLE_WORKFLOWS": "1"
       },
       "includeGitInstructions": false
     },
@@ -739,7 +755,13 @@
       "ScheduleWakeup",
       "RemoteTrigger",
       "SendMessage",
-      "ListAgents"
+      "ListAgents",
+      "Workflow",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "EnterWorktree",
+      "ExitWorktree",
+      "ReportFindings"
     ],
     "systemPrompt": {
       "type": "preset",
@@ -835,7 +857,9 @@
         "ANTHROPIC_BASE_URL": "http://localhost",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "ENABLE_TOOL_SEARCH": "false",
-        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off"
+        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        "CLAUDE_CODE_DISABLE_WORKFLOWS": "1"
       },
       "skipWebFetchPreflight": true,
       "includeGitInstructions": false

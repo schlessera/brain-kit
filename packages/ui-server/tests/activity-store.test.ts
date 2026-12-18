@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
@@ -7,7 +8,7 @@ import { join } from "path";
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import { runActivityQuery } from "../src/activity/query.js";
 import { everyRun } from "./helpers/activity-viewer.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { ACTIVITY_SQL } from "../src/activity/sql.js";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder.js";
 import { readLifecycleReceipts, seedLifecycleReceipts } from "./helpers/lifecycle-receipts.js";

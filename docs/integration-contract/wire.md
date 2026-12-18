@@ -2902,6 +2902,19 @@ ask deferrable keep today's blocking ask. Awaiting questions live in the
 host's memory, like receipts: after a restart their answer is
 `not_recognized`, and Send as message remains.
 
+**Question waiting (additive, 0.46.0, #6495,
+[decision](../decisions/question-waiting-push.md)).** A question that defers
+raises one Activity notification intent with `kind: "question"`, `runId` the
+turn that asked and `sessionId` the chat. Its title is `"Question waiting"`
+and its body `"Open the chat to answer it."`; neither quotes the question or
+an answer. Every ask one turn defers shares that intent, and a later turn's
+deferred question in the same chat replaces it. While the chat is watched (an
+`activity_subscribe` to its session, or to the index) it is suppressed for
+delivery and only listed in the inbox. Its push uses the generic payload
+`{ title, body, tag, url }` with `tag` `"brain-question:<sessionId>"` and
+`url` `"/#/chat/<sessionId>"` (the id URI-encoded), which ui-react's
+`useHashRoutes()` opens as that chat. A completed chat turn raises no intent.
+
 **Liveness (Liveness B).** `ping` is answered at once with a `pong` carrying
 the same `probeId`. `BrainUiClient` probes after 15 seconds without a valid
 frame while the page is in the foreground. It replaces the socket when no

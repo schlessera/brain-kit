@@ -31,6 +31,9 @@ import { captureUnitInputs } from "./unit-worker-inputs";
 import { timingSeed } from "./changed-unit-worker";
 import { invocationBuild, preparedWorkerEnvironment } from "./test-invocation";
 import { buildWorkQueue, startWorkQueueServer, type WorkQueueServer } from "./unit-queue-worker";
+import { isDockerTest } from "./docker-test-files";
+import { HOSTED_UNIT_MAX_CHROME_WORKERS } from "./proof-shards";
+import { runtimeBrowserSelection } from "./runtime-test-builds";
 import { selectBuildPackages } from "./publishable-packages";
 import { FINGERPRINT_FILE } from "./build-fingerprint";
 import { git } from "./lib/git";
@@ -670,8 +673,18 @@ async function runWorkers(
         container,
         buildWorkQueue(files, FILE_COST_SECONDS, root),
         workers.length,
+        {
+          isBrowserChunk: (chunkFiles) =>
+            runtimeBrowserSelection(root, root, chunkFiles).length > 0,
+          maxConcurrentBrowser: HOSTED_UNIT_MAX_CHROME_WORKERS,
+        },
       );
     }
+    // Enter the ordinary offline network namespace once per worker when the
+    // worker runs only ordinary and browser chunks (browser chunks still create
+    // their own nested route-free offline0 namespace on demand).
+    const offlineWorkerNet =
+      !base && Boolean(queue) && !files.some((file) => isDockerTest(file, root));
     try {
       await runCommands(
         workers.map((worker, index) => ({
@@ -682,8 +695,10 @@ async function runWorkers(
             "--map-current-user",
             "--keep-caps",
             "--mount",
+            ...(offlineWorkerNet ? ["--net"] : []),
             "bash",
             join(root, "scripts/unit-worker-entry.sh"),
+            ...(offlineWorkerNet ? ["--offline-net"] : []),
             join(worker.root, "tmp/maintenance-ledger"),
             process.execPath,
             ...(base

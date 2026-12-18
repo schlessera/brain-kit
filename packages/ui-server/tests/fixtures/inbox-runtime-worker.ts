@@ -2,6 +2,7 @@ import { mkdirSync, existsSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createUiDb } from "../../src/db/client.js";
 import { createInboxRuntime } from "../../src/inbox/runtime.js";
+import { testPasswordHash } from "../../../../tests/helpers/test-password";
 
 const [mode, path, ready, gate, clock] = process.argv.slice(2);
 if (mode === "serve") {
@@ -16,7 +17,7 @@ if (mode === "serve") {
     { brain, db: path! },
     {
       AUTH_MODE: "password",
-      BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("fixture-password"),
+      BRAIN_UI_PASSWORD_HASH: await testPasswordHash("fixture-password"),
       COOKIE_SECRET: "fixture-cookie-secret-for-inbox-only",
       BRAIN_UI_INBOX_POKE_TOKEN_FILE: join(dirname(path!), "process.token"),
     },

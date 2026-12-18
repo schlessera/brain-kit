@@ -1,7 +1,8 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import packageInfo from "@schlessera/brain-ui-server/package.json" with { type: "json" };
 import * as perfHooks from "node:perf_hooks";
 import { expect, spyOn, test } from "bun:test";
-import { createUiDb } from "../src/db/client.js";
+
 import { createActivityStore } from "../src/activity/store.js";
 import { turnTimingSummary } from "../src/activity/turn-timing-summary.js";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";

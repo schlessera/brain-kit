@@ -1,44 +1,17 @@
 /** Frozen per-turn retention rules over metadata from a sealed native root. */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import ignore, { type Ignore } from "ignore";
-import {
-  EMBEDDING_LOCK_FAMILY,
-  INDEX_DIR,
-  INDEX_FAMILY,
-} from "@schlessera/brain-common/internal/index-location";
 import { NativeJournalPrivateRead } from "./native-journal-read.js";
+import {
+  INDEX_FAMILY_PATHS as INDEX_FAMILY_PATHS_LEAF,
+  INDEX_PUBLICATION_COPY,
+  journalMetadataOnlyPath as journalMetadataOnlyPathLeaf,
+} from "./journal-index-paths.js";
 
-/**
- * The exact journal-relative paths of the index database, its SQLite sidecars
- * and the embeddings lock database beside it (#2903), in the brain root.
- */
-export const INDEX_FAMILY_PATHS: readonly string[] = [
-  ...INDEX_FAMILY,
-  ...EMBEDDING_LOCK_FAMILY,
-].map((name) => `${INDEX_DIR}/${name}`);
-const indexFamilyPaths = new Set(INDEX_FAMILY_PATHS);
-/**
- * Maintenance publication stages each changed file as `.maintenance-<uuid>`
- * beside its target, then renames it over the target (`fd: preparationDirectory(brain, rel)`,
- * `packages/host-runtime/src/server/worker-native-output.ts:970-973`). Inside the index
- * directory such a copy is an index refresh in progress. As a SQLite GLOB.
- */
-const hex = (count: number) => "[0-9a-f]".repeat(count);
-export const INDEX_PUBLICATION_COPY = `${INDEX_DIR}/.maintenance-${hex(8)}-${hex(4)}-${hex(4)}-${hex(4)}-${hex(12)}`;
-const publicationCopy = new RegExp(`^${INDEX_PUBLICATION_COPY.replaceAll(".", "\\.")}$`, "u");
-
-/**
- * The brain root's disposable index family (#2873): the database, its SQLite
- * sidecars, the embeddings lock database and its sidecars (#2903) and an index
- * publication copy, by exact journal-relative path.
- * New root observations exclude them entirely (#4302). Historical rows are
- * still presented as metadata only; the journal never serves or restores
- * their bytes. `brain index --force` rebuilds them from
- * Markdown. Any other name, inside `.brain-index/` or elsewhere, is ordinary
- * content. The caller decides whether a path is relative to the brain root.
- */
+export { INDEX_PUBLICATION_COPY };
+export const INDEX_FAMILY_PATHS = INDEX_FAMILY_PATHS_LEAF;
 export function journalMetadataOnlyPath(path: string): boolean {
-  return indexFamilyPaths.has(path) || publicationCopy.test(path);
+  return journalMetadataOnlyPathLeaf(path);
 }
 
 type Entry = { path: string; kind: "file" | "symlink" | "directory" | "other"; bytes: number };

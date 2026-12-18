@@ -2,7 +2,7 @@ import { createNativeJournalFixture } from "./native-journal-fixture.js";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../../src/db/client.js";
+import { createTestUiDb as createUiDb } from "./seed-ui-db.js";
 import { createTurnJournal } from "../../src/brain/turn-journal.js";
 import { createTurnScope } from "../../src/brain/turn-scope.js";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";

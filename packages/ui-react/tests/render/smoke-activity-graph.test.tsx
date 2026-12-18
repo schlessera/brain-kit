@@ -23,7 +23,9 @@ import {
   renderHook,
   setHash,
   useActivityStore,
+  useChatStore,
   useGraphStore,
+  useUIStore,
 } from "./smoke-harness.js";
 import { describe, expect, mock, test } from "bun:test";
 import { act, fireEvent } from "@testing-library/react";
@@ -293,6 +295,49 @@ describe("ActivityPage lifecycle", () => {
     act(() => setHash("#/activity/run%2Ftwo"));
     await act(flushPromises);
     expect(page.getByRole("heading", { name: "run/two" })).toBeTruthy();
+  });
+
+  test("a waiting question's notice opens the chat that asked and is acknowledged (#6495)", async () => {
+    const acks: string[] = [];
+    installActivityFetch((url) => {
+      if (url.includes("/activity/inbox/") && url.includes("/ack")) {
+        acks.push(url);
+        return Response.json({ ok: true });
+      }
+      if (url.includes("/activity/inbox"))
+        return Response.json({
+          intents: [
+            {
+              id: 7,
+              runId: "turn-ithaca-1",
+              spanId: null,
+              kind: "question",
+              tag: "question:ithaca",
+              title: "Question waiting",
+              body: "Open the chat to answer it.",
+              status: "sent",
+              acknowledged: false,
+              createdAt: Date.now(),
+              sessionId: "ithaca",
+            },
+          ],
+        });
+      return undefined;
+    });
+    act(() => useUIStore.getState().setActiveView("activity"));
+    const page = render(<ActivityPage />);
+    await act(flushPromises);
+    expect(page.getByText("Question")).toBeTruthy();
+    expect(page.getByText("Open the chat to answer it.")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(page.getByText("Question waiting"));
+      await flushPromises();
+    });
+    expect(useChatStore.getState().activeSessionId, "QUESTION_NOTICE_OPENS_CHAT").toBe("ithaca");
+    expect(useUIStore.getState().activeView).toBe("chat");
+    expect(acks, "QUESTION_NOTICE_ACKNOWLEDGED").toHaveLength(1);
+    expect(acks[0]).toContain("/activity/inbox/7/ack");
+    page.unmount();
   });
 
   test("an older successful detail response cannot clobber the newer selection", async () => {

@@ -37,6 +37,7 @@ const legacy = [
   "mcp__brain__brain_archive",
 ];
 const current = [...legacy, ...HOST_UNUSED_BUILTINS];
+const BUNDLED_SWITCHES = ["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "CLAUDE_CODE_DISABLE_WORKFLOWS"];
 const selectionDigest = (tools: string[], toolSearch: string | null, reminderOff = false) =>
   createHash("sha256")
     .update(
@@ -263,8 +264,10 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     const previousState = JSON.parse(readFileSync(path(previousId), "utf8"));
     previousState.claudeRequestShape.version = 4;
     delete previousState.claudeRequestShape.brainBridge;
-    // A v4 session predates the token-reminder pin as well (#5696).
+    // A v4 session predates the token-reminder pin as well (#5696), and the
+    // bundled-skill pin (#6502).
     delete previousState.claudeRequestShape.totalTokensReminder;
+    delete previousState.claudeRequestShape.bundledSkillsAndWorkflows;
     previousState.claudeRequestShape.toolSearch = "false";
     previousState.claudeRequestShape.selectionDigest = selectionDigest(
       previousState.claudeRequestShape.disallowedTools,
@@ -289,6 +292,15 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
         ],
         "PRE_PIN_SESSION_KEEPS_RUNTIME_DEFAULT",
       ).toEqual([undefined, undefined]);
+      // #6502: nor does it gain the bundled-skill switches its runtime never had.
+      for (const name of BUNDLED_SWITCHES)
+        expect(
+          [
+            previousResume.options.env![name],
+            (previousResume.options.settings as { env?: Record<string, string> }).env?.[name],
+          ],
+          `PRE_PIN_SESSION_KEEPS_BUNDLED ${name}`,
+        ).toEqual([undefined, undefined]);
     } finally {
       await previousResume.finishWorker();
     }
@@ -439,6 +451,125 @@ test("a new session retains its token-reminder pin, in the environment, the flag
   }
 });
 
+// #6501, #6502: what a new hosted session leaves out, fixed for its life; an
+// older one keeps what it was created with.
+test("a new hosted session retains the six host-unused built-ins and its bundled-skill pin; others do not", async () => {
+  const turn = (hosted: boolean, sessionId?: string) =>
+    createClaudeSdkTurn({
+      backend: { brainPath: brain },
+      req: {
+        prompt: "Odysseus checks Ithaca.",
+        sessionId,
+        bridge: { emit() {} },
+        applicationAuthority: hosted ? "server" : undefined,
+        signal: new AbortController().signal,
+        workerSandbox: {
+          brain,
+          profile: "strict",
+          restricted: false,
+          areas: [],
+          scratchAliasesRemoved: [],
+        },
+      } as never,
+      profile: {
+        id: "fixture",
+        label: "Fixture",
+        billing: "api",
+        requiredEnvKeys: [],
+        buildEnv: () => ({}),
+      },
+      abortController: new AbortController(),
+      allowedTools: ["Read"],
+      confirmPatterns: [],
+      turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
+      log() {},
+    });
+  const switches = (created: ReturnType<typeof turn>) =>
+    BUNDLED_SWITCHES.flatMap((name) => [
+      created.options.env![name],
+      (created.options.settings as { env?: Record<string, string> }).env?.[name],
+    ]);
+  const hosted = turn(true);
+  const id = hosted.options.sessionId!;
+  try {
+    for (const name of [
+      "Workflow",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "EnterWorktree",
+      "ExitWorktree",
+      "ReportFindings",
+    ])
+      expect(hosted.options.disallowedTools, `NEW_HOSTED_SESSION_REMOVES ${name}`).toContain(name);
+    expect(switches(hosted), "NEW_HOSTED_SESSION_PINS_BUNDLED_OFF").toEqual(["1", "1", "1", "1"]);
+    expect(JSON.parse(readFileSync(path(id), "utf8")).claudeRequestShape).toMatchObject({
+      bundledSkillsAndWorkflows: "off",
+    });
+  } finally {
+    await hosted.finishWorker();
+  }
+  const resumed = turn(true, id);
+  try {
+    expect(switches(resumed), "PIN_RETAINED_ON_RESUME").toEqual(["1", "1", "1", "1"]);
+  } finally {
+    await resumed.finishWorker();
+  }
+  // Scope: an interactive session the server does not apply for keeps the runtime's default.
+  const local = turn(false);
+  try {
+    expect(switches(local), "NON_HOSTED_SESSION_UNPINNED").toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(
+      JSON.parse(readFileSync(path(local.options.sessionId!), "utf8")).claudeRequestShape,
+    ).not.toHaveProperty("bundledSkillsAndWorkflows");
+  } finally {
+    await local.finishWorker();
+  }
+  // A legacy snapshot never gains the pin, whatever the caller asks for.
+  const legacyId = session();
+  expect(
+    retainSessionRequestShape(
+      brain,
+      legacyId,
+      true,
+      current,
+      legacy,
+      undefined,
+      "true",
+      undefined,
+      true,
+    ),
+    "LEGACY_SNAPSHOT_NEVER_PINNED",
+  ).not.toHaveProperty("bundledSkillsAndWorkflows");
+  for (const forge of [
+    (shape: Record<string, unknown>) => delete shape.bundledSkillsAndWorkflows,
+    (shape: Record<string, unknown>) => (shape.bundledSkillsAndWorkflows = "on"),
+  ]) {
+    const forged = session();
+    retainSessionRequestShape(
+      brain,
+      forged,
+      false,
+      current,
+      legacy,
+      undefined,
+      "true",
+      undefined,
+      true,
+    );
+    const state = JSON.parse(readFileSync(path(forged), "utf8"));
+    forge(state.claudeRequestShape);
+    writeFileSync(path(forged), JSON.stringify(state));
+    expect(() => retain(forged, true), "BUNDLED_PIN_IS_DIGESTED").toThrow(
+      "Invalid saved Claude session request shape",
+    );
+  }
+});
+
 test("the retained digest covers the tool-search pin, including a forged legacy null", () => {
   const id = session();
   retainSessionRequestShape(brain, id, false, current, legacy, undefined, "false");
@@ -492,10 +623,13 @@ test("a context file written before the owner accessor reads back as the same sh
   const bytes =
     '{"delivered":{},"turns":{},"append":"Odysseus checks Ithaca.","claudeRequestShapeInitialized":true,"claudeRequestShape":{"version":4,"selectionDigest":"af84139a9c488614cdff468b92d18f1209bc305c1164aec26fcc8e5b61970312","disallowedTools":["AskUserQuestion","mcp__brain__brain_add","mcp__brain__brain_update","mcp__brain__brain_archive","CronCreate","CronDelete","CronList","ScheduleWakeup","RemoteTrigger","SendMessage","ListAgents"],"toolSearch":"false"}}';
   writeFileSync(path(id), bytes);
-  expect(retain(id, true)).toEqual({
+  // The roster that release recorded, before #6501 added six names to the list.
+  const recorded = JSON.parse(bytes).claudeRequestShape.disallowedTools;
+  expect(recorded.length, "THIS_RELEASE_REMOVES_MORE").toBeLessThan(current.length);
+  expect(retain(id, true), "PRE_0460_ROSTER_RETAINED").toEqual({
     version: 4,
-    selectionDigest: selectionDigest(current, "false"),
-    disallowedTools: current,
+    selectionDigest: selectionDigest(recorded, "false"),
+    disallowedTools: recorded,
     toolSearch: "false",
   });
   expect(readFileSync(path(id), "utf8"), "SAVED_SHAPE_BYTES_UNCHANGED").toBe(bytes);

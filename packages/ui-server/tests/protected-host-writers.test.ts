@@ -6,6 +6,7 @@
  * descendants, and the refusal is the hosted application's. A target outside
  * the set still writes.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
@@ -32,7 +33,7 @@ import type {
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import { protectedPaths } from "@schlessera/brain-common/internal/protected-paths";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createInboxBudget } from "../src/inbox/budget.js";
