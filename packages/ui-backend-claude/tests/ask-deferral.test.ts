@@ -108,3 +108,22 @@ test("a subagent's ask never defers, and a subagent's calls are neither guarded 
   expect(denied(await run(d.hooks.preToolUse, pre("toolu_child", "agent-1")))).toBe(false);
   expect((await run(d.hooks.postToolBatch, batch(["toolu_child"], "agent-1"))).continue).toBe(true);
 });
+
+test("a deferral while a sent message is still unread arms nothing; a later one does (#6498)", async () => {
+  let unread = true;
+  const d = createAskDeferral(() => unread);
+  await run(d.hooks.preToolUse, pre("toolu_ask"));
+  await d.ask("toolu_ask", async () => ({ deferred: true as const }));
+  expect((await run(d.hooks.postToolBatch, batch(["toolu_ask"]))).continue).toBe(true);
+  // The model replies to the message beside the deferred result, with a tool.
+  expect(denied(await run(d.hooks.preToolUse, pre("toolu_reply"))), "REPLY_TOOL_RUNS").toBe(false);
+  expect((await run(d.hooks.postToolBatch, batch(["toolu_reply"]))).continue).toBe(true);
+  // The message was read; the model asks again, and that deferral is guarded.
+  unread = false;
+  await run(d.hooks.preToolUse, pre("toolu_ask_2"));
+  await d.ask("toolu_ask_2", async () => ({ deferred: true as const }));
+  expect((await run(d.hooks.postToolBatch, batch(["toolu_ask_2"]))).continue).toBe(true);
+  expect(denied(await run(d.hooks.preToolUse, pre("toolu_after"))), "LATER_DEFERRAL_GUARDED").toBe(
+    true,
+  );
+});

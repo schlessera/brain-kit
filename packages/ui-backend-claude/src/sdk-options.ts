@@ -338,6 +338,8 @@ interface ClaudeSdkTurnOptions {
   relayForwarding?: (
     sent: import("@schlessera/brain-host-runtime/internal").InferenceRelayForwarding,
   ) => void;
+  /** A follow-up was sent that no turn has taken in yet (#6498); see `createAskDeferral`. */
+  followUpUndelivered?: () => boolean;
 }
 
 export function createClaudeSdkTurn(options: ClaudeSdkTurnOptions): ClaudeSdkTurn {
@@ -990,7 +992,10 @@ function assembleClaudeSdkTurn(
   );
   // An unanswered question ends an interactive turn (#5691): the model stops,
   // guarded and backstopped by hooks. Voice keeps the blocking ask.
-  const askDeferral = !req.autonomous && req.posture !== "voice" ? createAskDeferral() : undefined;
+  const askDeferral =
+    !req.autonomous && req.posture !== "voice"
+      ? createAskDeferral(options.followUpUndelivered)
+      : undefined;
   const sdkOptions: Options = {
     ...(req.autonomous ? { persistSession: false } : {}),
     // Only the server's own MCP server; no project .mcp.json, user or plugin
