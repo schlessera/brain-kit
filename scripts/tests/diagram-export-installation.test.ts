@@ -51,6 +51,24 @@ test("native installed identity binds complete bytes, modes, additions and names
   writeFileSync(join(root, "node_modules/fixture-package/added.js"), "export const extra=true;");
   expect(diagramInstallationIdentity(root).sha256).not.toBe(base.sha256);
 });
+test("an allowlisted identity hashes packages in the directory identity's order", () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-native-install-"));
+  roots.push(root);
+  // One scope is a prefix of another: directory order lists @aws/a first, a
+  // plain name sort lists @aws-sdk/b first.
+  for (const name of ["@aws/a", "@aws-sdk/b"]) {
+    mkdirSync(join(root, "node_modules", name), { recursive: true });
+    writeFileSync(
+      join(root, "node_modules", name, "package.json"),
+      JSON.stringify({ name, version: "1.0.0" }),
+    );
+    writeFileSync(join(root, "node_modules", name, "index.js"), 'export const ship="Argo";');
+  }
+  expect(diagramInstallationIdentity(root, new Set(["@aws/a", "@aws-sdk/b"]))).toEqual(
+    diagramInstallationIdentity(root),
+  );
+});
+
 test("native installed identity is stable through independent snapshot package links", () => {
   const root = fixture(),
     snapshot = mkdtempSync(join(tmpdir(), "odysseus-native-snapshot-"));

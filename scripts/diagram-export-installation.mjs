@@ -161,18 +161,18 @@ export function diagramInstallationIdentity(repo, allowlist) {
       );
     } else throw Error("Unsupported native dependency entry");
   };
+  // One order for both callers: the allowlist and the directory listing are
+  // sorted by full package name, so `@aws-sdk/b` precedes `@aws/a` in each.
   const packageNames = allowlist
     ? [...allowlist].sort()
     : readdirSync(join(repo, "node_modules"))
-        .sort()
         .flatMap((top) => {
           if (top.startsWith(".")) return [];
           return top.startsWith("@")
-            ? readdirSync(join(repo, "node_modules", top))
-                .sort()
-                .map((child) => `${top}/${child}`)
+            ? readdirSync(join(repo, "node_modules", top)).map((child) => `${top}/${child}`)
             : [top];
-        });
+        })
+        .sort();
   for (const name of packageNames) {
     if (name.startsWith("@schlessera/")) continue;
     if (++packages > 10000) throw Error("Unbounded native dependency packages");
