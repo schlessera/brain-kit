@@ -159,6 +159,11 @@ export const FILE_INPUT_TESTS: Readonly<Record<string, readonly RegExp[]>> = {
   "tests/shipped-skills-lint.test.ts": [/^packages\/[^/]+\/skills\//],
   "tests/manual-only-skills.test.ts": [/^packages\/[^/]+\/skills\//],
   "tests/module-public-imports.test.ts": [/^packages\/module-[^/]+\//],
+  // Read every module manifest's name and description directly, not by import.
+  "tests/module-catalogue.test.ts": [/^packages\/module-[^/]+\/package\.json$/],
+  "packages/ui-sdk/tests/optional-modules-prompt.test.ts": [
+    /^packages\/module-[^/]+\/package\.json$/,
+  ],
   "tests/bin-modes.test.ts": [/^packages\/[^/]+\/package\.json$/],
   // Build and check configs mirror the manifests; core's source holds the one exempt edge.
   "tests/build-references.test.ts": [
