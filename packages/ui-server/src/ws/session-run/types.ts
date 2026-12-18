@@ -24,7 +24,13 @@ import type { GovernedTurnHold } from "../../brain/governed-turn.js";
 import type { ReferenceWorktreeGeneration } from "../../brain/reference-worktrees.js";
 import type { ReferenceInputRecorder } from "../../governance/safety-collector.js";
 import type { WsHost } from "../host.js";
-import type { AuthorizationContext, HostWork, QueuedFollowUp, RunningTurn } from "../turns.js";
+import type {
+  AuthorizationContext,
+  HostWork,
+  LateAnswer,
+  QueuedFollowUp,
+  RunningTurn,
+} from "../turns.js";
 import type { RunBilling } from "./billing.js";
 
 export type TurnLifecycle = ReturnType<typeof createTurnLifecycle>;
@@ -74,6 +80,8 @@ export type RunSessionInput = {
   handoffHooks?: HandoffHooks;
   /** Host-orchestrated work this message carries (#957). */
   work?: HostWork;
+  /** The late answer to a deferred question this message carries (#6497). */
+  lateAnswer?: LateAnswer;
 };
 
 /**

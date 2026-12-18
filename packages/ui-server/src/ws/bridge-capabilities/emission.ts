@@ -551,8 +551,10 @@ export function createEmission(
             : "success";
       // A later turn in the chat has ended: a question an earlier turn
       // deferred is no longer answerable as itself, only by Send as message
-      // (#5691). The questions this turn deferred stay awaiting.
-      if (msg.sessionId) host.coordinator.endAwaitingAsks(msg.sessionId, turnId);
+      // (#5691). The questions this turn deferred stay awaiting, and so does
+      // one whose answer was sent before this turn ended (#6497).
+      if (msg.sessionId)
+        host.coordinator.endAwaitingAsks(msg.sessionId, turnId, { keepAnswered: true });
     }
     const { collector } = transcript;
     if (collector && host.classifier && turn.turnId === turnId && turn.lastResult === "success") {

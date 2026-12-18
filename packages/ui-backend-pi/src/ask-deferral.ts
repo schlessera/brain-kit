@@ -13,12 +13,20 @@ import type { AskOptions } from "@schlessera/brain-ui-sdk/server";
  * The host observes each completed assistant message, in-process and from a
  * native worker alike, so the batch is known by its tool call ids rather than
  * by timing.
+ *
+ * A message the owner sent before the model asked reaches the model after
+ * the deferral: pi delivers a follow-up once the model would stop (#6498).
+ * The model then replies to that message, so a user message delivered after
+ * a deferral stands the refusal down. The question still awaits its answer;
+ * a later deferral in the turn refuses again.
  */
 export interface PiAskDeferral {
   /** How the turn's asks may be answered: deferrable. */
   readonly options: AskOptions;
   /** A completed assistant message and the tool calls it made. */
   noteAssistant(toolCallIds: readonly string[]): void;
+  /** A user message reached the model in this turn. */
+  noteUserMessage(): void;
   /** The ask with this tool call id returned the deferred result. */
   deferred(toolCallId: string): void;
   /** The refusal for a call outside the batch that deferred, if any. */
@@ -35,6 +43,9 @@ export function createPiAskDeferral(): PiAskDeferral {
     noteAssistant(toolCallIds) {
       const batch = new Set(toolCallIds);
       for (const id of batch) batches.set(id, batch);
+    },
+    noteUserMessage() {
+      deferredBatch = undefined;
     },
     deferred(toolCallId) {
       deferredBatch ??= batches.get(toolCallId) ?? new Set([toolCallId]);

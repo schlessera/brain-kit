@@ -147,6 +147,262 @@ describe("a deferred question, live", () => {
   });
 });
 
+describe("a late answer queued behind a turn still finishing", () => {
+  beforeEach(reset);
+
+  test("its turn's start replaces the answer's message instead of drawing it twice", () => {
+    deferredLive();
+    useChatStore
+      .getState()
+      .submitAskUserAnswers(SID, "toolu_ask", { [QUESTIONS[0]!.question]: "Ithaca" });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      state: "accepted",
+      turnId: "turn-1",
+    });
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({ type: "session_queue", followUps: [] });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: {
+        id: "queued-answer",
+        turnId: "turn-2",
+        text,
+        source: "ask_answer",
+        queuedAt: 0,
+      },
+    });
+    const answers = useChatStore
+      .getState()
+      .buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
+    expect(answers, "ONE_ANSWER_MESSAGE").toHaveLength(1);
+    expect(answers[0]!.content).toBe(text);
+  });
+});
+
+describe("a late answer lost before its turn (#6497)", () => {
+  beforeEach(reset);
+  const PAYLOAD = { kind: "ask_user" as const, answers: { [QUESTIONS[0]!.question]: "Ithaca" } };
+
+  /** The card answered from here, the host's receipt accepted, as the answer queue leaves it. */
+  function answeredHere(submissionId = "sub-1") {
+    deferredLive();
+    const state = useChatStore.getState();
+    state.submitAskUserAnswers(SID, "toolu_ask", PAYLOAD.answers);
+    state.setDelivery("toolu_ask", {
+      requestId: "toolu_ask",
+      submissionId,
+      sessionId: SID,
+      state: "answered",
+      payload: PAYLOAD,
+      submittedAt: 1,
+    });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId,
+      state: "accepted",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().buffers[SID]!.messages.at(-1)).toMatchObject({
+      source: "ask_answer",
+    });
+  }
+  const answerMessages = () =>
+    useChatStore.getState().buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
+
+  test("the host re-sending it as awaiting, after the stopped turn's end, opens the card again", () => {
+    answeredHere();
+    // The turn it queued behind was stopped; its end ends nothing here.
+    frame({ type: "text_delta", turnId: "turn-2", text: "Checking the rigging" });
+    frame({
+      type: "result",
+      turnId: "turn-2",
+      outcome: "cancelled",
+      durationMs: 1,
+      numTurns: 1,
+      isError: false,
+    });
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask"), "CARD_AWAITS_AGAIN").toMatchObject({
+      deferred: true,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask")?.answers, "LOST_ANSWER_CLEARED").toBeUndefined();
+    expect(exchange("toolu_ask")?.terminal).toBeUndefined();
+    expect(useChatStore.getState().deliveries.toolu_ask, "NOT_SHOWN_ANSWERED").toBeUndefined();
+    expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
+  });
+
+  for (const outcome of ["awaiting again", "closed"] as const) {
+    test(`lost after its turn was announced, the answer's message leaves the transcript (${outcome})`, () => {
+      answeredHere();
+      // Its turn started: the started message replaced the receipt's.
+      const text = askAnswerMessage("toolu_ask", {
+        kind: "ask_user",
+        answers: { q1: "Ithaca" },
+      });
+      frame({
+        type: "session_queue",
+        followUps: [],
+        started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+      });
+      expect(answerMessages()).toHaveLength(1);
+      // The turn failed before the backend read it: the host gives the question back.
+      if (outcome === "awaiting again")
+        frame({
+          type: "ask_user_request",
+          turnId: "turn-1",
+          requestId: "toolu_ask",
+          questions: QUESTIONS,
+          awaiting: true,
+        });
+      else
+        frame({
+          type: "ask_answer_receipt",
+          requestId: "toolu_ask",
+          submissionId: "sub-1",
+          state: "closed",
+          reason: "ended",
+          turnId: "turn-1",
+        });
+      expect(answerMessages(), "STARTED_ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
+    });
+  }
+
+  test("on another device, the started answer message leaves when the host says the question awaits again", () => {
+    deferredLive();
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+    });
+    expect(answerMessages()).toHaveLength(1);
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(answerMessages(), "PHANTOM_ANSWER_WITHDRAWN").toEqual([]);
+    expect(exchange("toolu_ask")).toMatchObject({ awaiting: true });
+  });
+
+  test("on another device, the started answer message leaves when the sender is told the question ended", () => {
+    deferredLive();
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+    });
+    expect(answerMessages()).toHaveLength(1);
+    // This device holds no delivery for that submission: another tab or device of the login sent it.
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-elsewhere",
+      state: "closed",
+      reason: "ended",
+      turnId: "turn-1",
+    });
+    expect(answerMessages(), "PHANTOM_ANSWER_WITHDRAWN_ON_END").toEqual([]);
+    expect(useChatStore.getState().deliveries.toolu_ask, "NO_DELIVERY_INVENTED").toBeUndefined();
+  });
+
+  test("another device's answer that went through keeps its message on a closed receipt that is not an end", () => {
+    deferredLive();
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+    });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-here",
+      state: "closed",
+      reason: "answered_elsewhere",
+      turnId: "turn-1",
+    });
+    expect(answerMessages(), "ANSWER_THAT_WENT_THROUGH_KEPT").toHaveLength(1);
+  });
+
+  test("a re-sent awaiting request that crosses an answer not yet confirmed leaves that answer", () => {
+    deferredLive();
+    const state = useChatStore.getState();
+    state.submitAskUserAnswers(SID, "toolu_ask", PAYLOAD.answers);
+    state.setDelivery("toolu_ask", {
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      sessionId: SID,
+      state: "awaiting",
+      payload: PAYLOAD,
+      submittedAt: 1,
+    });
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask")?.answers).toEqual(PAYLOAD.answers);
+    expect(useChatStore.getState().deliveries.toolu_ask?.state).toBe("awaiting");
+  });
+
+  test("closed after it was accepted, the card offers Send as message with the answer", () => {
+    answeredHere();
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      state: "closed",
+      reason: "ended",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().deliveries.toolu_ask).toMatchObject({
+      state: "closed",
+      reason: "ended",
+      payload: PAYLOAD,
+    });
+    expect(exchange("toolu_ask")?.answers).toEqual(PAYLOAD.answers);
+    expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
+    // Another submission's receipt changes nothing.
+    useChatStore.getState().setDelivery("toolu_ask", {
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      sessionId: SID,
+      state: "answered",
+      payload: PAYLOAD,
+      submittedAt: 1,
+    });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-other",
+      state: "closed",
+      reason: "ended",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().deliveries.toolu_ask?.state, "OTHER_SUBMISSION").toBe(
+      "answered",
+    );
+  });
+});
+
 describe("a deferred question, replayed", () => {
   beforeEach(reset);
   const asked: SessionHistoryMessage[] = [

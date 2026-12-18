@@ -8,7 +8,7 @@ import { mockWorkerHostForSdkStream } from "./helpers/worker-host.js";
  */
 
 import { describe, expect, test } from "bun:test";
-import type { query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
   BackendBridge,
   ServerMessage,
@@ -31,7 +31,11 @@ process.env.FOLLOW_UP_TEST_KEY = "sk-ant-api03-test";
 
 interface Script {
   /** Runs once the turn's first message was read; yields what the CLI would. */
-  (input: AsyncIterator<SDKUserMessage>, signal: AbortSignal): AsyncGenerator<unknown>;
+  (
+    input: AsyncIterator<SDKUserMessage>,
+    signal: AbortSignal,
+    options: Options,
+  ): AsyncGenerator<unknown>;
 }
 
 function harness(script: Script, extra: Partial<StartTurnRequest> = {}) {
@@ -42,7 +46,7 @@ function harness(script: Script, extra: Partial<StartTurnRequest> = {}) {
   const controller = new AbortController();
   const queryFn = ((params: {
     prompt: AsyncIterable<SDKUserMessage>;
-    options: { abortController: AbortController };
+    options: Options & { abortController: AbortController };
   }) => ({
     initializationResult: async () => ({}),
     getSettings: async () => ({ effective: { env: { ENABLE_TOOL_SEARCH: "false" } }, sources: [] }),
@@ -50,7 +54,7 @@ function harness(script: Script, extra: Partial<StartTurnRequest> = {}) {
       const input = params.prompt[Symbol.asyncIterator]();
       const opening = await input.next();
       if (!opening.done) first.push(opening.value);
-      yield* script(input, params.options.abortController.signal);
+      yield* script(input, params.options.abortController.signal, params.options);
     },
   })) as unknown as typeof query;
   const bridge: BackendBridge = {
@@ -685,3 +689,95 @@ async function withGrace(
     }
   }
 }
+
+/**
+ * #6498 through the runner's own wiring: the turn's input says whether a
+ * follow-up is still unread, and the ask deferral the SDK options carry reads
+ * it. The ask runs through the turn's real brain-ui tool.
+ */
+describe("a follow-up sent before a deferring ask (#6498)", () => {
+  async function deferringTurn(sendFirst: boolean) {
+    let release!: () => void;
+    const pushed = new Promise<void>((resolve) => (release = resolve));
+    const verdicts: Array<boolean | undefined> = [];
+    const h = harness(async function* (input, _signal, options) {
+      yield init;
+      let followUp: SDKUserMessage | undefined;
+      if (sendFirst) {
+        await pushed;
+        const next = await input.next();
+        followUp = next.done ? undefined : next.value;
+      }
+      // The model asks; the ask defers (the bridge returns the deferred result).
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "deferral", version: "0.1.0" }, {});
+      await (
+        options.mcpServers!["brain-ui"] as { instance: { connect(t: unknown): Promise<void> } }
+      ).instance.connect(serverTransport);
+      await client.connect(clientTransport);
+      await client.callTool({
+        name: "ask_user",
+        arguments: {
+          questions: [
+            {
+              question: "Which harbour first?",
+              header: "Harbour",
+              multiSelect: false,
+              options: [
+                { label: "Ithaca", description: "Home" },
+                { label: "Pylos", description: "Nestor’s court" },
+              ],
+            },
+          ],
+        },
+        _meta: { "claudecode/toolUseId": "toolu_ask" },
+      });
+      const backstop = options.hooks!.PostToolBatch!.at(-1)!.hooks[0]!;
+      const batch = (ids: string[]) => ({
+        session_id: "voyage",
+        transcript_path: "/t",
+        cwd: "/w",
+        hook_event_name: "PostToolBatch" as const,
+        tool_calls: ids.map((id) => ({ tool_name: "x", tool_input: {}, tool_use_id: id })),
+      });
+      const signal = { signal: new AbortController().signal };
+      await backstop(batch(["toolu_ask"]), undefined, signal);
+      // The model's next tool batch: the backstop says whether the turn goes on.
+      verdicts.push(
+        ((await backstop(batch(["toolu_reply"]), undefined, signal)) as { continue?: boolean })
+          .continue,
+      );
+      if (followUp) {
+        yield lifecycle(followUp.uuid, "queued");
+        yield lifecycle(followUp.uuid, "started");
+        yield lifecycle(followUp.uuid, "completed");
+      }
+      yield result(3, 10, 0.01);
+    });
+    return { h, verdicts, pushed: release };
+  }
+
+  for (const sendFirst of [true, false]) {
+    test(
+      sendFirst
+        ? "a deferral while the message is still unread does not end the turn at the model's next tool"
+        : "control: with no message sent, the same deferral ends the turn at the model's next tool",
+      async () => {
+        const { h, verdicts, pushed } = await deferringTurn(sendFirst);
+        // The bridge answers the ask with the deferred result.
+        (h.bridge as BackendBridge).askUser = async () => ({ deferred: true as const });
+        const turn = h.start();
+        await h.ready;
+        if (sendFirst)
+          await h.backend.followUp!({ sessionId: "voyage", prompt: "Count the oars too." });
+        pushed();
+        await turn;
+        expect(verdicts, sendFirst ? "REPLY_TOOLS_KEPT" : "BACKSTOP_ARMED").toEqual([
+          sendFirst ? true : false,
+        ]);
+      },
+    );
+  }
+});

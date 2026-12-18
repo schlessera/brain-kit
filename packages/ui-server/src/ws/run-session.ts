@@ -17,7 +17,13 @@ import { withLocalContext } from "./local-exchanges.js";
 import { carriedAdmissionRefusal } from "../attachments/carry.js";
 import { acceptDraft } from "./drafts.js";
 import { acceptRequest } from "./recovery.js";
-import type { AuthorizationContext, HostWork, QueuedFollowUp, RunningTurn } from "./turns.js";
+import type {
+  AuthorizationContext,
+  HostWork,
+  LateAnswer,
+  QueuedFollowUp,
+  RunningTurn,
+} from "./turns.js";
 import { queuedBytes, queuedFollowUpBytes } from "./turns.js";
 import type { WsHost } from "./host.js";
 import { MAX_SESSION_QUEUE, QUEUE_MAX_BYTES, QUEUE_WARN_BYTES } from "./limits.js";
@@ -48,14 +54,22 @@ export type { HandoffHooks } from "./session-run/types.js";
 /**
  * A queue lease that also settles the work it carries. Every queue exit
  * releases its lease exactly once, so a dropped entry's work settles as
- * cancelled; one that ran has already settled with its real outcome.
+ * cancelled; one that ran has already settled with its real outcome. A late
+ * answer it carries is lost the same way, unless its turn reached the
+ * backend first (#6497).
  */
-function leaseFor(authorization: AuthorizationContext, work: HostWork | undefined): () => void {
+function leaseFor(
+  authorization: AuthorizationContext,
+  work: HostWork | undefined,
+  lateAnswer: LateAnswer | undefined,
+  sendOrder: number,
+): () => void {
   const release = authorization.retain();
-  if (!work) return release;
+  if (!work && !lateAnswer) return release;
   return () => {
     release();
-    work.settle("cancelled", { reason: "Removed from the session queue before it ran" });
+    work?.settle("cancelled", { reason: "Removed from the session queue before it ran" });
+    lateAnswer?.lost(sendOrder);
   };
 }
 
@@ -96,6 +110,8 @@ export async function runSession(host: WsHost, initial: RunSessionInput): Promis
     // item that ran has settled already and ignores this.
     try {
       initial.work?.settle("cancelled", { reason: "The session ended before this request ran" });
+      // A late answer whose run ended before the backend gives its question back (#6497).
+      initial.lateAnswer?.lost();
     } finally {
       try {
         releaseAuthorization();
@@ -186,6 +202,8 @@ async function runRetainedSession(
     host.coordinator.endStarting(initial.sessionId, starting);
   }
   if (routingFailed || !target) {
+    // In this step, before any later message can start a turn (#6497).
+    initial.lateAnswer?.lost();
     await settleLifecycles();
     return;
   }
@@ -200,6 +218,7 @@ async function runRetainedSession(
   );
   if (!slot) {
     initialLifecycle?.finish("cancelled", "The session ended before backend entry");
+    initial.lateAnswer?.lost();
     await settleLifecycles();
     return;
   }
@@ -220,6 +239,7 @@ async function runRetainedSession(
         slot.resolvedProvider = undefined;
         dropHandedOver(slot, current, REVOKED_REASON);
         next = dequeueRequest(turn);
+        host.coordinator.requestEnded(turn);
         continue;
       }
       next = null;
@@ -238,6 +258,7 @@ async function runRetainedSession(
         releaseActive(slot);
         dropHandedOver(slot, current, REVOKED_REASON);
         next = dequeueRequest(turn);
+        host.coordinator.requestEnded(turn);
         continue;
       }
       publishTurnStatus(
@@ -261,6 +282,8 @@ async function runRetainedSession(
       // as before; a delivery may outlive its turn.
       if (!turn.cancelled && turn.queue.length > 0) await settleDeliveries(turn);
       if (!turn.cancelled) next = dequeueRequest(turn);
+      // Its result is out: a late answer dropped meanwhile may give its question back (#6497).
+      host.coordinator.requestEnded(turn);
     }
   } catch (error) {
     // A host stop is recorded before any cancel and is never a timeout (#4565).
@@ -497,6 +520,8 @@ export async function handleChatMessage(
      * could no longer act on.
      */
     ownTurn?: boolean;
+    /** The late answer this message carries, told whether it reached the backend (#6497). */
+    lateAnswer?: LateAnswer;
   },
 ): Promise<boolean> {
   const {
@@ -515,6 +540,7 @@ export async function handleChatMessage(
     draftRef,
     localExchanges,
     work,
+    lateAnswer,
   } = msg;
   const { coordinator } = host;
   // A chat outside the sender's account is answered as an unknown one: nothing is recorded, queued, delivered or
@@ -585,7 +611,8 @@ export async function handleChatMessage(
         ...(requestId ? { requestId } : {}),
         ...(draftRef ? { draftRef } : {}),
         ...(work ? { work } : {}),
-        releaseAuthorization: leaseFor(authorization, work),
+        ...(lateAnswer ? { lateAnswer } : {}),
+        releaseAuthorization: leaseFor(authorization, work, lateAnswer, sendOrder),
         sendOrder,
       });
     }
@@ -608,7 +635,8 @@ export async function handleChatMessage(
       ...(requestId ? { requestId } : {}),
       ...(draftRef ? { draftRef } : {}),
       ...(work ? { work } : {}),
-      releaseAuthorization: leaseFor(authorization, work),
+      ...(lateAnswer ? { lateAnswer } : {}),
+      releaseAuthorization: leaseFor(authorization, work, lateAnswer, sendOrder),
       sendOrder,
     });
     // Inject natively only into a turn that has not streamed its result yet,
@@ -782,6 +810,7 @@ export async function handleChatMessage(
     // A Retry-on's first message, or a Retry of it (#5692).
     ...((!sessionId || msg.isRetry) && msg.retried ? { retried: msg.retried } : {}),
     ...(work ? { work } : {}),
+    ...(lateAnswer ? { lateAnswer } : {}),
   });
   if (msg.historyOwnerId)
     void running.catch(() =>

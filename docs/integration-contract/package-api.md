@@ -74,8 +74,9 @@ their result type is the answer or that. The four ask handlers take the same
 optional `options` and return `ASK_DEFERRED_PAYLOAD` for a deferred ask;
 called without options they keep their answer-only type. A backend that marks
 its asks deferrable must end the turn as the
-[decision](../decisions/deferred-questions.md) rules: both shipped backends
-do. `ServerAskUserRequest` and its three siblings gain `awaiting?: true`
+[decision](../decisions/deferred-questions.md) rules, refined for a message
+sent before the ask ([#6498](../decisions/deferred-question-gaps.md)): both
+shipped backends do. `ServerAskUserRequest` and its three siblings gain `awaiting?: true`
 (`AskAwaiting`), and `MessageSource` gains `"ask_answer"`
 ([wire](wire.md#deferred-questions-additive-5691)). `@schlessera/brain-ui-server`'s
 `createApp` and `WsHostOptions` take an optional `askGraceMs` (default

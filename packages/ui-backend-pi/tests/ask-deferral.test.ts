@@ -86,6 +86,28 @@ test("a call after the deferral is refused before it runs, its batch ends the tu
   expect(second, "SIBLING_NOT_REFUSED").not.toContain(ASK_DEFERRED_GUARD_REASON);
 });
 
+test("a message sent before the model asked, delivered after the deferral, runs with its tools (#6498)", () => {
+  const outcome = captures.outcomes!.followUp!;
+  expect(outcome.error, "FOLLOW_UP_SCENARIO_RAN").toBeUndefined();
+  expect(outcome.asks).toEqual([
+    { requestId: expect.stringMatching(/^call_ask_1\|/), options: { deferrable: true } },
+  ]);
+  // pi hands the message over once the model would stop: after its reply to the deferred result.
+  const [, deferredSent, steered, replied] = main(captures.followUp!);
+  expect(inputText(deferredSent!), "DEFERRED_RESULT_SENT").toContain(
+    JSON.stringify(JSON.stringify(ASK_DEFERRED_PAYLOAD)).slice(1, -1),
+  );
+  expect(inputText(deferredSent!)).not.toContain("Also count the oars before we sail.");
+  expect(inputText(steered!), "MESSAGE_AFTER_THE_DEFERRAL").toContain(
+    "Also count the oars before we sail.",
+  );
+  // The tool the model called in reply ran, and the model got its result: not a refusal that ends the turn.
+  expect(outcome.turnRequests, "TOOL_IN_REPLY_RAN").toEqual([4]);
+  expect(inputText(replied!)).toContain("call_reply_1");
+  expect(inputText(replied!), "NOT_REFUSED").not.toContain(ASK_DEFERRED_GUARD_REASON);
+  expect(outcome.results).toEqual([{ outcome: "success", isError: false }]);
+});
+
 test("the refusal covers every call outside the batch that deferred, and nothing before a deferral", () => {
   const deferral = createPiAskDeferral();
   deferral.noteAssistant(["call_ask", "call_sibling"]);
@@ -94,6 +116,24 @@ test("the refusal covers every call outside the batch that deferred, and nothing
   expect(deferral.refusal("call_sibling"), "SIBLING_ADMITTED").toBeUndefined();
   deferral.noteAssistant(["call_later"]);
   expect(deferral.refusal("call_later")).toEqual({
+    block: true,
+    terminate: true,
+    reason: ASK_DEFERRED_GUARD_REASON,
+  });
+});
+
+test("a user message delivered after a deferral stands the refusal down until another ask defers (#6498)", () => {
+  const deferral = createPiAskDeferral();
+  deferral.noteUserMessage();
+  deferral.noteAssistant(["call_ask"]);
+  deferral.deferred("call_ask");
+  deferral.noteUserMessage();
+  deferral.noteAssistant(["call_reply"]);
+  expect(deferral.refusal("call_reply"), "REPLY_ADMITTED").toBeUndefined();
+  deferral.noteAssistant(["call_ask_2"]);
+  deferral.deferred("call_ask_2");
+  deferral.noteAssistant(["call_later"]);
+  expect(deferral.refusal("call_later"), "LATER_DEFERRAL_REFUSES").toEqual({
     block: true,
     terminate: true,
     reason: ASK_DEFERRED_GUARD_REASON,

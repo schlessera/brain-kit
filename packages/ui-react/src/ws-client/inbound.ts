@@ -151,6 +151,17 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         // its chat (#5691): the receipt names that chat, whichever is open.
         if (msg.state === "accepted" && msg.sessionId)
           root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId);
+        // Closed after it was accepted: lost before its turn, the question
+        // ended meanwhile (#6497).
+        else if (msg.state === "closed" && msg.sessionId)
+          root.stores.chat
+            .getState()
+            .lateAnswerClosed(
+              msg.sessionId,
+              msg.requestId,
+              msg.submissionId,
+              msg.reason ?? "not_recognized",
+            );
         deps.services.answers.receipt(msg);
       },
       queueReport: deps.followUps.queueReport,

@@ -659,6 +659,7 @@ async function buildSdkTurn(
     // item 50), and so are the requests it sends (#5612 F1 review F1).
     relayObserve: (event) => relay.observe(event),
     relayForwarding: (sent) => relay.forwarding(sent),
+    followUpUndelivered: () => claim.input.undelivered(),
   });
 }
 

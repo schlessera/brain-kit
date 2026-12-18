@@ -25,6 +25,12 @@ import type { AskDeferredResult, AskOptions } from "@schlessera/brain-ui-sdk/ser
  * result. Hook input carries `agent_id` only inside a subagent, so only an ask
  * whose own main-thread `PreToolUse` was seen may defer, and a subagent's
  * calls are neither guarded nor counted as a batch of the main turn.
+ *
+ * A message the owner sent before the model asked, which the model has not
+ * read yet, arrives after the deferral: Claude Code hands it over beside the
+ * next tool result, the deferred one (#6498). The model then replies to that
+ * message, so such a deferral arms neither the guard nor the backstop. The
+ * question still awaits its answer; a later deferral in the turn arms them.
  */
 export interface AskDeferral {
   /** Run one ask through the bridge with its deferrability, and note a deferral. */
@@ -36,7 +42,10 @@ export interface AskDeferral {
   readonly hooks: { preToolUse: HookCallback; postToolBatch: HookCallback };
 }
 
-export function createAskDeferral(): AskDeferral {
+export function createAskDeferral(
+  /** A follow-up was sent that no turn has taken in yet (`TurnInput.undelivered`). */
+  followUpUndelivered: () => boolean = () => false,
+): AskDeferral {
   /**
    * The main thread's calls, by the runtime's own tool_use id. Only an ask
    * found here may defer: a subagent's ask is not, and neither is one whose
@@ -51,7 +60,13 @@ export function createAskDeferral(): AskDeferral {
   return {
     async ask(requestId, call) {
       const result = await call({ deferrable: mainCalls.has(requestId) });
-      if (result && typeof result === "object" && "deferred" in result && result.deferred) {
+      if (
+        result &&
+        typeof result === "object" &&
+        "deferred" in result &&
+        result.deferred &&
+        !followUpUndelivered()
+      ) {
         deferred.add(requestId);
         if (phase === "none") phase = "open";
       }

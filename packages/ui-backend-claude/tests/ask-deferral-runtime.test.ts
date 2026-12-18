@@ -32,12 +32,12 @@ import {
 import type { Scenario } from "./fixtures/ask-deferral-runtime-probe";
 import { MEASURED_RUNTIME } from "../src/measured-runtime";
 
-let captured: Promise<{ clean: Scenario; backstop: Scenario }> | undefined;
+let captured: Promise<{ clean: Scenario; backstop: Scenario; followUp: Scenario }> | undefined;
 const outcome = () =>
   (captured ??= captureOffline(join(import.meta.dir, "fixtures/ask-deferral-runtime-probe.ts"), {
     isolateManagedSettings: true,
     hostManagedSettings: UNREACHABLE_MANAGED_SETTINGS,
-  }) as unknown as Promise<{ clean: Scenario; backstop: Scenario }>);
+  }) as unknown as Promise<{ clean: Scenario; backstop: Scenario; followUp: Scenario }>);
 
 const comparable = (messages: unknown[] | undefined) =>
   JSON.stringify(canonicalMessageContent(withoutMessageCacheControls(messages ?? [])));
@@ -87,4 +87,22 @@ test("a tool called after the deferral is denied before it runs, its batch ends 
   expect(run.turnRequests, "BACKSTOP_BOUNDS_TO_ONE_BATCH").toEqual([2]);
   expect(run.results, "COMPLETED_NOT_CANCELLED").toEqual([{ subtype: "success", isError: false }]);
   expect(run.transcript, "GUARD_REASON_RECORDED").toContain(ASK_DEFERRED_GUARD_REASON);
+}, 120_000);
+
+test("a message sent before the model asked, handed over beside the deferred result, runs with its tools (#6498)", async () => {
+  const run = (await outcome()).followUp;
+  expect(run.error, "FOLLOW_UP_SCENARIO_RAN").toBeUndefined();
+  expect(run.apiKeySources, "NO_MANAGED_KEY_HELPER").not.toContain("apiKeyHelper");
+  expect(run.settlements).toEqual([
+    { requestId: "toolu_ask_1", options: { deferrable: true }, result: { deferred: true } },
+  ]);
+  // The message reached the model with the deferred result, and its tool call ran.
+  const sent = JSON.parse(run.toolResults.toolu_ask_1 ?? "[]") as Array<{ text?: string }>;
+  expect(sent[0]?.text?.trim(), "DEFERRED_RESULT_SENT").toBe(JSON.stringify(ASK_DEFERRED_PAYLOAD));
+  expect(run.steeredWith, "MESSAGE_BESIDE_DEFERRED_RESULT").toBe(true);
+  expect(run.slowRuns, "TOOL_IN_REPLY_RAN").toEqual(["toolu_slow_1"]);
+  expect(run.toolResults.toolu_slow_1).toContain("rested");
+  expect(run.transcript, "NOT_GUARDED").not.toContain(ASK_DEFERRED_GUARD_REASON);
+  expect(run.turnRequests, "TURN_CONTINUED_TO_ITS_REPLY").toEqual([3]);
+  expect(run.results).toEqual([{ subtype: "success", isError: false }]);
 }, 120_000);

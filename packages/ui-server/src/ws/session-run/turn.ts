@@ -272,6 +272,8 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     await prepareRelayedEgress(run, bridge, budget);
     held.enteredBackend = true;
     turn.backendStarted = true;
+    // From here the model may read it: a late answer stays answered (#6497).
+    run.current.lateAnswer?.delivered();
     lifecycle?.mark("backendInvokedAt");
     try {
       await backend.startTurn(turnRequest(run, prompt, bridge));
