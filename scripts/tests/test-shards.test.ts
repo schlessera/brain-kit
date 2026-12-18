@@ -194,8 +194,10 @@ describe("balanced shards run the root command for real", () => {
 describe("a Bun test file fits half a determinism partition (#4842)", () => {
   /** Files above the bound today, each with the issue that splits it. */
   const EXEMPT: Record<string, string> = {
-    "packages/ui-react/tests/association-signout-runtime.test.ts":
-      "#2793 splits it by scenario group",
+    "packages/ui-react/tests/parallel-sessions-summary-runtime.test.ts":
+      "#6538 splits summary cases below 150 s",
+    "packages/ui-server/tests/http-supported-mounts.test.ts":
+      "#6537 splits fresh-mount handlers below 150 s",
   };
   const COSTS = join(ROOT, "scripts/test-shard-costs.json");
 
@@ -233,7 +235,7 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
     expect(result.bound).toBe(DETERMINISM_PARTITIONS.capacitySeconds / FLOOR_REPETITIONS);
     expect(result.unexempt).toEqual([]);
     expect(result.stale).toEqual([]);
-    expect(Object.keys(EXEMPT)).toHaveLength(1);
+    expect(Object.keys(EXEMPT)).toHaveLength(2);
   });
 
   test("a weight above the bound fails naming the file and both numbers", () => {
@@ -247,13 +249,14 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
   });
 
   test("an exemption removed while its file is still above the bound fails", () => {
-    const file = "packages/ui-react/tests/association-signout-runtime.test.ts";
     const costs = reviewed();
-    const { [file]: _, ...fewer } = EXEMPT;
-    expect(costs[file]).toBeGreaterThan(150);
-    expect(weightBound(costs, fewer, 300, 2).unexempt).toEqual([
-      `${file}: ${costs[file]} s > 150 s`,
-    ]);
+    for (const file of Object.keys(EXEMPT)) {
+      const { [file]: _, ...fewer } = EXEMPT;
+      expect(costs[file]).toBeGreaterThan(150);
+      expect(weightBound(costs, fewer, 300, 2).unexempt).toEqual([
+        `${file}: ${costs[file]} s > 150 s`,
+      ]);
+    }
   });
 
   test("an exemption whose file dropped to the bound or disappeared is stale", () => {
@@ -261,7 +264,7 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
     const exempt = { ...EXEMPT, [gone]: "split into its scenario groups" };
     const costs: Record<string, number> = {
       ...reviewed(),
-      "packages/ui-react/tests/association-signout-runtime.test.ts": 150,
+      ...Object.fromEntries(Object.keys(EXEMPT).map((file) => [file, 150])),
     };
     expect(costs[gone]).toBeUndefined();
     expect(weightBound(costs, exempt, 300, 2).stale).toEqual(Object.keys(exempt).sort());
