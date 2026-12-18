@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, relative, resolve } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { diagramSourceDomains, materializeDiagramExportSource } from "./diagram-export-source.mjs";
 import {
   diagramInstallationIdentity,
@@ -279,12 +279,21 @@ export async function selectDiagramExportProjects(repo, projects, options = {}) 
   }
   try {
     // Filtered runs without sharding only need to know whether any filter could
-    // match `DIAGRAM_EXPORT_SPEC` (substring or RegExp, matching Vitest).
+    // match `DIAGRAM_EXPORT_SPEC`. Vitest's `filterFiles` compares a lowercased
+    // filter, and the filter resolved against the ui-kit root, as substrings of
+    // the spec path relative to that root, and accepts an absolute prefix. Any
+    // filter this cannot rule out runs the producer.
     if (filters.length) {
       if (shardArg) return diagramProjects;
+      const kit = resolve(repo, "packages/ui-kit");
+      const spec = [DIAGRAM_EXPORT_SPEC, relative(kit, resolve(repo, DIAGRAM_EXPORT_SPEC))].map(
+        (path) => path.replaceAll("\\", "/").toLowerCase(),
+      );
       for (const filter of filters) {
-        if (!filter || filter.startsWith("-")) return diagramProjects;
-        if (DIAGRAM_EXPORT_SPEC.includes(filter) || new RegExp(filter).test(DIAGRAM_EXPORT_SPEC))
+        if (!filter || filter.startsWith("-") || isAbsolute(filter)) return diagramProjects;
+        const resolved = relative(kit, resolve(kit, filter)) + (filter.endsWith("/") ? "/" : "");
+        const needles = [filter, resolved].map((text) => text.replaceAll("\\", "/").toLowerCase());
+        if (spec.some((path) => needles.some((needle) => path.includes(needle))))
           return diagramProjects;
       }
       return [];

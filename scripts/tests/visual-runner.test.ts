@@ -871,6 +871,24 @@ test("verifySharedDiagramProducerReceipt fails closed on absent session, wrong v
   expect(await selectDiagramExportProjects(dir, ["visual", "storybook"])).toEqual([]);
 });
 
+test("filtered diagram runs keep the native producer for every filter Vitest would match", async () => {
+  const repo = resolve(import.meta.dir, "../..");
+  const projects = ["diagrams-chromium", "diagrams-webkit"];
+  const select = (filters: string[]) => selectDiagramExportProjects(repo, projects, { filters });
+  // Vitest lowercases both sides, matches the spec path relative to the ui-kit
+  // root and accepts an absolute prefix.
+  for (const filter of [
+    "diagrams-export",
+    "Diagrams-Export",
+    "../ui-react/tests/browser/diagrams-export",
+    "../UI-REACT/tests/",
+    resolve(repo, "packages/ui-react/tests/browser/diagrams-export.layout.tsx"),
+    resolve(repo, "packages/ui-react/tests/browser"),
+  ])
+    expect(await select([filter]), `PRODUCER_KEPT ${filter}`).toEqual(projects);
+  expect(await select(["diagrams-render", "Policy-Review"]), "UNRELATED_FILTERS_SKIP").toEqual([]);
+});
+
 test("native volume producer failure blocks browser execution and still drains resources", async () => {
   const result = await invoke(["--project=diagrams-chromium"], 0, "warm", 17);
   expect(result.code, "NATIVE_FAILURE_MUST_BLOCK_BROWSER").not.toBe(0);
