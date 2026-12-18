@@ -163,10 +163,11 @@ export function createSessionResources(options: {
                 markup: true,
                 turnTemp: true,
                 reference: true,
-                compute: true,
+                // The session's retained per-deployment capabilities (#6511).
+                compute: env.caps.compute === true,
                 web: true,
-                github: true,
-                google: true,
+                github: env.caps.github === true,
+                google: env.caps.google === true,
                 calendarTools: env.caps.calendarTools,
                 secretTools: env.caps.secretTools,
               },
@@ -272,7 +273,7 @@ function buildAppend(
       // session: the brief says what they do not offer. The worker never
       // reads the host's web configuration.
       ...(env.caps.web ? { webTools: true } : {}),
-      // The host GitHub tools (#3797), listed in every interactive session.
+      // The host GitHub tools (#3797), in a session that retained them (#6511).
       ...(env.caps.github
         ? {
             githubTools: {
@@ -283,7 +284,7 @@ function buildAppend(
             },
           }
         : {}),
-      // The host Gmail tools (#4207), listed in every interactive session.
+      // The host Gmail tools (#4207), in a session that retained them (#6511).
       ...(env.caps.google
         ? {
             googleTools: {

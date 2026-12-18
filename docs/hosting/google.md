@@ -151,10 +151,9 @@ restricted until you connect again ([Revocation](#revocation-and-an-expired-gran
    remembered approvals and sent-message digests, lives beside the UI database
    unless you set `BRAIN_GOOGLE_LEDGER` to another absolute path outside every
    brain. Restart the server (recreate its container). Without
-   `BRAIN_UI_GOOGLE_HOME` a new Claude chat does not list the Gmail and
-   Calendar tools at all, and a Claude chat keeps the tools it started with: a
-   chat from before the restart never gains them, so start a new chat. A pi
-   chat lists them in every chat, and they refuse until Google is set up.
+   `BRAIN_UI_GOOGLE_HOME` a new chat does not list the Gmail and Calendar
+   tools at all, and a chat keeps the tools it started with: a chat from
+   before the restart never gains them, so start a new chat.
 
 In a container, the home must be on a persistent volume mounted where the
 server sees it, or a recreated container loses the token.

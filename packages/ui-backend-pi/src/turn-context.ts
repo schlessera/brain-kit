@@ -11,7 +11,11 @@
  * but different sessions are independent.
  */
 
-import type { AutonomousTurnOptions, BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type {
+  AutonomousTurnOptions,
+  BackendBridge,
+  DeploymentCapability,
+} from "@schlessera/brain-ui-sdk/server";
 
 import type { TurnTempAccess } from "@schlessera/brain-ui-sdk/server";
 
@@ -23,6 +27,12 @@ export interface TurnContext {
   commandPolicy?: import("@schlessera/brain-host-runtime").WorkerCommandPolicy;
   bridge: BackendBridge | null;
   signal: AbortSignal | null;
+  /**
+   * The session's retained per-deployment capabilities (#6511), set once when
+   * the session opens: a tool of any other one is not in its roster, and the
+   * permission decision refuses it. Absent, none is refused on this ground.
+   */
+  capabilities?: readonly DeploymentCapability[];
   autonomous?: AutonomousTurnOptions;
   /** Running/queued mutation bodies must unwind before releasing the turn. */
   pendingMutations?: Set<Promise<unknown>>;

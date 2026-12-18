@@ -9,6 +9,7 @@ import type {
   AutonomousTurnOptions,
   ClientEnvironment,
   ConfirmPatternSource,
+  DeploymentCapability,
   WriteLock,
 } from "@schlessera/brain-ui-sdk/server";
 
@@ -241,6 +242,13 @@ export interface SessionEnv {
   workerLock?: import("@schlessera/brain-ui-sdk/server").KeyedLock;
   autonomous?: AutonomousTurnOptions;
   client?: ClientEnvironment;
+  /**
+   * Host-only deployment fact (#6511): the per-deployment capabilities the
+   * host has configured now. Read only when a session is created, which keeps
+   * the choice beside its first append; never serialized into a worker.
+   * Omitted, every capability counts as configured.
+   */
+  configuredCapabilities?: readonly DeploymentCapability[];
   /** Deployment-owned advertised roster; never live handler authority. */
   caps: SessionCaps;
   /** Current handler availability, separate from the stable advertised roster. */
@@ -282,7 +290,11 @@ export function capsOf(bridge: BackendBridge): SessionCaps {
   };
 }
 
-/** Deployment-owned tools exist even when this turn has no matching handler. */
+/**
+ * Deployment-owned tools exist even when this turn has no matching handler.
+ * Compute, Apify, GitHub and Google are then narrowed to the session's
+ * retained per-deployment capabilities (#6511, `openPiWorkerSession`).
+ */
 export const INTERACTIVE_SESSION_CAPS: Readonly<SessionCaps> = Object.freeze({
   policyChange: true,
   askUser: true,

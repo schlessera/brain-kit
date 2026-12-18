@@ -1,5 +1,10 @@
 import { workerExecHelpers } from "@schlessera/brain-host-runtime";
-import { sessionPromptContext, describeClient } from "@schlessera/brain-ui-sdk/server";
+import {
+  DEPLOYMENT_CAPABILITIES,
+  sessionPromptContext,
+  describeClient,
+  type DeploymentCapability,
+} from "@schlessera/brain-ui-sdk/server";
 import {
   NativeFileVersions,
   TURN_TEMP_LEFT_FACT,
@@ -22,7 +27,12 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { piRelayOrigin } from "./host-inference.js";
-import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
+import type {
+  CreatePiBackendOptions,
+  PiSessionLike,
+  SessionCaps,
+  SessionEnv,
+} from "./backend-options.js";
 import { resolveModelSpec, toModel } from "./profiles.js";
 import { createTurnContext } from "./turn-context.js";
 import { createPiBridgeTools, piBridgeToolNames } from "./bridge-tools.js";
@@ -148,11 +158,35 @@ export async function openPiWorkerSession(
   const promptContext = env.autonomous
     ? undefined
     : sessionPromptContext(sessionDir, backend.brainPath, sessionId);
+  // The deployment's configuration is host-only: it never reaches the worker.
+  const { configuredCapabilities, ...hostEnv } = env;
+  env = hostEnv;
+  let capabilities: readonly DeploymentCapability[] | undefined;
   if (promptContext) {
     const calendarTools = !resumeId || promptContext.calendarRoster();
     // The secret capture card (#5703): a new session lists it; one retained before it never does.
     const secretTools = !resumeId || promptContext.secretTools();
-    env = { ...env, caps: { ...env.caps, calendarTools, secretTools } };
+    // The per-deployment capabilities (#6511): chosen once, when the session is
+    // created, from what the deployment has configured; a resumed session keeps
+    // its own, so configuring one later reaches new sessions only.
+    capabilities = resumeId
+      ? promptContext.capabilities()
+      : DEPLOYMENT_CAPABILITIES.filter((capability) =>
+          (configuredCapabilities ?? DEPLOYMENT_CAPABILITIES).includes(capability),
+        );
+    const kept = (caps: SessionCaps): SessionCaps => ({
+      ...caps,
+      compute: caps.compute === true && capabilities!.includes("compute"),
+      apify: caps.apify === true && capabilities!.includes("apify"),
+      github: caps.github === true && capabilities!.includes("github"),
+      google: caps.google === true && capabilities!.includes("google"),
+    });
+    env = {
+      ...env,
+      caps: { ...kept(env.caps), calendarTools, secretTools },
+      // The capabilities fact tells the session only what it carries.
+      ...(env.currentCaps ? { currentCaps: kept(env.currentCaps) } : {}),
+    };
   }
   const observationStorage = {
     directory: join(sessionDir, "native-observations"),
@@ -170,6 +204,7 @@ export async function openPiWorkerSession(
   /** Entries saved before this turn: only their own turn owns their display mappings. */
   const resumedIds = new Set((entries ?? []).map((entry) => (entry as { id?: unknown }).id));
   const turnContext = createTurnContext();
+  if (capabilities) turnContext.capabilities = capabilities;
   const allowedTools = new Set(
     env.autonomous?.allowedTools ?? backend.allowedTools ?? DEFAULT_PI_ALLOWED_TOOLS,
   );
@@ -418,6 +453,7 @@ export async function openPiWorkerSession(
     sessionBudgetLimits: env.sessionBudgetLimits,
     autonomous: Boolean(env.autonomous),
     resumed: Boolean(resumeId),
+    capabilities,
     turnContext,
     nativeVersions,
     receipts,
